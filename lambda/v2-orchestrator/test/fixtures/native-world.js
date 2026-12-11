@@ -9,8 +9,14 @@
 // cancel fences the loop.
 
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import {
+  attachmentCommittedKey,
+  currentAnswerAttachments,
+  supportsGateAttachments,
+} from '../../../shared/intent-attachment-keys.js';
 import { createProcessStore } from '../../../shared/v2-process-store.js';
 import { intentSessionIdFor } from '../../../shared/runtime-session-ids.js';
 
@@ -90,6 +96,12 @@ export const FOUND = Object.freeze({
   methodology: { ...PREPARED.methodology, reused: true },
 });
 
+// What prepare answers on the runtime of today, which puts the files of an
+// answer into the workspace and says so. PREPARED and FOUND are the answers of
+// an image from before, which says nothing of it: its run takes no files.
+export const PREPARED_FOR_FILES = Object.freeze({ ...PREPARED, gateAttachments: true });
+export const FOUND_FOR_FILES = Object.freeze({ ...FOUND, gateAttachments: true });
+
 // The member who starts a failed intent again.
 export const RESUMER = Object.freeze({
   sub: 'u-resumer',
@@ -133,6 +145,14 @@ export const failedTurn = (reason, detail) => ({
 
 export const freeText = (text) => ({ answers: [{ selectedOptions: [], freeText: text }] });
 export const chooseContinue = Object.freeze({ answers: [{ selectedOptions: [0] }] });
+// The answer to one question that is its files and nothing else, as the gate
+// keeps it: no choice and no text.
+export const noWords = Object.freeze({ answers: [{ selectedOptions: [] }] });
+// A member who answers with files, for `world.answers`. Each file is
+// `{ filename, questionIndex }`: the question it was attached to, or none for
+// a file that came with the answer as a whole.
+export const withFiles = (answer, files) => (gate, world) =>
+  world.answer(gate.humanTaskId, answer, { files });
 
 // Seed a native execution as Start leaves it, and build the dependencies the
 // handler is given.
@@ -142,7 +162,10 @@ export const chooseContinue = Object.freeze({ answers: [{ selectedOptions: [0] }
 //                    callback, a function `(payload, world) => accept` answers
 //                    the dispatch itself
 //   world.answers    what the member answers, one entry per gate, in order: an
-//                    answer object, or a function `(gate, world) => void`
+//                    answer object, or a function `(gate, world) => void`;
+//                    `withFiles` makes one for an answer that brings files
+//   world.answer     what the answer route does for a member, with the files
+//                    of the answer when it is given any: `{ files }`
 //   world.deliver    set by the driver of the durable context: completes a
 //                    callback by its id; world.failCallback fails one
 //   world.delayMs    how long a job takes before it reports, and a member
@@ -245,10 +268,69 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
       .filter(({ payload }) => payload.command === 'native-turn-start')
       .map(({ payload }) => payload.turn);
 
+  // What the upload routes leave on the row for files a member attached to a
+  // pending gate: each one committed, under its gate and its question, among
+  // the files that wait for the answer. The routes refuse a file for a gate
+  // that is not pending, and for a run that takes none.
+  const upload = async (gate, files) => {
+    const row = await world.row();
+    if (gate?.status !== 'pending' || !supportsGateAttachments(row)) {
+      throw new Error(`no file can be attached to the gate ${gate?.humanTaskId}`);
+    }
+    const committed = files.map(({ filename, questionIndex = null }) => {
+      const attachmentId = randomUUID();
+      return {
+        attachmentId,
+        filename,
+        mimeType: 'text/plain',
+        size: 64,
+        s3Key: attachmentCommittedKey(executionId, attachmentId, path.extname(filename)),
+        s3VersionId: `version-${attachmentId}`,
+        uploadedBy: 'u-member',
+        uploadedByName: 'Mia Member',
+        uploadedAt: new Date().toISOString(),
+        humanTaskId: gate.humanTaskId,
+        questionIndex,
+      };
+    });
+    await store.updateExecution({
+      executionId,
+      ifOrchestratorRunId: gate.orchestratorRunId,
+      ifAttachmentRevision: Number(row.attachmentRevision ?? 0),
+      answerAttachments: row.answerAttachments ?? [],
+      pendingGateAttachments: [...(row.pendingGateAttachments ?? []), ...committed],
+    });
+    return committed;
+  };
+
+  // What the answer route adds to an answer that names files of its gate
+  // (handleGateAnswer in the intents Lambda): the gate keeps them, and in the
+  // transaction of the answer they move on the row from the files that wait
+  // for it to the files of the answers.
+  const sentWith = async (humanTaskId, files) => {
+    const row = await world.row();
+    const before = row.answerAttachments?.length
+      ? currentAnswerAttachments(row, await store.getApprovalGuidanceRecords(executionId))
+      : [];
+    return {
+      attachments: files,
+      attachmentUpdate: {
+        ifAttachmentRevision: Number(row.attachmentRevision ?? 0),
+        answerAttachments: [...before, ...files],
+        pendingGateAttachments: (row.pendingGateAttachments ?? []).filter(
+          (file) => file.humanTaskId !== humanTaskId,
+        ),
+        pendingAttachmentDeletions: row.pendingAttachmentDeletions ?? [],
+      },
+    };
+  };
+
   // What the answer route does for a member: the conditional answer, then the
-  // durable callback of the gate.
-  world.answer = async (humanTaskId, answer, { answeredBy = 'u-member' } = {}) => {
+  // durable callback of the gate. `files` are the ones the member attached to
+  // the gate and sends with the answer.
+  world.answer = async (humanTaskId, answer, { answeredBy = 'u-member', files = [] } = {}) => {
     const gate = await world.gate(humanTaskId);
+    const sent = files.length > 0 ? await upload(gate, files) : [];
     const answered = await store.answerHumanTask({
       executionId,
       humanTaskId,
@@ -256,6 +338,7 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
       answer,
       answeredBy,
       answeredByName: 'Mia Member',
+      ...(sent.length > 0 ? await sentWith(humanTaskId, sent) : {}),
       ifOrchestratorRunId: gate?.orchestratorRunId ?? null,
       ifStageCallbackId: gate?.stageCallbackId ?? null,
       stageInstanceId: gate?.stageInstanceId ?? null,
@@ -451,6 +534,9 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
 // names none fails at its first throw.
 export const directCtx = (world) => {
   const names = [];
+  // What each step answered, by its name: what a durable execution would
+  // keep as the result of that operation.
+  const results = new Map();
   const callbacks = new Map();
   const timers = new Map();
   world.deliver = async (callbackId, body) => {
@@ -465,6 +551,7 @@ export const directCtx = (world) => {
   };
   const ctx = {
     names,
+    results,
     callbacks,
     timers,
     logger: { info() {}, debug() {}, warn() {}, error() {} },
@@ -472,7 +559,9 @@ export const directCtx = (world) => {
       names.push(name);
       for (let attempt = 1; ; attempt += 1) {
         try {
-          return await fn();
+          const result = await fn();
+          results.set(name, result);
+          return result;
         } catch (error) {
           if (!options?.retryStrategy?.(error, attempt).shouldRetry) throw error;
         }

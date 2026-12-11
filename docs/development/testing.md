@@ -917,6 +917,13 @@ Approval guidance is derived from existing HUMAN and STAGE rows. Executions
 already in progress whose old UI did not send approval feedback need no data
 migration. Construction engine approval feedback is outside this change.
 
+A native intent takes files with the answer to a question through the same
+routes. Its loop records support from the result of `native-prepare`, and the
+runtime places the accepted files before each turn; `native-loop.test.js`,
+`native-references.test.js` and the native tests of `intents.test.js` cover it.
+The deployed-stack check is the dev check of PR 12b in the
+[native execution plan](native-execution-plan.md).
+
 ## Frontend design-system guards
 
 Two deterministic tests in the frontend suite (`npm --prefix frontend test`)

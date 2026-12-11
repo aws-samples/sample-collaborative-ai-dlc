@@ -28,19 +28,16 @@
 // Unlike init-ws, this pushes nothing and makes no commit: a native intent
 // reaches its remote at delivery only.
 
-import { lstat, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { validateSandboxConfig } from '../../shared/sandbox-config.js';
 import { DEFAULT_SANDBOX_CONFIG } from '../../shared/sandbox-settings.js';
 import { isNativeExecution, nativeRunRetired } from '../../shared/v2-process-keys.js';
 import { GIT_OBJECT_ID } from '../../shared/v2-process-store.js';
-import {
-  ATTACHMENTS_DIR,
-  materializeAttachments as defaultMaterializeAttachments,
-} from '../attachments.js';
 import { runGitCommand, withUntouchedWorkspace } from '../git-runner.js';
 import { installMethodology } from '../native-install.js';
+import { placeNativeReferences } from '../native-references.js';
 import {
   ensureNativeWorkspace,
   NATIVE_SCOPE_REFUSALS as SCOPE_REFUSALS,
@@ -48,6 +45,7 @@ import {
   nativeCheckouts,
   nativeStorageAvailable,
   nativeWorkspaceDir,
+  realDirectory,
 } from '../native-workspace.js';
 import { withSandbox } from '../sandbox/launcher.js';
 import { withWorkspaceScope } from '../sandbox/workspace-scope.js';
@@ -87,25 +85,6 @@ const cloneFailures = (rows) => {
     );
   }
   return said.join('\n');
-};
-
-// Walk from the workspace down a path, never through a link: `true` when every
-// level is a real directory, `false` when one is something else, `null` when a
-// level is not there. The runtime sees the whole storage, and a turn can leave
-// a link anywhere in its workspace; followed, it would lead the runtime into
-// another workspace.
-const realDirectory = async (workspace, relative) => {
-  let directory = workspace;
-  for (const name of relative.split(path.sep)) {
-    directory = path.join(directory, name);
-    const entry = await lstat(directory).catch((error) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (!entry) return null;
-    if (!entry.isDirectory()) return false;
-  }
-  return true;
 };
 
 const existingCheckouts = async ({ record, workspace, targets }) => {
@@ -205,22 +184,6 @@ const freshCheckouts = async ({
   return { repos };
 };
 
-// Every level down to the attachments has to be a real directory, or not there
-// yet: these writes replace a directory, and must not replace one of another
-// workspace.
-//
-// A check and then a write. That holds while no process of the intent runs
-// beside prepare. A native process ends with its launch (the sandbox's process
-// namespace), and prepare shares its reservation with a turn of the intent
-// (NATIVE_PREPARE_JOB below), so neither runs beside the other in a session.
-const refuseLinkedAttachmentsPath = async (workspace) => {
-  if ((await realDirectory(workspace, path.normalize(ATTACHMENTS_DIR))) === false) {
-    throw Object.assign(new Error('The place of the attachments is not a directory'), {
-      code: 'native_workspace_invalid',
-    });
-  }
-};
-
 // The sandbox policy the execution captured when it started, which every agent
 // command of the execution runs under (shared/sandbox-settings.js). The install
 // of a methodology runs code from outside the platform, so it runs under that
@@ -283,7 +246,8 @@ export const nativePrepare = async (
   const {
     store,
     checkoutRepos,
-    materializeAttachments = defaultMaterializeAttachments,
+    // The way the files of the intent are fetched; for tests.
+    materializeAttachments,
     git = runGitCommand,
     // `root`, and the two that follow from it, are for tests.
     root = NATIVE_WORKSPACE_ROOT,
@@ -345,19 +309,10 @@ export const nativePrepare = async (
   }
   if (checkouts.ok === false) return checkouts;
 
-  const attachments = Array.isArray(meta.attachments) ? meta.attachments : [];
-  if (attachments.length > 0) {
-    try {
-      await refuseLinkedAttachmentsPath(workspace);
-    } catch (error) {
-      return refused(error, new Set(['native_workspace_invalid']));
-    }
-    try {
-      await materializeAttachments({ workspaceDir: workspace, attachments });
-    } catch (error) {
-      return failure('attachment_materialization_failed', error.message);
-    }
-  }
+  // The attachments of the intent and, for a run that was resumed, the files
+  // of the answers before it (native-references.js).
+  const missing = await placeNativeReferences({ meta, workspace, root, materializeAttachments });
+  if (missing) return failure(missing.reason, missing.detail);
 
   const installed = await methodologyInstalled({
     meta,
@@ -378,6 +333,10 @@ export const nativePrepare = async (
     repos: checkouts.repos,
     reused: Boolean(record),
     methodology: { ...installed.install, reused: installed.reused },
+    // This runtime puts the files of an answer into the workspace before the
+    // turn of that answer (native-turn.js). The loop offers them to a member
+    // only for a run whose runtime says so.
+    gateAttachments: true,
   };
 };
 

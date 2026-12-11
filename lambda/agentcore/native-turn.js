@@ -388,7 +388,8 @@ const readExit = ({ exitCode, said, lastText, failureOutput, schema, resumed, dr
 
 // One turn of a native intent. The caller has checked the execution and has
 // entered its workspace scope. `project` is the primary repository and
-// `references` the intent's attachments, both as paths below the workspace.
+// `references` the files of the intent (native-references.js), both as paths
+// below the workspace.
 //
 // Answers `{ ok: true, result, message, ... }` with what the adapter found, or
 // `{ ok: false, result: 'failed', reason, detail }`.

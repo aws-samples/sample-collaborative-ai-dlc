@@ -68,6 +68,12 @@ import { conditionCheckPasses } from '../../shared/test/ddb-condition-eval.js';
 import { createGraphWriter } from '../../shared/mcp/graph-writer.js';
 import { archiveArtifactsForStages, artifactLogicalKey } from '../../shared/artifact-versioning.js';
 import { intentSessionIdFor } from '../../shared/runtime-session-ids.js';
+import {
+  answeredNativeGate,
+  nativeGateReply,
+  readNativeGateAnswer,
+  storedNativeGateAnswer,
+} from '../../shared/native-gate.js';
 
 const RELEASE_PROFILE = 'current-stable';
 
@@ -22596,34 +22602,36 @@ describe('native engine', () => {
       });
     });
 
+    // The question of a turn, for the tests of its answer and of the files
+    // that come with it.
+    const GATE = 'native-question';
+    const REPLY = { answers: [{ selectedOptions: [], freeText: 'Take the small plan.' }] };
+    // A native intent waiting at the question of a turn, as the loop leaves it.
+    const waiting = async () => {
+      const owner = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(owner);
+      const { id } = JSON.parse((await createNative(owner, projectId)).body);
+      setStatus(id, { status: 'WAITING', pendingHumanTaskId: GATE, orchestratorRunId: 'run-7' });
+      seedGate(id, GATE, { stageInstanceId: null, callbackId: 'cb-native' });
+      const gateKey = keyOf(`EXEC#${id}`, `HUMAN#${GATE}`);
+      // A question without options: the answer is free text.
+      procStore.get(gateKey).questions = JSON.stringify([
+        { text: 'Which plan do you want?', type: 'single', options: [] },
+      ]);
+      return { owner, projectId, id, gateKey };
+    };
+    const callbacks = () =>
+      lambdaMock
+        .commandCalls(SendDurableExecutionCallbackSuccessCommand)
+        .map((call) => call.args[0].input);
+    const expectStillPending = (gateKey, before) => {
+      expect(procStore.get(gateKey)).toEqual(before);
+      expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', answer: null });
+      expect(callbacks()).toHaveLength(0);
+    };
+
     // The answer to the question of a turn starts the next turn.
     describe('the answer to a question', () => {
-      const GATE = 'native-question';
-      const REPLY = { answers: [{ selectedOptions: [], freeText: 'Take the small plan.' }] };
-      // A native intent waiting at the question of a turn, as the loop leaves it.
-      const waiting = async () => {
-        const owner = `u-${randomUUID()}`;
-        const projectId = await seedV2Project(owner);
-        const { id } = JSON.parse((await createNative(owner, projectId)).body);
-        setStatus(id, { status: 'WAITING', pendingHumanTaskId: GATE, orchestratorRunId: 'run-7' });
-        seedGate(id, GATE, { stageInstanceId: null, callbackId: 'cb-native' });
-        const gateKey = keyOf(`EXEC#${id}`, `HUMAN#${GATE}`);
-        // A question without options: the answer is free text.
-        procStore.get(gateKey).questions = JSON.stringify([
-          { text: 'Which plan do you want?', type: 'single', options: [] },
-        ]);
-        return { owner, projectId, id, gateKey };
-      };
-      const callbacks = () =>
-        lambdaMock
-          .commandCalls(SendDurableExecutionCallbackSuccessCommand)
-          .map((call) => call.args[0].input);
-      const expectStillPending = (gateKey, before) => {
-        expect(procStore.get(gateKey)).toEqual(before);
-        expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', answer: null });
-        expect(callbacks()).toHaveLength(0);
-      };
-
       it('records a free-text answer with the member who gave it and completes the callback of the gate', async () => {
         const { owner, projectId, id, gateKey } = await waiting();
         const member = `u-${randomUUID()}`;
@@ -23027,6 +23035,766 @@ describe('native engine', () => {
         expect(JSON.parse(res.body).answer).toEqual(sent);
         expect(procStore.get(keyOf(`EXEC#${id}`, 'HUMAN#h1')).answer).toEqual(sent);
         expect(JSON.parse(Buffer.from(callbacks()[0].Result).toString())).toEqual({ answer: sent });
+      });
+    });
+
+    // Files can come with the answer: uploads for the gate, which the answer
+    // names. They are offered and taken for the run whose runtime said that
+    // it puts them into the workspace, as for a platform intent.
+    describe('the files that come with the answer to a question', () => {
+      const RUN = 'run-7';
+      const MIB = 1024 * 1024;
+      const PDF = { filename: 'design.pdf', mimeType: 'application/pdf', size: 42 };
+      const TWO = [
+        {
+          text: 'Q1. Which scene?',
+          type: 'single',
+          options: [
+            { label: 'A', description: 'Daytime skyline' },
+            { label: 'B', description: 'Night skyline' },
+          ],
+        },
+        { text: 'Q2. What is it called?', type: 'single', options: [] },
+      ];
+      const INVALID = {
+        error:
+          'The answer does not fit the questions: answer each of them with one of its options or with a reply',
+        code: 'native_answer_invalid',
+      };
+      // A native intent that waits at a question of the run on its row, as the
+      // loop leaves it: the gate names its run, and the row the run whose
+      // runtime takes files.
+      const waitingForFiles = async ({ questions } = {}) => {
+        const at = await waiting();
+        Object.assign(procStore.get(at.gateKey), {
+          orchestratorRunId: RUN,
+          ...(questions ? { questions: JSON.stringify(questions) } : {}),
+        });
+        setStatus(at.id, { gateAttachmentsRunId: RUN });
+        return at;
+      };
+      // A file the intent was created with.
+      const created = (intentId, attachmentId, size = 42) => ({
+        attachmentId,
+        filename: `${attachmentId}.pdf`,
+        mimeType: 'application/pdf',
+        size,
+        s3Key: `intent-attachments/committed/${intentId}/${attachmentId}.pdf`,
+        s3VersionId: `version-of-${attachmentId}`,
+        uploadedBy: 'u-uploader',
+        uploadedByName: 'Uma Uploader',
+        uploadedAt: new Date().toISOString(),
+      });
+      // An upload for the gate, as the S3 event leaves it on the row.
+      const committed = (intentId, attachmentId, over = {}) => ({
+        ...created(intentId, attachmentId),
+        humanTaskId: GATE,
+        questionIndex: null,
+        ...over,
+      });
+      const upload = (sub, projectId, intentId, body = {}) =>
+        request(sub, projectId, intentId, 'POST', '/attachments/upload', {
+          body: JSON.stringify({ humanTaskId: GATE, attachments: [PDF], ...body }),
+        });
+      const filesOf = (sub, projectId, intentId, queryStringParameters) =>
+        request(sub, projectId, intentId, 'GET', '/attachments', { queryStringParameters });
+      const remove = (sub, projectId, intentId, attachmentId) =>
+        request(sub, projectId, intentId, 'DELETE', `/attachments/${attachmentId}`, {
+          queryStringParameters: {
+            humanTaskId: GATE,
+            attachmentRevision: String(metaOf(intentId).attachmentRevision ?? 0),
+          },
+        });
+      // S3 holds what a browser sent for a reservation, and reports it.
+      const s3Takes = () => {
+        s3Mock
+          .on(HeadObjectCommand)
+          .resolves({ ContentType: 'application/pdf', ContentLength: 42, VersionId: 'staged' });
+        s3Mock.on(CopyObjectCommand).resolves({ VersionId: 'committed' });
+        s3Mock.on(DeleteObjectCommand).resolves({});
+      };
+      const arrived = (reserved) =>
+        handler({
+          source: 'aws.s3',
+          detail: {
+            bucket: { name: 'artifacts-test' },
+            object: { key: reserved.s3Key, 'version-id': 'staged' },
+          },
+        });
+      // What the loop is given for each callback that was completed.
+      const givenToTheLoop = () =>
+        callbacks().map((input) => JSON.parse(Buffer.from(input.Result).toString()));
+
+      it('reserves an upload for the whole answer and for one question, lists what arrived, and takes it with the answer', async () => {
+        const { owner, projectId, id, gateKey } = await waitingForFiles({ questions: TWO });
+        const member = `u-${randomUUID()}`;
+        await seedMembership(projectId, member, 'member');
+        s3Takes();
+        const detail = await request(owner, projectId, id, 'GET');
+        expect(JSON.parse(detail.body).intent.gateAttachmentsSupported).toBe(true);
+
+        const whole = await upload(member, projectId, id);
+        const second = await upload(owner, projectId, id, { questionIndex: 1 });
+
+        expect(whole.statusCode).toBe(200);
+        expect(second.statusCode).toBe(200);
+        const reserved = [whole, second].map((res) => JSON.parse(res.body).uploads[0]);
+        expect(metaOf(id).pendingAttachmentUploads).toEqual([
+          expect.objectContaining({
+            attachmentId: reserved[0].attachmentId,
+            filename: 'design.pdf',
+            humanTaskId: GATE,
+            orchestratorRunId: RUN,
+            questionIndex: null,
+            uploadedBy: member,
+          }),
+          expect.objectContaining({
+            attachmentId: reserved[1].attachmentId,
+            humanTaskId: GATE,
+            orchestratorRunId: RUN,
+            questionIndex: 1,
+            uploadedBy: owner,
+          }),
+        ]);
+        // A question the gate does not have takes none.
+        expect((await upload(owner, projectId, id, { questionIndex: 2 })).statusCode).toBe(400);
+        expect(metaOf(id).pendingAttachmentUploads).toHaveLength(2);
+
+        for (const entry of reserved) await arrived(entry);
+        const list = await filesOf(member, projectId, id, { humanTaskId: GATE });
+
+        expect(list.statusCode).toBe(200);
+        const listed = JSON.parse(list.body).attachments;
+        expect(listed).toEqual([
+          expect.objectContaining({
+            attachmentId: reserved[0].attachmentId,
+            filename: 'design.pdf',
+            humanTaskId: GATE,
+            questionIndex: null,
+            s3VersionId: 'committed',
+          }),
+          expect.objectContaining({
+            attachmentId: reserved[1].attachmentId,
+            humanTaskId: GATE,
+            questionIndex: 1,
+            s3VersionId: 'committed',
+          }),
+        ]);
+        expect(metaOf(id).pendingGateAttachments).toEqual(listed);
+        expect(metaOf(id).pendingAttachmentUploads).toEqual([]);
+
+        // The file of the second question is the whole answer to it.
+        const answer = { answers: [{ selectedOptions: [1] }, { selectedOptions: [] }] };
+        const res = await answerGate(member, projectId, id, GATE, {
+          answer,
+          attachmentIds: listed.map((file) => file.attachmentId),
+        });
+
+        expect(res.statusCode).toBe(200);
+        expect(procStore.get(gateKey)).toMatchObject({
+          status: 'answered',
+          answer,
+          attachments: listed,
+          answeredBy: member,
+        });
+        expect(metaOf(id).answerAttachments).toEqual(listed);
+        expect(metaOf(id).pendingGateAttachments).toEqual([]);
+        expect(givenToTheLoop()).toEqual([{ answer }]);
+      });
+
+      it('moves the files an answer names from the uploads of the gate to the inputs of the intent, and marks the others for deletion', async () => {
+        const { owner, projectId, id, gateKey } = await waitingForFiles();
+        const named = committed(id, 'named', { questionIndex: 0 });
+        const whole = committed(id, 'whole');
+        const left = committed(id, 'left');
+        setStatus(id, { pendingGateAttachments: [named, whole, left] });
+        const asked = structuredClone(procStore.get(gateKey));
+        const sent = {
+          answers: [{ selectedOptions: [], freeText: '  As in the files.\n', note: 'left out' }],
+        };
+
+        const list = await filesOf(owner, projectId, id, { humanTaskId: GATE });
+        expect(JSON.parse(list.body).attachments).toEqual([named, whole, left]);
+        const res = await answerGate(owner, projectId, id, GATE, {
+          answer: sent,
+          attachmentIds: ['named', 'whole'],
+        });
+
+        expect(res.statusCode).toBe(200);
+        // The gate keeps what was read of the answer with its files, and the
+        // files beside it.
+        const kept = storedNativeGateAnswer(asked, sent, [named, whole]);
+        expect(kept).toStrictEqual({
+          answers: [{ selectedOptions: [], freeText: 'As in the files.' }],
+        });
+        expect(JSON.parse(res.body)).toMatchObject({
+          status: 'answered',
+          answer: kept,
+          attachments: [named, whole],
+        });
+        const gate = procStore.get(gateKey);
+        expect(gate).toMatchObject({ status: 'answered', answeredBy: owner });
+        expect(gate.answer).toStrictEqual(kept);
+        expect(gate.attachments).toEqual([named, whole]);
+        const meta = metaOf(id);
+        expect(meta.answerAttachments).toEqual([named, whole]);
+        expect(meta.pendingGateAttachments).toEqual([]);
+        expect(meta.pendingAttachmentDeletions).toEqual([left]);
+        // One answer, one callback: the loop starts one turn from it.
+        expect(callbacks().map((input) => input.CallbackId)).toEqual(['cb-native']);
+        expect(givenToTheLoop()).toStrictEqual([{ answer: kept }]);
+      });
+
+      // The loop reads the row of the gate back and builds the reply of the
+      // next turn from it (shared/native-gate.js). Its own tests feed it rows
+      // that a fixture writes; this one feeds it the row this route wrote.
+      it('leaves a row from which the loop reads the reply of the turn, with the files of each question', async () => {
+        const { owner, projectId, id, gateKey } = await waitingForFiles({ questions: TWO });
+        const scene = committed(id, 'scene', { questionIndex: 0, filename: 'scene.png' });
+        const rules = committed(id, 'rules', { questionIndex: 1, filename: 'brand rules.pdf' });
+        const whole = committed(id, 'whole', { filename: 'notes.md' });
+        setStatus(id, { pendingGateAttachments: [scene, rules, whole] });
+
+        const res = await answerGate(owner, projectId, id, GATE, {
+          // A choice with a comment, and a question that its file answers.
+          answer: {
+            answers: [
+              { selectedOptions: [1], freeText: 'as in the picture' },
+              { selectedOptions: [] },
+            ],
+          },
+          attachmentIds: ['scene', 'rules', 'whole'],
+        });
+
+        expect(res.statusCode).toBe(200);
+        const row = procStore.get(gateKey);
+        const kept = answeredNativeGate(row);
+        expect(kept.attachments).toStrictEqual([
+          { filename: 'scene.png', questionIndex: 0 },
+          { filename: 'brand rules.pdf', questionIndex: 1 },
+          { filename: 'notes.md', questionIndex: null },
+        ]);
+        expect(nativeGateReply(readNativeGateAnswer(kept, kept.answer))).toBe(
+          [
+            `${JSON.parse(row.questions)[0].text}\nB — Night skyline\nas in the picture\nAttached file: scene.png`,
+            `${JSON.parse(row.questions)[1].text}\nAttached file: brand rules.pdf`,
+          ].join('\n\n'),
+        );
+      });
+
+      it.each([
+        ['for the whole answer', null],
+        ['for the question', 0],
+      ])(
+        'takes a file %s as the answer to the one question, and keeps an answer without a choice and without a text',
+        async (_label, questionIndex) => {
+          const { owner, projectId, id, gateKey } = await waitingForFiles();
+          const file = committed(id, 'sketch', { questionIndex });
+          setStatus(id, { pendingGateAttachments: [file] });
+          const answer = { answers: [{ selectedOptions: [], freeText: '  ' }] };
+
+          // Without the file it is no answer.
+          const without = await answerGate(owner, projectId, id, GATE, { answer });
+          expect(without.statusCode).toBe(400);
+          expect(JSON.parse(without.body)).toEqual(INVALID);
+          const res = await answerGate(owner, projectId, id, GATE, {
+            answer,
+            attachmentIds: ['sketch'],
+          });
+
+          expect(res.statusCode).toBe(200);
+          const kept = { answers: [{ selectedOptions: [] }] };
+          expect(JSON.parse(res.body).answer).toStrictEqual(kept);
+          expect(procStore.get(gateKey)).toMatchObject({ status: 'answered', attachments: [file] });
+          expect(procStore.get(gateKey).answer).toStrictEqual(kept);
+          expect(metaOf(id).answerAttachments).toEqual([file]);
+          expect(metaOf(id).pendingGateAttachments).toEqual([]);
+          expect(givenToTheLoop()).toStrictEqual([{ answer: kept }]);
+        },
+      );
+
+      it.each([
+        ['a file for the whole answer', null],
+        ['a file of another question', 0],
+      ])(
+        'takes no answer that leaves one of several questions with %s and nothing of its own',
+        async (_label, questionIndex) => {
+          const { owner, projectId, id, gateKey } = await waitingForFiles({ questions: TWO });
+          const file = committed(id, 'sketch', { questionIndex });
+          const own = committed(id, 'name', { questionIndex: 1 });
+          setStatus(id, { pendingGateAttachments: [file, own] });
+          const before = structuredClone(procStore.get(gateKey));
+          const row = structuredClone(metaOf(id));
+          const answer = { answers: [{ selectedOptions: [0] }, { selectedOptions: [] }] };
+
+          const res = await answerGate(owner, projectId, id, GATE, {
+            answer,
+            attachmentIds: ['sketch'],
+          });
+
+          expect(res.statusCode).toBe(400);
+          expect(JSON.parse(res.body)).toEqual(INVALID);
+          expectStillPending(gateKey, before);
+          // The files stay with the gate.
+          expect(metaOf(id)).toEqual(row);
+
+          // With a file of its own the same answer is taken.
+          const taken = await answerGate(owner, projectId, id, GATE, {
+            answer,
+            attachmentIds: ['sketch', 'name'],
+          });
+          expect(taken.statusCode).toBe(200);
+          expect(procStore.get(gateKey).answer).toStrictEqual(answer);
+          expect(metaOf(id).answerAttachments).toEqual([file, own]);
+          expect(callbacks()).toHaveLength(1);
+        },
+      );
+
+      it.each([
+        ['no run', undefined],
+        ['no run, written as null', null],
+        ['another run', 'run-6'],
+      ])(
+        'offers and takes no file while support is recorded for %s, and still takes an answer in words',
+        async (_label, recorded) => {
+          const { owner, projectId, id, gateKey } = await waitingForFiles();
+          if (recorded === undefined) delete metaOf(id).gateAttachmentsRunId;
+          else setStatus(id, { gateAttachmentsRunId: recorded });
+          setStatus(id, { pendingGateAttachments: [committed(id, 'sketch')] });
+          const before = structuredClone(procStore.get(gateKey));
+          const row = structuredClone(metaOf(id));
+
+          const reserved = await upload(owner, projectId, id);
+          const res = await answerGate(owner, projectId, id, GATE, {
+            answer: REPLY,
+            attachmentIds: ['sketch'],
+          });
+
+          expect(reserved.statusCode).toBe(409);
+          expect(JSON.parse(reserved.body).code).toBe('gate_attachments_unsupported');
+          expect(res.statusCode).toBe(409);
+          expect(JSON.parse(res.body).code).toBe('gate_attachments_unsupported');
+          expectStillPending(gateKey, before);
+          expect(metaOf(id)).toEqual(row);
+          const detail = await request(owner, projectId, id, 'GET');
+          expect(JSON.parse(detail.body).intent.gateAttachmentsSupported).toBe(false);
+
+          const words = await answerGate(owner, projectId, id, GATE, { answer: REPLY });
+          expect(words.statusCode).toBe(200);
+          expect(procStore.get(gateKey)).toMatchObject({ status: 'answered', answer: REPLY });
+          expect(metaOf(id).answerAttachments ?? []).toEqual([]);
+          expect(givenToTheLoop()).toEqual([{ answer: REPLY }]);
+        },
+      );
+
+      it('lets neither a viewer, a non-member nor a member of another space reserve an upload for the gate', async () => {
+        const { owner, projectId, id } = await waitingForFiles();
+        const viewer = `u-${randomUUID()}`;
+        await seedMembership(projectId, viewer, 'viewer');
+        const elsewhere = `u-${randomUUID()}`;
+        const otherProjectId = await seedV2Project(elsewhere);
+        const before = structuredClone([...procStore]);
+
+        const asViewer = await upload(viewer, projectId, id);
+        expect(asViewer.statusCode).toBe(403);
+        expect(JSON.parse(asViewer.body).code).toBe('SPACE_WRITE_FORBIDDEN');
+        for (const sub of [`stranger-${randomUUID()}`, elsewhere]) {
+          const res = await upload(sub, projectId, id);
+          expect(res.statusCode).toBe(403);
+          expect(JSON.parse(res.body)).toEqual({ error: 'Not a project member' });
+        }
+        // In the space of that member the intent is not found.
+        const there = await upload(elsewhere, otherProjectId, id);
+        expect(there.statusCode).toBe(404);
+        expect(JSON.parse(there.body)).toEqual({ error: 'Intent not found' });
+        expect([...procStore]).toEqual(before);
+
+        // The same request from the owner reserves it.
+        expect((await upload(owner, projectId, id)).statusCode).toBe(200);
+        expect(metaOf(id).pendingAttachmentUploads).toHaveLength(1);
+      });
+
+      it('lets neither a viewer, a non-member nor a member of another space remove a file of the gate', async () => {
+        const { projectId, id } = await waitingForFiles();
+        const viewer = `u-${randomUUID()}`;
+        await seedMembership(projectId, viewer, 'viewer');
+        const member = `u-${randomUUID()}`;
+        await seedMembership(projectId, member, 'member');
+        const elsewhere = `u-${randomUUID()}`;
+        const otherProjectId = await seedV2Project(elsewhere);
+        const file = committed(id, 'sketch');
+        setStatus(id, { pendingGateAttachments: [file] });
+        const before = structuredClone([...procStore]);
+
+        const asViewer = await remove(viewer, projectId, id, 'sketch');
+        expect(asViewer.statusCode).toBe(403);
+        expect(JSON.parse(asViewer.body).code).toBe('SPACE_WRITE_FORBIDDEN');
+        for (const sub of [`stranger-${randomUUID()}`, elsewhere]) {
+          const res = await remove(sub, projectId, id, 'sketch');
+          expect(res.statusCode).toBe(403);
+          expect(JSON.parse(res.body)).toEqual({ error: 'Not a project member' });
+        }
+        const there = await remove(elsewhere, otherProjectId, id, 'sketch');
+        expect(there.statusCode).toBe(404);
+        expect(JSON.parse(there.body)).toEqual({ error: 'Intent not found' });
+        expect([...procStore]).toEqual(before);
+        expect(s3Mock.commandCalls(ListObjectVersionsCommand)).toHaveLength(0);
+
+        // The same request from a member removes it.
+        const res = await remove(member, projectId, id, 'sketch');
+        expect(res.statusCode).toBe(200);
+        expect(metaOf(id).pendingGateAttachments).toEqual([]);
+        expect(s3Mock.commandCalls(ListObjectVersionsCommand)[0].args[0].input).toMatchObject({
+          Prefix: file.s3Key,
+        });
+      });
+
+      // The limits are those of the intent: what it was created with, what
+      // its answers brought, what waits at its gates and what is reserved.
+      describe('within the limits of the intent', () => {
+        // An intent with files from each place, at a gate that waits.
+        const filled = async (sizes) => {
+          const at = await waitingForFiles();
+          seedGate(at.id, 'native-earlier', { status: 'answered', stageInstanceId: null });
+          procStore.get(keyOf(`EXEC#${at.id}`, 'HUMAN#native-earlier')).orchestratorRunId = RUN;
+          const files = (name, over) =>
+            sizes[name].map((size, index) =>
+              over
+                ? committed(at.id, `${name}-${index}`, { size, ...over })
+                : created(at.id, `${name}-${index}`, size),
+            );
+          setStatus(at.id, {
+            attachments: files('created'),
+            answerAttachments: files('answered', { humanTaskId: 'native-earlier' }),
+            pendingGateAttachments: files('uploaded', {}),
+          });
+          return at;
+        };
+        const ones = (length) => Array.from({ length }, () => 1);
+
+        it('refuses the 51st file, counted with what the intent was created with and what its answers brought', async () => {
+          const { owner, projectId, id } = await filled({
+            created: ones(30),
+            answered: ones(10),
+            uploaded: ones(9),
+          });
+          const before = structuredClone(metaOf(id));
+
+          // 49 files are there: two more are one too many.
+          const two = await upload(owner, projectId, id, {
+            attachments: [PDF, { ...PDF, filename: 'second.pdf' }],
+          });
+
+          expect(two.statusCode).toBe(400);
+          expect(JSON.parse(two.body).error).toBe('Maximum 50 attachments per intent');
+          expect(metaOf(id)).toEqual(before);
+          // The 50th is reserved, and counts from then on.
+          expect((await upload(owner, projectId, id)).statusCode).toBe(200);
+          const next = await upload(owner, projectId, id);
+          expect(next.statusCode).toBe(400);
+          expect(JSON.parse(next.body).error).toBe('Maximum 50 attachments per intent');
+          expect(metaOf(id).pendingAttachmentUploads).toHaveLength(1);
+        });
+
+        it('refuses the byte that takes the files of the intent over 25 MB in total', async () => {
+          const { owner, projectId, id } = await filled({
+            created: [5 * MIB, 5 * MIB],
+            answered: [5 * MIB, 5 * MIB],
+            uploaded: [5 * MIB - 42],
+          });
+          const before = structuredClone(metaOf(id));
+
+          const over = await upload(owner, projectId, id, { attachments: [{ ...PDF, size: 43 }] });
+
+          expect(over.statusCode).toBe(400);
+          expect(JSON.parse(over.body).error).toBe('Attachments cannot exceed 25 MB in total');
+          expect(metaOf(id)).toEqual(before);
+          // One byte less fills the 25 MB to the byte.
+          expect((await upload(owner, projectId, id)).statusCode).toBe(200);
+        });
+
+        it.each([
+          [
+            'a format that is not taken',
+            { filename: 'tool.exe', mimeType: 'application/octet-stream', size: 42 },
+            'Unsupported attachment type for "tool.exe"',
+          ],
+          [
+            'a file over 5 MB',
+            { ...PDF, size: 5 * MIB + 1 },
+            'Attachment "design.pdf" must be between 1 byte and 5 MB',
+          ],
+        ])('reserves no upload for %s', async (_label, descriptor, error) => {
+          const { owner, projectId, id } = await waitingForFiles();
+          const before = structuredClone(metaOf(id));
+
+          const res = await upload(owner, projectId, id, { attachments: [descriptor] });
+
+          expect(res.statusCode).toBe(400);
+          expect(JSON.parse(res.body).error).toBe(error);
+          expect(metaOf(id)).toEqual(before);
+          // 5 MB to the byte is taken.
+          const full = await upload(owner, projectId, id, {
+            attachments: [{ ...PDF, size: 5 * MIB }],
+          });
+          expect(full.statusCode).toBe(200);
+        });
+      });
+
+      it('takes the same answer with its files once', async () => {
+        const { owner, projectId, id, gateKey } = await waitingForFiles();
+        const file = committed(id, 'sketch');
+        setStatus(id, { pendingGateAttachments: [file] });
+        const body = { answer: REPLY, attachmentIds: ['sketch'] };
+
+        expect((await answerGate(owner, projectId, id, GATE, body)).statusCode).toBe(200);
+        const answered = structuredClone(procStore.get(gateKey));
+        const row = structuredClone(metaOf(id));
+        const again = await answerGate(owner, projectId, id, GATE, body);
+
+        expect(again.statusCode).toBe(409);
+        expect(procStore.get(gateKey)).toEqual(answered);
+        expect(metaOf(id)).toEqual(row);
+        expect(metaOf(id).answerAttachments).toEqual([file]);
+        expect(procStore.get(gateKey).attachments).toEqual([file]);
+        expect(callbacks()).toHaveLength(1);
+        // Without the files it is still an answer to a gate that has one.
+        const words = await answerGate(owner, projectId, id, GATE, { answer: REPLY });
+        expect(words.statusCode).toBe(409);
+        expect(JSON.parse(words.body)).toEqual({ error: 'Gate already answered or not pending' });
+        expect(metaOf(id)).toEqual(row);
+        expect(callbacks()).toHaveLength(1);
+      });
+
+      it('takes no answer with files while native execution is switched off, and moves none of them', async () => {
+        const { owner, projectId, id, gateKey } = await waitingForFiles();
+        const file = committed(id, 'sketch');
+        setStatus(id, { pendingGateAttachments: [file] });
+        const before = structuredClone(procStore.get(gateKey));
+        const row = structuredClone(metaOf(id));
+        const body = { answer: REPLY, attachmentIds: ['sketch'] };
+        setNativeFlag('disabled');
+
+        const res = await answerGate(owner, projectId, id, GATE, body);
+
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body)).toEqual({
+          error: 'Native execution is disabled',
+          code: 'native_execution_disabled',
+        });
+        expectStillPending(gateKey, before);
+        expect(metaOf(id)).toEqual(row);
+
+        // The files wait with the gate: switched on again, the same answer takes them.
+        setNativeFlag('enabled');
+        expect((await answerGate(owner, projectId, id, GATE, body)).statusCode).toBe(200);
+        expect(metaOf(id).answerAttachments).toEqual([file]);
+        expect(callbacks()).toHaveLength(1);
+      });
+
+      it('takes no note to the agent beside an answer with files, and leaves the files with the gate', async () => {
+        const { owner, projectId, id, gateKey } = await waitingForFiles();
+        setStatus(id, { pendingGateAttachments: [committed(id, 'sketch')] });
+        const before = structuredClone(procStore.get(gateKey));
+        const row = structuredClone(metaOf(id));
+
+        const res = await answerGate(owner, projectId, id, GATE, {
+          answer: REPLY,
+          attachmentIds: ['sketch'],
+          steering: 'Use the other repository.',
+        });
+
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body)).toEqual({
+          error: 'A note to the agent is not supported for a native intent',
+          code: 'not_supported_for_native',
+        });
+        expectStillPending(gateKey, before);
+        expect(metaOf(id)).toEqual(row);
+        expect(
+          [...procStore.values()].filter(
+            (entry) => entry.pk === `EXEC#${id}` && String(entry.sk).startsWith('STEER#'),
+          ),
+        ).toEqual([]);
+      });
+
+      // One request after another, each with one obstacle less: what an answer
+      // with files is refused for shows the order in which the route looks.
+      it('looks at what stands against an answer with files in one order, and moves nothing until all of it is cleared', async () => {
+        const { owner, projectId, id, gateKey } = await waitingForFiles({ questions: TWO });
+        const file = committed(id, 'sketch');
+        setStatus(id, { pendingGateAttachments: [file], gateAttachmentsRunId: null });
+        setNativeFlag('disabled');
+        const before = structuredClone(procStore.get(gateKey));
+        // The second question has no choice, no text and no file of its own.
+        const answers = [{ selectedOptions: [0] }, { selectedOptions: [] }];
+        const OBSTACLES = [
+          {
+            refusal: [409, 'native_execution_disabled'],
+            clear: () => {
+              setNativeFlag('enabled');
+            },
+          },
+          { refusal: [409, 'not_supported_for_native'], clear: () => ({ steering: undefined }) },
+          { refusal: [400, 'invalid_gate_status'], clear: () => ({ status: 'answered' }) },
+          {
+            refusal: [400, 'Invalid attachment IDs'],
+            clear: () => ({ attachmentIds: ['not-there'] }),
+          },
+          {
+            refusal: [409, 'Attachment is unavailable or has not finished uploading'],
+            clear: () => ({ attachmentIds: ['sketch'] }),
+          },
+          {
+            refusal: [409, 'gate_attachments_unsupported'],
+            clear: () => {
+              setStatus(id, { gateAttachmentsRunId: RUN });
+            },
+          },
+          {
+            refusal: [400, 'native_answer_invalid'],
+            clear: () => ({
+              answer: { answers: [answers[0], { selectedOptions: [], freeText: 'Skyline Flap' }] },
+            }),
+          },
+        ];
+        let sent = {
+          answer: { answers },
+          steering: 'Use the other repository.',
+          status: 'approved',
+          attachmentIds: ['sketch', 'sketch'],
+        };
+
+        const refusals = [];
+        for (const obstacle of OBSTACLES) {
+          const row = structuredClone(metaOf(id));
+          const res = await answerGate(owner, projectId, id, GATE, sent);
+          const body = JSON.parse(res.body);
+          refusals.push([res.statusCode, body.code ?? body.error]);
+          expectStillPending(gateKey, before);
+          expect(metaOf(id)).toEqual(row);
+          sent = { ...sent, ...obstacle.clear() };
+        }
+
+        expect(refusals).toEqual(OBSTACLES.map((obstacle) => obstacle.refusal));
+        // Nothing is left in the way.
+        const res = await answerGate(owner, projectId, id, GATE, sent);
+        expect(res.statusCode).toBe(200);
+        expect(metaOf(id).answerAttachments).toEqual([file]);
+        expect(callbacks()).toHaveLength(1);
+      });
+
+      // A resume starts a new run, which carries the same conversation on in
+      // the same workspace: the files of the answers before it stay inputs of
+      // the intent. The loop of the resume names its run on the row and
+      // records what its runtime takes; the test writes what it leaves.
+      it('keeps the files of an answer as inputs of the intent under the run of a resume, and counts them', async () => {
+        const { owner, projectId, id } = await waitingForFiles();
+        // 25 MB less the 42 bytes of one more upload.
+        const files = [0, 1, 2, 3, 4].map((index) =>
+          committed(id, `earlier-${index}`, { size: index === 4 ? 5 * MIB - 42 : 5 * MIB }),
+        );
+        setStatus(id, { pendingGateAttachments: files });
+        const answered = await answerGate(owner, projectId, id, GATE, {
+          answer: REPLY,
+          attachmentIds: files.map((file) => file.attachmentId),
+        });
+        expect(answered.statusCode).toBe(200);
+        expect(metaOf(id).answerAttachments).toEqual(files);
+
+        // The run fails, a member resumes, and a turn of the new run asks.
+        const NEXT = 'native-question-of-the-resume';
+        setStatus(id, {
+          status: 'WAITING',
+          orchestratorRunId: 'run-8',
+          gateAttachmentsRunId: 'run-8',
+          pendingHumanTaskId: NEXT,
+        });
+        seedGate(id, NEXT, { stageInstanceId: null, callbackId: 'cb-resumed' });
+        const nextKey = keyOf(`EXEC#${id}`, `HUMAN#${NEXT}`);
+        Object.assign(procStore.get(nextKey), {
+          orchestratorRunId: 'run-8',
+          questions: JSON.stringify([{ text: 'And now?', type: 'single', options: [] }]),
+        });
+        s3Takes();
+
+        // They are inputs of the intent, and can be downloaded.
+        const detail = JSON.parse((await request(owner, projectId, id, 'GET')).body);
+        expect(detail.intent.gateAttachmentsSupported).toBe(true);
+        expect(detail.intent.attachments).toEqual(files);
+        const inputs = await filesOf(owner, projectId, id);
+        expect(JSON.parse(inputs.body).attachments).toEqual(files);
+        const download = await filesOf(owner, projectId, id, { download: 'earlier-0' });
+        expect(download.statusCode).toBe(200);
+        expect(new URL(JSON.parse(download.body).url).searchParams.get('versionId')).toBe(
+          'version-of-earlier-0',
+        );
+
+        // An upload for the gate of the new run leaves them where they are.
+        const reserved = await upload(owner, projectId, id, { humanTaskId: NEXT });
+        expect(reserved.statusCode).toBe(200);
+        expect(metaOf(id).answerAttachments).toEqual(files);
+        // So does the S3 event of that upload.
+        await arrived(JSON.parse(reserved.body).uploads[0]);
+        expect(metaOf(id).answerAttachments).toEqual(files);
+        const [fresh] = metaOf(id).pendingGateAttachments;
+        expect(fresh).toMatchObject({ humanTaskId: NEXT, size: 42, s3VersionId: 'committed' });
+
+        // They count: with them the intent holds 25 MB, and takes no byte more.
+        const over = await upload(owner, projectId, id, {
+          humanTaskId: NEXT,
+          attachments: [{ ...PDF, size: 1 }],
+        });
+        expect(over.statusCode).toBe(400);
+        expect(JSON.parse(over.body).error).toBe('Attachments cannot exceed 25 MB in total');
+
+        // And the answer of the new run adds its file to them.
+        const next = await answerGate(owner, projectId, id, NEXT, {
+          answer: { answers: [{ selectedOptions: [] }] },
+          attachmentIds: [fresh.attachmentId],
+        });
+        expect(next.statusCode).toBe(200);
+        expect(metaOf(id).answerAttachments).toEqual([...files, fresh]);
+        expect(procStore.get(nextKey).attachments).toEqual([fresh]);
+        expect(callbacks().map((input) => input.CallbackId)).toEqual(['cb-native', 'cb-resumed']);
+      });
+
+      it('shows an answered gate with its files on the page of the intent, and lets a viewer download one', async () => {
+        const { owner, projectId, id } = await waitingForFiles();
+        const viewer = `u-${randomUUID()}`;
+        await seedMembership(projectId, viewer, 'viewer');
+        const otherProjectId = await seedV2Project(owner);
+        const files = [committed(id, 'sketch', { questionIndex: 0 }), committed(id, 'notes')];
+        setStatus(id, { pendingGateAttachments: files });
+        const answered = await answerGate(owner, projectId, id, GATE, {
+          answer: REPLY,
+          attachmentIds: ['sketch', 'notes'],
+        });
+        expect(answered.statusCode).toBe(200);
+
+        const res = await request(viewer, projectId, id, 'GET');
+
+        expect(res.statusCode).toBe(200);
+        const { gates, intent } = JSON.parse(res.body);
+        expect(gates.find((gate) => gate.humanTaskId === GATE)).toMatchObject({
+          kind: 'question',
+          status: 'answered',
+          answer: REPLY,
+          attachments: files,
+        });
+        expect(intent.attachments).toEqual(files);
+        const download = await filesOf(viewer, projectId, id, { download: 'notes' });
+        expect(download.statusCode).toBe(200);
+        const url = new URL(JSON.parse(download.body).url);
+        expect(decodeURIComponent(url.pathname)).toContain(files[1].s3Key);
+        expect(url.searchParams.get('versionId')).toBe('version-of-notes');
+        // Nobody outside the space, and nobody through another space.
+        const stranger = await filesOf(`stranger-${randomUUID()}`, projectId, id, {
+          download: 'notes',
+        });
+        expect(stranger.statusCode).toBe(403);
+        const there = await filesOf(owner, otherProjectId, id, { download: 'notes' });
+        expect(there.statusCode).toBe(404);
       });
     });
 

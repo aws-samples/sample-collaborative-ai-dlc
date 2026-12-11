@@ -593,6 +593,8 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
         repos: ['acme/api', 'acme/web'].map((repo) => ({ repo, startCommit: heads[repo] })),
         reused: false,
         methodology: { ...installed, reused: false },
+        // This runtime places the files of an answer before its turn.
+        gateAttachments: true,
       },
       `prepare of ${intentId}: ${JSON.stringify(first)}`,
     );

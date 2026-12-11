@@ -297,6 +297,11 @@ export const awaitEngineGate = async (
     // What the agent said when it asked, where the questions hold the
     // questions alone. Only the loop of a native intent passes it.
     message = null,
+    // What the caller reads of the answered gate, where that is a part of
+    // the row: the step that reads the gate back then holds this part and the
+    // status, and not the whole row, since its result is bounded. Only the
+    // loop of a native intent passes it; every other gate is read whole.
+    keep = null,
   },
 ) => {
   const { store, broadcast, ids, runId } = toolkit;
@@ -457,7 +462,7 @@ export const awaitEngineGate = async (
         logger: ctxArg.logger,
       });
     }
-    return current;
+    return current && keep ? { status: current.status, ...keep(current) } : current;
   });
   if (!gate || gate.status === 'superseded') return { superseded: true };
   const unparked = await ctxArg.step(`gate-unpark-${name}`, () =>
