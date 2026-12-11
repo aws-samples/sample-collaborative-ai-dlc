@@ -591,6 +591,9 @@ export const runParallelSection = async (segment, toolkit) => {
     tierModels = null,
     prStrategy = 'intent-pr',
     unitPrProvider = null,
+    // ({ branch, expectedHeads }) → per-repository results; null unless the
+    // run's load-meta pinned integratedUnitBranchCleanup (cleanUpUnitBranch).
+    deleteUnitBranch = null,
     applicationUrl,
     runId = null,
     completionPolicyVersion = 1,
@@ -1010,6 +1013,66 @@ export const runParallelSection = async (segment, toolkit) => {
       ),
     );
 
+  // Once a unit is MERGED its work is on the intent branch, so its unit branch
+  // is deleted from every repository (shared/intent-branch-cleanup.js). Only
+  // histories whose load-meta pinned integratedUnitBranchCleanup take this
+  // step. Best-effort: a kept branch or a failure never fails the lane, and a
+  // revision re-creates the branch from the intent branch (init-lane).
+  // A unit in `heldBranchCleanup` (the walking skeleton while its gate is
+  // open) keeps its branch for the reviewer; the gate deletes it on approval.
+  const heldBranchCleanup = new Set();
+  const withBranchCleanupLock = makeMergeLock();
+  const cleanUpUnitBranch = async (laneCtx, slug, unitBranch, rTag, expectedHeads = {}) => {
+    if (typeof deleteUnitBranch !== 'function' || heldBranchCleanup.has(slug)) return;
+    const deletedFrom = await laneCtx.step(`unit-branch-cleanup-${sk}-${slug}${rTag}`, () =>
+      // One cleanup at a time: they share the run's cleanup lease.
+      withBranchCleanupLock(async () => {
+        let results;
+        try {
+          results = await deleteUnitBranch({
+            branch: unitBranch,
+            expectedHeads:
+              typeof expectedHeads === 'function' ? await expectedHeads() : expectedHeads,
+          });
+        } catch (error) {
+          ctx.logger?.error?.('unit branch cleanup failed', { slug, error: error?.message });
+          return [];
+        }
+        // null: the run lost the execution, so nothing was deleted and the
+        // new run's records are not touched.
+        if (!results) return [];
+        // A branch already gone counts as deleted, so a retried step (after
+        // its first attempt deleted the branch) still records it. A revision
+        // clears the list when its lane starts (unit-run).
+        const repos = results.filter((r) => r.absent).map((r) => r.repoId);
+        try {
+          await store.updateUnitState({
+            executionId,
+            sectionIndex: segment.index,
+            slug,
+            state: 'MERGED',
+            fromStates: ['MERGED'],
+            ...(runId ? { ifOrchestratorRunId: runId } : {}),
+            fields: { branchDeletedFrom: repos },
+          });
+        } catch (error) {
+          ctx.logger?.error?.('unit branch cleanup record failed', { slug, error: error?.message });
+        }
+        return results.filter((r) => r.deleted.length).map((r) => r.repoId);
+      }),
+    );
+    if (deletedFrom.length)
+      await emitEvent(
+        laneCtx,
+        `unit-branch-cleanup-event-${sk}-${slug}${rTag}`,
+        'v2.unit.branch_deleted',
+        `Deleted ${unitBranch} from ${deletedFrom.length} ${
+          deletedFrom.length === 1 ? 'repository' : 'repositories'
+        }: its work is on ${intentBranch}`,
+        { unitSlug: slug, sectionIndex: segment.index, state: 'MERGED' },
+      );
+  };
+
   const integrateUnitPullRequests = async ({
     laneCtx,
     slug,
@@ -1051,6 +1114,7 @@ export const runParallelSection = async (segment, toolkit) => {
           },
         });
       });
+      await cleanUpUnitBranch(laneCtx, slug, unitBranch, rTag);
       return { slug, state: 'MERGED' };
     }
 
@@ -1775,6 +1839,15 @@ export const runParallelSection = async (segment, toolkit) => {
             `Unit ${slug} integrated into ${intentBranch} in every changed repository`,
             { unitSlug: slug, sectionIndex: segment.index, state: 'MERGED' },
           );
+          // A squash or rebase merge delivers the accepted head without putting
+          // it on the intent branch; mergedUnitPrDelivered confirmed it above.
+          await cleanUpUnitBranch(
+            laneCtx,
+            slug,
+            unitBranch,
+            rTag,
+            Object.fromEntries(merged.map(({ row, status }) => [row.repository, status.headSha])),
+          );
           return { slug, state: 'MERGED' };
         }
         if (moved) {
@@ -2000,7 +2073,13 @@ export const runParallelSection = async (segment, toolkit) => {
                 : revive
                   ? ['MERGED', 'FAILED', 'BLOCKED', 'PENDING', 'READY']
                   : ['PENDING', 'READY'],
-            fields: { branch: unitBranch, sessionId: laneSession, startedAt: true },
+            fields: {
+              branch: unitBranch,
+              sessionId: laneSession,
+              startedAt: true,
+              // A revision re-creates the branch an earlier cleanup deleted.
+              ...(revive ? { branchDeletedFrom: [] } : {}),
+            },
           });
         } catch {
           /* lost CAS tolerated: STAGE rows are the execution truth */
@@ -2399,6 +2478,7 @@ export const runParallelSection = async (segment, toolkit) => {
       // Free the lane's warm microVM — the persistent mount survives for a
       // later retry; compute does not linger after the merge.
       await laneCtx.step(`lane-release-${sk}-${slug}${rTag}`, () => stopSession(laneSession));
+      await cleanUpUnitBranch(laneCtx, slug, unitBranch, rTag);
       return { slug, state: 'MERGED' };
     } catch (err) {
       // Defensive: lane bodies must never throw (a rejected lane promise
@@ -2807,6 +2887,9 @@ export const runParallelSection = async (segment, toolkit) => {
   const skeletonAlreadyApproved =
     laneState.get(skeleton) === 'MERGED' &&
     CONSTRUCTION_AUTONOMY_MODES.includes(unitPlan.autonomyMode);
+  // The skeleton gate's reviewer looks at the skeleton's own branch, so it is
+  // only deleted once the gate is approved (below).
+  if (!skeletonCeremonyOff && !skeletonAlreadyApproved) heldBranchCleanup.add(skeleton);
   if (skeletonCeremonyOff) {
     await emitEvent(
       ctx,
@@ -2864,6 +2947,27 @@ export const runParallelSection = async (segment, toolkit) => {
         await publishCheckpoint(
           `checkpoint-section-${segment.index}-skeleton${revision ? `-v${revision}` : ''}`,
         );
+        if (heldBranchCleanup.delete(skeleton))
+          await cleanUpUnitBranch(
+            ctx,
+            skeleton,
+            unitBranchFor(intentBranch, segment.index, skeleton),
+            `-skeleton-approved${revision ? `-v${revision}` : ''}`,
+            // A squash-merged unit PR's delivered head, recorded at integration.
+            async () =>
+              usesUnitPrs
+                ? Object.fromEntries(
+                    (
+                      await store.listUnitPrs(executionId, {
+                        sectionIndex: segment.index,
+                        slug: skeleton,
+                      })
+                    )
+                      .filter((row) => row.state === 'MERGED' && row.headSha)
+                      .map((row) => [row.repository, row.headSha]),
+                  )
+                : {},
+          );
         break;
       }
       revision += 1;

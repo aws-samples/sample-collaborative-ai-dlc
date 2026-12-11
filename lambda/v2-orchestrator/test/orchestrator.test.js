@@ -194,6 +194,9 @@ beforeEach(() => {
       listUnits: vi.fn(async () => []),
       updateUnitPlanDecisions: vi.fn(async () => ({})),
       getUnit: vi.fn(async () => null),
+      claimUnitBranchCleanup: vi.fn(async () => '2026-01-01T00:05:00.000Z'),
+      holdUnitBranchCleanup: vi.fn(async () => true),
+      releaseUnitBranchCleanup: vi.fn(async () => true),
     },
     loadPlan: vi.fn(async () => ({
       valid: true,
@@ -2327,6 +2330,187 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     expect(deps.store.addPendingGrantRetirements).not.toHaveBeenCalled();
   });
 
+  it('deletes each unit branch once the engine has merged it, after releasing the lane', async () => {
+    deps.deleteIntegratedBranches = vi.fn(async ({ branch }) => [
+      { repoId: 'owner/repo', deleted: [branch], kept: [], absent: true },
+    ]);
+    expect((await start()).ok).toBe(true);
+    // Each cleanup runs inside the run's lease, which it releases.
+    expect(deps.store.claimUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.store.releaseUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.store.claimUnitBranchCleanup.mock.calls[0][0]).toMatchObject({
+      executionId: 'i1',
+      runId: expect.any(String),
+    });
+    expect(deps.store.releaseUnitBranchCleanup.mock.calls[0][0]).toMatchObject({
+      leaseUntil: '2026-01-01T00:05:00.000Z',
+    });
+    expect(deps.deleteIntegratedBranches.mock.calls.map(([args]) => args)).toEqual(
+      ['auth', 'billing'].map((slug) => ({
+        projectId: 'p1',
+        executionId: 'i1',
+        repos: ['owner/repo'],
+        gitProvider: 'github',
+        repoProviders: null,
+        branch: `aidlc/i1--s1-unit-${slug}`,
+        intentBranch: 'aidlc/i1',
+        expectedHeads: {},
+        until: Date.parse('2026-01-01T00:05:00.000Z'),
+      })),
+    );
+    const authRelease = deps.stopSession.mock.calls.findIndex(
+      ([session]) => session === 'aidlc-intent-i1-s1-auth'.padEnd(33, '0'),
+    );
+    expect(deps.deleteIntegratedBranches.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deps.stopSession.mock.invocationCallOrder[authRelease],
+    );
+    expect(unitStates).toContainEqual({
+      executionId: 'i1',
+      sectionIndex: 1,
+      slug: 'auth',
+      state: 'MERGED',
+      fromStates: ['MERGED'],
+      ifOrchestratorRunId: expect.any(String),
+      fields: { branchDeletedFrom: ['owner/repo'] },
+    });
+    expect(deps.store.appendEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'v2.unit.branch_deleted',
+        summary: 'Deleted aidlc/i1--s1-unit-auth from 1 repository: its work is on aidlc/i1',
+      }),
+    );
+  });
+
+  it("keeps the walking skeleton's branch until its gate is approved", async () => {
+    deps.deleteIntegratedBranches = vi.fn(async () => []);
+    expect((await start()).ok).toBe(true);
+    // The skeleton gate's prompt names the skeleton's branch, so the branch
+    // goes only once the gate's answer has been read.
+    const gate = deps.store.getHumanTask.mock.calls.findIndex(([, humanTaskId]) =>
+      String(humanTaskId).startsWith('eg-skeleton-s1-'),
+    );
+    expect(gate).toBeGreaterThan(-1);
+    const authCleanup = deps.deleteIntegratedBranches.mock.calls.findIndex(
+      ([args]) => args.branch === 'aidlc/i1--s1-unit-auth',
+    );
+    expect(deps.deleteIntegratedBranches).toHaveBeenCalledTimes(2);
+    expect(deps.deleteIntegratedBranches.mock.invocationCallOrder[authCleanup]).toBeGreaterThan(
+      deps.store.getHumanTask.mock.invocationCallOrder[gate],
+    );
+  });
+
+  it('clears the deleted list and notes nothing when every unit branch was kept', async () => {
+    deps.deleteIntegratedBranches = vi.fn(async ({ branch }) => [
+      {
+        repoId: 'owner/repo',
+        deleted: [],
+        kept: [{ branch, reason: 'delete_failed', status: 403 }],
+        absent: false,
+      },
+    ]);
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches).toHaveBeenCalledTimes(2);
+    // A revision whose cleanup keeps its re-created branch must not leave an
+    // earlier round's list hiding the branch link.
+    expect(unitStates.filter((row) => row.fields?.branchDeletedFrom?.length)).toEqual([]);
+    expect(unitStates).toContainEqual({
+      executionId: 'i1',
+      sectionIndex: 1,
+      slug: 'auth',
+      state: 'MERGED',
+      fromStates: ['MERGED'],
+      ifOrchestratorRunId: expect.any(String),
+      fields: { branchDeletedFrom: [] },
+    });
+    expect(deps.store.appendEvent.mock.calls.map(([e]) => e.type)).not.toContain(
+      'v2.unit.branch_deleted',
+    );
+  });
+
+  it('keeps a branch deleted by an earlier attempt recorded when the cleanup step runs again', async () => {
+    // The first attempt deleted the branch but stopped before its step was
+    // recorded; the retry finds it already gone.
+    deps.deleteIntegratedBranches = vi.fn(async () => [
+      { repoId: 'owner/repo', deleted: [], kept: [], absent: true },
+    ]);
+    expect((await start()).ok).toBe(true);
+    expect(unitStates).toContainEqual(
+      expect.objectContaining({
+        slug: 'auth',
+        state: 'MERGED',
+        fields: { branchDeletedFrom: ['owner/repo'] },
+      }),
+    );
+    expect(unitStates.filter((row) => row.fields?.branchDeletedFrom?.length === 0)).toEqual([]);
+  });
+
+  it("keeps the cleanup lease when a repository's deletion may still be running", async () => {
+    // The source-control call was lost, not answered: the old deletion could
+    // still delete a branch a rewound run re-created, so a rewind stays
+    // refused until the lease expires (store lease test, real DynamoDB).
+    deps.deleteIntegratedBranches = vi.fn(async () => [
+      {
+        repoId: 'owner/repo',
+        deleted: [],
+        kept: [],
+        absent: false,
+        error: 'cleanup_failed',
+        unconfirmed: true,
+      },
+    ]);
+    expect((await start()).ok).toBe(true);
+    expect(deps.store.claimUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.store.releaseUnitBranchCleanup).not.toHaveBeenCalled();
+    // Recorded, so a later unit's settled cleanup can't release the run.
+    expect(deps.store.holdUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.store.holdUnitBranchCleanup.mock.calls[0][0]).toMatchObject({
+      leaseUntil: '2026-01-01T00:05:00.000Z',
+    });
+    expect(unitStates.map((row) => row.state)).not.toContain('FAILED');
+  });
+
+  it("neither deletes nor records anything once the run can't hold its cleanup lease", async () => {
+    // A rewind, relaunch or repair took the execution: the new run's branch
+    // and records are left alone.
+    deps.store.claimUnitBranchCleanup.mockResolvedValue(null);
+    deps.deleteIntegratedBranches = vi.fn(async () => []);
+    expect((await start()).ok).toBe(true);
+    expect(deps.store.claimUnitBranchCleanup).toHaveBeenCalledTimes(2);
+    expect(deps.deleteIntegratedBranches).not.toHaveBeenCalled();
+    expect(deps.store.releaseUnitBranchCleanup).not.toHaveBeenCalled();
+    expect(unitStates.some((row) => row.fields?.branchDeletedFrom)).toBe(false);
+  });
+
+  it('keeps a merged lane merged when its branch cleanup fails', async () => {
+    deps.deleteIntegratedBranches = vi.fn(async () => {
+      throw new Error('source control unavailable');
+    });
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches).toHaveBeenCalledTimes(2);
+    expect(unitStates.map((row) => row.state)).not.toContain('FAILED');
+  });
+
+  it('takes no unit branch cleanup step in a history whose load-meta has no marker', async () => {
+    // A history recorded before this change replays load-meta without the
+    // marker, even though the dependency exists now.
+    deps.deleteIntegratedBranches = vi.fn(async () => []);
+    const step = ctx.step;
+    ctx.step = (name, fn, options) =>
+      name === 'load-meta'
+        ? step(
+            name,
+            async () => {
+              const { integratedUnitBranchCleanup, ...recorded } = await fn();
+              expect(integratedUnitBranchCleanup).toBe(true);
+              return recorded;
+            },
+            options,
+          )
+        : step(name, fn, options);
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches).not.toHaveBeenCalled();
+  });
+
   it('runs the full section lifecycle: skeleton lane solo, then remaining lanes, each with init-lane → stages → merge-lane', async () => {
     const res = await start();
     expect(res.ok).toBe(true);
@@ -2704,6 +2888,7 @@ describe('PR per unit delivery', () => {
     deps.store.getUnitPr = vi.fn(async (_executionId, _sectionIndex, _slug, repository) =>
       unitPrRows.get(repository),
     );
+    deps.store.listUnitPrs = vi.fn(async () => [...unitPrRows.values()]);
     deps.store.createUnitPr = vi.fn(async (args) => {
       const row = { ...args, unitSlug: args.slug };
       unitPrRows.set(args.repository, row);
@@ -3001,6 +3186,54 @@ describe('PR per unit delivery', () => {
         fields: expect.objectContaining({ repositoryOutcome: 'merged' }),
       }),
     );
+  });
+  // The only unit is the walking skeleton, so its branch goes after its gate,
+  // with the delivered head the integration recorded on its unit PR row.
+  it('deletes a squash-merged skeleton branch after its gate, at the head its pull request delivered', async () => {
+    configure({ repos: ['owner/repo', 'owner/docs'], statusFor: squashMerged() });
+    deps.unitPrProvider.compare.mockImplementation(async ({ repoId }) => ({
+      status: repoId === 'owner/repo' ? 'ahead' : 'identical',
+    }));
+    deps.unitPrProvider.isAncestor.mockImplementation(async ({ ancestorSha }) =>
+      ancestorSha.startsWith('squash-'),
+    );
+    deps.deleteIntegratedBranches = vi.fn(async ({ repos, branch }) =>
+      repos.map((repoId) => ({ repoId, deleted: [branch], kept: [], absent: true })),
+    );
+    expect((await start()).ok).toBe(true);
+    expect(deps.deleteIntegratedBranches).toHaveBeenCalledOnce();
+    const gate = deps.store.getHumanTask.mock.calls.findIndex(([, humanTaskId]) =>
+      String(humanTaskId).startsWith('eg-skeleton-s1-'),
+    );
+    expect(gate).toBeGreaterThan(-1);
+    expect(deps.deleteIntegratedBranches.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deps.store.getHumanTask.mock.invocationCallOrder[gate],
+    );
+    // The squash-merged row carries the head the pull request delivered.
+    expect(unitPrRows.get('owner/repo')).toMatchObject({ state: 'MERGED', headSha: 'head-7' });
+    expect(deps.deleteIntegratedBranches.mock.calls[0][0]).toMatchObject({
+      repos: ['owner/repo', 'owner/docs'],
+      branch: 'aidlc/i1--s1-unit-auth',
+      intentBranch: 'aidlc/i1',
+      // The unchanged repository is checked by ancestry alone.
+      expectedHeads: { 'owner/repo': 'head-7' },
+    });
+    expect(unitStates.at(-1)).toMatchObject({
+      slug: 'auth',
+      state: 'MERGED',
+      fromStates: ['MERGED'],
+      fields: { branchDeletedFrom: ['owner/repo', 'owner/docs'] },
+    });
+  });
+  it('deletes the unit branch when no repository changed', async () => {
+    configure({ statusFor: async () => null });
+    deps.unitPrProvider.compare.mockResolvedValue({ status: 'identical' });
+    deps.deleteIntegratedBranches = vi.fn(async () => []);
+    expect(await start()).toMatchObject({ ok: true });
+    expect(deps.deleteIntegratedBranches.mock.calls[0][0]).toMatchObject({
+      branch: 'aidlc/i1--s1-unit-auth',
+      expectedHeads: {},
+    });
   });
   it('fails a merged unit PR whose head moved after promotion, saying a retry will not help', async () => {
     configure({ statusFor: squashMerged({ headSha: (number) => `pushed-after-${number}` }) });
@@ -4376,6 +4609,13 @@ describe('WP5 — engine-gate decisions', () => {
         .filter((p) => p.command === 'init-lane' && p.unitSlug === 'auth')
         .map((p) => p.restartFromIntent),
     ).toEqual([undefined, true]);
+    // The revision re-creates the branch an earlier cleanup deleted, so its
+    // lane start clears the deleted list; the first start doesn't.
+    expect(
+      unitStates
+        .filter((u) => u.slug === 'auth' && u.state === 'RUNNING' && u.fields?.branch)
+        .map((u) => u.fields.branchDeletedFrom),
+    ).toEqual([undefined, []]);
     // Revision stages resumed from the answered skeleton gate (feedback in).
     const revisionRuns = stageStarts().filter(
       (p) => p.unitSlug === 'auth' && String(p.resumeFrom ?? '').startsWith('eg-skeleton-s1'),

@@ -120,7 +120,11 @@ import {
 import { runQuorumEdit } from './quorum-edit.js';
 import { openIntentPrs } from '../shared/intent-pr.js';
 import { publishFinalDelivery } from '../shared/final-delivery.js';
-import { cleanupSummary, deleteUnusedIntentBranches } from '../shared/intent-branch-cleanup.js';
+import {
+  cleanupSummary,
+  deleteIntegratedUnitBranches,
+  deleteUnusedIntentBranches,
+} from '../shared/intent-branch-cleanup.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
 import {
   bindGateCallback,
@@ -287,8 +291,10 @@ const defaultSourceControlOperation = async ({
   if (response.FunctionError) throw new Error('Source-control service invocation failed');
   const body = parseLambdaPayload(response.Payload);
   if (!body?.ok) {
+    // The service answered: whatever it did has ended (unlike a lost call).
     throw Object.assign(new Error('Source-control operation failed'), {
       code: body?.code || 'SOURCE_CONTROL_OPERATION_FAILED',
+      answered: true,
     });
   }
   return body.result;
@@ -338,6 +344,8 @@ const defaultDeps = () => ({
   loadPlan: (args) => loadExecutionPlan({ ddb, tableName: BLOCKS_TABLE(), ...args }),
   deleteUnusedBranches: (meta, { until } = {}) =>
     deleteUnusedIntentBranches({ meta, operation: defaultSourceControlOperation, logger, until }),
+  deleteIntegratedBranches: (args) =>
+    deleteIntegratedUnitBranches({ ...args, operation: defaultSourceControlOperation, logger }),
   invokeRuntime: defaultInvokeRuntime,
   // The flag of native execution, read before every turn of a native intent.
   // A read that fails counts as disabled, and says why in the log.
@@ -499,6 +507,8 @@ const publishTrackerDelivery = (store, meta, pullRequests) =>
 // Long enough for several repositories' provider calls; a run whose cleanup
 // stopped is free to relaunch once it expires.
 const BRANCH_CLEANUP_LEASE_MS = 10 * 60_000;
+// One unit branch in each repository of the space.
+const UNIT_BRANCH_CLEANUP_LEASE_MS = 5 * 60_000;
 const cleanUpEndedRun = async ({
   store,
   broadcast,
@@ -572,6 +582,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     applicationUrl,
     prTitleTrackerKey = false,
     deleteUnusedBranches = null,
+    deleteIntegratedBranches = null,
   } = deps;
   const { intentId, executionId } = event;
   logger.resetKeys();
@@ -671,6 +682,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // steps (section.js waitForIntegrationTurn).
     // unusedBranchCleanup: the run ends with a branch-cleanup step; older
     // histories have none and replay without it.
+    // integratedUnitBranchCleanup: a lane deletes its unit branch once the unit
+    // is integrated (section.js cleanUpUnitBranch); older histories don't.
     // laneFailurePolicy 'ask': a failed lane stage asks at once whether to retry
     // it; older histories have none and keep halting (section.js runLaneBody).
     return loaded
@@ -681,6 +694,9 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
           autonomousLoopBackVersion: 1,
           deliveryPolicyVersion: 1,
           ...(typeof deleteUnusedBranches === 'function' ? { unusedBranchCleanup: true } : {}),
+          ...(typeof deleteIntegratedBranches === 'function'
+            ? { integratedUnitBranchCleanup: true }
+            : {}),
           laneFailurePolicy: 'ask',
         }
       : null;
@@ -1645,6 +1661,55 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       deriveEnrichment,
       prStrategy: meta.prStrategy ?? 'intent-pr',
       unitPrProvider,
+      // Runs under a lease that keeps a rewind, relaunch or repair from
+      // starting a run (whose init-lane could re-create the branch) until it is
+      // released; nothing is deleted once the lease is nearly over. null when
+      // this run no longer owns the execution: nothing is deleted or recorded.
+      deleteUnitBranch:
+        meta.integratedUnitBranchCleanup && typeof deleteIntegratedBranches === 'function'
+          ? async ({ branch, expectedHeads }) => {
+              const leaseUntil = await store.claimUnitBranchCleanup({
+                executionId,
+                runId,
+                leaseMs: UNIT_BRANCH_CLEANUP_LEASE_MS,
+              });
+              if (!leaseUntil) return null;
+              // Released only once every repository's deletion is known to
+              // have ended. Otherwise the lease runs out on its own, after the
+              // service's deadline has stopped any deletion still running.
+              let settled = false;
+              try {
+                const results = await deleteIntegratedBranches({
+                  projectId,
+                  executionId,
+                  repos: meta.repos ?? [],
+                  gitProvider,
+                  repoProviders: meta.repoProviders ?? null,
+                  branch,
+                  intentBranch: meta.branch,
+                  expectedHeads,
+                  until: Date.parse(leaseUntil),
+                });
+                settled = results.every((result) => !result.unconfirmed);
+                return results;
+              } finally {
+                if (settled)
+                  await store
+                    .releaseUnitBranchCleanup({ executionId, runId, leaseUntil })
+                    .catch((error) => logger.error('unit branch cleanup release failed', error));
+                else {
+                  // Recorded, so no later cleanup of this run releases the
+                  // lease before this deletion's deadline has passed.
+                  logger.warn('unit branch cleanup unconfirmed; lease left to expire', {
+                    leaseUntil,
+                  });
+                  await store
+                    .holdUnitBranchCleanup({ executionId, runId, leaseUntil })
+                    .catch((error) => logger.error('unit branch cleanup hold failed', error));
+                }
+              }
+            }
+          : null,
       applicationUrl,
       stageInstanceIdFor: (stageId, slug, sectionIndex = null) =>
         planStageInstanceId(namespace, stageId, slug, sectionIndex),

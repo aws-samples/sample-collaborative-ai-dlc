@@ -1068,3 +1068,93 @@ describe('unused branch cleanup lease (real DynamoDB)', () => {
     expect(deleteUnusedBranches).not.toHaveBeenCalled();
   });
 });
+
+describe('integrated unit branch cleanup lease (real DynamoDB)', () => {
+  const claim = (runId = 'run1') =>
+    store.claimUnitBranchCleanup({ executionId: meta.executionId, runId, leaseMs: 300_000 });
+  const takeOver = (orchestratorRunId) =>
+    store.updateExecution({ executionId: meta.executionId, orchestratorRunId }).then(
+      () => 'claimed',
+      (error) => error.name,
+    );
+  beforeEach(async () => {
+    meta = await store.updateExecution({ executionId: meta.executionId, status: 'RUNNING' });
+  });
+
+  it('refuses another run, but not the holding run or a cancel, until it is released', async () => {
+    const leaseUntil = await claim();
+    expect(Date.parse(leaseUntil)).toBe(timestamp + 300_000);
+    // A rewind, relaunch or repair hands the execution to another run.
+    expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    // The holding run re-stamps its own token (lane gates) and may still end.
+    expect(await takeOver('run1')).toBe('claimed');
+    await store.updateExecution({ executionId: meta.executionId, status: 'CANCELLED' });
+    expect(
+      await store.releaseUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil,
+      }),
+    ).toBe(true);
+    const after = await store.getExecution(meta.executionId, { consistentRead: true });
+    expect(after.unitBranchCleanupLeaseUntil).toBeUndefined();
+    expect(await takeOver('run2')).toBe('claimed');
+  });
+
+  it('keeps a restart refused while an unanswered deletion may still finish', async () => {
+    // The cleanup lost its connection and left the lease to expire.
+    await claim();
+    expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    timestamp += 299_000; // the old deletion finishes late, inside the lease
+    expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    timestamp += 2_000;
+    expect(await takeOver('run2')).toBe('claimed');
+  });
+
+  it("keeps a held run refused when a later unit's cleanup settles", async () => {
+    // Unit A's call was lost: its lease is held until A's deletion must have ended.
+    const leaseA = await claim();
+    expect(
+      await store.holdUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil: leaseA,
+      }),
+    ).toBe(true);
+    // Unit B claims a later lease and settles, but can't release the run.
+    timestamp += 60_000;
+    const leaseB = await claim();
+    expect(Date.parse(leaseB)).toBeGreaterThan(Date.parse(leaseA));
+    expect(
+      await store.releaseUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil: leaseB,
+      }),
+    ).toBe(false);
+    expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    // Past A's hold a release works again.
+    timestamp += 241_000;
+    const leaseC = await claim();
+    expect(
+      await store.releaseUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil: leaseC,
+      }),
+    ).toBe(true);
+    expect(await takeOver('run2')).toBe('claimed');
+  });
+
+  it('frees the run once the lease expires, even if it was never released', async () => {
+    await claim();
+    timestamp += 300_001;
+    expect(await takeOver('run2')).toBe('claimed');
+  });
+
+  it('is not granted to a run that no longer owns the execution, or once it has ended', async () => {
+    expect(await claim('run2')).toBeNull();
+    await store.updateExecution({ executionId: meta.executionId, status: 'CANCELLED' });
+    expect(await claim()).toBeNull();
+  });
+});
