@@ -455,7 +455,7 @@ describe('deleteIntegratedBranch', () => {
 
   it('deletes a unit branch whose head is on the intent branch', async () => {
     const provider = integratedProvider();
-    expect(await run(provider)).toEqual({ deleted: [UNIT], kept: [] });
+    expect(await run(provider)).toEqual({ deleted: [UNIT], kept: [], absent: true });
     expect(provider.isCommitAncestor).toHaveBeenCalledWith({}, 'org/repo', 'unit-head', INTENT);
     expect(provider.heads.has(UNIT)).toBe(false);
   });
@@ -465,6 +465,7 @@ describe('deleteIntegratedBranch', () => {
     expect(await run(provider, { expectedHeadSha: 'unit-head' })).toEqual({
       deleted: [UNIT],
       kept: [],
+      absent: true,
     });
     expect(provider.isCommitAncestor).not.toHaveBeenCalled();
   });
@@ -474,6 +475,7 @@ describe('deleteIntegratedBranch', () => {
     expect(await run(provider, { expectedHeadSha: 'unit-head' })).toEqual({
       deleted: [],
       kept: [{ branch: UNIT, reason: 'has_commits' }],
+      absent: false,
     });
     expect(provider.deleteBranch).not.toHaveBeenCalled();
   });
@@ -483,6 +485,7 @@ describe('deleteIntegratedBranch', () => {
     expect(await run(provider)).toEqual({
       deleted: [],
       kept: [{ branch: UNIT, reason: 'open_pull_request' }],
+      absent: false,
     });
     expect(provider.listPullRequests).toHaveBeenCalledWith({}, 'org/repo', {
       sourceBranch: UNIT,
@@ -497,6 +500,7 @@ describe('deleteIntegratedBranch', () => {
     expect(await run(provider)).toEqual({
       deleted: [],
       kept: [{ branch: UNIT, reason: 'branch_changed' }],
+      absent: false,
     });
     expect(provider.deleteBranch).not.toHaveBeenCalled();
   });
@@ -505,9 +509,11 @@ describe('deleteIntegratedBranch', () => {
     expect(await run(integratedProvider({ refuse: [UNIT] }))).toEqual({
       deleted: [],
       kept: [{ branch: UNIT, reason: 'delete_failed', status: 403 }],
+      absent: false,
     });
     const gone = fakeProvider({ branches: { main: BASE_SHA } });
-    expect(await run(gone)).toEqual({ deleted: [], kept: [] });
+    // A branch an earlier attempt deleted is reported absent, so a retry records it.
+    expect(await run(gone)).toEqual({ deleted: [], kept: [], absent: true });
     expect(gone.deleteBranch).not.toHaveBeenCalled();
   });
 
@@ -520,8 +526,35 @@ describe('deleteIntegratedBranch', () => {
     expect(await run(provider)).toEqual({
       deleted: [],
       kept: [{ branch: UNIT, reason: 'base_branch' }],
+      absent: false,
     });
     expect(provider.deleteBranch).not.toHaveBeenCalled();
+  });
+
+  it('checks and deletes nothing once its deadline has passed', async () => {
+    let clock = 0;
+    const provider = integratedProvider();
+    provider.listPullRequests.mockImplementation(async () => {
+      clock = 2_000; // the checks used the rest of the lease
+      return [];
+    });
+    const late = (deadline) =>
+      deleteIntegratedBranch(
+        provider,
+        {},
+        'org/repo',
+        { branch: UNIT, intentBranch: INTENT, deadline },
+        { now: () => clock },
+      );
+    expect(await late(1_000)).toEqual({
+      deleted: [],
+      kept: [{ branch: UNIT, reason: 'deadline' }],
+      absent: false,
+    });
+    expect(provider.deleteBranch).not.toHaveBeenCalled();
+    clock = 5_000;
+    expect((await late(1_000)).kept).toEqual([{ branch: UNIT, reason: 'deadline' }]);
+    expect(provider.getDefaultBranch).toHaveBeenCalledOnce();
   });
 
   it.each(['github', 'gitlab', 'bitbucket', 'azure-devops', 'codecommit'])(
@@ -581,8 +614,8 @@ describe('deleteIntegratedUnitBranches', () => {
       },
     ]);
     expect(results).toEqual([
-      { repoId: 'group/api', deleted: [UNIT], kept: [] },
-      { repoId: 'org/web', deleted: [], kept: [], error: 'PROVIDER_UNAUTHORIZED' },
+      { repoId: 'group/api', deleted: [UNIT], kept: [], absent: false },
+      { repoId: 'org/web', deleted: [], kept: [], absent: false, error: 'PROVIDER_UNAUTHORIZED' },
     ]);
     expect(logger.info).toHaveBeenCalledWith('integrated unit branch cleanup', {
       executionId: 'exec-1',
@@ -591,6 +624,26 @@ describe('deleteIntegratedUnitBranches', () => {
       kept: [],
       failedRepositories: [{ repoId: 'org/web', error: 'PROVIDER_UNAUTHORIZED' }],
     });
+  });
+
+  it("passes the lease's deadline and starts no repository once it is nearly over", async () => {
+    let clock = 0;
+    const operation = vi.fn(async () => {
+      clock = 4.5 * 60_000;
+      return { deleted: [UNIT], kept: [], absent: true };
+    });
+    const results = await deleteIntegratedUnitBranches({
+      ...input,
+      operation,
+      until: 5 * 60_000,
+      now: () => clock,
+    });
+    expect(operation).toHaveBeenCalledOnce();
+    expect(operation.mock.calls[0][0].args.deadline).toBe(4 * 60_000);
+    expect(results).toEqual([
+      { repoId: 'group/api', deleted: [UNIT], kept: [], absent: true },
+      { repoId: 'org/web', deleted: [], kept: [], absent: false, error: 'lease_expiring' },
+    ]);
   });
 
   it('does nothing without a branch, an intent branch or repositories', async () => {

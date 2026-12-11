@@ -1068,3 +1068,48 @@ describe('unused branch cleanup lease (real DynamoDB)', () => {
     expect(deleteUnusedBranches).not.toHaveBeenCalled();
   });
 });
+
+describe('integrated unit branch cleanup lease (real DynamoDB)', () => {
+  const claim = (runId = 'run1') =>
+    store.claimUnitBranchCleanup({ executionId: meta.executionId, runId, leaseMs: 300_000 });
+  const takeOver = (orchestratorRunId) =>
+    store.updateExecution({ executionId: meta.executionId, orchestratorRunId }).then(
+      () => 'claimed',
+      (error) => error.name,
+    );
+  beforeEach(async () => {
+    meta = await store.updateExecution({ executionId: meta.executionId, status: 'RUNNING' });
+  });
+
+  it('refuses another run, but not the holding run or a cancel, until it is released', async () => {
+    const leaseUntil = await claim();
+    expect(Date.parse(leaseUntil)).toBe(timestamp + 300_000);
+    // A rewind, relaunch or repair hands the execution to another run.
+    expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    // The holding run re-stamps its own token (lane gates) and may still end.
+    expect(await takeOver('run1')).toBe('claimed');
+    await store.updateExecution({ executionId: meta.executionId, status: 'CANCELLED' });
+    expect(
+      await store.releaseUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil,
+      }),
+    ).toBe(true);
+    const after = await store.getExecution(meta.executionId, { consistentRead: true });
+    expect(after.unitBranchCleanupLeaseUntil).toBeUndefined();
+    expect(await takeOver('run2')).toBe('claimed');
+  });
+
+  it('frees the run once the lease expires, even if it was never released', async () => {
+    await claim();
+    timestamp += 300_001;
+    expect(await takeOver('run2')).toBe('claimed');
+  });
+
+  it('is not granted to a run that no longer owns the execution, or once it has ended', async () => {
+    expect(await claim('run2')).toBeNull();
+    await store.updateExecution({ executionId: meta.executionId, status: 'CANCELLED' });
+    expect(await claim()).toBeNull();
+  });
+});

@@ -80,12 +80,18 @@ export const deleteIntegratedUnitBranches = async ({
   expectedHeads = {},
   operation,
   logger = null,
+  until = null,
+  now = () => Date.now(),
 }) => {
   if (!branch || !intentBranch || !projectId || !Array.isArray(repos)) return [];
   const results = [];
   for (const entry of repos) {
     const repoId = typeof entry === 'string' ? entry : entry?.url;
     if (!repoId) continue;
+    if (until != null && now() > until - LEASE_MARGIN_MS) {
+      results.push({ repoId, deleted: [], kept: [], absent: false, error: 'lease_expiring' });
+      continue;
+    }
     try {
       const result = await operation({
         projectId,
@@ -96,11 +102,23 @@ export const deleteIntegratedUnitBranches = async ({
           branch,
           intentBranch,
           ...(expectedHeads?.[repoId] ? { expectedHeadSha: expectedHeads[repoId] } : {}),
+          ...(until != null ? { deadline: until - LEASE_MARGIN_MS } : {}),
         },
       });
-      results.push({ repoId, deleted: result?.deleted ?? [], kept: result?.kept ?? [] });
+      results.push({
+        repoId,
+        deleted: result?.deleted ?? [],
+        kept: result?.kept ?? [],
+        absent: Boolean(result?.absent),
+      });
     } catch (error) {
-      results.push({ repoId, deleted: [], kept: [], error: error?.code ?? 'cleanup_failed' });
+      results.push({
+        repoId,
+        deleted: [],
+        kept: [],
+        absent: false,
+        error: error?.code ?? 'cleanup_failed',
+      });
     }
   }
   logger?.info?.('integrated unit branch cleanup', {

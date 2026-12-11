@@ -129,23 +129,36 @@ export const deleteUnusedBranches = async (
 // head the caller confirmed was delivered (`expectedHeadSha`: a squash or
 // rebase merge never puts it on the intent branch). A branch with any other
 // head, or one that is the source of an open pull request, is kept. Failures
-// are reported, never thrown, as for deleteUnusedBranches.
+// are reported, never thrown, as for deleteUnusedBranches. `absent` is true
+// when the branch is gone, whether deleted now or earlier (a retried cleanup).
+// With a `deadline` (epoch ms, the caller's lease), nothing is checked or
+// deleted once it has passed.
 export const deleteIntegratedBranch = async (
   provider,
   ctx,
   repo,
-  { branch, intentBranch, expectedHeadSha = null } = {},
+  { branch, intentBranch, expectedHeadSha = null, deadline = null } = {},
+  { now = Date.now } = {},
 ) => {
   if (typeof intentBranch !== 'string' || !intentBranch.trim())
     throw new ProviderError(400, 'An intent branch is required');
   const prefix = `${intentBranch}--`;
   if (typeof branch !== 'string' || !branch.startsWith(prefix) || branch.length === prefix.length)
     throw new ProviderError(400, 'Only a branch derived from the intent branch can be deleted');
-  const keep = (reason, extra = {}) => ({ deleted: [], kept: [{ branch, reason, ...extra }] });
+  if (deadline != null && !Number.isFinite(deadline))
+    throw new ProviderError(400, 'The deadline must be a time in milliseconds');
+  const keep = (reason, extra = {}) => ({
+    deleted: [],
+    kept: [{ branch, reason, ...extra }],
+    absent: false,
+  });
+  const gone = { deleted: [], kept: [], absent: true };
+  const expired = () => deadline != null && now() >= deadline;
 
+  if (expired()) return keep(KEEP.DEADLINE);
   if (branch === (await provider.getDefaultBranch(ctx, repo))) return keep(KEEP.BASE);
   const head = await provider.getBranchHead(ctx, repo, branch);
-  if (!head) return { deleted: [], kept: [] }; // already gone
+  if (!head) return gone;
   const delivered =
     (expectedHeadSha && head === expectedHeadSha) ||
     (await provider.isCommitAncestor(ctx, repo, head, intentBranch));
@@ -159,10 +172,11 @@ export const deleteIntegratedBranch = async (
   try {
     // Re-read the head so a push since the checks above keeps the branch.
     const current = await provider.getBranchHead(ctx, repo, branch);
-    if (!current) return { deleted: [], kept: [] };
+    if (!current) return gone;
     if (current !== head) return keep(KEEP.CHANGED);
+    if (expired()) return keep(KEEP.DEADLINE);
     const removed = await provider.deleteBranch(ctx, repo, branch);
-    return { deleted: removed === false ? [] : [branch], kept: [] };
+    return { deleted: removed === false ? [] : [branch], kept: [], absent: true };
   } catch (error) {
     return keep(KEEP.DELETE_FAILED, {
       status: Number.isInteger(error?.status) ? error.status : null,
