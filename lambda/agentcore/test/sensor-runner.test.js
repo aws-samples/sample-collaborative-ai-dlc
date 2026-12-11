@@ -632,7 +632,11 @@ describe('runStageSensors — graph kind', () => {
 
   it('upstream-coverage flags an unreferenced consume', async () => {
     const runner = createSensorRunner({
-      graph: fakeGraph({ design: [{ id: 'd1', content: 'mentions requirements only' }] }),
+      graph: fakeGraph({
+        design: [{ id: 'd1', content: 'mentions requirements only' }],
+        requirements: [{ id: 'r1' }],
+        'security-design': [{ id: 's1' }],
+      }),
       loadBlockScript: async () => '',
       workspaceDir: null,
     });
@@ -651,7 +655,10 @@ describe('runStageSensors — graph kind', () => {
     // the output can't legitimately reference it, so it must not be threaded
     // into the coverage check. Only the present input counts.
     const runner = createSensorRunner({
-      graph: fakeGraph({ design: [{ id: 'd1', content: 'derived from requirements' }] }),
+      graph: fakeGraph({
+        design: [{ id: 'd1', content: 'derived from requirements' }],
+        requirements: [{ id: 'r1' }],
+      }),
       loadBlockScript: async () => '',
       workspaceDir: null,
     });
@@ -665,6 +672,70 @@ describe('runStageSensors — graph kind', () => {
       stageId: 's',
     });
     expect(verdicts[0].result).toBe('PASS');
+  });
+
+  // reverse-engineering is in scope but skips itself on a greenfield project, so
+  // the plan cannot mark its artifacts expectedAbsent; they are just never written.
+  it('upstream-coverage drops a consume no stage wrote', async () => {
+    const runner = createSensorRunner({
+      graph: fakeGraph({
+        requirements: [{ id: 'r1', content: 'derived from intent-statement' }],
+        'intent-statement': [{ id: 'i1' }],
+      }),
+      loadBlockScript: async () => '',
+      workspaceDir: null,
+    });
+    const verdicts = await runner.runStageSensors({
+      sensors: [{ sensorId: 'upstream-coverage', severity: 'advisory' }],
+      outputArtifacts: [{ artifact: 'requirements' }],
+      inputArtifacts: [{ artifact: 'intent-statement' }, { artifact: 'architecture' }],
+      stageId: 'requirements-analysis',
+    });
+    expect(verdicts[0].result).toBe('PASS');
+    expect(verdicts[0].detail.artifacts[0].consumes).toEqual(['intent-statement']);
+  });
+
+  // A consume whose lookup throws: the requirements cite intent-statement only.
+  const flakyGraph = {
+    lookupArtifacts: async ({ artifactType }) => {
+      if (artifactType === 'architecture') throw new Error('graph unavailable');
+      if (artifactType === 'requirements') return [{ id: 'r1', content: 'from intent-statement' }];
+      return artifactType === 'intent-statement' || artifactType === 'scope-document'
+        ? [{ id: `${artifactType}-1` }]
+        : [];
+    },
+  };
+  const flakyVerdict = async (inputArtifacts) =>
+    (
+      await createSensorRunner({
+        graph: flakyGraph,
+        loadBlockScript: async () => '',
+        workspaceDir: null,
+      }).runStageSensors({
+        sensors: [{ sensorId: 'upstream-coverage', severity: 'advisory' }],
+        outputArtifacts: [{ artifact: 'requirements' }],
+        inputArtifacts,
+        stageId: 'requirements-analysis',
+      })
+    )[0];
+
+  it('upstream-coverage reads INCONCLUSIVE when a consume lookup failed', async () => {
+    const verdict = await flakyVerdict([
+      { artifact: 'intent-statement' },
+      { artifact: 'architecture' },
+    ]);
+    expect(verdict.result).toBe('INCONCLUSIVE');
+    expect(verdict.detail.unverifiedConsumes).toEqual(['architecture']);
+  });
+
+  it('upstream-coverage keeps a FAIL on a checked input when another lookup failed', async () => {
+    const verdict = await flakyVerdict([
+      { artifact: 'scope-document' },
+      { artifact: 'architecture' },
+    ]);
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts[0].unreferenced).toEqual(['scope-document']);
+    expect(verdict.detail.unverifiedConsumes).toEqual(['architecture']);
   });
 
   it('graph-coverage runs intent-wide off getCoverage (not per produced artifact)', async () => {
@@ -1554,6 +1625,209 @@ describe('runStageSensors — a timestamp run record at the gate', () => {
     });
     expect(verdict).toMatchObject({ result: 'PASS' });
     expect(verdict.detail.artifacts[0]).toMatchObject({ h2_count: 0, findings_count: 0 });
+  });
+});
+
+// Build and Test in a 2.11 release: one deliverable cites the inputs and
+// another cites none, and only the plan flag says to judge them together. The
+// names avoid "test", which the gremlin setup plants as an AWS credential.
+describe('runStageSensors — upstream-coverage across the stage deliverables', () => {
+  const COVERAGE = { sensorId: 'upstream-coverage', severity: 'advisory', fireOn: 'gate' };
+  const INPUTS = [{ artifact: 'code-generation-plan' }, { artifact: 'code-summary' }];
+  const OUTPUTS = [
+    { artifact: 'results-summary' },
+    { artifact: 'build-instructions' },
+    { artifact: 'build-questions' },
+  ];
+  const WRITTEN_INPUTS = { 'code-generation-plan': [{ id: 'p1' }], 'code-summary': [{ id: 'c1' }] };
+
+  const verdictFor = async (byType, sensor, { outputArtifacts = OUTPUTS, ...owner } = {}) =>
+    (
+      await createSensorRunner({
+        graph: fakeGraph({ ...WRITTEN_INPUTS, ...byType }),
+        loadBlockScript: async () => '',
+        workspaceDir: null,
+      }).runStageSensors({
+        sensors: [sensor],
+        outputArtifacts,
+        inputArtifacts: INPUTS,
+        stageId: 'build-and-test',
+        planes: ['gate'],
+        ...owner,
+      })
+    )[0];
+
+  const SPREAD = {
+    'results-summary': [{ id: 'b1', content: 'All 12 tests pass.' }],
+    'build-instructions': [{ id: 'b2', content: 'From code-generation-plan and code-summary.' }],
+    'build-questions': [{ id: 'q1', content: 'None asked.' }],
+  };
+
+  it('passes when the inputs are cited in a sibling deliverable', async () => {
+    const verdict = await verdictFor(SPREAD, { ...COVERAGE, coversStageDeliverables: true });
+    expect(verdict).toMatchObject({ result: 'PASS', held: false });
+    expect(verdict.detail.unreferenced).toEqual([]);
+  });
+
+  it('fails an input no deliverable cites', async () => {
+    const byType = {
+      ...SPREAD,
+      'build-instructions': [{ id: 'b2', content: 'From code-generation-plan.' }],
+    };
+    const verdict = await verdictFor(byType, { ...COVERAGE, coversStageDeliverables: true });
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.unreferenced).toEqual(['code-summary']);
+  });
+
+  it('does not count a citation in the questions marker', async () => {
+    const byType = {
+      'results-summary': [{ id: 'b1', content: 'All 12 tests pass.' }],
+      'build-instructions': [{ id: 'b2', content: 'Run npm test.' }],
+      'build-questions': [{ id: 'q1', content: 'code-generation-plan, code-summary' }],
+    };
+    const verdict = await verdictFor(byType, { ...COVERAGE, coversStageDeliverables: true });
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts.map((a) => a.artifact)).not.toContain('build-questions');
+  });
+
+  it('reports a missing required deliverable as INCONCLUSIVE', async () => {
+    const byType = { 'build-instructions': SPREAD['build-instructions'] };
+    const verdict = await verdictFor(byType, { ...COVERAGE, coversStageDeliverables: true });
+    expect(verdict.result).toBe('INCONCLUSIVE');
+    expect(verdict.detail.artifacts[0]).toEqual({
+      artifact: 'results-summary',
+      reason: 'not found in graph',
+    });
+  });
+
+  it('reads INCONCLUSIVE when a consume lookup failed and the rest is cited', async () => {
+    const written = fakeGraph({
+      ...WRITTEN_INPUTS,
+      ...SPREAD,
+      'build-instructions': [{ id: 'b2', content: 'From code-generation-plan.' }],
+    });
+    const graph = {
+      lookupArtifacts: async (query) => {
+        if (query.artifactType === 'code-summary') throw new Error('graph unavailable');
+        return written.lookupArtifacts(query);
+      },
+    };
+    const [verdict] = await createSensorRunner({
+      graph,
+      loadBlockScript: async () => '',
+      workspaceDir: null,
+    }).runStageSensors({
+      sensors: [{ ...COVERAGE, coversStageDeliverables: true }],
+      outputArtifacts: OUTPUTS,
+      inputArtifacts: INPUTS,
+      stageId: 'build-and-test',
+      planes: ['gate'],
+    });
+    expect(verdict.result).toBe('INCONCLUSIVE');
+    expect(verdict.detail).toMatchObject({
+      unreferenced: [],
+      unverifiedConsumes: ['code-summary'],
+    });
+  });
+
+  it('does not count a citation in a row another stage wrote', async () => {
+    const byType = {
+      'results-summary': [
+        { id: 'b1', content: 'All 12 pass.', created_by_stage_instance_id: 'si-build' },
+        {
+          id: 'x1',
+          content: 'code-generation-plan, code-summary',
+          created_by_stage_instance_id: 'si-other',
+        },
+      ],
+      'build-instructions': [
+        { id: 'b2', content: 'Run npm ci.', created_by_stage_instance_id: 'si-build' },
+      ],
+    };
+    const verdict = await verdictFor(
+      byType,
+      { ...COVERAGE, coversStageDeliverables: true },
+      { stageInstanceId: 'si-build' },
+    );
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.unreferenced).toEqual(['code-generation-plan', 'code-summary']);
+  });
+
+  it('does not count a citation in a row another unit wrote', async () => {
+    const byType = {
+      'results-summary': [
+        { id: 'a1', content: 'code-generation-plan, code-summary', unit_slug: 'unit-a' },
+        { id: 'b1', content: 'All 12 pass.', unit_slug: 'unit-b' },
+      ],
+      'build-instructions': [{ id: 'b2', content: 'Run npm ci.', unit_slug: 'unit-b' }],
+    };
+    const verdict = await verdictFor(
+      byType,
+      { ...COVERAGE, coversStageDeliverables: true },
+      { unitSlug: 'unit-b' },
+    );
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts.map((a) => a.id)).toEqual(['b1', 'b2']);
+  });
+
+  it('does not report an absent optional deliverable as missing', async () => {
+    const verdict = await verdictFor(
+      SPREAD,
+      { ...COVERAGE, coversStageDeliverables: true },
+      { outputArtifacts: [...OUTPUTS, { artifact: 'performance-report', optional: true }] },
+    );
+    expect(verdict.result).toBe('PASS');
+  });
+
+  it('is not applicable at the gate when the stage wrote only scaffolding', async () => {
+    const verdict = await verdictFor(
+      { 'build-questions': SPREAD['build-questions'] },
+      { ...COVERAGE, coversStageDeliverables: true },
+      { outputArtifacts: [{ artifact: 'build-questions' }] },
+    );
+    expect(verdict.applicability).toBe('NOT_APPLICABLE');
+  });
+
+  it('judges each deliverable alone without the plan flag', async () => {
+    const verdict = await verdictFor(SPREAD, COVERAGE);
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts[0]).toMatchObject({
+      artifact: 'results-summary',
+      unreferenced: ['code-generation-plan', 'code-summary'],
+    });
+  });
+});
+
+// code-generation's traceability record in a 2.11.4 run: one heading, written
+// as the stage asks.
+describe('runStageSensors — required-sections and the heading floor', () => {
+  const verdictFor = async (sensor) =>
+    (
+      await createSensorRunner({
+        graph: fakeGraph({ traceability: [{ id: 't1', content: '## Coverage\n| FR-1 | ok |\n' }] }),
+        loadBlockScript: async () => '',
+        workspaceDir: null,
+      }).runStageSensors({
+        sensors: [sensor],
+        outputArtifacts: [{ artifact: 'traceability' }],
+        stageId: 'code-generation',
+      })
+    )[0];
+
+  it('passes when the plan says the catalog dropped the floor', async () => {
+    const verdict = await verdictFor({
+      sensorId: 'required-sections',
+      severity: 'advisory',
+      noHeadingFloor: true,
+    });
+    expect(verdict.result).toBe('PASS');
+    expect(verdict.detail.artifacts[0]).toMatchObject({ h2_count: 1, findings_count: 0 });
+  });
+
+  it('keeps the floor otherwise', async () => {
+    const verdict = await verdictFor({ sensorId: 'required-sections', severity: 'advisory' });
+    expect(verdict.result).toBe('FAIL');
+    expect(verdict.detail.artifacts[0]).toMatchObject({ h2_count: 1, findings_count: 1 });
   });
 });
 
