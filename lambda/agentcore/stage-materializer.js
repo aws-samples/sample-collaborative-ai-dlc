@@ -30,7 +30,7 @@ import path from 'node:path';
 import { attachmentPromptManifest } from './attachments.js';
 import { fileURLToPath } from 'node:url';
 import { renderStructureContracts } from '../shared/artifact-structure-contract.js';
-import { GATEWAY_TOOLS_SERVER_NAME, MCP_SERVER_NAME } from './cli/drivers.js';
+import { authoredToolNames, GATEWAY_TOOLS_SERVER_NAME, MCP_SERVER_NAME } from './cli/drivers.js';
 import { APPLICATION_CREDENTIAL_ENV, INFERENCE_CREDENTIAL_ENV } from './cli/environment.js';
 import { CREDENTIAL_ADAPTER_ENV_NAMES } from './credential-material-registry.js';
 import { currentCredentialSession } from './credential-session.js';
@@ -46,6 +46,7 @@ import { renderConversationLanguageBlock } from '../shared/conversation-language
 // capability cannot be declared handled without the code that handles it.
 export const IMPLEMENTED_RUNTIME_HANDLERS = Object.freeze([
   'agent.max-turns@v1',
+  'agent.disallowed-tools@v1',
   'policy.project-type.default@v1',
   'prompt.learnings@v1',
 ]);
@@ -978,14 +979,45 @@ export const OPENCODE_INSTRUCTIONS = ['.aidlc/rules.md', '.aidlc/opencode-instru
 // agents. OpenCode's native equivalent is the agent-level `steps` limit
 // (`agent.<name>.steps`, a positive integer: the max agentic iterations before
 // the model is forced to a text-only answer). `opencode run` drives the `build`
-// agent, so that is where the cap lands. Omitted unless the block declares it,
+// agent unless a repository config sets another `default_agent`, so that is
+// where the cap lands. Omitted unless the block declares it,
 // so a legacy config is byte-identical. Claude honours its own native cap; Kiro
 // exposes no equivalent and is inert by design (see the compatibility matrix).
 export const OPENCODE_DEFAULT_AGENT = 'build';
-const openCodeTurnLimit = (maxTurns) =>
-  Number.isInteger(maxTurns) && maxTurns > 0
-    ? { agent: { [OPENCODE_DEFAULT_AGENT]: { steps: maxTurns } } }
-    : {};
+
+// AGENT.disallowedTools as `permission` rules on the same agent. A `deny` on a
+// tool hides it from the model (OpenCode 1.19.0 `Permission.disabled`). The
+// subagent tool is `task` there; any other authored name is kept as written.
+const OPENCODE_TOOL_RENAMES = Object.freeze({ Task: 'task' });
+const openCodeDeniedTools = (disallowedTools) =>
+  Object.fromEntries(
+    authoredToolNames(disallowedTools)
+      .map((name) => name.trim())
+      .filter(Boolean)
+      .map((name) => [OPENCODE_TOOL_RENAMES[name] ?? name, 'deny']),
+  );
+
+// A denied `task` also caps subagent nesting at 0. The task tool checks the
+// depth before any permission (OpenCode 1.19.0 `tool/task.ts`), and a run's
+// session is at depth 0, so no subagent starts. Being top level, the key holds
+// whichever agent the session runs, and a repository `opencode.json` or
+// `mode.build` cannot undo it: repository files merge before the inline config.
+const openCodeSubagentDepth = (permission) =>
+  permission.task === 'deny' ? { subagent_depth: 0 } : {};
+
+// The `build` agent entry (and the subagent depth), or {} when the agent
+// declares neither field, so a legacy config stays byte-identical.
+const openCodeAgentLimits = ({ maxTurns, disallowedTools }) => {
+  const permission = openCodeDeniedTools(disallowedTools);
+  const hasTurnLimit = Number.isInteger(maxTurns) && maxTurns > 0;
+  const hasDeniedTools = Object.keys(permission).length > 0;
+  if (!hasTurnLimit && !hasDeniedTools) return {};
+  const build = {
+    ...(hasTurnLimit ? { steps: maxTurns } : {}),
+    ...(hasDeniedTools ? { permission } : {}),
+  };
+  return { ...openCodeSubagentDepth(permission), agent: { [OPENCODE_DEFAULT_AGENT]: build } };
+};
 
 export const buildOpenCodeConfig = ({
   mcpEntry,
@@ -994,6 +1026,7 @@ export const buildOpenCodeConfig = ({
   customServers = {},
   instructions = OPENCODE_INSTRUCTIONS,
   maxTurns = null,
+  disallowedTools = null,
 }) => {
   // buildMcpConfig writes the reserved server last. Preserve that insertion
   // order through conversion so repository/user config cannot replace `aidlc`
@@ -1004,7 +1037,7 @@ export const buildOpenCodeConfig = ({
     $schema: 'https://opencode.ai/config.json',
     share: 'disabled',
     instructions,
-    ...openCodeTurnLimit(maxTurns),
+    ...openCodeAgentLimits({ maxTurns, disallowedTools }),
     mcp: { ...others, aidlc },
   };
 };
@@ -1020,9 +1053,17 @@ export const materializeOpenCodeConfig = async ({
   env = process.env,
   customServers = {},
   maxTurns = null,
+  disallowedTools = null,
 }) => {
   env = await prepareMcpEnvironment({ mcpEntry, scope, env });
-  const config = buildOpenCodeConfig({ mcpEntry, scope, env, customServers, maxTurns });
+  const config = buildOpenCodeConfig({
+    mcpEntry,
+    scope,
+    env,
+    customServers,
+    maxTurns,
+    disallowedTools,
+  });
   return JSON.stringify(
     gatewayOnlyMcp() ? await exclusiveOpenCodeConfig({ config, cwd: workspaceDir, env }) : config,
   );
@@ -1311,6 +1352,7 @@ export const materializeCliContext = async ({
   customServers = {},
   secretEnv = {},
   maxTurns = null,
+  disallowedTools = null,
 }) => {
   if (cli === 'kiro') {
     return {
@@ -1332,6 +1374,7 @@ export const materializeCliContext = async ({
         env,
         customServers,
         maxTurns,
+        disallowedTools,
       }),
     };
   }
@@ -1487,6 +1530,7 @@ export const materializeStage = async ({
   customRules = [],
   attachments = [],
   maxTurns = null,
+  disallowedTools = null,
   sparseCheckout = null,
   sparseRefusals = [],
 }) => {
@@ -1512,6 +1556,7 @@ export const materializeStage = async ({
     customServers,
     secretEnv,
     maxTurns,
+    disallowedTools,
   });
 
   const prompt = buildStagePrompt({

@@ -541,6 +541,26 @@ describe('materializeStage (workspace write)', () => {
     await expect(readFile(path.join(ws, 'AGENTS.md'), 'utf8')).rejects.toThrow();
   });
 
+  it("puts the agent's turn cap and denied tools in the OpenCode stage config", async () => {
+    const ws = await mkdtemp(path.join(tmpdir(), 'aidlc-ws-'));
+    const out = await materializeStage({
+      workspaceDir: ws,
+      stage: stage(),
+      stageBody: 'do it',
+      agentPersona: 'persona',
+      knowledge: '',
+      mcpEntry: '/opt/agentcore/mcp/index.js',
+      scope: { executionId: 'e1', intentId: 'i1' },
+      cli: 'opencode',
+      maxTurns: 60,
+      disallowedTools: 'Task',
+    });
+
+    const config = JSON.parse(out.opencodeConfigContent);
+    expect(config.agent).toEqual({ build: { steps: 60, permission: { task: 'deny' } } });
+    expect(config.subagent_depth).toBe(0);
+  });
+
   it.each([
     ['claude', '.claude/rules'],
     ['kiro', '.kiro/steering'],

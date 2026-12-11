@@ -624,3 +624,68 @@ describe('claudeDriver — turn cap', () => {
     }
   });
 });
+
+describe('claudeDriver — disallowed tools', () => {
+  const argsAfter = (args, flag) => args[args.indexOf(flag) + 1];
+
+  it('sends the upstream Task tool as Agent, its current Claude Code name', () => {
+    const inv = claudeDriver.buildInvocation({
+      prompt: 'p',
+      mcpConfigPath: '/m.json',
+      disallowedTools: 'Task',
+    });
+
+    expect(argsAfter(inv.args, '--disallowedTools')).toBe('Agent');
+  });
+
+  it('accepts a comma-separated string and keeps other tool names as authored', () => {
+    const inv = claudeDriver.buildInvocation({
+      prompt: 'p',
+      mcpConfigPath: '/m.json',
+      disallowedTools: 'Task, WebFetch',
+    });
+
+    expect(argsAfter(inv.args, '--disallowedTools')).toBe('Agent,WebFetch');
+  });
+
+  it('accepts a YAML list of tool names', () => {
+    const inv = claudeDriver.buildInvocation({
+      prompt: 'p',
+      mcpConfigPath: '/m.json',
+      disallowedTools: ['Task', 'Bash'],
+    });
+
+    expect(argsAfter(inv.args, '--disallowedTools')).toBe('Agent,Bash');
+  });
+
+  it('skips list entries that are not tool names', () => {
+    const inv = claudeDriver.buildInvocation({
+      prompt: 'p',
+      mcpConfigPath: '/m.json',
+      disallowedTools: ['Task', 42, '  '],
+    });
+
+    expect(argsAfter(inv.args, '--disallowedTools')).toBe('Agent');
+  });
+
+  it('adds no flag when the agent denies nothing', () => {
+    const inv = claudeDriver.buildInvocation({
+      prompt: 'p',
+      mcpConfigPath: '/m.json',
+      disallowedTools: ' , ',
+    });
+
+    expect(inv.args).not.toContain('--disallowedTools');
+  });
+
+  it('denies the same tools on a resumed run', () => {
+    const inv = claudeDriver.buildResumeInvocation({
+      sessionId: 'sess-1',
+      answerMessage: 'yes',
+      mcpConfigPath: '/m.json',
+      disallowedTools: 'Task',
+    });
+
+    expect(argsAfter(inv.args, '--disallowedTools')).toBe('Agent');
+  });
+});

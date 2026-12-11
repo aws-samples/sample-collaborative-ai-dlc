@@ -168,6 +168,7 @@ export const IMPLEMENTED_RUNTIME_HANDLERS = Object.freeze([
   'stage.mode.single-session@v1',
   'workspace.always-restored@v1',
   'agent.max-turns@v1',
+  'agent.disallowed-tools@v1',
 ]);
 
 // Where a refused sparse commit was saved, for the refusal summary.
@@ -790,6 +791,8 @@ const runReviewer = async ({
   // The reviewer agent's AGENT.maxTurns, or null. Passed only for a release
   // catalog, where upstream sets it (on the two reviewer agents).
   maxTurns = null,
+  // The reviewer agent's AGENT.disallowedTools, or null. Release catalogs only.
+  disallowedTools = null,
   // Conversation language from the intent META (#784); review findings follow
   // it like every other persona's prose.
   conversationLanguage = null,
@@ -844,6 +847,7 @@ const runReviewer = async ({
     sectionIndex,
     ids,
     maxTurns,
+    disallowedTools,
   });
   // Only a thrown dispatch (materialize/spawn) propagates, to the per-round
   // `.catch` that records `v2.review.failed`. A non-zero CLI exit does not: the
@@ -2584,6 +2588,13 @@ const runStageAttempt = async (
   }
 
   const agentBlock = library.agentsById[stage.agentRef] ?? null;
+  // AGENT.disallowedTools is a release-catalog field, like maxTurns: an
+  // unpinned run keeps the tool surface it always had. Upstream enforces it only
+  // where it dispatches the agent as a subagent; an inline stage runs in the
+  // conductor's own session and keeps every tool.
+  const isDispatchedLead = (stage.mode ?? 'inline') !== 'inline';
+  const disallowedTools =
+    methodologyRelease && isDispatchedLead ? (agentBlock?.disallowedTools ?? null) : null;
 
   // 2a. Source self-heal (runs for EVERY stage, fresh or resume). The managed
   // /mnt/workspace mount expires after 14 idle days, and a NEW session starts
@@ -3801,6 +3812,8 @@ const runStageAttempt = async (
         scope: stageScope,
         env,
         customServers,
+        // The resumed and repair runs deny the same tools as the fresh one.
+        disallowedTools,
       });
       return { opencodeConfigContent };
     }
@@ -3893,6 +3906,7 @@ const runStageAttempt = async (
       sessionId: cliSessionId,
       answerMessage: [resumeAnswer, answerFiles, steeringMessage].filter(Boolean).join('\n\n'),
       model,
+      disallowedTools,
       ...mcpKwargs,
     });
   } else {
@@ -4049,6 +4063,7 @@ const runStageAttempt = async (
       // AGENT.maxTurns is a release-catalog field; an unpinned run keeps
       // running without a cap, as it always has.
       maxTurns: methodologyRelease ? (agentBlock?.maxTurns ?? null) : null,
+      disallowedTools,
     });
     prompt = materialized.prompt;
     if (approvalGuidance.length) {
@@ -4107,6 +4122,7 @@ const runStageAttempt = async (
       allowedTools: [],
       sessionId: cliSessionId,
       maxTurns: methodologyRelease ? (agentBlock?.maxTurns ?? null) : null,
+      disallowedTools,
       ...mcpKwargs,
     });
 
@@ -5270,6 +5286,7 @@ const runStageAttempt = async (
           sessionId: cliSessionId,
           answerMessage: message,
           model,
+          disallowedTools,
           ...mcpKwargs,
         });
         const repairSink = createCliOutputSink({
@@ -5498,6 +5515,7 @@ const runStageAttempt = async (
         reviewerAgent,
         reviewerBlock,
         maxTurns: methodologyRelease ? (reviewerBlock.maxTurns ?? null) : null,
+        disallowedTools: methodologyRelease ? (reviewerBlock.disallowedTools ?? null) : null,
         reviewerPersona,
         knowledge: reviewerMethodology,
         round,
