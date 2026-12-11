@@ -1,4 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
+import { setTimeout as delay } from 'node:timers/promises';
 import { getProvider } from '../git-providers.js';
 import { azureJson } from '../git-providers/azure-devops.js';
 import {
@@ -404,6 +405,54 @@ describe('continuation failures', () => {
 });
 
 describe('bounded resilience', () => {
+  it.each([
+    ['gitlab', 'headers'],
+    ['gitlab', 'body'],
+    ['azure-devops', 'headers'],
+    ['azure-devops', 'body'],
+  ])(
+    'loads a %s repository page whose %s take longer than five seconds',
+    async (provider, phase) => {
+      const values = range(0, 100).map((n) =>
+        provider === 'gitlab'
+          ? { id: n, name: `r${n}`, path_with_namespace: `group/r${n}` }
+          : { id: n, name: `r${n}`, project: { name: 'project' } },
+      );
+      const fetchImpl = vi.fn(async (url, { signal }) => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname.endsWith('/profiles/me')) return response({ id: 'member' });
+        if (pathname.endsWith('/accounts')) return response({ value: [{ accountName: 'org' }] });
+        if (provider === 'gitlab') {
+          expect(pathname).toBe('/api/v4/projects');
+          expect(searchParams.get('per_page')).toBe('100');
+        } else {
+          expect(pathname).toBe('/org/_apis/git/repositories');
+        }
+        // Real timers exercise the fetch signal, including native AbortSignal timeouts.
+        if (phase === 'headers') await delay(5300, undefined, { signal });
+        return {
+          ...response(
+            provider === 'gitlab' ? values : { value: values },
+            provider === 'gitlab' ? { 'x-next-page': '2' } : {},
+          ),
+          json: async () => {
+            if (phase === 'body') await delay(5300, undefined, { signal });
+            return provider === 'gitlab' ? values : { value: values };
+          },
+        };
+      });
+      const result = await withRepositoryDiscovery(
+        (ctx) => getProvider(provider).listReposProgressive({ ...ctx, token: 'test' }),
+        { fetchImpl },
+      );
+      expect(result.repos).toHaveLength(100);
+      expect(result.repos.at(-1).name).toBe('r99');
+      if (provider === 'gitlab') expect(result.nextCursor).toEqual(expect.any(String));
+      else expect(result.nextCursor).toBeNull();
+      expect(fetchImpl).toHaveBeenCalledTimes(provider === 'gitlab' ? 1 : 3);
+    },
+  );
+
   it('retries throttled reads once and respects long Retry-After without waiting', async () => {
     let elapsed = 0;
     const sleep = vi.fn(async (ms) => {
@@ -517,8 +566,45 @@ describe('bounded resilience', () => {
     ).rejects.toMatchObject({ status: 504, extra: { reconnect: false } });
   });
 
+  it('does not restart the deadline after credentials or an earlier HTTP call', async () => {
+    vi.useFakeTimers();
+    try {
+      const signals = [];
+      const fetchImpl = vi.fn(async (_url, { signal }) => {
+        signals.push(signal);
+        if (signals.length === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          return response({});
+        }
+        return new Promise((_, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true }),
+        );
+      });
+      const operation = withRepositoryDiscovery(
+        async (ctx) => {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          await ctx.fetchImpl('https://example.test/accounts');
+          await ctx.fetchImpl('https://example.test/repos');
+        },
+        { fetchImpl, deadlineMs: 100 },
+      );
+      const assertion = expect(operation).rejects.toMatchObject({
+        status: 504,
+        extra: { reconnect: false },
+      });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(signals.every((signal) => !signal.aborted)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      await assertion;
+      expect(signals.every((signal) => signal.aborted)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([undefined, 'git.example.org:8443'])(
-    'bounds a slow upstream on %s independently of the total deadline',
+    'aborts a stalled upstream on %s at the total deadline',
     async (instance) => {
       if (instance)
         vi.stubEnv('GITHUB_INSTANCE_SECRETS', JSON.stringify({ [instance]: 'private-app' }));
@@ -535,8 +621,7 @@ describe('bounded resilience', () => {
           (ctx) => getProvider('github').listReposProgressive({ ...ctx, instance }),
           {
             fetchImpl,
-            upstreamMs: 5,
-            deadlineMs: 1000,
+            deadlineMs: 5,
           },
         ),
       ).rejects.toMatchObject({ status: 504 });
