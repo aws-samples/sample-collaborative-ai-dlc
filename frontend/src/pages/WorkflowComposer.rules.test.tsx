@@ -176,4 +176,47 @@ describe('WorkflowComposer Rules tab', () => {
     await waitFor(() => expect(attach()).toBeEnabled());
     expect(addRuleRef).toHaveBeenCalledTimes(1);
   });
+
+  it('loads the composer when the rule list request fails and shows the error in Rules', async () => {
+    list.mockImplementation((type) =>
+      type === 'rule'
+        ? Promise.reject(new Error('Rule store unavailable'))
+        : Promise.resolve({ blocks: [] }),
+    );
+
+    const user = await openRules();
+    expect(screen.getByRole('heading', { name: 'My flow' })).toBeInTheDocument();
+    expect(screen.getByTestId('rule-layer-stage')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/Rule store unavailable/);
+
+    await user.click(screen.getByRole('tab', { name: 'Compose' }));
+    expect(screen.getByRole('tab', { name: 'Compose' })).toHaveAttribute('data-state', 'active');
+  });
+
+  it('does not block initial composer load while the rule list request is pending', async () => {
+    let resolveRules!: (value: { blocks: unknown[] }) => void;
+    list.mockImplementation((type) =>
+      type === 'rule'
+        ? new Promise((resolve) => {
+            resolveRules = resolve;
+          })
+        : Promise.resolve({ blocks: [] }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={['/workflows/my-flow']}>
+        <Routes>
+          <Route path="/workflows/:workflowId" element={<WorkflowComposer />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByRole('heading', { name: 'My flow' })).toBeInTheDocument();
+    resolveRules({ blocks: [libraryRule, stageRule] });
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('tab', { name: 'Rules' }));
+    expect(await screen.findByText('Team Language')).toBeInTheDocument();
+  });
 });

@@ -29,6 +29,8 @@ const LAYER_CHAIN: RuleLayer[] = [
 interface RuleStackProps {
   workflow: Workflow;
   ruleLib: Block[];
+  ruleLibLoading?: boolean;
+  ruleLibError?: string | null;
   // Rule ids from compiled.rules.unresolved — refs whose block doesn't exist.
   unresolved: string[];
   // compiled.rules.inapplicable — refs whose block exists but that runs skip.
@@ -89,6 +91,8 @@ const attachBlocker = (block: Block, attached: boolean): string | null => {
 export function RuleStack({
   workflow,
   ruleLib,
+  ruleLibLoading = false,
+  ruleLibError = null,
   unresolved,
   inapplicable = [],
   unplaced = [],
@@ -229,7 +233,18 @@ export function RuleStack({
           />
         </div>
         <div className="flex max-h-[32rem] flex-col gap-2 overflow-y-auto p-2">
-          {filteredLib.length === 0 && (
+          {ruleLibError && (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/20 bg-destructive/5 p-2 text-xs text-destructive"
+            >
+              Failed to load rule library: {ruleLibError}
+            </p>
+          )}
+          {ruleLibLoading && !ruleLibError && filteredLib.length === 0 && (
+            <p className="py-4 text-center text-xs text-muted-foreground">Loading rules…</p>
+          )}
+          {!ruleLibLoading && !ruleLibError && filteredLib.length === 0 && (
             <p className="py-4 text-center text-xs text-muted-foreground">No rules match.</p>
           )}
           {filteredLib.map((block) => {
