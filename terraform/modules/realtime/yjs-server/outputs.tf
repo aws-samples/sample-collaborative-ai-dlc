@@ -62,3 +62,8 @@ output "scaling" {
     members_table   = try(aws_dynamodb_table.members[0].name, null)
   }
 }
+
+output "security_group_id" {
+  description = "Security group of the Yjs tasks"
+  value       = aws_security_group.yjs_server.id
+}

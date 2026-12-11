@@ -120,11 +120,12 @@ resource "aws_security_group" "mcp_tools" {
   }
 
   egress {
-    description = "AWS APIs (DynamoDB, API Gateway management) over HTTPS"
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    description     = "AWS APIs (DynamoDB, API Gateway management) over HTTPS"
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    cidr_blocks     = var.egress_cidr_blocks
+    prefix_list_ids = var.egress_prefix_list_ids
   }
 
   tags = var.tags
@@ -281,11 +282,12 @@ resource "aws_security_group" "mcp_interceptor" {
   }
 
   egress {
-    description = "AWS APIs (KMS, DynamoDB) over HTTPS"
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
+    description     = "AWS APIs (KMS, DynamoDB) over HTTPS"
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    cidr_blocks     = var.egress_cidr_blocks
+    prefix_list_ids = var.egress_prefix_list_ids
   }
 
   tags = var.tags

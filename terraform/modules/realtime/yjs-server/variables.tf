@@ -210,3 +210,15 @@ variable "access_table_arn" {
   description = "Canonical space membership table ARN; Yjs needs GetItem only"
   type        = string
 }
+
+variable "egress_cidr_blocks" {
+  description = "Destinations the module's security groups may send to. The default keeps the public profile's open egress (internet through NAT); network_profile = \"private\" passes only the VPC CIDRs, so traffic can reach interface endpoints and in-VPC services and nothing else"
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
+}
+
+variable "egress_prefix_list_ids" {
+  description = "Managed prefix lists the module's security groups may also send to: the S3 and DynamoDB gateway endpoint prefix lists in the private profile"
+  type        = list(string)
+  default     = []
+}

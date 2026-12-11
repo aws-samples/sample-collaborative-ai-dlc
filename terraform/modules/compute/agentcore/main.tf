@@ -807,11 +807,12 @@ resource "aws_security_group" "agentcore" {
   vpc_id      = var.vpc_id
 
   egress {
-    description = "All egress (Neptune 8182 in-VPC, AWS API + agent CLI HTTPS via NAT)"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    description     = "All egress (Neptune 8182 in-VPC, AWS API + agent CLI HTTPS via NAT)"
+    from_port       = 0
+    to_port         = 0
+    protocol        = "-1"
+    cidr_blocks     = var.egress_cidr_blocks
+    prefix_list_ids = var.egress_prefix_list_ids
   }
 
   tags = var.tags
