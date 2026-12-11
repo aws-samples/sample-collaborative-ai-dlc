@@ -627,3 +627,112 @@ the matching Admin UI afterward; no membership backfill is needed.
 
 See [Space membership migration](../development/membership-migration.md) for
 installation ordering, legacy Admin conversion, pagination, and recovery.
+
+## DynamoDB notification store
+
+The notification store keeps one durable notification per source event and
+recipient on the existing `notifications` table (partition key `userId`, numeric
+sort key `timestamp`). It is a library in `lambda/shared/`. Nothing calls it
+yet: no route, producer or user interface uses it.
+
+| Module                            | Responsibility                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------ |
+| `notification-store-record.js`    | Record model: validation, recipient key, notification ID, keys, expiry. No storage access. |
+| `notification-store-retention.js` | Reads and writes the retention period.                                                     |
+| `notification-store.js`           | `createNotification` (once per source event and recipient) and `getNotification` (by ID).  |
+
+The store is separate from the outbound event feed of `notification-events.js`:
+neither side imports the other. The store writes no log line; a caller that logs
+must not log display content.
+
+### Items
+
+One notification is two items, written in one atomic write.
+
+```text
+Notification record
+userId    = <recipientKey>
+timestamp = <createdAt in ms> * 1000 + <slot 0..999>
+
+Lookup entry
+userId    = notification-store#lookup#<notificationId>#<recipientKey>
+timestamp = 0
+```
+
+| Attribute                           | Record   | Lookup entry | Meaning                                                            |
+| ----------------------------------- | -------- | ------------ | ------------------------------------------------------------------ |
+| `recordVersion`                     | yes      | yes          | `1`. An item with another value is ignored and left unchanged.     |
+| `notificationId`                    | yes      | yes          | Derived from the recipient key and the source event ID.            |
+| `recipientKey`                      | yes      | yes          | The recipient, see below.                                          |
+| `sourceEventId`, `eventType`        | yes      | no           | The event that caused the notification and its type.               |
+| `projectId`, `intentId`, `targetId` | optional | no           | Identifiers for later authorization checks and navigation.         |
+| `createdAt`, `expiresAt`            | yes      | yes          | Epoch milliseconds.                                                |
+| `ttl`                               | yes      | yes          | `expiresAt` in epoch seconds, rounded up.                          |
+| `delivery`                          | yes      | no           | Delivery state per channel. Empty when the record is created.      |
+| `display`                           | optional | no           | Display content: a flat map of text, at most 4,096 bytes in UTF-8. |
+| `readAt`                            | absent   | no           | Absent means unread.                                               |
+| `recordTimestamp`                   | no       | yes          | The sort value of the record.                                      |
+
+The notification ID is the SHA-256 digest of the recipient key and the source
+event ID, each prefixed with its byte length, in base64url. The same pair always
+gives the same ID, so a second create of the same event for the same recipient
+is refused by the lookup entry and answered with the stored record, which is not
+changed. The ID carries no time and does not reveal its inputs.
+
+The sort value keeps the records of one recipient in creation order. Up to
+1,000 records of one recipient can share one millisecond: a record whose place
+is taken moves to the next slot. The item that holds the place is never read or
+changed.
+
+A get reads the lookup entry and then the record, both by key and strongly
+consistent. The recipient key is part of the lookup key, so an ID read with
+another recipient's key finds nothing.
+
+### Recipient keys
+
+A recipient key is opaque text of at most 512 bytes. The store never interprets
+it. By convention the text before the first `#` is the kind of recipient:
+
+- `user#<userId>` is the personal key of a user, built by
+  `personalRecipientKey(userId)`.
+- Any other kind (for example a team) uses its own prefix. `recipientKind(key)`
+  returns the kind, so `user` tells a personal key apart from every other kind.
+
+Partition values that start with `notification-store#` are not recipients. They
+belong to the store, and a recipient key with this prefix is refused:
+
+- `notification-store#lookup#<notificationId>#<recipientKey>`: lookup entries.
+- `notification-store#retention-setting`: the retention setting.
+
+### Retention and expiry
+
+The retention period is one item (`userId = notification-store#retention-setting`,
+`timestamp = 0`, attributes `recordVersion` and `retentionDays`, no `ttl`). The
+default is 30 days when no usable value is stored. A written value is a whole
+number of days from 7 to 90; a day is 86,400,000 milliseconds. Only
+`notification-store-retention.js` writes this item.
+
+A record stores `expiresAt = createdAt + retention period` at creation time. A
+record is expired from the earlier of two instants:
+
+- its stored `expiresAt`;
+- `createdAt` plus the retention period in force at the time of the read.
+
+Shortening the period therefore hides older records from the next read, and
+lengthening it never extends a record beyond its stored `expiresAt`. A change of
+the period rewrites no record. An expired record is not returned, also while the
+item is still stored.
+
+The store writes `ttl` on the record and on its lookup entry today. Time to live
+is not yet enabled on the table: a later change enables it on the attribute
+`ttl`. Until then no item is deleted, and reads hide expired records.
+
+### Limits and permissions
+
+- Every create and get reads the retention setting with a strongly consistent
+  read and does not cache it, so a change of the period applies to the next
+  operation. All of these reads go to one item, which caps the store at about
+  3,000 operations per second. This ceiling is accepted.
+- The store sends key reads and one transactional write of two puts; it never
+  scans. The first caller of the store needs `dynamodb:GetItem` and
+  `dynamodb:PutItem` on the `notifications` table and nothing more.
