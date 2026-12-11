@@ -226,7 +226,7 @@ function UnitCard({
       {laneWait && (
         <p
           className={cn(
-            'mt-1.5 text-xs',
+            'mt-1.5 line-clamp-3 break-words text-xs',
             laneWait.kind === 'recovery'
               ? 'font-medium text-agent-error-fg'
               : 'text-agent-waiting-fg',
