@@ -4202,8 +4202,12 @@ describe('createProcessStore — native workspace record', () => {
 
   // Start captures the methodology of the space onto the row, as it captures
   // the sandbox policy: in the conditional first launch, and its rollback
-  // takes it off again.
+  // takes it off again. An intent follows its space until its methodology is
+  // installed, so a launch that starts the intent again captures it anew
+  // while the row records no install.
   describe('the methodology an intent is started with', () => {
+    const NOT_A_LAUNCH =
+      'The methodology of a native intent can only be captured during a conditional launch';
     const DEFAULT = { id: 'aidlc', settings: null };
     const FORK = {
       id: 'aidlc',
@@ -4282,14 +4286,225 @@ describe('createProcessStore — native workspace record', () => {
       expect(await stored('e-not-draft')).toEqual(before);
     });
 
+    // The launch of an intent that failed, or that was started and never
+    // picked up, and the rollback of such a launch.
+    describe('in a launch that starts the intent again', () => {
+      const CONDITION_FAILED = { name: 'ConditionalCheckFailedException' };
+      const OTHER = {
+        id: 'aidlc',
+        settings: { provider: 'github', repository: 'acme/aidlc-fork', ref: 'v4', plugins: [] },
+      };
+      const INSTALL = {
+        id: 'aidlc',
+        version: '3.0.0',
+        sources: [{ provider: 'github', repository: 'acme/aidlc-fork', ref: 'v3', commit: SHA1 }],
+      };
+      const STARTED_BEFORE = [
+        ['a failed intent', 'FAILED'],
+        ['an intent that was never picked up', 'CREATED'],
+      ];
+      // A native intent whose first start captured FORK, in the status that
+      // start left it in: FAILED, or CREATED for one that no run picked up.
+      const startedBefore = async (executionId, status) => {
+        await draft(executionId);
+        await launch(executionId, FORK);
+        if (status !== 'CREATED') {
+          await store.updateExecution({
+            executionId,
+            projectId: 'p1',
+            status,
+            fromStatus: 'CREATED',
+          });
+        }
+        return stored(executionId);
+      };
+      // The same intent with the install of its methodology recorded.
+      const installed = async (executionId, status) => {
+        await startedBefore(executionId, status);
+        await store.recordNativeWorkspace({ executionId, repos: REPOS });
+        await store.recordNativeInstall({ executionId, install: INSTALL });
+        return stored(executionId);
+      };
+      // What Start writes when it starts the intent again.
+      const relaunch = (executionId, fromStatus, more = {}) =>
+        store.updateExecution({
+          executionId,
+          projectId: 'p1',
+          status: 'CREATED',
+          fromStatus,
+          orchestratorStartedAt: null,
+          failureReason: null,
+          failure: null,
+          ...more,
+        });
+      // What Start writes when the hand-off of that launch failed.
+      const rollBackRelaunch = (executionId, more = {}) =>
+        store.updateExecution({
+          executionId,
+          projectId: 'p1',
+          status: 'FAILED',
+          fromStatus: 'CREATED',
+          ...more,
+        });
+
+      it.each(STARTED_BEFORE)(
+        'captures the setting anew for %s whose row records no install',
+        async (_label, status) => {
+          const executionId = `e-recapture-${status.toLowerCase()}`;
+          const before = await startedBefore(executionId, status);
+          expect(before).toMatchObject({ status, nativeMethodology: FORK });
+          expect(before).not.toHaveProperty('nativeInstall');
+          time = LATER;
+          const row = await relaunch(executionId, status, { nativeMethodology: OTHER });
+          expect(row).toMatchObject({ status: 'CREATED', updatedAt: LATER });
+          expect(row.nativeMethodology).toEqual(OTHER);
+          expect(await stored(executionId)).toEqual(row);
+        },
+      );
+
+      it.each(STARTED_BEFORE)(
+        'removes it with null for %s whose row records no install',
+        async (_label, status) => {
+          const executionId = `e-recapture-null-${status.toLowerCase()}`;
+          await startedBefore(executionId, status);
+          const row = await relaunch(executionId, status, { nativeMethodology: null });
+          expect(row.status).toBe('CREATED');
+          expect(row).not.toHaveProperty('nativeMethodology');
+          expect(await stored(executionId)).toEqual(row);
+        },
+      );
+
+      it('puts back in the rollback what the row held, a value or none', async () => {
+        const before = await startedBefore('e-recapture-rollback', 'FAILED');
+        await relaunch('e-recapture-rollback', 'FAILED', { nativeMethodology: OTHER });
+        const restored = await rollBackRelaunch('e-recapture-rollback', {
+          nativeMethodology: FORK,
+        });
+        expect(restored.status).toBe('FAILED');
+        expect(restored.nativeMethodology).toEqual(before.nativeMethodology);
+        expect(await stored('e-recapture-rollback')).toEqual(restored);
+
+        await relaunch('e-recapture-rollback', 'FAILED', { nativeMethodology: OTHER });
+        const emptied = await rollBackRelaunch('e-recapture-rollback', {
+          nativeMethodology: null,
+        });
+        expect(emptied.status).toBe('FAILED');
+        expect(emptied).not.toHaveProperty('nativeMethodology');
+        expect(await stored('e-recapture-rollback')).toEqual(emptied);
+      });
+
+      it.each(STARTED_BEFORE)(
+        'fails the whole write for %s whose row records an install, and leaves the row alone',
+        async (_label, status) => {
+          const executionId = `e-installed-${status.toLowerCase()}`;
+          const before = await installed(executionId, status);
+          expect(before).toMatchObject({ status, nativeMethodology: FORK });
+          expect(before.nativeInstall).toMatchObject(INSTALL);
+          time = LATER;
+          for (const nativeMethodology of [OTHER, FORK, null]) {
+            await expect(
+              relaunch(executionId, status, { nativeMethodology }),
+            ).rejects.toMatchObject(CONDITION_FAILED);
+            // Not the status either: nothing of the launch has landed.
+            expect(await stored(executionId)).toEqual(before);
+          }
+        },
+      );
+
+      it('fails the rollback on a row that records an install, and leaves the row alone', async () => {
+        const before = await installed('e-installed-rollback', 'CREATED');
+        time = LATER;
+        for (const nativeMethodology of [OTHER, null]) {
+          await expect(
+            rollBackRelaunch('e-installed-rollback', { nativeMethodology }),
+          ).rejects.toMatchObject(CONDITION_FAILED);
+          expect(await stored('e-installed-rollback')).toEqual(before);
+        }
+      });
+
+      // The condition belongs to the methodology: a launch that brings none
+      // starts an installed intent again, as it did.
+      it.each(STARTED_BEFORE)(
+        'starts %s again without a methodology on a row that records an install',
+        async (_label, status) => {
+          const executionId = `e-installed-plain-${status.toLowerCase()}`;
+          const before = await installed(executionId, status);
+          time = LATER;
+          const row = await relaunch(executionId, status);
+          expect(row).toMatchObject({ status: 'CREATED', updatedAt: LATER });
+          expect(row.nativeMethodology).toEqual(FORK);
+          expect(row.nativeInstall).toEqual(before.nativeInstall);
+          expect(await stored(executionId)).toEqual(row);
+
+          const rolledBack = await rollBackRelaunch(executionId);
+          expect(rolledBack.status).toBe('FAILED');
+          expect(rolledBack.nativeMethodology).toEqual(FORK);
+          expect(rolledBack.nativeInstall).toEqual(before.nativeInstall);
+        },
+      );
+
+      // A loop that began although the hand-off of a first start threw may
+      // have installed by the time of the rollback.
+      it('asks nothing of an install in the first launch and its rollback', async () => {
+        await draft('e-first-installed');
+        await launch('e-first-installed', FORK);
+        await store.recordNativeWorkspace({ executionId: 'e-first-installed', repos: REPOS });
+        await store.recordNativeInstall({ executionId: 'e-first-installed', install: INSTALL });
+
+        const rolledBack = await rollBack('e-first-installed');
+        expect(rolledBack.status).toBe('DRAFT');
+        expect(rolledBack).not.toHaveProperty('nativeMethodology');
+        expect(rolledBack.nativeInstall).toMatchObject(INSTALL);
+
+        const launched = await launch('e-first-installed', OTHER);
+        expect(launched.status).toBe('CREATED');
+        expect(launched.nativeMethodology).toEqual(OTHER);
+        expect(await stored('e-first-installed')).toEqual(launched);
+      });
+
+      it('still asks for the other conditions of the write', async () => {
+        // No install: only the other condition stands against each write.
+        const failed = await startedBefore('e-recapture-status', 'FAILED');
+        time = LATER;
+        await expect(
+          relaunch('e-recapture-status', 'CREATED', { nativeMethodology: OTHER }),
+        ).rejects.toMatchObject(CONDITION_FAILED);
+        expect(await stored('e-recapture-status')).toEqual(failed);
+
+        time = PREPARED;
+        await startedBefore('e-recapture-claimed', 'CREATED');
+        await store.updateExecution({
+          executionId: 'e-recapture-claimed',
+          orchestratorRunId: 'run-a',
+          orchestratorStartedAt: LATER,
+          fromStatus: 'CREATED',
+        });
+        const claimed = await stored('e-recapture-claimed');
+        time = LATER;
+        await expect(
+          relaunch('e-recapture-claimed', 'CREATED', {
+            nativeMethodology: OTHER,
+            ifOrchestratorUnclaimed: true,
+          }),
+        ).rejects.toMatchObject(CONDITION_FAILED);
+        expect(await stored('e-recapture-claimed')).toEqual(claimed);
+      });
+    });
+
     it.each([
       ['a write without a status', {}],
       ['a launch without a condition', { status: 'CREATED' }],
-      ['a relaunch of a failed run', { status: 'CREATED', fromStatus: 'FAILED' }],
-      ['a relaunch of a stranded run', { status: 'CREATED', fromStatus: 'CREATED' }],
+      ['a launch of a running intent', { status: 'CREATED', fromStatus: 'RUNNING' }],
+      ['a launch of a waiting intent', { status: 'CREATED', fromStatus: 'WAITING' }],
+      ['a launch of an intent that is done', { status: 'CREATED', fromStatus: 'SUCCEEDED' }],
+      ['a launch of a cancelled intent', { status: 'CREATED', fromStatus: 'CANCELLED' }],
       ['a write of a running intent', { status: 'RUNNING', fromStatus: 'CREATED' }],
       ['a draft that was never launched', { status: 'DRAFT', fromStatus: 'DRAFT' }],
+      ['a failed intent that becomes a draft', { status: 'DRAFT', fromStatus: 'FAILED' }],
       ['a cancel', { status: 'CANCELLED', fromStatus: 'CREATED' }],
+      ['the failure of a run', { status: 'FAILED', fromStatus: 'RUNNING' }],
+      ['a failure without a condition', { status: 'FAILED' }],
+      ['the end of a run', { status: 'SUCCEEDED', fromStatus: 'RUNNING' }],
     ])('throws on %s before any write', async (_label, write) => {
       for (const nativeMethodology of [DEFAULT, null]) {
         ddb.send.mockClear();
@@ -4301,7 +4516,7 @@ describe('createProcessStore — native workspace record', () => {
             ...write,
             nativeMethodology,
           }),
-        ).rejects.toThrow(/can only be captured during the first conditional launch/);
+        ).rejects.toThrow(NOT_A_LAUNCH);
         expect(ddb.send).not.toHaveBeenCalled();
       }
     });
@@ -4317,18 +4532,476 @@ describe('createProcessStore — native workspace record', () => {
       ['settings that are a list', { id: 'aidlc', settings: [] }],
       ['another key', { ...DEFAULT, connections: [] }],
     ])('throws on %s before any write', async (_label, nativeMethodology) => {
+      // The first launch, and a launch that starts the intent again.
+      for (const fromStatus of ['DRAFT', 'FAILED', 'CREATED']) {
+        ddb.send.mockClear();
+        await expect(
+          store.updateExecution({
+            executionId: 'e-shape',
+            projectId: 'p1',
+            startedAt: PREPARED,
+            status: 'CREATED',
+            fromStatus,
+            nativeMethodology,
+          }),
+        ).rejects.toThrow(NOT_A_LAUNCH);
+        expect(ddb.send).not.toHaveBeenCalled();
+      }
+    });
+  });
+
+  // The loop of a native intent marks the row once a turn has reported work of
+  // the intent in the records of its methodology. A resume reads the mark, so
+  // only the run that owns the row may set it, and nothing takes it off.
+  describe('the mark that the work of a native intent has begun', () => {
+    const CONDITION_FAILED = { name: 'ConditionalCheckFailedException' };
+    // A native execution that a run has claimed.
+    const claimed = async (executionId, orchestratorRunId = 'run-own') => {
+      await store.createExecution(native(executionId));
+      await store.updateExecution({ executionId, orchestratorRunId });
+      return stored(executionId);
+    };
+
+    it('sets the mark under the run that owns the row, and nothing else', async () => {
+      const before = await claimed('e-begun');
+      expect(before).not.toHaveProperty('nativeBegun');
+      time = LATER;
+      const row = await store.updateExecution({
+        executionId: 'e-begun',
+        ifOrchestratorRunId: 'run-own',
+        nativeBegun: true,
+      });
+      expect(row).toEqual({ ...before, nativeBegun: true, updatedAt: LATER });
+      expect(await stored('e-begun')).toEqual(row);
+    });
+
+    it('keeps the mark through the writes that follow, also a relaunch', async () => {
+      await claimed('e-begun-kept');
+      await store.updateExecution({
+        executionId: 'e-begun-kept',
+        ifOrchestratorRunId: 'run-own',
+        nativeBegun: true,
+      });
+      await store.updateExecution({
+        executionId: 'e-begun-kept',
+        projectId: 'p1',
+        status: 'FAILED',
+        ifOrchestratorRunId: 'run-own',
+      });
+      const relaunched = await store.updateExecution({
+        executionId: 'e-begun-kept',
+        projectId: 'p1',
+        status: 'CREATED',
+        fromStatus: 'FAILED',
+        orchestratorStartedAt: null,
+        failureReason: null,
+        failure: null,
+      });
+      expect(relaunched).toMatchObject({ status: 'CREATED', nativeBegun: true });
+    });
+
+    it.each([
+      ['names another run', 'run-other'],
+      // A cancel takes the run id off the row.
+      ['names no run any more', null],
+    ])('fails the write on a row that %s, and leaves the row alone', async (_label, runOnRow) => {
+      const executionId = `e-begun-${runOnRow ?? 'none'}`;
+      await claimed(executionId);
+      await store.updateExecution({ executionId, orchestratorRunId: runOnRow });
+      const before = await stored(executionId);
+      time = LATER;
+      await expect(
+        store.updateExecution({ executionId, ifOrchestratorRunId: 'run-own', nativeBegun: true }),
+      ).rejects.toMatchObject(CONDITION_FAILED);
+      expect(await stored(executionId)).toEqual(before);
+    });
+
+    it.each([
+      ['false', false],
+      ['null', null],
+      ['a string', 'true'],
+      ['a number', 1],
+      ['an object', { begun: true }],
+    ])('throws on %s before any write', async (_label, nativeBegun) => {
+      const before = await claimed(`e-begun-value-${_label.replace(/\W/g, '-')}`);
       ddb.send.mockClear();
       await expect(
         store.updateExecution({
-          executionId: 'e-shape',
-          projectId: 'p1',
-          startedAt: PREPARED,
-          status: 'CREATED',
-          fromStatus: 'DRAFT',
-          nativeMethodology,
+          executionId: before.executionId,
+          ifOrchestratorRunId: 'run-own',
+          nativeBegun,
         }),
-      ).rejects.toThrow(/can only be captured during the first conditional launch/);
+      ).rejects.toThrow(/marked as begun by the run that owns it/);
       expect(ddb.send).not.toHaveBeenCalled();
+      expect(await stored(before.executionId)).toEqual(before);
+    });
+
+    it.each([
+      ['no condition at all', {}],
+      ['a run id that is null', { ifOrchestratorRunId: null }],
+      ['a run id that is empty', { ifOrchestratorRunId: '' }],
+      ['a condition on the status alone', { fromStatus: 'RUNNING' }],
+      ['the run id as a value to write', { orchestratorRunId: 'run-own' }],
+    ])('throws on a mark with %s before any write', async (_label, condition) => {
+      const before = await claimed(`e-begun-run-${_label.replace(/\W/g, '-')}`);
+      ddb.send.mockClear();
+      await expect(
+        store.updateExecution({
+          executionId: before.executionId,
+          projectId: 'p1',
+          startedAt: before.startedAt,
+          ...condition,
+          nativeBegun: true,
+        }),
+      ).rejects.toThrow(/marked as begun by the run that owns it/);
+      expect(ddb.send).not.toHaveBeenCalled();
+      expect(await stored(before.executionId)).toEqual(before);
+    });
+  });
+
+  // A launch clears `orchestratorStartedAt` and the claim of a run sets it, so
+  // a write that carries this condition lands only while no run has claimed
+  // the launch the row is in. Start carries it when it launches again an
+  // intent that was never picked up.
+  describe('a write that needs a launch no run has claimed', () => {
+    const CONDITION_FAILED = { name: 'ConditionalCheckFailedException' };
+    const CLAIMED_AT = '2026-12-02T10:00:05.000Z';
+    const created = (executionId) =>
+      store.createExecution({ ...native(executionId), status: 'CREATED' });
+    // A claim that carries the condition.
+    const claim = (executionId, orchestratorRunId, more = {}) =>
+      store.updateExecution({
+        executionId,
+        orchestratorRunId,
+        orchestratorStartedAt: CLAIMED_AT,
+        fromStatus: 'CREATED',
+        ifOrchestratorUnclaimed: true,
+        ...more,
+      });
+    // What Start writes: it clears the time of the claim.
+    const launch = (executionId, more = {}) =>
+      store.updateExecution({
+        executionId,
+        projectId: 'p1',
+        status: 'CREATED',
+        fromStatus: 'CREATED',
+        orchestratorStartedAt: null,
+        ...more,
+      });
+    const dropClaimTime = (executionId) =>
+      baseSend.call(
+        tableClient,
+        new UpdateCommand({
+          TableName: tableName,
+          Key: executionMetaKey(executionId),
+          UpdateExpression: 'REMOVE orchestratorStartedAt',
+        }),
+      );
+
+    it('passes on a row that has no time of a claim', async () => {
+      await created('e-unclaimed-absent');
+      await dropClaimTime('e-unclaimed-absent');
+      expect(await stored('e-unclaimed-absent')).not.toHaveProperty('orchestratorStartedAt');
+      const row = await claim('e-unclaimed-absent', 'run-a');
+      expect(row).toMatchObject({ orchestratorRunId: 'run-a', orchestratorStartedAt: CLAIMED_AT });
+      expect(await stored('e-unclaimed-absent')).toEqual(row);
+    });
+
+    it('passes on a row whose time of a claim a launch has set to null', async () => {
+      await created('e-unclaimed-null');
+      await launch('e-unclaimed-null');
+      const launched = await stored('e-unclaimed-null');
+      expect(launched).toHaveProperty('orchestratorStartedAt', null);
+      const row = await claim('e-unclaimed-null', 'run-a');
+      expect(row).toMatchObject({ orchestratorRunId: 'run-a', orchestratorStartedAt: CLAIMED_AT });
+    });
+
+    it('fails on a row that a run has claimed, and leaves the row to that run', async () => {
+      await created('e-claimed');
+      await claim('e-claimed', 'run-a');
+      const before = await stored('e-claimed');
+      time = LATER;
+      // A second claim with the condition, and a second launch.
+      await expect(claim('e-claimed', 'run-b')).rejects.toMatchObject(CONDITION_FAILED);
+      await expect(launch('e-claimed', { ifOrchestratorUnclaimed: true })).rejects.toMatchObject(
+        CONDITION_FAILED,
+      );
+      expect(await stored('e-claimed')).toEqual(before);
+    });
+
+    it('is claimed again after the next launch has cleared the time of the claim', async () => {
+      await created('e-relaunched');
+      await claim('e-relaunched', 'run-a');
+      await launch('e-relaunched');
+      const row = await claim('e-relaunched', 'run-b');
+      expect(row).toMatchObject({ orchestratorRunId: 'run-b', orchestratorStartedAt: CLAIMED_AT });
+    });
+
+    it('still asks for the other conditions of the write', async () => {
+      await store.createExecution(native('e-unclaimed-running'));
+      const before = await stored('e-unclaimed-running');
+      expect(before).toMatchObject({ status: 'RUNNING', orchestratorStartedAt: null });
+      await expect(claim('e-unclaimed-running', 'run-a')).rejects.toMatchObject(CONDITION_FAILED);
+      expect(await stored('e-unclaimed-running')).toEqual(before);
+    });
+
+    it.each([
+      ['without the option', {}],
+      ['with the option switched off', { ifOrchestratorUnclaimed: false }],
+    ])('writes a claimed row as before %s', async (_label, option) => {
+      const executionId = `e-claimed-${Object.keys(option).length}`;
+      await created(executionId);
+      await claim(executionId, 'run-a');
+      time = LATER;
+      const row = await launch(executionId, option);
+      expect(row).toMatchObject({
+        status: 'CREATED',
+        orchestratorRunId: 'run-a',
+        orchestratorStartedAt: null,
+        updatedAt: LATER,
+      });
+      // A claim without the condition takes a row that is claimed, as it did.
+      await claim(executionId, 'run-b');
+      await expect(
+        store.updateExecution({
+          executionId,
+          orchestratorRunId: 'run-c',
+          orchestratorStartedAt: CLAIMED_AT,
+          fromStatus: 'CREATED',
+          ...option,
+        }),
+      ).resolves.toMatchObject({ orchestratorRunId: 'run-c' });
+    });
+  });
+
+  // Start names a new durable execution on the row with every launch. The
+  // loop of a launch writes its claim, and a failure it has no run for, only
+  // while the row still names that execution: the loop of an earlier launch
+  // that wakes up late then claims nothing and fails nothing.
+  describe('a write that needs the row to name a durable execution', () => {
+    const CONDITION_FAILED = { name: 'ConditionalCheckFailedException' };
+    const CLAIMED_AT = '2026-12-02T10:00:05.000Z';
+    const FIRST = 'intent-e-launch-1';
+    const SECOND = 'intent-e-launch-2';
+    // A native intent as Start leaves it: being started, and naming `launch`.
+    const launched = async (executionId, launch = FIRST) => {
+      await store.createExecution({
+        ...native(executionId),
+        status: 'CREATED',
+        durableExecutionName: launch,
+      });
+      return stored(executionId);
+    };
+    // What the loop of `launch` writes first.
+    const claim = (executionId, orchestratorRunId, launch, more = {}) =>
+      store.updateExecution({
+        executionId,
+        orchestratorRunId,
+        orchestratorStartedAt: CLAIMED_AT,
+        fromStatus: 'CREATED',
+        ifDurableExecutionName: launch,
+        ...more,
+      });
+    // What Start writes when it launches the intent again.
+    const relaunch = (executionId, launch) =>
+      store.updateExecution({
+        executionId,
+        projectId: 'p1',
+        status: 'CREATED',
+        fromStatus: 'CREATED',
+        durableExecutionName: launch,
+        orchestratorStartedAt: null,
+        ifOrchestratorUnclaimed: true,
+      });
+    const dropName = (executionId) =>
+      baseSend.call(
+        tableClient,
+        new UpdateCommand({
+          TableName: tableName,
+          Key: executionMetaKey(executionId),
+          UpdateExpression: 'REMOVE durableExecutionName',
+        }),
+      );
+
+    it('passes while the row names the execution, and writes what it carries', async () => {
+      const before = await launched('e-named');
+      expect(before.durableExecutionName).toBe(FIRST);
+      time = LATER;
+      const row = await claim('e-named', 'run-a', FIRST);
+      expect(row).toEqual({
+        ...before,
+        orchestratorRunId: 'run-a',
+        orchestratorStartedAt: CLAIMED_AT,
+        updatedAt: LATER,
+      });
+      expect(await stored('e-named')).toEqual(row);
+    });
+
+    it('fails on a row that names another execution, and leaves the row alone', async () => {
+      await launched('e-named-other');
+      await relaunch('e-named-other', SECOND);
+      const before = await stored('e-named-other');
+      expect(before).toMatchObject({ status: 'CREATED', durableExecutionName: SECOND });
+      time = LATER;
+      // The claim of the loop of the earlier launch, and its failure.
+      await expect(claim('e-named-other', 'run-late', FIRST)).rejects.toMatchObject(
+        CONDITION_FAILED,
+      );
+      await expect(
+        store.updateExecution({
+          executionId: 'e-named-other',
+          projectId: 'p1',
+          status: 'FAILED',
+          fromStatus: 'CREATED',
+          failureReason: 'orchestrator_error',
+          ifDurableExecutionName: FIRST,
+        }),
+      ).rejects.toMatchObject(CONDITION_FAILED);
+      expect(await stored('e-named-other')).toEqual(before);
+
+      // The loop of the launch that the row names claims it.
+      await expect(claim('e-named-other', 'run-own', SECOND)).resolves.toMatchObject({
+        orchestratorRunId: 'run-own',
+        durableExecutionName: SECOND,
+      });
+    });
+
+    it.each([
+      ['holds null for the name', async (executionId) => launched(executionId, null)],
+      [
+        'has no name at all',
+        async (executionId) => {
+          await launched(executionId);
+          await dropName(executionId);
+        },
+      ],
+    ])('fails on a row that %s, and leaves the row alone', async (_label, arrange) => {
+      const executionId = `e-unnamed-${_label.replace(/\W/g, '-')}`;
+      await arrange(executionId);
+      const before = await stored(executionId);
+      expect(before.durableExecutionName ?? null).toBeNull();
+      time = LATER;
+      await expect(claim(executionId, 'run-a', FIRST)).rejects.toMatchObject(CONDITION_FAILED);
+      expect(await stored(executionId)).toEqual(before);
+    });
+
+    // A step of the loop runs at least once: the claim that ran before does
+    // not stand against the one that runs again.
+    it('passes again for the same execution after a claim has landed', async () => {
+      await launched('e-named-twice');
+      await claim('e-named-twice', 'run-a', FIRST);
+      time = LATER;
+      const row = await claim('e-named-twice', 'run-b', FIRST);
+      expect(row).toMatchObject({
+        status: 'CREATED',
+        orchestratorRunId: 'run-b',
+        orchestratorStartedAt: CLAIMED_AT,
+        durableExecutionName: FIRST,
+        updatedAt: LATER,
+      });
+      expect(await stored('e-named-twice')).toEqual(row);
+    });
+
+    it('follows the name through a launch and its rollback', async () => {
+      await launched('e-named-rollback');
+      await relaunch('e-named-rollback', SECOND);
+      await expect(claim('e-named-rollback', 'run-late', FIRST)).rejects.toMatchObject(
+        CONDITION_FAILED,
+      );
+      // The hand-off of the second launch failed: Start puts the name back.
+      await store.updateExecution({
+        executionId: 'e-named-rollback',
+        projectId: 'p1',
+        status: 'CREATED',
+        fromStatus: 'CREATED',
+        durableExecutionName: FIRST,
+        orchestratorStartedAt: null,
+      });
+      await expect(claim('e-named-rollback', 'run-second', SECOND)).rejects.toMatchObject(
+        CONDITION_FAILED,
+      );
+      await expect(claim('e-named-rollback', 'run-first', FIRST)).resolves.toMatchObject({
+        orchestratorRunId: 'run-first',
+        durableExecutionName: FIRST,
+      });
+    });
+
+    it.each([
+      ['the status', { fromStatus: 'RUNNING' }],
+      ['the run', { ifOrchestratorRunId: 'run-other' }],
+      ['a launch that no run has claimed', { ifOrchestratorUnclaimed: true }],
+    ])(
+      'still asks for %s: the name alone does not let the write pass',
+      async (_label, condition) => {
+        const executionId = `e-named-and-${Object.keys(condition)[0]}`;
+        await launched(executionId);
+        await claim(executionId, 'run-a', FIRST);
+        const before = await stored(executionId);
+        time = LATER;
+        await expect(
+          store.updateExecution({
+            executionId,
+            projectId: 'p1',
+            failureReason: 'late',
+            ifDurableExecutionName: FIRST,
+            ...condition,
+          }),
+        ).rejects.toMatchObject(CONDITION_FAILED);
+        expect(await stored(executionId)).toEqual(before);
+      },
+    );
+
+    it.each([
+      ['the status', { fromStatus: 'CREATED' }],
+      ['the run', { ifOrchestratorRunId: 'run-a' }],
+    ])(
+      'fails beside %s that holds when the row names another execution',
+      async (_label, condition) => {
+        const executionId = `e-other-and-${Object.keys(condition)[0]}`;
+        await launched(executionId);
+        await claim(executionId, 'run-a', FIRST);
+        const before = await stored(executionId);
+        time = LATER;
+        const write = (ifDurableExecutionName) =>
+          store.updateExecution({
+            executionId,
+            projectId: 'p1',
+            failureReason: 'late',
+            ifDurableExecutionName,
+            ...condition,
+          });
+        await expect(write(SECOND)).rejects.toMatchObject(CONDITION_FAILED);
+        expect(await stored(executionId)).toEqual(before);
+        // With the name of the row the same write lands.
+        await expect(write(FIRST)).resolves.toMatchObject({
+          failureReason: 'late',
+          updatedAt: LATER,
+        });
+      },
+    );
+
+    it.each([
+      ['without the option', 'absent', {}],
+      ['with null for the option', 'null', { ifDurableExecutionName: null }],
+      ['with an empty name for the option', 'empty', { ifDurableExecutionName: '' }],
+    ])('writes a row that names another execution as before %s', async (_label, id, option) => {
+      const executionId = `e-named-plain-${id}`;
+      await launched(executionId, SECOND);
+      time = LATER;
+      // A claim on the status alone, as a loop wrote it before Start named
+      // the launch in its event.
+      const row = await store.updateExecution({
+        executionId,
+        orchestratorRunId: 'run-a',
+        orchestratorStartedAt: CLAIMED_AT,
+        fromStatus: 'CREATED',
+        ...option,
+      });
+      expect(row).toMatchObject({
+        orchestratorRunId: 'run-a',
+        durableExecutionName: SECOND,
+        updatedAt: LATER,
+      });
     });
   });
 });

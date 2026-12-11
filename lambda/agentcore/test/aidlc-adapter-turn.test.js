@@ -379,6 +379,7 @@ describe('how the end of a turn of AI-DLC is read', () => {
       result: 'waiting',
       message: 'what the CLI said last',
       wait: { kind: 'question', subject: 'intent-capture' },
+      begun: true,
     });
   });
 
@@ -396,12 +397,17 @@ describe('how the end of a turn of AI-DLC is read', () => {
       result: 'waiting',
       message: 'what the CLI said last',
       wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
     });
   });
 
   it('has work left when the workflow runs and AI-DLC asks nothing', async () => {
     await withRecords('in-progress');
-    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+    expect(await endOf()).toEqual({
+      result: 'continue',
+      message: 'what the CLI said last',
+      begun: true,
+    });
   });
 
   it('is done when the state of the workflow says it is complete and no stage is open', async () => {
@@ -411,6 +417,7 @@ describe('how the end of a turn of AI-DLC is read', () => {
     expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual({
       result: 'done',
       message: 'what the CLI said last',
+      begun: true,
     });
   });
 
@@ -872,7 +879,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       ].join('\n'),
     ],
   ])('%s, in the one text of a turn that is done', async (_name, report, message) => {
-    expect(await endOfLastRun(report)).toEqual({ result: 'done', message });
+    expect(await endOfLastRun(report)).toEqual({ result: 'done', message, begun: true });
   });
 
   it('keeps the questions of a run in the one text of a turn that needs attention', async () => {
@@ -891,6 +898,7 @@ describe('what a run of AI-DLC reports of its end', () => {
         '2. Request changes — Say what to change',
       ].join('\n'),
       found: 'the AI-DLC workflow says it is complete while a stage is still open',
+      begun: true,
     });
   });
 
@@ -910,6 +918,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       expect(await endOfRun(said(report))).toEqual({
         result: 'continue',
         message: 'the last chat message',
+        begun: true,
       });
     }
   });
@@ -933,6 +942,7 @@ describe('what a run of AI-DLC reports of its end', () => {
         questions: [approvalAsked],
         message: 'Intent capture is ready.',
       },
+      begun: true,
     });
   });
 
@@ -949,6 +959,7 @@ describe('what a run of AI-DLC reports of its end', () => {
         questions: [{ text: 'Which command verifies the build?', type: 'single', options: [] }],
         message: 'One question.',
       },
+      begun: true,
     });
   });
 
@@ -957,6 +968,8 @@ describe('what a run of AI-DLC reports of its end', () => {
       'the state of the workflow cannot be read',
       async () => unlink(inProject(RECORD, 'aidlc-state.md')),
       { kind: 'question' },
+      // No state was read, so the end does not say that the work has begun.
+      {},
     ],
     [
       'the questions of its stage cannot be read',
@@ -967,8 +980,9 @@ describe('what a run of AI-DLC reports of its end', () => {
         await symlink(join(workspace, 'questions-of-another-intent.md'), file);
       },
       { kind: 'question', subject: 'intent-capture' },
+      { begun: true },
     ],
-  ])('still asks the member what a run reports when %s', async (_name, arrange, wait) => {
+  ])('still asks the member what a run reports when %s', async (_name, arrange, wait, says) => {
     await withStageQuestions();
     await arrange();
     const asked = { question: 'Which database do you use?', options: [], multiple: false };
@@ -981,6 +995,7 @@ describe('what a run of AI-DLC reports of its end', () => {
         questions: [{ text: 'Which database do you use?', type: 'single', options: [] }],
         message: 'One question.',
       },
+      ...says,
     });
   });
 
@@ -994,6 +1009,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'waiting',
       message: report?.message ?? 'the last chat message',
       wait: { kind: 'question', subject: 'intent-capture' },
+      begun: true,
     });
   });
 
@@ -1002,6 +1018,7 @@ describe('what a run of AI-DLC reports of its end', () => {
     expect(await endOfRun(said({ state: 'working', message: 'Half way.' }))).toEqual({
       result: 'continue',
       message: 'Half way.',
+      begun: true,
     });
   });
 
@@ -1012,6 +1029,7 @@ describe('what a run of AI-DLC reports of its end', () => {
     ).toEqual({
       result: 'continue',
       message: 'The workflow is complete.',
+      begun: true,
     });
     // Nor before a workflow exists: the run asked nothing, and that is all.
     await rm(inProject('aidlc'), { recursive: true });
@@ -1033,6 +1051,7 @@ describe('what a run of AI-DLC reports of its end', () => {
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'x' }), host)).toEqual({
       result: 'done',
       message: report.message,
+      begun: true,
     });
   });
 
@@ -1044,6 +1063,7 @@ describe('what a run of AI-DLC reports of its end', () => {
     expect(await endOfRun(said({ state: 'working', message: 'Closing the workflow.' }))).toEqual({
       result: 'continue',
       message: 'Closing the workflow.',
+      begun: true,
     });
   });
 
@@ -1057,6 +1077,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'waiting',
       message: 'the last chat message',
       wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
     });
   });
 
@@ -1077,6 +1098,7 @@ describe('what a run of AI-DLC reports of its end', () => {
     expect(await endOfRun(said(report))).toEqual({
       result: 'continue',
       message: 'the last chat message',
+      begun: true,
     });
   });
 
@@ -1110,7 +1132,7 @@ describe('what a run of AI-DLC reports of its end', () => {
     });
     // The one text of an end that is no wait lists the same ones.
     await rm(inProject('aidlc'), { recursive: true, force: true });
-    expect(await endOfLastRun(report)).toEqual({ result: 'done', message });
+    expect(await endOfLastRun(report)).toEqual({ result: 'done', message, begun: true });
   });
 
   it('keeps a question, a label and a description that are longer than a gate holds in the message, and shows none on its own', async () => {
@@ -1282,6 +1304,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       ].join('\n\n'),
       // What the records say of the wait stays.
       wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
     });
   });
 
@@ -1355,7 +1378,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       },
     });
     // Nor does the one text of an end that is no wait hold them.
-    expect(await endOfLastRun(report)).toEqual({ result: 'done', message });
+    expect(await endOfLastRun(report)).toEqual({ result: 'done', message, begun: true });
   });
 
   it('counts neither an entry without a text among the 32 questions of a gate, nor a choice without a label among its 16', async () => {
@@ -1458,6 +1481,7 @@ describe('what a run of AI-DLC reports of its end', () => {
     expect(await endOfRun(said(report))).toEqual({
       result: 'continue',
       message: 'I noted two things.',
+      begun: true,
     });
     // Where the records hold a question open, the wait is theirs alone.
     await rm(inProject('aidlc'), { recursive: true });
@@ -1466,6 +1490,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'waiting',
       message: 'I noted two things.',
       wait: { kind: 'question', subject: 'intent-capture' },
+      begun: true,
     });
   });
 });
@@ -1567,6 +1592,7 @@ describe('how a turn is read beside a workflow that was complete before its run'
       result: 'waiting',
       message: 'what the CLI said last',
       wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
     });
     // A run that makes a workflow and brings it to its end in one go.
     await rm(inProject(SECOND), { recursive: true });
@@ -1574,6 +1600,7 @@ describe('how a turn is read beside a workflow that was complete before its run'
     expect(await turnAidlc(turn(), hostWith([], makesASecond('completed')))).toEqual({
       result: 'done',
       message: 'what the CLI said last',
+      begun: true,
     });
   });
 
@@ -1586,6 +1613,7 @@ describe('how a turn is read beside a workflow that was complete before its run'
     expect(await turnAidlc(turn(), hostWith([], reopens))).toEqual({
       result: 'continue',
       message: 'what the CLI said last',
+      begun: true,
     });
   });
 
@@ -1599,6 +1627,7 @@ describe('how a turn is read beside a workflow that was complete before its run'
     expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual({
       result: 'done',
       message: 'what the CLI said last',
+      begun: true,
     });
   });
 
@@ -1608,6 +1637,7 @@ describe('how a turn is read beside a workflow that was complete before its run'
     expect(await turnAidlc(turn({ kind: 'resume' }), host)).toEqual({
       result: 'done',
       message: 'what the CLI said last',
+      begun: true,
     });
     expect(host.runs.map(({ input, conversation }) => [input, conversation])).toEqual([
       ['/aidlc', 'new'],
@@ -1648,15 +1678,20 @@ describe('what the records of AI-DLC say of a question, for a run that reported 
       ].join('\n'),
     );
   };
+  // Every turn here ends beside a workflow in work whose state can be read, so
+  // every end says that the work of the intent has begun.
   const waitingAt = (stage) => ({
     result: 'waiting',
     message: 'what the CLI said last',
     wait: { kind: 'question', subject: stage },
+    begun: true,
   });
+  const workLeft = { result: 'continue', message: 'what the CLI said last', begun: true };
   const unread = {
     result: 'needs-attention',
     message: 'what the CLI said last',
     found: 'a record of the AI-DLC workflow could not be read',
+    begun: true,
   };
 
   beforeEach(() => withRecords('in-progress'));
@@ -1674,7 +1709,7 @@ describe('what the records of AI-DLC say of a question, for a run that reported 
     await log(logged('DECISION_RECORDED', '17:40:00'));
     expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
     await log(logged(event, '17:41:00'));
-    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+    expect(await endOf()).toEqual(workLeft);
   });
 
   it('does not take an entry of another kind after a logged question for its answer', async () => {
@@ -1718,13 +1753,13 @@ describe('what the records of AI-DLC say of a question, for a run that reported 
 
   it('does not wait for an answer slot that is filled', async () => {
     await questionsOf('inception', 'requirements-analysis', '[Answer]: B. In a test directory');
-    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+    expect(await endOf()).toEqual(workLeft);
   });
 
   it('does not wait for a blank answer slot of a stage the workflow is not at', async () => {
     // A stage that has not begun: its questions are not asked yet.
     await questionsOf('construction', 'code-generation', '[Answer]:');
-    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+    expect(await endOf()).toEqual(workLeft);
   });
 
   it('does not wait for a blank answer slot of the stage it is at once that stage is finished', async () => {
@@ -1738,7 +1773,7 @@ describe('what the records of AI-DLC say of a question, for a run that reported 
           `- [${marker}] requirements-analysis — EXECUTE`,
         ),
       );
-      expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+      expect(await endOf()).toEqual(workLeft);
     }
   });
 
@@ -1747,7 +1782,7 @@ describe('what the records of AI-DLC say of a question, for a run that reported 
     ['the directory of the audit log', 'audit'],
   ])('does not look for the questions of a stage in %s', async (_name, place) => {
     await questionsOf(place, 'requirements-analysis', '[Answer]:');
-    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+    expect(await endOf()).toEqual(workLeft);
   });
 
   it.each([
@@ -1854,6 +1889,8 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     "2. I'll edit the file — You fill in the questions file",
     '3. Chat — We talk it through',
   ];
+  // This end and that of the run after the reply are read from the state of
+  // the workflow that asked: both say that the work of the intent has begun.
   const waitsAtTheMode = {
     result: 'waiting',
     message: [
@@ -1868,6 +1905,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       questions: [modeAsked],
       message: 'I wrote three questions for intent capture.',
     },
+    begun: true,
   };
   // The run after the reply, which asks the questions of the stage.
   const asksTheStage = {
@@ -1925,10 +1963,12 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       ],
       message: 'Two questions about the health endpoint.',
     },
+    begun: true,
   };
   // A turn of two runs says what both said: what the first run did and found
   // before it asked how to answer stays above what the run after the reply
-  // says, in the one text and beside the questions.
+  // says, in the one text and beside the questions. Whether the work has begun
+  // is what the end of the run after the reply says of it.
   const EARLIER = 'I wrote three questions for intent capture.';
   const afterTheReply = (end) => ({
     ...end,
@@ -2303,6 +2343,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         questions: [modeAsked],
         message: `${EARLIER}\n\nPlease choose one of the three.`,
       },
+      begun: true,
     });
     expect(given(host)).toEqual([
       ['poc', 'continue', {}],
@@ -2325,6 +2366,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       // nothing said beside them.
       message: `${EARLIER}\n\nIntent capture is ready. Approve?`,
       wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
     });
     // And one that leaves work without a member is no wait.
     await rm(inProject('aidlc'), { recursive: true });
@@ -2341,6 +2383,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), working)).toEqual({
       result: 'continue',
       message: `${EARLIER}\n\nHalf way.`,
+      begun: true,
     });
     expect(given(working)).toEqual([
       ['poc', 'continue', {}],
@@ -2417,8 +2460,28 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       message: EARLIER,
       found:
         'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+      // The first run ended beside the workflow of the intent, and this end
+      // says so in its place.
+      begun: true,
     });
     // The reply is not given a second time, and no run follows it.
+    expect(given(host)).toEqual([
+      ['poc', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  it('does not say that the work has begun for such an end when the first run was read from no state', async () => {
+    await withRecords('question');
+    await unlink(inProject(RECORD, 'aidlc-state.md'));
+    const host = hostWhoseRunFails(
+      'Guide me',
+      [],
+      hostThatTakesTheReply([asksTheMode, asksTheStage, asksTheStage]),
+    );
+    const end = await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host);
+    expect(end).toMatchObject({ result: 'needs-attention', message: EARLIER });
+    expect(end).not.toHaveProperty('begun');
     expect(given(host)).toEqual([
       ['poc', 'continue', {}],
       ['Guide me', 'continue', {}],
@@ -2477,6 +2540,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       'the question is answered: QUESTION_ANSWERED is logged after it',
       () => log(logged('QUESTION_ANSWERED', '17:27:02', ['**Details**: Guide me'])),
       { kind: 'question', subject: 'intent-capture' },
+      { begun: true },
     ],
     [
       'a later question of the stage is open instead, which has no kind',
@@ -2489,6 +2553,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
           ]),
         ),
       { kind: 'question', subject: 'intent-capture' },
+      { begun: true },
     ],
     [
       'a later question of another kind is open instead',
@@ -2501,6 +2566,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
           ]),
         ),
       { kind: 'question', subject: 'intent-capture' },
+      { begun: true },
     ],
     [
       'a file of the audit log is a link',
@@ -2512,25 +2578,30 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         );
       },
       { kind: 'question', subject: 'intent-capture' },
+      { begun: true },
     ],
     [
       'a file of the audit log is larger than 16 MiB',
       // The file is extended with a hole: nothing is written.
       () => truncate(inProject(AUDIT), 16 * 1024 * 1024 + 1),
       { kind: 'question', subject: 'intent-capture' },
+      { begun: true },
     ],
     [
       'the pointers of AI-DLC name no workflow',
       () => unlink(inProject('aidlc/spaces/default/intents/active-intent')),
       { kind: 'question' },
+      // No workflow was read, so the end does not say that the work has begun.
+      {},
     ],
-  ])('gives no reply of its own when %s', async (_name, arrange, wait) => {
+  ])('gives no reply of its own when %s', async (_name, arrange, wait, says) => {
     await withRecords('question');
     await arrange();
     const host = hostWith([asksSomething, asksTheStage]);
-    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(
-      waitsForSomething(wait),
-    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      ...waitsForSomething(wait),
+      ...says,
+    });
     expect(given(host)).toEqual([['poc', 'continue', {}]]);
   });
 
@@ -2670,9 +2741,10 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
   it('gives no reply of its own in the records of a later turn, where AI-DLC has its answer', async () => {
     await withRecords('summary-confirmation');
     const host = hostWith([asksSomething, asksTheStage]);
-    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(
-      waitsForSomething({ kind: 'question', subject: 'intent-capture' }),
-    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      ...waitsForSomething({ kind: 'question', subject: 'intent-capture' }),
+      begun: true,
+    });
     expect(given(host)).toEqual([['poc', 'continue', {}]]);
   });
 
@@ -2699,6 +2771,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         result: 'needs-attention',
         message: 'what the CLI said last',
         found: 'a record of the AI-DLC workflow could not be read',
+        begun: true,
       },
     ],
     [
@@ -2711,6 +2784,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         result: 'needs-attention',
         message: 'what the CLI said last',
         found: 'the AI-DLC workflow says it is complete while a stage is still open',
+        begun: true,
       },
     ],
     [
@@ -2721,12 +2795,243 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
             .replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Completed')
             .replaceAll(/^- \[.\] (.*) — EXECUTE/gm, '- [x] $1 — EXECUTE'),
         ),
-      { result: 'done', message: 'what the CLI said last' },
+      { result: 'done', message: 'what the CLI said last', begun: true },
     ],
   ])('gives no reply of its own in a turn that %s', async (_name, arrange, end) => {
     await withRecords('question');
     const host = hostWith([], arrange);
     expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual(end);
     expect(given(host)).toEqual([['/aidlc', 'continue', UNATTENDED]]);
+  });
+});
+
+// A resume after a turn that failed goes by whether the work of the intent
+// has begun. From then on the request of the member is in a workflow of
+// AI-DLC, and the bare `/aidlc` carries it on from the records; before that a
+// resume has to bring the request again. An end that is read from the state
+// of a workflow says so (`begun`). No other end says anything of it.
+describe('which end of a turn of AI-DLC says that the work of the intent has begun', () => {
+  const LAST = 'what the CLI said last';
+  const STATE = `${RECORD}/aidlc-state.md`;
+  const withStatus = (status) =>
+    rewrite(STATE, (text) => text.replace(/^- \*\*Status\*\*:.*$/m, `- **Status**: ${status}`));
+  // A run that says it asked the member something, in the conversation.
+  const ASKED = 'Which port does it listen on?';
+  const asks = { message: 'the last chat message', report: { state: 'waiting', message: ASKED } };
+
+  // Every result the adapter reads from the state of a workflow.
+  it.each([
+    [
+      'waits for an approval at an open gate',
+      () => withRecords('gate'),
+      { result: 'waiting', message: LAST, wait: { kind: 'approval', subject: 'intent-capture' } },
+    ],
+    [
+      'waits for a question the run asked while a stage is in progress',
+      () => withRecords('in-progress'),
+      {
+        result: 'waiting',
+        message: ASKED,
+        wait: { kind: 'question', subject: 'requirements-analysis' },
+      },
+      { says: [asks] },
+    ],
+    [
+      'waits for a question only the questions file of the stage holds open',
+      withStageQuestions,
+      { result: 'waiting', message: LAST, wait: { kind: 'question', subject: 'intent-capture' } },
+    ],
+    [
+      'waits for a question only the audit log holds open',
+      async () => {
+        await withRecords('in-progress');
+        await rewrite(
+          AUDIT,
+          (text) =>
+            text +
+            [
+              '',
+              '## Decision Recorded',
+              '**Timestamp**: 2026-12-03T17:40:00Z',
+              '**Event**: DECISION_RECORDED',
+              '**Stage**: requirements-analysis',
+              '**Decision**: Which command verifies the build?',
+              '',
+              '---',
+              '',
+            ].join('\n'),
+        );
+      },
+      {
+        result: 'waiting',
+        message: LAST,
+        wait: { kind: 'question', subject: 'requirements-analysis' },
+      },
+    ],
+    ['has work left', () => withRecords('in-progress'), { result: 'continue', message: LAST }],
+    [
+      'is done',
+      () => withRecords('in-progress'),
+      { result: 'done', message: LAST },
+      // The run finishes the workflow that was in work before it.
+      { leaves: () => withRecords('completed') },
+    ],
+    [
+      'needs attention because the workflow says it is complete while a stage is open',
+      async () => {
+        await withRecords('gate');
+        await withStatus('Completed');
+      },
+      {
+        result: 'needs-attention',
+        message: LAST,
+        found: 'the AI-DLC workflow says it is complete while a stage is still open',
+      },
+    ],
+    [
+      'needs attention because a record of the workflow cannot be read',
+      async () => {
+        await withRecords('in-progress');
+        await cp(inProject(AUDIT), join(workspace, 'audit-of-another-intent.md'));
+        await symlink(
+          join(workspace, 'audit-of-another-intent.md'),
+          inProject(RECORD, 'audit', 'another-machine.md'),
+        );
+      },
+      {
+        result: 'needs-attention',
+        message: LAST,
+        found: 'a record of the AI-DLC workflow could not be read',
+      },
+    ],
+    [
+      'needs attention because the workflow is neither running nor complete',
+      async () => {
+        await withRecords('in-progress');
+        await withStatus('Archived');
+      },
+      {
+        result: 'needs-attention',
+        message: LAST,
+        found: 'the AI-DLC workflow is neither running nor complete: its status is "Archived"',
+      },
+    ],
+  ])('says it of a turn that %s', async (_name, arrange, end, run) => {
+    await arrange();
+    const found = await turnAidlc(turn({ kind: 'continue' }), hostWith(run?.says, run?.leaves));
+    expect(found).toEqual({ ...end, begun: true });
+    // The word is the boolean itself, and nothing else that counts as true.
+    expect(found.begun).toBe(true);
+  });
+
+  const stateIsGone = async () => {
+    await withRecords('gate');
+    await unlink(inProject(STATE));
+  };
+
+  it.each([
+    [
+      'waits for the choice of a plan before AI-DLC has made a workflow',
+      () => withRecords('plan-question'),
+      { result: 'waiting', message: LAST, wait: { kind: 'question' } },
+    ],
+    [
+      'needs attention because AI-DLC made no workflow and the run asked nothing',
+      async () => {},
+      {
+        result: 'needs-attention',
+        message: LAST,
+        found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+      },
+    ],
+    [
+      'waits for a question the run asked beside a workflow whose state cannot be read',
+      stateIsGone,
+      { result: 'waiting', message: ASKED, wait: { kind: 'question' } },
+      { says: [asks] },
+    ],
+    [
+      'needs attention because the state of the workflow cannot be read',
+      stateIsGone,
+      {
+        result: 'needs-attention',
+        message: LAST,
+        found: 'the state of the AI-DLC workflow could not be read',
+      },
+    ],
+  ])('does not say it of a turn that %s', async (_name, arrange, end, run) => {
+    await arrange();
+    const found = await turnAidlc(turn(), hostWith(run?.says));
+    expect(found).toEqual(end);
+    // Nor does it say that the work has not begun: the end holds no word of it.
+    expect(found).not.toHaveProperty('begun');
+  });
+
+  // The finished workflow of earlier work is not the work of this intent: the
+  // pointers of AI-DLC stay on it until AI-DLC makes the next workflow.
+  it.each([
+    ['a first turn', { kind: 'start' }],
+    ['an answer', { kind: 'answer', reply: 'Put it in the default space.' }],
+    ['a continuation', { kind: 'continue' }],
+  ])(
+    'does not say it of %s beside a workflow that was complete before its run and is left as it was',
+    async (_name, over) => {
+      await withRecords('completed');
+      const found = await turnAidlc(turn(over), hostWith([asks]));
+      expect(found).toEqual({ result: 'waiting', message: ASKED, wait: { kind: 'question' } });
+      expect(found).not.toHaveProperty('begun');
+    },
+  );
+
+  // The kind of a turn decides what the CLI is given. What the end says of the
+  // work is read from the records alone.
+  it.each([
+    ['a first turn', { kind: 'start' }],
+    ['an answer', { kind: 'answer', reply: 'Approve' }],
+    ['a continuation', { kind: 'continue' }],
+    ['a resume', { kind: 'resume' }],
+  ])(
+    'says it of %s that ends beside a workflow in work, and not of one that ends without a workflow',
+    async (_name, over) => {
+      const without = await turnAidlc(turn(over), hostWith([asks]));
+      expect(without).toEqual({ result: 'waiting', message: ASKED, wait: { kind: 'question' } });
+      expect(without).not.toHaveProperty('begun');
+      await withRecords('gate');
+      expect(await turnAidlc(turn(over), hostWith())).toEqual({
+        result: 'waiting',
+        message: LAST,
+        wait: { kind: 'approval', subject: 'intent-capture' },
+        begun: true,
+      });
+    },
+  );
+
+  it('says it of a turn of two runs, as the run after the reply of the adapter left the workflow', async () => {
+    await withRecords('question');
+    // The first run asks how the questions are to be answered. The adapter
+    // replies, AI-DLC logs the answer, and the run after it ends the turn.
+    const host = hostWith(
+      [
+        {
+          message: 'the last chat message',
+          report: {
+            state: 'waiting',
+            message: 'I wrote three questions for intent capture.',
+            questions: [{ question: 'How would you like to answer them?' }],
+          },
+        },
+        { message: 'Here is the first question.' },
+      ],
+      async () => {
+        if (host.runs.at(-1).input === 'Guide me') await answerMode();
+      },
+    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: '1' }), host)).toEqual({
+      result: 'waiting',
+      message: 'I wrote three questions for intent capture.\n\nHere is the first question.',
+      wait: { kind: 'question', subject: 'intent-capture' },
+      begun: true,
+    });
+    expect(host.runs.map(({ input }) => input)).toEqual(['1', 'Guide me']);
   });
 });

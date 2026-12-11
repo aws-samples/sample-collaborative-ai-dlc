@@ -24,6 +24,23 @@ export function reshapeDisabledReason(
   return undefined;
 }
 
+/**
+ * Whether a native intent can be resumed, for Overview and Work alike. These
+ * are the two states in which the Start route begins a new run in the same
+ * workspace: a failed run, and an intent that was started and that no run ever
+ * claimed. `stalled` is the stall rule of `deriveIntentStatus`, so a start of
+ * a moment ago still gets its time. An intent that a run claimed and that then
+ * went silent is not offered: the route refuses it, as it refuses every other
+ * status.
+ */
+export function nativeResumeAvailable(
+  intent: Pick<Intent, 'status' | 'orchestratorStartedAt'>,
+  stalled: boolean,
+): boolean {
+  if (intent.status === 'FAILED') return true;
+  return intent.status === 'CREATED' && stalled && !intent.orchestratorStartedAt;
+}
+
 export interface ResumeNotice {
   kind: 'expired' | 'retryable';
   title: string;
