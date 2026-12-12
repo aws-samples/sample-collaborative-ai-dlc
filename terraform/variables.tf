@@ -372,7 +372,7 @@ variable "waf_api_rate_limit" {
 }
 
 variable "waf_api_rate_limit_action" {
-  description = "With enable_waf, what the CloudFront rate-limit rule does with requests over waf_api_rate_limit: count (CloudWatch metric only) or block (HTTP 429)"
+  description = "With enable_waf, what the CloudFront rate-limit rule does with requests over waf_api_rate_limit: count (CloudWatch metric only) or block (HTTP 429). block requires enable_waf."
   type        = string
   default     = "count"
   nullable    = false
