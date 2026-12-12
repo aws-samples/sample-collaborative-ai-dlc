@@ -84,7 +84,7 @@ describe('fixed-tool environment recipes', () => {
   it('seeds only the protected Standard environment', () => {
     expect(SYSTEM_ENVIRONMENT_TEMPLATES.map((item) => item.id)).toEqual(['standard']);
     expect(SYSTEM_ENVIRONMENT_TEMPLATES[0].recipe.tools).toEqual({
-      node: { version: '24.22.3', source: 'base' },
+      node: { version: '24.24.0', source: 'base' },
       python: { version: '3.13', source: 'base' },
     });
   });
