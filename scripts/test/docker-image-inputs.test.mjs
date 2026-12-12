@@ -24,12 +24,14 @@ const images = [
   {
     name: 'agentcore',
     module: 'terraform/modules/compute/agentcore',
+    prefix: 'agentcore',
     filesLocal: 'agentcore_files',
     dockerfile: 'agentcore/Dockerfile',
   },
   {
     name: 'yjs-server',
     module: 'terraform/modules/realtime/yjs-server',
+    prefix: 'yjs',
     filesLocal: 'yjs_files',
     dockerfile: 'yjs-server/Dockerfile',
   },
@@ -232,6 +234,17 @@ const filesForSource = (contextDir, source, rules) => {
   return isIgnored(path, rules) ? [] : [path];
 };
 
+// The build arguments the Dockerfile declares: every name of every ARG.
+const dockerfileArgs = (text) =>
+  [
+    ...new Set(
+      dockerfileInstructions(text)
+        .filter(({ keyword }) => keyword === 'ARG')
+        .flatMap(({ args }) => args.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [])
+        .map((word) => word.split('=')[0]),
+    ),
+  ].toSorted();
+
 // Every file the build reads: what the COPY and ADD instructions and the RUN
 // bind mounts take from the context after the ignore file, the Dockerfile and
 // the ignore file itself.
@@ -254,27 +267,24 @@ const localsBlock = (text, name) => {
   return block;
 };
 
-// Evaluates the module's own file-list locals with Terraform, so the test uses
-// fileset() itself instead of a copy of its rules.
-const terraformImageFiles = ({ module, filesLocal }) => {
+// Evaluates one of the module's own locals with Terraform, with contextDir as
+// lambda/, so the test uses fileset() and regexall() themselves instead of a
+// copy of their rules.
+const terraformLocal = ({ module }, name, contextDir = context) => {
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-image-inputs-'));
   try {
     const moduleDir = join(dir, module);
     mkdirSync(moduleDir, { recursive: true });
-    symlinkSync(context, join(dir, 'lambda'));
+    symlinkSync(contextDir, join(dir, 'lambda'));
     const text = readFileSync(join(root, module, 'main.tf'), 'utf8');
-    writeFileSync(join(moduleDir, 'main.tf'), localsBlock(text, filesLocal));
+    writeFileSync(join(moduleDir, 'main.tf'), localsBlock(text, name));
     const result = spawnSync('terraform', ['console', '-no-color'], {
       cwd: moduleDir,
       encoding: 'utf8',
-      input: `jsonencode(local.${filesLocal})\n`,
+      input: `jsonencode(local.${name})\n`,
     });
     const output = `${result.stdout}${result.stderr}`.trim();
-    assert.match(
-      output,
-      /^"\[/,
-      `terraform console cannot evaluate local.${filesLocal}:\n${output}`,
-    );
+    assert.match(output, /^"\[/, `terraform console cannot evaluate local.${name}:\n${output}`);
     return JSON.parse(JSON.parse(output)).toSorted();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -360,6 +370,55 @@ for (const [name, dockerfile, directives] of [
   });
 }
 
+const argForms = [
+  'FROM node',
+  'arg lower',
+  '  ARG INDENTED=1',
+  'ARG ONE=1 TWO="a b" THREE',
+  'ARG CONTINUED=1 \\',
+  '    NEXT=2',
+  '# ARG COMMENTED',
+  'RUN echo \\',
+  '    ARG NOT_DECLARED',
+].join('\n');
+
+for (const image of images) {
+  test(
+    `${image.name}: the image tag hashes every build argument the Dockerfile declares`,
+    { skip: !terraformAvailable && 'Terraform is required' },
+    () => {
+      const declared = dockerfileArgs(readFileSync(join(context, image.dockerfile), 'utf8'));
+      const hashed = terraformLocal(image, `${image.prefix}_dockerfile_args`);
+      assert.deepEqual(hashed.toSorted(), declared);
+      // A build argument missed here changes the image without a new tag.
+      const forms = withContext({ [image.dockerfile]: argForms }, (dir) =>
+        terraformLocal(image, `${image.prefix}_dockerfile_args`, dir),
+      );
+      const expected = ['CONTINUED', 'INDENTED', 'NEXT', 'ONE', 'THREE', 'TWO', 'lower'];
+      assert.deepEqual(dockerfileArgs(argForms), expected);
+      assert.deepEqual(forms.toSorted(), expected);
+    },
+  );
+
+  test(`${image.name}: the image tag hashes the platform of each build`, () => {
+    // Another platform builds another image, and only a new tag pushes it.
+    const text = readFileSync(join(root, image.module, 'main.tf'), 'utf8');
+    const platforms = [...text.matchAll(/^\s+platform\s+=\s+(.+)$/gm)].map((match) =>
+      match[1].trim(),
+    );
+    const buildSha = new RegExp(`^\\s+${image.prefix}_build_sha\\s+=\\s+(.+)$`, 'm').exec(text);
+    assert.ok(platforms.length > 0 && buildSha, 'each image build sets its platform');
+    for (const platform of platforms) {
+      assert.match(
+        platform,
+        /^local\.\w+$/,
+        `platform = ${platform} must be a local the tag hashes`,
+      );
+      assert.match(buildSha[1], new RegExp(`\\b${platform.replace('.', '\\.')}\\b`));
+    }
+  });
+}
+
 for (const image of images) {
   test(
     `${image.name}: the image tag hashes exactly the files the build reads`,
@@ -369,7 +428,7 @@ for (const image of images) {
         'Terraform is required; this test also runs in the Unit Tests CI job',
     },
     () => {
-      const hashed = terraformImageFiles(image);
+      const hashed = terraformLocal(image, image.filesLocal);
       const read = dockerBuildInputs(image);
       assert.deepEqual(
         read.filter((file) => !hashed.includes(file)),

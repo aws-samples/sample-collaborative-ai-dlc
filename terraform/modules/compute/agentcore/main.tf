@@ -85,6 +85,18 @@ locals {
   agentcore_files_sha = sha1(join("\n", [for f in local.agentcore_files : "${f} ${filesha1("${local.agentcore_source_path}/${f}")}"]))
 }
 
+# The build arguments the Dockerfile declares with ARG, in every form BuildKit
+# reads: any case, indented, several names on one line, or continued with a
+# backslash. scripts/test/docker-image-inputs.test.mjs evaluates only this
+# block.
+locals {
+  agentcore_dockerfile = replace(file("${path.module}/../../../../lambda/agentcore/Dockerfile"), "/\\\\[ \\t]*\\r?\\n/", "")
+  agentcore_dockerfile_args = flatten([
+    for line in regexall("(?im)^[ \\t]*ARG[ \\t]+(.*)$", local.agentcore_dockerfile) :
+    regexall("(?:^|[ \\t])([A-Za-z_][A-Za-z0-9_]*)(?:=(?:\"[^\"]*\"|'[^']*'|[^ \\t]*))?", line[0])
+  ])
+}
+
 locals {
   partition  = data.aws_partition.current.partition
   dns_suffix = data.aws_partition.current.dns_suffix
@@ -96,10 +108,22 @@ locals {
   # working directory: an absolute path differs in every checkout directory.
   agentcore_build_context = "${path.module}/../../../../lambda"
 
-  # The OS package epoch is part of the image identity: a new epoch gives the
-  # image a new tag and rebuilds it, and the Dockerfile ARG makes the build
-  # skip the cached OS package layer. An empty epoch keeps the source hash.
-  agentcore_build_sha  = var.os_packages_epoch == "" ? local.agentcore_files_sha : sha1("${local.agentcore_files_sha}:${var.os_packages_epoch}")
+  # A build argument the Dockerfile declares with ARG changes what the image
+  # installs (KIRO_CLI_VERSION, for example), so it is part of the image
+  # identity. Other arguments stay out: Docker's predefined proxy ones only
+  # route the build's downloads, so a new proxy password does not rebuild.
+  # The values can hold credentials: only their hash reaches the tag.
+  agentcore_content_args   = { for name, value in var.docker_build_args : name => value if contains(local.agentcore_dockerfile_args, name) }
+  agentcore_build_args_sha = nonsensitive(length(local.agentcore_content_args)) == 0 ? "" : nonsensitive(sha1(jsonencode(local.agentcore_content_args)))
+  # AgentCore Runtime runs arm64 only; the optional amd64 image is for x86_64
+  # managed environments.
+  agentcore_platform       = "linux/arm64"
+  agentcore_amd64_platform = "linux/amd64"
+  # The build platforms and the OS package epoch are part of the image
+  # identity too: each changes what the image holds, and only a new tag
+  # pushes it. The Dockerfile ARG makes a new epoch skip the cached OS
+  # package layer.
+  agentcore_build_sha  = sha1(join(":", [local.agentcore_files_sha, local.agentcore_platform, local.agentcore_amd64_platform, var.os_packages_epoch, local.agentcore_build_args_sha]))
   agentcore_build_args = var.os_packages_epoch == "" ? var.docker_build_args : merge(var.docker_build_args, { OS_PACKAGES_EPOCH = var.os_packages_epoch })
   # A pre-built image (var.image_tag) replaces the build below.
   build_image         = var.image_tag == null
@@ -281,10 +305,9 @@ module "agentcore_docker_build" {
   image_tag        = local.agentcore_image_tag
   source_path      = local.agentcore_build_context
   docker_file_path = "${local.agentcore_build_context}/agentcore/Dockerfile"
-  # AgentCore Runtime runs arm64 only.
-  platform   = "linux/arm64"
-  builder    = "default"
-  build_args = local.agentcore_build_args
+  platform         = local.agentcore_platform
+  builder          = "default"
+  build_args       = local.agentcore_build_args
 
   triggers = {
     dir_sha = local.agentcore_build_sha
@@ -320,7 +343,7 @@ module "agentcore_docker_build_amd64" {
   image_tag        = "${local.agentcore_image_tag}-amd64"
   source_path      = local.agentcore_build_context
   docker_file_path = "${local.agentcore_build_context}/agentcore/Dockerfile"
-  platform         = "linux/amd64"
+  platform         = local.agentcore_amd64_platform
   builder          = "default"
   build_args       = local.agentcore_build_args
 

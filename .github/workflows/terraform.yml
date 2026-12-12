@@ -6,16 +6,22 @@ on:
       - main
     paths:
       - 'terraform/**'
-      # Catalogs that Terraform reads with file() (see workflow-paths.test.mjs).
+      # Catalogs and Dockerfiles that Terraform reads with file() (see
+      # workflow-paths.test.mjs).
       - 'config/platform-roles.json'
       - 'lambda/shared/business-role-catalog.json'
+      - 'lambda/agentcore/Dockerfile'
+      - 'lambda/yjs-server/Dockerfile'
       - '.github/workflows/terraform.yml'
   pull_request:
     paths:
       - 'terraform/**'
-      # Catalogs that Terraform reads with file() (see workflow-paths.test.mjs).
+      # Catalogs and Dockerfiles that Terraform reads with file() (see
+      # workflow-paths.test.mjs).
       - 'config/platform-roles.json'
       - 'lambda/shared/business-role-catalog.json'
+      - 'lambda/agentcore/Dockerfile'
+      - 'lambda/yjs-server/Dockerfile'
       - '.github/workflows/terraform.yml'
   workflow_dispatch:
 
