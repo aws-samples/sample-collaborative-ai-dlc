@@ -2,6 +2,14 @@
 # by default and then absent. When on, NFS is open to the runtime's security
 # group only, and the runtime role is the only principal that may mount it.
 # Managed environment runtimes share that group and that role.
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }

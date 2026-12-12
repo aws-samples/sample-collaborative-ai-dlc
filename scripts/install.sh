@@ -617,10 +617,15 @@ require_commands() {
 
 require_destroy_commands() {
     [[ "${AIDLC_TEST_MODE:-0}" == 1 ]] && return
-    if ! command -v terraform >/dev/null 2>&1; then
-        echo "Missing required command: terraform" >&2
-        return 1
-    fi
+    # The destroy plan builds the Lambda packages: node and npm as well.
+    local missing=0 command
+    for command in terraform node npm; do
+        if ! command -v "$command" >/dev/null 2>&1; then
+            echo "Missing required command: $command" >&2
+            missing=1
+        fi
+    done
+    return "$missing"
 }
 
 confirm() {

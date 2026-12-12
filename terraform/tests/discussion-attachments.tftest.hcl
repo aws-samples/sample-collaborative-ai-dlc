@@ -1,4 +1,12 @@
 # Pure plan assertions: providers and packaged Lambda modules are mocked.
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {
   mock_data "aws_partition" { defaults = { partition = "aws", dns_suffix = "amazonaws.com" } }
   mock_data "aws_region" { defaults = { region = "us-east-1" } }

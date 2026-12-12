@@ -159,23 +159,21 @@ resource "aws_iam_role_policy" "membership_migration" {
   })
 }
 
+module "membership_migration_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/migrate-memberships"
+}
+
 module "membership_migration_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
   version = "~> 8.0"
 
-  function_name = "${var.project_name}-migrate-memberships-${var.environment}"
-  handler       = "index.handler"
-  runtime       = "nodejs24.x"
-  timeout       = 900
-  source_path = [{
-    path = "${path.module}/../../../../lambda/migrate-memberships"
-    commands = [
-      "rm -rf .build && cd ../.. && npm run build -w migrate-memberships",
-      ":zip lambda/migrate-memberships/.build",
-    ]
-    patterns = ["!\\.build/.*"]
-  }]
-  hash_extra                        = local.shared_sources_hash
+  function_name                     = "${var.project_name}-migrate-memberships-${var.environment}"
+  handler                           = "index.handler"
+  runtime                           = "nodejs24.x"
+  timeout                           = 900
+  create_package                    = false
+  local_existing_package            = module.membership_migration_package.filename
   create_role                       = false
   lambda_role                       = aws_iam_role.membership_migration.arn
   vpc_subnet_ids                    = var.private_subnet_ids

@@ -88,6 +88,13 @@ if [[ "$ASSUME_YES" != 1 ]]; then
     fi
 fi
 
+# The destroy plan builds every Lambda package (terraform/modules/lambda-package),
+# which needs the root dependencies, as in deploy-terraform.sh.
+if [[ "${AIDLC_SKIP_NPM_CI:-0}" != "1" ]]; then
+    echo "Installing root npm dependencies..."
+    (cd "$SCRIPT_DIR/.." && npm ci --ignore-scripts)
+fi
+
 mkdir -p "$BACKUP_DIR"
 BACKUP_FILE="$BACKUP_DIR/terraform-${ENVIRONMENT}-pre-destroy-$(date -u +%Y%m%dT%H%M%SZ).tfstate"
 terraform -chdir="$TF_DIR" state pull > "$BACKUP_FILE"

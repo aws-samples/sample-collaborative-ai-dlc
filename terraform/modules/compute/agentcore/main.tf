@@ -25,6 +25,11 @@ terraform {
       source  = "hashicorp/awscc"
       version = "~> 1.0, >= 1.103.0"
     }
+    # Used by modules/lambda-package; declared so that terraform test can mock it.
+    external = {
+      source  = "hashicorp/external"
+      version = ">= 1.0"
+    }
   }
 }
 
