@@ -70,16 +70,33 @@ locals {
   yjs_files_sha = sha1(join("\n", [for f in local.yjs_files : "${f} ${filesha1("${local.yjs_source_path}/${f}")}"]))
 }
 
+# The build arguments the Dockerfile declares with ARG, in every form BuildKit
+# reads: any case, indented, several names on one line, or continued with a
+# backslash. scripts/test/docker-image-inputs.test.mjs evaluates only this
+# block.
+locals {
+  yjs_dockerfile = replace(file("${path.module}/../../../../lambda/yjs-server/Dockerfile"), "/\\\\[ \\t]*\\r?\\n/", "")
+  yjs_dockerfile_args = flatten([
+    for line in regexall("(?im)^[ \\t]*ARG[ \\t]+(.*)$", local.yjs_dockerfile) :
+    regexall("(?:^|[ \\t])([A-Za-z_][A-Za-z0-9_]*)(?:=(?:\"[^\"]*\"|'[^']*'|[^ \\t]*))?", line[0])
+  ])
+}
+
 locals {
   # The docker provider saves the build context and Dockerfile paths in state and
   # replaces the image when they change, so pass them relative to the Terraform
   # working directory: an absolute path differs in every checkout directory.
   yjs_build_context = "${path.module}/../../../../lambda"
 
-  # The OS package epoch is part of the image identity, as in the AgentCore
-  # module. The tag must change too: the task definition runs the image by tag.
-  yjs_build_sha  = var.os_packages_epoch == "" ? local.yjs_files_sha : sha1("${local.yjs_files_sha}:${var.os_packages_epoch}")
-  yjs_build_args = var.os_packages_epoch == "" ? var.docker_build_args : merge(var.docker_build_args, { OS_PACKAGES_EPOCH = var.os_packages_epoch })
+  # The build platform, the OS package epoch and the build arguments the
+  # Dockerfile declares with ARG are part of the image identity, as in the
+  # AgentCore module. The tag must change too: the task definition runs the
+  # image by tag.
+  yjs_platform       = "linux/amd64"
+  yjs_content_args   = { for name, value in var.docker_build_args : name => value if contains(local.yjs_dockerfile_args, name) }
+  yjs_build_args_sha = nonsensitive(length(local.yjs_content_args)) == 0 ? "" : nonsensitive(sha1(jsonencode(local.yjs_content_args)))
+  yjs_build_sha      = sha1(join(":", [local.yjs_files_sha, local.yjs_platform, var.os_packages_epoch, local.yjs_build_args_sha]))
+  yjs_build_args     = var.os_packages_epoch == "" ? var.docker_build_args : merge(var.docker_build_args, { OS_PACKAGES_EPOCH = var.os_packages_epoch })
   # A pre-built image (var.image_tag) replaces the build below.
   build_image   = var.image_tag == null
   yjs_image_tag = local.build_image ? substr(local.yjs_build_sha, 0, 16) : var.image_tag
@@ -150,7 +167,7 @@ module "yjs_docker_build" {
   image_tag        = "${local.yjs_image_tag}${substr(var.build_after, 0, 0)}"
   source_path      = local.yjs_build_context
   docker_file_path = "${local.yjs_build_context}/yjs-server/Dockerfile"
-  platform         = "linux/amd64"
+  platform         = local.yjs_platform
   # BuildKit session path instead of the provider's legacy tar.gz streaming —
   # see the agents module for rationale.
   builder    = "default"
