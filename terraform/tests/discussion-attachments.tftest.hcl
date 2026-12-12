@@ -133,6 +133,12 @@ run "discussion_file_permissions_and_cleanup" {
 run "discussion_notification_records_and_recovery" {
   command = plan
   module { source = "./modules/api/lambda" }
+  # The rule's ARN is computed: without a plan-time value the source_arn assertion cannot be evaluated.
+  override_resource {
+    target          = aws_cloudwatch_event_rule.discussion_notification_recovery
+    override_during = plan
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:rule/test-discussion-notifications-test" }
+  }
   plan_options {
     target = [
       aws_iam_role_policy.discussions,
