@@ -9,7 +9,9 @@
 //   node scripts/sync-aws-sdk.mjs 3.1100.0   # set ^3.1100.0 everywhere
 //   node scripts/sync-aws-sdk.mjs --check    # exit 1 if any file drifts from root
 //
-// After a bump, run `npm install` to refresh package-lock.json.
+// After a bump, run `npm install` to refresh package-lock.json, and
+// `npm run agentcore:lock` to refresh lambda/agentcore/package-lock.json, the
+// lockfile the AgentCore image installs from.
 // Only @aws-sdk/* is synced. Other shared deps (@smithy/*, gremlin, ...) are
 // left alone — e.g. lambda/agents deliberately pins @smithy/node-config-provider
 // to a different major than the root — but drift in them is reported as a warning.

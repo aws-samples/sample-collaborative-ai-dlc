@@ -444,6 +444,51 @@ for (const image of images) {
   );
 }
 
+const withoutNpmConfig = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_/i.test(name)));
+
+test('agentcore: the image installs its dependencies from its own lockfile', () => {
+  // Without a lockfile, a rebuild of the same tag resolves newer versions and a
+  // dependency fix in the lockfile never reaches the image.
+  const dockerfile = readFileSync(join(context, 'agentcore/Dockerfile'), 'utf8');
+  assert.match(dockerfile, /^COPY\b[^\n]*\bagentcore\/package-lock\.json\b/m);
+  assert.match(dockerfile, /cd \/opt\/agentcore \\\n\s*&& npm ci --omit=dev\b/);
+  assert.doesNotMatch(dockerfile, /cd \/opt\/agentcore \\\n\s*&& npm install\b/);
+  assert.ok(dockerBuildInputs(images[0]).includes('agentcore/package-lock.json'));
+
+  // npm ci refuses a lockfile that does not match package.json, its overrides
+  // included; run it here instead of at image build time. --dry-run installs
+  // nothing, and --offline with an empty cache downloads nothing.
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-agentcore-lock-'));
+  try {
+    for (const file of ['package.json', 'package-lock.json']) {
+      writeFileSync(join(dir, file), readFileSync(join(context, 'agentcore', file)));
+    }
+    const npm = spawnSync(
+      'npm',
+      [
+        'ci',
+        '--omit=dev',
+        '--ignore-scripts',
+        '--dry-run',
+        '--offline',
+        '--no-audit',
+        '--no-fund',
+        `--cache=${join(dir, 'cache')}`,
+      ],
+      // Under `npm run`, npm_config_* variables point npm at the repository.
+      { cwd: dir, encoding: 'utf8', env: withoutNpmConfig() },
+    );
+    assert.equal(
+      npm.status,
+      0,
+      `lambda/agentcore/package-lock.json does not match package.json; run npm run agentcore:lock\n${npm.stdout}${npm.stderr}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('agentcore: the build context keeps the local E2E harness the image runs', () => {
   const inputs = dockerBuildInputs(images[0]);
   assert.ok(inputs.includes('agentcore/test/local-e2e-harness.mjs'));

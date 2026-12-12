@@ -71,6 +71,8 @@ locals {
     "agentcore/test/local-e2e-config.js",
     "agentcore/test/local-e2e-harness.mjs",
     "agentcore/test/helpers/v2-table.js",
+    # The image installs its dependencies from this lockfile with npm ci.
+    "agentcore/package-lock.json",
   ]
 
   agentcore_files_include = setunion([for f in local.path_include : fileset(local.agentcore_source_path, f)]...)
