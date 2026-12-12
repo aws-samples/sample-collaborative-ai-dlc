@@ -114,6 +114,9 @@ jobs:
           terraform -chdir=modules/security/waf init -backend=false -input=false -plugin-dir="$PWD/.terraform/providers"
           terraform -chdir=modules/security/waf test
 
+      - name: WAF settings that need enable_waf (mock providers)
+        run: terraform test -filter=tests/waf-preconditions.tftest.hcl
+
       - name: Test Neptune instance class defaults and changes
         run: terraform test -filter=tests/neptune-instance-class.tftest.hcl
 
