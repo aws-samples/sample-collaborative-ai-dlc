@@ -39,7 +39,7 @@ variable "application_url" {
 }
 
 variable "pr_title_tracker_key" {
-  description = "Prefix intent pull request titles with the intent's Jira issue key"
+  description = "Add the intent's Jira issue key to intent pull request titles (at the end of a Conventional Commits title, otherwise at the start)"
   type        = bool
   default     = false
 }

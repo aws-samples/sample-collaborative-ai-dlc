@@ -200,7 +200,9 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     ]);
 
     // 1. The plan is asked in the conversation, before a workflow exists: the
-    //    report holds the question and its choices.
+    //    report holds the question and its choices. The message of the turn is
+    //    whole, with the question in it. The wait carries the question as well,
+    //    in the shape of a gate, with what the run said beside it.
     expect(await turn({ kind: 'start' })).toEqual({
       ok: true,
       methodology: 'aidlc',
@@ -212,7 +214,23 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
         '1. Express — Intent capture, requirements, code, build and test',
         '2. Full — Every stage of the workflow',
       ].join('\n'),
-      wait: { kind: 'question', questions: [plan] },
+      wait: {
+        kind: 'question',
+        questions: [
+          {
+            text: 'Which plan should I run?',
+            type: 'single',
+            options: [
+              {
+                label: 'Express',
+                description: 'Intent capture, requirements, code, build and test',
+              },
+              { label: 'Full', description: 'Every stage of the workflow' },
+            ],
+          },
+        ],
+        message: "I'd run the express plan.",
+      },
     });
     // 2. The gate is the records': its stage, and that it is an approval.
     expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
@@ -226,7 +244,18 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
         '1. Approve',
         '2. Request changes',
       ].join('\n'),
-      wait: { kind: 'approval', subject: 'intent-capture', questions: [approval] },
+      wait: {
+        kind: 'approval',
+        subject: 'intent-capture',
+        questions: [
+          {
+            text: 'Approve the intent capture?',
+            type: 'single',
+            options: [{ label: 'Approve' }, { label: 'Request changes' }],
+          },
+        ],
+        message: 'Intent capture is ready.',
+      },
     });
     // 3. The run stops with work left and says so.
     expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
@@ -306,7 +335,17 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       methodology: 'aidlc',
       result: 'waiting',
       message: "I'd run the express plan.\n\n**Which plan should I run?**\n1. Express\n2. Full",
-      wait: { kind: 'question', questions: [plan] },
+      wait: {
+        kind: 'question',
+        questions: [
+          {
+            text: 'Which plan should I run?',
+            type: 'single',
+            options: [{ label: 'Express' }, { label: 'Full' }],
+          },
+        ],
+        message: "I'd run the express plan.",
+      },
     });
     // 2. The answer makes the new workflow, which stops at its gate.
     expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
@@ -328,6 +367,296 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       '1',
       'Approve',
     ]);
+  });
+
+  // AI-DLC asks how the questions of a stage are to be answered. The records
+  // of `question` hold that question open. A run that is given the reply logs
+  // the answer, as the run of the fixtures did, and asks the questions.
+  const AUDIT =
+    'aidlc/spaces/default/intents/261203-health-endpoint/audit/abad4c67f33e-aec7b55a4205.md';
+  const asksHowToAnswer = async () => ({
+    say: 'The questions are in the file.',
+    report: {
+      state: 'waiting',
+      message: 'I wrote three questions for intent capture.',
+      questions: [
+        {
+          question: 'How would you like to answer them?',
+          options: [{ label: 'Guide me' }, { label: "I'll edit the file" }, { label: 'Chat' }],
+        },
+      ],
+    },
+    write: await recordsOf('question'),
+  });
+  const asksTheQuestions = async () => {
+    const asked = await recordsOf('question');
+    return {
+      say: 'Here is the first question.',
+      report: {
+        state: 'waiting',
+        message: 'Two questions about the health endpoint.',
+        questions: [
+          {
+            question: 'Does the contract of health-contract.md match what you need?',
+            options: [
+              { label: 'Yes', description: 'Implement this exact contract' },
+              { label: 'No' },
+            ],
+          },
+          {
+            question: 'What should this first version leave out?',
+            options: [{ label: 'Checks of dependencies' }, { label: 'Authentication' }],
+            multiple: true,
+          },
+        ],
+      },
+      write: {
+        ...asked,
+        [AUDIT]: [
+          asked[AUDIT],
+          '## Question Answered',
+          '**Timestamp**: 2026-12-03T17:27:02Z',
+          '**Event**: QUESTION_ANSWERED',
+          '**Stage**: intent-capture',
+          '**Details**: Guide me',
+          '**Person Reply**: Guide me',
+          '',
+          '---',
+          '',
+        ].join('\n'),
+      },
+    };
+  };
+  const waitsForTheQuestions = {
+    ok: true,
+    methodology: 'aidlc',
+    result: 'waiting',
+    message: [
+      'Two questions about the health endpoint.',
+      '',
+      '**Does the contract of health-contract.md match what you need?**',
+      '1. Yes — Implement this exact contract',
+      '2. No',
+      '',
+      '**What should this first version leave out?**',
+      '1. Checks of dependencies',
+      '2. Authentication',
+    ].join('\n'),
+    wait: {
+      kind: 'question',
+      subject: 'intent-capture',
+      questions: [
+        {
+          text: 'Does the contract of health-contract.md match what you need?',
+          type: 'single',
+          options: [
+            { label: 'Yes', description: 'Implement this exact contract' },
+            { label: 'No' },
+          ],
+        },
+        {
+          text: 'What should this first version leave out?',
+          type: 'multi',
+          options: [{ label: 'Checks of dependencies' }, { label: 'Authentication' }],
+        },
+      ],
+      message: 'Two questions about the health endpoint.',
+    },
+  };
+
+  it('answers for the member how the questions of a stage are answered, and asks them the questions', async () => {
+    claude = await scriptedClaude([
+      { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
+      await asksHowToAnswer(),
+      await asksTheQuestions(),
+      { say: 'Intent capture is ready. Approve?', write: await recordsOf('gate') },
+    ]);
+
+    await turn({ kind: 'start' });
+    // The run of the reply asks how to answer. The member is not asked that:
+    // the turn ends with the questions of the run after it.
+    // The turn says what both of its runs said: what the first one did before
+    // it asked how to answer, and then the questions of the stage.
+    const earlier = 'I wrote three questions for intent capture.';
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ...waitsForTheQuestions,
+      message: `${earlier}\n\n${waitsForTheQuestions.message}`,
+      wait: {
+        ...waitsForTheQuestions.wait,
+        message: `${earlier}\n\n${waitsForTheQuestions.wait.message}`,
+      },
+    });
+    // The answers of the member go into the same conversation.
+    expect(await turn({ kind: 'answer', reply: 'Yes\n\nAuthentication' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'Intent capture is ready. Approve?',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+
+    const runs = await claude.runs();
+    expect(runs.map((run) => run.prompt)).toEqual([
+      '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.',
+      '1',
+      'Guide me',
+      'Yes\n\nAuthentication',
+    ]);
+    expect(runs.map((run) => run.resumed)).toEqual([false, true, true, true]);
+    expect(new Set(runs.map((run) => run.sessionId)).size).toBe(1);
+    expect(row.nativeConversation.sessionId).toBe(runs[0].sessionId);
+    // AI-DLC takes that choice from a person only: the run is not declared
+    // unattended, and it is told and held to what every run is.
+    expect(runs.map((run) => run.env.AIDLC_UNATTENDED)).toEqual(Array(4).fill(undefined));
+    for (const run of runs) {
+      expect(run.args[run.args.indexOf('--append-system-prompt') + 1]).toContain(
+        'The last answer of every run is a JSON object',
+      );
+      expect(run.args).toContain('--json-schema');
+    }
+  });
+
+  // What the run that asked how to answer found stays above the questions of
+  // the run after it, also where it stands in one paragraph with that
+  // question, and where the run reported nothing.
+  const FOUND = 'The database has no health check.';
+  it.each([
+    [
+      'in one paragraph with that question',
+      async () => {
+        const asks = await asksHowToAnswer();
+        return {
+          ...asks,
+          report: { ...asks.report, message: `${FOUND} How would you like to answer them?` },
+        };
+      },
+      FOUND,
+    ],
+    [
+      'in a last message without a report',
+      async () => ({
+        say: `${FOUND} How would you like to answer them?`,
+        write: await recordsOf('question'),
+      }),
+      // No report says which of its words put the question: all of it stays.
+      `${FOUND} How would you like to answer them?`,
+    ],
+  ])('keeps what the run that asked how to answer found, %s', async (_name, asks, earlier) => {
+    claude = await scriptedClaude([
+      { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
+      await asks(),
+      await asksTheQuestions(),
+    ]);
+
+    await turn({ kind: 'start' });
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ...waitsForTheQuestions,
+      message: `${earlier}\n\n${waitsForTheQuestions.message}`,
+      wait: {
+        ...waitsForTheQuestions.wait,
+        message: `${earlier}\n\n${waitsForTheQuestions.wait.message}`,
+      },
+    });
+    expect((await claude.runs()).map((run) => run.prompt).slice(1)).toEqual(['1', 'Guide me']);
+  });
+
+  it('asks the member how to answer when the run of its own reply fails, and does not fail the turn', async () => {
+    claude = await scriptedClaude([
+      { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
+      await asksHowToAnswer(),
+      { exit: 1, stderr: 'the model endpoint did not answer\n', result: null },
+      await asksTheQuestions(),
+    ]);
+
+    await turn({ kind: 'start' });
+    // The turn ended at a question before the reply was given: that end
+    // stands, with the question of the run that asked.
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: [
+        'I wrote three questions for intent capture.',
+        '',
+        '**How would you like to answer them?**',
+        '1. Guide me',
+        "2. I'll edit the file",
+        '3. Chat',
+      ].join('\n'),
+      wait: {
+        kind: 'question',
+        subject: 'intent-capture',
+        questions: [
+          {
+            text: 'How would you like to answer them?',
+            type: 'single',
+            options: [{ label: 'Guide me' }, { label: "I'll edit the file" }, { label: 'Chat' }],
+          },
+        ],
+        message: 'I wrote three questions for intent capture.',
+      },
+    });
+    // The member answers it, in the conversation that asked.
+    expect(await turn({ kind: 'answer', reply: 'Guide me' })).toEqual(waitsForTheQuestions);
+
+    const runs = await claude.runs();
+    expect(runs.map(({ prompt, resumed }) => [prompt, resumed])).toEqual([
+      [
+        '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.',
+        false,
+      ],
+      ['1', true],
+      // The reply of the adapter, once, and then the member's own.
+      ['Guide me', true],
+      ['Guide me', true],
+    ]);
+    expect(new Set(runs.map((run) => run.sessionId)).size).toBe(1);
+    expect(row.nativeConversation.sessionId).toBe(runs[0].sessionId);
+  });
+
+  it('asks for a member, and not how to answer, when the run of its own reply fails after AI-DLC took the reply', async () => {
+    const asked = await asksTheQuestions();
+    claude = await scriptedClaude([
+      { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
+      await asksHowToAnswer(),
+      // AI-DLC logged the answer, and the run failed before it said anything.
+      {
+        exit: 1,
+        stderr: 'the model endpoint did not answer\n',
+        result: null,
+        write: asked.write,
+      },
+      asked,
+    ]);
+
+    await turn({ kind: 'start' });
+    // The question how to answer is answered in the records of AI-DLC: the
+    // member is not asked it. The turn says what its first run found, and
+    // that a member has to look.
+    expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'needs-attention',
+      message: 'I wrote three questions for intent capture.',
+      found:
+        'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+    });
+    // The member lets it go on: AI-DLC carries on from its records, in the
+    // same conversation, and asks the questions of the stage.
+    expect(await turn({ kind: 'continue' })).toEqual(waitsForTheQuestions);
+
+    const runs = await claude.runs();
+    expect(runs.map(({ prompt, resumed }) => [prompt, resumed])).toEqual([
+      [
+        '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.',
+        false,
+      ],
+      ['1', true],
+      // The reply of the adapter, once.
+      ['Guide me', true],
+      ['/aidlc', true],
+    ]);
+    expect(new Set(runs.map((run) => run.sessionId)).size).toBe(1);
   });
 
   it('resumes after a failed turn in a new conversation, from the records of AI-DLC', async () => {
@@ -397,7 +726,10 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     ]);
     const answer = await turn({ kind: 'start' });
     expect(answer).toMatchObject({ ok: true, result: 'waiting' });
-    expect(answer.message.length).toBeLessThanOrEqual(30_000);
+    expect(answer.message).toHaveLength(30_000);
+    expect(
+      answer.message.endsWith('_The message ends here: it was too long to be shown in full._'),
+    ).toBe(true);
   });
 
   it('takes terminal controls out of what a run reports: its message and its questions', async () => {
@@ -416,15 +748,47 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
         },
       },
     ]);
-    const answer = await turn({ kind: 'start' });
-    expect(answer.message).toBe('One question.\n\n**Go on?**\n1. Yes — and clear');
-    expect(answer.wait.questions).toEqual([
+    expect(await turn({ kind: 'start' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'One question.\n\n**Go on?**\n1. Yes — and clear',
+      wait: {
+        kind: 'question',
+        questions: [
+          { text: 'Go on?', type: 'single', options: [{ label: 'Yes', description: 'and clear' }] },
+        ],
+        message: 'One question.',
+      },
+    });
+  });
+
+  it('takes terminal controls out of the questions that stay in the message as well', async () => {
+    claude = await scriptedClaude([
       {
-        question: 'Go on?',
-        options: [{ label: 'Yes', description: 'and clear' }],
-        multiple: false,
+        say: 'That was the last stage.',
+        report: {
+          state: 'waiting',
+          message: '\u001b[31mAll\u001b[0m done.',
+          questions: [
+            {
+              question: 'Anything \u001b[1melse\u001b[0m?',
+              options: [{ label: '\u001b[32mNo\u001b[0m', description: 'and \u001b[2Jclear' }],
+            },
+          ],
+        },
+        write: await recordsOf('completed'),
       },
     ]);
+    // The run finishes the workflow that was in work: the turn is done, and
+    // has one text.
+    await checkoutHolds(await recordsOf('in-progress'));
+    expect(await turn({ kind: 'start' })).toEqual({
+      ok: true,
+      methodology: 'aidlc',
+      result: 'done',
+      message: 'All done.\n\n**Anything else?**\n1. No — and clear',
+    });
   });
 
   it('does not take the end of the CLI for the end of the work', async () => {

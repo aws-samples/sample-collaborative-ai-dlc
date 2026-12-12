@@ -8,7 +8,11 @@ import type { KeyboardEvent } from 'react';
  *
  * `keyCode === 229` covers browsers (Chrome on macOS) whose confirming keydown
  * arrives after `isComposing` has already turned false.
+ *
+ * Takes a React keyboard event or a DOM one (Radix hands its dismiss
+ * handlers, such as `onEscapeKeyDown`, the DOM event).
  */
-export function isImeComposing(e: KeyboardEvent): boolean {
-  return e.nativeEvent.isComposing || e.keyCode === 229;
+export function isImeComposing(e: KeyboardEvent | globalThis.KeyboardEvent): boolean {
+  const isComposing = 'nativeEvent' in e ? e.nativeEvent.isComposing : e.isComposing;
+  return isComposing || e.keyCode === 229;
 }

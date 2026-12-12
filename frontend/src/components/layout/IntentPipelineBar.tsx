@@ -74,16 +74,20 @@ export function IntentPhaseBreadcrumb({
       string,
       {
         phase: string;
-        steps: { stageId: string; state: StepState }[];
+        steps: { stageId: string; state: StepState; runs: StepState[] }[];
         excluded: number;
       }
     >();
     for (const node of selected) {
       const phase = node.phasePath ?? '(ungrouped)';
       const group = groups.get(phase) ?? { phase, steps: [], excluded: 0 };
+      const rows = rowsByStage.get(node.stageId) ?? [];
       group.steps.push({
         stageId: node.stageId,
-        state: stepState(rowsByStage.get(node.stageId) ?? [], terminal),
+        state: stepState(rows, terminal),
+        // A stage that runs once per unit has one row per lane. Each is a run
+        // of its own; a stage without a row yet is one run still to come.
+        runs: rows.length > 0 ? rows.map((row) => stepState([row], terminal)) : ['pending'],
       });
       groups.set(phase, group);
     }
@@ -167,13 +171,19 @@ export function IntentPhaseBreadcrumb({
         data-fade-end={fade.end || undefined}
       >
         {phases.map((group, index) => {
-          const done = group.steps.filter((step) => step.state === 'done').length;
+          // Progress counts runs, not stages: units build in waves, so a stage
+          // is finished for every unit only late in the phase, and a count of
+          // such stages stays at zero while whole units are already done.
+          const runs = group.steps.flatMap((step) => step.runs);
+          const runCount = (state: StepState) => runs.filter((run) => run === state).length;
+          const done = runCount('done');
+          const perUnit = runs.length > group.steps.length;
+          // The tone of the phase follows its stages, as before.
           const running = group.steps.filter((step) => step.state === 'running').length;
           const failed = group.steps.filter((step) => step.state === 'failed').length;
           const stoppedSteps = group.steps.filter((step) => step.state === 'stopped').length;
-          const pending = group.steps.filter((step) => step.state === 'pending').length;
           const failedStage = group.steps.find((step) => step.state === 'failed') ?? null;
-          const complete = done === group.steps.length && group.steps.length > 0;
+          const complete = done === runs.length && runs.length > 0;
           const current =
             group.steps.length > 0 &&
             (group.phase === currentPhasePath || running > 0 || failed > 0 || stoppedSteps > 0);
@@ -183,7 +193,7 @@ export function IntentPhaseBreadcrumb({
           const halted = terminal && !complete && failed === 0;
           const stopped = halted && (done > 0 || stoppedSteps > 0);
           const open = openPhase === group.phase;
-          const progress = `${done} of ${group.steps.length} ${group.steps.length === 1 ? 'stage' : 'stages'}`;
+          const progress = `${done} of ${runs.length} ${runs.length === 1 ? 'stage' : 'stages'}`;
           const subtitle =
             failedStage && !complete
               ? `Failed at ${displayStageName(failedStage.stageId)}`
@@ -258,7 +268,11 @@ export function IntentPhaseBreadcrumb({
                       title={
                         failedStage && !complete
                           ? subtitle
-                          : `${done} of ${group.steps.length} stages in scope ${done === 1 ? 'is' : 'are'} done`
+                          : `${done} of ${runs.length} stages in scope ${done === 1 ? 'is' : 'are'} done${
+                              perUnit
+                                ? '. A stage that runs per unit counts once for each unit.'
+                                : ''
+                            }`
                       }
                     >
                       {subtitle}
@@ -270,9 +284,10 @@ export function IntentPhaseBreadcrumb({
                 <div className="border-b px-4 py-3">
                   <h3 className="text-sm font-semibold">{phaseNameOf(group.phase)}</h3>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {done} resolved · {running} running
-                    {failed > 0 && ` · ${failed} failed`}
-                    {stoppedSteps > 0 && ` · ${stoppedSteps} stopped`} · {pending} pending
+                    {done} resolved · {runCount('running')} running
+                    {runCount('failed') > 0 && ` · ${runCount('failed')} failed`}
+                    {runCount('stopped') > 0 && ` · ${runCount('stopped')} stopped`} ·{' '}
+                    {runCount('pending')} pending
                   </p>
                 </div>
                 <div className="space-y-1 bg-muted/30 p-2">
@@ -293,6 +308,12 @@ export function IntentPhaseBreadcrumb({
                       <span className="min-w-0 flex-1 truncate font-medium">
                         {humanizeStageId(step.stageId)}
                       </span>
+                      {step.runs.length > 1 && (
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          {step.runs.filter((run) => run === 'done').length} of {step.runs.length}{' '}
+                          units done
+                        </span>
+                      )}
                       <span
                         className={cn(
                           'capitalize text-muted-foreground',

@@ -3,6 +3,7 @@ import {
   intentAttentionRank,
   projectAttentionRank,
   projectComparator,
+  spaceAttentionRank,
   PROJECT_SORT_LABELS,
   setProjectSort,
 } from './useProjectSort';
@@ -23,6 +24,13 @@ describe('intentAttentionRank', () => {
     expect(
       projectAttentionRank([{ status: 'FAILED' }, { status: 'WAITING', pendingHumanTaskId: 't' }]),
     ).toBe(0);
+  });
+
+  it('ranks a space with a request to join as a human decision', () => {
+    expect(spaceAttentionRank({ pendingAccessRequests: 1 }, [])).toBe(0);
+    expect(spaceAttentionRank({ pendingAccessRequests: 2 }, [{ status: 'FAILED' }])).toBe(0);
+    expect(spaceAttentionRank({ pendingAccessRequests: 0 }, [{ status: 'FAILED' }])).toBe(1);
+    expect(spaceAttentionRank({}, [])).toBe(2);
   });
 });
 

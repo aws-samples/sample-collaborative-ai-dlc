@@ -44,7 +44,7 @@ import {
 } from '@/hooks/useProjectsCache';
 import {
   useProjectSort,
-  projectAttentionRank,
+  spaceAttentionRank,
   projectComparator,
   PROJECT_SORT_LABELS,
   type ProjectSort,
@@ -179,7 +179,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
       name: entry.project.name,
       createdAt: entry.project.createdAt,
       lastActivityAt: projectLastActivityAt(entry),
-      attentionRank: projectAttentionRank(projectIntentList(entry)),
+      attentionRank: spaceAttentionRank(entry.project, projectIntentList(entry)),
     });
     return projects.toSorted((a, b) => cmp(fields(a), fields(b)));
   }, [projects, projectSort]);
