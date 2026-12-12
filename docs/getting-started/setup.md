@@ -1620,7 +1620,7 @@ Example: `waf_api_rate_limit = 1000`. The limit is per IP address, not per user:
 
 **Type:** string. **Default:** `"count"`.
 
-`"count"` only records matching requests in the rule's CloudWatch metric. `"block"` answers them with HTTP 429 and `{"message":"Too Many Requests"}` until the address's rate drops below the limit. A browser on another origin (an [`app_domain_aliases`](#app_domain_aliases) host calling the API on `app_domain`) reports a network error instead: its CORS preflight is blocked too, and neither response carries CORS headers. It is validated but has no effect when `enable_waf = false`.
+`"count"` only records matching requests in the rule's CloudWatch metric. `"block"` answers them with HTTP 429 and `{"message":"Too Many Requests"}` until the address's rate drops below the limit. A browser on another origin (an [`app_domain_aliases`](#app_domain_aliases) host calling the API on `app_domain`) reports a network error instead: its CORS preflight is blocked too, and neither response carries CORS headers. `"block"` requires `enable_waf = true`: with the WAF off, the plan fails instead of leaving the setting without effect.
 
 Example: `waf_api_rate_limit_action = "block"`. Start with `"count"`, watch the `CountedRequests` metric (namespace `AWS/WAFV2` in `us-east-1`, dimensions `WebACL=<project_name>-<environment>-cloudfront` and `Rule=<project_name>-<environment>-cloudfront-api-rate-limit`) under normal use, and adjust `waf_api_rate_limit` before switching to `"block"`. After the switch, the same rule reports `BlockedRequests`; set `"count"` again to roll back.
 
