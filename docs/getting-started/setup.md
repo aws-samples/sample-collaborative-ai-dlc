@@ -843,7 +843,8 @@ example `os_packages_epoch = "2026-W48.2"`, and run `update --reapply`; the next
 
 Share the `.tfvars` file among everyone who deploys the environment. A plan
 without the deployed value, for example from another machine, prints a
-`WARNING` and would rebuild both images under their source-hash tags.
+`WARNING` and would rebuild both images under the tags they had without an
+epoch.
 
 The first update to a release with this option rebuilds both images once,
 because their Dockerfiles change: the AgentCore runtime gets a new version, the
@@ -1390,7 +1391,7 @@ docker_build_args = {
 }
 ```
 
-Only arguments understood by Docker or the Dockerfiles have an effect; these do not configure runtime networking. Deployment scripts detect standard proxy environment variables; see [proxy settings](#proxy-settings) for the installer and environment-variable examples.
+Only arguments understood by Docker or the Dockerfiles have an effect; these do not configure runtime networking. An argument a Dockerfile declares with `ARG`, such as `KIRO_CLI_VERSION`, is part of the image tag, so changing it rebuilds and pushes the image; other arguments, such as proxy settings, do not give the image a new tag. Deployment scripts detect standard proxy environment variables; see [proxy settings](#proxy-settings) for the installer and environment-variable examples.
 
 To supply your own container build settings, set `TF_VAR_docker_build_args` to a JSON object. This replaces the automatically detected settings. A `.tfvars` value wins over that environment value. Terraform hides these values in terminal output but saves them in plan and state files. Restrict access to those files and keep state storage encrypted.
 
