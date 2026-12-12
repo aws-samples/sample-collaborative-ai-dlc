@@ -1319,7 +1319,7 @@ module "source_control_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-source-control-${var.environment}"
   handler       = "index.handler"
@@ -1387,7 +1387,7 @@ module "source_control_runtime_alias" {
   count = var.enable_engine_data ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws//modules/alias"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   name             = "runtime"
   function_name    = module.source_control_lambda.lambda_function_name
@@ -1411,7 +1411,7 @@ module "source_control_runtime_alias" {
 # data only, so the alias names `$LATEST`, on every deployment alike.
 module "source_control_methodology_alias" {
   source  = "terraform-aws-modules/lambda/aws//modules/alias"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   name             = "methodology"
   function_name    = module.source_control_lambda.lambda_function_name
@@ -1569,7 +1569,7 @@ module "credential_broker_package" {
 
 module "credential_broker_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   depends_on = [aws_iam_role_policy.credential_broker, aws_iam_role_policy_attachment.credential_broker_vpc]
 
@@ -1667,7 +1667,7 @@ module "credential_metadata_package" {
 # to agent credential paths) but exposes only set-state/effective bindings.
 module "credential_metadata_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   depends_on = [aws_iam_role_policy.credential_broker, aws_iam_role_policy_attachment.credential_broker_vpc]
 
@@ -1710,7 +1710,7 @@ module "projects_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-projects-${var.environment}"
   handler       = "index.handler"
@@ -1810,7 +1810,7 @@ module "users_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy, aws_lambda_invocation.sso_claims_backfill]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-users-${var.environment}"
   handler       = "index.handler"
@@ -1845,7 +1845,7 @@ module "sprints_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-sprints-${var.environment}"
   handler       = "index.handler"
@@ -1888,7 +1888,7 @@ module "requirements_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-requirements-${var.environment}"
   handler       = "index.handler"
@@ -1931,7 +1931,7 @@ module "user_stories_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-user-stories-${var.environment}"
   handler       = "index.handler"
@@ -1974,7 +1974,7 @@ module "tasks_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-tasks-${var.environment}"
   handler       = "index.handler"
@@ -2017,7 +2017,7 @@ module "code_files_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-code-files-${var.environment}"
   handler       = "index.handler"
@@ -2060,7 +2060,7 @@ module "reviews_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-reviews-${var.environment}"
   handler       = "index.handler"
@@ -2103,7 +2103,7 @@ module "questions_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-questions-${var.environment}"
   handler       = "index.handler"
@@ -2145,7 +2145,7 @@ module "sprint_graph_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-sprint-graph-${var.environment}"
   handler       = "index.handler"
@@ -2188,7 +2188,7 @@ module "general_info_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-general-info-${var.environment}"
   handler       = "index.handler"
@@ -2229,7 +2229,7 @@ module "github_package" {
 # GitHub Lambda
 module "github_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-github-${var.environment}"
   handler       = "index.handler"
@@ -2337,7 +2337,7 @@ module "gitlab_package" {
 # GitLab Lambda
 module "gitlab_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-gitlab-${var.environment}"
   handler       = "index.handler"
@@ -2447,7 +2447,7 @@ module "bitbucket_package" {
 # Bitbucket Lambda
 module "bitbucket_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-bitbucket-${var.environment}"
   handler       = "index.handler"
@@ -2548,7 +2548,7 @@ module "azure_devops_package" {
 # Azure Repos Lambda
 module "azure_devops_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-azure-devops-${var.environment}"
   handler       = "index.handler"
@@ -2659,7 +2659,7 @@ module "codecommit_package" {
 module "codecommit_lambda" {
   #checkov:skip=CKV_TF_1:Terraform Registry module follows the repository-wide version constraint.
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-codecommit-${var.environment}"
   handler       = "index.handler"
@@ -2703,7 +2703,7 @@ module "trackers_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-trackers-${var.environment}"
   handler       = "index.handler"
@@ -2791,7 +2791,7 @@ module "timeline_events_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-timeline-events-${var.environment}"
   handler       = "index.handler"
@@ -2998,7 +2998,7 @@ module "discussions_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-discussions-${var.environment}"
   handler       = "index.handler"
@@ -3137,7 +3137,7 @@ module "cognito_users_package" {
 # Cognito Users Lambda (lists users from Cognito)
 module "cognito_users_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-cognito-users-${var.environment}"
   description   = "Cognito user directory, platform-admin roles and account deletion"
@@ -3177,7 +3177,7 @@ module "purge_neptune_package" {
 # Purge Neptune Lambda (admin utility, invoked directly via CLI)
 module "purge_neptune_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-purge-neptune-${var.environment}"
   handler       = "index.handler"
@@ -3220,7 +3220,7 @@ module "migrate_tracker_fields_package" {
 # deployed permanently — OSS forks are on their own upgrade timelines.
 module "migrate_tracker_fields_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-migrate-tracker-fields-${var.environment}"
   handler       = "index.handler"
@@ -3260,7 +3260,7 @@ module "building_blocks_package" {
 # the blocks table, bodies/scripts in the artifacts bucket under blocks/.
 module "building_blocks_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-building-blocks-${var.environment}"
   handler       = "index.handler"
@@ -3307,7 +3307,7 @@ module "seed_blocks_package" {
 # Stays deployed permanently — OSS forks are on their own upgrade timelines.
 module "seed_blocks_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-seed-blocks-${var.environment}"
   handler       = "index.handler"
@@ -3361,7 +3361,7 @@ module "workflows_package" {
 # building-blocks API (issue #482).
 module "workflows_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-workflows-${var.environment}"
   handler       = "index.handler"
@@ -3768,7 +3768,7 @@ module "intents_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-intents-${var.environment}"
   handler       = "index.handler"
@@ -3802,7 +3802,7 @@ module "intent_pin_lookup_package" {
 # methodology coordinates (issue #482).
 module "intent_pin_lookup_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-intent-pin-lookup-${var.environment}"
   handler       = "index.handler"
@@ -4073,7 +4073,7 @@ module "v2_orchestrator_package" {
 
 module "v2_orchestrator_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-v2-orchestrator-${var.environment}"
   handler       = "index.lambdaHandler"
@@ -4155,7 +4155,7 @@ module "v2_orchestrator_lambda" {
 # version it invokes tracks each deploy without the caller hardcoding a number.
 module "v2_orchestrator_alias" {
   source  = "terraform-aws-modules/lambda/aws//modules/alias"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   name             = "live"
   function_name    = module.v2_orchestrator_lambda.lambda_function_name

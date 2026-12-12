@@ -24,7 +24,7 @@ module "package" {
 }
 module "lookup" {
   source                 = "terraform-aws-modules/lambda/aws"
-  version                = "~> 8.0"
+  version                = "8.13.4"
   function_name          = "inert-lookup"
   runtime                = "nodejs24.x"
   handler                = "index.handler"
@@ -41,7 +41,7 @@ resource "aws_iam_role_policy" "invoke_lookup" {
 }
 module "workflows" {
   source                 = "terraform-aws-modules/lambda/aws"
-  version                = "~> 8.0"
+  version                = "8.13.4"
   function_name          = "inert-workflows"
   runtime                = "nodejs24.x"
   handler                = "index.handler"

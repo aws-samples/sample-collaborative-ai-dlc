@@ -59,7 +59,7 @@ module "user_access_cleanup_package" {
 
 module "user_access_cleanup_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name                     = "${var.project_name}-user-access-cleanup-${var.environment}"
   description                       = "Hourly removal of access for users deleted outside the platform"

@@ -83,7 +83,7 @@ module "dynamodb_kms_runtime_access" {
 # Connection Lambda (handles $connect and $disconnect)
 module "connection_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-ws-connection-${var.environment}"
   handler       = "index.handler"
@@ -118,7 +118,7 @@ module "connection_lambda" {
 # Message Lambda (handles $default)
 module "message_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-ws-message-${var.environment}"
   handler       = "index.handler"
@@ -151,7 +151,7 @@ module "message_lambda" {
 # Authorizer Lambda (validates Cognito token)
 module "authorizer_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-ws-authorizer-${var.environment}"
   handler       = "index.handler"
