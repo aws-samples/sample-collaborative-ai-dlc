@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   SYSTEM_ENVIRONMENT_TEMPLATES,
@@ -84,9 +86,19 @@ describe('fixed-tool environment recipes', () => {
   it('seeds only the protected Standard environment', () => {
     expect(SYSTEM_ENVIRONMENT_TEMPLATES.map((item) => item.id)).toEqual(['standard']);
     expect(SYSTEM_ENVIRONMENT_TEMPLATES[0].recipe.tools).toEqual({
-      node: { version: '24.22.3', source: 'base' },
+      node: { version: '24.24.0', source: 'base' },
       python: { version: '3.13', source: 'base' },
     });
+  });
+
+  it('lists the Node.js version of the core image as a Standard base tool', () => {
+    const coreDockerfile = readFileSync(
+      fileURLToPath(new URL('../../agentcore/Dockerfile', import.meta.url)),
+      'utf8',
+    );
+    const imageNode = coreDockerfile.match(/^FROM \S+\/node:(\d+\.\d+\.\d+)-/m)?.[1];
+    expect(imageNode).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(SYSTEM_ENVIRONMENT_TEMPLATES[0].recipe.tools.node.version).toBe(imageNode);
   });
 
   it('collapses and trims long environment id separator runs', () => {
