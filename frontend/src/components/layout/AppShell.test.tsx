@@ -743,6 +743,22 @@ describe('AppShell panel default behavior', () => {
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
+  it('keeps a narrow wizard discussion open on an Escape that cancels an IME composition', async () => {
+    setViewport(false);
+    renderAtRoute('/space/p1/intent/i1/compose');
+    await userEvent.click(screen.getByRole('button', { name: 'Discuss description' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Discussion panel' });
+
+    fireEvent.keyDown(drawer, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(drawer, { key: 'Escape', isComposing: false, keyCode: 229 });
+    expect(panelState()).toBe('open');
+    expect(screen.getByTestId('open-thread')).toHaveTextContent('open');
+
+    fireEvent.keyDown(drawer, { key: 'Escape', keyCode: 27 });
+    await waitFor(() => expect(panelState()).toBe('closed'));
+    expect(screen.getByTestId('open-thread')).toHaveTextContent('none');
+  });
+
   it('closes a narrow wizard discussion with a tap outside its drawer', async () => {
     setViewport(false);
     renderAtRoute('/space/p1/intent/i1/compose');
