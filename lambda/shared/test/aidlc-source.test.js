@@ -49,6 +49,7 @@ describe('normalizeAidlcSource: nothing set', () => {
 describe('normalizeAidlcSource: the repository', () => {
   it.each([
     ['github', 'acme/aidlc-fork'],
+    ['github', 'github:git.example.com/acme/aidlc-fork'],
     ['gitlab', 'acme/platform/aidlc-fork'],
     ['gitlab', 'gitlab:git.example.com/acme/aidlc-fork'],
     ['bitbucket', 'acme/aidlc-fork'],
@@ -86,6 +87,21 @@ describe('normalizeAidlcSource: the repository', () => {
     expect(issues).toHaveLength(1);
     expect(issues[0].path).toBe(path);
   });
+
+  it.each(['gitlab', 'bitbucket', 'azure-devops', 'codecommit'])(
+    'refuses GHES sources and plugins under %s',
+    (provider) => {
+      const reference = { provider, repository: 'github:git.example.com/acme/fork' };
+      expect(issuesOf(reference)).toContainEqual({
+        path: 'repository',
+        message: `Not a repository id of ${provider}.`,
+      });
+      expect(issuesOf({ plugins: [reference] })).toContainEqual({
+        path: 'plugins[0].repository',
+        message: `Not a repository id of ${provider}.`,
+      });
+    },
+  );
 
   it('does not judge the repository of a refused provider', () => {
     // Which rules apply to the repository depends on the provider.
@@ -397,6 +413,7 @@ describe('aidlcSourceRepositories', () => {
 
   it.each([
     ['github', 'acme/aidlc-fork'],
+    ['github', 'github:git.example.com/acme/aidlc-fork'],
     ['gitlab', 'gitlab:git.example.com/acme/aidlc-fork'],
     ['codecommit', ARN],
   ])('keeps the provider of a repository of %s', (provider, repository) => {

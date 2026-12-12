@@ -499,7 +499,7 @@ describe('native workflow export', () => {
       expect(fetchReleaseRuntimeFiles).toHaveBeenCalledOnce();
     });
 
-    it.each(['v2.11.4', 'v2.11.5'])(
+    it.each(['v2.11.4', 'v2.11.5', 'v2.12.0'])(
       'loads the %s distribution from the release built from its commit',
       async (profileId) => {
         fetchRepoFiles.mockReset();

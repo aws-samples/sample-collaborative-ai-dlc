@@ -204,6 +204,19 @@ export interface Intent {
   orchestratorStartedAt?: string | null;
 }
 
+export type IntentSourceMatch = Pick<
+  Intent,
+  | 'id'
+  | 'title'
+  | 'status'
+  | 'createdAt'
+  | 'updatedAt'
+  | 'completedAt'
+  | 'currentStage'
+  | 'pendingHumanTaskId'
+  | 'resumeRequired'
+>;
+
 export interface IntentAttachment {
   attachmentId: string;
   humanTaskId?: string;
@@ -449,6 +462,10 @@ export interface IntentGate {
   questions: string | null;
   // The shared, unsubmitted answer to a pending question. Null once answered.
   draftAnswer?: DraftAnswer | null;
+  // What the agent said when it asked, as Markdown, where its questions were
+  // reported apart from it. The card shows it above the questions. Absent on
+  // every gate whose question text holds the whole message.
+  message?: string | null;
   answer: unknown;
   answeredBy: string | null;
   answeredByName?: string | null;
@@ -607,6 +624,8 @@ export interface IntentArtifact {
   stageAttempt?: number;
   generation?: number;
   collaborationEpoch?: string | null;
+  // Canonical room address: authored id when unambiguous, otherwise contentKey.
+  collaborationKey?: string;
   versionCount?: number;
   aliases?: string[];
   createdAt: string | null;
@@ -638,7 +657,8 @@ export interface IntentArtifact {
   content?: string | null;
   // Set when the body could not be shown: too large to page, or the fetch failed.
   contentUnavailable?: 'too_large' | 'error';
-  // Opaque key pairing this head with its body (ids can repeat across lanes).
+  // Stable logical address for this head, its body and artifact routes.
+  // Authored ids can repeat across lanes; use this key when available.
   contentKey?: string;
 }
 
@@ -811,7 +831,7 @@ export interface IntentActivityEvent {
   answer?: unknown;
   answeredBy?: string | null;
   answeredByName?: string | null;
-  artifacts?: { id: string; title: string }[];
+  artifacts?: { id: string; title: string; contentKey?: string }[];
   // A bounded slice of the durable event's `detail`, forwarded only for the
   // fields the timeline renders. Kept to a whitelist rather than the whole
   // object: `detail` carries agent text and ids the feed has no business
@@ -1276,6 +1296,24 @@ const listWrite = <T>(projectId: string, request: Promise<T>): Promise<T> =>
   });
 
 export const intentsService = {
+  // The API searches the space's latest 200 intents and returns only matching
+  // summaries, retaining known matches if part of the advisory read fails.
+  findBySource: async (
+    projectId: string,
+    source: Pick<IntentSource, 'bindingId' | 'resourceType' | 'resourceId'>,
+    options: ApiGetOptions & { excludeIntentId?: string } = {},
+  ): Promise<IntentSourceMatch[]> => {
+    const query = new URLSearchParams({
+      sourceBindingId: source.bindingId,
+      sourceResourceType: source.resourceType,
+      sourceResourceId: source.resourceId,
+    });
+    const result = await api.get<{ items: IntentSourceMatch[]; complete: boolean }>(
+      `/projects/${projectId}/intents?${query}`,
+      { signal: options.signal },
+    );
+    return result.items.filter((intent) => intent.id !== options.excludeIntentId);
+  },
   // `options.signal` lets the query cache cancel the read;
   // omitted, the request is exactly the plain GET.
   list: (projectId: string, status?: IntentStatus, options?: ApiGetOptions) =>

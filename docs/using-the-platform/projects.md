@@ -15,7 +15,7 @@ A space is the workspace where intents run. It represents a product, service, or
 
 ## Finding your way
 
-You land on the **Spaces** dashboard after signing in. Each card shows what needs someone and puts the activity date beside the expandable list of active intents. Switch to the table to see repositories. The dashboard remembers your chosen view. Space owners delete a space from the card's menu.
+You land on the **Spaces** dashboard after signing in. Each card shows what needs someone and puts the activity date beside the expandable list of active intents. A space you own also shows how many people asked to join it, for example **2 access requests**, with a link to the space's Members settings. Switch to the table to see repositories. The dashboard remembers your chosen view. Space owners delete a space from the card's menu.
 
 On large screens the sidebar has a **My work** entry and two sections:
 
@@ -23,7 +23,9 @@ On large screens the sidebar has a **My work** entry and two sections:
 - **Pinned** appears once you **Pin** a space from its row; the pin is remembered for your account in this browser.
 - **Spaces** lists the rest of your spaces. Its label opens the Spaces dashboard; click it again there to fold or unfold the list. The chevron next to the label folds or unfolds the list without leaving the page you are on. The right end of the row holds the sort menu and **New space**. Expand a space to see its active intents and its failed runs, most recent first, five at a time with **Show more**; completed and cancelled intents stay on the space page. Hover a space for its work status counts.
 
-On narrow screens the drawer offers **My work**, **Spaces**, and the intents that need you or are running.
+To hide the sidebar, click the grip next to its right edge, or press **⌘B** (**Ctrl+B** on Windows and Linux). A slim strip stays on the screen edge: click it or the grip to bring the sidebar back. Drag the edge to resize the sidebar.
+
+On narrow screens the sidebar is a drawer that offers **My work**, **Spaces**, and the intents that need you or are running. Tap the grip on the left screen edge, or swipe it towards the page, to open the drawer. The grip on the drawer's edge, a tap outside the drawer, or **Esc** closes it.
 
 Open a space to see its intents in one list ordered by what to do next: failures come first, then decisions and runs that need resuming, then running work, then finished intents. The list shows 20 at a time. Select anywhere on an intent row to open it; **New intent** sits by the list. Use the filters or the search for a narrower list; the filter, the search and the page are kept in the address, so Back returns to them and a link shares them. An intent in an automatic wait does not ask for your input. **Activity & cost** counts the intents and the average time to completion from the list; owners can compute the total and average tokens and cost, a read of every run that can take up to a minute.
 
@@ -33,7 +35,7 @@ When the space returns 100 intents, the page also checks for additional waiting 
 
 Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Creation opens a page with three or four steps, depending on the available integrations:
 
-1. **Git Provider** — choose a provider configured in Platform Admin and connect if prompted. Available choices can include GitHub, GitLab, Bitbucket, Azure Repos, and AWS CodeCommit. GitHub shows its configured authentication options: the platform GitHub App, your delegated OAuth identity, or both. GitLab shows only configured public or self-managed instances. CodeCommit uses the connection configured by a platform admin.
+1. **Git Provider** — choose a configured provider and connect if prompted. Available choices can include GitHub, GitLab, Bitbucket, Azure Repos, and AWS CodeCommit. GitHub and GitLab show their configured public or self-managed instances. GitHub.com and GitHub Enterprise Server offer the GitHub App and OAuth options configured for the selected host. CodeCommit uses the connection configured by a platform admin.
 2. **Git Repositories** — select one or more repositories. The first selection becomes the primary repository; you can choose another when selecting multiple repositories. Its name supplies the initial space name, and its issues are used for GitHub or GitLab issue integration. Under **Access**, confirm delegation when using your OAuth identity. Changing the selected repositories requires confirmation again.
 3. **Issue Trackers**, when available — optionally enable GitHub Issues, GitLab Issues, or available Azure Boards projects for the selected provider. When Jira is configured in Platform Admin, select **Enable Jira issue integration** to use a Jira project with any Git provider, including Bitbucket and CodeCommit. Search for the Jira project and check **Allow all space members…** to confirm account delegation, then choose **Next**. There is no separate Add action. Uncheck **Enable Jira issue integration** to remove the Jira selection. **Connect Jira** appears only when authorization is needed and preserves your wizard choices while you authorize; on return, select the project and confirm Jira delegation. Choose **Next** without enabling a tracker to continue.
 4. **Details** — enter the space name and an optional description (up to 500 characters). Under **Workflow settings**, choose the workflow and a published environment, or keep the environment marked **(default)**. An explicit environment must still be published and compatible when you create the space; an unavailable choice leaves the form open so you can choose another.
@@ -42,7 +44,7 @@ If no tracker is available, the wizard omits **Issue Trackers** and **Details** 
 
 **Cancel** is available on every step and returns to the page you came from. **Back** and completed step labels or circles let you review earlier choices without losing the form. No space is created until you choose **Create space** on the final step. See [Git and Tracker Integration](git-integration.md) for connection and authentication details.
 
-Repository lists are reused for five minutes when you move between steps. Use the **Refresh repositories** icon beside search to reload immediately, for example after creating a repository or changing its access. The current list stays visible while it refreshes. Each provider, GitLab instance, and GitHub App or OAuth connection has its own cached results; reconnecting clears the affected personal connection's list.
+Repository lists are reused for five minutes when you move between steps. Use the **Refresh repositories** icon beside search to reload immediately, for example after creating a repository or changing its access. The current list stays visible while it refreshes. Each provider, GitHub or GitLab instance, and GitHub App or OAuth connection has its own cached results; reconnecting clears the affected personal connection's list.
 
 ## Roles and permissions
 
@@ -107,6 +109,11 @@ delegated integration access.
 Owners see an **Access requests** card above the member list while anyone is
 waiting. Pick the role (Member by default) and choose **Approve** to add the
 person, or **Decline**. Adding someone directly also settles their request.
+The Spaces dashboard and the space page also show Owners how many requests are
+waiting, for example **2 access requests** next to the space name. Both
+link to this tab, and **Needs attention first** sorts such a space with the
+spaces that wait for a decision. The number is read with the list of spaces,
+which is refreshed every 30 seconds.
 
 #### Business roles
 
@@ -210,8 +217,10 @@ stay members-only. Spaces you belong to are marked **Joined**.
 
 Choose **Request access** to ask the Owners to add you, with an optional
 message of up to 500 characters. They see your email address and message in
-**Space Settings → Members**. You can have one open request per space, and you
-can withdraw it while it is pending. If it is declined, you can ask again.
+**Space Settings → Members**, and the Spaces dashboard and the space page show
+them how many requests are waiting. You can have one open request per space,
+and you can withdraw it while it is pending. If it is declined, you can ask
+again.
 
 With [notification events](notification-events.md) on, a request publishes
 `space.access.requested` and a decision publishes `space.access.decided`.

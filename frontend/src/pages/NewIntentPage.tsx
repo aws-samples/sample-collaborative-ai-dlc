@@ -134,12 +134,7 @@ export default function NewIntentPage() {
     seed = { title, prompt, source },
     warning = importWarning,
   ) => {
-    if (
-      !projectId ||
-      creatingRef.current ||
-      readOnly ||
-      (!seed.title.trim() && !seed.prompt.trim())
-    )
+    if (!projectId || creatingRef.current || readOnly || !seed.title.trim() || !seed.prompt.trim())
       return;
     creatingRef.current = true;
     setBusy(true);
@@ -323,6 +318,7 @@ export default function NewIntentPage() {
           </div>
           <Input
             id="intent-title"
+            required
             className="bg-card"
             value={title}
             disabled={busy || readOnly}
@@ -350,6 +346,7 @@ export default function NewIntentPage() {
           </div>
           <Textarea
             id="intent-prompt"
+            required
             rows={10}
             className="min-h-24 resize-y bg-card"
             value={prompt}
@@ -386,7 +383,7 @@ export default function NewIntentPage() {
           Cancel
         </Button>
         <Button
-          disabled={busy || readOnly || (!title.trim() && !prompt.trim())}
+          disabled={busy || readOnly || !title.trim() || !prompt.trim()}
           onClick={() => create(2)}
         >
           {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Next

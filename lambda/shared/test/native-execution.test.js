@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  NATIVE_AGENT_CLIS,
   NATIVE_ENGINE,
   NATIVE_UNSUPPORTED_INPUTS,
   isNativeExecution,
@@ -8,7 +9,7 @@ import {
   normalizeEngine,
   readNativeExecution,
 } from '../native-execution.js';
-import { buildExecutionMeta } from '../v2-process-keys.js';
+import { NATIVE_AGENT_CLIS as KEYS_AGENT_CLIS, buildExecutionMeta } from '../v2-process-keys.js';
 
 const PREFIX = '/collab/dev';
 
@@ -120,6 +121,18 @@ describe('normalizeEngine', () => {
       expect(error.code).toBe('engine_invalid');
     },
   );
+});
+
+describe('NATIVE_AGENT_CLIS', () => {
+  // Start refuses any other CLI, and the runtime refuses a row that pinned one.
+  it('names Claude Code alone, and cannot be changed by a reader', () => {
+    expect(NATIVE_AGENT_CLIS).toEqual(['claude']);
+    expect(Object.isFrozen(NATIVE_AGENT_CLIS)).toBe(true);
+  });
+
+  it('is the list defined with the execution row, for code without the SSM client', () => {
+    expect(NATIVE_AGENT_CLIS).toBe(KEYS_AGENT_CLIS);
+  });
 });
 
 describe('isNativeExecution', () => {

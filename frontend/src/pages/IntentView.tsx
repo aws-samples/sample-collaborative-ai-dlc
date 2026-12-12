@@ -31,8 +31,8 @@ import { UnitLaneBoard, isFanoutActive } from '@/components/intent/UnitLaneBoard
 import { AgentProgressCard } from '@/components/intent/AgentProgressCard';
 import { IntentOutcomeCallout } from '@/components/intent/IntentOutcomeCallout';
 import { IntentPageHeader } from '@/components/intent/IntentPageHeader';
+import { NativeFailureDetails } from '@/components/intent/NativeFailureDetails';
 import { isNativeIntent } from '@/lib/nativeIntent';
-import { describeFailure } from '@/lib/failureReasons';
 import { aidlcReleasesService } from '@/services/aidlcReleases';
 import { GateCard } from '@/components/intent/GateCard';
 import { StageReviewPanel } from '@/components/intent/StageReviewPanel';
@@ -122,24 +122,13 @@ function GateReviewIntro({
   );
 }
 
-// A failed stage keeps the recorded reason in its detail. A native intent has
-// no stage, so the reason goes below the line that reports the failure.
-function NativeFailureDetails({ intent }: { intent: IntentDetail['intent'] }) {
-  if (!isNativeIntent(intent) || intent.status !== 'FAILED') return null;
-  const failure = describeFailure(
-    intent.failure?.code,
-    intent.failure?.message ?? intent.failureReason,
-  );
-  if (!failure.technical) return null;
-  return (
-    <TechnicalDetails
-      className="-mt-4"
-      items={[
-        { label: 'Error', value: failure.technical, copy: true },
-        ...(failure.code ? [{ label: 'Code', value: failure.code }] : []),
-      ]}
-    />
-  );
+// When Work shows the card of the running agent. A platform intent gets it
+// with its first stage row. A native intent has no stage row to wait for: the
+// card shows from the start of the run, also while its workspace is prepared,
+// which takes a minute or two and has nothing else on the page.
+function showsAgentProgress(intent: IntentDetail['intent'], hasStageRows: boolean): boolean {
+  if (isNativeIntent(intent)) return ['CREATED', 'RUNNING', 'WAITING'].includes(intent.status);
+  return hasStageRows && (intent.status === 'RUNNING' || intent.status === 'WAITING');
 }
 
 const COMPLETION_NOTICE = {
@@ -459,6 +448,7 @@ export default function IntentView() {
   // One stall rule for every surface (statusModel): a CREATED hand-off nobody
   // picked up gets "Restart workflow"; a stalled RUNNING run cannot be restarted
   // or cancelled until the engine parks or fails it, so the page offers nothing.
+  // A native intent is the exception for Cancel, which stops its running agent.
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
   // The only runs this page puts a recovery line above the work for: a failed
   // one and a hand-off that never started.
@@ -840,12 +830,9 @@ export default function IntentView() {
           )}
 
           {/* A stalled run must not look live: the header pill says it stalled,
-              so the pulsing progress card stays out. A native intent never has
-              a stage row to wait for: its agent's progress shows from the start
-              of the run. */}
+              so the pulsing progress card stays out. */}
           {pendingGates.length === 0 &&
-            (native || !noStageRowsYet) &&
-            isActive &&
+            showsAgentProgress(intent, !noStageRowsYet) &&
             !fanoutActive &&
             !derived.stalled && <AgentProgressCard />}
 

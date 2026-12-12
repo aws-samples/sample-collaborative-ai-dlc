@@ -7,7 +7,14 @@ export const parseScopes = (raw, normalize = (scope) => scope) =>
       .map(normalize),
   );
 
-export const missingConnectionScopes = (scope, oauth) => {
+export const missingConnectionScopes = (scope, oauth, instance) => {
   const granted = parseScopes(scope, oauth?.normalizeScope);
-  return (oauth?.requiredConnectionScopes ?? []).filter((s) => !granted.has(s));
+  for (const s of granted) {
+    for (const included of oauth?.impliedScopes?.[s] ?? []) granted.add(included);
+  }
+  return (
+    oauth?.requiredConnectionScopesFor?.(instance) ??
+    oauth?.requiredConnectionScopes ??
+    []
+  ).filter((s) => !granted.has(s));
 };

@@ -8,6 +8,7 @@ import { authorizeMcpSecretRequest } from '../../credential-broker/mcp-secrets.j
 import { EventEmitter } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { gitTestEnvironment } from '../../../test/git-environment.js';
 import { filesFromCompatibilityFixture } from '../../shared/aidlc-compatibility.js';
 import { buildFromFiles } from '../../shared/block-mappers.js';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -40,6 +41,7 @@ import {
 import { evaluateGatePreconditions, sensorGateFindings } from '../../shared/gate-preconditions.js';
 import { MAX_SENSOR_REASON_LENGTH } from '../../shared/sensor-verdict.js';
 import { autonomousLoopBackGate } from '../../shared/construction-autonomy.js';
+import { bundleFor } from './helpers/stock-grounding.js';
 
 // A flat-frontmatter STAGE block + a minimal library/workflow that resolves to a
 // single in-scope stage.
@@ -391,6 +393,53 @@ describe('runStage — knowledge injection (both tiers reach the prompt)', () =>
     expect(k).toContain('BODY:k/style');
     expect(k).not.toContain('BODY:k/other');
   });
+
+  it('leaves the shared format references of the runtime-owned bookkeeping out of the prompt', async () => {
+    const cap = captureKnowledge();
+    const lib = library();
+    lib.knowledgeById = {
+      'shared-style': { id: 'shared-style', agentRef: 'shared', bodyRef: { s3Key: 'k/style' } },
+      'shared-audit-format': {
+        id: 'shared-audit-format',
+        agentRef: 'shared',
+        bodyRef: { s3Key: 'k/audit-format' },
+      },
+      'shared-worktree-info-schema': {
+        blockId: 'shared-worktree-info-schema',
+        agentRef: 'shared',
+        bodyRef: { s3Key: 'k/worktree-info-schema' },
+      },
+    };
+    await runStage(
+      baseArgs,
+      baseDeps({
+        spawnFn: okSpawn,
+        materializeStage: cap.materializeStage,
+        loadLibrary: async () => ({ workflow: workflow(), library: lib }),
+        loadBlockBody: async (b) => (b?.bodyRef?.s3Key ? `BODY:${b.bodyRef.s3Key}` : ''),
+        openGraph: async () => ({}),
+      }),
+    );
+    const k = cap.get();
+    expect(k).toContain('BODY:k/style');
+    expect(k).not.toContain('BODY:k/audit-format');
+    expect(k).not.toContain('BODY:k/worktree-info-schema');
+  });
+
+  // The list matches blocks by id; an id the release importer stopped producing
+  // would put the ~150 KB back into every prompt without a failing test.
+  it.each(['v2.9.0', 'v2.11.5'])(
+    'names format references the %s catalog imports as shared knowledge',
+    (profileId) => {
+      const sharedKnowledgeIds = bundleFor(profileId)
+        .catalog.blocks.KNOWLEDGE.filter((block) => block.agentRef === 'shared')
+        .map((block) => block.id ?? block.blockId);
+
+      expect(sharedKnowledgeIds).toEqual(
+        expect.arrayContaining([...__test.RUNTIME_OWNED_FORMAT_DOCS]),
+      );
+    },
+  );
 
   it('degrades to methodology-only when the graph is unreachable', async () => {
     const cap = captureKnowledge();
@@ -4642,10 +4691,7 @@ describe('runStage — OpenCode park/resume lifecycle', () => {
   });
 
   describe('under gateway_only, with the durable store in a single-repository checkout', () => {
-    // A Git hook's GIT_DIR/GIT_INDEX_FILE would point these commands at this repository.
-    const gitEnv = Object.fromEntries(
-      Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')),
-    );
+    const gitEnv = gitTestEnvironment();
     afterEach(() => vi.unstubAllEnvs());
     const resume = async ({ tracked }) => {
       vi.stubEnv('RUNTIME_MCP_CREDENTIALS', 'gateway_only');

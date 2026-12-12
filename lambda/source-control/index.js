@@ -557,9 +557,10 @@ export const handler = async (event, context) => {
       return { ok: false, code };
     }
   }
-  // The connections of a space's methodology, for the projects service when
-  // the methodology setting is saved. They have an entry of their own
-  // (methodology-connections.js), and open no graph connection.
+  // The connections of a space's methodology: made and removed for the
+  // projects service when the methodology setting is saved, and reported to
+  // the intents service before a native intent starts. They have an entry of
+  // their own (methodology-connections.js), and open no graph connection.
   const methodology = await serveMethodologyEntry(event, context, {
     clients: { ddb, ssm, secrets, sts },
     logger,

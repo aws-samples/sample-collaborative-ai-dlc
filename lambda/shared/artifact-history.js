@@ -5,6 +5,7 @@ import {
   legacyVersionId,
   readArtifactContents,
   readIntentArtifactEntries,
+  resolveArtifactGroup,
   selectCanonicalArtifact,
 } from './artifact-versioning.js';
 import { flattenVertexMap } from './graph-rows.js';
@@ -40,6 +41,13 @@ export const fetchArtifactHistory = async (
   { versionId, logicalKey } = {},
 ) => {
   const rows = await readIntentArtifactEntries(g, intentId, { withContent: false });
+  // Public history routes accept logical keys and reject ambiguous authored ids.
+  // Older discussion references can still use a version to identify their lane.
+  if (!logicalKey && !versionId) {
+    const group = resolveArtifactGroup(rows, intentId, artifactId);
+    if (!group.length) return null;
+    logicalKey = artifactLogicalKeyFromRow(group[0], intentId);
+  }
   const groups = new Map();
   for (const row of rows) {
     const key = artifactLogicalKeyFromRow(row, intentId);
@@ -50,7 +58,8 @@ export const fetchArtifactHistory = async (
     .filter(
       ([key, group]) =>
         (!logicalKey || key === logicalKey) &&
-        group.some((row) => row.id === artifactId || artifactAliases(row).includes(artifactId)),
+        (key === artifactId ||
+          group.some((row) => row.id === artifactId || artifactAliases(row).includes(artifactId))),
     )
     .map(([key, group]) => ({ logicalKey: key, group, head: selectCanonicalArtifact(group) }));
   // Older discussion references name only the public id and immutable version.

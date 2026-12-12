@@ -5,7 +5,9 @@
 //
 // What it works from is the execution row, read under the invocation's grant,
 // and not the payload: the payload names the intent, the row says what belongs
-// to it. The row has to be a native execution of that space and intent.
+// to it. The row has to be a native execution of that space and intent. Where
+// the payload names the run of the loop that dispatched it, the row has to
+// name the same one: a run that was cancelled meanwhile prepares nothing.
 //
 // The first run clones. It then records the commit each repository starts on,
 // on the execution row (`nativeWorkspace`). That record is written once, and no
@@ -31,7 +33,7 @@ import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { validateSandboxConfig } from '../../shared/sandbox-config.js';
 import { DEFAULT_SANDBOX_CONFIG } from '../../shared/sandbox-settings.js';
-import { isNativeExecution } from '../../shared/v2-process-keys.js';
+import { isNativeExecution, nativeRunRetired } from '../../shared/v2-process-keys.js';
 import { GIT_OBJECT_ID } from '../../shared/v2-process-store.js';
 import {
   ATTACHMENTS_DIR,
@@ -69,6 +71,23 @@ const withParallelCheckout = (runner) => (command, args, options) =>
 
 const failure = (reason, detail) => ({ ok: false, reason, ...(detail ? { detail } : {}) });
 const named = (rows) => rows.map((row) => row.repo).join(', ');
+
+// Why repositories were not cloned, for the page of the intent. A clone that
+// Git ended says what Git printed last: that names the cause, where a guess
+// would name the wrong one. A clone that never ran, because the space has no
+// credential for the repository, printed nothing.
+const cloneFailures = (rows) => {
+  const said = rows
+    .filter((row) => row.detail)
+    .map((row) => `clone failed for ${row.repo}:\n${row.detail}`);
+  const silent = rows.filter((row) => !row.detail);
+  if (silent.length > 0) {
+    said.push(
+      `clone failed for ${named(silent)}: the repository is unreachable or the space has no working connection to it`,
+    );
+  }
+  return said.join('\n');
+};
 
 // Walk from the workspace down a path, never through a link: `true` when every
 // level is a real directory, `false` when one is something else, `null` when a
@@ -138,10 +157,7 @@ const freshCheckouts = async ({
   }
   const notCloned = checkedOut.filter((row) => row.cloned === false);
   if (notCloned.length > 0) {
-    return failure(
-      'checkout_failed',
-      `clone failed for ${named(notCloned)}: the repository is unreachable or the space has no working connection to it`,
-    );
+    return failure('checkout_failed', cloneFailures(notCloned));
   }
   const noBranch = checkedOut.filter((row) => row.branchOk === false);
   if (noBranch.length > 0) {
@@ -260,7 +276,10 @@ const methodologyInstalled = async ({
   }
 };
 
-export const nativePrepare = async ({ projectId, intentId, executionId }, deps) => {
+export const nativePrepare = async (
+  { projectId, intentId, executionId, orchestratorRunId },
+  deps,
+) => {
   const {
     store,
     checkoutRepos,
@@ -287,6 +306,8 @@ export const nativePrepare = async ({ projectId, intentId, executionId }, deps) 
     return failure('execution_not_found');
   }
   if (!isNativeExecution(meta)) return failure('native_execution_required');
+  // Before the workspace is touched: the run was cancelled meanwhile.
+  if (nativeRunRetired(meta, orchestratorRunId)) return failure('retired');
   if (!Array.isArray(meta.repos) || meta.repos.length === 0) {
     return failure('native_repository_required');
   }

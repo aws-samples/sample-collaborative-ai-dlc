@@ -11,7 +11,11 @@ import {
 import { buildResponse } from './response.js';
 import { requirePlatformAdmin } from './authz.js';
 import { getUserId } from './git-oauth.js';
-import { getGitHubAppConfig, writeGitHubAppConfig } from './github-auth-config.js';
+import {
+  getGitHubAppConfig,
+  writeGitHubAppConfig,
+  normalizeGitHubAppPrivateKey,
+} from './github-auth-config.js';
 import { clearAppAuthCaches, getGitHubAppIdentity } from './git-token.js';
 import { Logger } from '@aws-lambda-powertools/logger';
 
@@ -111,9 +115,11 @@ export const handleGitHubAdminConfig = async (event) => {
       if (typeof privateKey !== 'string' || privateKey.length > MAX_PEM_LENGTH) {
         return response(400, { error: 'privateKey must be a PEM string (max 16KB)' });
       }
-      const pem = privateKey.replace(/\\n/g, '\n');
-      if (!pem.includes('BEGIN') || !pem.includes('PRIVATE KEY')) {
-        return response(400, { error: 'privateKey is not a valid PEM private key' });
+      let pem;
+      try {
+        pem = normalizeGitHubAppPrivateKey(privateKey);
+      } catch (error) {
+        return response(400, { error: error.message, code: error.code });
       }
       const secretId = process.env.GITHUB_APP_PRIVATE_KEY_SECRET_NAME;
       if (!secretId) {

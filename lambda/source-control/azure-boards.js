@@ -58,11 +58,11 @@ const closedStates = (states) =>
 
 async function typeMetadata(ctx, project) {
   const types = azureRows(await azureJson(ctx, `${witRoot(project)}/workitemtypes`));
-  return types.map(({ name, states }) => {
+  return types.map(({ name, states, icon }) => {
     if (!Array.isArray(states)) {
       throw error(502, 'INVALID_BOARDS_RESPONSE', 'Azure DevOps returned no work item type states');
     }
-    return { name, closed: closedStates(states) };
+    return { name, closed: closedStates(states), iconUrl: icon?.url || null };
   });
 }
 
@@ -107,11 +107,16 @@ function wiql(options, types) {
   return `SELECT [System.Id] FROM WorkItems WHERE ${conditions.join(' AND ')} ORDER BY [System.Id] DESC`;
 }
 
-async function workItems(ctx, project, ids) {
+async function workItems(ctx, project, ids, expandRelations = false) {
   if (!ids.length) return new Map();
   const response = await azureJson(ctx, `${witRoot(project)}/workitemsbatch`, {
     method: 'POST',
-    body: { ids, fields: LIST_FIELDS, errorPolicy: 'omit' },
+    body: {
+      ids,
+      errorPolicy: 'omit',
+      // Azure rejects field selection together with relation expansion.
+      ...(expandRelations ? { $expand: 'Relations' } : { fields: LIST_FIELDS }),
+    },
   });
   return new Map(
     azureRows(response)
@@ -180,7 +185,7 @@ async function listIssues(ctx, project, options) {
     body: { query: wiql(options, types) },
   });
   const ids = refs.slice(0, perPage).map(({ id }) => id);
-  const items = await workItems(ctx, project, ids);
+  const items = await workItems(ctx, project, ids, true);
   const parents = await workItems(ctx, project, [
     ...new Set(
       [...items.values()]
@@ -189,19 +194,22 @@ async function listIssues(ctx, project, options) {
     ),
   ]);
   const parentLookup = new Map([...items, ...parents]);
-  const byType = new Map(types.map(({ name, closed }) => [name, closed]));
+  const byType = new Map(types.map((type) => [type.name, type]));
   const hasNext = refs.length > perPage;
   return {
     items: ids
       .filter((id) => items.has(id))
       .map((id) => {
         const item = items.get(id);
-        return mapIssue(
-          item,
-          project,
-          byType.get(item.fields['System.WorkItemType']),
-          parentLookup,
-        );
+        const type = byType.get(item.fields['System.WorkItemType']);
+        return {
+          ...mapIssue(item, project, type?.closed, parentLookup),
+          entityIconUrl: type?.iconUrl ?? null,
+          // Parent and related-item links do not make this item expandable.
+          hasChildren: (item.relations ?? []).some(
+            ({ rel }) => rel === 'System.LinkTypes.Hierarchy-Forward',
+          ),
+        };
       }),
     page,
     perPage,
@@ -210,9 +218,9 @@ async function listIssues(ctx, project, options) {
     totalCount: null,
     nextPageToken: hasNext ? String(ids.at(-1)) : null,
     ...(options.withTypes && {
-      issueTypes: types.map(({ name }) => ({
+      issueTypes: types.map(({ name, iconUrl }) => ({
         name,
-        iconUrl: null,
+        iconUrl,
         hierarchyLevel: 0,
         subtask: false,
       })),

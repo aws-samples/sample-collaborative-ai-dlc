@@ -229,12 +229,35 @@ const REFUSALS = Object.freeze({
   CODECOMMIT_REGION_MISMATCH: 'The repository is not in the region of the CodeCommit connection.',
   ROLE_ASSUMPTION_DENIED: 'The CodeCommit role was refused.',
 });
+// Why a repository has no valid connection any more, by the reason a
+// connection of the space reports (`invalidReason` of
+// describeMethodologyConnections): the reason stored on a connection that
+// stopped being valid (source-control-bindings.js), and `binding_required`
+// where the space holds none. A start that is refused for such a repository
+// reports these. They speak of the connection and not to the reader, who need
+// not be the member who made it.
+const INVALID_CONNECTIONS = Object.freeze({
+  binding_required: 'The space has no connection for this repository.',
+  delegator_removed: 'The member whose identity the connection used has left the space.',
+  oauth_disconnected:
+    'The member whose identity the connection used has disconnected the provider.',
+  oauth_connection_unavailable:
+    'The identity the connection used is no longer connected to the provider.',
+  oauth_refresh_failed: 'The identity the connection used has expired.',
+  oauth_scopes_missing: 'The identity the connection used lacks required scopes.',
+  github_app_uninstalled: 'The GitHub App is no longer installed on this repository.',
+  repository_access_revoked: 'The connection can no longer read this repository.',
+  codecommit_role_denied: 'The CodeCommit role was refused.',
+});
+const WORDS = Object.freeze({ ...REFUSALS, ...INVALID_CONNECTIONS });
 const UNREADABLE =
   'The repository could not be read through this connection. It may not exist, or the connection may not reach it.';
 
-// The issues of a save that the source-control service refused: one per field
-// of the setting whose repository got no connection, `{ path, code, message }`.
-// `failures` are the service's, `{ provider, repository, code }`.
+// The issues of a setting whose repositories are not all connected: one per
+// field of the setting whose repository has no valid connection,
+// `{ path, code, message }`. `failures` are `{ provider, repository, code }`:
+// the source-control service's for a save it refused, and for a start the
+// connections that are not valid, each with its `invalidReason` as the code.
 export const methodologyConnectionIssues = (setting, failures = []) =>
   connectedRepositoryFields(setting).flatMap((field) => {
     const key = connectionKey(field);
@@ -248,7 +271,7 @@ export const methodologyConnectionIssues = (setting, failures = []) =>
       {
         path: field.path,
         code: failure.code,
-        message: Object.hasOwn(REFUSALS, failure.code) ? REFUSALS[failure.code] : UNREADABLE,
+        message: Object.hasOwn(WORDS, failure.code) ? WORDS[failure.code] : UNREADABLE,
       },
     ];
   });

@@ -115,6 +115,7 @@ describe('StageDetail', () => {
   it('shows recorded artifacts from this stage without their shared suffix, expands the short list, and labels superseded history', async () => {
     const artifact = (id: string, supersededAt: string | null = null) => ({
       id,
+      contentKey: `lane-key:${id}`,
       title: `Document ${id} — Retail Store Sample Application`,
       artifactType: 'design-document',
       createdByStageInstanceId: 'instance-1',
@@ -142,7 +143,7 @@ describe('StageDetail', () => {
     );
 
     await userEvent.click(screen.getByRole('button', { name: 'Document doc-1' }));
-    expect(mocks.openArtifactPreview).toHaveBeenCalledWith('doc-1');
+    expect(mocks.openArtifactPreview).toHaveBeenCalledWith('lane-key:doc-1');
   });
 
   it('does not treat a matching artifact from another stage as this stage output', async () => {

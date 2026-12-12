@@ -28,6 +28,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import type { Intent } from '@/services/intents';
 import { cn } from '@/lib/utils';
 
@@ -39,6 +40,13 @@ const CANCELLABLE_STATUSES: ReadonlySet<Intent['status']> = new Set([
 ]);
 const RUNNING_REASON = 'The engine still reports this run as running.';
 
+/** What the rule for Cancel reads: the status, and the engine of a native intent. */
+type CancelSubject = Pick<Intent, 'status' | 'engine'>;
+
+/** A native intent whose agent runs: the API stops the agent's session and cancels it. */
+const stopsRunningAgent = (intent: CancelSubject) =>
+  intent.status === 'RUNNING' && isNativeIntent(intent);
+
 export interface IntentRunActionState {
   label: string;
   /** Why the backend would refuse it; null when the action is available. */
@@ -49,13 +57,17 @@ export interface IntentRunActionState {
 
 /**
  * Cancel as the backend accepts it (lambda/intents handleCancelIntent):
- * WAITING/CREATED/FAILED; RUNNING refused while the engine holds the run;
- * ended runs have nothing to cancel. A FAILED run is only closed, so the
- * item says so. Every project member may cancel; the same rule on every menu.
+ * WAITING/CREATED/FAILED; RUNNING refused while the engine holds the run,
+ * except for a native intent, whose running agent the API stops; ended runs
+ * have nothing to cancel. A FAILED run is only closed, so the item says so.
+ * Every project member may cancel; the same rule on every menu.
  */
-export function intentCancelAction(status: Intent['status']): IntentRunActionState {
+export function intentCancelAction(intent: CancelSubject): IntentRunActionState {
+  const { status } = intent;
   const label = status === 'FAILED' ? 'Close failed run' : 'Cancel run';
-  if (CANCELLABLE_STATUSES.has(status)) return { label, disabledReason: null, finished: false };
+  if (CANCELLABLE_STATUSES.has(status) || stopsRunningAgent(intent)) {
+    return { label, disabledReason: null, finished: false };
+  }
   if (status === 'RUNNING') return { label, disabledReason: RUNNING_REASON, finished: false };
   if (status === 'DRAFT')
     return { label, disabledReason: 'Nothing has started yet.', finished: false };
@@ -88,23 +100,26 @@ export interface CancelConfirmationCopy {
 
 /** The AlertDialog copy for a cancel, shared by every menu that offers it. */
 export function cancelConfirmationCopy(
-  intent: Pick<Intent, 'status' | 'title'>,
+  intent: CancelSubject & Pick<Intent, 'title'>,
 ): CancelConfirmationCopy {
   const title = intent.title?.trim() || 'this intent';
-  const { label } = intentCancelAction(intent.status);
-  return intent.status === 'FAILED'
-    ? {
-        title: 'Close this failed run?',
-        description: `The failed run "${title}" will be closed and its pending questions retired. History and documents are preserved.`,
-        keep: 'Keep run',
-        confirm: label,
-      }
-    : {
-        title: 'Cancel this run?',
-        description: `"${title}" will stop and its pending questions will be retired. History and documents are preserved.`,
-        keep: 'Keep run',
-        confirm: label,
-      };
+  const { label } = intentCancelAction(intent);
+  if (intent.status === 'FAILED') {
+    return {
+      title: 'Close this failed run?',
+      description: `The failed run "${title}" will be closed and its pending questions retired. History and documents are preserved.`,
+      keep: 'Keep run',
+      confirm: label,
+    };
+  }
+  return {
+    title: 'Cancel this run?',
+    description: stopsRunningAgent(intent)
+      ? `The running agent will be stopped and "${title}" will end as cancelled. What the agent wrote stays in the workspace and is not delivered.`
+      : `"${title}" will stop and its pending questions will be retired. History and documents are preserved.`,
+    keep: 'Keep run',
+    confirm: label,
+  };
 }
 
 /** A menu item whose disabled reason reads under the label. */
@@ -140,7 +155,7 @@ function ReasonedItem({
 }
 
 export interface IntentRunActionItemsProps {
-  intent: Pick<Intent, 'status'>;
+  intent: CancelSubject;
   /** Omit to leave Cancel out of this menu. */
   onCancel?: (event: Event) => void;
   /** Owner-only — the caller resolves the role and omits it otherwise. */
@@ -148,7 +163,8 @@ export interface IntentRunActionItemsProps {
   /**
    * `page`: the intent's own menu — the header shows the status, so an ended
    * or draft run hides Cancel and a RUNNING one hides Delete; only the
-   * RUNNING Cancel stays, disabled with its reason (the run looks stoppable).
+   * RUNNING Cancel stays, disabled with its reason (the run looks stoppable),
+   * or enabled for a native intent, whose running agent can be stopped.
    * `row`: a list row — every item stays visible, disabled with its reason,
    * so rows of different statuses carry the same menu.
    */
@@ -156,7 +172,7 @@ export interface IntentRunActionItemsProps {
 }
 
 function runActionItems({ intent, onCancel, onDelete, variant }: IntentRunActionItemsProps) {
-  const cancel = onCancel ? intentCancelAction(intent.status) : null;
+  const cancel = onCancel ? intentCancelAction(intent) : null;
   const remove = onDelete ? intentDeleteAction(intent.status, { canDelete: true }) : null;
   const page = variant === 'page';
   return {
@@ -201,7 +217,7 @@ export function hasIntentRunActions(props: IntentRunActionItemsProps): boolean {
 }
 
 export interface IntentActionsMenuProps {
-  intent: Pick<Intent, 'status' | 'title'>;
+  intent: CancelSubject & Pick<Intent, 'title'>;
   onConfiguration?: () => void;
   onReshape?: () => void;
   /** When set, "Reshape remaining stages" is shown disabled with this reason. */
@@ -214,8 +230,8 @@ export interface IntentActionsMenuProps {
   onNewVersion?: () => void;
   /**
    * Enabled for WAITING/CREATED/FAILED and confirmed in an AlertDialog; shown
-   * disabled with the reason while RUNNING (stalled included); hidden once the
-   * run has ended.
+   * disabled with the reason while RUNNING (stalled included), and enabled
+   * then for a native intent; hidden once the run has ended.
    */
   onCancel?: () => void | Promise<void>;
   /** Rendered unless RUNNING; confirmed in a destructive AlertDialog. Callers gate on ownership. */

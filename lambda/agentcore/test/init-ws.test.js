@@ -733,12 +733,38 @@ describe('workspace checkout (mocked git runner)', () => {
         'repository',
         "remote: Repository not found.\nfatal: repository 'https://github.com/acme/api.git/' not found",
       ],
+      // Seen in dev: the last line alone names no cause.
+      [
+        'cut transfer',
+        'error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly: CANCEL (err 8)\nfetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output',
+      ],
       ['no output', undefined],
     ])('returns a %s failure without a shallow retry', async (_kind, stderr) => {
       const { result, clones, removed } = await cloneWith({ code: 128, stderr });
       expect(result).toMatchObject({ cloned: false, branchOk: false, error: 'clone_failed' });
+      // What Git said goes to the caller whole, and a clone that said nothing
+      // answers without it.
+      expect(result.detail).toBe(stderr);
       expect(clones).toEqual([FULL]);
       expect(removed).toEqual(['/ws']);
+    });
+
+    it('keeps the end of what Git said for a failed clone, cleaned for a page', async () => {
+      const progress = Array.from({ length: 30 }, (_, n) => `remote: line ${n + 1}`).join('\n');
+      const { result } = await cloneWith({
+        code: 128,
+        stderr: `${progress}\n\u001b[31mfatal\u001b[0m: write error: Input/output\u0007 error\r\nfatal: fetch-pack: invalid index-pack output\n`,
+      });
+      expect(result.detail.split('\n')).toEqual([
+        'remote: line 27',
+        'remote: line 28',
+        'remote: line 29',
+        'remote: line 30',
+        'fatal: write error: Input/output  error',
+        'fatal: fetch-pack: invalid index-pack output',
+      ]);
+      const long = await cloneWith({ code: 128, stderr: `fatal: ${'x'.repeat(5000)}` });
+      expect(long.result.detail).toHaveLength(1000);
     });
   });
 

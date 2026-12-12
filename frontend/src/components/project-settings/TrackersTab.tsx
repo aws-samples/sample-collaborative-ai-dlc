@@ -16,7 +16,7 @@ import {
 } from '@/services/trackers';
 import {
   getGitProviderService,
-  gitlabInstanceForRepo,
+  gitInstanceForRepo,
   trackerIdForGitProvider,
 } from '@/services/gitProvider';
 import { sourceControlService, type ProjectSourceControlStatus } from '@/services/sourceControl';
@@ -229,7 +229,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
         const gitProvider = binding.provider === 'gitlab-issues' ? 'gitlab' : 'github';
         const { url } = await getGitProviderService(
           gitProvider,
-          gitlabInstanceForRepo(binding.externalProjectKey),
+          gitInstanceForRepo(gitProvider, binding.externalProjectKey),
         ).getAuthUrl();
         window.location.href = url;
         return;
@@ -282,8 +282,7 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
         name: gitRepo,
         input: {
           provider: id,
-          instance:
-            trackerId === 'gitlab-issues' ? (gitlabInstanceForRepo(gitRepo) ?? instance) : instance,
+          instance: gitInstanceForRepo(gitProvider, gitRepo) ?? instance,
           externalProjectKey: gitRepo,
           displayName: gitRepo,
         },

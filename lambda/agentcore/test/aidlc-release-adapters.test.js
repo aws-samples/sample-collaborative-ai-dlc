@@ -684,8 +684,8 @@ describe('annex reach, against the prompts the runtime really builds', () => {
 // quietly admitted.
 // 2.11.1 carries every 2.11.0 command plus a sensor run-on-request. 2.11.3 adds
 // explicit refusals for dynamic repository/checkout changes and one-off plan review,
-// and 2.11.4 invokes the same commands.
-const LATER_211_RELEASES = new Set(['v2.11.3', 'v2.11.4', 'v2.11.5']);
+// and 2.11.4, 2.11.5 and 2.12.0 invoke the same commands.
+const LATER_211_RELEASES = new Set(['v2.11.3', 'v2.11.4', 'v2.11.5', 'v2.12.0']);
 const RELEASE_211_ADDED_REFUSED = Object.freeze({
   'v2.11.0': [],
   'v2.11.1': ['engine sensor-traceability --stage'],
@@ -700,6 +700,11 @@ const RELEASE_211_ADDED_REFUSED = Object.freeze({
     'engine sensor-traceability --stage',
   ],
   'v2.11.5': [
+    'engine intent add-checkout',
+    'engine intent add-repo',
+    'engine sensor-traceability --stage',
+  ],
+  'v2.12.0': [
     'engine intent add-checkout',
     'engine intent add-repo',
     'engine sensor-traceability --stage',

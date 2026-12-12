@@ -188,21 +188,24 @@ describe('AgentCore git credential isolation', () => {
     expect(CREDENTIAL_HELPER_BODY).not.toContain(secret);
   });
 
-  it('disables Git HTTP redirects for self-managed checkouts', async () => {
-    const scope = {
-      ...context,
-      provider: 'gitlab',
-      repository: 'gitlab:git.example.org/group/web',
-    };
-    await withGitCredential(
-      scope,
-      async ({ env }) => {
-        expect(configOf(env)).toContainEqual(['http.followRedirects', 'false']);
-        expect(env.AIDLC_GIT_HOST).toBe('git.example.org');
-      },
-      { broker: async () => ({ username: 'oauth2', password: 'ephemeral' }), ...fsHarness() },
-    );
-  });
+  it.each(['github', 'gitlab'])(
+    'disables Git HTTP redirects for self-managed %s checkouts',
+    async (provider) => {
+      const scope = {
+        ...context,
+        provider,
+        repository: `${provider}:git.example.org/group/web`,
+      };
+      await withGitCredential(
+        scope,
+        async ({ env }) => {
+          expect(configOf(env)).toContainEqual(['http.followRedirects', 'false']);
+          expect(env.AIDLC_GIT_HOST).toBe('git.example.org');
+        },
+        { broker: async () => ({ username: 'oauth2', password: 'ephemeral' }), ...fsHarness() },
+      );
+    },
+  );
 
   it('cleans up when the git operation fails', async () => {
     const { fsOps } = fsHarness();

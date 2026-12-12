@@ -150,6 +150,20 @@ export function GitConnectButton({
                 : `Connect ${label}`}
         </Button>
       </div>
+      {provider === 'github' && instance && (
+        <p className="text-xs text-muted-foreground max-w-md">
+          Before connecting, set a verified primary email in your{' '}
+          <a
+            href={`https://${instance}/settings/emails`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline"
+          >
+            GitHub Enterprise email settings
+          </a>
+          . Collab uses it to attribute Git commits to you.
+        </p>
+      )}
       {reauthorizationRequired && (
         <p className="text-xs text-amber-700 dark:text-amber-400 max-w-md">
           {missingScopes.length > 0

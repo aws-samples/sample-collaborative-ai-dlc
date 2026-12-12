@@ -89,12 +89,13 @@ const publicRepositoryUrl = (value) => {
 
 // A repository id of a provider, under the rules of a space repository. A
 // CodeCommit repository is an ARN and nothing else is; a host-qualified
-// `gitlab:` id belongs to GitLab only.
+// `github:` or `gitlab:` id belongs to its matching provider only.
 const providerRepository = (provider, value) => {
   const isArn = CODECOMMIT_REPO_ARN_PATTERN.test(value);
   const matchesProvider =
     (provider === 'codecommit') === isArn &&
-    (provider === 'gitlab' || !value.startsWith('gitlab:'));
+    (provider === 'gitlab' || !value.startsWith('gitlab:')) &&
+    (provider === 'github' || !value.startsWith('github:'));
   if (!isValidRepoPath(value) || !matchesProvider) {
     return { message: `Not a repository id of ${provider}.` };
   }

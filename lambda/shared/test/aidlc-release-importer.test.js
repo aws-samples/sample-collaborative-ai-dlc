@@ -40,6 +40,7 @@ const PROFILES = Object.freeze([
   'v2.11.3',
   'v2.11.4',
   'v2.11.5',
+  'v2.12.0',
 ]);
 
 // Catalog digests every vendored fixture maps to under importer revision 2.
@@ -96,7 +97,8 @@ const CATALOG_GOLDENS = Object.freeze({
   }),
   // Revision 6 adds the platform default stage responsibilities. Every digest
   // changes; with the responsibilities removed, each catalog is still exactly
-  // its revision 5 catalog (asserted below).
+  // its revision 5 catalog (asserted below). 2.12.0 is first imported at this
+  // revision.
   6: Object.freeze({
     'current-stable': '4a2ea2adce2dd16865c45c9e7cf8f13281914fd15411aae42e9f291ca34a4603',
     'v2.6.18': '3af38b3baa77ab7c28a0e1b95df470f1b007943ca68158a2edb00796dcebac0d',
@@ -108,6 +110,7 @@ const CATALOG_GOLDENS = Object.freeze({
     'v2.11.3': '4e17edcc24c2f0f85e704126925bd479bcf1e97f9f730c128e8b3b1e00262787',
     'v2.11.4': 'fa62937807897349f8837573391ddeb54bdb7b237c58daed3505163ffdf0b9f6',
     'v2.11.5': '50dbd353aa4b9e74f6c166919eb2ba97b186d0fc823f942875f793849bc44884',
+    'v2.12.0': '3c9680febf694d14b1ca46eaa4bdd670ba28841283cf050a4aaff26989b1666d',
   }),
 });
 

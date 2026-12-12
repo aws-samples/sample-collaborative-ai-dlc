@@ -21,8 +21,10 @@ interface Props {
   appConfigured: boolean | null;
   availableProviders: GitProvider[];
   gitlabInstances: string[];
+  githubInstances: string[];
   publicGitlabConfigured: boolean;
   githubOAuthConfigured: boolean;
+  publicGithubConfigured: boolean;
   connection: GitConnection;
   authorizationRequired: boolean;
   onProviderChange: (provider: GitProvider) => void;
@@ -38,8 +40,10 @@ export function SpaceGitProviderStep({
   appConfigured,
   availableProviders,
   gitlabInstances,
+  githubInstances,
   publicGitlabConfigured,
   githubOAuthConfigured,
+  publicGithubConfigured,
   connection,
   authorizationRequired,
   onProviderChange,
@@ -48,6 +52,10 @@ export function SpaceGitProviderStep({
   beforeConnect,
 }: Props) {
   const usesGitHubApp = authType === 'github-app';
+  const hosts = provider === 'github' ? githubInstances : gitlabInstances;
+  const publicHost = provider === 'github' ? 'github.com' : 'gitlab.com';
+  const publicConfigured = provider === 'github' ? publicGithubConfigured : publicGitlabConfigured;
+  const label = provider === 'github' ? 'GitHub' : 'GitLab';
   const { error: gitStatusError, refresh: gitRefresh } = connection;
   return (
     <div className="space-y-4">
@@ -75,24 +83,24 @@ export function SpaceGitProviderStep({
           </SelectContent>
         </Select>
       </div>
-      {provider === 'gitlab' && (gitlabInstances?.length || instance) ? (
+      {(provider === 'github' || provider === 'gitlab') && (hosts?.length || instance) ? (
         <div className="space-y-1.5">
           <div className="flex items-center gap-1">
-            <Label htmlFor="gitlab-instance-select">GitLab instance</Label>
+            <Label htmlFor="git-instance-select">{label} instance</Label>
             <span className="text-destructive" title="Required" aria-hidden="true">
               *
             </span>
           </div>
           <Select
-            value={instance ?? 'gitlab.com'}
-            onValueChange={(host) => onInstanceChange(host === 'gitlab.com' ? undefined : host)}
+            value={instance ?? publicHost}
+            onValueChange={(host) => onInstanceChange(host === publicHost ? undefined : host)}
           >
-            <SelectTrigger id="gitlab-instance-select" aria-required="true">
+            <SelectTrigger id="git-instance-select" aria-required="true">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {publicGitlabConfigured && <SelectItem value="gitlab.com">gitlab.com</SelectItem>}
-              {(gitlabInstances ?? []).map((host) => (
+              {publicConfigured && <SelectItem value={publicHost}>{publicHost}</SelectItem>}
+              {(hosts ?? []).map((host) => (
                 <SelectItem key={host} value={host}>
                   {host}
                 </SelectItem>
@@ -248,7 +256,7 @@ function ProviderConnectionNotice({
       </Alert>
     );
   }
-  if (provider === 'gitlab' && instance && error) return null;
+  if (instance && error) return null;
   return (
     <GitConnectButton
       provider={provider}

@@ -15,6 +15,30 @@ const isBoundGithubRepositoryUpload = (url, repository) => {
   );
 };
 
+// GHES serves user uploads at /uploads/ or uploads.HOST when subdomain
+// isolation is enabled. Compare exact origins (including a configured port),
+// never a suffix that could also admit another host.
+// https://docs.github.com/en/enterprise-server@3.23/admin/configuring-settings/hardening-security-for-your-enterprise/enabling-subdomain-isolation
+export const githubAttachmentPath = (url, repository, origin = 'https://github.com') => {
+  if (
+    url.origin === origin &&
+    (/^\/user-attachments\/(?:assets|files)\/.+/.test(url.pathname) ||
+      isBoundGithubRepositoryUpload(url, repository))
+  ) {
+    return url.pathname;
+  }
+  if (origin === 'https://github.com') {
+    return url.origin === 'https://user-images.githubusercontent.com' ? url.pathname : null;
+  }
+  const uploads = new URL(origin);
+  uploads.hostname = `uploads.${uploads.hostname}`;
+  if (url.origin === uploads.origin && url.pathname !== '/') return url.pathname;
+  if (url.origin === origin && /^\/uploads\/.+/.test(url.pathname)) {
+    return url.pathname.slice('/uploads'.length);
+  }
+  return null;
+};
+
 // Only recognize provider uploads and explicit file/image references. Ordinary
 // links in a discussion (documentation, other issues, etc.) are not attachments.
 export const discoverLinkedAttachments = ({
@@ -22,6 +46,7 @@ export const discoverLinkedAttachments = ({
   repository,
   issue,
   comments,
+  githubOrigin = 'https://github.com',
   gitlabOrigin = 'https://gitlab.com',
 }) => {
   const found = new Map();
@@ -52,11 +77,7 @@ export const discoverLinkedAttachments = ({
       } catch {
         continue;
       }
-      const githubUpload =
-        (url.hostname === 'github.com' &&
-          (/^\/user-attachments\/(?:assets|files)\//.test(url.pathname) ||
-            isBoundGithubRepositoryUpload(url, repository))) ||
-        url.hostname === 'user-images.githubusercontent.com';
+      const githubUpload = githubAttachmentPath(url, repository, githubOrigin) !== null;
       const gitlabUpload =
         url.origin === gitlabOrigin && url.pathname.startsWith(`/${repository}/uploads/`);
       let filename;
@@ -73,7 +94,6 @@ export const discoverLinkedAttachments = ({
         url.protocol === 'https:' &&
         !url.username &&
         !url.password &&
-        (provider === 'gitlab' || !url.port) &&
         (provider === 'github' ? githubUpload : gitlabUpload);
       const key = supported ? `${url.origin}${url.pathname}` : url.href;
       if (found.has(key)) continue;
@@ -113,6 +133,8 @@ export const transferTrackerAttachment = async ({
   maxBytes,
   fetchImpl = fetch,
   allowedRedirectHosts = [],
+  allowRedirect = (target) => !target.port && allowedRedirectHosts.includes(target.hostname),
+  requestUrl = attachment.url,
 }) => {
   if (attachment.skipReason) return { status: 'skipped', reason: attachment.skipReason };
   const signal = AbortSignal.timeout(15_000);
@@ -123,13 +145,12 @@ export const transferTrackerAttachment = async ({
       await response.body?.cancel();
       if (!location || redirects >= 3)
         throw new Error('The attachment redirect could not be followed.');
-      const target = new URL(location);
+      const target = new URL(location, response.url || requestUrl);
       if (
         target.protocol !== 'https:' ||
         target.username ||
         target.password ||
-        target.port ||
-        !allowedRedirectHosts.includes(target.hostname)
+        !allowRedirect(target)
       ) {
         return {
           status: 'failed',
@@ -139,6 +160,7 @@ export const transferTrackerAttachment = async ({
       // Signed provider redirects authenticate themselves. Never forward the
       // repository or Jira credential to the object storage host.
       response = await fetchImpl(target.href, { signal, redirect: 'manual' });
+      requestUrl = target.href;
     }
     if (!response.ok) {
       await response.body?.cancel();

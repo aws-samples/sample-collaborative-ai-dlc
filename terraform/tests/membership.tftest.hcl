@@ -57,6 +57,38 @@ run "durable_membership_and_history" {
   }
 }
 
+run "null_table_lookup_enforces_stage_roles" {
+  command = plan
+  module { source = "./modules/data/dynamodb" }
+  plan_options { target = [aws_dynamodb_table_item.stage_role_enforcement] }
+  override_data {
+    target = data.aws_dynamodb_tables.before_deployment
+    values = { names = null }
+  }
+  assert {
+    condition     = data.aws_dynamodb_tables.before_deployment.names == null
+    error_message = "The mock must preserve the provider's null result for an account/Region with no tables."
+  }
+  assert {
+    condition     = jsondecode(aws_dynamodb_table_item.stage_role_enforcement.item).enabled.BOOL
+    error_message = "A null table lookup must initialize stage roles with enforcement on."
+  }
+}
+
+run "empty_table_lookup_enforces_stage_roles" {
+  command = plan
+  module { source = "./modules/data/dynamodb" }
+  plan_options { target = [aws_dynamodb_table_item.stage_role_enforcement] }
+  override_data {
+    target = data.aws_dynamodb_tables.before_deployment
+    values = { names = [] }
+  }
+  assert {
+    condition     = jsondecode(aws_dynamodb_table_item.stage_role_enforcement.item).enabled.BOOL
+    error_message = "An empty table lookup must initialize stage roles with enforcement on."
+  }
+}
+
 run "upgrade_preserves_member_access" {
   command = plan
   module { source = "./modules/data/dynamodb" }

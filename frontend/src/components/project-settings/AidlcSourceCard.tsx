@@ -45,6 +45,7 @@ import {
   sourceControlConnection,
   sourceControlConnections,
   sourceControlService,
+  type ProjectSourceControlStatus,
   type SourceControlAuthType,
   type SourceControlConnection,
 } from '@/services/sourceControl';
@@ -136,13 +137,17 @@ const inputOf = (form: SourceForm): AidlcSourceInput => ({
 
 // The way a row is connected: its own, or the default of its provider. A
 // provider with one way has that default. On GitHub, the only provider with a
-// choice, it is the way of the space's own repositories, and null until the
-// card has asked for it.
-const authTypeOf = (draft: ReferenceDraft, githubAuthType: SourceControlAuthType | null) => {
+// choice, it is the way of the space's repositories on the same host, and null
+// until the card has asked for it.
+const authTypeOf = (draft: ReferenceDraft, githubStatus: ProjectSourceControlStatus | null) => {
   if (draft.kind !== 'provider' || !draft.connection) return null;
   if (draft.authType) return draft.authType;
-  const { provider } = draft.connection;
-  return provider === 'github' ? githubAuthType : defaultAuthTypeFor(provider);
+  const { provider, instance } = draft.connection;
+  if (provider !== 'github') return defaultAuthTypeFor(provider);
+  if (!githubStatus) return null;
+  return repoListSource(githubStatus, provider, instance) === 'github-app'
+    ? 'github-app'
+    : 'github-oauth';
 };
 
 // The connections a save asks for: one for each repository of a provider, in
@@ -150,10 +155,10 @@ const authTypeOf = (draft: ReferenceDraft, githubAuthType: SourceControlAuthType
 // known yet, has none; a form with such a row is not complete and is not saved.
 const connectionsOf = (
   form: SourceForm,
-  githubAuthType: SourceControlAuthType | null,
+  githubStatus: ProjectSourceControlStatus | null,
 ): MethodologyConnectionInput[] =>
   [form.source, ...form.plugins].flatMap((draft) => {
-    const authType = authTypeOf(draft, githubAuthType);
+    const authType = authTypeOf(draft, githubStatus);
     return draft.connection && draft.repository && authType
       ? [{ provider: draft.connection.provider, repository: draft.repository, authType }]
       : [];
@@ -599,29 +604,23 @@ export function AidlcSourceCard({
   // A GitHub row that names no way of its own is connected the way the space's
   // own repositories are, which is also the list its picker reads. The space's
   // binding is asked for once, when the first row needs it.
-  const [githubAuthType, setGithubAuthType] = useState<SourceControlAuthType | null>(null);
+  const [githubStatus, setGithubStatus] = useState<ProjectSourceControlStatus | null>(null);
   const bindingRequested = useRef(false);
   const loadGithubAuthType = useCallback(() => {
     if (bindingRequested.current) return;
     bindingRequested.current = true;
-    sourceControlService.getStatus(project.id).then(
-      (status) =>
-        setGithubAuthType(
-          repoListSource(status, 'github') === 'github-app' ? 'github-app' : 'github-oauth',
-        ),
-      () => {
-        // The member's own identity for now; the next picker that opens asks again.
-        bindingRequested.current = false;
-        setGithubAuthType('github-oauth');
-      },
-    );
+    sourceControlService.getStatus(project.id).then(setGithubStatus, () => {
+      // The member's own identity for now; the next picker that opens asks again.
+      bindingRequested.current = false;
+      setGithubStatus({ ready: false, repositories: [] });
+    });
   }, [project.id]);
   // A new row gets its repository from a picker, which asks. A saved row that
   // has no way yet can be saved without one, and its way decides whether the
   // owner has to confirm, so the card asks for it.
   const awaitsGithubAuthType =
     canEdit &&
-    githubAuthType === null &&
+    githubStatus === null &&
     rows.some(
       (row) => row.connection?.provider === 'github' && !row.authType && row.repository !== '',
     );
@@ -630,11 +629,11 @@ export function AidlcSourceCard({
   }, [awaitsGithubAuthType, loadGithubAuthType]);
 
   const input = inputOf(form);
-  const connectionInputs = connectionsOf(form, githubAuthType);
+  const connectionInputs = connectionsOf(form, githubStatus);
   const changed =
     JSON.stringify([input, connectionInputs]) !==
-    JSON.stringify([inputOf(savedForm), connectionsOf(savedForm, githubAuthType)]);
-  const complete = rows.every((row) => isComplete(row, authTypeOf(row, githubAuthType)));
+    JSON.stringify([inputOf(savedForm), connectionsOf(savedForm, githubStatus)]);
+  const complete = rows.every((row) => isComplete(row, authTypeOf(row, githubStatus)));
 
   // A save connects again every saved repository that has no valid connection,
   // so the unchanged form can be saved while there is one.
@@ -671,7 +670,7 @@ export function AidlcSourceCard({
     const provider = draft.connection?.provider;
     if (!provider || !entryOf(savedRepositories, provider, draft.repository)) return null;
     const held = entryOf(savedConnections, provider, draft.repository);
-    if (held?.authType && held.authType !== authTypeOf(draft, githubAuthType)) return null;
+    if (held?.authType && held.authType !== authTypeOf(draft, githubStatus)) return null;
     return <ConnectionState connection={held} editable />;
   };
 
@@ -754,7 +753,7 @@ export function AidlcSourceCard({
             onChange={(source) => edit({ ...form, source })}
             providers={providers}
             disabled={saving}
-            authType={authTypeOf(form.source, githubAuthType)}
+            authType={authTypeOf(form.source, githubStatus)}
             onGithubPickerOpen={loadGithubAuthType}
             beforeConnect={beforeConnect}
             connectionState={connectionStateOf(form.source)}
@@ -783,7 +782,7 @@ export function AidlcSourceCard({
                       onChange={setPlugin}
                       providers={providers}
                       disabled={saving}
-                      authType={authTypeOf(plugin, githubAuthType)}
+                      authType={authTypeOf(plugin, githubStatus)}
                       onGithubPickerOpen={loadGithubAuthType}
                       beforeConnect={beforeConnect}
                       connectionState={connectionStateOf(plugin)}

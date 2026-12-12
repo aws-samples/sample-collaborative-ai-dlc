@@ -104,6 +104,176 @@ describe('github handler', () => {
     delete globalThis.fetch;
   });
 
+  describe('Enterprise Server instance', () => {
+    const instance = 'git.example.com';
+    beforeEach(() =>
+      vi.stubEnv('GITHUB_INSTANCE_SECRETS', JSON.stringify({ [instance]: 'private-app' })),
+    );
+
+    it('uses the registered app through consent, callback, discovery and disconnect', async () => {
+      secretsMock.on(GetSecretValueCommand, { SecretId: 'private-app' }).resolves({
+        SecretString: JSON.stringify({ client_id: CLIENT_ID, client_secret: CLIENT_SECRET }),
+      });
+      const handler = await loadHandler();
+      const request = (method, route, params) =>
+        handler(makeEvent(method, `/github/${route}`, { queryStringParameters: params }));
+      const auth = await request('GET', 'auth', { instance });
+      const consent = new URL(JSON.parse(auth.body).url);
+      expect(consent.origin).toBe(`https://${instance}`);
+      const fetch = mockFetch([
+        {
+          body: {
+            access_token: 'access',
+            refresh_token: 'refresh',
+            scope: 'repo workflow read:user user:email',
+          },
+        },
+        { body: { id: 1, login: 'developer', email: 'dev@example.com' } },
+        { body: [{ id: 7, full_name: 'group/repo' }] },
+      ]);
+      const callback = await request('GET', 'callback', {
+        code: 'code',
+        state: consent.searchParams.get('state'),
+      });
+      expect(JSON.parse(callback.body)).toEqual({ success: true, instance });
+      const row = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item;
+      expect(row).toMatchObject({
+        userId: USER_ID,
+        providerInstance: `github#${instance}`,
+        instance,
+      });
+      expect(row.parameterName).not.toBe(`/${SSM_PREFIX}/${USER_ID}/github`);
+      expect(ssmMock).toHaveReceivedCommandWith(PutParameterCommand, { Name: row.parameterName });
+      ddbMock
+        .on(GetCommand, {
+          TableName: PROVIDER_CONNECTIONS_TABLE,
+          Key: { userId: USER_ID, providerInstance: row.providerInstance },
+        })
+        .resolves({ Item: row });
+      mockResolveGitToken();
+      const repos = await request('GET', 'repos', { instance });
+      expect(JSON.parse(repos.body)[0].fullName).toBe(`github:${instance}/group/repo`);
+      expect(fetch.mock.calls.map(([url]) => new URL(url).host)).toEqual([
+        instance,
+        instance,
+        instance,
+      ]);
+      const result = await request('DELETE', 'disconnect', { instance });
+      expect(result.statusCode).toBe(200);
+      expect(ssmMock).toHaveReceivedCommandWith(DeleteParameterCommand, {
+        Name: row.parameterName,
+      });
+      expect(ddbMock).toHaveReceivedCommandTimes(DeleteCommand, 1);
+      expect(ddbMock).toHaveReceivedCommandWith(DeleteCommand, {
+        Key: { userId: USER_ID, providerInstance: row.providerInstance },
+      });
+    });
+
+    it('keeps same-name public and self-managed projects and tokens independent across disconnect', async () => {
+      const userPrefix = `/${SSM_PREFIX}/${USER_ID}`;
+      const rows = new Map(
+        ['public', instance].map((host) => [
+          `github#${host}`,
+          {
+            userId: USER_ID,
+            provider: 'github',
+            parameterName: `${userPrefix}/${host === 'public' ? 'github' : 'github-private'}`,
+            ...(host === 'public' ? {} : { instance }),
+          },
+        ]),
+      );
+      ddbMock.on(GetCommand).callsFake(({ Key }) => ({ Item: rows.get(Key.providerInstance) }));
+      ddbMock.on(DeleteCommand).callsFake(({ Key }) => {
+        rows.delete(Key.providerInstance);
+        return {};
+      });
+      ssmMock.on(GetParameterCommand).callsFake(({ Name }) => ({
+        Parameter: {
+          Value: JSON.stringify({
+            accessToken: Name.endsWith('-private') ? 'private-token' : 'public-token',
+          }),
+        },
+      }));
+      const fetch = mockFetch([{ body: [{ id: 1, full_name: 'group/repo' }] }]);
+      const handler = await loadHandler();
+      const list = async (params) =>
+        JSON.parse(
+          (await handler(makeEvent('GET', '/github/repos', { queryStringParameters: params })))
+            .body,
+        );
+      expect((await list({ instance }))[0].fullName).toBe(`github:${instance}/group/repo`);
+      await handler(
+        makeEvent('DELETE', '/github/disconnect', { queryStringParameters: { instance } }),
+      );
+      expect(rows.has(`github#${instance}`)).toBe(false);
+      expect((await list({}))[0].fullName).toBe('group/repo');
+      expect(
+        fetch.mock.calls.map(([url, options]) => [
+          new URL(url).host,
+          options.headers.Authorization,
+        ]),
+      ).toEqual([
+        [instance, 'Bearer private-token'],
+        ['api.github.com', 'Bearer public-token'],
+      ]);
+    });
+
+    it('rejects unknown hosts before a secret read and tampered state before token exchange', async () => {
+      const handler = await loadHandler();
+      const fetch = mockFetch();
+      const unregistered = await handler(
+        makeEvent('GET', '/github/auth', {
+          queryStringParameters: { instance: 'unknown.example.com' },
+        }),
+      );
+      expect(unregistered.statusCode).toBe(400);
+      expect(secretsMock).toHaveReceivedCommandTimes(GetSecretValueCommand, 0);
+      mockOAuthSecret();
+      const state = createSignedState(
+        { userId: USER_ID, ts: Date.now(), instance },
+        'different-signing-key',
+      );
+      const callback = await handler(
+        makeEvent('GET', '/github/callback', { queryStringParameters: { code: 'code', state } }),
+      );
+      expect(callback.statusCode).toBe(400);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('routes repository browsing to the private connection and host', async () => {
+      mockGitConnection();
+      mockResolveGitToken();
+      const fetch = mockFetch([{ body: [{ name: 'main' }] }]);
+      const handler = await loadHandler();
+      const res = await handler(
+        makeEvent('GET', '/github/repos/group/widgets/branches', {
+          queryStringParameters: {
+            instance,
+          },
+        }),
+      );
+      expect(res.statusCode).toBe(200);
+      expect(new URL(fetch.mock.calls[0][0]).host).toBe(instance);
+      expect(ddbMock.commandCalls(GetCommand)[0].args[0].input.Key.providerInstance).toBe(
+        `github#${instance}`,
+      );
+    });
+
+    it('does not fall back to the legacy token on a private connection miss', async () => {
+      ddbMock.on(GetCommand).resolves({});
+      const handler = await loadHandler();
+      const res = await handler(
+        makeEvent('GET', '/github/status', { queryStringParameters: { instance } }),
+      );
+      expect(JSON.parse(res.body)).toEqual({ connected: false, instances: [instance] });
+      expect(ddbMock).toHaveReceivedCommandTimes(GetCommand, 1);
+      expect(ddbMock).toHaveReceivedCommandWith(GetCommand, {
+        TableName: PROVIDER_CONNECTIONS_TABLE,
+        Key: { userId: USER_ID, providerInstance: `github#${instance}` },
+      });
+    });
+  });
+
   describe('getOAuthCredentials', () => {
     it('throws OAuthNotConfiguredError on ResourceNotFoundException', async () => {
       const err = new Error('Not found');
@@ -231,7 +401,7 @@ describe('github handler', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('verifySignedState rejects signature with wrong length (timingSafeEqual buffer mismatch)', async () => {
+    it('verifySignedState rejects signature with wrong length before secret lookup', async () => {
       mockOAuthSecret();
       const fetchMock = mockFetch([{ body: {} }]);
 
@@ -246,7 +416,7 @@ describe('github handler', () => {
         }),
       );
 
-      expect(res.statusCode).toBe(500);
+      expect(res.statusCode).toBe(400);
       expect(fetchMock).not.toHaveBeenCalled();
     });
 

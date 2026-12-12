@@ -68,7 +68,8 @@ export function IntentScopeConfiguration({
             </div>
             <p className="text-xs text-muted-foreground">Built-in stage sets for common work</p>
             <Select
-              value={customized ? '' : (scope ?? '')}
+              required
+              value={customized && scope ? '__composed__' : (scope ?? '')}
               onValueChange={(v) => {
                 // Picking a stock scope leaves any composed grid behind.
                 if (v) onSelectScope(v);
@@ -81,6 +82,11 @@ export function IntentScopeConfiguration({
                 />
               </SelectTrigger>
               <SelectContent>
+                {customized && scope && (
+                  <SelectItem value="__composed__" disabled>
+                    composed grid ({scope})
+                  </SelectItem>
+                )}
                 {scopeOptions.map((s) => (
                   <SelectItem key={s} value={s}>
                     {s}

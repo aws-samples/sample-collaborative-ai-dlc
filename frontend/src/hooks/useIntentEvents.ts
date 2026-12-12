@@ -57,6 +57,8 @@ export interface IntentEvent {
   // agent.question
   humanTaskId?: string;
   questions?: unknown;
+  /** Question gate: what the agent said when it asked, as Markdown. */
+  message?: string | null;
   prompt?: string | null;
   options?: unknown;
   findings?: GateFinding[] | null;

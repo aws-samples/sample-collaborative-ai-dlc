@@ -68,6 +68,18 @@ describe('ConversationLanguageField', () => {
     expect(tagInput().value).toBe('pt-AO');
   });
 
+  it('does not commit on an IME-confirming Enter, but commits on a plain Enter', async () => {
+    const onChange = vi.fn();
+    render(<ConversationLanguageField value={null} onChange={onChange} />);
+    await choose('Other (BCP 47 tag)…');
+    fireEvent.change(tagInput(), { target: { value: 'ja' } });
+    fireEvent.keyDown(tagInput(), { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(tagInput(), { key: 'Enter', keyCode: 229 });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(tagInput(), { key: 'Enter', keyCode: 13 });
+    expect(onChange).toHaveBeenCalledWith('ja');
+  });
+
   it('does not commit a name typed as a tag and names the problem', async () => {
     const onChange = vi.fn();
     render(<ConversationLanguageField value={null} onChange={onChange} />);

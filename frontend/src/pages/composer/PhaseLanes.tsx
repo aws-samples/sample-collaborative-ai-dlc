@@ -8,6 +8,7 @@ import { paletteColorForIndex } from '@/components/v2/scope-graph-utils';
 import type { PhaseNode, Placement, CompiledWorkflow } from '@/services/workflows';
 import type { Block } from '@/services/blocks';
 import { displayPhasePathForPlacement, visibleWorkflowPhases } from './phaseDisplay';
+import { isImeComposing } from '@/lib/ime';
 
 interface PhaseLanesProps {
   phases: PhaseNode[];
@@ -350,7 +351,7 @@ function EditablePhaseName({
           onCommitEdit(phasePath, draft.trim() || name);
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') {
+          if (e.key === 'Enter' && !isImeComposing(e)) {
             e.preventDefault();
             e.currentTarget.blur();
           }

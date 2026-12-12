@@ -16,9 +16,6 @@ run "preserve_application_request_sizes" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
 
   assert {
     condition = toset(flatten([
@@ -88,9 +85,6 @@ run "api_origin_verification" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
 
   assert {
     condition = alltrue([
@@ -155,9 +149,6 @@ run "waf_disabled" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
   variables {
     enabled = false
   }
@@ -174,9 +165,6 @@ run "block_write_body_content_exemption" {
   providers = {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
-  }
-  module {
-    source = "./modules/security/waf"
   }
 
   assert {
@@ -316,9 +304,6 @@ run "api_rate_limit_counts_per_ip_on_cloudfront" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
 
   assert {
     condition = one([
@@ -358,9 +343,6 @@ run "api_rate_limit_blocks_with_429" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
   variables {
     api_rate_limit        = 500
     api_rate_limit_action = "block"
@@ -394,9 +376,6 @@ run "rejects_api_rate_limit_below_waf_minimum" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
   variables {
     api_rate_limit = 9
   }
@@ -409,9 +388,6 @@ run "rejects_unknown_api_rate_limit_action" {
   providers = {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
-  }
-  module {
-    source = "./modules/security/waf"
   }
   variables {
     api_rate_limit_action = "captcha"
@@ -426,9 +402,6 @@ run "rejects_fractional_api_rate_limit" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
   variables {
     api_rate_limit = 10.5
   }
@@ -442,12 +415,51 @@ run "rejects_api_rate_limit_above_waf_maximum" {
     aws           = aws
     aws.us_east_1 = aws.us_east_1
   }
-  module {
-    source = "./modules/security/waf"
-  }
   variables {
     api_rate_limit = 2000000001
   }
 
   expect_failures = [var.api_rate_limit]
+}
+
+run "no_allowlist_by_default" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+
+  assert {
+    condition     = length(aws_wafv2_ip_set.cloudfront_allowlist) == 0 && !contains([for rule in aws_wafv2_web_acl.cloudfront[0].rule : rule.name], "RequireAllowedSourceIp")
+    error_message = "Without allowed CIDRs there is no IP set and no allowlist rule."
+  }
+}
+
+run "allowlist_blocks_other_sources_first" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  variables {
+    allowed_ipv4_cidrs = ["203.0.113.10/32", "198.51.100.0/24"]
+  }
+
+  assert {
+    condition     = aws_wafv2_ip_set.cloudfront_allowlist[0].addresses == toset(["203.0.113.10/32", "198.51.100.0/24"]) && aws_wafv2_ip_set.cloudfront_allowlist[0].scope == "CLOUDFRONT"
+    error_message = "The IP set must hold exactly the allowed CIDRs, in CloudFront scope."
+  }
+
+  assert {
+    condition = one([
+      for rule in aws_wafv2_web_acl.cloudfront[0].rule : rule.priority
+      if rule.name == "RequireAllowedSourceIp" && length(rule.action[0].block) == 1
+    ]) == 0
+    error_message = "The allowlist rule must block, at priority 0, ahead of every other rule."
+  }
+
+  assert {
+    condition     = !contains([for rule in aws_wafv2_web_acl.regional[0].rule : rule.name], "RequireAllowedSourceIp")
+    error_message = "The allowlist applies to CloudFront only, not to the regional (API Gateway and Cognito) web ACL."
+  }
 }

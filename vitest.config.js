@@ -18,6 +18,9 @@ const globalSetup = [
 
 export default defineConfig({
   test: {
+    // Bound local contention; let CI use Vitest's normal worker count.
+    // CLI --maxWorkers and VITEST_MAX_WORKERS can override this default.
+    maxWorkers: process.env.CI ? undefined : 2,
     projects: lambdas.map((name) => ({
       test: {
         name,

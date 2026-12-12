@@ -1802,46 +1802,62 @@ describe('POST /projects/:id/migrate-tracker', () => {
       ...claims(sub),
     });
 
-  it('creates a synthetic HAS_TRACKER edge and backfills sprints', async () => {
-    const sub = `u-${randomUUID()}`;
-    const { id } = await createProject(sub, {
-      name: 'Mig',
-      gitRepo: 'acme/widgets',
-      issueIntegrationEnabled: true,
-    });
-    const sprintId = await seedLegacySprint(id);
+  it.each([
+    ['public', 'acme/widgets'],
+    ['git.example.org', 'github:git.example.org/acme/widgets'],
+    ['git.example.org:8443', 'github:git.example.org:8443/acme/widgets'],
+  ])(
+    'preserves the %s instance through legacy reads and tracker migration',
+    async (instance, repository) => {
+      const sub = `u-${randomUUID()}`;
+      const { id } = await createProject(sub, {
+        name: 'Mig',
+        gitRepo: repository,
+        issueIntegrationEnabled: true,
+      });
+      const sprintId = await seedLegacySprint(id);
 
-    const res = await migrate(id, sub);
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).toEqual({
-      dryRun: false,
-      projects: { candidates: 1, applied: 1 },
-      sprints: { candidates: 1, applied: 1 },
-    });
+      const before = await handler({
+        httpMethod: 'GET',
+        pathParameters: { projectId: id },
+        ...claims(sub),
+      });
+      expect(JSON.parse(before.body).trackers).toEqual([
+        expect.objectContaining({ id: 'legacy-github', instance, externalProjectKey: repository }),
+      ]);
 
-    // Project now has a tracker binding.
-    const fetched = await handler({
-      httpMethod: 'GET',
-      pathParameters: { projectId: id },
-      ...claims(sub),
-    });
-    expect(JSON.parse(fetched.body).trackers).toEqual([
-      expect.objectContaining({
-        provider: 'github-issues',
-        instance: 'public',
-        externalProjectKey: 'acme/widgets',
-        displayName: 'acme/widgets',
-      }),
-    ]);
+      const res = await migrate(id, sub);
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({
+        dryRun: false,
+        projects: { candidates: 1, applied: 1 },
+        sprints: { candidates: 1, applied: 1 },
+      });
 
-    // Sprint vertex now has tracker_provider set (verified via Gremlin).
-    const sprint = await g.V().has('Sprint', 'id', sprintId).valueMap().next();
-    const get = (k) => sprint.value.get(k)?.[0];
-    expect(get('tracker_provider')).toBe('github-issues');
-    expect(get('tracker_instance')).toBe('public');
-    expect(get('tracker_external_project_key')).toBe('acme/widgets');
-    expect(get('tracker_resource_id')).toBe('17');
-  });
+      // Project now has a tracker binding.
+      const fetched = await handler({
+        httpMethod: 'GET',
+        pathParameters: { projectId: id },
+        ...claims(sub),
+      });
+      expect(JSON.parse(fetched.body).trackers).toEqual([
+        expect.objectContaining({
+          provider: 'github-issues',
+          instance,
+          externalProjectKey: repository,
+          displayName: repository,
+        }),
+      ]);
+
+      // Sprint vertex now has tracker_provider set (verified via Gremlin).
+      const sprint = await g.V().has('Sprint', 'id', sprintId).valueMap().next();
+      const get = (k) => sprint.value.get(k)?.[0];
+      expect(get('tracker_provider')).toBe('github-issues');
+      expect(get('tracker_instance')).toBe(instance);
+      expect(get('tracker_external_project_key')).toBe(repository);
+      expect(get('tracker_resource_id')).toBe('17');
+    },
+  );
 
   it('is idempotent: re-running applies nothing', async () => {
     const sub = `u-${randomUUID()}`;
@@ -4955,5 +4971,73 @@ describe('space directory', () => {
     });
     expect(deleted.statusCode).toBe(204);
     expect(await membershipStore.getRequest(id, requester)).toBeNull();
+  });
+
+  describe('pending requests in the space list', () => {
+    const listed = async (sub, id) => {
+      const res = await handler({
+        httpMethod: 'GET',
+        queryStringParameters: { paged: '1' },
+        ...claims(sub),
+      });
+      expect(res.statusCode).toBe(200);
+      return JSON.parse(res.body).items.find((space) => space.id === id);
+    };
+    const ask = (id) =>
+      membershipStore.createRequest({ spaceId: id, requesterId: `u-${randomUUID()}` });
+
+    it('tells Owners how many requests wait, and nobody else', async () => {
+      const owner = `u-${randomUUID()}`;
+      const member = `u-${randomUUID()}`;
+      const { id } = await createProject(owner, { name: 'Asked for' });
+      await addMember(id, member, 'member');
+      await put(owner, id, { discoverable: true });
+      expect(await listed(owner, id)).toMatchObject({ pendingAccessRequests: 0 });
+
+      await ask(id);
+      await ask(id);
+      expect(await listed(owner, id)).toMatchObject({ pendingAccessRequests: 2 });
+      expect(await listed(member, id)).not.toHaveProperty('pendingAccessRequests');
+
+      // Hiding the space drops its requests, and the count with them.
+      await put(owner, id, { discoverable: false });
+      expect(await listed(owner, id)).not.toHaveProperty('pendingAccessRequests');
+    });
+
+    it('counts only where requests can exist and an Owner can decide them', async () => {
+      const owner = `u-${randomUUID()}`;
+      const member = `u-${randomUUID()}`;
+      const { id: hidden } = await createProject(owner, { name: 'Private' });
+      const { id: open } = await createProject(owner, { name: 'Open' });
+      await addMember(open, member, 'member');
+      await put(owner, open, { discoverable: true });
+      const count = vi.spyOn(membershipStore, 'countRequests');
+      try {
+        await listed(owner, hidden);
+        expect(count.mock.calls).toEqual([[open]]);
+        count.mockClear();
+        await listed(member, open);
+        expect(count).not.toHaveBeenCalled();
+      } finally {
+        count.mockRestore();
+      }
+    });
+
+    it('lists the space without a number when the count fails', async () => {
+      const owner = `u-${randomUUID()}`;
+      const { id } = await createProject(owner, { name: 'Throttled' });
+      await put(owner, id, { discoverable: true });
+      await ask(id);
+      const count = vi
+        .spyOn(membershipStore, 'countRequests')
+        .mockRejectedValue(new Error('throttled'));
+      try {
+        const space = await listed(owner, id);
+        expect(space).toMatchObject({ id, name: 'Throttled', userRole: 'owner' });
+        expect(space).not.toHaveProperty('pendingAccessRequests');
+      } finally {
+        count.mockRestore();
+      }
+    });
   });
 });

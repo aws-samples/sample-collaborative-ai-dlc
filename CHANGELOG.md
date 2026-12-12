@@ -8,6 +8,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [2.6.0-dev] - TBD
 
+## [2.5.1] - 2026-12-10
+
+### Fixed
+
+- **Fresh installations without DynamoDB tables.** Terraform can deploy into an account and AWS Region with no DynamoDB tables instead of failing with `Invalid function argument` during the table lookup. New installations enable business role enforcement by default ([#1147](https://github.com/aws-samples/sample-collaborative-ai-dlc/pull/1147), backported in [#1148](https://github.com/aws-samples/sample-collaborative-ai-dlc/pull/1148)).
+
+### Notes
+
+- **Upgrade from v2.5.0.** No data migration or new configuration is required. Existing business role enforcement settings are preserved.
+
 ## [2.5.0] - 2026-12-07
 
 ### Added

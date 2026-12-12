@@ -552,6 +552,43 @@ describe('github provider — repo browse + PR + comments', () => {
     ).toEqual({ status: 'identical', aheadBy: 0, base: 'main' });
   });
 
+  it('compareBranches encodes base and head path segments', async () => {
+    const fetchImpl = makeFetch([
+      ['/compare/feature/%2342...release%2B1.2', { json: { status: 'ahead', ahead_by: 1 } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl }, 'o/r', {
+        base: 'feature/#42',
+        head: 'release+1.2',
+      }),
+    ).toEqual({ status: 'ahead', aheadBy: 1, base: 'feature/#42' });
+    expect(fetchImpl.calls[0].url).toContain('/compare/feature/%2342...release%2B1.2');
+
+    const missing = makeFetch([
+      ['/compare/', { status: 404, json: { message: 'Not Found' } }],
+      ['/git/ref/heads/feature/%2342', { json: { ref: 'refs/heads/feature/#42' } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl: missing }, 'o/r', {
+        base: 'main',
+        head: 'feature/#42',
+      }),
+    ).toEqual({ status: 'missing_base', base: 'main' });
+    expect(missing.calls[1].url).toContain('/git/ref/heads/feature/%2342');
+
+    const missingHead = makeFetch([
+      ['/compare/', { status: 404, json: { message: 'Not Found' } }],
+      ['/git/ref/heads/feature/%2342%25off', { status: 404, json: { message: 'Not Found' } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl: missingHead }, 'o/r', {
+        base: 'main',
+        head: 'feature/#42%off',
+      }),
+    ).toEqual({ status: 'missing_head', base: 'main' });
+    expect(missingHead.calls[1].url).toContain('/git/ref/heads/feature/%2342%25off');
+  });
+
   it('compareBranches distinguishes a missing head from a missing base on a compare 404', async () => {
     const headGone = makeFetch([
       ['/compare/', { status: 404, json: { message: 'Not Found' } }],
@@ -646,6 +683,42 @@ describe('github provider — repo browse + PR + comments', () => {
     ]);
     await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/a.txt', 'feature/#42+&');
     expect(fetchImpl.calls[0].url).toContain('?ref=feature%2F%2342%2B%26');
+  });
+
+  it('getFileContents encodes each path segment so the name cannot end the path', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/a#b?ref=x.md',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/a#b?ref=x.md', 'main');
+    expect(fetchImpl.calls[0].url).toContain('/contents/docs/a%23b%3Fref%3Dx.md?ref=main');
+  });
+
+  it('getFileContents encodes percent signs, spaces and accents in the path', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/100% ação.md',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/100% ação.md', 'main');
+    expect(fetchImpl.calls[0].url).toContain('/contents/docs/100%25%20a%C3%A7%C3%A3o.md?ref=main');
   });
 
   it('listBranchesPage reads one page per call, so branch 101 is on page 2', async () => {

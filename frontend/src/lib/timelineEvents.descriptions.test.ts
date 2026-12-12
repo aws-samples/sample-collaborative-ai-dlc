@@ -366,3 +366,95 @@ describe('timeline events with incomplete historical metadata', () => {
     });
   });
 });
+
+// What a native run records: the events it shares with a platform run, and two
+// of its own. The summaries are the backend's.
+describe('timeline events of a native run', () => {
+  const INSTALLED = 'AI-DLC 2.11.5 installed from awslabs/aidlc-workflows at 30d674ed';
+  const orchestrator = { actor: 'orchestrator' };
+
+  it('names the install and keeps what was installed, in the colour of the workspace', () => {
+    const installed = describeTimelineEvent(
+      event('v2.native.installed', INSTALLED, orchestrator),
+      ctx,
+    );
+    expect(installed).toMatchObject({
+      label: 'Methodology installed',
+      // The version and the commit stay readable: nothing of the text is cut.
+      excerpt: INSTALLED,
+      tone: 'workspace',
+      category: 'workspace',
+      runLevel: true,
+      groupKey: null,
+    });
+    expect(installed.tone).toBe(
+      describeTimelineEvent(event('v2.workspace.initialized', 'Workspace prepared'), ctx).tone,
+    );
+  });
+
+  it('shows a run that needs a member as something that waits, with the reason', () => {
+    const why = 'The run needs a member: the agent stopped without a question';
+    const attention = describeTimelineEvent(event('v2.native.attention', why, orchestrator), ctx);
+    expect(attention).toMatchObject({
+      label: 'The run needs attention',
+      excerpt: why,
+      tone: 'waiting',
+      category: 'question',
+      runLevel: true,
+    });
+    expect(attention.tone).toBe(
+      describeTimelineEvent(event('v2.question.asked', 'The agent asked: Which plan?'), ctx).tone,
+    );
+  });
+
+  it.each([
+    ['v2.native.installed', 'Methodology installed'],
+    ['v2.native.attention', 'The run needs attention'],
+  ])('%s remains readable without a summary', (type, label) => {
+    expect(describeTimelineEvent(event(type, null), ctx)).toMatchObject({ label, excerpt: null });
+  });
+
+  it('leaves a cancelled run neutral: it is neither a success nor a failure', () => {
+    expect(
+      describeTimelineEvent(event('v2.execution.cancelled', 'Run cancelled'), ctx),
+    ).toMatchObject({ label: 'Run cancelled', tone: 'neutral', category: 'run' });
+  });
+
+  it('keeps the two steps of the checkout in one entry and the install in its own', () => {
+    const [group] = buildTimeline(
+      [
+        event(
+          'v2.workspace.initializing',
+          'Preparing the workspace (2 repositories)…',
+          orchestrator,
+        ),
+        event('v2.workspace.initialized', 'Workspace prepared', orchestrator),
+        event('v2.native.installed', INSTALLED, orchestrator),
+      ],
+      { ...ctx, native: true },
+    );
+    expect(group.kind).toBe('run');
+    expect(group.entries.map((entry) => entry.label)).toEqual([
+      'Methodology installed',
+      'Workspace ready',
+    ]);
+  });
+
+  it('says why a run failed without a stage, and as before without the mark of a native intent', () => {
+    const failed = event('v2.execution.failed', 'cli_nonzero_exit: exit code 1', orchestrator);
+    expect(describeTimelineEvent(failed, { ...ctx, native: true })).toMatchObject({
+      label: 'Run failed',
+      excerpt: 'The agent exited with an error before it finished.',
+      tone: 'error',
+    });
+    expect(describeTimelineEvent(failed, ctx)).toMatchObject({
+      label: 'Run failed',
+      excerpt: 'The agent exited with an error before finishing the stage.',
+    });
+    // A reason only a native run has.
+    const timeout = event('v2.execution.failed', 'native_turn_timeout', orchestrator);
+    expect(describeTimelineEvent(timeout, { ...ctx, native: true }).excerpt).toBe(
+      'The agent did not finish its work within the time allowed.',
+    );
+  });
+});

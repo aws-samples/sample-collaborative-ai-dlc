@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { isImeComposing } from '@/lib/ime';
 
 export interface StageForm {
   leadAgent?: string;
@@ -547,7 +548,7 @@ function ChipPicker({
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' || event.key === ',') {
+                if ((event.key === 'Enter' || event.key === ',') && !isImeComposing(event)) {
                   event.preventDefault();
                   add(draft);
                 }

@@ -2,8 +2,8 @@ import {
   BedrockAgentCoreClient,
   InvokeAgentRuntimeCommand,
 } from '@aws-sdk/client-bedrock-agentcore';
-import { randomUUID } from 'node:crypto';
 import { resolveRuntimeTarget, runtimeSdkInput } from './runtime-target.js';
+import { withDisposableSession } from './runtime-session.js';
 import { authError } from './agent-auth-catalog.js';
 import { resolveInvocationSandbox } from './sandbox-settings.js';
 
@@ -61,17 +61,23 @@ export const qualifyAgentAuthRuntime = async (
   const target = runtimeSdkInput(resolved);
   const agentSandbox = sandbox ?? (await readSandbox());
   try {
-    const result = await runtime.send(
-      new InvokeAgentRuntimeCommand({
-        ...target,
-        // Reusing a session would qualify its old image after a deployment.
-        runtimeSessionId: randomUUID(),
-        contentType: 'application/json',
-        accept: 'application/json',
-        payload: Buffer.from(JSON.stringify({ command: 'capabilities', agentSandbox })),
-      }),
+    // A fresh session per probe (reusing one would qualify its old image after
+    // a deployment), stopped once the answer is read.
+    const value = await withDisposableSession(
+      { client: runtime, target: resolved },
+      async (runtimeSessionId) => {
+        const result = await runtime.send(
+          new InvokeAgentRuntimeCommand({
+            ...target,
+            runtimeSessionId,
+            contentType: 'application/json',
+            accept: 'application/json',
+            payload: Buffer.from(JSON.stringify({ command: 'capabilities', agentSandbox })),
+          }),
+        );
+        return JSON.parse(await result.response.transformToString());
+      },
     );
-    const value = JSON.parse(await result.response.transformToString());
     if (!value.ok) throw new Error('Runtime did not report capabilities');
     if (requireSandbox && value.sandboxEnforcement !== true) throw sandboxUnsupported();
     return {

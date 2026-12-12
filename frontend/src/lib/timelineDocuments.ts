@@ -1,4 +1,5 @@
 import type { IntentActivityEvent, IntentArtifact } from '@/services/intents';
+import { artifactReference, findArtifactByReference } from '@/contexts/artifactContent';
 
 // Older document events record only a title (or, for a write stamp, a type).
 // Match those exact producer formats, never arbitrary words in agent prose.
@@ -29,8 +30,7 @@ function documentForEvent(
   const id = event.detail?.artifactId;
   if (id) {
     // A recorded id wins over the prose, even when its document is unavailable.
-    const matches = artifacts.filter((a) => a.id === id || a.aliases?.includes(id));
-    return matches.length === 1 ? matches[0] : undefined;
+    return findArtifactByReference(artifacts, id) ?? undefined;
   }
   const name = legacyDocumentName(event);
   if (!name) return undefined;
@@ -63,9 +63,8 @@ export function timelineDocuments(
   for (const event of events) {
     if (!event.type.startsWith('v2.artifact.')) continue;
     const artifact = documentForEvent(event, artifacts);
-    // Preview selects by id. Reused ids across lanes cannot safely be opened.
-    if (artifact && artifacts.filter((a) => a.id === artifact.id).length === 1) {
-      documents.set(artifact.id, artifact);
+    if (artifact && findArtifactByReference(artifacts, artifactReference(artifact)) === artifact) {
+      documents.set(artifactReference(artifact), artifact);
     }
   }
   return [...documents.values()];

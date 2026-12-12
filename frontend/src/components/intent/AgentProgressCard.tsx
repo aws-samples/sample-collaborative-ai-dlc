@@ -6,6 +6,25 @@ import { Button } from '@/components/ui/button';
 import { latestProgressLine } from '@/components/agent-output/AgentOutputTranscript';
 import { displayStageName } from '@/lib/displayNames';
 import { isNativeIntent } from '@/lib/nativeIntent';
+import { statusLabel as registryStatusLabel } from '@/lib/statusModel';
+import type { IntentActivityEvent, IntentDetail } from '@/services/intents';
+
+// What the engine records while it prepares the workspace of a native intent:
+// the checkout of its repositories, and the install of its methodology.
+const isPrepareEvent = (event: IntentActivityEvent) =>
+  event.type.startsWith('v2.workspace.') || event.type === 'v2.native.installed';
+
+// A native intent prepares its workspace before its agent runs, which takes a
+// minute or two, and Work shows the card meanwhile. The card then uses the
+// word of the header pill, and quotes the newest step of the preparation as
+// the engine recorded it. Null in every other state.
+function preparingWorkspace(detail: IntentDetail | null): { label: string; line: string } | null {
+  if (!isNativeIntent(detail?.intent) || detail?.intent.status !== 'CREATED') return null;
+  return {
+    label: registryStatusLabel('intent', 'CREATED'),
+    line: detail.events.findLast(isPrepareEvent)?.summary ?? 'Preparing the workspace…',
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Live progress card — calm "agent working" presence while running with no
@@ -28,6 +47,7 @@ export function AgentProgressCard() {
   const intent = detail?.intent;
   const isRunning = intent?.status === 'RUNNING';
   const isWaiting = intent?.status === 'WAITING';
+  const preparing = preparingWorkspace(detail);
 
   const runningRow = stageRows.findLast((s) => s.state === 'RUNNING' && s.stageInstanceId);
   const parkedRow = stageRows.findLast((s) => s.state === 'WAITING_FOR_HUMAN' && s.stageInstanceId);
@@ -67,17 +87,20 @@ export function AgentProgressCard() {
 
   void outputVersion;
 
-  const lastLine = latestProgressLine(outputRows.get(bufferKey) ?? []);
+  // Nothing a run printed belongs to the preparation of its workspace.
+  const lastLine = preparing ? null : latestProgressLine(outputRows.get(bufferKey) ?? []);
 
   const elapsed = runningRow?.startedAt ? formatDuration(runningRow.startedAt) : null;
   const stageName = runningRow?.stageInstanceId
     ? displayStageName(stageNameOf(runningRow.stageInstanceId))
     : null;
   const phaseName = runningRow?.phase ? phaseNameOf(runningRow.phase) : null;
-  const statusLabel = isWaiting && !activePendingGate ? 'Resuming' : 'Running';
+  const statusLabel =
+    preparing?.label ?? (isWaiting && !activePendingGate ? 'Resuming' : 'Running');
   // A native run has no stage event to quote. Until its agent prints, its
   // workspace is being prepared or the agent is starting.
   const statusSummary =
+    preparing?.line ??
     lifecycleSummary ??
     (isWaiting && !activePendingGate
       ? 'Resuming agent session...'

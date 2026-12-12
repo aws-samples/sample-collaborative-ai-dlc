@@ -7,6 +7,7 @@ import { generateColor } from '@/utils/colors';
 import { discussionSlashCommand, mentionedUserIds } from '@/lib/discussion';
 import type { AssistCommand } from '@/services/discussions';
 import type { ReactNode } from 'react';
+import { isImeComposing } from '@/lib/ime';
 
 // DiscussionInput: auto-growing textarea, Enter = send,
 // Shift+Enter = newline, typing awareness, and the @-mention combobox over
@@ -213,6 +214,7 @@ export function DiscussionInput({
               autoGrow();
             }}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (suggestions.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault();

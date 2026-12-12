@@ -7,7 +7,7 @@ export type RepoSource = 'oauth' | 'github-app';
 export const REPOSITORIES_STALE_MS = 5 * 60_000;
 
 // Keep provider discovery in the shared, session-bound cache. Separate App
-// installations, personal connections and GitLab hosts can expose different repos.
+// installations, personal connections and GitHub/GitLab hosts can expose different repos.
 export function gitRepositoryListQuery(
   provider: GitProvider,
   instance?: string,
@@ -21,7 +21,7 @@ export function gitRepositoryListQuery(
     initialPageParam: 1,
     queryFn: async ({ pageParam, signal }) => {
       if (source === 'github-app')
-        return { repos: await githubAppService.listRepos({ signal }), nextPage: null };
+        return { repos: await githubAppService.listRepos({ signal }, instance), nextPage: null };
       if (!service.listReposPage)
         return { repos: await service.listRepos({ signal }), nextPage: null };
       const page = await service.listReposPage(pageParam, { signal });

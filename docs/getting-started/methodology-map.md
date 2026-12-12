@@ -126,7 +126,7 @@ All three surface in the intent view per stage, with the sensor detail explainin
 
 ### Rules, learnings, knowledge
 
-Upstream's memory files (`org.md` → `team.md` → `project.md` plus phase rules) are **Rule blocks** on the layered chain `org → team → project → phase → stage`, attached to workflows. **Learnings** — corrections agents record during runs — accrue as learning rules on the space graph and are injected into every later relevant stage, so nothing gets re-explained. **Knowledge** blocks carry each agent persona's methodology expertise, and **team knowledge** accrues alongside at runtime.
+Upstream's memory files (`org.md` → `team.md` → `project.md` plus phase rules) are **Rule blocks** on the layered chain `org → team → project → phase → stage`, attached to workflows. **Learnings** — corrections agents record during runs — accrue as learning rules on the space graph and are injected into every later relevant stage, so nothing gets re-explained. **Knowledge** blocks carry each agent persona's methodology expertise, and **team knowledge** accrues alongside at runtime. The shared format references for upstream bookkeeping (audit format, worktree info schema, state, memory and knowledge README templates) stay in the library but are not rendered into prompts, because the runtime owns that bookkeeping.
 
 ### Agent tiers
 

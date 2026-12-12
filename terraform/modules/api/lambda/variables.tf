@@ -39,7 +39,7 @@ variable "application_url" {
 }
 
 variable "pr_title_tracker_key" {
-  description = "Prefix intent pull request titles with the intent's Jira issue key"
+  description = "Add the intent's Jira issue key to intent pull request titles (at the end of a Conventional Commits title, otherwise at the start)"
   type        = bool
   default     = false
 }
@@ -228,6 +228,18 @@ variable "github_redirect_uri" {
   description = "OAuth redirect URI for GitHub callback"
   type        = string
   default     = ""
+}
+
+variable "github_instance_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
+  type        = map(string)
+  default     = {}
+}
+
+variable "github_instance_app_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager GitHub App secret ARNs (app_id and private_key)."
+  type        = map(string)
+  default     = {}
 }
 
 variable "gitlab_instance_secrets" {

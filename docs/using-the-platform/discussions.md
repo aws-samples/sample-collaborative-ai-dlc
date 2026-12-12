@@ -39,9 +39,12 @@ stage that asked the questions, for example **Requirement's questions**. If
 the stage is unavailable, the title is **Stage questions**. You can continue
 those conversations there or open them from their existing links.
 
-Threads open **non-modally** in the activity panel's Discuss tab on the right,
-so the rest of the app stays fully usable while a discussion is open. The back
-arrow in the thread header returns to the thread list.
+Threads open in the activity panel's Discuss tab on the right. On large
+screens the panel is docked beside the page, so the rest of the app stays fully
+usable while a discussion is open. On narrow screens the panel is a
+[drawer](intent-observability.md#the-activity-panel) over the page: close the
+drawer to get back to the page, and the thread is still open when you bring the
+drawer back. The back arrow in the thread header returns to the thread list.
 
 ## Messages
 

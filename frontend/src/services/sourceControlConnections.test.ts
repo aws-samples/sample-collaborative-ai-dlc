@@ -8,11 +8,14 @@ import { sourceControlConnection, sourceControlConnections } from './sourceContr
 const repo = (url: string, provider?: string) => ({ url, provider }) as ProjectRepo;
 
 describe('sourceControlConnections', () => {
-  it('has one connection per provider and one per GitLab instance', () => {
+  it('has one connection per provider and one per GitHub or GitLab instance', () => {
     const connections = sourceControlConnections(
       [
         repo('acme/api', 'github'),
         repo('acme/web', 'github'),
+        repo('github:git.example.com/acme/api', 'github'),
+        repo('github:git.example.com/acme/web', 'github'),
+        repo('github:git.example.com:8443/acme/api', 'github'),
         repo('group/app', 'gitlab'),
         repo('gitlab:git.example.com/group/app', 'gitlab'),
         repo('gitlab:git.example.com/group/lib', 'gitlab'),
@@ -23,6 +26,8 @@ describe('sourceControlConnections', () => {
 
     expect(connections).toEqual([
       { provider: 'github', instance: undefined, key: 'github' },
+      { provider: 'github', instance: 'git.example.com', key: 'github:git.example.com' },
+      { provider: 'github', instance: 'git.example.com:8443', key: 'github:git.example.com:8443' },
       { provider: 'gitlab', instance: undefined, key: 'gitlab' },
       { provider: 'gitlab', instance: 'git.example.com', key: 'gitlab:git.example.com' },
       { provider: 'gitlab', instance: 'git.example.com:8443', key: 'gitlab:git.example.com:8443' },
@@ -46,7 +51,7 @@ describe('sourceControlConnection', () => {
     expect(sourceControlConnection('gitlab', 'gitlab:git.example.com/group/app').key).toBe(
       'gitlab:git.example.com',
     );
-    // Only GitLab has instances.
+    // A prefix for another provider must not select that provider's host.
     expect(sourceControlConnection('github', 'gitlab:git.example.com/group/app').key).toBe(
       'github',
     );

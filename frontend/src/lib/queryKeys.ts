@@ -6,7 +6,12 @@ const norm = (value: Part | undefined): Part =>
   value === undefined || value === '' ? null : value;
 
 const gitRepositoriesKey = (provider: string, instance?: string, source = 'oauth') =>
-  ['git-repositories', provider, provider === 'gitlab' ? norm(instance) : null, source] as const;
+  [
+    'git-repositories',
+    provider,
+    provider === 'gitlab' || provider === 'github' ? norm(instance) : null,
+    source,
+  ] as const;
 
 export interface CompiledRequest {
   version?: number | null;

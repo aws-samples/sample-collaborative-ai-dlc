@@ -1,4 +1,5 @@
 import { ProviderError } from './git-providers/errors.js';
+import { validGitInstance } from './git-instance.js';
 
 // Self-managed repository IDs carry their host through existing bindings, intent
 // snapshots, tracker keys and git commands. Unqualified paths retain SaaS identity.
@@ -18,14 +19,4 @@ export const parseGitlabRepo = (repo) => {
 };
 
 const validSegment = (part) => /^[a-zA-Z0-9_.-]+$/.test(part) && part !== '.' && part !== '..';
-export const validInstance = (host) => {
-  if (typeof host !== 'string' || !/^[a-z0-9.-]+(?::[1-9]\d{0,4})?$/.test(host)) return false;
-  const [hostname, port] = host.split(':');
-  return (
-    hostname !== 'gitlab.com' &&
-    hostname !== 'public' &&
-    hostname.length <= 253 &&
-    (!port || (Number(port) <= 65535 && Number(port) !== 443)) &&
-    hostname.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-  );
-};
+export const validInstance = (host) => validGitInstance(host, 'gitlab.com');

@@ -490,6 +490,7 @@ export function IntentOutcomeCallout({
       const failure = describeFailure(
         intent.failure?.code,
         intent.failure?.message ?? intent.failureReason,
+        { native },
       );
       const failedStageId =
         restartStage?.stageId ??

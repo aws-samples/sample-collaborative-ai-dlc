@@ -155,6 +155,49 @@ describe('nativeTurn', () => {
     }
   });
 
+  // Cancel takes the run id off the row before it stops the session. A turn
+  // that was dispatched in that moment arrives afterwards.
+  it('refuses a turn of a run that is no longer the one on the row, before it asks the storage', async () => {
+    for (const orchestratorRunId of [null, undefined, 'run-8']) {
+      const storageAvailable = vi.fn(async () => true);
+      const deps = depsFor(nativeMeta({ orchestratorRunId }), { storageAvailable });
+      const answer = await refused({ ...ids, turn: start, orchestratorRunId: 'run-7' }, deps, {
+        reason: 'retired',
+      });
+      expect(answer).not.toHaveProperty('detail');
+      expect(storageAvailable).not.toHaveBeenCalled();
+      expect(deps.enterScope).not.toHaveBeenCalled();
+    }
+    // A run is named by its id and by nothing else.
+    for (const named of [7, true, '', { id: 'run-7' }]) {
+      await refused(
+        { ...ids, turn: start, orchestratorRunId: named },
+        depsFor(nativeMeta({ orchestratorRunId: 'run-7' })),
+        { reason: 'retired' },
+      );
+    }
+  });
+
+  it('runs the turn of the run on the row, and a turn that names no run', async () => {
+    const owned = depsFor(nativeMeta({ orchestratorRunId: 'run-7' }));
+    expect(
+      await nativeTurn({ ...ids, turn: start, orchestratorRunId: 'run-7' }, owned),
+    ).toMatchObject({
+      ok: true,
+    });
+    expect(owned.runTurn).toHaveBeenCalledTimes(1);
+    // A loop that started before the rule names none, on any row.
+    for (const named of [undefined, null]) {
+      for (const orchestratorRunId of ['run-7', null]) {
+        const deps = depsFor(nativeMeta({ orchestratorRunId }));
+        expect(
+          await nativeTurn({ ...ids, turn: start, orchestratorRunId: named }, deps),
+        ).toMatchObject({ ok: true });
+        expect(deps.runTurn).toHaveBeenCalledTimes(1);
+      }
+    }
+  });
+
   it('refuses a payload that names no turn that can run', async () => {
     for (const turn of [
       undefined,

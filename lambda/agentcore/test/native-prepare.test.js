@@ -231,6 +231,23 @@ describe('nativePrepare', () => {
       await untouched(deps);
     });
 
+    // Cancel takes the run id off the row before it stops the session. A
+    // prepare that was dispatched in that moment arrives afterwards.
+    it.each([
+      ['a row without a run, as Cancel leaves it', null],
+      ['a row that never had one', undefined],
+      ['a row of another run', 'run-8'],
+    ])('a run that is no longer the one on the row: %s', async (_name, orchestratorRunId) => {
+      const storageAvailable = vi.fn(async () => true);
+      const deps = depsFor(nativeMeta({ orchestratorRunId }), { storageAvailable });
+      expect(await nativePrepare({ ...ids, orchestratorRunId: 'run-7' }, deps)).toEqual({
+        ok: false,
+        reason: 'retired',
+      });
+      expect(storageAvailable).not.toHaveBeenCalled();
+      await untouched(deps);
+    });
+
     it('a native execution without a repository', async () => {
       const deps = depsFor(nativeMeta({ repos: [] }));
       expect(await nativePrepare(ids, deps)).toEqual({
@@ -262,7 +279,7 @@ describe('nativePrepare', () => {
   describe('the first run', () => {
     it('checks out inside the scope of the intent, from what the execution row says', async () => {
       mounted();
-      const meta = nativeMeta();
+      const meta = nativeMeta({ orchestratorRunId: 'run-1' });
       const seen = [];
       const deps = depsFor(meta);
       const { enterScope: _, ...withRealScope } = deps;
@@ -282,7 +299,8 @@ describe('nativePrepare', () => {
         });
         return fakeCheckoutRepos()(args);
       });
-      // A payload cannot choose a repository, a branch or a directory.
+      // A payload cannot choose a repository, a branch or a directory. The run
+      // it names is the one on the row.
       const result = await nativePrepare(
         {
           ...ids,
@@ -334,6 +352,16 @@ describe('nativePrepare', () => {
       expect(withRealScope.store.getExecution).toHaveBeenCalledWith('i1', {
         consistentRead: true,
       });
+    });
+
+    it('prepares for the run that the row names', async () => {
+      mounted();
+      const deps = depsFor(nativeMeta({ orchestratorRunId: 'run-7' }));
+      expect(await nativePrepare({ ...ids, orchestratorRunId: 'run-7' }, deps)).toMatchObject({
+        ok: true,
+        reused: false,
+      });
+      expect(deps.checkoutRepos).toHaveBeenCalledTimes(1);
     });
 
     // The engine's own checkout inside the real scope, with the processes it
@@ -469,7 +497,45 @@ describe('nativePrepare', () => {
       [
         'a repository that cannot be cloned',
         { 'acme/web': { cloned: false, branchOk: false, error: 'clone_failed' } },
-        { reason: 'checkout_failed', detail: expect.stringContaining('acme/web') },
+        {
+          reason: 'checkout_failed',
+          detail:
+            'clone failed for acme/web: the repository is unreachable or the space has no working connection to it',
+        },
+      ],
+      // What Git said last names the cause; the page gets that and no guess.
+      [
+        'a clone that Git ended',
+        {
+          'acme/web': {
+            cloned: false,
+            branchOk: false,
+            error: 'clone_failed',
+            detail: 'fatal: early EOF\nfatal: fetch-pack: invalid index-pack output',
+          },
+        },
+        {
+          reason: 'checkout_failed',
+          detail:
+            'clone failed for acme/web:\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output',
+        },
+      ],
+      [
+        'a clone that Git ended beside one that never ran',
+        {
+          'acme/api': { cloned: false, branchOk: false, error: 'credential_unavailable' },
+          'acme/web': {
+            cloned: false,
+            branchOk: false,
+            error: 'clone_failed',
+            detail: "fatal: repository 'https://github.com/acme/web/' not found",
+          },
+        },
+        {
+          reason: 'checkout_failed',
+          detail:
+            "clone failed for acme/web:\nfatal: repository 'https://github.com/acme/web/' not found\nclone failed for acme/api: the repository is unreachable or the space has no working connection to it",
+        },
       ],
       [
         'a base branch that does not exist',

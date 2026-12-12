@@ -10,6 +10,7 @@ mock_provider "aws" {
     }
   }
   mock_data "aws_caller_identity" { defaults = { account_id = "123456789012" } }
+  mock_data "aws_ebs_default_kms_key" { defaults = { key_arn = "alias/aws/ebs" } }
 }
 mock_provider "aws" { alias = "us_east_1" }
 mock_provider "aws" { alias = "dns" }

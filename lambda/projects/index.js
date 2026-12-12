@@ -1,3 +1,4 @@
+import { parseGithubRepo } from '../shared/github-instance.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { realtimePermissions } from '../shared/realtime-permissions.js';
 import { fetchMembershipRole, membershipStore } from '../shared/space-membership.js';
@@ -306,7 +307,7 @@ const readV2Settings = (v) => {
 const buildLegacyBinding = (project) => ({
   id: LEGACY_GITHUB_BINDING_ID,
   provider: 'github-issues',
-  instance: 'public',
+  instance: parseGithubRepo(project.gitRepo).instance ?? 'public',
   externalProjectKey: project.gitRepo,
   displayName: project.gitRepo,
   createdAt: project.createdAt,
@@ -1894,7 +1895,23 @@ export const handler = async (event, context) => {
 
               if (spacePermissions(role).write)
                 await ensureLegacyRepoMigrated(g, pid, legacyGitRepo);
-              const repos = await fetchRepos(g, pid);
+              const directory = readDirectorySettings(v);
+              // Requests to join exist only in a discoverable space and only
+              // its Owners decide them, so every other space skips the count.
+              // It runs beside the repository read, and a failed count leaves
+              // the number out instead of dropping the space from the list.
+              const [repos, pendingAccessRequests] = await Promise.all([
+                fetchRepos(g, pid),
+                directory.discoverable && spacePermissions(role).manage
+                  ? membershipStore.countRequests(pid).catch((error) => {
+                      logger.warn('Access request count failed and was omitted', {
+                        projectId: pid,
+                        error: error?.name,
+                      });
+                      return undefined;
+                    })
+                  : undefined,
+              ]);
 
               return withLegacyTracker({
                 id: pid,
@@ -1913,7 +1930,8 @@ export const handler = async (event, context) => {
                 trackers: trackerMaps.map(mapBinding),
                 repos,
                 ...readV2Settings(v),
-                ...readDirectorySettings(v),
+                ...directory,
+                pendingAccessRequests,
               });
             }),
           );

@@ -43,6 +43,7 @@ import path from 'node:path';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { inspectMcpSecretRefs } from '../shared/mcp-secret-policy.js';
 import { toMcpServerMap, validateMcpServers } from '../shared/mcp-validator.js';
+import { readNativeQuestions } from '../shared/native-gate.js';
 import { AIDLC_METHODOLOGY } from '../shared/native-methodology.js';
 import {
   gatewayOnlyMcp,
@@ -50,6 +51,7 @@ import {
   RUNTIME_MCP_GATEWAY_ONLY,
   RUNTIME_MCP_GATEWAY_ONLY_MESSAGE,
 } from '../shared/runtime-mcp-policy.js';
+import { NATIVE_AGENT_CLIS } from '../shared/v2-process-keys.js';
 import { turnAidlc } from './aidlc-adapter.js';
 import { isCredentialFailure, isCreditExhaustion } from './cli/credential-errors.js';
 import { getDriver, selectCli } from './cli/drivers.js';
@@ -66,9 +68,6 @@ import { OFF_MOUNT_CACHE_ENV } from './persona-dispatch.js';
 import { scrubCustomMcpAuth } from './stage-materializer.js';
 
 const logger = new Logger({ persistentKeys: { component: 'agentcore', module: 'native-turn' } });
-
-// The coding CLIs a native turn runs. Claude Code is the first (D8).
-export const NATIVE_CLIS = Object.freeze(['claude']);
 
 // How a turn ends when the CLI ran to its end (D87). The adapter answers one
 // of them; a turn that did not get that far is `failed`.
@@ -127,7 +126,34 @@ const withoutControls = (value) => {
     Object.entries(value).map(([name, held]) => [name, withoutControls(held)]),
   );
 };
-const shownMessage = (text) => withoutControls(String(text ?? '')).slice(0, MESSAGE_CHARACTERS);
+// What a message ends with when it is longer than a turn may say: a member
+// has to know that more was said, and can ask for it.
+const MESSAGE_CUT = '\n\n_The message ends here: it was too long to be shown in full._';
+const shownMessage = (text) => {
+  const whole = withoutControls(String(text ?? ''));
+  return whole.length > MESSAGE_CHARACTERS
+    ? `${whole.slice(0, MESSAGE_CHARACTERS - MESSAGE_CUT.length)}${MESSAGE_CUT}`
+    : whole;
+};
+
+// What a turn waits for, as an adapter found it. The questions and what was
+// said beside them are the adapter's to report; their bounds are the host's,
+// which are those of the gate that shows them. Questions a gate cannot hold
+// are not passed on, and neither is what was said beside them: the message of
+// the turn holds all of it.
+const shownWait = (wait) => {
+  if (!wait || typeof wait !== 'object') return {};
+  const { questions: asked, message: beside, ...rest } = wait;
+  const questions = readNativeQuestions(withoutControls(asked));
+  if (!questions) {
+    if (asked !== undefined) {
+      logger.warn('the questions of a native turn do not fit a gate and are left out');
+    }
+    return { wait: rest };
+  }
+  const said = shownMessage(beside).trim();
+  return { wait: { ...rest, questions, ...(said ? { message: said } : {}) } };
+};
 
 const isInside = (directory, target) => {
   const relative = path.relative(directory, target);
@@ -227,7 +253,7 @@ const createEnding = () => {
 // and this invocation has it. `{ cli }`, or `{ refusal }` with the failed turn.
 const pinnedCli = ({ meta, availableClis, missingCredentialBindings }) => {
   const requested = meta.agentCli ?? null;
-  if (!NATIVE_CLIS.includes(requested)) {
+  if (!NATIVE_AGENT_CLIS.includes(requested)) {
     return {
       refusal: failed(
         TURN_REASONS.cliUnsupported,
@@ -616,6 +642,7 @@ export const runTurn = async (
     const found = await runAdapter(
       { ...turn, title: meta.title ?? null, prompt: meta.prompt ?? null, project, references },
       {
+        // A run that fails rejects with the reason of the turn (`turnReason`).
         cli: runCli,
         read: (file, options) => readWorkspaceFile(workspace, file, options),
         list: (directory) => listWorkspaceDirectory(workspace, directory),
@@ -629,7 +656,14 @@ export const runTurn = async (
       throw new TypeError('An adapter answers with how the turn ended and a message');
     }
     // The message is the adapter's to put together; its bounds are the host's.
-    return { ok: true, methodology, ...found, message: shownMessage(found.message) };
+    const { wait, ...ended } = found;
+    return {
+      ok: true,
+      methodology,
+      ...ended,
+      message: shownMessage(found.message),
+      ...shownWait(wait),
+    };
   } catch (error) {
     if (error.turnReason) return failed(error.turnReason, error.message);
     logger.error('the turn of a native intent failed', error);

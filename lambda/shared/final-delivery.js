@@ -572,6 +572,7 @@ export const publishFinalDelivery = async ({
             listEvents: async () => records.events,
             listUnits: async () => records.units,
             getUnitPlan: async () => records.unitPlan,
+            listStages: async () => records.stages,
           },
           meta: {
             ...meta,
