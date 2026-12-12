@@ -14,6 +14,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useAuth } from '@/contexts/AuthContext';
 import { PresenceAvatars } from '@/components/domain/PresenceAvatars';
+import { NotificationBell } from '@/components/notifications/NotificationBell';
 import { type Project } from '@/services/projects';
 import { type Sprint } from '@/services/sprints';
 import {
@@ -189,8 +190,10 @@ export function AppHeader({ onOpenCommand }: AppHeaderProps) {
 
       <Separator orientation="vertical" className="h-5" />
 
-      {/* Right: theme + user */}
+      {/* Right: theme + notifications + user */}
       <ThemeToggle />
+
+      <NotificationBell />
 
       {/* User menu */}
       <DropdownMenu onOpenChange={(open) => open && preloadSettingsChunks()}>
@@ -270,6 +273,10 @@ function buildBreadcrumbs(
 
   if (pathname === '/my-work') {
     return [{ label: 'My work' }];
+  }
+
+  if (pathname === '/notifications') {
+    return [{ label: 'Notifications' }];
   }
 
   // Observability is a top-level page, not a child of Spaces

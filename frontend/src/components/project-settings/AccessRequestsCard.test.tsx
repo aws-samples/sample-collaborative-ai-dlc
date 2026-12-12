@@ -50,6 +50,45 @@ describe('AccessRequestsCard', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('says that no request is waiting when asked to, once the requests are known', async () => {
+    let answer = (_requests: unknown[]) => {};
+    service.listAccessRequests.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const { container } = render(
+      <AccessRequestsCard projectId="p1" onApproved={onApproved} emptyNotice />,
+    );
+    expect(container).toBeEmptyDOMElement();
+
+    await act(async () => answer([]));
+
+    expect(screen.getByRole('status')).toHaveTextContent('No access request is waiting');
+  });
+
+  it('does not say that no request is waiting when the requests could not be read', async () => {
+    service.listAccessRequests.mockRejectedValueOnce(new Error('Forbidden'));
+    await act(async () => {
+      render(<AccessRequestsCard projectId="p1" onApproved={onApproved} emptyNotice />);
+    });
+
+    expect(screen.queryByText('No access request is waiting')).not.toBeInTheDocument();
+  });
+
+  it('replaces the notice by the requests, and shows it again after the last one is decided', async () => {
+    service.listAccessRequests.mockResolvedValueOnce([
+      { userId: 'u1', email: 'asker@example.com', message: '', createdAt: '2026-11-27T10:00:00Z' },
+    ]);
+    render(<AccessRequestsCard projectId="p1" onApproved={onApproved} emptyNotice />);
+    expect(await screen.findByText('asker@example.com')).toBeInTheDocument();
+    expect(screen.queryByText('No access request is waiting')).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Decline asker@example.com' }));
+
+    expect(await screen.findByText('No access request is waiting')).toBeInTheDocument();
+  });
+
   it('approves as Member by default and reloads the members', async () => {
     render(<AccessRequestsCard projectId="p1" onApproved={onApproved} />);
     expect(await screen.findByText('I build the card API')).toBeInTheDocument();

@@ -1,0 +1,430 @@
+// The notification service of a signed-in person (notifications.js) against
+// DynamoDB Local: the store and its table are the real ones. Time is an
+// injected clock; no test waits.
+import { randomUUID } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createNotificationStore } from '../../shared/notification-store.js';
+import {
+  cleanup,
+  countingClient,
+  createNotificationTable,
+  getRawItem,
+  requireDynamoDbLocal,
+} from '../../shared/test/helpers/notification-table.js';
+import { handler } from '../index.js';
+import { createNotificationService } from '../notifications.js';
+
+const T0 = 1_800_000_000_123;
+const BASE = '/users/me/notifications';
+const AUTHOR = 'Ada Lovelace';
+const EXCERPT = 'the text of the message that nobody may log';
+const ENTRY_FIELDS = [
+  'createdAt',
+  'display',
+  'eventType',
+  'intentId',
+  'notificationId',
+  'projectId',
+  'target',
+];
+
+let tableName;
+
+beforeAll(async () => {
+  requireDynamoDbLocal();
+  tableName = await createNotificationTable();
+});
+afterAll(cleanup);
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+const person = () => `sub-${randomUUID()}`;
+
+const setup = (now = T0, options = {}) => {
+  const client = countingClient(options);
+  const time = { now };
+  const logger = { error: vi.fn() };
+  const store = createNotificationStore({ ddb: client, tableName, clock: () => time.now });
+  return { client, time, logger, store, service: createNotificationService({ store, logger }) };
+};
+
+// One unread mention of the person, created at `createdAt`.
+const seed = async (userId, createdAt = T0) => {
+  const { notification } = await setup(createdAt).store.createNotification({
+    recipientKey: `user#${userId}`,
+    sourceEventId: `discussion.mention:disc-1:${randomUUID()}`,
+    eventType: 'discussion.mention',
+    projectId: 'space-1',
+    intentId: 'intent-1',
+    target: { discussionId: 'disc-1', messageId: 'dm-1' },
+    display: { authorName: AUTHOR, excerpt: EXCERPT },
+  });
+  return notification;
+};
+
+const respond = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
+
+const call = async (service, userId, httpMethod, path, extra = {}) => {
+  const answer = await service(
+    { httpMethod, path, queryStringParameters: null, body: null, ...extra },
+    respond,
+    userId,
+  );
+  return { status: answer.statusCode, body: JSON.parse(answer.body) };
+};
+
+const entryOf = ({
+  notificationId,
+  eventType,
+  projectId,
+  intentId,
+  target,
+  display,
+  createdAt,
+}) => ({
+  notificationId,
+  eventType,
+  projectId,
+  intentId,
+  target,
+  display,
+  createdAt,
+});
+
+describe('notification service: list', () => {
+  it('returns 20 entries by default, newest first, and the following page for the cursor', async () => {
+    const me = person();
+    const records = [];
+    for (let index = 0; index < 23; index += 1) records.push(await seed(me, T0 + index));
+    await seed(person());
+    const newestFirst = records.toReversed().map(entryOf);
+    const { service } = setup(T0 + 100);
+
+    const first = await call(service, me, 'GET', BASE);
+
+    expect(first.status).toBe(200);
+    expect(first.body.notifications).toEqual(newestFirst.slice(0, 20));
+    expect(first.body.cursor).toEqual(expect.any(String));
+
+    const second = await call(service, me, 'GET', BASE, {
+      queryStringParameters: { cursor: first.body.cursor },
+    });
+
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual({ notifications: newestFirst.slice(20) });
+  });
+
+  it('returns at most the page size that is given', async () => {
+    const me = person();
+    for (let index = 0; index < 3; index += 1) await seed(me, T0 + index);
+
+    const { status, body } = await call(setup().service, me, 'GET', BASE, {
+      queryStringParameters: { pageSize: '2' },
+    });
+
+    expect(status).toBe(200);
+    expect(body.notifications).toHaveLength(2);
+    expect(body.cursor).toEqual(expect.any(String));
+  });
+
+  it('returns the fields of an entry and no other stored field', async () => {
+    const me = person();
+    const record = await seed(me);
+    await setup(T0 + 5).store.recordNotificationDelivery({
+      ...record,
+      channel: 'mail',
+      outcome: { status: 'sent' },
+    });
+    const { service } = setup(T0 + 10);
+
+    const unread = await call(service, me, 'GET', BASE);
+    const marked = await call(service, me, 'POST', `${BASE}/${record.notificationId}/read`);
+    const read = await call(service, me, 'GET', BASE);
+
+    expect(Object.keys(unread.body.notifications[0]).toSorted()).toEqual(ENTRY_FIELDS);
+    expect(Object.keys(marked.body).toSorted()).toEqual([...ENTRY_FIELDS, 'readAt'].toSorted());
+    expect(read.body.notifications).toEqual([{ ...entryOf(record), readAt: T0 + 10 }]);
+  });
+
+  it('returns no entry of another person and none that has expired', async () => {
+    const me = person();
+    const other = person();
+    await seed(other);
+    await seed(me, T0);
+    const { service } = setup(T0 + 31 * 86_400_000);
+
+    expect((await call(service, me, 'GET', BASE)).body).toEqual({ notifications: [] });
+    expect((await call(service, me, 'GET', `${BASE}/unread-count`)).body).toEqual({
+      unreadCount: 0,
+    });
+  });
+});
+
+describe('notification service: unread count and read state', () => {
+  it('counts the unread notifications of the caller only', async () => {
+    const me = person();
+    const other = person();
+    await seed(me, T0);
+    await seed(me, T0 + 1);
+    await seed(other);
+
+    const { status, body } = await call(setup().service, me, 'GET', `${BASE}/unread-count`);
+
+    expect(status).toBe(200);
+    expect(body).toEqual({ unreadCount: 2 });
+  });
+
+  it('marks one notification read, answers it, and keeps the first read time when repeated', async () => {
+    const me = person();
+    const record = await seed(me);
+    const untouched = await seed(me, T0 + 1);
+    const path = `${BASE}/${record.notificationId}/read`;
+
+    const first = await call(setup(T0 + 50).service, me, 'POST', path);
+    const again = await call(setup(T0 + 900).service, me, 'POST', path);
+
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ ...entryOf(record), readAt: T0 + 50 });
+    expect(again).toEqual(first);
+    expect(await getRawItem(tableName, untouched)).toMatchObject({ unreadCreatedAt: T0 + 1 });
+    expect((await call(setup().service, me, 'GET', `${BASE}/unread-count`)).body).toEqual({
+      unreadCount: 1,
+    });
+  });
+
+  it('answers 404 for the notification of another person, as for one that does not exist, and changes nothing', async () => {
+    const me = person();
+    const other = person();
+    const foreign = await seed(other);
+    const { service } = setup(T0 + 50);
+
+    const denied = await call(service, me, 'POST', `${BASE}/${foreign.notificationId}/read`);
+    const unknown = await call(service, me, 'POST', `${BASE}/never-issued/read`);
+
+    expect(denied).toEqual({ status: 404, body: { error: 'Notification not found' } });
+    expect(unknown).toEqual(denied);
+    expect(await getRawItem(tableName, foreign)).toEqual({ ...foreign, unreadCreatedAt: T0 });
+  });
+
+  it('marks every unread notification of the caller, and of nobody else', async () => {
+    const me = person();
+    const other = person();
+    const mine = [await seed(me, T0), await seed(me, T0 + 1), await seed(me, T0 + 2)];
+    const foreign = await seed(other);
+    const { service } = setup(T0 + 50);
+
+    const first = await call(service, me, 'POST', `${BASE}/read-all`);
+    const again = await call(service, me, 'POST', `${BASE}/read-all`);
+
+    expect(first).toEqual({ status: 200, body: { marked: 3 } });
+    expect(again).toEqual({ status: 200, body: { marked: 0 } });
+    for (const record of mine) {
+      expect(await getRawItem(tableName, record)).toEqual({ ...record, readAt: T0 + 50 });
+    }
+    expect(await getRawItem(tableName, foreign)).toEqual({ ...foreign, unreadCreatedAt: T0 });
+  });
+
+  it('takes the person from the identity only: a field that names another person is ignored', async () => {
+    const me = person();
+    const other = person();
+    const mine = await seed(me);
+    const foreign = await seed(other);
+    const naming = {
+      queryStringParameters: { userId: other, recipientKey: `user#${other}` },
+      pathParameters: { userId: other },
+      body: JSON.stringify({ userId: other, recipientKey: `user#${other}` }),
+    };
+    const { service } = setup(T0 + 50);
+
+    const listed = await call(service, me, 'GET', BASE, naming);
+    const counted = await call(service, me, 'GET', `${BASE}/unread-count`, naming);
+    const marked = await call(service, me, 'POST', `${BASE}/read-all`, naming);
+
+    expect(listed.body.notifications).toEqual([entryOf(mine)]);
+    expect(counted.body).toEqual({ unreadCount: 1 });
+    expect(marked.body).toEqual({ marked: 1 });
+    expect(await getRawItem(tableName, foreign)).toEqual({ ...foreign, unreadCreatedAt: T0 });
+  });
+});
+
+describe('notification service: refused requests', () => {
+  it.each([
+    ['a page size of 0', { pageSize: '0' }, 'pageSize', 'out_of_range'],
+    ['a page size of 101', { pageSize: '101' }, 'pageSize', 'out_of_range'],
+    ['a negative page size', { pageSize: '-1' }, 'pageSize', 'out_of_range'],
+    ['a page size with a fraction', { pageSize: '1.5' }, 'pageSize', 'not_integer'],
+    ['a page size that is no number', { pageSize: 'abc' }, 'pageSize', 'not_integer'],
+    ['an empty page size', { pageSize: '' }, 'pageSize', 'not_integer'],
+    ['a cursor that cannot be read', { cursor: 'not a cursor' }, 'cursor', 'invalid'],
+    ['an empty cursor', { cursor: '' }, 'cursor', 'invalid'],
+  ])(
+    'answers 400 with a structured error for %s and sends no request',
+    async (_, queryStringParameters, field, reason) => {
+      const me = person();
+      await seed(me);
+      const { service, client, logger } = setup();
+
+      const answer = await call(service, me, 'GET', BASE, { queryStringParameters });
+
+      expect(answer).toEqual({
+        status: 400,
+        body: { error: 'Invalid notification request', field, reason },
+      });
+      expect(client.requests).toEqual([]);
+      expect(logger.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['not an id', 'a.b', 'x'.repeat(129), '%2e%2e'])(
+    'answers 400 for the malformed notification ID %s and changes nothing',
+    async (notificationId) => {
+      const me = person();
+      const record = await seed(me);
+      const { service, client } = setup(T0 + 50);
+
+      const answer = await call(service, me, 'POST', `${BASE}/${notificationId}/read`);
+
+      expect(answer).toEqual({
+        status: 400,
+        body: { error: 'Invalid notification request', field: 'notificationId', reason: 'invalid' },
+      });
+      expect(client.requests).toEqual([]);
+      expect(await getRawItem(tableName, record)).toEqual({ ...record, unreadCreatedAt: T0 });
+    },
+  );
+
+  it.each([
+    ['DELETE', BASE],
+    ['POST', BASE],
+    ['POST', `${BASE}/unread-count`],
+    ['GET', `${BASE}/read-all`],
+    ['GET', `${BASE}/some-id/read`],
+    ['PUT', `${BASE}/some-id/read`],
+  ])('answers 405 for %s %s and sends no request', async (httpMethod, path) => {
+    const { service, client } = setup();
+
+    const answer = await call(service, person(), httpMethod, path);
+
+    expect(answer).toEqual({ status: 405, body: { error: 'Method not allowed' } });
+    expect(client.requests).toEqual([]);
+  });
+
+  it.each([`${BASE}/some-id`, `${BASE}/some-id/unread`, `${BASE}/a/b/read`, '/users'])(
+    'answers 404 for the path %s, which is no route of the service',
+    async (path) => {
+      const { service, client } = setup();
+
+      expect(await call(service, person(), 'GET', path)).toEqual({
+        status: 404,
+        body: { error: 'Not found' },
+      });
+      expect(client.requests).toEqual([]);
+    },
+  );
+});
+
+describe('notification service: failures and logs', () => {
+  it.each([
+    ['GET', BASE, 'QueryCommand', 'list'],
+    ['GET', `${BASE}/unread-count`, 'QueryCommand', 'countUnread'],
+    ['POST', `${BASE}/read-all`, 'QueryCommand', 'markAllRead'],
+    ['POST', `${BASE}/ID/read`, 'UpdateCommand', 'markRead'],
+  ])(
+    'answers 500 without a detail when %s %s cannot reach the store, and logs no text, excerpt, name or person',
+    async (httpMethod, path, failing, operation) => {
+      const me = person();
+      const record = await seed(me);
+      const { service, logger } = setup(T0 + 50, { failing: [failing] });
+
+      const answer = await call(service, me, httpMethod, path.replace('ID', record.notificationId));
+
+      expect(answer).toEqual({ status: 500, body: { error: 'Internal server error' } });
+      expect(logger.error).toHaveBeenCalledExactlyOnceWith('Notification request failed', {
+        operation,
+        code: 'NOTIFICATION_STORE_STORAGE_FAILURE',
+        cause: 'Error',
+      });
+      const logged = JSON.stringify(logger.error.mock.calls);
+      for (const secret of [AUTHOR, EXCERPT, me, record.notificationId]) {
+        expect(logged).not.toContain(secret);
+      }
+    },
+  );
+
+  it('writes no log line for a request that succeeds or is refused', async () => {
+    const me = person();
+    const record = await seed(me);
+    const { service, logger } = setup(T0 + 50);
+
+    await call(service, me, 'GET', BASE);
+    await call(service, me, 'GET', `${BASE}/unread-count`);
+    await call(service, me, 'POST', `${BASE}/${record.notificationId}/read`);
+    await call(service, me, 'POST', `${BASE}/never-issued/read`);
+    await call(service, me, 'POST', `${BASE}/read-all`);
+
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+});
+
+describe('notification routes of the cognito-users handler', () => {
+  const event = (httpMethod, path, sub) => ({
+    httpMethod,
+    path,
+    headers: { origin: 'https://app.example.com' },
+    pathParameters: null,
+    queryStringParameters: null,
+    requestContext: { authorizer: sub ? { claims: { sub } } : {} },
+    body: null,
+  });
+
+  it.each([
+    ['GET', BASE],
+    ['GET', `${BASE}/unread-count`],
+    ['POST', `${BASE}/some-id/read`],
+    ['POST', `${BASE}/read-all`],
+  ])('refuses %s %s without an authenticated identity with 401', async (httpMethod, path) => {
+    vi.stubEnv('NOTIFICATION_STORE_TABLE', tableName);
+
+    const answer = await handler(event(httpMethod, path, undefined));
+
+    expect(answer.statusCode).toBe(401);
+    expect(JSON.parse(answer.body)).toEqual({ error: 'Unauthorized' });
+  });
+
+  it('answers 500 when the table of the store is not configured', async () => {
+    vi.stubEnv('NOTIFICATION_STORE_TABLE', '');
+
+    const answer = await handler(event('GET', `${BASE}/unread-count`, person()));
+
+    expect(answer.statusCode).toBe(500);
+    expect(JSON.parse(answer.body)).toEqual({ error: 'Notification store not configured' });
+  });
+
+  it('serves the caller from the configured table, with POST among the allowed methods', async () => {
+    const me = person();
+    const other = person();
+    const mine = await seed(me);
+    const foreign = await seed(other);
+    vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://app.example.com');
+    vi.stubEnv('NOTIFICATION_STORE_TABLE', tableName);
+    vi.stubEnv('AWS_ENDPOINT_URL_DYNAMODB', process.env.DYNAMODB_LOCAL_ENDPOINT);
+    vi.stubEnv('COGNITO_USER_POOL_ID', '');
+
+    const counted = await handler(event('GET', `${BASE}/unread-count`, me));
+    const listed = await handler(event('GET', BASE, me));
+    const denied = await handler(event('POST', `${BASE}/${foreign.notificationId}/read`, me));
+    const marked = await handler(event('POST', `${BASE}/${mine.notificationId}/read`, me));
+
+    expect(counted.statusCode).toBe(200);
+    expect(counted.headers['Access-Control-Allow-Methods']).toBe('GET,POST,PUT,DELETE,OPTIONS');
+    expect(counted.headers['Access-Control-Allow-Origin']).toBe('https://app.example.com');
+    expect(JSON.parse(counted.body)).toEqual({ unreadCount: 1 });
+    expect(JSON.parse(listed.body)).toEqual({ notifications: [entryOf(mine)] });
+    expect(denied.statusCode).toBe(404);
+    expect(marked.statusCode).toBe(200);
+    expect(JSON.parse(marked.body)).toMatchObject({ notificationId: mine.notificationId });
+    expect(JSON.parse(marked.body).readAt).toEqual(expect.any(Number));
+    expect(await getRawItem(tableName, foreign)).toEqual({ ...foreign, unreadCreatedAt: T0 });
+  });
+});

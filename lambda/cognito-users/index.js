@@ -16,6 +16,10 @@
 //   PUT /admin/sso-mappings/{providerId}   body: { roleMappings: { roleId: [values] } }
 //     Platform-admin only — saves the mapping and its audit entry in one
 //     transaction. The next role calculation uses it without a deployment.
+//   GET /users/me/notifications, GET /users/me/notifications/unread-count,
+//   POST /users/me/notifications/{notificationId}/read,
+//   POST /users/me/notifications/read-all
+//     Any authenticated user — their own notifications (notifications.js).
 //
 // Group membership rides on the ID token, so a change takes effect when the
 // affected user's token refreshes (typically at next sign-in).
@@ -36,11 +40,14 @@ import { membershipStore } from '../shared/space-membership.js';
 import { createUserDeletionService } from '../shared/user-deletion.js';
 import { deletionDdb, openUserDeletionGraph } from '../shared/user-deletion-clients.js';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { createNotificationService, isNotificationRoute } from './notifications.js';
 
 const client = new CognitoIdentityProviderClient({});
 const deletionClient = new CognitoIdentityProviderClient({ maxAttempts: 1 });
 
 const logger = new Logger({ persistentKeys: { component: 'cognito-users' } });
+
+const notificationService = createNotificationService({ logger });
 
 const attrsToMap = (attributes = []) => {
   const attrs = {};
@@ -287,7 +294,7 @@ const updatePlatformAdmin = async (event, response, userPoolId, claims) => {
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
   logSafeEventIfEnabled(logger, event);
-  const response = buildResponse(event, { methods: 'GET,PUT,DELETE,OPTIONS' });
+  const response = buildResponse(event, { methods: 'GET,POST,PUT,DELETE,OPTIONS' });
   if (event.httpMethod === 'OPTIONS') {
     return response(200, {});
   }
@@ -296,6 +303,10 @@ export const handler = async (event, context) => {
   const requestingUserId = claims.sub;
   if (!requestingUserId) {
     return response(401, { error: 'Unauthorized' });
+  }
+
+  if (isNotificationRoute(event.path)) {
+    return notificationService(event, response, requestingUserId);
   }
 
   const userPoolId = process.env.COGNITO_USER_POOL_ID;
