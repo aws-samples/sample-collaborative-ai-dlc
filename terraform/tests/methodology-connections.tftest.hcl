@@ -39,6 +39,8 @@ variables {
   agent_credential_grant_secret_param_name = "test"
   discussion_locks_table_name              = "test"
   discussion_locks_table_arn               = "test"
+  notification_store_table_name            = "test"
+  notification_store_table_arn             = "test"
   discussion_read_state_table_name         = "test"
   discussion_read_state_table_arn          = "test"
   connections_table_name                   = "test"

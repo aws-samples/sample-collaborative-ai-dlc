@@ -326,12 +326,15 @@ resource "aws_dynamodb_table" "agent_outputs" {
   tags = var.tags
 }
 
-# Discussions feature: one table, three record kinds —
+# Discussions feature: one table, four record kinds —
 # assist locks (`assist:{discussionId}`), creation guards
-# (`create:{sprintId}:{entityType}:{entityId}`), and stateful message guards
-# (`msg:{discussionId}:{messageId}`, pending|complete). All access is via
+# (`create:{sprintId}:{entityType}:{entityId}`), stateful message guards
+# (`msg:{discussionId}:{messageId}`, pending|complete), and the markers of
+# messages whose notification records are not written yet
+# (`notify:{discussionId}:{messageId}`). All access is via
 # conditional writes with in-condition expiry checks — lazy TTL deletion is
-# never trusted.
+# never trusted. A marker has no expiry: it is deleted when its records are
+# written.
 resource "aws_dynamodb_table" "discussion_locks" {
   name           = "${var.project_name}-discussion-locks-${var.environment}"
   billing_mode   = local.billing_mode
@@ -342,6 +345,35 @@ resource "aws_dynamodb_table" "discussion_locks" {
   attribute {
     name = "lockId"
     type = "S"
+  }
+
+  attribute {
+    name = "pendingNotification"
+    type = "S"
+  }
+
+  attribute {
+    name = "dueAt"
+    type = "N"
+  }
+
+  # The markers by the time they are due, for the recovery pass. Only a marker
+  # has these two attributes, so the index holds nothing else. The names are
+  # the ones lambda/discussions/constants.js exports.
+  global_secondary_index {
+    name            = "pending-notifications"
+    projection_type = "ALL"
+    read_capacity   = local.read_capacity
+    write_capacity  = local.write_capacity
+
+    key_schema {
+      attribute_name = "pendingNotification"
+      key_type       = "HASH"
+    }
+    key_schema {
+      attribute_name = "dueAt"
+      key_type       = "RANGE"
+    }
   }
 
   ttl {

@@ -2996,6 +2996,20 @@ resource "aws_iam_role_policy" "discussions" {
         Resource = ["${var.discussion_read_state_table_arn}", "${var.connections_table_arn}/index/*"]
       },
       {
+        # Notification records of discussion messages: a conditional write, and
+        # a read of the stored record when the write is refused. Nothing else of
+        # the notification store is open to this function.
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem"]
+        Resource = var.notification_store_table_arn
+      },
+      {
+        # The recovery pass reads the markers that are due.
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query"]
+        Resource = "${var.discussion_locks_table_arn}/index/pending-notifications"
+      },
+      {
         Effect   = "Allow"
         Action   = ["execute-api:ManageConnections"]
         Resource = "${var.websocket_execution_arn}/*"
@@ -3134,6 +3148,7 @@ module "discussions_lambda" {
     REALTIME_SECRET_PARAM               = var.realtime_doc_secret_param_name
     LOCKS_TABLE                         = var.discussion_locks_table_name
     READ_STATE_TABLE                    = var.discussion_read_state_table_name
+    NOTIFICATION_STORE_TABLE            = var.notification_store_table_name
     ARTIFACTS_BUCKET                    = var.artifacts_bucket_name
     V2_PROCESS_TABLE                    = var.v2_executions_table_name
     CONNECTIONS_TABLE                   = var.connections_table_name
@@ -3207,6 +3222,57 @@ resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
   statistic           = "Sum"
   period              = 900
   evaluation_periods  = 2
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+}
+
+# Notification records of discussion messages that the post request did not
+# write (lambda/discussions/notifications.js) are written by this pass. A pass
+# that fails is not retried: the next one starts a minute later.
+resource "aws_cloudwatch_event_rule" "discussion_notification_recovery" {
+  name                = "${var.project_name}-discussion-notifications-${var.environment}"
+  schedule_expression = "rate(1 minute)"
+}
+
+resource "aws_cloudwatch_event_target" "discussion_notification_recovery" {
+  rule  = aws_cloudwatch_event_rule.discussion_notification_recovery.name
+  arn   = module.discussions_lambda.lambda_function_arn
+  input = jsonencode({ source = "discussion-notification-recovery" })
+  retry_policy {
+    maximum_event_age_in_seconds = 60
+    maximum_retry_attempts       = 0
+  }
+}
+
+resource "aws_lambda_permission" "discussion_notification_recovery" {
+  statement_id  = "AllowDiscussionNotificationRecovery"
+  action        = "lambda:InvokeFunction"
+  function_name = module.discussions_lambda.lambda_function_name
+  principal     = "events.${local.dns_suffix}"
+  source_arn    = aws_cloudwatch_event_rule.discussion_notification_recovery.arn
+}
+
+resource "aws_cloudwatch_log_metric_filter" "discussion_notification_recovery_completed" {
+  name           = "DiscussionNotificationRecoveryCompleted"
+  log_group_name = module.discussions_lambda.lambda_cloudwatch_log_group_name
+  pattern        = "{ $.event = \"DiscussionNotificationRecoveryCompleted\" }"
+  metric_transformation {
+    name      = "Completed"
+    namespace = "${var.project_name}/DiscussionNotificationRecovery/${var.environment}"
+    value     = "1"
+    unit      = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "discussion_notification_recovery_missed" {
+  alarm_name          = "${var.project_name}-discussion-notifications-missed-${var.environment}"
+  alarm_description   = "No completed discussion notification recovery pass for 15 minutes: missing mention and reply records are not being written. Check the scheduled target and the discussions Lambda logs for DiscussionNotificationRecoveryFailed."
+  namespace           = "${var.project_name}/DiscussionNotificationRecovery/${var.environment}"
+  metric_name         = "Completed"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 3
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"

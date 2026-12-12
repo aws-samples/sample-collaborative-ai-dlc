@@ -632,15 +632,17 @@ installation ordering, legacy Admin conversion, pagination, and recovery.
 
 The notification store keeps one durable notification per source event and
 recipient on its own table, `<project>-notification-store-<environment>`. It is
-a library in `lambda/shared/`. Nothing calls it yet: no route, producer or user
-interface uses it. The older `notifications` table (`userId`, `timestamp`) is
-left as it is; the store does not use it.
+a library in `lambda/shared/`. Its first producer is the discussions service,
+which stores the mentions and replies of intent discussions (see
+[Discussion notification records](#discussion-notification-records)). No route
+or user interface reads the store yet. The older `notifications` table
+(`userId`, `timestamp`) is left as it is; the store does not use it.
 
 | Module                         | Responsibility                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `notification-store-record.js` | Record model: validation, recipient key, notification ID, expiry, and the key and index names of the table. No storage access. |
 | `notification-store-inputs.js` | Input checks of the listing and of the updates (page size, cursor, channel, delivery outcome). No storage access.              |
-| `notification-store.js`        | The six operations below.                                                                                                      |
+| `notification-store.js`        | The seven operations below.                                                                                                    |
 
 The store is separate from the outbound event feed of `notification-events.js`:
 neither side imports the other. The store writes no log line; a caller that logs
@@ -673,6 +675,7 @@ notifications to channels records its outcomes.
 | Operation                                                                        | Requests                                           | For       |
 | -------------------------------------------------------------------------------- | -------------------------------------------------- | --------- |
 | `createNotification(request)`                                                    | one conditional write; a replay adds one read      | producers |
+| `putLatestNotification(request)`                                                 | one conditional write; a refused one adds one read | producers |
 | `getNotification({ recipientKey, notificationId })`                              | one read                                           | all       |
 | `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                       | inbox     |
 | `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                | inbox     |
@@ -686,7 +689,10 @@ The table has a stream that carries the new content of every changed item
 (`NEW_IMAGE`); it has no consumer yet. A consumer that delivers new
 notifications to their channels acts on `INSERT` records only. A read update and
 a delivery update arrive as `MODIFY`, and a deletion by time to live as
-`REMOVE`.
+`REMOVE`. A record that `putLatestNotification` replaces also arrives as
+`MODIFY`: its new image has another `occurrenceId` than the old one, no `readAt`
+and an empty `delivery`. A consumer that must deliver each newer occurrence has
+to act on those records as well.
 
 | Attribute                        | Meaning                                                                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -701,9 +707,44 @@ a delivery update arrive as `MODIFY`, and a deletion by time to live as
 | `delivery`                       | Delivery state per channel. Empty when the record is created.                                                                                         |
 | `readAt`                         | Epoch milliseconds of the read update. Absent means unread.                                                                                           |
 | `unreadCreatedAt`                | The creation time, present only while the record is unread. It places the record in the unread index and is not part of the record a caller receives. |
+| `occurrenceId`                   | Only on a record written by `putLatestNotification`: the ID of the occurrence the record shows.                                                       |
 
 A mention, for example, is created with `projectId`, `intentId` and
 `target = { discussionId, messageId }`.
+
+### Latest occurrence of a source event
+
+`createNotification` stores an event once and never changes it. Some events
+repeat for the same recipient and only the latest one matters: the replies in
+one discussion thread. `putLatestNotification(request)` keeps one record for
+such a source event and lets a newer occurrence replace it.
+
+The request holds the fields of a create request and two more, both required:
+
+- `occurredAt`: the time of the occurrence in epoch milliseconds.
+- `occurrenceId`: the ID of the occurrence (for a reply, the message ID), text
+  of at most 256 bytes.
+
+The notification ID is derived as for a create, so the record keeps its ID
+through every replacement. A newer occurrence replaces the whole record: it
+holds the new content, is **unread again**, has no delivery outcome, takes
+`occurredAt` as its `createdAt` and starts its retention period there. This is
+the only way a read notification becomes unread; no operation changes the read
+state of a record on its own.
+
+The write is one conditional `PutItem`. It is refused, and changes nothing,
+when the stored record shows the same occurrence (a replay) or a newer one.
+Occurrences are ordered by `occurredAt` and, at the same time, by
+`occurrenceId`, so the stored record does not depend on the order in which the
+writes arrive. An expired record that time to live has not deleted yet is
+replaced; an occurrence whose own retention period is already over is not
+written.
+
+The call resolves to `{ stored: true, notification }` when the record was
+written and to `{ stored: false, notification }` when it was not, where
+`notification` is the stored record or `null` when there is none. A source
+event is written by one of the two operations only: a record made by
+`createNotification` has no `occurrenceId` and is not meant to be replaced.
 
 ### Notification ID and source event ID
 
@@ -773,7 +814,9 @@ are both kept. No update changes an ID, `createdAt`, `expiresAt`, `ttl`,
 call as `readAt`, once, and removes `unreadCreatedAt`, which takes the record
 out of the unread index. A notification that is already read is returned as it
 is, with its first `readAt`; this also holds when several calls arrive at the
-same time. There is no operation that makes a notification unread.
+same time. No update makes a notification unread; a record of
+`putLatestNotification` is unread again only when a newer occurrence replaces
+it.
 
 `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })`
 stores the outcome of one delivery attempt in `delivery.<channel>`:
@@ -834,14 +877,81 @@ store table. Such records can hold names and excerpts in their display content.
 They stay under the personal recipient key of that user and remain stored at
 most 90 days after their creation plus the delay of time-to-live deletion.
 
+### Discussion notification records
+
+The discussions service (`lambda/discussions/notifications.js`) stores a record
+for each saved message of an intent discussion. Sprint-scoped (v1) threads are
+read-only and give none. The records do not depend on who is connected.
+
+| Record  | Stored with             | Source event ID                                 | Recipients                                                                                                             |
+| ------- | ----------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| mention | `createNotification`    | `discussion.mention:<discussionId>:<messageId>` | Every member of the space the message mentions, except its author.                                                     |
+| reply   | `putLatestNotification` | `discussion.reply:<discussionId>`               | Every member of the space who is not the author and is not mentioned in the message: one record per member and thread. |
+
+- The event type is `discussion.mention` or `discussion.reply`. Message IDs are
+  unique within a discussion only, so both source event IDs name the
+  discussion.
+- A mention record belongs to one message and is never changed by a later
+  message. The reply record of a member always shows the latest reply of the
+  thread that did not mention that member; a newer reply makes it unread again.
+- A completed Quorum answer is a reply for every member of the space, the
+  member who asked included. Its time is the time the answer was completed. A
+  failed answer gives no record.
+- Members are the members of the space when the records are written. A mention
+  of the author, of somebody who is not a member, or a repeated mention adds
+  nothing.
+- Each record has `projectId`, `intentId`,
+  `target = { discussionId, messageId, entityType, entityId }` and
+  `display = { authorName, excerpt }`. The excerpt follows the rule of the
+  mention toast: the text up to 140 characters, then `…`; the file names when
+  the message has no text. A redacted message gives a record without an
+  excerpt.
+
+**Durability.** Before a message is written, the service puts a marker in the
+discussion locks table (`lockId = notify:<discussionId>:<messageId>`, no
+expiry). When the marker cannot be written, the post fails and no message is
+saved. After the message is saved and broadcast, the same request writes the
+records, for at most 5 seconds, and deletes the marker. The post answers as
+before whatever happens to the records.
+
+A marker that is still there (the request crashed, a write failed, the time ran
+out) is settled by the recovery pass. EventBridge invokes the discussions
+function every minute with `{ "source": "discussion-notification-recovery" }`.
+The pass queries the index `pending-notifications` of the locks table
+(`pendingNotification`, `dueAt`) for the markers that are due, reads each
+message and the members again, writes the records and deletes the marker. A
+marker is due 120 seconds after it was put. After a pass that could not finish
+it, it is due again after 30 seconds, doubling up to 15 minutes. Writing the
+records again is safe: a mention is created once, and a reply record is
+replaced by a newer reply only.
+
+A Quorum answer is completed outside the discussions service, so its records
+are always written by the recovery pass: at the first pass after the answer is
+complete and its marker is due. The marker of an answer that is still running
+an hour after it was put is deleted with the warning
+`DiscussionNotificationAnswerAbandoned`.
+
+A message that is gone when the records are written gives none, and its marker
+is deleted. Messages saved before the feature was deployed have no marker and
+get no record.
+
+**Operations.** Each completed pass logs `DiscussionNotificationRecoveryCompleted`
+with the counts `due`, `cleared` and `rearmed`. An alarm reports 15 minutes
+without a completed pass. A failed write logs `DiscussionNotificationWriteFailed`
+and a failed pass `DiscussionNotificationRecoveryFailed`. No log line of the
+service holds message text, an excerpt or a name. Without
+`NOTIFICATION_STORE_TABLE` the service puts no marker and stores no record.
+
 ### Permissions
 
-No Lambda has the table name (`NOTIFICATION_STORE_TABLE`) or a permission on the
-table yet; both come with the first caller. A caller needs:
+The discussions function is the only Lambda with the table name
+(`NOTIFICATION_STORE_TABLE`) and a permission on the table: `dynamodb:PutItem`
+and `dynamodb:GetItem`, for create and put latest. It cannot update, delete,
+query or scan the store. A further caller needs:
 
 | Operation          | Actions                                                          |
 | ------------------ | ---------------------------------------------------------------- |
-| create             | `dynamodb:PutItem`, `dynamodb:GetItem` on the table              |
+| create, put latest | `dynamodb:PutItem`, `dynamodb:GetItem` on the table              |
 | get                | `dynamodb:GetItem` on the table                                  |
 | list, count unread | `dynamodb:Query` on the indexes of the table (`<table>/index/*`) |
 | mark read          | `dynamodb:UpdateItem`, `dynamodb:GetItem` on the table           |

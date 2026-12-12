@@ -350,6 +350,16 @@ variable "discussion_locks_table_arn" {
   type        = string
 }
 
+variable "notification_store_table_name" {
+  description = "DynamoDB table name of the notification store, where the discussions Lambda writes mention and reply records"
+  type        = string
+}
+
+variable "notification_store_table_arn" {
+  description = "DynamoDB table ARN of the notification store"
+  type        = string
+}
+
 variable "discussion_read_state_table_name" {
   description = "DynamoDB table name for per-user discussion read cursors"
   type        = string

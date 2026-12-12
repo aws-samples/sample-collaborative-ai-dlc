@@ -18,6 +18,10 @@ import { resolveScope } from './scope.js';
 //   …/discussions/{discussionId}/attachments   reserve, commit, cancel and read files
 //   …/discussions/{discussionId}/artifact-references  pin and read artifact versions
 //   + per-user mention notifications and author read-cursor auto-advance on append
+//   + durable notification records for intent discussions (notifications.js):
+//     a mention record per mentioned member and one reply record per member
+//     and thread, written after the append and, when that did not happen, by
+//     the scheduled recovery pass (event source `discussion-notification-recovery`)
 //
 // Durability model (server-first): REST persists to Neptune (source of truth),
 // then THIS lambda fans out the payload over the app WebSocket. Messages above
@@ -36,6 +40,7 @@ import { resolveScope } from './scope.js';
 //   data-access.js  — Neptune graph + DynamoDB reads/writes
 //   services.js     — authorization, WebSocket fan-out, secret resolution
 //   handlers.js     — one HTTP handler per route
+//   notifications.js — notification records, their markers and the recovery pass
 // This file is just the dispatcher.
 
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -61,6 +66,7 @@ import {
   markRead,
   searchDiscussions,
 } from './handlers.js';
+import { recoverPendingNotifications } from './notifications.js';
 
 // Exported for test teardown only — production reuses the connection.
 export { close };
@@ -82,6 +88,29 @@ export const handler = async (event, context) => {
       event: 'DiscussionAttachmentCleanupCompleted',
     });
     return { ok: true };
+  }
+  if (event.source === 'discussion-notification-recovery') {
+    // A failed pass is logged, not thrown: the next pass runs a minute later,
+    // and the alarm on the missing completion event reports a pass that keeps
+    // failing. The Lambda error alarm belongs to the file cleanup.
+    try {
+      const summary = await recoverPendingNotifications({
+        timeBudgetMs: context?.getRemainingTimeInMillis
+          ? Math.max(0, context.getRemainingTimeInMillis() - 10_000)
+          : 20_000,
+      });
+      logger.info('Discussion notification recovery completed', {
+        event: 'DiscussionNotificationRecoveryCompleted',
+        ...summary,
+      });
+      return { ok: true };
+    } catch (err) {
+      logger.error('Discussion notification recovery failed', {
+        event: 'DiscussionNotificationRecoveryFailed',
+        errorName: err?.name,
+      });
+      return { ok: false };
+    }
   }
   try {
     const path = event.resource || event.path || '';

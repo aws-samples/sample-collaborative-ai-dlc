@@ -58,6 +58,11 @@ arrow in the thread header returns to the thread list.
   **currently online** get an in-app notification with a jump-to-thread link.
   Offline users see the unread badge on their next visit — there is no email
   or push delivery yet.
+- Every message of an intent thread is also kept as a notification record,
+  whether or not its recipients are online: one for each mentioned member, and
+  one per member and thread that shows the latest reply, Quorum answers
+  included. Nothing in the app shows these records yet. See
+  [Discussion notification records](../concepts/data-model.md#discussion-notification-records).
 - Messages are persisted first, then delivered: even if your tab crashes right
   after sending, the message reaches everyone.
 - Quorum gives the conversation, its anchor, and the intent overview priority
