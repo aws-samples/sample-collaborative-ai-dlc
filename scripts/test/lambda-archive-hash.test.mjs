@@ -127,6 +127,24 @@ test('every Lambda that builds inside its source directory keeps .build out of t
   }
 });
 
+test('every bundled Lambda build starts from an empty output folder', () => {
+  // The build output is no longer part of the archive name, so a file left
+  // there by an earlier build would ship under an unchanged name.
+  for (const { id, block } of bundledLambdas) {
+    const builds = [...block.matchAll(/"([^"]*npm run build[^"]*)"/g)].map((match) => match[1]);
+    assert.ok(builds.length > 0, `${id} must build with npm run build`);
+    const targets = [...block.matchAll(/":zip ([^"]+)"/g)].map((match) => match[1]);
+    for (const command of builds) {
+      const outdir = command.match(/--outdir=\.\.\/\.\.\/(\S+)/)?.[1];
+      const cleaned = outdir
+        ? command.startsWith(`cd ../.. && rm -rf ${outdir} && `)
+        : command.startsWith('rm -rf .build && ');
+      assert.ok(cleaned, `${id}: "${command}" must remove its output folder first`);
+      if (outdir) assert.ok(targets.includes(outdir), `${id} must zip ${outdir}`);
+    }
+  }
+});
+
 test('no bundled Lambda command embeds an absolute path', () => {
   // Commands are part of the archive hash; an absolute path renames the
   // archive in every new checkout directory.

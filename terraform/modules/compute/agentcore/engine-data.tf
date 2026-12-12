@@ -166,7 +166,7 @@ module "engine_data_lambda" {
     {
       path = local.engine_data_dir
       commands = [
-        "cd ../.. && npm run build -w engine-data",
+        "rm -rf .build && cd ../.. && npm run build -w engine-data",
         ":zip lambda/engine-data/.build",
       ]
       patterns = ["!\\.build/.*"]
