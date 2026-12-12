@@ -113,12 +113,23 @@ for protected-resource destruction, and applies that plan without an interactive
 prompt. The frontend script uses the resulting Terraform outputs to build and
 publish the frontend.
 
-The Terraform Lambda module owns bundling and ZIP creation through its normal
-resource graph. Missing local archives are recreated on clean runners using the
-module defaults; do not set `TF_RECREATE_MISSING_LAMBDA_PACKAGE=false`. Package
-filenames may remain unknown until apply when an upstream resource is changing.
-The workflow does not prebuild archives or require these filenames to be known
-before apply. This can rebuild local packages on each clean runner.
+Terraform builds every Lambda package while it plans. For each Lambda
+workspace, `terraform/modules/lambda-package` runs
+`scripts/package-lambda.mjs`, which empties the workspace's `.build` folder,
+runs its `npm run build`, and writes `terraform/builds/<sha256>.zip`. The name
+is the sha256 of the files the zip ships: the relative path, the mode and the
+sha256 of each file, with every mode written as 0644 or 0755. A change to any
+shipped byte gives a new name, so the function is updated in the same apply.
+A build that ships the same bytes keeps the name and the function is left
+alone, whatever input changed. The name is the same on any runner. The zip
+bytes also depend on the zlib of Node.js: they were identical with Node.js
+22.22 and 24.21, and a runner whose zlib compresses differently updates each
+function once with the same code. A zip already in `terraform/builds` is
+reused only when the file list recorded next to it and its bytes still match.
+One packager at a time builds a workspace, and a packaging fails if the build
+output changes while it is read. Planning therefore needs Node.js and the root
+`node_modules` (the deployment and destroy scripts run `npm ci` first), and a
+failing build fails the plan.
 
 Current deployment scripts also own Public ECR authentication. For older release
 scripts, the workflow loads only the authentication helper from the immutable
