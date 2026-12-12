@@ -115,6 +115,29 @@ describe('notification service: list', () => {
     expect(second.body).toEqual({ notifications: newestFirst.slice(20) });
   });
 
+  it('pages 45 notifications as 20, 20 and 5, newest first, each once, and ends without a cursor', async () => {
+    const me = person();
+    const records = [];
+    for (let index = 0; index < 45; index += 1) records.push(await seed(me, T0 + index));
+    await seed(person(), T0 + 7);
+    const { service } = setup(T0 + 100);
+
+    const pages = [];
+    let cursor;
+    do {
+      const page = await call(service, me, 'GET', BASE, {
+        queryStringParameters: cursor ? { cursor } : null,
+      });
+      expect(page.status).toBe(200);
+      pages.push(page.body);
+      cursor = page.body.cursor;
+    } while (cursor && pages.length < 5);
+
+    expect(pages.map((page) => page.notifications.length)).toEqual([20, 20, 5]);
+    expect(pages.map((page) => typeof page.cursor)).toEqual(['string', 'string', 'undefined']);
+    expect(pages.flatMap((page) => page.notifications)).toEqual(records.toReversed().map(entryOf));
+  });
+
   it('returns at most the page size that is given', async () => {
     const me = person();
     for (let index = 0; index < 3; index += 1) await seed(me, T0 + index);
@@ -223,6 +246,76 @@ describe('notification service: unread count and read state', () => {
       expect(await getRawItem(tableName, record)).toEqual({ ...record, readAt: T0 + 50 });
     }
     expect(await getRawItem(tableName, foreign)).toEqual({ ...foreign, unreadCreatedAt: T0 });
+  });
+
+  it('marks 150 unread notifications in one call: the count goes from 150 to 0 and every entry is read', async () => {
+    const me = person();
+    const other = person();
+    for (let index = 0; index < 150; index += 1) await seed(me, T0 + index);
+    const foreign = await seed(other);
+    const { service } = setup(T0 + 1000);
+    const count = async (userId, from = service) =>
+      (await call(from, userId, 'GET', `${BASE}/unread-count`)).body;
+    const everyEntry = async () => {
+      const entries = [];
+      let cursor;
+      do {
+        const page = await call(service, me, 'GET', BASE, {
+          queryStringParameters: { pageSize: '100', ...(cursor ? { cursor } : {}) },
+        });
+        entries.push(...page.body.notifications);
+        cursor = page.body.cursor;
+      } while (cursor && entries.length < 300);
+      return entries;
+    };
+
+    expect(await count(me)).toEqual({ unreadCount: 150 });
+    expect((await everyEntry()).filter((entry) => entry.readAt === undefined)).toHaveLength(150);
+
+    const first = await call(service, me, 'POST', `${BASE}/read-all`);
+
+    expect(first).toEqual({ status: 200, body: { marked: 150 } });
+    expect(await count(me)).toEqual({ unreadCount: 0 });
+    const read = await everyEntry();
+    expect(read).toHaveLength(150);
+    expect(read.every((entry) => entry.readAt === T0 + 1000)).toBe(true);
+
+    // Repeating it is safe, and it reaches nobody else.
+    expect(await call(service, me, 'POST', `${BASE}/read-all`)).toEqual({
+      status: 200,
+      body: { marked: 0 },
+    });
+    expect(await count(other)).toEqual({ unreadCount: 1 });
+    expect(await getRawItem(tableName, foreign)).toEqual({ ...foreign, unreadCreatedAt: T0 });
+
+    // One that is written after the call stays unread.
+    const later = await seed(me, T0 + 2000);
+    const afterwards = setup(T0 + 3000).service;
+    expect(await count(me, afterwards)).toEqual({ unreadCount: 1 });
+    expect((await call(afterwards, me, 'GET', BASE)).body.notifications[0]).toEqual(entryOf(later));
+  });
+
+  it('keeps the read state in the store: a new service instance lists and counts what an earlier one left', async () => {
+    const me = person();
+    const written = await seed(me);
+
+    const afterSignIn = setup(T0 + 10).service;
+    expect((await call(afterSignIn, me, 'GET', `${BASE}/unread-count`)).body).toEqual({
+      unreadCount: 1,
+    });
+    expect((await call(afterSignIn, me, 'GET', BASE)).body).toEqual({
+      notifications: [entryOf(written)],
+    });
+    const marked = await call(afterSignIn, me, 'POST', `${BASE}/${written.notificationId}/read`);
+    expect(marked.status).toBe(200);
+
+    const afterReload = setup(T0 + 5000).service;
+    expect((await call(afterReload, me, 'GET', BASE)).body).toEqual({
+      notifications: [{ ...entryOf(written), readAt: T0 + 10 }],
+    });
+    expect((await call(afterReload, me, 'GET', `${BASE}/unread-count`)).body).toEqual({
+      unreadCount: 0,
+    });
   });
 
   it('takes the person from the identity only: a field that names another person is ignored', async () => {

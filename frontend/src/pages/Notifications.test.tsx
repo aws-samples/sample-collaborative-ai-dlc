@@ -90,6 +90,39 @@ describe('Notifications page', () => {
     expect(await screen.findAllByTestId('notification-entry')).toHaveLength(2);
   });
 
+  it('is usable with the keyboard: Tab reaches "Try again", an entry and its controls, and Enter activates them', async () => {
+    const user = userEvent.setup();
+    const tabTo = async (target: () => HTMLElement) => {
+      for (let press = 0; press < 10 && document.activeElement !== target(); press++) {
+        await user.tab();
+      }
+      expect(target()).toHaveFocus();
+    };
+    backend.entries = sampleNotifications(2);
+    backend.failing.add('list');
+    renderPage();
+    await screen.findByRole('heading', { level: 2, name: "Couldn't load notifications" });
+
+    backend.failing.delete('list');
+    await tabTo(() => screen.getByRole('button', { name: 'Try again' }));
+    await user.keyboard('{Enter}');
+
+    const [first, second] = await screen.findAllByTestId('notification-entry');
+    expect(backend.calls.list).toBe(2);
+    await screen.findByRole('button', { name: 'Mark all as read' });
+
+    await tabTo(() => within(first).getByRole('button', { name: /^Mark as read/ }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(within(first).getByText('Read')).toBeInTheDocument());
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.post).toHaveBeenCalledWith('/users/me/notifications/n1/read', {});
+
+    await tabTo(() => within(second).getByRole('link', { name: 'Author 2 mentioned you' }));
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post).toHaveBeenLastCalledWith('/users/me/notifications/n2/read', {});
+  });
+
   it('never says "inbox"', async () => {
     backend.entries = sampleNotifications(3);
     const { container } = renderPage();
