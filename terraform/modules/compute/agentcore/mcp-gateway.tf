@@ -219,7 +219,7 @@ module "mcp_tools_lambda" {
     {
       path = local.mcp_tools_dir
       commands = [
-        "cd ../.. && npm run build -w mcp-tools",
+        "rm -rf .build && cd ../.. && npm run build -w mcp-tools",
         ":zip lambda/mcp-tools/.build",
       ]
       patterns = ["!\\.build/.*"]
@@ -366,7 +366,7 @@ module "mcp_interceptor_lambda" {
     {
       path = local.mcp_interceptor_dir
       commands = [
-        "cd ../.. && npm run build -w mcp-interceptor",
+        "rm -rf .build && cd ../.. && npm run build -w mcp-interceptor",
         ":zip lambda/mcp-interceptor/.build",
       ]
       patterns = ["!\\.build/.*"]

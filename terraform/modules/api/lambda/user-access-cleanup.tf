@@ -65,7 +65,7 @@ module "user_access_cleanup_lambda" {
   source_path = [{
     path = "${path.module}/../../../../lambda/user-access-cleanup"
     commands = [
-      "cd ../.. && npm run build -w user-access-cleanup-lambda",
+      "rm -rf .build && cd ../.. && npm run build -w user-access-cleanup-lambda",
       ":zip lambda/user-access-cleanup/.build",
     ]
     patterns = ["!\\.build/.*"]
