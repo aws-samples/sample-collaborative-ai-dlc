@@ -24,18 +24,18 @@ git --version    # Expected output: 2.x
 
 To deploy AIDLC Collaborative to AWS, install the following additional tools. For detailed deployment instructions, see [Setup](setup.md).
 
-| Tool                                                                                                                  | Version        | Purpose                                                                               |
-| --------------------------------------------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------- |
-| [Terraform](https://developer.hashicorp.com/terraform/install)                                                        | 1.4 or later   | Infrastructure provisioning                                                           |
-| [AWS Command Line Interface (AWS CLI)](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) | v2             | AWS resource management and credential handling                                       |
-| curl                                                                                                                  | HTTPS support  | Authenticated Public ECR base-image manifest preflight                                |
-| [Docker](https://docs.docker.com/get-docker/) (default)                                                               | 20.10 or later | Lambda packaging and container builds; alternatives use the override documented below |
+| Tool                                                                                                                  | Version          | Purpose                                                                               |
+| --------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------- |
+| [Terraform](https://developer.hashicorp.com/terraform/install)                                                        | 1.4 or later     | Infrastructure provisioning                                                           |
+| [AWS Command Line Interface (AWS CLI)](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) | 2.27.53 or later | AWS resource management and credential handling                                       |
+| curl                                                                                                                  | HTTPS support    | Authenticated Public ECR base-image manifest preflight                                |
+| [Docker](https://docs.docker.com/get-docker/) (default)                                                               | 20.10 or later   | Lambda packaging and container builds; alternatives use the override documented below |
 
 Run the following commands to confirm the default Docker-based deployment tools are installed. If you use an alternative container runtime, follow the section below instead of the Docker verification command.
 
 ```bash
 terraform --version  # Expected output: v1.4 or later
-aws --version        # Expected output: aws-cli/2.x
+aws --version        # Expected output: aws-cli/2.27.53 or later
 docker --version     # Expected output: Docker version 20.10 or later
 ```
 
@@ -182,6 +182,34 @@ application in another Region. Region restrictions in deployment policies or
 organization policies must permit this token request. Tokens last 12 hours.
 See AWS's [authentication guide](https://docs.aws.amazon.com/AmazonECR/latest/public/public-registry-auth.html)
 and [GetAuthorizationToken permissions](https://docs.aws.amazon.com/AmazonECRPublic/latest/APIReference/API_GetAuthorizationToken.html).
+
+### Read permissions for the deployed code check
+
+After every apply, the deployment script [checks that AWS runs the code it built](setup.md#check-the-deployed-code). The deployment identity needs these read actions, which a deployment policy that manages the stack usually already grants:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetFunctionConfiguration",
+        "lambda:GetAlias",
+        "ecr:DescribeImages",
+        "ecs:DescribeServices",
+        "ecs:DescribeTaskDefinition",
+        "ecs:ListTasks",
+        "ecs:DescribeTasks",
+        "bedrock-agentcore:GetAgentRuntime"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+The check does not call `lambda:GetFunction`, which returns a download link for the function code. It reads the AgentCore runtime with the AWS CLI's `bedrock-agentcore-control` commands, available from AWS CLI 2.27.53; the deployment script stops before the plan when the AWS CLI is older.
 
 Automatic Public ECR authentication applies to the updated deployment script and
 reusable deployment workflow. Managed installations of older tagged releases still
