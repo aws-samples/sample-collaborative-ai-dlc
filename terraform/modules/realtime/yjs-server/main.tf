@@ -90,8 +90,8 @@ locals {
 
   # The build platform, the OS package epoch and the build arguments the
   # Dockerfile declares with ARG are part of the image identity, as in the
-  # AgentCore module. The tag must change too: the task definition runs the
-  # image by tag.
+  # AgentCore module. The tag must change too: only a new tag pushes the
+  # rebuilt image.
   yjs_platform       = "linux/amd64"
   yjs_content_args   = { for name, value in var.docker_build_args : name => value if contains(local.yjs_dockerfile_args, name) }
   yjs_build_args_sha = nonsensitive(length(local.yjs_content_args)) == 0 ? "" : nonsensitive(sha1(jsonencode(local.yjs_content_args)))
@@ -100,8 +100,11 @@ locals {
   # A pre-built image (var.image_tag) replaces the build below.
   build_image   = var.image_tag == null
   yjs_image_tag = local.build_image ? substr(local.yjs_build_sha, 0, 16) : var.image_tag
-  # Pre-built images deploy by digest, so a moved tag can't change a revision.
-  yjs_image_uri = local.build_image ? module.yjs_docker_build[0].image_uri : "${aws_ecr_repository.yjs_server.repository_url}@${data.aws_ecr_image.yjs_server[0].image_digest}"
+  # The task runs the image by digest: the one this build pushed, or the
+  # pre-built tag's. A tag moved outside Terraform cannot change what new tasks
+  # start, and a new digest always rolls out a new task definition.
+  yjs_image_digest = local.build_image ? module.yjs_docker_build[0].image_id : data.aws_ecr_image.yjs_server[0].image_digest
+  yjs_image_uri    = "${aws_ecr_repository.yjs_server.repository_url}@${local.yjs_image_digest}"
 }
 
 data "aws_ecr_image" "yjs_server" {
