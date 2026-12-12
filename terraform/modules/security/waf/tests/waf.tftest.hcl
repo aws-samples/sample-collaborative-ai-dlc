@@ -463,3 +463,42 @@ run "allowlist_blocks_other_sources_first" {
     error_message = "The allowlist applies to CloudFront only, not to the regional (API Gateway and Cognito) web ACL."
   }
 }
+
+run "allowlist_and_rate_limit_block_together" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  variables {
+    allowed_ipv4_cidrs    = ["203.0.113.10/32"]
+    api_rate_limit_action = "block"
+  }
+
+  # The rule set is unknown at plan time while the IP set ARN is unknown.
+  override_resource {
+    target          = aws_wafv2_ip_set.cloudfront_allowlist
+    override_during = plan
+    values = {
+      arn = "arn:aws:wafv2:us-east-1:123456789012:global/ipset/waf-test-test-cloudfront-allowlist/abc"
+    }
+  }
+
+  assert {
+    condition = (
+      [for rule in aws_wafv2_web_acl.cloudfront[0].rule : rule.priority if rule.name == "RequireAllowedSourceIp"] == [0] &&
+      [for rule in aws_wafv2_web_acl.cloudfront[0].rule : rule.priority if rule.name == "RateLimitApiPerIp"] == [5] &&
+      length(distinct([for rule in aws_wafv2_web_acl.cloudfront[0].rule : rule.priority])) == length(aws_wafv2_web_acl.cloudfront[0].rule)
+    )
+    error_message = "With both rules on, the allowlist stays at priority 0, the rate limit at 5, and no two rules share a priority."
+  }
+
+  assert {
+    condition = one([
+      for rule in aws_wafv2_web_acl.cloudfront[0].rule :
+      rule.action[0].block[0].custom_response[0].response_code
+      if rule.name == "RateLimitApiPerIp"
+    ]) == 429 && contains([for body in aws_wafv2_web_acl.cloudfront[0].custom_response_body : body.key], "too-many-requests")
+    error_message = "With the allowlist on, the rate limit must still answer 429 with its JSON body."
+  }
+}
