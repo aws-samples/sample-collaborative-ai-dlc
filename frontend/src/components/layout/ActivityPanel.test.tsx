@@ -40,13 +40,13 @@ async function tick(ms: number) {
   });
 }
 
-function renderPanel({ strict = false } = {}) {
+function renderPanel({ strict = false, closable = true } = {}) {
   const tree = (
     <MemoryRouter initialEntries={['/space/p1/sprint/s1']}>
       <Routes>
         <Route
           path="/space/:projectId/sprint/:sprintId"
-          element={<ActivityPanel sprintId="s1" onClose={() => {}} />}
+          element={<ActivityPanel sprintId="s1" onClose={closable ? () => {} : undefined} />}
         />
       </Routes>
     </MemoryRouter>
@@ -108,6 +108,14 @@ describe('ActivityPanel tabs', () => {
     await tick(0);
     expectSelectedTabControlsItsPanel(screen.getByRole('tab', { name: /^Agent/ }), /read-only/i);
     expect(screen.getByRole('button', { name: 'Close activity panel' })).toBeInTheDocument();
+  });
+
+  // Docked, the panel closes from the grip on its edge (AppShell).
+  it('offers no close button when the shell passes no onClose', async () => {
+    renderPanel({ closable: false });
+    await tick(0);
+    expect(screen.getByRole('tab', { name: /^Agent/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Close activity panel' })).toBeNull();
   });
 });
 

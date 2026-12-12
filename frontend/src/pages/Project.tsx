@@ -42,6 +42,7 @@ import { qk } from '@/lib/queryKeys';
 import { useQuery } from '@tanstack/react-query';
 import { INTENT_PAGE_PARAM, IntentList } from '@/components/space/IntentList';
 import { SpaceActivityCost } from '@/components/space/SpaceActivityCost';
+import { AccessRequestsPill } from '@/components/space/SignalPill';
 import { intentRowTitle } from '@/components/space/IntentRow';
 import { cancelConfirmationCopy } from '@/components/intent/IntentActionsMenu';
 import { SpaceIntentActions } from '@/components/space/SpaceIntentActions';
@@ -327,6 +328,10 @@ function IntentsView({
   const [cancellingIntent, setCancellingIntent] = useState<string | null>(null);
   const { readOnly, canManage } = useSpacePermissions();
   const isOwner = canManage ?? project.userRole === 'owner';
+  // Requests to join from Browse spaces. The space list reports the number to
+  // Owners and is read again every 30 seconds; the Access requests card in
+  // Settings corrects it when an Owner decides one there.
+  const pendingRequests = isOwner ? (project.pendingAccessRequests ?? 0) : 0;
   const errorMessage = error instanceof Error ? error.message : error ? String(error) : null;
 
   const handleDeleteIntent = async () => {
@@ -422,6 +427,11 @@ function IntentsView({
               {project.workflowVersion != null && ` v${project.workflowVersion}`}
             </span>
           </span>
+        }
+        meta={
+          pendingRequests > 0 && (
+            <AccessRequestsPill projectId={projectId} count={pendingRequests} />
+          )
         }
         primaryAction={
           <Button asChild variant="outline" className="gap-1.5">

@@ -71,6 +71,15 @@ export function projectAttentionRank(
   return rank;
 }
 
+// A space's rank: a request to join waits for its Owner like a question does,
+// so it ranks as a human decision (0) whatever its intents.
+export function spaceAttentionRank(
+  project: { pendingAccessRequests?: number },
+  intents: readonly Parameters<typeof intentAttention>[0][],
+): number {
+  return (project.pendingAccessRequests ?? 0) > 0 ? 0 : projectAttentionRank(intents);
+}
+
 // Minimal shape the comparator needs — both the Dashboard's enriched projects
 // and the sidebar's derived entries satisfy it structurally. `attentionRank`
 // is optional: a caller that does not know it sorts as if nothing were waiting.

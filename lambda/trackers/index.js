@@ -1163,6 +1163,7 @@ const handleListIssues = async ({ queryStringParameters, provider, ctx, binding,
     parent: queryStringParameters?.parent,
     // Ask for the project's issue types alongside the first page.
     withTypes: queryStringParameters?.withTypes,
+    withChildren: queryStringParameters?.withChildren,
   };
   const issues = await provider.listIssues(ctx, binding.externalProjectKey, options);
   return response(200, issues);

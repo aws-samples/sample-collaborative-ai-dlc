@@ -74,7 +74,7 @@ export default function AuthCallback() {
 
   if (failure) {
     return (
-      <main className="min-h-screen flex items-center justify-center bg-background p-4">
+      <main className="min-h-dvh flex items-center justify-center bg-background p-4">
         <div className="w-full max-w-sm border rounded-md p-6 text-center space-y-4">
           <h1 className="text-base font-semibold">{failure.title}</h1>
           <p className="break-words text-sm text-muted-foreground">{failure.message}</p>
@@ -92,7 +92,7 @@ export default function AuthCallback() {
   }
 
   return (
-    <main className="min-h-screen flex items-center justify-center bg-background">
+    <main className="min-h-dvh flex items-center justify-center bg-background">
       <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
         <Loader2 className="h-4 w-4 animate-spin" />
         Completing sign-in

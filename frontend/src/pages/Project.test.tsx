@@ -37,7 +37,10 @@ vi.mock('@/services/intents', () => ({
 vi.mock('@/services/projects', () => ({ projectsService: {} }));
 vi.mock('@/services/api', () => ({ api: { get: vi.fn() } }));
 vi.mock('@/App', () => ({ preloadRoute: vi.fn() }));
-const permissions = vi.hoisted(() => ({ readOnly: false }));
+const permissions = vi.hoisted(() => ({
+  readOnly: false,
+  canManage: undefined as boolean | undefined,
+}));
 vi.mock('@/contexts/SpacePermissionsContext', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/contexts/SpacePermissionsContext')>();
   return {
@@ -49,6 +52,7 @@ vi.mock('@/contexts/SpacePermissionsContext', async (importOriginal) => {
 import Project from './Project';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
+import { TONE_CLASSES } from '@/lib/statusModel';
 
 function NewIntentStub() {
   return <span data-testid="new-intent-page">NewIntentPage</span>;
@@ -128,6 +132,7 @@ function setIntents(intents: unknown[] | undefined, extra: Partial<typeof spaceI
 
 beforeEach(() => {
   permissions.readOnly = false;
+  permissions.canManage = undefined;
   useProjectCache.mockReset();
   list.mockReset().mockResolvedValue([]);
   deleteIntent.mockReset().mockResolvedValue(undefined);
@@ -725,5 +730,62 @@ describe('Project page — Intent row actions', () => {
     setIntents([]);
     renderProject();
     expect(screen.queryByRole('region', { name: /Activity/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('Project page — access requests', () => {
+  // The space list reports the number to Owners; the page only shows it.
+  const withRequests = (pendingAccessRequests?: number, extra: Record<string, unknown> = {}) =>
+    useProjectCache.mockReturnValue({
+      project: { ...V2_PROJECT, pendingAccessRequests, ...extra },
+      loading: false,
+    });
+  const badge = () => screen.queryByRole('link', { name: /access requests?$/ });
+
+  beforeEach(() => {
+    permissions.canManage = true;
+  });
+
+  it('tells an Owner how many requests wait and links to Members settings', async () => {
+    withRequests(2);
+    renderProject();
+    const link = await screen.findByRole('link', { name: '2 access requests' });
+    expect(link).toHaveAttribute('href', '/space/p1/settings?tab=members');
+    // The dashboard's pill: the waiting tone of a question, and a 24 px target.
+    expect(link).toHaveClass('min-h-6', ...TONE_CLASSES.waiting.pill.split(' '));
+    await userEvent.click(link);
+    expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/settings?tab=members');
+  });
+
+  it('uses the singular for one request', async () => {
+    withRequests(1);
+    renderProject();
+    expect(await screen.findByRole('link', { name: '1 access request' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['no request is pending', 0],
+    ['the list reported no number', undefined],
+  ])('shows nothing to an Owner when %s', async (_case, count) => {
+    withRequests(count);
+    renderProject();
+    expect(await screen.findByRole('link', { name: 'Settings' })).toBeInTheDocument();
+    expect(badge()).not.toBeInTheDocument();
+  });
+
+  it('shows nothing to Members or Viewers', async () => {
+    permissions.canManage = false;
+    withRequests(undefined, { userRole: 'member' });
+    renderProject();
+    expect(await screen.findByRole('link', { name: 'View settings' })).toBeInTheDocument();
+    expect(badge()).not.toBeInTheDocument();
+  });
+
+  it('follows the space permissions over a number cached while the reader was an Owner', async () => {
+    permissions.canManage = false;
+    withRequests(1);
+    renderProject();
+    expect(await screen.findByRole('link', { name: 'View settings' })).toBeInTheDocument();
+    expect(badge()).not.toBeInTheDocument();
   });
 });

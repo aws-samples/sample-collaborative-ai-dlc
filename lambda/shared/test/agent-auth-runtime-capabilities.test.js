@@ -28,6 +28,42 @@ it('probes the actual default target without credentials before qualifying IAM',
   });
   expect(readSandbox).toHaveBeenCalledOnce();
 });
+it('stops the probe session after the answer is read', async () => {
+  const calls = [];
+  const runtime = {
+    send: vi.fn(async (command) => {
+      calls.push([command.constructor.name, command.input.runtimeSessionId]);
+      return {
+        response: {
+          transformToString: async () => {
+            calls.push(['read']);
+            return JSON.stringify({ ok: true, agentAuthProtocol: 2, agentAuthModes: ['keys'] });
+          },
+        },
+      };
+    }),
+  };
+  const snapshot = { runtimeArn: 'runtime', runtimeEndpoint: 'published' };
+
+  await qualifyAgentAuthRuntime(snapshot, {
+    runtime,
+    env: {},
+    sandbox: { enabled: false, version: 1, settings: {} },
+  });
+
+  const [[, sessionId]] = calls;
+  expect(calls).toEqual([
+    ['InvokeAgentRuntimeCommand', sessionId],
+    ['read'],
+    ['StopRuntimeSessionCommand', sessionId],
+  ]);
+  expect(runtime.send.mock.calls[1][0].input).toEqual({
+    agentRuntimeArn: 'runtime',
+    qualifier: 'published',
+    runtimeSessionId: sessionId,
+  });
+});
+
 it('sends a policy the caller already resolved without reading the settings', async () => {
   const runtime = {
     send: vi.fn(async () => ({

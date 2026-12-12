@@ -257,7 +257,7 @@ function IntentOverview() {
   if (loading && !detail) {
     const cached = getCachedIntentSummary(projectId, intentId);
     return (
-      <div className="h-full overflow-y-auto">
+      <div className="relative h-full overflow-y-auto">
         <div className="flex flex-col gap-6">
           {cached ? (
             <IntentPageHeader intent={cached} />
@@ -365,7 +365,7 @@ function IntentOverview() {
   };
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="flex flex-col gap-6">
         {error && (
           <Alert

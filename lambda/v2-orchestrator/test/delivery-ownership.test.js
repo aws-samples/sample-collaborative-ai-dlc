@@ -121,6 +121,51 @@ describe('final delivery pull request title', () => {
     });
     expect(t.host.prs.map((pr) => pr.title)).toEqual([title]);
   });
+  // A repository that squash-merges makes the title its release commit.
+  it.each([
+    [true, 'feat(tools)!: remove the legacy tool [ABC-12]'],
+    [false, 'feat(tools)!: remove the legacy tool'],
+  ])(
+    'with described commits and prTitleTrackerKey %s, titles the PR %s',
+    async (prTitleTrackerKey, title) => {
+      const t = await setup('gitlab');
+      const described = async (stageInstanceId, description) => {
+        await t.store.putStage({ executionId: t.executionId, stageInstanceId, stageId: 's' });
+        await t.store.setCommitDescription({
+          executionId: t.executionId,
+          stageInstanceId,
+          description: { descriptionId: stageInstanceId, ...description },
+        });
+        await t.store.recordCommitDescriptionUse({
+          executionId: t.executionId,
+          stageInstanceId,
+          descriptionId: stageInstanceId,
+          repos: [t.host.repo],
+        });
+      };
+      await described('si-docs', { type: 'docs', summary: 'record the delivery plan' });
+      await described('si-code', {
+        type: 'feat',
+        scope: 'tools',
+        summary: 'remove the legacy tool',
+        breaking: true,
+        breakingChange: 'The legacy tool is removed.',
+      });
+      await publishFinalDelivery({
+        store: t.store,
+        meta: {
+          ...t.meta,
+          title: 'Remove the legacy tool',
+          source: { provider: 'jira-cloud', resourceType: 'issue', resourceId: 'ABC-12' },
+        },
+        operation: hostOperation(t.host, inspectDelivery),
+        loadPlan: async () => ({ valid: true, plan: { stages: [] } }),
+        applicationUrl: 'https://aidlc.example',
+        prTitleTrackerKey,
+      });
+      expect(t.host.prs.map((pr) => pr.title)).toEqual([title]);
+    },
+  );
 });
 
 describe('GitHub create refusal over HTTP', () => {

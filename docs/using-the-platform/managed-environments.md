@@ -821,15 +821,19 @@ compute ends, the workspace is retained and re-attached by the next invocation
 of the same session id) from **releasing** it (the workspace is deleted). The
 volume retention policy is explicit and bound to the intent's lifetime:
 
-| Event                                                      | Operation    | Workspace volume                                     |
-| ---------------------------------------------------------- | ------------ | ---------------------------------------------------- |
-| A stage is parked / a unit lane finishes                   | stop         | retained — resume re-attaches it                     |
-| A run ends (`SUCCEEDED` / `CANCELLED`)                     | stop         | retained — rewind relaunches into the same workspace |
-| Rewind / relaunch                                          | stop         | retained — re-attached by session id                 |
-| Compose, discussion assist, Quorum edit                    | stop at most | retained with the intent — the ids are reused        |
-| The intent is permanently deleted                          | **release**  | deleted with the intent                              |
-| Environment runtime validation ends                        | **release**  | deleted (disposable session)                         |
-| A space probe ends (capabilities, MCP or connection check) | **release**  | deleted right after the probe                        |
+| Event                                                                                  | Operation                                                                       | Workspace volume                                     |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| A stage is parked / a unit lane finishes                                               | stop                                                                            | retained — resume re-attaches it                     |
+| A run ends `SUCCEEDED`                                                                 | none — the idle timeout ends the session                                        | retained — rewind relaunches into the same workspace |
+| A run ends `FAILED`                                                                    | none — the idle timeout ends the session (stop when the init-ws callback fails) | retained — rewind relaunches into the same workspace |
+| A run is `CANCELLED`                                                                   | stop                                                                            | retained — rewind relaunches into the same workspace |
+| Rewind, relaunch, repair or recompose                                                  | stop                                                                            | retained — re-attached by session id                 |
+| Compose, discussion assist                                                             | none — the idle timeout ends the session                                        | retained with the intent — the ids are reused        |
+| A Quorum edit's apply step returns a result (applied or failed)                        | stop                                                                            | retained with the intent — the ids are reused        |
+| A Quorum edit is rejected, its decision times out, or it fails before the apply result | none — the idle timeout ends the session                                        | retained with the intent — the ids are reused        |
+| The intent is permanently deleted                                                      | **release**                                                                     | deleted with the intent                              |
+| Environment runtime validation ends                                                    | **release**                                                                     | deleted (disposable session)                         |
+| A space probe ends (capabilities, MCP or connection check)                             | stop (microVM) or **release** (Instances)                                       | stopped or deleted right after the probe             |
 
 A workspace is part of the intent's state for as long as the intent exists:
 a finished run can be rewound and a parked stage resumed, and both rely on
@@ -851,7 +855,8 @@ the record stays and the poller deletes the session after the deferral. If
 the record cannot be written, the probe does not run. The fallback
 authentication qualification never opens a session on Instances: it uses the
 authentication support the revision's validation recorded, and asks to
-republish the environment if none was recorded. A release that
+republish the environment if none was recorded. On microVM it opens a fresh
+session and stops it once the probe answers. A release that
 fails for any reason other than the session already being gone is queued as
 durable cleanup work (`SESSION_CLEANUP#` records on the environment registry
 table) and retried by the environments status poller until the volume is gone
