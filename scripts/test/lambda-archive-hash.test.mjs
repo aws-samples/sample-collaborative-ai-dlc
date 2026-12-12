@@ -136,6 +136,23 @@ test('every package builds an existing workspace', () => {
   }
 });
 
+test('every terraform-aws-modules/lambda call pins the same exact version', () => {
+  // Modules are not in .terraform.lock.hcl: with a range, each init takes the
+  // newest release, so two operators could deploy with different module code.
+  const fixtures = terraformDirs(join(terraformRoot, 'tests/fixtures')).flatMap(moduleBlocks);
+  const calls = [
+    ...lambdaModules,
+    ...fixtures.filter(({ source }) => source?.startsWith('terraform-aws-modules/lambda/aws')),
+  ];
+  const versions = calls.map(({ id, block }) => {
+    const version = block.match(/^\s*version\s*=\s*"(\d+\.\d+\.\d+)"\s*$/m)?.[1];
+    assert.ok(version, `${id} must pin an exact version`);
+    return version;
+  });
+  assert.ok(fixtures.length > 0);
+  assert.deepEqual([...new Set(versions)], ['8.13.4']);
+});
+
 // A module whose own block has depends_on gets its data sources read at
 // apply, so the package name would be unknown at plan time.
 const buildsPackages = (directory, packager = packageModule) =>

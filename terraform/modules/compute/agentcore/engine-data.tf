@@ -158,7 +158,7 @@ module "engine_data_lambda" {
   count = local.engine_data_enabled ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-engine-data-${var.environment}"
   description   = "Grant-verified process-state access for the AgentCore engine"

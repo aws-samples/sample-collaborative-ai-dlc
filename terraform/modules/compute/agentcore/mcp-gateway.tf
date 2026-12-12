@@ -203,7 +203,7 @@ module "mcp_tools_lambda" {
   count = local.mcp_gateway_enabled ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-mcp-tools-${var.environment}"
   description   = "AgentCore Gateway target for the built-in aidlc MCP tools"
@@ -347,7 +347,7 @@ module "mcp_interceptor_lambda" {
   count = local.mcp_gateway_enabled ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-mcp-interceptor-${var.environment}"
   description   = "AgentCore Gateway interceptor authorizing the built-in aidlc MCP tools"

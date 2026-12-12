@@ -424,7 +424,7 @@ module "environments_package" {
 
 module "control_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-environment-control-${var.environment}"
   handler       = "index.handler"
@@ -828,7 +828,7 @@ resource "aws_iam_role_policy" "status" {
 
 module "status_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-environment-status-${var.environment}"
   handler       = "status.handler"
@@ -1132,7 +1132,7 @@ resource "aws_iam_role_policy" "tool_control" {
 
 module "tool_control_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-tool-control-${var.environment}"
   handler       = "tools-index.handler"
@@ -1275,7 +1275,7 @@ resource "aws_iam_role_policy" "tool_status" {
 
 module "tool_status_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-tool-status-${var.environment}"
   handler       = "tools-status.handler"

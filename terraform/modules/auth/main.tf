@@ -58,7 +58,7 @@ module "sso_token_package" {
 module "sso_token_lambda" {
   count   = local.sso_enabled ? 1 : 0
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   role_path                 = var.iam_role_path
   role_permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn

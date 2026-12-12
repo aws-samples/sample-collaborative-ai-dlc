@@ -166,7 +166,7 @@ module "membership_migration_package" {
 
 module "membership_migration_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name                     = "${var.project_name}-migrate-memberships-${var.environment}"
   handler                           = "index.handler"

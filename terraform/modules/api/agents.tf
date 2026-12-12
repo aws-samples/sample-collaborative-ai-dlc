@@ -22,7 +22,7 @@ module "agents_package" {
 # Agents Lambda
 module "agents_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-agents-${var.environment}"
   handler       = "index.handler"
