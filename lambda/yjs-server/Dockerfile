@@ -1,4 +1,4 @@
-FROM public.ecr.aws/docker/library/node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
+FROM public.ecr.aws/docker/library/node:24.24.0-alpine3.24@sha256:0a86784c21bbebb1d901d01fcfb06659da580c0d7e81a712d93e4fa2fb3a89f0
 
 # The pinned base can lag Alpine's security fixes, so apply the ones the
 # release repository already has.
