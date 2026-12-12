@@ -755,6 +755,27 @@ export const createMembershipStore = ({
       { pk: `SPACE#${spaceId}` },
       token,
     );
+  // How many requests are pending, without reading them: the space list
+  // reports the number for each space it returns.
+  const countRequests = async (spaceId) => {
+    let count = 0;
+    let ExclusiveStartKey;
+    do {
+      const page = await ddb.send(
+        new QueryCommand({
+          TableName: accessTable,
+          ConsistentRead: true,
+          Select: 'COUNT',
+          KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
+          ExpressionAttributeValues: { ':pk': `SPACE#${spaceId}`, ':prefix': 'REQUEST#' },
+          ExclusiveStartKey,
+        }),
+      );
+      count += page.Count ?? 0;
+      ExclusiveStartKey = page.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    return count;
+  };
   // One open request per person per space: a second one is a 409. Fenced on
   // the requester's account not being deleted, so deletion's scan, which
   // starts after its marker is written, sees every request it must remove.
@@ -961,6 +982,7 @@ export const createMembershipStore = ({
     deleteSpaceMembers,
     getRequest,
     listRequests,
+    countRequests,
     createRequest,
     withdrawRequest,
     declineRequest,

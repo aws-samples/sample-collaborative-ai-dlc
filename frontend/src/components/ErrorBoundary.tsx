@@ -32,7 +32,7 @@ export class ErrorBoundary extends Component<Props, State> {
     }
 
     return (
-      <div className="flex min-h-screen items-center justify-center p-4">
+      <div className="flex min-h-dvh items-center justify-center p-4">
         <Card className="w-full max-w-md">
           <CardContent className="flex flex-col items-center gap-4 p-6 text-center">
             <h2 className="text-lg font-semibold text-foreground">Something went wrong</h2>

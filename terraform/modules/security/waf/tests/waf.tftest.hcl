@@ -421,3 +421,45 @@ run "rejects_api_rate_limit_above_waf_maximum" {
 
   expect_failures = [var.api_rate_limit]
 }
+
+run "no_allowlist_by_default" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+
+  assert {
+    condition     = length(aws_wafv2_ip_set.cloudfront_allowlist) == 0 && !contains([for rule in aws_wafv2_web_acl.cloudfront[0].rule : rule.name], "RequireAllowedSourceIp")
+    error_message = "Without allowed CIDRs there is no IP set and no allowlist rule."
+  }
+}
+
+run "allowlist_blocks_other_sources_first" {
+  command = plan
+  providers = {
+    aws           = aws
+    aws.us_east_1 = aws.us_east_1
+  }
+  variables {
+    allowed_ipv4_cidrs = ["203.0.113.10/32", "198.51.100.0/24"]
+  }
+
+  assert {
+    condition     = aws_wafv2_ip_set.cloudfront_allowlist[0].addresses == toset(["203.0.113.10/32", "198.51.100.0/24"]) && aws_wafv2_ip_set.cloudfront_allowlist[0].scope == "CLOUDFRONT"
+    error_message = "The IP set must hold exactly the allowed CIDRs, in CloudFront scope."
+  }
+
+  assert {
+    condition = one([
+      for rule in aws_wafv2_web_acl.cloudfront[0].rule : rule.priority
+      if rule.name == "RequireAllowedSourceIp" && length(rule.action[0].block) == 1
+    ]) == 0
+    error_message = "The allowlist rule must block, at priority 0, ahead of every other rule."
+  }
+
+  assert {
+    condition     = !contains([for rule in aws_wafv2_web_acl.regional[0].rule : rule.name], "RequireAllowedSourceIp")
+    error_message = "The allowlist applies to CloudFront only, not to the regional (API Gateway and Cognito) web ACL."
+  }
+}

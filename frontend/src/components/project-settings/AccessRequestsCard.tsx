@@ -13,6 +13,7 @@ import {
 import { Check, UserPlus, X, XCircle } from 'lucide-react';
 import { projectsService, type AccessRequest, type ProjectRole } from '@/services/projects';
 import { SettingsCard } from '@/components/settings/SettingsCard';
+import { updatePendingAccessRequests } from '@/hooks/useProjectsCache';
 
 interface Props {
   projectId: string;
@@ -31,7 +32,11 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
   const load = useCallback(async () => {
     setError(null);
     try {
-      setRequests(await projectsService.listAccessRequests(projectId));
+      const next = await projectsService.listAccessRequests(projectId);
+      setRequests(next);
+      // The Spaces page and the space page show this number from the space
+      // list: keep that copy current.
+      updatePendingAccessRequests(projectId, () => next.length);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load access requests');
     }
@@ -52,6 +57,7 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
         decision === 'approve' ? roles[request.userId] || 'member' : undefined,
       );
       setRequests((current) => current.filter((r) => r.userId !== request.userId));
+      updatePendingAccessRequests(projectId, (count) => count - 1);
       if (decision === 'approve') onApproved();
     } catch (err) {
       await load();

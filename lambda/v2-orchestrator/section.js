@@ -294,13 +294,19 @@ export const awaitEngineGate = async (
     // row holds. Only the loop of a native intent passes them; a gate without
     // them writes and broadcasts what it did before.
     questions = null,
+    // What the agent said when it asked, where the questions hold the
+    // questions alone. Only the loop of a native intent passes it.
+    message = null,
   },
 ) => {
   const { store, broadcast, ids, runId } = toolkit;
   const { executionId, intentId, projectId } = ids;
   const humanTaskId = `eg-${name}-${runId}`;
   // Written to the row and broadcast with the gate, when the gate has them.
-  const questionFields = questions ? { questions } : {};
+  const questionFields = {
+    ...(questions ? { questions } : {}),
+    ...(message ? { message } : {}),
+  };
   const ownsRun = async () => {
     const meta = await store.getExecution(executionId, { consistentRead: true });
     return Boolean(meta) && (!runId || !meta.orchestratorRunId || meta.orchestratorRunId === runId);

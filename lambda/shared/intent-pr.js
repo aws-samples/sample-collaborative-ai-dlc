@@ -2,9 +2,64 @@ import { getProvider } from './git-providers.js';
 import { activePlanUnits } from './unit-completion.js';
 import { repoProvider as sharedRepoProvider } from './repo-provider.js';
 import { buildIntentAttribution } from './pr-attribution.js';
-import { withTrackerKeyPrefix } from './tracker-key.js';
+import { trackerKey, withTrackerKeyPrefix } from './tracker-key.js';
+import {
+  COMMIT_TYPES,
+  conventionalHeader,
+  conventionalSubject,
+  normaliseChangeDescription,
+} from './commit-description.js';
 const repoProvider = (meta, repoId) =>
   sharedRepoProvider(repoId, meta.gitProvider, meta.repoProviders);
+
+// The intent pull request title as a Conventional Commits header, built from
+// the stage agents' descriptions (`describe_changes`) of the commits on this
+// repository's intent branch. A repository that squash-merges makes the title
+// the commit release tooling reads, so it carries the most significant type
+// and any breaking change of those commits:
+//   - type: the first of COMMIT_TYPES among them (feat, then fix, perf, ...);
+//   - `!` when any of them is breaking;
+//   - scope: the one scope every description of that type shares, else none;
+//   - summary: the one summary of that type, else `summary` (the intent title).
+// A lane stage commits to its unit branch, so its description counts only once
+// that unit is MERGED into the intent branch (`units`: the plan's unit rows); a
+// lane a person skipped, or a unit no longer in the plan, sets nothing.
+// Null when no commit on the branch used a description, so the caller keeps
+// the plain title.
+export const conventionalPrTitle = ({ stages = [], units = [], repoId, summary, key = null }) => {
+  const merged = new Set(
+    units
+      .filter((unit) => unit?.state === 'MERGED')
+      .map((unit) => `${unit.sectionIndex ?? ''}\u0000${unit.slug}`),
+  );
+  const onIntentBranch = (stage) =>
+    !stage?.unitSlug || merged.has(`${stage.sectionIndex ?? ''}\u0000${stage.unitSlug}`);
+  const described = stages
+    .filter(onIntentBranch)
+    .map((stage) => stage?.commitDescription)
+    .filter((d) => Array.isArray(d?.committedRepos) && d.committedRepos.includes(repoId))
+    .map((d) => {
+      try {
+        return normaliseChangeDescription(d);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+  if (described.length === 0) return null;
+  const type = COMMIT_TYPES.find((t) => described.some((d) => d.type === t));
+  const ofType = described.filter((d) => d.type === type);
+  const scopes = new Set(ofType.map((d) => d.scope));
+  const summaries = new Set(ofType.map((d) => d.summary));
+  return conventionalHeader({
+    type,
+    scope: scopes.size === 1 ? [...scopes][0] : null,
+    breaking: described.some((d) => d.breaking),
+    subject:
+      summaries.size === 1 ? ofType[0].summary : conventionalSubject(summary) || ofType[0].summary,
+    key,
+  });
+};
 
 // ── WP6: open the fan-in PR(s) (intent-pr strategy) ─────────────────────────
 // One PR per repo from the intent branch onto the base branch. Provider outcomes
@@ -61,10 +116,12 @@ export const openIntentPrs = async ({
   // Unit transparency for the PR body (best-effort — a store without unit
   // rows, or a pre-WP3 run, just omits the section).
   let unitLines = [];
+  // The plan's units, also for the title (only merged lanes count).
+  let units = [];
   try {
     const allUnits = (await store.listUnits?.(executionId)) ?? [];
     const unitPlan = await store.getUnitPlan?.(executionId);
-    const units = unitPlan ? activePlanUnits(unitPlan, allUnits) : allUnits;
+    units = unitPlan ? activePlanUnits(unitPlan, allUnits) : allUnits;
     const unmerged = units.filter((u) => u.state && u.state !== 'MERGED');
     if (units.length) {
       unitLines = [
@@ -80,8 +137,25 @@ export const openIntentPrs = async ({
     /* transparency section is best-effort */
   }
 
+  // The stage rows carry the agents' change descriptions for the title
+  // (best-effort: unreadable rows leave the plain title).
+  let stages = [];
+  try {
+    stages = (await store.listStages?.(executionId)) ?? [];
+  } catch {
+    /* the plain title stands */
+  }
   const baseTitle = meta.title || `AI-DLC: ${branch}`;
-  const title = prTitleTrackerKey ? withTrackerKeyPrefix(baseTitle, meta.source) : baseTitle;
+  // A Conventional Commits title takes the key at the end, as engine commit
+  // headers do; a plain title starts with it.
+  const titleFor = (repoId) =>
+    conventionalPrTitle({
+      stages,
+      units,
+      repoId,
+      summary: baseTitle,
+      key: prTitleTrackerKey ? trackerKey(meta.source) : null,
+    }) ?? (prTitleTrackerKey ? withTrackerKeyPrefix(baseTitle, meta.source) : baseTitle);
   const aidlcAttribution = buildIntentAttribution({
     applicationUrl,
     projectId: meta.projectId,
@@ -192,7 +266,7 @@ export const openIntentPrs = async ({
         repoId,
         branch,
         baseBranch: baseFor(repoId),
-        title,
+        title: titleFor(repoId),
         body,
         // One creation attempt per orchestrator run. The execution id alone
         // is the intent id, identical across a rewind or repair relaunch, so
