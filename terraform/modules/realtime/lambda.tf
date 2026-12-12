@@ -103,7 +103,7 @@ module "connection_lambda" {
     {
       path = "${path.module}/../../../lambda/ws-connection"
       commands = [
-        "cd ../.. && npm run build -w ws-connection",
+        "rm -rf .build && cd ../.. && npm run build -w ws-connection",
         ":zip lambda/ws-connection/.build",
       ]
       patterns = ["!\\.build/.*"]
@@ -148,7 +148,7 @@ module "message_lambda" {
     {
       path = "${path.module}/../../../lambda/ws-message"
       commands = [
-        "cd ../.. && npm run build -w ws-message",
+        "rm -rf .build && cd ../.. && npm run build -w ws-message",
         ":zip lambda/ws-message/.build",
       ]
       patterns = ["!\\.build/.*"]
@@ -190,7 +190,7 @@ module "authorizer_lambda" {
     {
       path = "${path.module}/../../../lambda/ws-authorizer"
       commands = [
-        "cd ../.. && npm run build -w ws-authorizer",
+        "rm -rf .build && cd ../.. && npm run build -w ws-authorizer",
         ":zip lambda/ws-authorizer/.build",
       ]
       patterns = ["!\\.build/.*"]

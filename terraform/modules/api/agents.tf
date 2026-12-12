@@ -37,7 +37,7 @@ module "agents_lambda" {
     {
       path = "${path.module}/../../../lambda/agents"
       commands = [
-        "cd ../.. && npm run build -w agents",
+        "rm -rf .build && cd ../.. && npm run build -w agents",
         ":zip lambda/agents/.build",
       ]
       patterns = ["!\\.build/.*"]
