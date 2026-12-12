@@ -435,7 +435,7 @@ module "control_lambda" {
   source_path = [{
     path = "${path.module}/../../../../lambda/environments"
     commands = [
-      "cd ../.. && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/environment-control/source",
+      "cd ../.. && rm -rf terraform/builds/managed-environments/environment-control/source && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/environment-control/source",
       ":zip terraform/builds/managed-environments/environment-control/source",
     ]
   }]
@@ -846,7 +846,7 @@ module "status_lambda" {
   source_path = [{
     path = "${path.module}/../../../../lambda/environments"
     commands = [
-      "cd ../.. && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/environment-status/source",
+      "cd ../.. && rm -rf terraform/builds/managed-environments/environment-status/source && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/environment-status/source",
       ":zip terraform/builds/managed-environments/environment-status/source",
     ]
   }]
@@ -1157,7 +1157,7 @@ module "tool_control_lambda" {
   source_path = [{
     path = "${path.module}/../../../../lambda/environments"
     commands = [
-      "cd ../.. && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/tool-control/source",
+      "cd ../.. && rm -rf terraform/builds/managed-environments/tool-control/source && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/tool-control/source",
       ":zip terraform/builds/managed-environments/tool-control/source",
     ]
   }]
@@ -1307,7 +1307,7 @@ module "tool_status_lambda" {
   source_path = [{
     path = "${path.module}/../../../../lambda/environments"
     commands = [
-      "cd ../.. && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/tool-status/source",
+      "cd ../.. && rm -rf terraform/builds/managed-environments/tool-status/source && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/tool-status/source",
       ":zip terraform/builds/managed-environments/tool-status/source",
     ]
   }]
