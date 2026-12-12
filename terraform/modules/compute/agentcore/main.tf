@@ -40,25 +40,20 @@ provider "docker" {
   }
 }
 
+# The files the image build reads from lambda/: what the Dockerfile COPYs
+# (agentcore/ and shared/) as lambda/.dockerignore leaves it, plus that ignore
+# file. The image tag hashes them, so a change to any of them is pushed and a
+# change to a file the image does not ship, such as a test, is not.
+# scripts/test/docker-image-inputs.test.mjs checks this list against the
+# Dockerfile and lambda/.dockerignore and evaluates only this block.
 locals {
-  partition  = data.aws_partition.current.partition
-  dns_suffix = data.aws_partition.current.dns_suffix
-
   # Root of the hashed image sources (fileset and filesha1 only).
   agentcore_source_path = abspath("${path.module}/../../../../lambda")
-  # Build context is the repo `lambda/` dir so the image can COPY both the
-  # agentcore package and the shared/ helpers it imports via ../shared.
-  # The docker provider saves the build context and Dockerfile paths in state and
-  # replaces the image when they change, so pass them relative to the Terraform
-  # working directory: an absolute path differs in every checkout directory.
-  agentcore_build_context = "${path.module}/../../../../lambda"
 
   # Both include roots and exclude patterns are ROOTED at agentcore/ + shared/.
   # Rooting the excludes keeps `fileset` from walking sibling lambda packages
   # (e.g. agents/node_modules), whose .bin/* symlinks trigger fileset's
-  # "inconsistent result" bug when a `**` glob traverses a symlink. The include
-  # set is already scoped to these two roots, so the resulting file set (and thus
-  # the image hash) is unchanged.
+  # "inconsistent result" bug when a `**` glob traverses a symlink.
   path_include = ["agentcore/**", "shared/**"]
   path_exclude = flatten([
     for root in ["agentcore", "shared"] : [
@@ -66,13 +61,41 @@ locals {
       "${root}/**/.git/**",
       "${root}/**/test/**",
       "${root}/**/.build/**",
+      "${root}/**/builds/**",
+      "${root}/**/package-lock.json",
     ]
   ])
+  # lambda/.dockerignore keeps these test files in the image for the local
+  # container E2E.
+  path_test_files_in_image = [
+    "agentcore/test/local-e2e-config.js",
+    "agentcore/test/local-e2e-harness.mjs",
+    "agentcore/test/helpers/v2-table.js",
+  ]
 
   agentcore_files_include = setunion([for f in local.path_include : fileset(local.agentcore_source_path, f)]...)
   agentcore_files_exclude = setunion([for f in local.path_exclude : fileset(local.agentcore_source_path, f)]...)
-  agentcore_files         = sort(setsubtract(local.agentcore_files_include, local.agentcore_files_exclude))
-  agentcore_files_sha     = sha1(join("", [for f in local.agentcore_files : filesha1("${local.agentcore_source_path}/${f}")]))
+  agentcore_files = sort(setunion(
+    setsubtract(local.agentcore_files_include, local.agentcore_files_exclude),
+    local.path_test_files_in_image,
+    [".dockerignore"],
+  ))
+  # The path is hashed with the content, so renaming or moving a file the
+  # image loads by path also gives a new tag.
+  agentcore_files_sha = sha1(join("\n", [for f in local.agentcore_files : "${f} ${filesha1("${local.agentcore_source_path}/${f}")}"]))
+}
+
+locals {
+  partition  = data.aws_partition.current.partition
+  dns_suffix = data.aws_partition.current.dns_suffix
+
+  # Build context is the repo `lambda/` dir so the image can COPY both the
+  # agentcore package and the shared/ helpers it imports via ../shared.
+  # The docker provider saves the build context and Dockerfile paths in state and
+  # replaces the image when they change, so pass them relative to the Terraform
+  # working directory: an absolute path differs in every checkout directory.
+  agentcore_build_context = "${path.module}/../../../../lambda"
+
   # The OS package epoch is part of the image identity: a new epoch gives the
   # image a new tag and rebuilds it, and the Dockerfile ARG makes the build
   # skip the cached OS package layer. An empty epoch keeps the source hash.

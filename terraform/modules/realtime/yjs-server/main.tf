@@ -44,25 +44,38 @@ provider "docker" {
   }
 }
 
-# Calculate hash of all source files for change detection
+# The files the image build reads from lambda/: the Dockerfile, its own ignore
+# file (BuildKit reads it instead of lambda/.dockerignore) and what the COPY
+# lines take. The image tag hashes them, so a change to any of them is pushed
+# and a change to a file the image does not ship, such as a test, is not.
+# scripts/test/docker-image-inputs.test.mjs checks this list against the
+# Dockerfile and its ignore file and evaluates only this block.
 locals {
-  yjs_source_path = abspath("${path.module}/../../../../lambda/yjs-server")
+  yjs_source_path = abspath("${path.module}/../../../../lambda")
+  yjs_file_patterns = [
+    "yjs-server/Dockerfile",
+    "yjs-server/Dockerfile.dockerignore",
+    "yjs-server/package.json",
+    "yjs-server/package-lock.json",
+    "yjs-server/*.js",
+    "shared/space-permissions.js",
+    "shared/space-membership.js",
+    "shared/business-roles.js",
+    "shared/business-role-catalog.json",
+    "shared/realtime-token.js",
+    "shared/policies/space.cedar",
+  ]
+  yjs_files = sort(setunion([for p in local.yjs_file_patterns : fileset(local.yjs_source_path, p)]...))
+  # The path is hashed with the content, so a renamed file also gives a new tag.
+  yjs_files_sha = sha1(join("\n", [for f in local.yjs_files : "${f} ${filesha1("${local.yjs_source_path}/${f}")}"]))
+}
+
+locals {
   # The docker provider saves the build context and Dockerfile paths in state and
   # replaces the image when they change, so pass them relative to the Terraform
   # working directory: an absolute path differs in every checkout directory.
   yjs_build_context = "${path.module}/../../../../lambda"
 
-  path_include = ["**"]
-  path_exclude = ["**/node_modules/**", "**/.git/**"]
-
-  yjs_files_include = setunion([for f in local.path_include : fileset(local.yjs_source_path, f)]...)
-  yjs_files_exclude = setunion([for f in local.path_exclude : fileset(local.yjs_source_path, f)]...)
-  yjs_files         = sort(setsubtract(local.yjs_files_include, local.yjs_files_exclude))
-  yjs_shared_files  = ["space-permissions.js", "space-membership.js", "business-roles.js", "business-role-catalog.json", "policies/space.cedar", "realtime-token.js"]
-  yjs_files_sha = sha1(join("", concat(
-    [for f in local.yjs_files : filesha1("${local.yjs_source_path}/${f}")],
-    [for f in local.yjs_shared_files : filesha1("${local.yjs_source_path}/../shared/${f}")]
-  )))
   # The OS package epoch is part of the image identity, as in the AgentCore
   # module. The tag must change too: the task definition runs the image by tag.
   yjs_build_sha  = var.os_packages_epoch == "" ? local.yjs_files_sha : sha1("${local.yjs_files_sha}:${var.os_packages_epoch}")
