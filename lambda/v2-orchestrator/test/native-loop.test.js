@@ -138,6 +138,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         answeredByName: 'Mia Member',
       });
       expect(questionsOf(gate)).toEqual([{ text: message, type: 'single', options: [] }]);
+      // The turn reported no questions of its own, so the message is the question.
+      expect(gate).not.toHaveProperty('message');
 
       // The timeline.
       expect(await world.events()).toEqual([
@@ -190,6 +192,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         stageInstanceId: null,
       });
       expect(JSON.parse(asked.questions)).toEqual(questionsOf(gate));
+      expect(asked).not.toHaveProperty('message');
 
       // Every operation is its own durable identity, and the stage engine ran
       // none of its own beyond reading the row.
@@ -333,9 +336,10 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       });
       await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
       expect(world.gates).toHaveLength(2);
-      expect(questionsOf(await world.gate(world.gates[1]))[0].text).toBe(
-        'The answer could not be read. Answer again.\n\nApprove the plan?',
-      );
+      // The same question, with the reason it is asked again above it.
+      const again = await world.gate(world.gates[1]);
+      expect(questionsOf(again)).toEqual(questionsOf(await world.gate(world.gates[0])));
+      expect(again.message).toBe('The answer could not be read. Answer again.');
       expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'answer', reply: 'approved' }]);
     });
 
@@ -347,6 +351,204 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       await start(world).result;
       const gate = await world.gate(world.gates[0]);
       expect(questionsOf(gate)[0].text).toBe('The agent waits for an answer.');
+    });
+  });
+
+  describe('a turn that reports its questions', () => {
+    const SCENE = {
+      text: 'Q1. [Product] What should the scene look like?',
+      type: 'single',
+      options: [
+        { label: 'A', description: 'Daytime skyline' },
+        { label: 'B', description: 'Night skyline' },
+        { label: 'Other (please specify)' },
+      ],
+    };
+    const EXTRAS = {
+      text: 'Q2. [Product] Which extras does it get?\n\nPick every one that applies.',
+      type: 'multi',
+      options: [{ label: 'Best score' }, { label: 'Pause' }, { label: 'Start screen' }],
+    };
+    const NAME = { text: 'Q3. [Developer] What is the game called?', type: 'single', options: [] };
+    const SAID = 'I wrote 3 questions for the requirements.\n\n| Topic | Questions |\n|---|---|';
+    // A turn says everything in its message, the questions included as text,
+    // and reports the questions and what it said beside them in its wait.
+    const WHOLE = `${SAID}\n\n**Which scene should it be?**\n1. Day\n2. Night`;
+    const asks = (questions, beside = SAID) =>
+      waiting(WHOLE, {
+        wait: {
+          kind: 'question',
+          subject: 'requirements-analysis',
+          questions,
+          ...(beside === null ? {} : { message: beside }),
+        },
+      });
+
+    it('asks each of them with its choices, below what the turn said, and gives the picks to the next turn', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, asks([SCENE, EXTRAS, NAME]), done()],
+        answers: [
+          {
+            answers: [
+              { selectedOptions: [1] },
+              { selectedOptions: [0, 2], freeText: 'and a mute key' },
+              { selectedOptions: [], freeText: 'Skyline Flap' },
+            ],
+          },
+        ],
+      });
+      await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+      // The gate: the questions as the question editor takes them, and what
+      // the turn said apart from them.
+      const gate = await world.gate(world.gates[0]);
+      expect(questionsOf(gate)).toEqual([SCENE, EXTRAS, NAME]);
+      expect(gate).toMatchObject({
+        kind: 'question',
+        status: 'answered',
+        message: SAID,
+        prompt: 'Q1. [Product] What should the scene look like?',
+        options: null,
+        stageInstanceId: null,
+      });
+
+      // An open page is told the same, so it shows the gate without a reload.
+      const asked = world.broadcasts.find((payload) => payload.action === 'agent.question');
+      expect(JSON.parse(asked.questions)).toEqual([SCENE, EXTRAS, NAME]);
+      expect(asked).toMatchObject({ humanTaskId: world.gates[0], message: SAID });
+
+      // The timeline counts them.
+      expect(await world.events()).toContainEqual({
+        type: 'v2.question.asked',
+        summary: 'Agent asked 3 questions',
+        actor: 'orchestrator',
+      });
+
+      // The next turn is given each answer below the first line of its
+      // question: the choices in words, then what the member wrote.
+      expect(world.turns()).toEqual([
+        { kind: 'start' },
+        {
+          kind: 'answer',
+          reply: [
+            'Q1. [Product] What should the scene look like?\nB — Night skyline',
+            'Q2. [Product] Which extras does it get?\nBest score\nStart screen\nand a mute key',
+            'Q3. [Developer] What is the game called?\nSkyline Flap',
+          ].join('\n\n'),
+        },
+      ]);
+    });
+
+    it('asks one question with its choices, as an approval is, and gives the pick with its words', async () => {
+      const approval = {
+        text: 'Requirements Analysis complete. How would you like to proceed?',
+        type: 'single',
+        options: [
+          { label: 'Approve', description: 'Continue to Code Generation' },
+          { label: 'Request Changes', description: 'Provide revision feedback' },
+        ],
+      };
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, asks([approval], '# Requirements Analysis Complete'), done()],
+        answers: [{ answers: [{ selectedOptions: [1], freeText: 'Name the storage file.' }] }],
+      });
+      await start(world).result;
+      const gate = await world.gate(world.gates[0]);
+      expect(questionsOf(gate)).toEqual([approval]);
+      expect(gate.message).toBe('# Requirements Analysis Complete');
+      expect(await world.events()).toContainEqual({
+        type: 'v2.question.asked',
+        summary: 'Agent asked 1 question',
+        actor: 'orchestrator',
+      });
+      expect(world.turns()[1]).toEqual({
+        kind: 'answer',
+        reply: 'Request Changes — Provide revision feedback\nName the storage file.',
+      });
+    });
+
+    it.each([
+      ['nothing', null],
+      ['a blank', '  \n'],
+    ])('writes no message for a turn that said %s beside its questions', async (_name, beside) => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, asks([NAME], beside), done()],
+        answers: [freeText('Skyline Flap')],
+      });
+      await start(world).result;
+      const gate = await world.gate(world.gates[0]);
+      expect(questionsOf(gate)).toEqual([NAME]);
+      expect(gate).not.toHaveProperty('message');
+      const asked = world.broadcasts.find((payload) => payload.action === 'agent.question');
+      expect(asked).not.toHaveProperty('message');
+      expect(world.turns()[1]).toEqual({ kind: 'answer', reply: 'Skyline Flap' });
+    });
+
+    it.each([
+      ['a question without a type', [{ text: 'Why?', options: [] }]],
+      ['more questions than a gate holds', Array.from({ length: 33 }, () => NAME)],
+      ['a choice without a label', [{ ...SCENE, options: [{ description: 'Daytime skyline' }] }]],
+      [
+        'questions that are too large in sum',
+        Array.from({ length: 9 }, () => ({ ...NAME, text: 'x'.repeat(3900) })),
+      ],
+      ['questions that are no list', 'Which scene?'],
+      [
+        'questions in the shape of an earlier runtime',
+        [{ question: 'Which scene?', options: [{ label: 'Day' }], multiple: false }],
+      ],
+    ])('asks the whole message of the turn, in free text, for %s', async (_name, questions) => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, asks(questions), done()],
+        answers: [freeText('night')],
+      });
+      await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+      const gate = await world.gate(world.gates[0]);
+      // The message holds the questions as text, so none of them is lost.
+      expect(questionsOf(gate)).toEqual([{ text: WHOLE, type: 'single', options: [] }]);
+      expect(gate).not.toHaveProperty('message');
+      expect(gate.prompt).toBe('I wrote 3 questions for the requirements.');
+      expect(world.turns()[1]).toEqual({ kind: 'answer', reply: 'night' });
+    });
+
+    it('asks the same questions again when their gate was answered in a way that cannot be read', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [PREPARED, asks([SCENE, NAME]), done()],
+        answers: [
+          // One entry for two questions: the answer route refuses it, a row
+          // written another way can still hold it.
+          { answers: [{ selectedOptions: [0] }] },
+          { answers: [{ selectedOptions: [0] }, { freeText: 'Skyline Flap' }] },
+        ],
+      });
+      await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+      expect(world.gates).toHaveLength(2);
+      const again = await world.gate(world.gates[1]);
+      expect(questionsOf(again)).toEqual([SCENE, NAME]);
+      expect(again.message).toBe(`The answer could not be read. Answer again.\n\n${SAID}`);
+      expect(world.turns()[1]).toEqual({
+        kind: 'answer',
+        reply:
+          'Q1. [Product] What should the scene look like?\nA — Daytime skyline\n\nQ3. [Developer] What is the game called?\nSkyline Flap',
+      });
+    });
+
+    it('keeps its own gates as they were: one question with Continue beside a reply', async () => {
+      // A stop of the loop is no question of a turn, whatever the turn reported.
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          { ...needsAttention('the state could not be read'), wait: { questions: [SCENE] } },
+          done(),
+        ],
+        answers: [chooseContinue],
+      });
+      await start(world).result;
+      const gate = await world.gate(world.gates[0]);
+      expect(questionsOf(gate)).toHaveLength(1);
+      expect(questionsOf(gate)[0].options.map(({ label }) => label)).toEqual(['Continue']);
+      expect(gate).not.toHaveProperty('message');
+      expect(world.turns()[1]).toEqual({ kind: 'continue' });
     });
   });
 

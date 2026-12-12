@@ -59,6 +59,8 @@ enable_vpc_flow_logs = false
 
 # Optional AWS WAF protection for CloudFront, API Gateway, and Cognito.
 enable_waf = false
+# Restrict CloudFront to known IPv4 source ranges. Requires enable_waf = true.
+# waf_allowed_ipv4_cidrs = ["203.0.113.10/32"]
 
 # Workspace storage for native intents: an encrypted EFS file system (using
 # kms_key_arn when it is set) that the core AgentCore runtime mounts at

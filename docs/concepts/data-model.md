@@ -628,6 +628,10 @@ Creating a request is fenced on the `USER#<sub>` / `DELETION` marker, so
 deletion's scan, which starts after the marker is written, sees every request
 it must remove.
 
+No count of pending requests is stored. The space list (`GET /projects`)
+counts the `REQUEST#` items of a space on each read and reports the number as
+`pendingAccessRequests`, only to an Owner and only for a discoverable space.
+
 A separate audit table stores append-only permission changes under the same space
 partition, keyed by `AUDIT#<ISO-time>#<changeId>`. It records actor, action,
 target user, before/after membership, timestamp, and change ID. Membership and

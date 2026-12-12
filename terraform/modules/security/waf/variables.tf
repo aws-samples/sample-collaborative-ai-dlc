@@ -42,3 +42,9 @@ variable "api_rate_limit_action" {
     error_message = "waf_api_rate_limit_action must be count or block."
   }
 }
+
+variable "allowed_ipv4_cidrs" {
+  description = "IPv4 CIDRs allowed to reach CloudFront. Empty allows every source; when set, every other source is blocked first."
+  type        = list(string)
+  default     = []
+}

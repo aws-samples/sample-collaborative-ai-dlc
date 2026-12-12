@@ -72,22 +72,85 @@ const readyContext = {
 };
 
 describe('IntentPhaseBreadcrumb', () => {
-  it('uses selected stage definitions and collapses parallel instances', () => {
+  it('uses selected stage definitions and counts each unit of a per-unit stage', () => {
     mockUseIntent.mockReturnValue(readyContext);
     render(<IntentPhaseBreadcrumb />);
     // The scope badge lives in the page header only (revert 1).
     expect(screen.queryByLabelText('Scope: Feature')).toBeNull();
-    expect(screen.getByText('1 of 1 stage done')).toBeInTheDocument();
-    expect(screen.getByText('0 of 1 stage done')).toBeInTheDocument();
-    expect(screen.getByText('0 of 1 stage done')).toHaveAttribute(
+    expect(screen.getByText('1 of 1 stage done')).toHaveAttribute(
       'title',
-      '0 of 1 stages in scope are done',
+      '1 of 1 stages in scope is done',
+    );
+    expect(screen.getByText('1 of 2 stages done')).toHaveAttribute(
+      'title',
+      '1 of 2 stages in scope is done. A stage that runs per unit counts once for each unit.',
     );
     expect(screen.queryByText(/selected stages/)).not.toBeInTheDocument();
     expect(screen.queryByText('Operation')).not.toBeInTheDocument();
     const scroller = screen.getByTestId('intent-phase-breadcrumb-scroll');
     expect(scroller).toHaveClass('flex', 'w-full', 'overflow-x-auto');
     expect(scroller).not.toHaveClass('min-w-max');
+  });
+
+  // Units build in waves: the first unit finishes every per-unit stage before
+  // its dependents start. Counting a stage only once every unit had finished
+  // it left the phase at "0 of 3 stages done" for most of construction.
+  it('shows the progress of finished units while later units are still building', async () => {
+    const user = userEvent.setup();
+    const lanes = (stageId: string, states: [string, string, string]) =>
+      ['u1', 'u2', 'u3'].map((unitSlug, i) =>
+        row(stageId, states[i], {
+          stageInstanceId: states[i] === 'PENDING' ? null : `${stageId}-${unitSlug}`,
+          unitSlug,
+        }),
+      );
+    mockUseIntent.mockReturnValue({
+      ...readyContext,
+      detail: {
+        ...readyContext.detail,
+        intent: {
+          ...readyContext.detail.intent,
+          composedGrid: {
+            requirements: 'EXECUTE',
+            design: 'EXECUTE',
+            code: 'EXECUTE',
+            build: 'EXECUTE',
+          },
+        },
+      },
+      stageRows: [
+        row('requirements', 'SUCCEEDED', { stageInstanceId: 'r1' }),
+        ...lanes('design', ['SUCCEEDED', 'RUNNING', 'WAITING_FOR_HUMAN']),
+        ...lanes('code', ['SUCCEEDED', 'PENDING', 'PENDING']),
+        row('build', 'PENDING', { stageInstanceId: null }),
+      ],
+      compiled: {
+        ...readyContext.compiled,
+        graph: {
+          nodes: [
+            { stageId: 'requirements', phasePath: '01', order: 1 },
+            { stageId: 'design', phasePath: '02', order: 2, forEach: 'unit-of-work' },
+            { stageId: 'code', phasePath: '02', order: 3, forEach: 'unit-of-work' },
+            { stageId: 'build', phasePath: '02', order: 4 },
+          ],
+        },
+      },
+    });
+
+    render(<IntentPhaseBreadcrumb />);
+
+    const construction = screen.getByRole('button', { name: /Construction/ });
+    expect(construction).toHaveTextContent('2 of 7 stages done');
+    expect(construction).toHaveAttribute('data-state', 'active');
+
+    await user.click(construction);
+    const popover = screen.getByRole('dialog');
+    expect(popover).toHaveTextContent('2 resolved · 2 running · 3 pending');
+    // Each per-unit stage says how many units are through it; a stage that
+    // runs once has no such tally.
+    expect(within(popover).getAllByText('1 of 3 units done')).toHaveLength(2);
+    expect(within(popover).getByText('running')).toBeVisible();
+    expect(within(popover).getAllByText('pending')).toHaveLength(2);
   });
 
   it('reserves the breadcrumb space while workflow metadata loads', () => {

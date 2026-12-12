@@ -318,7 +318,7 @@ variable "lane_sync_policy" {
   }
 }
 variable "pr_title_tracker_key" {
-  description = "Prefix the title of each intent's pull request with the Jira issue key of the tracker issue the intent was started from, for example \"[ABC-12] Fix invoice rounding\". Intents started without a Jira issue keep their title."
+  description = "Add the Jira issue key of the tracker issue the intent was started from to each intent pull request title: at the end of a Conventional Commits title, as engine commit headers do (\"fix(billing): round invoice totals [ABC-12]\"), and at the start of a title without one (\"[ABC-12] Fix invoice rounding\"). Intents started without a Jira issue have no key."
   type        = bool
   default     = false
 }
@@ -376,6 +376,26 @@ variable "waf_api_rate_limit_action" {
   type        = string
   default     = "count"
   nullable    = false
+}
+
+variable "waf_allowed_ipv4_cidrs" {
+  description = <<-EOT
+    IPv4 CIDRs allowed to reach the CloudFront distribution (the app and its API).
+    Empty (the default) allows every source. When set, the CloudFront web ACL
+    blocks every other source before any other rule, so confirm every user's
+    stable egress address first (for example a VPN's). Requires enable_waf.
+    IPv6 sources are blocked while it is set.
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for cidr in var.waf_allowed_ipv4_cidrs :
+      can(cidrhost(cidr, 0)) && !strcontains(cidr, ":")
+    ])
+    error_message = "Every waf_allowed_ipv4_cidrs entry must be an IPv4 CIDR, such as 203.0.113.10/32."
+  }
 }
 
 # ---------------------------------------------------------------------------

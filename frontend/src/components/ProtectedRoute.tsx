@@ -22,7 +22,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     return (
       <div
         role="status"
-        className="min-h-screen flex items-center justify-center gap-2 text-sm text-muted-foreground"
+        className="min-h-dvh flex items-center justify-center gap-2 text-sm text-muted-foreground"
       >
         <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />
         Loading workspace…

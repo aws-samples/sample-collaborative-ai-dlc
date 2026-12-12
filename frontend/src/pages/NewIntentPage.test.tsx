@@ -115,7 +115,7 @@ describe('Intent wizard business step', () => {
       screen.getByTestId('attachment-picker'),
       new File(['brief'], 'brief.md', { type: 'text/markdown' }),
     );
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     await screen.findByRole('alertdialog');
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.getIssue).not.toHaveBeenCalled();
@@ -126,7 +126,7 @@ describe('Intent wizard business step', () => {
     expect(screen.getByLabelText('Title')).toHaveValue('My brief');
     expect(screen.getByLabelText('Description')).toHaveValue('Keep this description');
     expect(screen.getByRole('listitem', { name: 'Attachment brief.md' })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(screen.getByRole('button', { name: /PROJ-1 Add search/ }));
     await userEvent.click(await screen.findByRole('button', { name: 'Start anyway' }));
     await screen.findByTestId('destination');
     expect(mocks.create).toHaveBeenCalledOnce();
@@ -138,7 +138,7 @@ describe('Intent wizard business step', () => {
   it('imports the selected issue when the duplicate lookup fails without another prompt', async () => {
     mocks.findBySource.mockRejectedValue(new Error('List endpoint unavailable'));
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     await screen.findByTestId('destination');
     expect(mocks.create).toHaveBeenCalledOnce();
     expect(mocks.getIssue).toHaveBeenCalledOnce();
@@ -164,7 +164,7 @@ describe('Intent wizard business step', () => {
         screen.getByTestId('attachment-picker'),
         new File(['old'], 'old.md', { type: 'text/markdown' }),
       );
-      await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+      await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
       await userEvent.click(screen.getByRole('button', { name: 'Remove old.md' }));
       await userEvent.upload(
         screen.getByTestId('attachment-picker'),
@@ -219,7 +219,7 @@ describe('Intent wizard business step', () => {
       screen.getByTestId('attachment-picker'),
       new File(['brief'], 'brief.md', { type: 'text/markdown' }),
     );
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     expect(screen.getByRole('button', { name: 'Start from an issue' })).toHaveAttribute(
       'aria-expanded',
       'false',
@@ -269,7 +269,7 @@ describe('Intent wizard business step', () => {
     };
     mocks.create.mockResolvedValue(createdIntent);
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     await waitFor(() =>
       expect(mocks.preloadRoute).toHaveBeenCalledWith('/space/p1/intent/i1/compose'),
     );
@@ -285,7 +285,7 @@ describe('Intent wizard business step', () => {
   it('keeps the available issue text and passes an explicit warning when the full read fails', async () => {
     mocks.getIssue.mockRejectedValue(new Error('Tracker unavailable'));
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1/ }));
+    await userEvent.click(await screen.findByRole('button', { name: /PROJ-1 Add search/ }));
     const state = JSON.parse((await screen.findByTestId('destination')).textContent!);
     expect(state.importWarning).toContain('Could not load the full issue description');
     expect(state.wizardStep).toBe(1);
@@ -431,13 +431,13 @@ describe('Intent wizard business step', () => {
     expect(screen.getByLabelText('Title')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
-    expect(await screen.findByRole('button', { name: /PROJ-1/ })).toBeDisabled();
+    expect(await screen.findByRole('button', { name: /PROJ-1 Add search/ })).toBeDisabled();
     // Nothing is read ahead for someone who cannot create the intent.
     expect(mocks.getProjectCapabilities).not.toHaveBeenCalled();
   });
   it('starts the capability read of the space as soon as the page opens', async () => {
     renderPage();
-    await screen.findByRole('button', { name: /PROJ-1/ });
+    await screen.findByRole('button', { name: /PROJ-1 Add search/ });
     expect(mocks.getProjectCapabilities).toHaveBeenCalledExactlyOnceWith('p1', true);
   });
   it('hands a capability read that is still running to the compose page instead of repeating it', async () => {

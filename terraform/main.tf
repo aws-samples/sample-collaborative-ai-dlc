@@ -385,6 +385,18 @@ module "waf" {
   cloudfront_origin_secret = module.frontend.cloudfront_origin_secret
   api_rate_limit           = var.waf_api_rate_limit
   api_rate_limit_action    = var.waf_api_rate_limit_action
+  allowed_ipv4_cidrs       = var.waf_allowed_ipv4_cidrs
+}
+
+resource "terraform_data" "waf_preconditions" {
+  input = var.waf_allowed_ipv4_cidrs
+
+  lifecycle {
+    precondition {
+      condition     = var.enable_waf || length(var.waf_allowed_ipv4_cidrs) == 0
+      error_message = "waf_allowed_ipv4_cidrs is set but enable_waf is false. The allowlist is a rule in the CloudFront web ACL: set enable_waf = true."
+    }
+  }
 }
 
 # Auth (Cognito)
