@@ -396,6 +396,14 @@ test('optional WAF protects CloudFront, API Gateway, and Cognito', () => {
   );
   assert.match(
     moduleBlock(rootMain, 'waf'),
+    /allowed_ipv4_cidrs\s+= var\.waf_allowed_ipv4_cidrs\n/,
+  );
+  assert.match(
+    rootMain,
+    /resource "terraform_data" "waf_preconditions"[\s\S]*?condition\s+= var\.enable_waf \|\| length\(var\.waf_allowed_ipv4_cidrs\) == 0\n/,
+  );
+  assert.match(
+    moduleBlock(rootMain, 'waf'),
     /cloudfront_origin_secret\s+= module\.frontend\.cloudfront_origin_secret/,
   );
   assert.match(moduleBlock(rootMain, 'api'), /web_acl_arn\s+= module\.waf\.regional_web_acl_arn/);
