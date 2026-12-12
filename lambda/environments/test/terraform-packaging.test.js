@@ -7,32 +7,47 @@ const terraformPath = new URL(
 );
 
 describe('managed environment Lambda packaging', () => {
-  it('isolates build outputs and archives for every Lambda', async () => {
+  it('packages the four Lambdas from one build of this workspace', async () => {
+    // One build holds every entry point, so no two builds share an output
+    // folder, and each function picks its own handler from the same zip.
     const terraform = await readFile(terraformPath, 'utf8');
-    const expectedPackages = [
-      'environment-control',
-      'environment-status',
-      'tool-control',
-      'tool-status',
-    ];
+    const packageJson = JSON.parse(
+      await readFile(new URL('../package.json', import.meta.url), 'utf8'),
+    );
+    const entryPoints = packageJson.scripts.build
+      .match(/^esbuild ((?:\S+\.js )+)/)?.[1]
+      .trim()
+      .split(' ');
 
-    const artifactDirectories = [
-      ...terraform.matchAll(/artifacts_dir\s*=\s*"builds\/managed-environments\/([^"]+)"/g),
-    ].map((match) => match[1]);
-    const buildOutputs = [
+    const packages = [
       ...terraform.matchAll(
-        /--outdir=\.\.\/\.\.\/terraform\/builds\/managed-environments\/([^/]+)\/source/g,
+        /^module "(\w+)" \{\n\s*source\s*= "\.\.\/\.\.\/lambda-package"\n\s*source_dir = "([^"]+)"/gm,
       ),
-    ].map((match) => match[1]);
-    const archiveSources = [
-      ...terraform.matchAll(/:zip terraform\/builds\/managed-environments\/([^/]+)\/source/g),
-    ].map((match) => match[1]);
+    ].map((match) => [match[1], match[2]]);
+    expect(packages).toEqual([['environments_package', 'lambda/environments']]);
 
-    expect(artifactDirectories).toEqual(expectedPackages);
-    expect(buildOutputs).toEqual(expectedPackages);
-    expect(archiveSources).toEqual(expectedPackages);
-    expect(new Set(artifactDirectories).size).toBe(expectedPackages.length);
-    expect(new Set(buildOutputs).size).toBe(expectedPackages.length);
+    const functions = Object.fromEntries(
+      [...terraform.matchAll(/^module "(\w+_lambda)" \{([\s\S]*?)^\}/gm)].map((match) => [
+        match[1],
+        match[2],
+      ]),
+    );
+    const expectedHandlers = {
+      control_lambda: 'index.handler',
+      status_lambda: 'status.handler',
+      tool_control_lambda: 'tools-index.handler',
+      tool_status_lambda: 'tools-status.handler',
+    };
+    expect(Object.keys(functions).toSorted()).toEqual(Object.keys(expectedHandlers).toSorted());
+    for (const [name, handler] of Object.entries(expectedHandlers)) {
+      const block = functions[name];
+      expect(block, name).toMatch(/^\s*create_package\s*= false$/m);
+      expect(block, name).toMatch(
+        /^\s*local_existing_package = module\.environments_package\.filename$/m,
+      );
+      expect(block, name).toContain(`handler       = "${handler}"`);
+      expect(entryPoints, name).toContain(`${handler.split('.')[0]}.js`);
+    }
   });
 
   it('allows tool recommendations to condition-check published versions', async () => {

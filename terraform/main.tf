@@ -22,6 +22,11 @@ terraform {
       source  = "kreuzwerker/docker"
       version = "~> 3.0"
     }
+    # Used by modules/lambda-package; declared so that terraform test can mock it.
+    external = {
+      source  = "hashicorp/external"
+      version = ">= 1.0"
+    }
   }
   backend "s3" {}
 }
@@ -794,8 +799,18 @@ module "api" {
 }
 
 # Real-time (WebSocket)
+# Packaged here and not inside module "realtime": that module's depends_on
+# would defer these reads to apply, and the package names to after the plan.
+module "realtime_lambda_package" {
+  source     = "./modules/lambda-package"
+  for_each   = toset(["ws-connection", "ws-message", "ws-authorizer"])
+  source_dir = "lambda/${each.key}"
+}
+
 module "realtime" {
   source = "./modules/realtime"
+
+  lambda_packages = { for name, package in module.realtime_lambda_package : name => package.filename }
 
   iam_role_path                = var.iam_role_path
   iam_permissions_boundary_arn = var.iam_permissions_boundary_arn

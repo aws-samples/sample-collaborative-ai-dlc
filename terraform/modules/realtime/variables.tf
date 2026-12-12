@@ -94,3 +94,13 @@ variable "iam_permissions_boundary_arn" {
   type        = string
   default     = ""
 }
+
+variable "lambda_packages" {
+  description = "Zip of each WebSocket Lambda (ws-connection, ws-message, ws-authorizer), from modules/lambda-package in the root module"
+  type        = map(string)
+
+  validation {
+    condition     = toset(keys(var.lambda_packages)) == toset(["ws-connection", "ws-message", "ws-authorizer"])
+    error_message = "lambda_packages must have exactly the keys ws-connection, ws-message and ws-authorizer."
+  }
+}

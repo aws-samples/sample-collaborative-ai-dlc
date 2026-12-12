@@ -33,22 +33,6 @@ locals {
     RUNTIME_MCP_CREDENTIALS = "gateway_only"
   } : {}
 
-  # Lambdas that bundle code from lambda/shared/** via esbuild are packaged by
-  # the terraform-aws-modules/lambda module,
-  # which only hashes each Lambda's OWN source_path directory. A change in a
-  # bundled shared file therefore does NOT change the package hash and the Lambda
-  # is silently NOT redeployed. To fix this, we fold a hash of the entire shared
-  # tree into each affected module's `hash_extra`, so any shared-file edit forces
-  # a rebuild. Covers nested dirs (e.g. git-providers/) via the "**" glob.
-  # The bundles also embed dependencies resolved from the root lockfile, so its
-  # hash is folded in too: a dependency-only change must rebuild every package.
-  shared_dir         = "${path.module}/../../../../lambda/shared"
-  root_lockfile_hash = filesha256("${path.module}/../../../../package-lock.json")
-  shared_sources_hash = sha256(join("", concat([
-    for f in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json,cedar}")) :
-    filesha256("${local.shared_dir}/${f}")
-  ], [filesha256("${path.module}/../../../../scripts/package-cedar.mjs"), local.root_lockfile_hash])))
-
   # Neptune IAM resource ARN (scoped to the specific cluster only)
   neptune_resource_arn = "arn:${local.partition}:neptune-db:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:${var.neptune_cluster_resource_id}/*"
 
@@ -1326,6 +1310,11 @@ resource "aws_iam_role_policy" "source_control" {
   })
 }
 
+module "source_control_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/source-control"
+}
+
 module "source_control_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
@@ -1341,17 +1330,8 @@ module "source_control_lambda" {
   # cost per invocation.
   memory_size = 512
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/source-control"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w source-control",
-        ":zip lambda/source-control/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.source_control_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.source_control.arn
@@ -1582,6 +1562,11 @@ resource "aws_iam_role_policy" "credential_broker" {
   })
 }
 
+module "credential_broker_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/credential-broker"
+}
+
 module "credential_broker_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
   version = "~> 8.0"
@@ -1593,17 +1578,8 @@ module "credential_broker_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/credential-broker"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w credential-broker",
-        ":zip lambda/credential-broker/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.credential_broker_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.credential_broker.arn
@@ -1681,6 +1657,11 @@ resource "aws_iam_role_policy" "credential_broker_engine_data" {
   })
 }
 
+module "credential_metadata_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/credential-metadata"
+}
+
 # Metadata-only companion to the value-redemption broker. It runs under the
 # SAME dedicated credential_broker role (the sole IAM principal with read access
 # to agent credential paths) but exposes only set-state/effective bindings.
@@ -1695,17 +1676,8 @@ module "credential_metadata_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/credential-metadata"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w credential-metadata",
-        ":zip lambda/credential-metadata/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.credential_metadata_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.credential_broker.arn
@@ -1726,6 +1698,11 @@ module "credential_metadata_lambda" {
     AGENT_SETTINGS_SSM_PREFIX   = "/${var.project_name}/${var.environment}"
   }
 
+}
+
+module "projects_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/projects"
 }
 
 # Projects Lambda
@@ -1749,19 +1726,8 @@ module "projects_lambda" {
   # cost per invocation.
   memory_size = 512
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/projects"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w projects",
-        ":zip lambda/projects/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.projects_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_artifacts.arn
@@ -1834,6 +1800,11 @@ locals {
   }, local.notification_event_env)
 }
 
+module "users_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/users"
+}
+
 # Users Lambda
 module "users_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy, aws_lambda_invocation.sso_claims_backfill]
@@ -1850,19 +1821,8 @@ module "users_lambda" {
   # and the 128 MB default also ran at its memory limit.
   memory_size = 1024
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/users"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w users",
-        ":zip lambda/users/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.users_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.users.arn
@@ -1873,6 +1833,11 @@ module "users_lambda" {
   environment_variables = local.users_environment
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+module "sprints_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/sprints"
 }
 
 # Sprints Lambda
@@ -1887,18 +1852,8 @@ module "sprints_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/sprints"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w sprints",
-        ":zip lambda/sprints/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.sprints_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -1921,6 +1876,11 @@ module "sprints_lambda" {
   }
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+module "requirements_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/requirements"
 }
 
 # Requirements Lambda
@@ -1935,19 +1895,8 @@ module "requirements_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/requirements"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w requirements",
-        ":zip lambda/requirements/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.requirements_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -1970,6 +1919,11 @@ module "requirements_lambda" {
   }
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+module "user_stories_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/user-stories"
 }
 
 # User Stories Lambda
@@ -1984,19 +1938,8 @@ module "user_stories_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/user-stories"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w user-stories",
-        ":zip lambda/user-stories/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.user_stories_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -2021,6 +1964,11 @@ module "user_stories_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "tasks_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/tasks"
+}
+
 # Tasks Lambda
 module "tasks_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
@@ -2033,18 +1981,8 @@ module "tasks_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/tasks"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w tasks",
-        ":zip lambda/tasks/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.tasks_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_tasks.arn
@@ -2069,6 +2007,11 @@ module "tasks_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "code_files_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/code-files"
+}
+
 # Code Files Lambda
 module "code_files_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
@@ -2081,19 +2024,8 @@ module "code_files_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/code-files"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w code-files",
-        ":zip lambda/code-files/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.code_files_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -2116,6 +2048,11 @@ module "code_files_lambda" {
   }
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+module "reviews_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/reviews"
 }
 
 # Reviews Lambda
@@ -2130,19 +2067,8 @@ module "reviews_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/reviews"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w reviews",
-        ":zip lambda/reviews/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.reviews_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -2167,6 +2093,11 @@ module "reviews_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "questions_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/questions"
+}
+
 # Questions Lambda
 module "questions_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
@@ -2179,18 +2110,8 @@ module "questions_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/questions"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w questions",
-        ":zip lambda/questions/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.questions_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_questions.arn
@@ -2214,6 +2135,11 @@ module "questions_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "sprint_graph_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/sprint-graph"
+}
+
 # Sprint Graph Lambda
 module "sprint_graph_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
@@ -2226,18 +2152,8 @@ module "sprint_graph_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/sprint-graph"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w sprint-graph",
-        ":zip lambda/sprint-graph/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.sprint_graph_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -2260,6 +2176,11 @@ module "sprint_graph_lambda" {
   }
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+module "general_info_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/general-info"
 }
 
 # General Info Lambda
@@ -2274,19 +2195,8 @@ module "general_info_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/general-info"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w general-info",
-        ":zip lambda/general-info/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.general_info_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -2311,6 +2221,11 @@ module "general_info_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "github_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/github"
+}
+
 # GitHub Lambda
 module "github_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
@@ -2321,19 +2236,8 @@ module "github_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/github"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w github-lambda",
-        ":zip lambda/github/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.github_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.github_connector.arn
@@ -2425,6 +2329,11 @@ resource "aws_iam_role_policy" "gitlab_connector" {
   })
 }
 
+module "gitlab_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/gitlab"
+}
+
 # GitLab Lambda
 module "gitlab_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
@@ -2438,19 +2347,8 @@ module "gitlab_lambda" {
   # once; the 128 MB default already peaks at ~120 MB on one page.
   memory_size = 512
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/gitlab"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w gitlab-lambda",
-        ":zip lambda/gitlab/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.gitlab_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.gitlab_connector.arn
@@ -2541,6 +2439,11 @@ resource "aws_iam_role_policy" "bitbucket_connector" {
   })
 }
 
+module "bitbucket_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/bitbucket"
+}
+
 # Bitbucket Lambda
 module "bitbucket_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
@@ -2551,19 +2454,8 @@ module "bitbucket_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/bitbucket"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w bitbucket-lambda",
-        ":zip lambda/bitbucket/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.bitbucket_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.bitbucket_connector.arn
@@ -2648,6 +2540,11 @@ resource "aws_iam_role_policy" "azure_devops_connector" {
   })
 }
 
+module "azure_devops_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/azure-devops"
+}
+
 # Azure Repos Lambda
 module "azure_devops_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
@@ -2658,19 +2555,8 @@ module "azure_devops_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/azure-devops"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w azure-devops-lambda",
-        ":zip lambda/azure-devops/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.azure_devops_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.azure_devops_connector.arn
@@ -2764,6 +2650,11 @@ locals {
   ])
 }
 
+module "codecommit_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/codecommit"
+}
+
 # CodeCommit Lambda
 module "codecommit_lambda" {
   #checkov:skip=CKV_TF_1:Terraform Registry module follows the repository-wide version constraint.
@@ -2775,19 +2666,8 @@ module "codecommit_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/codecommit"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w codecommit-lambda",
-        ":zip lambda/codecommit/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.codecommit_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.codecommit_connector.arn
@@ -2812,6 +2692,11 @@ module "codecommit_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "trackers_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/trackers"
+}
+
 # Trackers Lambda — provider-agnostic tracker integration. Git-backed providers
 # delegate issue operations to the project source-control service.
 module "trackers_lambda" {
@@ -2828,19 +2713,8 @@ module "trackers_lambda" {
   # CPU scales with memory.
   memory_size = 512
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/trackers"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w trackers",
-        ":zip lambda/trackers/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.trackers_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.trackers.arn
@@ -2907,6 +2781,11 @@ resource "aws_lambda_permission" "tracker_delivery_reconciler" {
   source_arn    = aws_cloudwatch_event_rule.tracker_delivery_reconciler.arn
 }
 
+module "timeline_events_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/timeline-events"
+}
+
 # Timeline Events Lambda
 module "timeline_events_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
@@ -2919,18 +2798,8 @@ module "timeline_events_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/timeline-events"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w timeline-events",
-        ":zip lambda/timeline-events/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.timeline_events_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -3119,6 +2988,11 @@ resource "aws_iam_role_policy" "discussion_attachment_deletion" {
   })
 }
 
+module "discussions_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/discussions"
+}
+
 # Discussions Lambda
 module "discussions_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
@@ -3134,17 +3008,8 @@ module "discussions_lambda" {
   # CPU scales with memory.
   memory_size = 512
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/discussions"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w discussions",
-        ":zip lambda/discussions/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.discussions_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.discussions.arn
@@ -3264,6 +3129,11 @@ locals {
   }
 }
 
+module "cognito_users_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/cognito-users"
+}
+
 # Cognito Users Lambda (lists users from Cognito)
 module "cognito_users_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
@@ -3275,19 +3145,8 @@ module "cognito_users_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 25
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/cognito-users"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w cognito-users-lambda",
-        ":zip lambda/cognito-users/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.cognito_users_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.cognito_reader.arn
@@ -3310,6 +3169,11 @@ module "cognito_users_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "purge_neptune_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/purge-neptune"
+}
+
 # Purge Neptune Lambda (admin utility, invoked directly via CLI)
 module "purge_neptune_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
@@ -3320,18 +3184,8 @@ module "purge_neptune_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 60
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/purge-neptune"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w purge-neptune",
-        ":zip lambda/purge-neptune/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Bundles npm dependencies only; rebuild when the root lockfile changes.
-  hash_extra = local.root_lockfile_hash
+  create_package         = false
+  local_existing_package = module.purge_neptune_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -3354,6 +3208,11 @@ module "purge_neptune_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "migrate_tracker_fields_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/migrate-tracker-fields"
+}
+
 # Tracker-fields migration Lambda (admin one-shot, invoked directly via CLI).
 # Backfills the polymorphic tracker_* properties on Sprint vertices and the
 # synthetic HAS_TRACKER edges on legacy issue-integration Projects (issue
@@ -3368,18 +3227,8 @@ module "migrate_tracker_fields_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 300
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/migrate-tracker-fields"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w migrate-tracker-fields",
-        ":zip lambda/migrate-tracker-fields/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.migrate_tracker_fields_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.neptune_reader.arn
@@ -3401,6 +3250,11 @@ module "migrate_tracker_fields_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "building_blocks_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/building-blocks"
+}
+
 # Building Blocks Lambda — CRUD over the reusable-block library. DynamoDB + S3
 # only. Generic over all block types; block metadata lives in
 # the blocks table, bodies/scripts in the artifacts bucket under blocks/.
@@ -3413,18 +3267,8 @@ module "building_blocks_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/building-blocks"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w building-blocks",
-        ":zip lambda/building-blocks/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.building_blocks_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.blocks.arn
@@ -3450,6 +3294,11 @@ module "building_blocks_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "seed_blocks_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/seed-blocks"
+}
+
 # Seed-blocks Lambda (admin one-shot, invoked directly via CLI). Writes the
 # SYSTEM baseline library blocks into the blocks table + artifacts bucket.
 # Idempotent (attribute_not_exists guard); supports {dryRun:true}. Mirrors the
@@ -3466,18 +3315,8 @@ module "seed_blocks_lambda" {
   timeout       = 300
   memory_size   = 512
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/seed-blocks"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w seed-blocks",
-        ":zip lambda/seed-blocks/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  # Force a rebuild when bundled lambda/shared/** changes (see local above).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.seed_blocks_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.seed_blocks.arn
@@ -3507,6 +3346,11 @@ module "seed_blocks_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
+module "workflows_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/workflows"
+}
+
 # Workflows Lambda — composition over the block library: a workflow references
 # and arranges library blocks (grouping tree + skill placements + scope/
 # guardrail refs). Workflows share the blocks table (WF#… partitions) and the
@@ -3528,18 +3372,8 @@ module "workflows_lambda" {
   # cost per invocation.
   memory_size = 512
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/workflows"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w workflows",
-        ":zip lambda/workflows/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.workflows_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.workflows.arn
@@ -3925,6 +3759,11 @@ locals {
   } : {}, local.runtime_mcp_policy_env)
 }
 
+module "intents_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/intents"
+}
+
 module "intents_lambda" {
   depends_on = [aws_lambda_invocation.membership_copy]
 
@@ -3937,17 +3776,8 @@ module "intents_lambda" {
   timeout       = 120
   memory_size   = 512
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/intents"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w intents",
-        ":zip lambda/intents/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.intents_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.intents.arn
@@ -3958,6 +3788,11 @@ module "intents_lambda" {
   environment_variables = local.intents_environment
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+module "intent_pin_lookup_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/intent-pin-lookup"
 }
 
 # Intent pin lookup — the one read the workflows Lambda cannot do itself.
@@ -3975,18 +3810,8 @@ module "intent_pin_lookup_lambda" {
   timeout       = 15
   memory_size   = 256
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/intent-pin-lookup"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w intent-pin-lookup",
-        ":zip lambda/intent-pin-lookup/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.intent_pin_lookup_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.intent_pin_lookup.arn
@@ -4241,6 +4066,11 @@ resource "aws_iam_role_policy" "v2_orchestrator" {
   })
 }
 
+module "v2_orchestrator_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/v2-orchestrator"
+}
+
 module "v2_orchestrator_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
   version = "~> 8.0"
@@ -4267,17 +4097,8 @@ module "v2_orchestrator_lambda" {
   # Durable functions only support structured (JSON) CloudWatch logs.
   logging_log_format = "JSON"
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/v2-orchestrator"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w v2-orchestrator",
-        ":zip lambda/v2-orchestrator/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.v2_orchestrator_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.v2_orchestrator.arn

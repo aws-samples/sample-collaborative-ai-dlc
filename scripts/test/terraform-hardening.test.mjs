@@ -543,11 +543,18 @@ test('legacy history readers have membership table, KMS and migration deployment
   assert.ok(readers, 'membership reader role map is missing');
   const readerRoles = [...readers.matchAll(/aws_iam_role\.([^.]+)\.id/g)].map((match) => match[1]);
   const kmsRoles = kmsAuthorizedRoles(source);
+  // Each Lambda deploys the zip of a lambda-package call, which names the workspace.
+  const packageWorkspaces = Object.fromEntries(
+    [
+      ...source.matchAll(
+        /^module "([^"]+)" \{\n\s*source\s*=\s*"\.\.\/\.\.\/lambda-package"\n\s*source_dir\s*=\s*"lambda\/([^"]+)"/gm,
+      ),
+    ].map(([, name, workspace]) => [name, workspace]),
+  );
   let checked = 0;
   for (const block of lambdaModuleBlocks(source)) {
-    const workspace = block.match(
-      /path\s*=\s*"\$\{path\.module\}\/\.\.\/\.\.\/\.\.\/\.\.\/lambda\/([^"]+)"/,
-    )?.[1];
+    const packageName = block.match(/local_existing_package\s*=\s*module\.([a-z0-9_]+)\.filename/);
+    const workspace = packageWorkspaces[packageName?.[1]];
     if (!workspace || !read(`lambda/${workspace}/index.js`).includes('authorizeLegacy')) continue;
     const role = block.match(/lambda_role\s*=\s*aws_iam_role\.([^.]+)\.arn/)?.[1];
     assert.ok(readerRoles.includes(role), `${workspace}: ${role} needs membership read access`);

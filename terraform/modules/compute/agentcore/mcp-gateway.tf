@@ -18,15 +18,6 @@
 locals {
   mcp_gateway_enabled = var.enable_mcp_gateway
   mcp_tools_dir       = "${path.module}/../../../../lambda/mcp-tools"
-  mcp_interceptor_dir = "${path.module}/../../../../lambda/mcp-interceptor"
-  # Both Lambdas bundle their own directory plus lambda/shared/** (the MCP core
-  # and the Gateway authorization live in lambda/shared/mcp); the module only
-  # hashes source_path.
-  # Also fold in the root lockfile: the bundles embed the resolved dependencies.
-  mcp_shared_sources_hash = sha256(join("", concat([
-    for f in sort(fileset("${path.module}/../../../../lambda/shared", "**/*.{js,mjs,cjs,json}")) :
-    filesha256("${path.module}/../../../../lambda/shared/${f}")
-  ], [filesha256("${path.module}/../../../../package-lock.json")])))
   gateway_grant_signer_role_arns = concat([
     "arn:${local.partition}:iam::${data.aws_caller_identity.current.account_id}:role${var.iam_role_path}${var.project_name}-v2-orchestrator-${var.environment}",
     "arn:${local.partition}:iam::${data.aws_caller_identity.current.account_id}:role${var.iam_role_path}${var.project_name}-discussions-${var.environment}",
@@ -202,6 +193,12 @@ resource "aws_iam_role_policy" "mcp_tools" {
   })
 }
 
+module "mcp_tools_package" {
+  count      = local.mcp_gateway_enabled ? 1 : 0
+  source     = "../../lambda-package"
+  source_dir = "lambda/mcp-tools"
+}
+
 module "mcp_tools_lambda" {
   count = local.mcp_gateway_enabled ? 1 : 0
 
@@ -215,17 +212,8 @@ module "mcp_tools_lambda" {
   timeout       = 120
   memory_size   = 512
 
-  source_path = [
-    {
-      path = local.mcp_tools_dir
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w mcp-tools",
-        ":zip lambda/mcp-tools/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.mcp_shared_sources_hash
+  create_package         = false
+  local_existing_package = module.mcp_tools_package[0].filename
 
   create_role = false
   lambda_role = aws_iam_role.mcp_tools[0].arn
@@ -349,6 +337,12 @@ resource "aws_iam_role_policy" "mcp_interceptor" {
   })
 }
 
+module "mcp_interceptor_package" {
+  count      = local.mcp_gateway_enabled ? 1 : 0
+  source     = "../../lambda-package"
+  source_dir = "lambda/mcp-interceptor"
+}
+
 module "mcp_interceptor_lambda" {
   count = local.mcp_gateway_enabled ? 1 : 0
 
@@ -362,17 +356,8 @@ module "mcp_interceptor_lambda" {
   timeout       = 30
   memory_size   = 512
 
-  source_path = [
-    {
-      path = local.mcp_interceptor_dir
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w mcp-interceptor",
-        ":zip lambda/mcp-interceptor/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.mcp_shared_sources_hash
+  create_package         = false
+  local_existing_package = module.mcp_interceptor_package[0].filename
 
   create_role = false
   lambda_role = aws_iam_role.mcp_interceptor[0].arn

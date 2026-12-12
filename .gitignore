@@ -60,7 +60,10 @@ mise.toml
 
 lambda/dist
 lambda/*/.build/
-terraform/tests/fixtures/lambda-packaging/src/*/.build/
+terraform/tests/fixtures/lambda-packaging/project/bundled/.build/
+terraform/tests/fixtures/lambda-packaging/project/bundled/version.js
+# Held by scripts/package-lambda.mjs while it builds a workspace.
+.build.lock
 test/fixtures/oidc-idp/.role-claim.zip
 
 # Documentation build output

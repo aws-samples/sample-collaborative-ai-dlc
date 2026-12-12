@@ -14,13 +14,9 @@
 #   - GET/PUT /agents/settings                 — Admin CLI auth + model defaults
 #     (SSM parameters consumed by the v2 AgentCore runtime and intents lambda)
 
-locals {
-  agents_shared_dir = "${path.module}/../../../lambda/shared"
-  # Also fold in the root lockfile: the bundle embeds the resolved dependencies.
-  agents_shared_sources_hash = sha256(join("", concat([
-    for f in sort(fileset(local.agents_shared_dir, "**/*.{js,mjs,cjs,json}")) :
-    filesha256("${local.agents_shared_dir}/${f}")
-  ], [filesha256("${path.module}/../../../package-lock.json")])))
+module "agents_package" {
+  source     = "../lambda-package"
+  source_dir = "lambda/agents"
 }
 
 # Agents Lambda
@@ -33,19 +29,8 @@ module "agents_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 30
 
-  source_path = [
-    {
-      path = "${path.module}/../../../lambda/agents"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w agents",
-        ":zip lambda/agents/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes.
-  hash_extra = local.agents_shared_sources_hash
+  create_package         = false
+  local_existing_package = module.agents_package.filename
 
   create_role = false
   lambda_role = var.agents_lambda_role_arn

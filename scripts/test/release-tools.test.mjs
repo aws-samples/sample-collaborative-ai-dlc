@@ -1608,17 +1608,31 @@ exit 0
 `,
     { mode: 0o755 },
   );
+  writeFileSync(
+    join(bin, 'npm'),
+    `#!/usr/bin/env bash
+printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
+`,
+    { mode: 0o755 },
+  );
 
   const destroyed = run('bash', [destroyTerraform, 'local-test', '--yes'], {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       AIDLC_CONFIG_DIR: join(dir, 'config'),
       AIDLC_BACKUP_DIR: backups,
+      AIDLC_SKIP_NPM_CI: '',
       TERRAFORM_LOG: terraformLog,
     },
   });
 
   assert.equal(destroyed.status, 0, destroyed.stderr);
+  // The destroy plan builds the Lambda packages, which need the root dependencies.
+  const installed = readFileSync(terraformLog, 'utf8').indexOf(
+    `npm ci --ignore-scripts in ${root}\n`,
+  );
+  assert.notEqual(installed, -1);
+  assert.ok(installed < readFileSync(terraformLog, 'utf8').indexOf('plan '));
   assert.match(destroyed.stdout, /Environment destruction complete/);
   assert.match(destroyed.stdout, /State bucket:\s+s3:\/\/local-test-state \(retained\)/);
   assert.equal(readdirSync(backups).length, 1);
@@ -1681,6 +1695,7 @@ exit 0
       PATH: `${bin}:${process.env.PATH}`,
       AIDLC_CONFIG_DIR: join(dir, 'config'),
       AIDLC_BACKUP_DIR: join(dir, 'backups'),
+      AIDLC_SKIP_NPM_CI: '1',
       TERRAFORM_LOG: terraformLog,
     },
   });
@@ -1808,6 +1823,7 @@ test('standalone destroy normalizes command-specific Terraform variable inputs',
     TF_DATA_DIR: join(dir, '.terraform-data'),
     TF_IN_AUTOMATION: '1',
     AIDLC_BACKUP_DIR: join(dir, 'backups'),
+    AIDLC_SKIP_NPM_CI: '1',
   };
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
@@ -1925,11 +1941,16 @@ exit 0
     { mode: 0o755 },
   );
 
+  writeFileSync(join(bin, 'npm'), '#!/usr/bin/env bash\necho "npm $*" >> "$TERRAFORM_LOG"\n', {
+    mode: 0o755,
+  });
+
   const destroyed = run('bash', [destroyTerraform, 'retry', '--yes'], {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       AIDLC_CONFIG_DIR: join(dir, 'config'),
       AIDLC_BACKUP_DIR: join(dir, 'backups'),
+      AIDLC_SKIP_NPM_CI: '1',
       TERRAFORM_LOG: terraformLog,
     },
   });
@@ -1937,6 +1958,8 @@ exit 0
   assert.equal(destroyed.status, 0, destroyed.stderr);
   assert.match(destroyed.stdout, /Environment destruction complete/);
   const commands = readFileSync(terraformLog, 'utf8');
+  // AIDLC_SKIP_NPM_CI=1 keeps the installed dependencies, as in deploy-terraform.sh.
+  assert.doesNotMatch(commands, /^npm /m);
   assert.match(commands, / state list/);
   assert.match(commands, /plan .*module\.dynamodb\.aws_dynamodb_table\.notifications/);
   assert.doesNotMatch(commands, /plan .*module\.dynamodb\.aws_dynamodb_table\.sessions/);
@@ -2451,6 +2474,23 @@ test('installer accepts a non-default DOCKER_HOST without a container CLI on PAT
   assert.match(installed.stderr, /A managed installation already exists/);
   assert.doesNotMatch(installed.stderr, /Missing required command: docker/);
 });
+
+// The destroy plan builds the Lambda packages, so a destroy needs node and npm.
+for (const command of ['node', 'npm']) {
+  test(`managed destroy requires ${command} before it touches the installation`, () => {
+    const dir = mkdtempSync(join(tmpdir(), `aidlc-destroy-needs-${command}-`));
+    const env = mockedCommandEnv(dir, join(dir, 'unused-repository'));
+    const path = isolatedInstallerPath(env);
+    rmSync(join(path, command));
+
+    const destroyed = run('bash', [installer, 'destroy', '--yes'], {
+      env: { ...env, PATH: path },
+    });
+    assert.equal(destroyed.status, 1);
+    assert.match(destroyed.stderr, new RegExp(`Missing required command: ${command}\\n`));
+    assert.doesNotMatch(destroyed.stderr, /No managed installation/);
+  });
+}
 
 test('installer rejects Terraform older than 1.4 during preflight', () => {
   const repository = createReleaseRepository();
