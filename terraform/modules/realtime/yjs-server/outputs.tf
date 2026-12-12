@@ -40,7 +40,7 @@ output "task_role_arn" {
 }
 
 output "yjs_image_uri" {
-  description = "Full image URI (tag, or digest when pre-built) for the deployed yjs-server image"
+  description = "Full image URI, by digest, for the deployed yjs-server image"
   value       = local.yjs_image_uri
 }
 
