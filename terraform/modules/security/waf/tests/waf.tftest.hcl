@@ -498,7 +498,7 @@ run "allowlist_and_rate_limit_block_together" {
       for rule in aws_wafv2_web_acl.cloudfront[0].rule :
       rule.action[0].block[0].custom_response[0].response_code
       if rule.name == "RateLimitApiPerIp"
-    ]) == 429 && length(aws_wafv2_web_acl.cloudfront[0].custom_response_body) == 1
+    ]) == 429 && contains([for body in aws_wafv2_web_acl.cloudfront[0].custom_response_body : body.key], "too-many-requests")
     error_message = "With the allowlist on, the rate limit must still answer 429 with its JSON body."
   }
 }
