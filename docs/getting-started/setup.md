@@ -199,7 +199,7 @@ Edit `terraform/environments/dev.tfvars`: set `aws_region` to the same Region yo
 
 The deployment takes 15-30 minutes. Neptune DB cluster creation takes the longest.
 
-`deploy-terraform.sh` ends with a short summary that starts with the **Application URL**. It does not print the list of Terraform outputs that `terraform apply` shows; run `terraform -chdir=terraform output` to see them all.
+`deploy-terraform.sh` ends with a short summary that starts with the **Application URL**. It does not print the list of Terraform outputs that `terraform apply` shows; run `terraform -chdir=terraform output` to see them all. The plan prints one `Refreshed <n> resources and read <m> data sources.` line in place of a line per resource; the planned changes, warnings and the `Plan:` line print as usual.
 
 Unlike the managed installer, nothing here rewrites `dev.tfvars` for you — it is yours to edit, and the scripts only read it.
 

@@ -423,7 +423,9 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     TF_VAR_FILE_ARGS=(-var-file="$TFVARS_FILE")
     [[ -f "$SSO_TFVARS_FILE" ]] && TF_VAR_FILE_ARGS+=(-var-file="$SSO_TFVARS_FILE")
     [[ -f "$GATEWAY_TFVARS_FILE" ]] && TF_VAR_FILE_ARGS+=(-var-file="$GATEWAY_TFVARS_FILE")
-    terraform plan "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE"
+    # pipefail (set above) keeps Terraform's exit code for the pipeline.
+    terraform plan "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE" |
+        tf_hide_plan_refresh
     inspect_plan "$PLAN_FILE"
     if [[ "$PHASE" == "plan" ]]; then
         echo "Terraform plan ready: $PLAN_FILE"

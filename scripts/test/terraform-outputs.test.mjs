@@ -158,38 +158,97 @@ test('tf_hide_apply_outputs keeps a plain-text apply without an output list', ()
   assert.equal(result.stdout, plain);
 });
 
-// Ctrl-C signals the whole process group. The filter must keep passing
-// Terraform's lines, as they arrive, until Terraform itself exits.
-test('tf_hide_apply_outputs outlives a Ctrl-C to its process group', async (t) => {
-  const filter = spawn('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_apply_outputs'], {
+// What `terraform plan` prints to a pipe: the refresh lines first, coloured.
+const refreshLines = [
+  `${esc}[0m${esc}[1mmodule.api.aws_lambda_function.this[0]: Refreshing state... [id=api-handler]${esc}[0m`,
+  `${esc}[0m${esc}[1mdata.aws_caller_identity.current: Reading...${esc}[0m${esc}[0m`,
+  `${esc}[0m${esc}[1mmodule.network.aws_subnet.private["a b"]: Refreshing state... [id=subnet-0example]${esc}[0m`,
+  `${esc}[0m${esc}[1mdata.aws_caller_identity.current: Still reading... [10s elapsed]${esc}[0m`,
+  `${esc}[0m${esc}[1mdata.aws_caller_identity.current: Read complete after 11s [id=000000000000]${esc}[0m`,
+  `${esc}[0m${esc}[1mdata.aws_region.current: Read complete after 0s${esc}[0m`,
+];
+const planLines = [
+  '',
+  'Terraform will perform the following actions:',
+  '  # module.api.aws_lambda_function.this[0] will be updated in-place',
+  '      id = "api-handler"',
+  '    # (resource "x": Refreshing state... [id=quoted] stays, it is indented)',
+  'Warning: Argument is deprecated',
+  `${esc}[1mPlan:${esc}[0m ${esc}[0m0 to add, 1 to change, 0 to destroy.`,
+];
+const hidePlanRefresh = (input) =>
+  spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_plan_refresh'], {
+    encoding: 'utf8',
     env: { ...process.env, LIB: lib },
-    detached: true,
-    stdio: ['pipe', 'pipe', 'inherit'],
+    input,
   });
-  t.after(() => {
-    try {
-      process.kill(-filter.pid, 'SIGKILL');
-    } catch {
-      // Already exited.
-    }
-  });
-  filter.stdin.on('error', () => {});
-  let stdout = '';
-  const firstLine = new Promise((arrived) =>
-    filter.stdout.on('data', (chunk) => {
-      stdout += chunk;
-      arrived(true);
-    }),
+
+test('tf_hide_plan_refresh replaces the refresh lines with their count', () => {
+  const result = hidePlanRefresh(`${[...refreshLines, ...planLines].join('\n')}\n`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    `Refreshed 2 resources and read 2 data sources.\n${planLines.join('\n')}\n`,
   );
-  const closed = new Promise((exited) =>
-    filter.on('close', (code, signal) => exited({ code, signal })),
-  );
-  filter.stdin.write('Stopping operation...\n');
-  // Each line reaches the terminal as Terraform prints it.
-  assert.ok(await Promise.race([firstLine, delay(2000, false)]), 'the first line was held back');
-  process.kill(-filter.pid, 'SIGINT');
-  await delay(200);
-  filter.stdin.end('Apply cancelled.\n');
-  assert.deepEqual(await closed, { code: 0, signal: null });
-  assert.equal(stdout, 'Stopping operation...\nApply cancelled.\n');
 });
+
+test('tf_hide_plan_refresh counts refresh lines when the plan stops after them', () => {
+  const result = hidePlanRefresh(`${refreshLines.slice(0, 3).join('\n')}\n`);
+  assert.equal(result.stdout, 'Refreshed 2 resources and read 0 data sources.\n');
+});
+
+test('tf_hide_plan_refresh prints nothing extra for a plan without refresh lines', () => {
+  const input = `${planLines.join('\n')}\n`;
+  assert.equal(hidePlanRefresh(input).stdout, input);
+});
+
+// Ctrl-C (SIGINT) and a CI cancel (SIGTERM) signal the whole process group.
+// Each filter must keep passing Terraform's lines, as they arrive, until
+// Terraform itself exits. A fake Terraform in the same group ignores the
+// signal, as Terraform does while it shuts down, and prints its last line
+// only after the signal.
+for (const [filterName, signalName] of ['tf_hide_apply_outputs', 'tf_hide_plan_refresh'].flatMap(
+  (name) => ['SIGINT', 'SIGTERM'].map((sig) => [name, sig]),
+)) {
+  test(`${filterName} outlives a ${signalName} to its process group`, async (t) => {
+    const script = [
+      'source "$LIB"',
+      "fake_terraform() { trap '' INT TERM; printf 'Stopping operation...\\n'; read -r _ || true; printf 'Apply cancelled.\\n'; }",
+      `fake_terraform | ${filterName}`,
+    ].join('\n');
+    const filter = spawn('/bin/bash', ['-c', script], {
+      env: { ...process.env, LIB: lib },
+      detached: true,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    });
+    t.after(() => {
+      try {
+        process.kill(-filter.pid, 'SIGKILL');
+      } catch {
+        // Already exited.
+      }
+    });
+    filter.stdin.on('error', () => {});
+    let stdout = '';
+    const firstLine = new Promise((arrived) =>
+      filter.stdout.on('data', (chunk) => {
+        stdout += chunk;
+        arrived(true);
+      }),
+    );
+    const closed = new Promise((exited) =>
+      filter.on('close', (code, signal) => exited({ code, signal })),
+    );
+    // Each line reaches the terminal as Terraform prints it.
+    assert.ok(await Promise.race([firstLine, delay(2000, false)]), 'the first line was held back');
+    process.kill(-filter.pid, signalName);
+    await delay(200);
+    // Lets the fake Terraform print its last line. On SIGTERM the bash -c
+    // wrapper has died, as deploy-terraform.sh would, and Node has already
+    // closed this pipe, which does the same.
+    filter.stdin.end('\n');
+    const exit = await closed;
+    if (signalName === 'SIGINT') assert.deepEqual(exit, { code: 0, signal: null });
+    assert.equal(stdout, 'Stopping operation...\nApply cancelled.\n');
+  });
+}

@@ -154,6 +154,8 @@ else if (command === 'plan') {
   assert.ok(args.includes('-out=' + process.env.AIDLC_PLAN_FILE));
   fs.writeFileSync(process.env.PLAN_EPOCH, process.env.TF_VAR_os_packages_epoch ?? '<unset>');
   fs.writeFileSync(process.env.AIDLC_PLAN_FILE, 'saved plan');
+  // A refresh line with a resource ID, which the deployment must not print.
+  process.stdout.write('\\x1b[0m\\x1b[1mmodule.lambda.aws_lambda_function.this[0]: Refreshing state... [id=marker-function]\\x1b[0m\\nPlan: 0 to add, 1 to change, 0 to destroy.\\n');
 } else if (command === 'show' && args.length === 2) {
   // The deployed code check reads the applied state.
   assert.deepEqual(args.slice(1), ['-json']);
@@ -312,6 +314,10 @@ const assertOutputListHidden = (result) => {
     /^Terraform outputs are not printed; list them with: /m,
   );
   assert.doesNotMatch(result.stdout, /marker_arn|000000000000/);
+  // The plan keeps its plan line and drops the refresh line with its ID.
+  assert.match(result.stdout, /^Refreshed 1 resources and read 0 data sources\.$/m);
+  assert.match(result.stdout, /^Plan: 0 to add, 1 to change, 0 to destroy\.$/m);
+  assert.doesNotMatch(result.stdout, /Refreshing state|marker-function/);
 };
 
 test('the workflow prints the apply without its output list', (t) => {

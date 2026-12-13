@@ -84,3 +84,32 @@ tf_hide_apply_outputs() (
       !hidden { print; fflush() }
     '
 )
+
+# terraform plan ... | tf_hide_plan_refresh
+# Before the planned changes, Terraform prints one line per resource it
+# refreshes and per data source it reads, with the resource ID: about 2,500
+# lines on a deployed stack, which public CI logs must not carry. This drops
+# those lines, prints how many there were in their place, and passes every
+# other line (changes, warnings, the "Plan:" line) through as it arrives.
+# It ignores Ctrl-C and SIGTERM for the reason given at tf_hide_apply_outputs.
+tf_hide_plan_refresh() (
+    trap '' INT TERM
+    exec awk '
+      BEGIN { esc = sprintf("%c", 27) }
+      function report() {
+        if (resources + sources == 0) return
+        printf "Refreshed %d resources and read %d data sources.\n", resources, sources
+        resources = sources = 0
+      }
+      {
+        line = $0
+        gsub(esc "\\[[0-9;]*m", "", line)
+        sub(/[ \r]+$/, "", line)
+      }
+      line ~ /^[^ ].*: Refreshing state\.\.\.( \[id=.*\])?$/ { resources++; next }
+      line ~ /^[^ ].*: Read complete after [0-9hms.]+( \[id=.*\])?$/ { sources++; next }
+      line ~ /^[^ ].*: (Reading\.\.\.|Still reading\.\.\. \[.*\])$/ { next }
+      { report(); print; fflush() }
+      END { report() }
+    '
+)
