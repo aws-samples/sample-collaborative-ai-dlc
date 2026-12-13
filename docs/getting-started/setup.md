@@ -994,7 +994,31 @@ A rollback does not undo everything the newer code did:
 - **Settings.** The environment `.tfvars` file is kept. Terraform only warns about a variable that the previous code does not declare, so a setting added by the newer release stops taking effect. With [`existing_vpc_id`](#deploy-into-an-existing-vpc), for example, code that does not declare it plans a new VPC, subnets and NAT gateways. That plan is not refused: no protected resource is deleted, the Neptune security group is replaced and the subnet group changes in place, and the installer continues to the apply. The apply can then fail partway, after the changes that do not depend on the VPC, and leave the rollback half applied. Before a rollback, check every key in the `.tfvars` file against the target release's `terraform/variables.tf`. Do not roll back an installation that sets `existing_vpc_id` to a release that does not declare it.
 - **Baseline.** The reseed rewrites the SYSTEM workflow and building blocks from the previous code. Customer forks, release approvals and the versions pinned by existing intents are not changed.
 - **Running intents.** Let executions finish first. From 2.3.0, the plan is refused when it switches the agent runtime's engine-data or MCP Gateway path while executions are created, running or waiting; 2.4.0 adds the Bedrock gateway path. Earlier releases do not check.
-- **Terraform state.** Each managed update writes a copy of the state to `${XDG_DATA_HOME:-~/.local/share}/collaborative-ai-dlc/backups/terraform-<UTC timestamp>.tfstate` before planning. It covers Terraform state only, not application data.
+- **Terraform state.** Each managed update backs up the state before planning; see [Restore the Terraform state](#restore-the-terraform-state). It covers Terraform state only, not application data.
+
+### Restore the Terraform state
+
+Before planning, a managed update records which version of the state it started from. The state bucket that `bootstrap.sh` creates has versioning on, so S3 keeps every earlier state, and the update writes only a small record to `${XDG_DATA_HOME:-~/.local/share}/collaborative-ai-dlc/backups/terraform-<UTC timestamp>.json`: the bucket, key and region of the state object and its version ID. The update also prints the command that downloads that version. When the bucket does not have versioning on, or the version cannot be read, the update warns and saves a local copy of the state instead, as `terraform-<UTC timestamp>.tfstate` in the same folder. A copy is written only when the state is complete; a failed read stops the update before the plan.
+
+The installer keeps the 10 newest records and the 10 newest local copies and deletes older ones. Set `AIDLC_BACKUP_KEEP` to keep another number, from 1 to 9999. Copies taken before a destroy are never deleted, and a partial copy left by an interrupted update is deleted by the next update. A record is only useful while S3 keeps the version it names, so do not suspend versioning on the state bucket or add a lifecycle rule that expires noncurrent versions sooner than you may need them.
+
+The records point to earlier versions in the same bucket as the state. Anyone who can delete object versions there (`s3:DeleteObjectVersion`) can remove the current state and its backups together. To keep the versions, the bucket owner can turn on MFA delete, add a bucket policy that denies `s3:DeleteObjectVersion`, or replicate the bucket to another account. The installer turns on none of these.
+
+The update needs `s3:GetBucketVersioning` on the state bucket to write a record. Without it, the update warns with the AWS CLI error and saves a local copy. A restore of a version needs `s3:GetObjectVersion` on the state key (`s3:GetObject` does not cover a request with a version ID), plus `kms:Decrypt` when the bucket uses a customer-managed KMS key.
+
+Restore a backup only when Terraform state no longer matches what is deployed, for example after a state edit went wrong. Resources created after the backup are no longer tracked once it is restored. Run no update or destroy at the same time. From the deployed checkout, with the record's values:
+
+```bash
+cd -P "${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc/current/terraform"
+terraform init -reconfigure \
+  -backend-config="${XDG_CONFIG_HOME:-$HOME/.config}/collaborative-ai-dlc/terraform/environments/<environment>.s3.tfbackend"
+(umask 077 && aws s3api get-object --bucket <bucket> --key <key> --region <region> \
+  --version-id <version-id> restored.tfstate)
+terraform state push -force restored.tfstate
+rm restored.tfstate
+```
+
+The `umask 077` makes the downloaded file readable only by you. The command the update prints quotes each value, so it can be pasted as is. For a local copy, push the `.tfstate` file instead of downloading a version. `-force` is needed because the backup has a lower serial than the current state. The file holds the state's secrets in plain text, so delete it afterwards.
 
 ### Test an unreleased branch
 
@@ -2178,7 +2202,7 @@ Terraform builds the Lambda packages in every plan, the destroy plan included, s
 
     These commands permanently delete all application data including DynamoDB tables, Neptune databases, and S3 buckets. This action cannot be undone. Interactive runs require typing the environment name; use `--yes` only for deliberate non-production automation.
 
-Both paths back up Terraform state before destruction. By default, backups are saved in `~/.local/share/collaborative-ai-dlc/backups/`. If `XDG_DATA_HOME` is set, it replaces `~/.local/share` in that path. For standalone runs, `AIDLC_BACKUP_DIR` overrides the entire backup path. The backend state bucket is retained.
+Both paths save a local copy of the Terraform state before destruction, whatever the bucket's versioning, and stop before changing anything when the copy cannot be read in full. The check runs `node`, so both stop at the start when `node` is not installed. A destroy interrupted while it reads the state deletes the partial copy. The copy is named `terraform-<environment>-pre-destroy-<UTC timestamp>.tfstate`, holds the state's secrets in plain text, and is never deleted by the installer. By default, backups are saved in `~/.local/share/collaborative-ai-dlc/backups/`. If `XDG_DATA_HOME` is set, it replaces `~/.local/share` in that path. For standalone runs, `AIDLC_BACKUP_DIR` overrides the entire backup path. The backend state bucket is retained.
 
 Both automated paths refuse an effective `prod` environment, including a differently named tfvars file whose `environment` value is `prod`. Direct `terraform destroy` is intentionally blocked while deletion protection remains enabled.
 
