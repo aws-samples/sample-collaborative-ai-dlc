@@ -133,10 +133,11 @@ RUN install -d -o node -g node -m 0755 \
     /mnt/workspace \
     /home/node/.codex-runs
 
-# Install the agentcore package deps (its own package.json — isolated).
-COPY --chown=node:node --chmod=0644 agentcore/package.json /opt/agentcore/package.json
+# Install the agentcore package deps (its own package.json — isolated) from
+# its own lockfile, so a rebuild of the same tag gets the same dependencies.
+COPY --chown=node:node --chmod=0644 agentcore/package.json agentcore/package-lock.json /opt/agentcore/
 RUN cd /opt/agentcore \
-    && npm install --omit=dev \
+    && npm ci --omit=dev \
     && npm cache clean --force
 
 # App code: the agentcore package + the shared/ helpers it imports via ../shared.

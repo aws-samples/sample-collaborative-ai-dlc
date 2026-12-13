@@ -155,7 +155,7 @@ describe('container runtime file ownership', () => {
       /RUN install -d -o node -g node -m 0755 \\\n\s+\/opt\/agentcore \\\n\s+\/opt\/shared/,
     );
     expect(dockerfile).toContain(
-      'COPY --chown=node:node --chmod=0644 agentcore/package.json /opt/agentcore/package.json',
+      'COPY --chown=node:node --chmod=0644 agentcore/package.json agentcore/package-lock.json /opt/agentcore/',
     );
     expect(dockerfile).toContain('COPY --chown=node:node agentcore/ /opt/agentcore/');
     expect(dockerfile).toContain('COPY --chown=node:node shared/ /opt/shared/');

@@ -74,6 +74,7 @@
     "dep:reaches": "depcruise lambda --include-only \"^lambda\" --exclude \"node_modules|\\.build/|(^|/)coverage/|(^|/)\\.stryker-tmp/|(^|/)test/|\\.(test|spec)\\.(js|mjs|cjs|ts|tsx)$\" --output-type text --reaches",
     "sdk:sync": "node scripts/sync-aws-sdk.mjs",
     "sdk:check": "node scripts/sync-aws-sdk.mjs --check",
+    "agentcore:lock": "node scripts/refresh-agentcore-lockfile.mjs",
     "typecheck:frontend": "npm --prefix frontend run typecheck",
     "release:prepare": "node scripts/release.mjs prepare",
     "release:check": "node scripts/release.mjs check",

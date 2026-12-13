@@ -8,18 +8,24 @@ on:
       - 'terraform/**'
       # Run by the Lambda packaging test.
       - 'scripts/package-lambda.mjs'
-      # Catalogs that Terraform reads with file() (see workflow-paths.test.mjs).
+      # Catalogs and Dockerfiles that Terraform reads with file() (see
+      # workflow-paths.test.mjs).
       - 'config/platform-roles.json'
       - 'lambda/shared/business-role-catalog.json'
+      - 'lambda/agentcore/Dockerfile'
+      - 'lambda/yjs-server/Dockerfile'
       - '.github/workflows/terraform.yml'
   pull_request:
     paths:
       - 'terraform/**'
       # Run by the Lambda packaging test.
       - 'scripts/package-lambda.mjs'
-      # Catalogs that Terraform reads with file() (see workflow-paths.test.mjs).
+      # Catalogs and Dockerfiles that Terraform reads with file() (see
+      # workflow-paths.test.mjs).
       - 'config/platform-roles.json'
       - 'lambda/shared/business-role-catalog.json'
+      - 'lambda/agentcore/Dockerfile'
+      - 'lambda/yjs-server/Dockerfile'
       - '.github/workflows/terraform.yml'
   workflow_dispatch:
 
