@@ -264,6 +264,42 @@ print_dns_instructions() {
     echo ""
 }
 
+# Fails the deployment when AWS does not run the Lambda code and images this
+# apply built. It runs before any data step, so new data never meets old code.
+verify_deployed_code() {
+    local region
+    if [[ "${AIDLC_SKIP_DEPLOY_VERIFY:-0}" == "1" ]]; then
+        echo "WARNING: AIDLC_SKIP_DEPLOY_VERIFY=1: the deployed Lambda code and container images were NOT checked." >&2
+        echo "WARNING: if this apply left old code running, nothing reports it. Unset the variable once the cause is fixed." >&2
+        return 0
+    fi
+    echo "Checking that AWS runs the code this deployment built..."
+    region="$(terraform output -raw aws_region)"
+    if ! terraform show -json | AWS_REGION="$region" node "$SCRIPT_DIR/verify-deployed-code.mjs"; then
+        echo "Error: Terraform applied the plan, but AWS does not run what this deployment built." >&2
+        echo "The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run." >&2
+        exit 1
+    fi
+}
+
+# The deployed code check reads the AgentCore runtime with the
+# bedrock-agentcore-control commands of AWS CLI 2.27.53. An older CLI would
+# fail it after the apply, so stop before the plan instead.
+require_aws_cli_for_deploy_verify() {
+    local version
+    if [[ "${AIDLC_SKIP_DEPLOY_VERIFY:-0}" == "1" ]]; then
+        return 0
+    fi
+    version="$(aws --version 2>&1 || true)"
+    if [[ "$version" =~ ^aws-cli/([0-9]+)\.([0-9]+)\.([0-9]+) ]] &&
+        (( 10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 1000 + 10#${BASH_REMATCH[3]} >= 2027053 )); then
+        return 0
+    fi
+    echo "Error: the deployed code check needs AWS CLI 2.27.53 or later; found: ${version:-no aws command}." >&2
+    echo "Upgrade the AWS CLI: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" >&2
+    exit 1
+}
+
 stop_retired_agent_tasks() {
     local tfvars_file="$1"
     local env_name project_name region cluster_name cluster_arn tasks services
@@ -358,6 +394,7 @@ if [[ "$PHASE" != "plan" && "${AIDLC_PUBLIC_ECR_AUTH_WRAPPED:-0}" != "1" ]]; the
     exec node "$SCRIPT_DIR/with-public-ecr-auth.mjs" "$SCRIPT_DIR/.." -- \
         bash "$SCRIPT_DIR/deploy-terraform.sh" ${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"}
 fi
+require_aws_cli_for_deploy_verify
 
 if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     configure_docker_build_args
@@ -398,6 +435,7 @@ stop_retired_agent_tasks "$TFVARS_FILE"
 
 echo "Applying changes..."
 terraform apply "$PLAN_FILE"
+verify_deployed_code
 
 # All selection, execution and invocation writers are deployed before this
 # additive backfill. It also writes the readiness marker on fresh installations.

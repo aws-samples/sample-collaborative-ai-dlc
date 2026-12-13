@@ -145,6 +145,11 @@ else if (command === 'plan') {
   assert.ok(args.includes('-out=' + process.env.AIDLC_PLAN_FILE));
   fs.writeFileSync(process.env.PLAN_EPOCH, process.env.TF_VAR_os_packages_epoch ?? '<unset>');
   fs.writeFileSync(process.env.AIDLC_PLAN_FILE, 'saved plan');
+} else if (command === 'show' && args.length === 2) {
+  // The deployed code check reads the applied state.
+  assert.deepEqual(args.slice(1), ['-json']);
+  assert.ok(fs.existsSync(${JSON.stringify(join(directory, 'applied'))}));
+  process.stdout.write('{"values":{"root_module":{}}}');
 } else if (command === 'show') {
   assert.deepEqual(args.slice(1), ['-json', process.env.AIDLC_PLAN_FILE]);
   process.stdout.write(fs.readFileSync(process.env.PLAN_JSON));
@@ -172,6 +177,12 @@ fi
   write(
     join(directory, 'bin/node'),
     `#!/bin/bash
+if [[ "$1" == */verify-deployed-code.mjs ]]; then
+  cat > /dev/null
+  echo verify >> "$EVENTS"
+  [[ "\${FAIL_PHASE:-}" == verify ]] && exit 1
+  exit 0
+fi
 if [[ "$1" == */initialize-agent-auth-inventory.mjs ]]; then
   echo inventory >> "$EVENTS"
   exit 0
@@ -188,6 +199,7 @@ exec '${process.execPath}' "$@"
     join(directory, 'bin/aws'),
     `#!/bin/bash
 set -eu
+[[ "$1" == --version ]] && { echo 'aws-cli/2.27.53 Python/3.13.4 Linux/6.8 exe/x86_64'; exit 0; }
 case "$1 $2" in
   'ecs describe-clusters') echo None ;;
   'lambda invoke') echo seed >> "$EVENTS"; echo None ;;
@@ -230,6 +242,8 @@ test('MAIN runs one saved plan/apply through the scripts and hands outputs to th
     'plan',
     'show',
     'apply',
+    'show',
+    'verify',
     'inventory',
     'seed',
     'prepare-releases',
@@ -373,6 +387,15 @@ test('plan/apply/preparation failures stop deployment before frontend publicatio
     if (phase === 'release-preparation') assert.ok(events(fixture).includes('seed'));
     assert.equal(existsSync(join(fixture.directory, 'frontend/.env')), false);
   }
+});
+
+test('a deployed code mismatch stops deployment before the data steps and the frontend', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { FAIL_PHASE: 'verify' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(events(fixture).at(-1), 'verify');
+  assert.match(result.stderr, /AWS does not run what this deployment built/);
+  assert.equal(existsSync(join(fixture.directory, 'frontend/.env')), false);
 });
 
 test('the script retains protected-resource destruction rejection before apply', (t) => {
