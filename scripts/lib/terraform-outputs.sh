@@ -56,3 +56,31 @@ tf_output_value() {
       });
     ' "$1" "${2:-raw}"
 }
+
+# terraform apply PLAN | tf_hide_apply_outputs
+# After an apply, Terraform prints every root output, over 80 on a deployed
+# stack, including internal endpoints and IDs that public CI logs must not
+# carry. This passes every line up to Terraform's "Outputs:" header through as
+# it arrives, and drops the list after it.
+# The filter ignores Ctrl-C and SIGTERM: the terminal signals the whole process
+# group, and a filter that exited first would end Terraform on a broken pipe
+# before it saved the state and released the lock.
+tf_hide_apply_outputs() (
+    trap '' INT TERM
+    exec awk '
+      BEGIN { esc = sprintf("%c", 27) }
+      index($0, esc) { colored = 1 }
+      {
+        line = $0
+        gsub(esc "\\[[0-9;]*m", "", line)
+        sub(/[ \r]+$/, "", line)
+      }
+      line == "Outputs:" {
+        hidden = 1
+        # Terraform resets the colour on the next line, which is dropped.
+        if (colored) printf "%s[0m", esc
+        fflush()
+      }
+      !hidden { print; fflush() }
+    '
+)

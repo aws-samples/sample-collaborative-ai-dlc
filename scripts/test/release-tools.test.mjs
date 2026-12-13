@@ -1268,6 +1268,15 @@ const standaloneDeployEnv = (dir, { customDomain = false } = {}) => {
     `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$AIDLC_TERRAFORM_LOG"
 case "$*" in
+  "apply "*)
+    # Progress, a warning and Terraform's coloured output list, as a real apply prints them.
+    printf 'module.api.aws_lambda_function.this: Modifications complete after 2s\\n'
+    printf 'Warning: Argument is deprecated\\n'
+    [[ -z "\${AIDLC_FAKE_APPLY_EXIT:-}" ]] || exit "$AIDLC_FAKE_APPLY_EXIT"
+    printf '\\033[0m\\033[1m\\033[32m\\nApply complete! Resources: 0 added, 1 changed, 0 destroyed.\\033[0m\\n'
+    printf '\\033[0m\\033[1m\\033[32m\\nOutputs:\\n\\n'
+    printf '\\033[0mmarker_arn = "arn:aws:iam::000000000000:role/marker"\\n'
+    ;;
   *"plan "*)
     for arg in "$@"; do
       [[ "$arg" == -out=* ]] && : > "\${arg#-out=}"
@@ -1406,6 +1415,37 @@ test('standalone deployment reads every output with one call after the apply', (
   assert.ok(commands.includes('initialize-inventory eu-west-1 auth-summary'));
   assert.ok(commands.includes('prepare-releases eu-west-1 seed-summary'));
   assert.match(deployed.stdout, /Application URL:\s+https:\/\/app\.example\.invalid/);
+});
+
+test('standalone deployment hides the output list Terraform prints after the apply', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-hidden-outputs-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.match(deployed.stdout, /^Apply complete! Resources: 0 added, 1 changed, 0 destroyed\./m);
+  assert.match(deployed.stdout, /^module\.api\.aws_lambda_function\.this: Modifications complete/m);
+  assert.match(deployed.stdout, /^Warning: Argument is deprecated$/m);
+  assert.doesNotMatch(deployed.stdout, /marker_arn|000000000000|^Outputs:/m);
+  // The filter resets the colour Terraform leaves open before the hint.
+  assert.match(
+    deployed.stdout.replaceAll('\u001b[0m', ''),
+    /^Terraform outputs are not printed; list them with: terraform -chdir=\S+\/terraform output$/m,
+  );
+  assert.match(deployed.stdout, /Infrastructure deployment complete/);
+});
+
+test('standalone deployment keeps the exit code of a failed apply behind the output filter', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-apply-fails-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_APPLY_EXIT: '1' },
+  });
+  assert.equal(deployed.status, 1);
+  assert.match(deployed.stdout, /Modifications complete/);
+  assert.doesNotMatch(deployed.stdout, /Terraform outputs are not printed|deployment complete/);
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /output -json|initialize-inventory/);
 });
 
 // Replaces the fake's answer to every `terraform output` form.

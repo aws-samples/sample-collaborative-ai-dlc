@@ -443,7 +443,9 @@ fi
 stop_retired_agent_tasks "$TFVARS_FILE"
 
 echo "Applying changes..."
-terraform apply "$PLAN_FILE"
+# pipefail (set above) keeps Terraform's exit code for the pipeline.
+terraform apply "$PLAN_FILE" | tf_hide_apply_outputs
+printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
 tf_outputs_load -chdir="$TF_DIR"
 verify_deployed_code
 
