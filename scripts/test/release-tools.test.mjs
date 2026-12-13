@@ -1277,6 +1277,12 @@ case "$*" in
     printf '\\033[0mmarker_arn = "arn:aws:iam::000000000000:role/marker"\\n'
     ;;
   *"plan "*)
+    # The refresh lines with resource IDs, a warning and the plan line, coloured as Terraform prints them.
+    printf '\\033[0m\\033[1mmodule.api.aws_api_gateway_rest_api.this: Refreshing state... [id=api-0example]\\033[0m\\n'
+    printf '\\033[0m\\033[1mdata.aws_caller_identity.current: Read complete after 0s [id=000000000000]\\033[0m\\n'
+    printf '\\nWarning: Argument is deprecated\\n'
+    [[ -z "\${AIDLC_FAKE_PLAN_EXIT:-}" ]] || exit "$AIDLC_FAKE_PLAN_EXIT"
+    printf '\\033[1mPlan:\\033[0m 0 to add, 1 to change, 0 to destroy.\\n'
     for arg in "$@"; do
       [[ "$arg" == -out=* ]] && : > "\${arg#-out=}"
     done
@@ -1433,6 +1439,36 @@ test('standalone deployment hides the output list Terraform prints after the app
     /^Terraform outputs are not printed; list them with: terraform -chdir=\S+\/terraform output$/m,
   );
   assert.match(deployed.stdout, /Infrastructure deployment complete/);
+});
+
+test('standalone deployment prints the plan without its refresh lines', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-plan-refresh-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const planned = run(
+    'bash',
+    [deployTerraform, 'summary', '--phase', 'plan', '--plan-file', planFile],
+    { env },
+  );
+  assert.equal(planned.status, 0, planned.stderr);
+  assert.doesNotMatch(planned.stdout, /Refreshing state|Read complete|api-0example|000000000000/);
+  assert.match(planned.stdout, /^Refreshed 1 resources and read 1 data sources\.$/m);
+  assert.match(planned.stdout, /^Warning: Argument is deprecated$/m);
+  assert.match(planned.stdout, /Plan:.* 0 to add, 1 to change, 0 to destroy\./);
+  assert.match(planned.stdout, /^Terraform plan ready: /m);
+});
+
+test('standalone deployment keeps the exit code of a failed plan behind the refresh filter', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-plan-fails-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  const planned = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_PLAN_EXIT: '1' },
+  });
+  assert.equal(planned.status, 1);
+  assert.match(planned.stdout, /^Refreshed 1 resources and read 1 data sources\.$/m);
+  assert.match(planned.stdout, /^Warning: Argument is deprecated$/m);
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /^show |^apply /m);
 });
 
 test('standalone deployment keeps the exit code of a failed apply behind the output filter', () => {

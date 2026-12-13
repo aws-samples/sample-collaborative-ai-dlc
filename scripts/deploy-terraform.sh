@@ -423,7 +423,11 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     report_os_packages_epoch
     TF_VAR_FILE_ARGS=(-var-file="$TFVARS_FILE")
     [[ -f "$SSO_TFVARS_FILE" ]] && TF_VAR_FILE_ARGS+=(-var-file="$SSO_TFVARS_FILE")
-    terraform plan "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE"
+    # pipefail (set above) keeps Terraform's exit code for the pipeline. The
+    # filter would hold back a prompt for a missing variable, which has no line
+    # end, so Terraform fails instead of asking.
+    terraform plan -input=false "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE" |
+        tf_hide_plan_refresh
     inspect_plan "$PLAN_FILE"
     if [[ "$PHASE" == "plan" ]]; then
         echo "Terraform plan ready: $PLAN_FILE"
