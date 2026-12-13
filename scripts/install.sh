@@ -572,8 +572,15 @@ validate_alias_availability() {
     done
 }
 
+# The S3 state backend written by bootstrap.sh uses native locking
+# (use_lockfile), which Terraform supports from 1.10 and made generally
+# available in 1.11, and terraform init loads terraform/tests, which use
+# override_during (1.11). Keep in step with required_version in terraform/.
+TERRAFORM_MINIMUM_VERSION="1.11.0"
+
 require_terraform_version() {
     local version
+    local required="Terraform ${TERRAFORM_MINIMUM_VERSION%.0} or later is required (the S3 state backend uses use_lockfile)"
     if ! version="$(terraform version -json 2>/dev/null | node -e '
       let input = "";
       process.stdin.setEncoding("utf8");
@@ -588,15 +595,15 @@ require_terraform_version() {
         }
       });
     ')"; then
-        echo "Could not determine the Terraform version; Terraform 1.4 or later is required." >&2
+        echo "Could not determine the Terraform version; $required." >&2
         return 1
     fi
     if ! is_semver "$version"; then
-        echo "Could not parse Terraform version '$version'; Terraform 1.4 or later is required." >&2
+        echo "Could not parse Terraform version '$version'; $required." >&2
         return 1
     fi
-    if [[ "$(version_cmp "$version" "1.4.0")" -lt 0 ]]; then
-        echo "Terraform 1.4 or later is required; found $version." >&2
+    if [[ "$(version_cmp "$version" "$TERRAFORM_MINIMUM_VERSION")" -lt 0 ]]; then
+        echo "$required; found $version. Upgrade Terraform: https://developer.hashicorp.com/terraform/install" >&2
         return 1
     fi
 }
@@ -625,7 +632,9 @@ require_destroy_commands() {
             missing=1
         fi
     done
-    return "$missing"
+    [[ "$missing" == 0 ]] || return 1
+    # Check before the destroy confirmation, not after the operator answers it.
+    require_terraform_version
 }
 
 confirm() {
