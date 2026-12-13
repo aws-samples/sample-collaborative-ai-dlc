@@ -215,7 +215,17 @@ case "$1 $2" in
   'ecs describe-clusters') echo None ;;
   'lambda invoke') echo seed >> "$EVENTS"; echo None ;;
   's3 sync') [[ -d "$3" && " $* " == *' --only-show-errors '* ]] || exit 97; echo "upload $4" >> "$EVENTS" ;;
-  'cloudfront create-invalidation') echo invalidate >> "$EVENTS" ;;
+  'cloudfront create-invalidation')
+    echo invalidate >> "$EVENTS"
+    if [[ -n "\${FAKE_INVALIDATION_EXIT:-}" ]]; then
+      echo 'An error occurred (AccessDenied) when calling the CreateInvalidation operation' >&2
+      exit "$FAKE_INVALIDATION_EXIT"
+    fi
+    # The AWS CLI prints the whole response unless asked for one field.
+    if [[ " $* " == *' --query Invalidation.Id --output text '* ]]; then echo I2EXAMPLE
+    else echo '{"Location": "https://cloudfront.example.invalid/I2EXAMPLE", "Invalidation": {"Id": "I2EXAMPLE", "InvalidationBatch": {"Paths": {"Items": ["/*"]}}}}'
+    fi
+    ;;
   *) exit 98 ;;
 esac
 `,
@@ -310,6 +320,20 @@ test('the workflow prints the apply without its output list', (t) => {
 
 test('a managed install prints the apply without its output list', (t) => {
   assertOutputListHidden(deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1' }));
+});
+
+test('the frontend deployment prints the CloudFront invalidation as one line', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^CloudFront invalidation I2EXAMPLE requested for \/\*$/m);
+  assert.doesNotMatch(result.stdout, /InvalidationBatch|"Location"/);
+});
+
+test('a failed CloudFront invalidation fails the frontend deployment', (t) => {
+  const result = deploy(deploymentFixture(t), { FAKE_INVALIDATION_EXIT: '255' });
+  assert.equal(result.status, 255);
+  assert.match(result.stderr, /AccessDenied.*CreateInvalidation/);
+  assert.doesNotMatch(result.stdout, /Frontend deployment complete/);
 });
 
 const tfvarsPath = (fixture) => join(fixture.directory, 'config/environments/prod.tfvars');
