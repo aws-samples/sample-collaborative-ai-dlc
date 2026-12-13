@@ -50,6 +50,7 @@ const deploymentFixture = (t) => {
     'scripts/deploy-terraform.sh',
     'scripts/deploy-frontend.sh',
     'scripts/generate-env.sh',
+    'scripts/lib/terraform-outputs.sh',
     'scripts/inspect-terraform-plan.mjs',
     'scripts/check-active-executions.mjs',
     'scripts/with-public-ecr-auth.mjs',
@@ -117,6 +118,7 @@ if (args[0].startsWith('-chdir=')) process.chdir(args.shift().slice(7));
 const command = args[0];
 assert.equal(process.cwd(), ${JSON.stringify(join(directory, 'terraform'))});
 if (command === 'output') {
+  fs.appendFileSync(process.env.EVENTS, args.join(' ') + '\\n');
   // The plan compares with the deployed epoch; older states lack the output.
   if (args.at(-1) === 'os_packages_epoch' && !fs.existsSync(${JSON.stringify(join(directory, 'applied'))})) {
     if (!process.env.FAKE_DEPLOYED_EPOCH) process.exit(1);
@@ -128,9 +130,16 @@ if (command === 'output') {
     user_pool_id: 'test-pool', user_pool_client_id: 'test-client', auth_mode: 'local',
     application_url: 'https://test.example.invalid', application_domain: 'test.example.invalid',
     s3_bucket_name: 'test-frontend', cloudfront_distribution_id: 'test-distribution',
-    v2_executions_table_name: 'test-inventory', seed_blocks_lambda_name: 'test-seed', sso_providers: '[]',
-    os_packages_epoch: process.env.FAKE_EPOCH_OUTPUT || '', prebuilt_images: process.env.FAKE_PREBUILT || '[]' };
-  process.stdout.write(outputs[args.at(-1)] || '');
+    v2_executions_table_name: 'test-inventory', seed_blocks_lambda_name: 'test-seed', sso_providers: [],
+    os_packages_epoch: process.env.FAKE_EPOCH_OUTPUT || '', prebuilt_images: JSON.parse(process.env.FAKE_PREBUILT || '[]') };
+  const [format, name] = args.slice(1);
+  if (!name) {
+    process.stdout.write(JSON.stringify(Object.fromEntries(
+      Object.entries(outputs).map(([key, value]) => [key, { sensitive: false, value }]))));
+    process.exit(0);
+  }
+  if (!Object.hasOwn(outputs, name)) process.exit(1);
+  process.stdout.write(format === '-json' ? JSON.stringify(outputs[name]) : String(outputs[name]));
   process.exit(0);
 }
 fs.appendFileSync(process.env.EVENTS, command + '\\n');
@@ -239,14 +248,18 @@ test('MAIN runs one saved plan/apply through the scripts and hands outputs to th
   assert.deepEqual(events(fixture), [
     'root-ci',
     'init',
+    'output -raw os_packages_epoch',
     'plan',
     'show',
     'apply',
+    'output -json',
     'show',
     'verify',
     'inventory',
     'seed',
     'prepare-releases',
+    'output -json',
+    'output -json',
     'frontend-ci',
     'frontend-build',
     'upload s3://test-frontend/assets/',
@@ -263,6 +276,18 @@ test('MAIN runs one saved plan/apply through the scripts and hands outputs to th
       .split('\n')
       .filter((line) => line === 'login').length,
     1,
+  );
+});
+
+test('a managed install reads the outputs once per script', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { AIDLC_MANAGED_INSTALL: '1' });
+  assert.equal(result.status, 0, result.stderr);
+  // The deployed epoch before the plan, then one read each for
+  // deploy-terraform.sh, generate-env.sh and deploy-frontend.sh.
+  assert.deepEqual(
+    events(fixture).filter((event) => event.startsWith('output ')),
+    ['output -raw os_packages_epoch', 'output -json', 'output -json', 'output -json'],
   );
 });
 

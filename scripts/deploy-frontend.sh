@@ -32,12 +32,15 @@ echo "Deploying frontend for environment: $ENVIRONMENT"
 "$SCRIPT_DIR/generate-env.sh" "$ENVIRONMENT"
 
 # Get S3 bucket name from Terraform output
+# shellcheck source=lib/terraform-outputs.sh
+source "$SCRIPT_DIR/lib/terraform-outputs.sh"
 cd "$TF_DIR"
+tf_outputs_load
 
 # Safety: the initialized backend MUST match the requested environment before we
 # read the bucket/distribution — otherwise the `s3 sync --delete` below could
 # wipe the wrong environment's bucket.
-INIT_ENV=$(terraform output -raw environment 2>/dev/null || echo "")
+INIT_ENV=$(tf_output_value environment 2>/dev/null || echo "")
 if [[ -n "$INIT_ENV" && "$INIT_ENV" != "$ENVIRONMENT" ]]; then
     echo "Error: terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
     echo "Re-init the correct backend first:"
@@ -45,8 +48,8 @@ if [[ -n "$INIT_ENV" && "$INIT_ENV" != "$ENVIRONMENT" ]]; then
     exit 1
 fi
 
-BUCKET_NAME=$(terraform output -raw s3_bucket_name 2>/dev/null || echo "")
-CLOUDFRONT_ID=$(terraform output -raw cloudfront_distribution_id 2>/dev/null || echo "")
+BUCKET_NAME=$(tf_output_value s3_bucket_name 2>/dev/null || echo "")
+CLOUDFRONT_ID=$(tf_output_value cloudfront_distribution_id 2>/dev/null || echo "")
 
 if [[ -z "$BUCKET_NAME" ]]; then
     echo "Error: Could not get S3 bucket name from Terraform output"
