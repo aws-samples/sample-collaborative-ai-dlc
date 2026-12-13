@@ -133,7 +133,7 @@ const installDdbFake = () => {
 
 let handler;
 let close;
-let __setGatewayGrantIssuer;
+let setGatewayGrantIssuer;
 let conn;
 let g;
 
@@ -141,7 +141,7 @@ beforeAll(async () => {
   vi.stubEnv('GREMLIN_PARTITION', PARTITION);
   vi.stubEnv('AWS_PROFILE', undefined);
   ({ handler, close } = await import('../index.js'));
-  ({ __setGatewayGrantIssuer } = await import('../handlers.js'));
+  ({ setGatewayGrantIssuer } = await import('../handlers.js'));
 
   const url = `ws://${process.env.NEPTUNE_ENDPOINT}:${process.env.GREMLIN_PORT}/gremlin`;
   conn = new gremlin.driver.DriverRemoteConnection(url);
@@ -2335,7 +2335,7 @@ describe('intent-scoped discussions', () => {
       const files = lastPayload().discussionFileContext.files;
       expect(files).toHaveLength(1);
       expect(files[0].attachmentId).toBe(file.attachmentId);
-      expect(files[0].messageIds.sort()).toEqual([body.id, 'dm-second-file-share'].sort());
+      expect(files[0].messageIds.toSorted()).toEqual([body.id, 'dm-second-file-share'].toSorted());
     });
 
     it('uses attachment-aware dispatch for missing files so Quorum can report the omission', async () => {
@@ -2572,7 +2572,7 @@ describe('intent-scoped discussions', () => {
       }),
     );
     const issuer = vi.fn(async () => 'gateway-grant-token');
-    __setGatewayGrantIssuer(issuer);
+    setGatewayGrantIssuer(issuer);
     try {
       const res = await call('POST', intentPath('/discussions/{discussionId}/assist'), {
         pathParameters: { projectId, intentId, discussionId: created.id },
@@ -2580,7 +2580,7 @@ describe('intent-scoped discussions', () => {
       });
       expect(res.statusCode).toBe(202);
     } finally {
-      __setGatewayGrantIssuer(null);
+      setGatewayGrantIssuer(null);
     }
     expect(issuer).toHaveBeenCalledWith(
       { mode: 'discussion', projectId, intentId, executionId: intentId },
