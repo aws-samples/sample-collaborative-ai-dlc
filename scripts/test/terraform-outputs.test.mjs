@@ -120,3 +120,18 @@ test('after a failed load every lookup fails with Terraform error, as each call 
   assert.equal(result.stderr, `${error}\n${error}\n`);
   assert.equal(terraform.calls(), 'output -json\n');
 });
+
+// The node program a shell function pipes the outputs into.
+const nodeProgram = (file, name) => {
+  const text = readFileSync(file, 'utf8');
+  const body = text.slice(text.indexOf(`\n${name}() {`));
+  return body.slice(body.indexOf("node -e '"), body.indexOf("\n    '"));
+};
+
+test('the installer looks outputs up with the same code as tf_output_value', () => {
+  // install.sh runs downloaded on its own and cannot source the library, so
+  // it keeps a copy; every lookup test above then covers both.
+  const library = nodeProgram(lib, 'tf_output_value');
+  assert.match(library, /format === "json"/);
+  assert.equal(nodeProgram(join(root, 'scripts/install.sh'), 'terraform_output'), library);
+});

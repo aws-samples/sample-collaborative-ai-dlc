@@ -2840,6 +2840,7 @@ exit 0
     PATH: `${bin}:${process.env.PATH}`,
     AIDLC_AWS_LOG: awsLog,
     AIDLC_AWS_STDIN_LOG: join(dir, 'aws-stdin.log'),
+    AIDLC_TERRAFORM_LOG: join(dir, 'terraform.log'),
     AIDLC_TEST_MODE: '',
   };
 };
@@ -3054,6 +3055,38 @@ function terraformVersionPins(text) {
   visit(yaml.load(text));
   return pins;
 }
+
+test('installer update reads the Terraform outputs with one call after the deployment', () => {
+  const repository = createReleaseRepository();
+  const env = mockedCommandEnv(mkdtempSync(join(tmpdir(), 'aidlc-update-outputs-')), repository);
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  writeFileSync(env.AIDLC_TERRAFORM_LOG, '');
+
+  const update = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], { env });
+  assert.equal(update.status, 0, update.stderr);
+  // The administrator setup and the summary share the call.
+  assert.deepEqual(outputCalls(env.AIDLC_TERRAFORM_LOG), ['output -json']);
+  assert.match(
+    readFileSync(env.AIDLC_AWS_LOG, 'utf8'),
+    /describe-user-pool --user-pool-id eu-central-1_pool-1 --region eu-central-1/,
+  );
+  assert.match(update.stdout, /Application URL:\s+https:\/\/example\.invalid/);
+  assert.match(update.stdout, /SAML entity ID:\s+urn:amazon:cognito:sp:eu-central-1_pool-1/);
+});
+
+test('installer administrator setup stops with Terraform error when the outputs cannot be read', () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-admin-outputs-error-'));
+  const env = mockedCommandEnv(dir, repository);
+  withOutputsAnswer(join(dir, 'bin/terraform'), stateLockAnswer);
+
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 1);
+  assert.match(installed.stderr, /^Error: Error acquiring the state lock$/m);
+  // No Cognito call with an empty user pool.
+  assert.equal(existsSync(env.AIDLC_AWS_LOG), false);
+});
 
 test('installer creates permanent administrators with v1 and v2 roles', () => {
   const repository = createReleaseRepository();
