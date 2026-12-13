@@ -618,6 +618,7 @@ require_commands() {
 require_destroy_commands() {
     [[ "${AIDLC_TEST_MODE:-0}" == 1 ]] && return
     # The destroy plan builds the Lambda packages: node and npm as well.
+    # destroy.sh also checks the state backup with node before it destroys anything.
     local missing=0 command
     for command in terraform node npm; do
         if ! command -v "$command" >/dev/null 2>&1; then
@@ -979,12 +980,36 @@ terraform_init() {
         -backend-config="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
 }
 
+# Writes the state to $2 only when the pull is complete and is a Terraform
+# state: a failed or cut-off pull never leaves a file under the backup's name.
+pull_state_backup() {
+    local tf_dir="$1" backup="$2" partial="$2.partial"
+    if ! terraform -chdir="$tf_dir" state pull > "$partial"; then
+        rm -f "$partial"
+        echo "Error: terraform state pull failed; no state backup was written." >&2
+        return 1
+    fi
+    if ! node -e '
+      let state;
+      try { state = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); } catch {}
+      const valid = state?.version === 4 && typeof state.lineage === "string" &&
+        state.lineage !== "" && Number.isInteger(state.serial) && state.serial >= 0 &&
+        Array.isArray(state.resources);
+      process.exit(valid ? 0 : 1);
+    ' "$partial"; then
+        rm -f "$partial"
+        echo "Error: terraform state pull returned an empty or incomplete state; no state backup was written." >&2
+        return 1
+    fi
+    chmod 600 "$partial"
+    mv "$partial" "$backup"
+}
+
 backup_state() {
     local checkout="$1" backup
     backup="$DATA_ROOT/backups/terraform-$(date -u +%Y%m%dT%H%M%SZ).tfstate"
     terraform_init "$checkout" >/dev/null
-    terraform -chdir="$checkout/terraform" state pull > "$backup"
-    chmod 600 "$backup"
+    pull_state_backup "$checkout/terraform" "$backup"
     echo "Terraform state backup: $backup"
 }
 
