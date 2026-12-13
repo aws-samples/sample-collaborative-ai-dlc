@@ -674,7 +674,7 @@ or user interface reads the store yet. The older `notifications` table
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `notification-store-record.js` | Record model: validation, recipient key, notification ID, expiry, and the key and index names of the table. No storage access. |
 | `notification-store-inputs.js` | Input checks of the listing and of the updates (page size, cursor, channel, delivery outcome). No storage access.              |
-| `notification-store.js`        | The seven operations below.                                                                                                    |
+| `notification-store.js`        | The eight operations below.                                                                                                    |
 
 The store is separate from the outbound event feed of `notification-events.js`:
 neither side imports the other. The store writes no log line; a caller that logs
@@ -708,6 +708,7 @@ notifications to channels records its outcomes.
 | -------------------------------------------------------------------------------- | -------------------------------------------------- | --------- |
 | `createNotification(request)`                                                    | one conditional write; a replay adds one read      | producers |
 | `putLatestNotification(request)`                                                 | one conditional write; a refused one adds one read | producers |
+| `replaceNotificationDisplay(replacement)`                                        | one conditional write                              | producers |
 | `getNotification({ recipientKey, notificationId })`                              | one read                                           | all       |
 | `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                       | inbox     |
 | `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                | inbox     |
@@ -724,7 +725,9 @@ a delivery update arrive as `MODIFY`, and a deletion by time to live as
 `REMOVE`. A record that `putLatestNotification` replaces also arrives as
 `MODIFY`: its new image has another `occurrenceId` than the old one, no `readAt`
 and an empty `delivery`. A consumer that must deliver each newer occurrence has
-to act on those records as well.
+to act on those records as well. A display replacement arrives as `MODIFY` too
+and is no new occurrence: its new image has `displayReplacedAt`, which a record
+that a newer occurrence replaced never has.
 
 | Attribute                        | Meaning                                                                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -740,6 +743,7 @@ to act on those records as well.
 | `readAt`                         | Epoch milliseconds of the read update. Absent means unread.                                                                                           |
 | `unreadCreatedAt`                | The creation time, present only while the record is unread. It places the record in the unread index and is not part of the record a caller receives. |
 | `occurrenceId`                   | Only on a record written by `putLatestNotification`: the ID of the occurrence the record shows.                                                       |
+| `displayReplacedAt`              | Only on a record whose display content was replaced: the time of the first replacement. A newer occurrence removes it with the rest of the record.    |
 
 A mention, for example, is created with `projectId`, `intentId` and
 `target = { discussionId, messageId }`.
@@ -777,6 +781,30 @@ written and to `{ stored: false, notification }` when it was not, where
 `notification` is the stored record or `null` when there is none. A source
 event is written by one of the two operations only: a record made by
 `createNotification` has no `occurrenceId` and is not meant to be replaced.
+
+### Display replacement
+
+A record holds a copy of text that lives elsewhere, for a discussion message an
+excerpt of it. When that text is purged at its source, the producer takes it
+out of the records as well, with
+`replaceNotificationDisplay({ recipientKey, sourceEventId, display, occurrenceId })`.
+The recipient key and the source event ID name the record, as in a create
+request. `display` is the content the record gets; without one, the record has
+no display content afterwards.
+
+The write is one conditional `UpdateItem` of `display`. Nothing else of the
+record changes: it keeps its ID, its times, its read state and its delivery
+outcomes. The time of the first replacement is stored as `displayReplacedAt`; a
+repeated call changes nothing. A record that is expired and not deleted yet is
+changed as well,
+since it still holds the text. With an `occurrenceId`, the record is changed
+only while it shows that occurrence, so a record of `putLatestNotification` that
+a newer occurrence has replaced keeps its content. The call resolves to `true`
+when a record was changed and to `false` when there was none; it never creates
+a record and is safe to repeat.
+
+The stream of the table keeps the earlier content for 24 hours, and
+point-in-time recovery for its recovery period.
 
 ### Notification ID and source event ID
 
@@ -938,8 +966,23 @@ read-only and give none. The records do not depend on who is connected.
   `target = { discussionId, messageId, entityType, entityId }` and
   `display = { authorName, excerpt }`. The excerpt follows the rule of the
   mention toast: the text up to 140 characters, then `…`; the file names when
-  the message has no text. A redacted message gives a record without an
-  excerpt.
+  the message has no text. A message that is already redacted when its
+  records are written gives records without an excerpt.
+
+**Redaction.** Redacting a message also takes its text out of the records:
+`replaceNotificationDisplay` leaves `display = { authorName }` in the mention
+record of everybody the message mentions, and in the reply record of every
+member of the space whose record still shows this message. A reply record that
+shows a later reply is not touched. A redaction has a marker of its own
+(`lockId = notify-redaction:<discussionId>:<messageId>`), put before the message
+is redacted; when it cannot be written, the redaction fails and nothing is
+purged. The redact request changes the records right after the message, for at
+most 5 seconds, and answers as before whatever happens to them. It leaves the
+marker: the recovery pass changes the records once more and deletes it. That
+second run reaches a record that was being written during the first one, and
+every record the request could not change. The reply record of a person who was
+not mentioned and has left the space since is not reached; it keeps the excerpt
+until it expires.
 
 **Durability.** Before a message is written, the service puts a marker in the
 discussion locks table (`lockId = notify:<discussionId>:<messageId>`, no
@@ -980,12 +1023,14 @@ service holds message text, an excerpt or a name. Without
 
 The discussions function is the only Lambda with the table name
 (`NOTIFICATION_STORE_TABLE`) and a permission on the table: `dynamodb:PutItem`
-and `dynamodb:GetItem`, for create and put latest. It cannot update, delete,
-query or scan the store. A further caller needs:
+and `dynamodb:GetItem`, for create and put latest, and `dynamodb:UpdateItem`,
+for the display replacement of a redacted message. It cannot delete, query or
+scan the store. A further caller needs:
 
 | Operation          | Actions                                                          |
 | ------------------ | ---------------------------------------------------------------- |
 | create, put latest | `dynamodb:PutItem`, `dynamodb:GetItem` on the table              |
+| replace display    | `dynamodb:UpdateItem` on the table                               |
 | get                | `dynamodb:GetItem` on the table                                  |
 | list, count unread | `dynamodb:Query` on the indexes of the table (`<table>/index/*`) |
 | mark read          | `dynamodb:UpdateItem`, `dynamodb:GetItem` on the table           |

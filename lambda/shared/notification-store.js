@@ -1,10 +1,11 @@
 // The durable notification store: create a notification once per source event
 // and recipient, replace the record of a source event with its latest
-// occurrence, get a notification by its ID, list the notifications of a
-// recipient, count the unread ones, mark one read, and record the outcome of a
-// delivery attempt on a channel. It is a library on the notification store
-// table and writes no log line. The Discussions service is its first caller:
-// it creates mention records and puts the latest reply of a thread
+// occurrence, replace the display content of a record, get a notification by
+// its ID, list the notifications of a recipient, count the unread ones, mark
+// one read, and record the outcome of a delivery attempt on a channel. It is a
+// library on the notification store table and writes no log line. The
+// Discussions service is its first caller: it creates mention records, puts
+// the latest reply of a thread and withdraws the text of a redacted message
 // (lambda/discussions/notifications.js).
 //
 // A notification is one item, keyed by its recipient and its ID. The ID is
@@ -18,6 +19,7 @@
 //   create, new      1 conditional write
 //   create, replay   1 refused write + 1 read
 //   put latest       1 conditional write, and 1 read when it was refused
+//   replace display  1 conditional write
 //   get              1 read
 //   list             1 query, and 1 more for every page size + 1 expired
 //                    records it passes over
@@ -40,6 +42,7 @@ import {
   NOTIFICATION_UNREAD_INDEX,
   buildLatestNotificationItem,
   buildNotificationItem,
+  deriveNotificationId,
   isExpired,
   isNotificationId,
   isNotificationRetentionDays,
@@ -48,6 +51,7 @@ import {
   notificationValidationError,
   toNotificationRecord,
   validateCreateRequest,
+  validateDisplayReplacement,
   validateLatestRequest,
 } from './notification-store-record.js';
 
@@ -210,6 +214,57 @@ export const createNotificationStore = (options = {}) => {
     return { stored: false, notification: await findActive(item, now, 'putLatest') };
   };
 
+  // Replaces the display content of the record of a source event for one
+  // recipient, when that record is stored (see validateDisplayReplacement). A
+  // producer calls it for text that was purged at its source, a redacted
+  // discussion message for example. Nothing else of the record changes: it
+  // keeps its read state, its times and its delivery outcomes. A record that
+  // is expired and not deleted yet is changed as well, since it still holds
+  // the text. A record is never created.
+  //
+  // The time of the first replacement is stored as `displayReplacedAt`. It
+  // tells a reader of the table stream that this change is not a newer
+  // occurrence, which replaces the whole record and so has no such time.
+  //
+  // Resolves to `true` when a record was changed and to `false` when there was
+  // none to change. Safe to repeat: a repeated call changes nothing.
+  const replaceNotificationDisplay = async (replacement) => {
+    const { recipientKey, sourceEventId, display, occurrenceId } =
+      validateDisplayReplacement(replacement);
+    const hasDisplay = Object.keys(display).length > 0;
+    const shownOnly = occurrenceId !== undefined;
+    const written = await send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: {
+          recipientKey,
+          notificationId: deriveNotificationId({ recipientKey, sourceEventId }),
+        },
+        UpdateExpression:
+          'SET #replacedAt = if_not_exists(#replacedAt, :now)' +
+          (hasDisplay ? ', #display = :display' : ' REMOVE #display'),
+        // Both conditions are false for a key that holds no item.
+        ConditionExpression: shownOnly
+          ? '#occurrenceId = :occurrenceId'
+          : 'attribute_exists(#recipientKey)',
+        ExpressionAttributeNames: {
+          '#display': 'display',
+          '#replacedAt': 'displayReplacedAt',
+          ...(shownOnly
+            ? { '#occurrenceId': 'occurrenceId' }
+            : { '#recipientKey': NOTIFICATION_PARTITION_KEY }),
+        },
+        ExpressionAttributeValues: {
+          ':now': clock(),
+          ...(hasDisplay ? { ':display': display } : {}),
+          ...(shownOnly ? { ':occurrenceId': occurrenceId } : {}),
+        },
+      }),
+      'replaceDisplay',
+    );
+    return Boolean(written);
+  };
+
   // Resolves to the record, or to `null` when there is none for this recipient.
   const getNotification = async (query) => {
     const { recipientKey, notificationId } = query ?? {};
@@ -362,6 +417,7 @@ export const createNotificationStore = (options = {}) => {
   return {
     createNotification,
     putLatestNotification,
+    replaceNotificationDisplay,
     getNotification,
     listNotifications,
     countUnreadNotifications,

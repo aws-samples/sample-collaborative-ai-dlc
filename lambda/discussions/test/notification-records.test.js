@@ -90,8 +90,11 @@ let run = 0;
 
 // The test double on the handler's DynamoDB client. `failStoreWrite` decides
 // for each write to the notification store table whether it fails; `n` counts
-// those writes from 1 within a test. `failLocksQuery` fails the marker query.
+// those writes from 1 within a test. `failStoreUpdate` fails every update of
+// a record, which is how a redaction changes it. `failLocksQuery` fails the
+// marker query.
 let failStoreWrite = () => false;
+let failStoreUpdate = false;
 let failLocksQuery = false;
 let storeWrites = 0;
 
@@ -129,6 +132,9 @@ beforeAll(async () => {
     if (table === NOTIFICATION_TABLE && name === 'PutCommand') {
       storeWrites += 1;
       if (failStoreWrite(storeWrites, command)) return Promise.reject(injectedFailure());
+    }
+    if (table === NOTIFICATION_TABLE && name === 'UpdateCommand' && failStoreUpdate) {
+      return Promise.reject(injectedFailure());
     }
     if (table === LOCKS_TABLE && name === 'QueryCommand' && failLocksQuery) {
       return Promise.reject(injectedFailure());
@@ -274,6 +280,7 @@ beforeEach(async () => {
     );
   }
   failStoreWrite = () => false;
+  failStoreUpdate = false;
   failLocksQuery = false;
   storeWrites = 0;
   errorLog.mockClear();
@@ -1172,6 +1179,93 @@ describe('a failure of the notification writes', () => {
       { event: 'DiscussionNotificationRecoveryFailed', errorName: 'InjectedStorageFailure' },
     ]);
     expect(logged(infoLog, 'DiscussionNotificationRecoveryCompleted')).toEqual([]);
+  });
+});
+
+// ─── Redaction ───
+
+describe('records of a message that is redacted', () => {
+  const SECRET = 'The secret original text';
+
+  it('takes the message text out of the mention record and the reply records, and keeps the rest of each record', async () => {
+    const space = await seedSpace();
+    const { owner, member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    const body = { id: 'dm-redacted', content: `${SECRET} @member`, mentions: [member] };
+    expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
+    await markRead((await mentionsOf(member))[0]);
+    const before = { mention: (await mentionsOf(member))[0], reply: await replyOf(viewer) };
+    expect(before.mention.display.excerpt).toContain(SECRET);
+    expect(before.mention.readAt).toBeTypeOf('number');
+    // The mentioned member leaves the space: the mention record stays.
+    await removeMembership(space.projectId, member);
+
+    expect((await redact(space, discussionId, 'dm-redacted')).statusCode).toBe(200);
+
+    const display = { authorName: 'Ada Author' };
+    const displayReplacedAt = expect.any(Number);
+    expect(await mentionsOf(member)).toEqual([{ ...before.mention, display, displayReplacedAt }]);
+    const reply = await replyOf(viewer);
+    expect(reply).toEqual({ ...before.reply, display, displayReplacedAt });
+    expect((await replyOf(owner)).display).toEqual(display);
+    expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
+    expect(errorLog).not.toHaveBeenCalled();
+
+    // The marker of the redaction stays for the recovery pass, which takes the
+    // text out once more and clears it.
+    expect(await markers()).toMatchObject([
+      { lockId: `notify-redaction:${discussionId}:dm-redacted`, redaction: true },
+    ]);
+    await makeMarkersDue();
+    expect(await recover()).toEqual({ ok: true });
+    expect(await markers()).toEqual([]);
+    expect(await replyOf(viewer)).toEqual(reply);
+  });
+
+  it('leaves the reply record of a thread that shows a later reply as it is', async () => {
+    const space = await seedSpace();
+    const { viewer } = space.users;
+    const discussionId = await openThread(space);
+    await post(space, discussionId, { id: 'dm-earlier-reply', content: SECRET });
+    await post(space, discussionId, { id: 'dm-later-reply', content: 'A later reply' });
+    const later = await replyOf(viewer);
+    expect(later.occurrenceId).toBe('dm-later-reply');
+
+    expect((await redact(space, discussionId, 'dm-earlier-reply')).statusCode).toBe(200);
+    await makeMarkersDue();
+    expect(await recover()).toEqual({ ok: true });
+
+    expect(await replyOf(viewer)).toEqual(later);
+  });
+
+  it('answers the redaction when the records cannot be changed, and takes the text out by the recovery pass', async () => {
+    const space = await seedSpace();
+    const { member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    const body = { id: 'dm-redacted-failing', content: SECRET, mentions: [member] };
+    expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
+
+    failStoreUpdate = true;
+    const response = await redact(space, discussionId, 'dm-redacted-failing');
+    expect(response.statusCode).toBe(200);
+    expect(json(response).redacted).toBe(true);
+    expect((await replyOf(viewer)).display.excerpt).toBe(SECRET);
+    expect(logged(errorLog, 'DiscussionNotificationWriteFailed')).toMatchObject([
+      { kind: 'mention', operation: 'replaceDisplay', failed: 1 },
+      { kind: 'reply', operation: 'replaceDisplay', failed: 2 },
+    ]);
+    expect(everyLogLine()).not.toContain(SECRET);
+
+    // The store still fails at the first pass: the marker is kept.
+    await makeMarkersDue();
+    expect(await recover()).toEqual({ ok: true });
+    expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
+
+    failStoreUpdate = false;
+    await makeMarkersDue();
+    expect(await recover()).toEqual({ ok: true });
+    expect(await markers()).toEqual([]);
+    expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
   });
 });
 

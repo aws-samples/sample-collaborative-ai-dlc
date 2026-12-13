@@ -90,7 +90,12 @@ export const __setGatewayGrantIssuer = (issuer) => {
   issueGatewayGrant = issuer;
 };
 import { publishNotificationEvent } from '../shared/notification-events.js';
-import { markPendingNotification, recordPostedMessageNotifications } from './notifications.js';
+import {
+  markPendingNotification,
+  markPendingRedaction,
+  recordPostedMessageNotifications,
+  withdrawRedactedMessageText,
+} from './notifications.js';
 
 const logger = new Logger({ persistentKeys: { component: 'discussions' } });
 
@@ -1239,6 +1244,10 @@ export const redactMessage = async (event, res) => {
   const hasFiles = original.attachments.some((attachment) => attachment.kind === 'file');
   const storageScope = attachmentScopeFor(scope, discussionId);
   if (hasFiles) await attachmentStore.beginRedaction(storageScope, messageId);
+  // The marker precedes the redaction: a message that is redacted always has
+  // the marker that makes the recovery pass take its text out of the
+  // notification records.
+  const redactionMarker = await markPendingRedaction(scope, discussionId, messageId);
 
   // The original content is REPLACED (purged from Neptune); the audit trail
   // is preserved. `updated_at` is bumped so the redaction propagates through
@@ -1300,6 +1309,7 @@ export const redactMessage = async (event, res) => {
     redactedBy: caller.displayName,
     updatedAt: now,
   });
+  await withdrawRedactedMessageText(redactionMarker, { projectId: auth.projectId, discussion });
 
   if (hasFiles) {
     await cleanupDiscussionAttachments(storageScope).catch((error) =>

@@ -176,8 +176,8 @@ run "discussion_notification_records_and_recovery" {
     condition = join(",", sort(flatten([
       for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement : statement.Action
       if contains(flatten([statement.Resource]), var.notification_store_table_arn)
-    ]))) == "dynamodb:GetItem,dynamodb:PutItem"
-    error_message = "The discussions function may only create a notification record and read it back: no update, delete, query or scan of the notification store."
+    ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:UpdateItem"
+    error_message = "The discussions function may only create a notification record, read it back and replace its display content: no delete, query or scan of the notification store."
   }
   assert {
     condition = alltrue([

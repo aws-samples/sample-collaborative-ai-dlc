@@ -2894,11 +2894,12 @@ resource "aws_iam_role_policy" "discussions" {
         Resource = ["${var.discussion_read_state_table_arn}", "${var.connections_table_arn}/index/*"]
       },
       {
-        # Notification records of discussion messages: a conditional write, and
-        # a read of the stored record when the write is refused. Nothing else of
-        # the notification store is open to this function.
+        # Notification records of discussion messages: a conditional write, a
+        # read of the stored record when the write is refused, and a conditional
+        # update that takes the text of a redacted message out of a record.
+        # Nothing else of the notification store is open to this function.
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:GetItem"]
+        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"]
         Resource = var.notification_store_table_arn
       },
       {

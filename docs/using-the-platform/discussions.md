@@ -98,7 +98,8 @@ threads but not post, resolve, or reopen them.
 Space **Owners** can redact any message from the message context
 menu. Redaction **replaces** the content with `[redacted by {name}]` — the
 original text is purged from the database while the audit trail (who redacted,
-when) is preserved.
+when) is preserved. The excerpt of the message in its notification records is
+removed as well.
 
 Known limitation: copies of the original text may persist in the memory of
 clients that already rendered it.

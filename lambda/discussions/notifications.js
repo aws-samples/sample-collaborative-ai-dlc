@@ -13,6 +13,11 @@
 // again, and the members of the space are read again. A redacted message gives
 // records without message text; a message that is gone gives none.
 //
+// Redaction. The records of a message hold an excerpt of it. When the message
+// is redacted, the text is taken out of them as well: out of its mention
+// records, and out of the reply record of every member whose record still
+// shows this message. A reply record that shows a later reply is not touched.
+//
 // Durability. Before a message is written, a marker is put in the locks table.
 // The post request writes the records after its broadcast and clears the
 // marker. When it could not (a crash, a failed write, no time left), the marker
@@ -21,6 +26,11 @@
 // pass, once the answer is complete. Writing the records again is safe: a
 // mention record is created once, and the reply record is replaced only by a
 // newer reply.
+//
+// A redaction has a marker of its own, put before the message is redacted. The
+// redact request takes the text out of the records right away and leaves the
+// marker: the recovery pass does it once more and clears the marker. The
+// second run reaches a record that was being written during the first one.
 //
 // No log line of this module holds message text, an excerpt or a name.
 
@@ -70,6 +80,8 @@ export const replySourceEventId = (discussionId) => `${REPLY_EVENT_TYPE}:${discu
 
 const PENDING_PARTITION = 'discussion';
 const markerKey = (discussionId, messageId) => `notify:${discussionId}:${messageId}`;
+const redactionMarkerKey = (discussionId, messageId) =>
+  `notify-redaction:${discussionId}:${messageId}`;
 
 // ─── Record content ───
 
@@ -148,14 +160,16 @@ const SETTLED = { status: 'settled' };
 const WAITING = { status: 'waiting' };
 
 // Writes the records of one message as the message, its thread and the space
-// are stored now. Resolves to `{ status }`:
+// are stored now. With `redaction`, it takes the message text out of the
+// records that show the message instead, and creates none. Resolves to
+// `{ status }`:
 //   settled     nothing is left to write: every record is stored, or the
 //               message gives none (it is gone, or it is a failed answer)
 //   waiting     a Quorum answer that is still running
 //   incomplete  a write failed or the time ran out; a later run completes it
 // A failed read rejects.
 const recordMessageNotifications = async (ids, { projectId, discussion, deadline }) => {
-  const { intentId, discussionId, messageId } = ids;
+  const { intentId, discussionId, messageId, redaction = false } = ids;
   const spaceId = projectId ?? (await query((g) => fetchProjectIdForIntent(g, intentId)));
   if (!spaceId) return SETTLED;
   const thread =
@@ -167,8 +181,13 @@ const recordMessageNotifications = async (ids, { projectId, discussion, deadline
 
   const message = mapMessage(vertex);
   const fromQuorum = message.authorType === 'agent';
-  if (fromQuorum && message.assistStatus === 'running') return WAITING;
-  if (fromQuorum && message.assistStatus === 'failed') return SETTLED;
+  if (redaction) {
+    // The marker precedes the redaction: without it, no text was purged.
+    if (!message.redacted) return SETTLED;
+  } else {
+    if (fromQuorum && message.assistStatus === 'running') return WAITING;
+    if (fromQuorum && message.assistStatus === 'failed') return SETTLED;
+  }
 
   // A Quorum answer has no member as its author, and counts from the time it
   // was completed.
@@ -182,6 +201,13 @@ const recordMessageNotifications = async (ids, { projectId, discussion, deadline
     userId,
     kind: mentions.has(userId) ? 'mention' : 'reply',
   }));
+  if (redaction) {
+    // A mention record stays with a person who has left the space since.
+    const left = message.mentions.filter(
+      (userId) => userId !== authorId && !members.includes(userId),
+    );
+    recipients.push(...[...new Set(left)].map((userId) => ({ userId, kind: 'mention' })));
+  }
 
   const store = notificationStore();
   const content = {
@@ -190,7 +216,16 @@ const recordMessageNotifications = async (ids, { projectId, discussion, deadline
     target: recordTarget(thread, discussionId, messageId),
     display: recordDisplay(message),
   };
-  const write = ({ userId, kind }) =>
+  // The display content of a redacted message holds no message text.
+  const withdraw = ({ userId, kind }) =>
+    store.replaceNotificationDisplay({
+      recipientKey: personalRecipientKey(userId),
+      display: content.display,
+      ...(kind === 'mention'
+        ? { sourceEventId: mentionSourceEventId(discussionId, messageId) }
+        : { sourceEventId: replySourceEventId(discussionId), occurrenceId: messageId }),
+    });
+  const create = ({ userId, kind }) =>
     kind === 'mention'
       ? store.createNotification({
           ...content,
@@ -206,6 +241,7 @@ const recordMessageNotifications = async (ids, { projectId, discussion, deadline
           occurredAt,
           occurrenceId: messageId,
         });
+  const write = redaction ? withdraw : create;
 
   const failures = { mention: [], reply: [] };
   let next = 0;
@@ -260,12 +296,18 @@ const notificationsEnabled = (scope) =>
 // answer that is about to start. Resolves to the marker, or to `null` when no
 // records are stored for this scope (a v1 sprint, or no table configured).
 // A failure rejects: the caller must not write the message without its marker.
-export const markPendingNotification = async (scope, discussionId, messageId) => {
+export const markPendingNotification = async (
+  scope,
+  discussionId,
+  messageId,
+  { redaction = false } = {},
+) => {
   if (!notificationsEnabled(scope)) return null;
   const now = nowSeconds();
   const marker = {
-    lockId: markerKey(discussionId, messageId),
+    lockId: (redaction ? redactionMarkerKey : markerKey)(discussionId, messageId),
     kind: 'notification',
+    ...(redaction ? { redaction: true } : {}),
     [PENDING_NOTIFICATION_ATTRIBUTE]: PENDING_PARTITION,
     [PENDING_NOTIFICATION_DUE_ATTRIBUTE]: now + NOTIFICATION_MARKER_DELAY_SECONDS,
     intentId: scope.rootId,
@@ -358,6 +400,30 @@ export const recordPostedMessageNotifications = async (marker, { projectId, disc
     await clearMarker(marker);
   } catch (error) {
     logRecordingFailure(marker, 'clearMarker', error);
+  }
+};
+
+// ─── The redact request ───
+
+// Puts the marker of a message that is about to be redacted. Resolves and
+// rejects as markPendingNotification does: the caller must not redact the
+// message without its marker.
+export const markPendingRedaction = (scope, discussionId, messageId) =>
+  markPendingNotification(scope, discussionId, messageId, { redaction: true });
+
+// Takes the message text out of the records of a message the request has just
+// redacted, within a time budget. Never rejects. The marker stays: the
+// recovery pass takes the text out once more and clears it.
+export const withdrawRedactedMessageText = async (marker, { projectId, discussion }) => {
+  if (!marker) return;
+  try {
+    await recordMessageNotifications(marker, {
+      projectId,
+      discussion,
+      deadline: Date.now() + NOTIFICATION_INLINE_BUDGET_MS,
+    });
+  } catch (error) {
+    logRecordingFailure(marker, 'read', error);
   }
 };
 

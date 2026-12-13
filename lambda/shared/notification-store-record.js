@@ -38,13 +38,14 @@ export const NOTIFICATION_STORE_VALIDATION_ERROR = 'NOTIFICATION_STORE_VALIDATIO
 export const NOTIFICATION_STORE_STORAGE_FAILURE = 'NOTIFICATION_STORE_STORAGE_FAILURE';
 
 const RECIPIENT_KEY_MAX_BYTES = 512;
+const SOURCE_EVENT_ID_MAX_BYTES = 512;
 const OCCURRENCE_ID_MAX_BYTES = 256;
 const PERSONAL_KEY_PREFIX = 'user#';
 const NOTIFICATION_ID_FORMAT = /^[A-Za-z0-9_-]{1,128}$/;
 
 const REQUIRED_TEXT_FIELDS = [
   ['recipientKey', RECIPIENT_KEY_MAX_BYTES],
-  ['sourceEventId', 512],
+  ['sourceEventId', SOURCE_EVENT_ID_MAX_BYTES],
   ['eventType', 128],
 ];
 const OPTIONAL_ID_FIELDS = [
@@ -200,6 +201,31 @@ export const validateLatestRequest = (request) => {
     occurredAt,
     occurrenceId: checkedText(occurrenceId, 'occurrenceId', OCCURRENCE_ID_MAX_BYTES),
   };
+};
+
+// The request that replaces the display content of the record of a source
+// event for one recipient. The recipient and the source event name the record,
+// as in a create request. `display` is the content the record gets; without
+// one, or with an empty one, the record has no display content afterwards.
+// `occurrenceId` is optional: with it, only a record that shows that
+// occurrence is changed.
+export const validateDisplayReplacement = (request) => {
+  if (!isMap(request)) throw notificationValidationError('request', 'invalid_type');
+  const { recipientKey, sourceEventId, display, occurrenceId, ...unknown } = request;
+  if (Object.keys(unknown).length > 0)
+    throw notificationValidationError('request', 'unknown_field');
+  const valid = {
+    recipientKey: checkedText(recipientKey, 'recipientKey', RECIPIENT_KEY_MAX_BYTES),
+    sourceEventId: checkedText(sourceEventId, 'sourceEventId', SOURCE_EVENT_ID_MAX_BYTES),
+    display:
+      display === undefined || display === null
+        ? {}
+        : checkedTextMap(display, 'display', NOTIFICATION_DISPLAY_MAX_BYTES),
+  };
+  if (occurrenceId !== undefined && occurrenceId !== null) {
+    valid.occurrenceId = checkedText(occurrenceId, 'occurrenceId', OCCURRENCE_ID_MAX_BYTES);
+  }
+  return valid;
 };
 
 const lengthPrefixed = (text) => {
