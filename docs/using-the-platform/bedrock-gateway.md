@@ -210,7 +210,7 @@ Claude Code's own targets depend on its version. On Amazon Bedrock, the [Claude 
 
 ## Troubleshooting
 
-The gateway decides whether a key, a model or a budget is accepted. In tests against a stand-in gateway, Claude Code 2.1.296 retried responses with HTTP status 401, 403 and 429 for about three minutes before the stage failed.
+The gateway decides whether a key, a model or a budget is accepted. In tests against a stand-in gateway, Claude Code 2.1.341 retried responses with HTTP status 401, 403 and 429 for three to four minutes before the stage failed.
 
 | What you see                                                                                                                                   | Cause                                                                                                                                                                                               | What to do                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |

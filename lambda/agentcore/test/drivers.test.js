@@ -220,7 +220,7 @@ describe('claude driver', () => {
 
   it('knows the words of Claude Code for a conversation it does not have', () => {
     // On stderr, and among the errors of the result, of a resume without a
-    // conversation (Claude Code 2.1.296).
+    // conversation (Claude Code 2.1.341).
     expect(
       claudeDriver.conversationNotFound(
         'No conversation found with session ID: 1f0e7c1a-8a55-4f3b-9d59-1c2f6c0c9a10\n',

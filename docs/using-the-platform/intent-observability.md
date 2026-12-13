@@ -61,7 +61,7 @@ The **Execution** menu item opens the intent's execution dashboard:
   them. Codex reports cumulative thread totals, so resumed calls subtract the
   saved thread usage and record only the new usage. Codex input totals already
   include cache reads and writes. A Codex run with no model selected uses the
-  pinned Codex default (`openai.gpt-6.1-sol`) and is recorded under it. Kiro
+  pinned Codex default (`openai.gpt-6.2-sol`) and is recorded under it. Kiro
   credits use the captured overage rate and remain an estimate.
 
   **Tokens** counts input plus output once. **Uncached input** excludes cache

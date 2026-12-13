@@ -202,7 +202,7 @@ describe('resolveStageModel — Codex uses its OWN model namespace (openai.*)', 
         cli: 'codex',
         env,
       }),
-    ).toBe('openai.gpt-6.1-sol');
+    ).toBe('openai.gpt-6.2-sol');
   });
 
   it('records a model the price table can price when no Codex model is configured', () => {
@@ -210,7 +210,7 @@ describe('resolveStageModel — Codex uses its OWN model namespace (openai.*)', 
     const priceFor = makePriceResolver({
       version: 2,
       region: 'us-east-1',
-      prices: { 'openai.gpt-6.1-sol': { regional: { input: 2.2, output: 11 } } },
+      prices: { 'openai.gpt-6.2-sol': { regional: { input: 2.2, output: 11 } } },
     });
     const cost = costForMetrics(
       { tokensInput: 1_000_000, tokensOutput: 1_000_000 },

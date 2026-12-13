@@ -46,7 +46,7 @@ ARG NPM_VERSION=11.21.3
 RUN npm install -g --no-fund --no-audit "npm@${NPM_VERSION}" \
     && npm --version | grep -Fx "${NPM_VERSION}" \
     && npm cache clean --force
-ARG CLAUDE_CODE_VERSION=2.1.296
+ARG CLAUDE_CODE_VERSION=2.1.341
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && claude --version | grep -F "${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
@@ -65,7 +65,7 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then arch=x64 sha="$OPENCODE_SHA256_AMD64"; 
 # Codex — pinned for reproducibility (npm resolves the platform binary).
 # The per-stage CODEX_HOME (config.toml) is materialized at run time; the
 # version assert catches a broken/mismatched install at build time.
-ARG CODEX_VERSION=0.162.1
+ARG CODEX_VERSION=0.177.1
 RUN npm install -g @openai/codex@${CODEX_VERSION} \
     && codex --version | grep -F "${CODEX_VERSION}" \
     && npm cache clean --force

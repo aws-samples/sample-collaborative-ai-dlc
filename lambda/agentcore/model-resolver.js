@@ -90,11 +90,11 @@ export const configuredModelAliases = ({ env = process.env } = {}) =>
 // selections pass through verbatim, and when unset CODEX_DEFAULT_MODEL applies.
 const BEDROCK_CLIS = new Set(['claude', 'opencode']);
 
-// The model the pinned Codex CLI (CODEX_VERSION in the Dockerfile, 0.162.1)
+// The model the pinned Codex CLI (CODEX_VERSION in the Dockerfile, 0.177.1)
 // picks for the amazon-bedrock provider when no -m is given. An unset Codex
 // selection resolves to it, so the run names its model explicitly and usage is
 // recorded and priced under it instead of a null model. Re-check on a CLI bump.
-export const CODEX_DEFAULT_MODEL = 'openai.gpt-6.1-sol';
+export const CODEX_DEFAULT_MODEL = 'openai.gpt-6.2-sol';
 
 // The agent tiers a tier-model row can be keyed by. Kept in sync with the
 // block library's AGENT_TIERS (shared/blocks.js) — duplicated here only to

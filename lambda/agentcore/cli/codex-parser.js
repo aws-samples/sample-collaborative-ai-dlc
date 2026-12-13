@@ -139,7 +139,7 @@ export const createCodexJsonlParser = ({
   usageBaseline = {},
 } = {}) => {
   let pending = '';
-  // Codex 0.162.1 emits ThreadTokenUsage.total, including restored history.
+  // Codex 0.177.1 emits ThreadTokenUsage.total, including restored history.
   // Normalize to invocation deltas for the shared recorder. A null baseline
   // means a resumed thread's prior usage is unavailable; do not guess it.
   let previousMetrics = usageBaseline === null ? null : (usageFrom({ usage: usageBaseline }) ?? {});
