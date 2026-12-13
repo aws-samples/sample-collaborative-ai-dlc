@@ -50,6 +50,7 @@ PERSISTED_AUTH_MODE="local"
 SOURCE=""
 ASSUME_YES="${AIDLC_YES:-0}"
 ALLOW_DOWNGRADE="${AIDLC_ALLOW_DOWNGRADE:-0}"
+BACKUP_KEEP="${AIDLC_BACKUP_KEEP:-10}"
 REAPPLY=0
 REFRESH_OS_PACKAGES=0
 
@@ -1013,6 +1014,30 @@ pull_state_backup() {
     mv "$partial" "$backup"
 }
 
+# Checked when the update starts, before it changes anything.
+require_valid_backup_keep() {
+    [[ "$BACKUP_KEEP" =~ ^[1-9][0-9]{0,3}$ ]] && return
+    echo "AIDLC_BACKUP_KEEP must be a whole number from 1 to 9999; found '$BACKUP_KEEP'." >&2
+    return 1
+}
+
+# Keeps the newest AIDLC_BACKUP_KEEP update backups of each kind. Pre-destroy
+# copies have another name and are never removed. A partial copy is never a
+# backup: one is left only by a run interrupted during the pull.
+prune_backups() {
+    local suffix name names=() i
+    rm -f "$DATA_ROOT/backups"/terraform-*.partial
+    for suffix in json tfstate; do
+        names=()
+        while IFS= read -r name; do
+            [[ "$name" =~ ^terraform-[0-9]{8}T[0-9]{6}Z\.$suffix$ ]] && names+=("$name")
+        done < <(ls -1 "$DATA_ROOT/backups" | sort -r)
+        for ((i = BACKUP_KEEP; i < ${#names[@]}; i++)); do
+            rm -f "$DATA_ROOT/backups/${names[i]}"
+        done
+    done
+}
+
 # Prints the state bucket's versioning status, or "unknown" and the first line
 # of the CLI error, so the warning can say why no version was recorded. The
 # line ends at the operation name: the rest of an AccessDenied names the
@@ -1072,6 +1097,7 @@ backup_state() {
         pull_state_backup "$checkout/terraform" "$DATA_ROOT/backups/terraform-$stamp.tfstate"
         echo "Terraform state backup: $DATA_ROOT/backups/terraform-$stamp.tfstate"
     fi
+    prune_backups
 }
 
 deploy_v1() {
@@ -1377,6 +1403,7 @@ adopt_command() {
 }
 
 update_command() {
+    require_valid_backup_keep
     require_commands
     load_config
     aws_environment
