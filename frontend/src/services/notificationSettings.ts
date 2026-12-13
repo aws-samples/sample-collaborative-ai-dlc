@@ -4,6 +4,10 @@
 //   PUT /users/me/notification-settings  — replaces what the caller chose
 //   GET /admin/notification-settings     — platform administrators
 //   PUT /admin/notification-settings     — platform administrators
+//   POST /admin/notification-settings/web-push/keys — generates the key pair
+//        of browser push; platform administrators
+//   PUT /admin/notification-settings/web-push — sets the contact of browser
+//        push; platform administrators
 // The person is the authenticated identity: no request names one. The reads
 // are the query factories in lib/settingsQueries.ts.
 //
@@ -23,7 +27,31 @@ export interface NotificationChannel {
   label: string;
   description: string;
   state: NotificationChannelState;
+  /** What the platform stored for the channel. Platform administrators only. */
+  settings?: Record<string, unknown>;
 }
+
+/** The channel of browser push (`WEB_PUSH_CHANNEL` of the notification registry). */
+export const WEB_PUSH_CHANNEL = 'web-push';
+
+/** The settings of browser push, once a key pair was generated. */
+export interface WebPushSettings {
+  /** The public key of the platform. The private key is never returned. */
+  publicKey: string;
+  /** A `mailto:` or `https:` address the push services are given. */
+  contact: string;
+  /** Epoch milliseconds. */
+  generatedAt: number;
+}
+
+export const webPushSettingsOf = (channel: NotificationChannel): WebPushSettings | undefined =>
+  typeof channel.settings?.publicKey === 'string'
+    ? (channel.settings as unknown as WebPushSettings)
+    : undefined;
+
+/** What the platform accepts as the contact of browser push. */
+export const isWebPushContact = (contact: string): boolean =>
+  /^mailto:[^\s@:]+@[^\s@]+\.[^\s@]+$/.test(contact) || /^https:\/\/[^\s/]+\.[^\s]+$/.test(contact);
 
 /** A registered notification type with what is in force for the person. */
 export interface NotificationTypeSetting {
@@ -89,6 +117,24 @@ export const notificationSettingsService = {
   savePlatform: (retentionDays: number) =>
     afterWrite(
       api.put<PlatformNotificationSettings>('/admin/notification-settings', { retentionDays }),
+      qk.platformNotificationSettings(),
+    ),
+
+  // A key pair changes what every person can choose and which devices count,
+  // so those reads are refreshed too.
+  generatePushKeys: (contact: string) =>
+    afterWrite(
+      api.post<PlatformNotificationSettings>('/admin/notification-settings/web-push/keys', {
+        contact,
+      }),
+      qk.platformNotificationSettings(),
+      qk.personalNotificationSettings(),
+      qk.notificationDevices(),
+    ),
+
+  savePushContact: (contact: string) =>
+    afterWrite(
+      api.put<PlatformNotificationSettings>('/admin/notification-settings/web-push', { contact }),
       qk.platformNotificationSettings(),
     ),
 };

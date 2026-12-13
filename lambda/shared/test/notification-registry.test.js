@@ -7,6 +7,7 @@ import {
   createNotificationChannelRegistry,
   createNotificationTypeRegistry,
   IN_APP_CHANNEL,
+  WEB_PUSH_CHANNEL,
   notificationChannels,
   notificationTypes,
 } from '../notification-registry.js';
@@ -130,19 +131,29 @@ describe('notification channels', () => {
   });
 
   it('has the in-app channel registered: configured without a set-up, and selected by default', () => {
-    expect(notificationChannels.list).toEqual([
-      {
-        id: 'in-app',
-        label: 'In-app',
-        description: 'A message that appears in the application while you have it open.',
-        defaultSelected: true,
-        defaultState: 'configured',
-        personalDelivery: true,
-      },
+    expect(notificationChannels.list[0]).toEqual({
+      id: 'in-app',
+      label: 'In-app',
+      description: 'A message that appears in the application while you have it open.',
+      defaultSelected: true,
+      defaultState: 'configured',
+      personalDelivery: true,
+      showsSettings: false,
+    });
+    expect(notificationChannels.list.at(-1)).toEqual(
       expect.objectContaining({ id: 'slack', personalDelivery: false, defaultSelected: false }),
-    ]);
+    );
     expect(notificationChannels.get(IN_APP_CHANNEL)).toBe(notificationChannels.list[0]);
     expect(notificationChannels.get('push')).toBeUndefined();
+  });
+
+  it('has browser push registered: it needs a set-up, and is selected by default once it has one', () => {
+    expect(notificationChannels.list.map(({ id }) => id)).toEqual(['in-app', 'web-push', 'slack']);
+    expect(notificationChannels.get(WEB_PUSH_CHANNEL)).toMatchObject({
+      label: 'Browser push',
+      defaultSelected: true,
+      defaultState: 'not_configured',
+    });
   });
 
   it('registers a channel, which needs a set-up and reaches no person unless its definition says so', () => {

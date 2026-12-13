@@ -982,8 +982,8 @@ of a user that is gone from the directory reads or writes the notification
 store table. Such records can hold names and excerpts in their display content.
 They stay under the personal recipient key of that user and remain stored at
 most 90 days after their creation plus the delay of time-to-live deletion. The
-notification settings of the person are deleted with the account (see
-[Notification settings](#notification-settings)).
+notification settings of the person and their devices of browser push are
+deleted with the account (see [Notification settings](#notification-settings)).
 
 ### Notification types and channels
 
@@ -1036,14 +1036,16 @@ Slack is registered for platform setup with personal delivery disabled.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs
-no set-up says `configured` as its `defaultState`. The registered channel is:
+no set-up says `configured` as its `defaultState`. The registered channels are:
 
-| Channel  | Label  | State without a stored one | Selected by default | Reaches                                                                                    |
-| -------- | ------ | -------------------------- | ------------------- | ------------------------------------------------------------------------------------------ |
-| `in-app` | In-app | `configured`               | yes                 | The open applications of the person (see [Notification delivery](#notification-delivery)). |
+| Channel    | Label        | State without a stored one | Selected by default | Reaches                                                                                    |
+| ---------- | ------------ | -------------------------- | ------------------- | ------------------------------------------------------------------------------------------ |
+| `in-app`   | In-app       | `configured`               | yes                 | The open applications of the person (see [Notification delivery](#notification-delivery)). |
+| `web-push` | Browser push | `not_configured`           | yes                 | The devices the person registered (see [Browser push](#browser-push)).                     |
 
 So every registered type reaches a person in the application until that person
-takes the type off the channel.
+takes the type off the channel, and on their devices once the platform has a
+key pair and the person registered a device.
 
 ### Notification settings
 
@@ -1055,11 +1057,12 @@ Slack OAuth attempts; permanent settings never carry that attribute.
 the Slack connection store in `lambda/notification-settings` owns its provider
 configuration and OAuth attempts.
 
-| `pk`                       | `sk`       | Holds                                                                                                                   |
-| -------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `platform`                 | `settings` | `retentionDays`; `channels`, a map from a channel ID to its state and provider configuration; `updatedAt`, `updatedBy`. |
-| `user#<userId>`            | `settings` | `types`, a map from a type ID to `{ enabled, channels? }`; `updatedAt`.                                                 |
-| `slack-oauth#<state hash>` | `attempt`  | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                     |
+| `pk`                       | `sk`                | Holds                                                                                                                                 |
+| -------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.    |
+| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`; `updatedAt`.                                                               |
+| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`. |
+| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                   |
 
 The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
 know is never overwritten: a write to it fails with a version conflict.
@@ -1093,20 +1096,31 @@ A channel a person chose is in force only while it is configured.
 
 **Operations.**
 
-| Operation                                    | Requests                             | Used by            |
-| -------------------------------------------- | ------------------------------------ | ------------------ |
-| `getPlatformSettings()`                      | one read                             | settings service   |
-| `putPlatformSettings({ retentionDays })`     | one conditional write                | settings service   |
-| `retentionDays()`                            | none, or one read every five minutes | writer             |
-| `enabledRecipients({ userIds, eventType })`  | one batch read per 100 people        | writer             |
-| `getUserSettings(userId)`                    | two reads at the same time           | settings service   |
-| `putUserSettings(userId, { types })`         | one read, one conditional write      | settings service   |
-| `getDeliveryChannels({ userId, eventType })` | two reads at the same time           | delivery function  |
-| `deleteUserSettings(userId)`                 | one delete                           | deletion of a user |
+| Operation                                    | Requests                                                | Used by                             |
+| -------------------------------------------- | ------------------------------------------------------- | ----------------------------------- |
+| `getPlatformSettings()`                      | one read                                                | settings service                    |
+| `putPlatformSettings({ retentionDays })`     | one conditional write                                   | settings service                    |
+| `retentionDays()`                            | none, or one read every five minutes                    | writer                              |
+| `enabledRecipients({ userIds, eventType })`  | one batch read per 100 people                           | writer                              |
+| `getUserSettings(userId)`                    | two reads at the same time                              | settings service                    |
+| `putUserSettings(userId, { types })`         | one read, one conditional write                         | settings service                    |
+| `getDeliveryChannels({ userId, eventType })` | two reads at the same time                              | delivery function                   |
+| `getChannelSettings(channelId, { fresh })`   | one read, or the platform read `retentionDays()` shares | settings service, delivery function |
+| `putChannelSettings(channelId, value)`       | one or two conditional writes                           | settings service                    |
+| `updateChannelSettings(channelId, fields)`   | one conditional write                                   | settings service                    |
+| `deleteUserSettings(userId)`                 | one query per page, one delete per item                 | deletion of a user                  |
 
 - `putPlatformSettings` changes the retention period and nothing else; the
-  states of the channels stay as they are. The in-app channel needs no set-up.
-  Slack's admin API changes only `channels.slack`, guarded by its revision.
+  channels stay as they are.
+- `getChannelSettings` gives what the platform stored for one channel: its
+  `state` and its other fields, or the default state alone. `putChannelSettings`
+  replaces that record and leaves the retention period and the other channels
+  as they are; `updateChannelSettings` changes fields of a record that exists
+  and resolves to nothing when there is none. Browser push stores its record
+  this way; the in-app channel needs no set-up, and Slack's admin API changes
+  only `channels.slack`, guarded by its revision. The settings an
+  administrator reads show the record of browser push, without its state, as
+  `settings`; the settings of a person never do.
 - `putUserSettings` replaces every choice of the person. A type or a channel
   that is not registered, and a channel that is not configured, is refused. A
   type that names no `channels` gets the default channels.
@@ -1128,8 +1142,8 @@ A channel a person chose is in force only while it is configured.
   retention period, so a channel that is no longer configured gets no further
   notification, as the settings of a person already show.
 - The deletion of a user and the cleanup of the access of a user that is gone
-  from the directory delete the item of that person before they record the
-  deletion.
+  from the directory delete every item of that person, the settings and the
+  devices, before they record the deletion.
 
 **Notification settings service.** `lambda/notification-settings`, a function of
 its own, serves the settings to the application.
@@ -1138,8 +1152,13 @@ its own, serves the settings to the application.
 | --------------------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
 | `GET /users/me/notification-settings`               | signed-in user      | `{ types, channels }`: every registered type with what is in force, every registered channel |
 | `PUT /users/me/notification-settings`               | signed-in user      | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                 |
+| `GET /users/me/notification-devices`                | signed-in user      | `{ publicKey?, devices }`: the public key of the platform and the devices of the caller      |
+| `POST /users/me/notification-devices`               | signed-in user      | the device, after the push subscription of a browser was registered                          |
+| `DELETE /users/me/notification-devices/{deviceId}`  | signed-in user      | `{ removed: true }`                                                                          |
 | `GET /admin/notification-settings`                  | Platform Admin      | `{ retentionDays, retentionLimits, channels }`                                               |
 | `PUT /admin/notification-settings`                  | Platform Admin      | the same, after `{ retentionDays }` was stored                                               |
+| `POST /admin/notification-settings/web-push/keys`   | Platform Admin      | the same, after a key pair was generated for `{ contact }`                                   |
+| `PUT /admin/notification-settings/web-push`         | Platform Admin      | the same, after `{ contact }` was stored                                                     |
 | `GET /admin/notification-settings/slack`            | Platform Admin      | Safe app and workspace status, revision and callback URL                                     |
 | `PUT /admin/notification-settings/slack/app`        | Platform Admin      | Save app credentials using the expected revision                                             |
 | `POST /admin/notification-settings/slack/authorize` | Platform Admin      | Slack authorization URL with a ten-minute, single-use state                                  |
@@ -1147,11 +1166,17 @@ its own, serves the settings to the application.
 | `POST /admin/notification-settings/slack/check`     | Platform Admin      | Check the connection, refreshing expiring tokens when needed                                 |
 | `DELETE /admin/notification-settings/slack`         | Platform Admin      | Disconnect; retain app credentials and user choices                                          |
 
+The device routes and the two `web-push` routes are described under
+[Browser push](#browser-push).
+
 **Slack connection.** `channels.slack` holds its state, admin revision, app
 Client ID, workspace and bot identity, last check and audit fields. App secrets
 and installation tokens live in two dedicated Secrets Manager secrets. DynamoDB
 stores exact version references; readers never implicitly select `AWSCURRENT`.
-The admin response excludes credentials and internal references.
+The admin response excludes credentials and internal references, and
+`GET /admin/notification-settings` shows the state of Slack without its record:
+a channel shows what it stores only when its definition says so
+(`showsSettings`), which browser push does.
 
 App changes, installation and disconnect advance the admin revision. Check and
 refresh preserve it. All writes guard the revision and, when present, the
@@ -1174,20 +1199,29 @@ The provider registry exposes Slack to platform setup, while
   Platform Admin, before any table request.
 - **Errors.** A value that is not allowed gives `400` with
   `{ error, field, reason }`; an item of an unknown record version gives `409`;
-  another method gives `405`; a failed storage request gives `500`.
+  a device or a contact while the platform has no key pair gives `409` with the
+  code `NOTIFICATION_PUSH_NOT_CONFIGURED`; another method gives `405`; a failed
+  storage request gives `500`.
 - **Logs.** A change of the platform settings logs
   `NotificationPlatformSettingsChanged` with the administrator and the new
-  period. A failure is logged with the operation, the error code and the name of
-  its cause.
+  period; a new key pair logs `NotificationPushKeysGenerated` and a new contact
+  `NotificationPushContactChanged`, each with the administrator. A failure is
+  logged with the operation, the error code and the name of its cause. No log
+  line holds a key or an endpoint: the body of a device registration is kept
+  out of the event log.
 
 The function has a role of its own with `dynamodb:GetItem`, `dynamodb:PutItem`
-and `dynamodb:UpdateItem` on the settings table only. The writer of the
-notification requests may `dynamodb:GetItem` and `dynamodb:BatchGetItem` on it,
-for the retention period and the types people switched off. The delivery
-function may `dynamodb:GetItem` on it, for the channels of a recipient. The user
-administration function and the access cleanup function may
-`dynamodb:DeleteItem` on it. Each receives the table name in
-`NOTIFICATION_SETTINGS_TABLE`.
+and `dynamodb:UpdateItem` on the settings table, `dynamodb:Query` and
+`dynamodb:DeleteItem` on the items of people in it (partition keys that start
+with `user#`), and `ssm:PutParameter` on the parameter of the private key of
+browser push, which it cannot read. The writer of the notification requests may
+`dynamodb:GetItem` and `dynamodb:BatchGetItem` on the table, for the retention
+period and the types people switched off. The delivery function may
+`dynamodb:GetItem` on it, for the channels of a recipient, and
+`dynamodb:Query` and `dynamodb:DeleteItem` on the items of people, for their
+devices. The user administration function and the access cleanup function may
+`dynamodb:Query` and `dynamodb:DeleteItem` on the items of people. Each
+receives the table name in `NOTIFICATION_SETTINGS_TABLE`.
 The settings function also has `secretsmanager:GetSecretValue` and
 `secretsmanager:PutSecretValue` on its two Slack secrets, supplied through
 `SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
@@ -1232,6 +1266,93 @@ until it expires.
 Nothing else deletes records. The deletion of a space leaves the records of
 its members to expire, as the deletion of a user does. Without
 `NOTIFICATION_STORE_TABLE` the route deletes nothing.
+
+### Browser push
+
+Browser push sends a notification as a Web Push message to the browsers and
+devices a person registered, also while the application is closed. It is the
+channel `web-push`. Three things belong to it: the key pair of the platform, the
+devices of each person, and the service worker of the application. How a message
+is sent is described under [Notification delivery](#notification-delivery).
+
+**Key pair.** A push service accepts a message for a browser only when it is
+signed with the private key that belongs to the public key the browser
+subscribed with (VAPID, RFC 8292). The platform generates the pair itself
+(`lambda/shared/notification-vapid.js`): a key pair on the curve P-256, made
+with the cryptography of the runtime.
+
+| Half        | Stored                                                                                                                                                                      | Read by                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Public key  | On the platform item, in the record of the channel: `{ state, publicKey, contact, generatedAt, generatedBy }`.                                                              | Every signed-in person, to subscribe; the delivery.       |
+| Private key | The `SecureString` parameter `/<project>/<environment>/notifications/web-push/vapid-private-key` of Systems Manager, encrypted with the AWS managed key of Parameter Store. | The delivery function only. It is in no table and no log. |
+
+- `POST /admin/notification-settings/web-push/keys` with `{ contact }` generates
+  a pair in place of the one before it. The private key is stored first and the
+  public key second, so a browser is never given a public key whose private key
+  was not kept. The settings function can write the parameter and cannot read
+  it. Terraform creates the parameter with a placeholder and ignores its value
+  from then on; the placeholder counts as no key.
+- `contact` is the address the push services are given with every message: a
+  `mailto:` address or an `https:` address, 320 characters at most.
+  `PUT /admin/notification-settings/web-push` changes it and keeps the pair.
+- The state of the channel is `configured` from the first pair on. Without a
+  pair the channel is `not_configured`: nobody can select it, no device can be
+  registered and nothing is sent.
+
+**Devices.** A device is the push subscription of one browser, or of the
+application on the Home Screen of a phone: the endpoint its push service gave it
+and the two keys a message to it is encrypted with (RFC 8291). One item per
+device is in the partition of the person, `sk` `device#<deviceId>`, with
+`endpoint`, `p256dh`, `auth`, `publicKey`, `label`, `createdAt` and `updatedAt`.
+The device ID is derived from the endpoint, so a subscription that is registered
+again replaces its item and keeps its date. A person has ten devices at most.
+
+- `POST /users/me/notification-devices` takes
+  `{ endpoint, keys: { p256dh, auth }, publicKey, label? }`, where `publicKey`
+  is the key the browser subscribed with. A request is refused with `400` when
+  the endpoint is not an HTTPS address of a push service (`endpoint`,
+  `not_allowed`), when the keys do not have the form of a subscription, when
+  `publicKey` is not the public key in force (`publicKey`, `outdated`), or when
+  the person has ten devices (`devices`, `too_many`).
+- A person sees `{ deviceId, label, createdAt }` of a device. The endpoint and
+  the keys never leave the store.
+- **Push services.** An endpoint comes from a browser, and the delivery sends a
+  request to it. Only these hosts are accepted, with `https`, the standard port
+  and no credentials, so that a forged endpoint cannot make the platform call
+  another host: `fcm.googleapis.com`, `updates.push.services.mozilla.com`, and
+  the hosts below `push.apple.com` and `notify.windows.com`. The check runs when
+  a device is registered and again before each request.
+
+**A new key pair.** A subscription works with the key pair it was made with.
+Every device item holds the public key it subscribed with, so after a new pair
+was generated the devices of the pair before it are told apart without a pass
+over the table: such a device is not listed, is not sent to, and is removed
+when its person registers a device or is sent a notification. The browser
+subscribes again by itself the next time the person opens the application.
+
+**In the application.** `frontend/public/sw.js` is the service worker. It
+handles push and nothing else: it serves no request and keeps no cache, so it
+changes nothing about how the application loads. The application registers it
+when a person turns push on.
+
+- **Account settings → Browser push** turns push on and off for the browser in
+  use and lists the devices of the person. Turning it on asks the browser for
+  permission, subscribes with the public key and registers the subscription.
+- A push subscription belongs to the browser, not to an account. The browser
+  remembers which person turned push on (`aidlc-push-device` in its local
+  storage). Signing out unsubscribes the browser and removes the device; a
+  subscription that another person of the browser made is ended when the
+  application starts. A session that ran out leaves push on.
+- When the application starts, `PushNotifications`, mounted in the shell,
+  subscribes again a browser whose subscription is gone or was made with an
+  earlier key, and unsubscribes one whose device the person removed elsewhere.
+- The service worker shows a message as a notification of the browser. Selecting
+  it opens the link of the notification in the application and marks it read:
+  an open application is told to go there, and a window that had to be opened
+  carries the notification in its address (`?notification=<ID>`). Only a path of
+  the application is opened, whatever a message says.
+- On an iPhone or iPad, push exists only for the application on the Home
+  Screen, which needs the web application manifest.
 
 ### Notification service
 
@@ -1433,10 +1554,13 @@ it runs on the stream of the notification store.
 
 ```text
 notification store ── stream ──▶ delivery function ──▶ channels of the recipient
-                                       │                (notification settings)
-                                       │ in-app
-                                       ▼
-                        personal channel of the recipient ──▶ open applications
+                                    │         │         (notification settings)
+                             in-app │         │ web-push
+                                    ▼         ▼
+       personal channel of the recipient     push services of the browser vendors
+                    │                                      │
+                    ▼                                      ▼
+            open applications                   devices of the recipient
 ```
 
 **What is delivered.** A record of the stream is a new notification when it is
@@ -1449,7 +1573,8 @@ so is one whose recipient is not a person. For each new notification the
 function asks the notification settings for the channels of the recipient
 (`getDeliveryChannels`) and delivers on each of them. A type the person
 switched off has no record, so nothing reaches the function for it. A channel
-the settings name and the function does not deliver is left out.
+the settings name and the function does not deliver is left out. Every channel
+gets its turn: one that fails does not keep the notification from another.
 
 **What is sent.** A record of the stream shows a notification as it was
 written, and the function can handle it later: after a failure the stream
@@ -1494,6 +1619,63 @@ Delivery in the application is best effort. A person who has no application
 open gets nothing on this channel: the notification is in the inbox. The
 function records no delivery outcome for it and never changes the read state.
 
+**Browser push channel.** The notification is sent as one Web Push message to
+each device of the recipient (`lambda/notification-delivery/web-push.js`; see
+[Browser push](#browser-push) for the devices and the key pair). A person
+without a device costs one query and nothing else. The message holds what the
+service worker shows:
+
+```json
+{
+  "notificationId": "…",
+  "eventType": "discussion.mention",
+  "createdAt": 1800000000000,
+  "title": "Ada Lovelace mentioned you",
+  "body": "…",
+  "link": "/space/<projectId>/intent/<intentId>?discussion=<discussionId>"
+}
+```
+
+`title` is the line the inbox shows, 120 characters at most, and `body` the
+excerpt, 240 at most. The message is encrypted for the browser of the device
+(`aes128gcm`) and signed with the key pair of the platform; the maintained
+`web-push` library builds the request, and the function sends it. A push
+service passes the message on and cannot read it. It keeps a message for a
+device that is offline for a day at most, and one message per notification: a
+newer occurrence replaces the one before it. A message that was sent is not
+taken back: when the discussion message is redacted afterwards, the text leaves
+the record and the inbox, and a device shows it until the notification is
+dismissed there.
+
+What a push service answers decides what happens to a device:
+
+| Answer                         | Outcome                                                                   |
+| ------------------------------ | ------------------------------------------------------------------------- |
+| `2xx`                          | Accepted: the message is on its way.                                      |
+| `404`, `410`                   | The browser dropped the subscription: the device is removed, and only it. |
+| `429`, `5xx`, no answer in 5 s | The notification is handed back to the stream, which tries it again.      |
+| anything else                  | Refused: logged and left, as trying again would not help.                 |
+
+A push service also answers `410` for the first seconds of a new subscription
+(seen with Chrome: `410` right after the browser subscribed, accepted five
+seconds later). So a device that was registered within the last minute is not
+removed on such an answer: it is tried later.
+
+The channel is done for a notification when every device of the person was
+accepted, removed or refused. One device that is to be tried later makes the
+notification come again for all devices of the person; a device that already
+got the message shows it once, because a browser replaces a notification of the
+same ID and time. As for the in-app channel, no delivery outcome is recorded.
+
+The function works with the key pair it read last for five minutes. When the
+halves do not belong together or a device holds another public key, a pair was
+generated meanwhile and both halves are read again. A message is never signed
+with a private key that does not belong to the public key in force: without a
+pair nothing is sent, and with halves that still do not fit the notification is
+tried again. A request follows no redirect. When a device was not accepted, one
+line `NotificationPushOutcome` holds the number of devices per outcome and, for
+each device that was not accepted, the host of the push service and its status.
+
 **Personal channel.** `user:<userId>` is a channel of the application WebSocket
 next to `intent:<intentId>`. It carries what is meant for one person, on
 whatever page that person is.
@@ -1525,15 +1707,17 @@ that arrives after it, in the order of the store: by `createdAt` and, at the
 same time, by `occurrenceId`.
 
 **Failures.** The function answers a batch of the stream with the records that
-failed. A record fails when the settings, the notification or the connections
-cannot be read; a connection that does not take the message fails nothing. The stream is read
+failed. A record fails when the settings, the notification, the connections,
+the devices or the private key cannot be read, or when a push service is to be
+tried later; a connection that does not take the message fails nothing. The stream is read
 again from the first record that failed, so a notification can be delivered
-more than once, which the application shows once. A record that keeps failing
-would hold back every record after it, and a toast is of use for a short time
-only: a record is tried again 3 times at most, for 5 minutes at most, and is
-then left out. Each failure logs `NotificationDeliveryFailed` with the sequence
-number of the record and the name and code of the error. No log line holds the
-text of a notification, an excerpt or a name.
+more than once, which the application and a browser show once. A record that
+keeps failing would hold back every record after it, and a toast or a push
+notification is of use for a short time only: a record is tried again 3 times at
+most, for 5 minutes at most, and is then left out. Each failure logs
+`NotificationDeliveryFailed` with the sequence number of the record and the name
+and code of the error. No log line holds the text of a notification, an excerpt,
+a name, an endpoint or a key.
 
 The function starts at the end of the stream (`LATEST`): a notification that
 was written before the function was deployed is in the inbox and is not
@@ -1689,9 +1873,13 @@ table (`dynamodb:DescribeStream`, `dynamodb:GetRecords`,
 table) and the record of a notification it is about to send (`dynamodb:GetItem`
 on the table). It cannot change or delete a record, and does not reach the
 indexes. It may `dynamodb:GetItem` on the notification settings table,
-`dynamodb:Query` on the index `DocumentIdIndex` of the connections table, and
-`execute-api:ManageConnections` on the application WebSocket API. It holds no
-other permission.
+`dynamodb:Query` and `dynamodb:DeleteItem` on the items of people in that
+table (for the devices of browser push), `ssm:GetParameter` on the parameter of
+the private key of browser push, `dynamodb:Query` on the index `DocumentIdIndex`
+of the connections table, and `execute-api:ManageConnections` on the application
+WebSocket API. It holds no other permission. Browser push also needs a way out
+to the push services over HTTPS; with `lambda_vpc_scope = "all"` the private
+subnets must provide it.
 
 A producer needs `events:PutEvents` on the bus and the name of the bus in
 `NOTIFICATION_REQUEST_BUS`, and no permission on the store or on the

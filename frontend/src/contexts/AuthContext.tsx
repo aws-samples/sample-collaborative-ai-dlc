@@ -18,6 +18,7 @@ import {
   resetSessionExpiry,
 } from '../services/sessionExpiry';
 import { bindUserCache, endUserCache } from '@/lib/persistentCache';
+import { notificationDevicesService } from '@/services/notificationDevices';
 
 interface AuthContextType {
   user: User | null;
@@ -110,6 +111,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         if (!wasSignedIn) return;
         endUserCache('session-expired');
         // Best-effort: the session may already be invalid server-side.
+        // Browser push stays on: a session that ran out is not the person
+        // leaving this browser, and push is there for a closed application.
         void authService.logout().catch((error) => {
           console.error('Sign-out after session expiry failed:', error);
         });
@@ -227,6 +230,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     authGenerationRef.current++;
     setIsLoading(true);
     try {
+      // A push subscription belongs to the browser and would keep receiving
+      // the notifications of this person after they signed out.
+      await notificationDevicesService.endForSignOut(userRef.current?.userId);
       await authService.logout();
       endUserCache();
       userRef.current = null;

@@ -40,7 +40,13 @@ const types = createNotificationTypeRegistry(
   ].map((type) => ({ ...type, text: () => type.label, link: () => undefined })),
 );
 const channels = createNotificationChannelRegistry([
-  { id: 'push', label: 'Browser push', description: 'In the browser.', defaultSelected: true },
+  {
+    id: 'push',
+    label: 'Browser push',
+    description: 'In the browser.',
+    defaultSelected: true,
+    showsSettings: true,
+  },
   { id: 'slack', label: 'Slack', description: 'A direct message.' },
 ]);
 
@@ -323,10 +329,176 @@ describe('notification settings: a person', () => {
     await settings.deleteUserSettings(me);
     await settings.deleteUserSettings(me);
 
-    expect(client.requests).toEqual(['DeleteCommand', 'DeleteCommand']);
+    // The partition of the person is read and each item of it removed; the
+    // second time there is none.
+    expect(client.requests).toEqual(['QueryCommand', 'DeleteCommand', 'QueryCommand']);
     expect(await rawItem(userKey(me))).toBeUndefined();
     expect((await settings.getUserSettings(me)).types[0].enabled).toBe(true);
     expect((await settings.getUserSettings(other)).types[0].enabled).toBe(false);
+  });
+});
+
+describe('notification settings: what the platform stored for a channel', () => {
+  const PUSH = { state: 'configured', publicKey: 'key-1', contact: 'mailto:a@example.com' };
+
+  it('gives an empty map where nothing is stored', async () => {
+    const { settings, client } = setup();
+
+    expect(await settings.getChannelSettings('push')).toEqual({});
+    expect(client.requests).toEqual(['GetCommand']);
+  });
+
+  it('shows an administrator no record of a channel that does not show its settings', async () => {
+    const { settings } = setup();
+
+    // What the Slack set-up keeps on the item of the platform: internal
+    // references that only its own routes may answer with.
+    await settings.putChannelSettings(
+      'slack',
+      { state: 'configured', revision: 3, connection: { secret: 'version-1' } },
+      { actorId: 'admin-1' },
+    );
+
+    const platform = await settings.getPlatformSettings();
+    expect(platform.channels).toEqual([
+      channelView('push', 'not_configured'),
+      channelView('slack', 'configured'),
+    ]);
+    expect(JSON.stringify(platform)).not.toContain('version-1');
+  });
+
+  it('stores the state and the settings of a channel on an item that did not exist, with who set it and when', async () => {
+    const { settings, client } = setup();
+
+    const saved = await settings.putChannelSettings('push', PUSH, { actorId: 'admin-1' });
+
+    expect(client.requests).toEqual(['UpdateCommand', 'UpdateCommand']);
+    expect(await rawItem(PLATFORM_KEY)).toEqual({
+      ...PLATFORM_KEY,
+      recordVersion: 1,
+      channels: { push: PUSH },
+      updatedAt: T0,
+      updatedBy: 'admin-1',
+    });
+    // An administrator sees the settings of the channel; a person its state.
+    const { state: _, ...shown } = PUSH;
+    expect(saved).toEqual({
+      retentionDays: 30,
+      retentionLimits: LIMITS,
+      channels: [
+        { ...channelView('push', 'configured'), settings: shown },
+        channelView('slack', 'not_configured'),
+      ],
+    });
+    expect((await settings.getUserSettings(person())).channels).toEqual([
+      channelView('push', 'configured'),
+      channelView('slack', 'not_configured'),
+    ]);
+    expect(await settings.getChannelSettings('push')).toEqual(PUSH);
+  });
+
+  it('replaces one channel and leaves the other channels and the retention period', async () => {
+    const { settings } = setup();
+    await settings.putPlatformSettings({ retentionDays: 14 }, { actorId: 'admin-1' });
+    await settings.putChannelSettings('slack', { state: 'error' }, { actorId: 'admin-1' });
+    await settings.putChannelSettings('push', PUSH, { actorId: 'admin-1' });
+
+    const saved = await settings.putChannelSettings(
+      'push',
+      { state: 'configured', publicKey: 'key-2' },
+      { actorId: 'admin-2' },
+    );
+
+    expect(saved.retentionDays).toBe(14);
+    expect((await rawItem(PLATFORM_KEY)).channels).toEqual({
+      push: { state: 'configured', publicKey: 'key-2' },
+      slack: { state: 'error' },
+    });
+  });
+
+  it('changes single fields of a channel and leaves the others', async () => {
+    const { settings, client } = setup();
+    await settings.putChannelSettings('push', PUSH, { actorId: 'admin-1' });
+    client.reset();
+
+    const saved = await settings.updateChannelSettings(
+      'push',
+      { contact: 'https://example.com/contact' },
+      { actorId: 'admin-2' },
+    );
+
+    expect(client.requests).toEqual(['UpdateCommand']);
+    expect(saved.channels[0].settings).toEqual({
+      publicKey: 'key-1',
+      contact: 'https://example.com/contact',
+    });
+    expect(await rawItem(PLATFORM_KEY)).toMatchObject({
+      channels: { push: { ...PUSH, contact: 'https://example.com/contact' } },
+      updatedBy: 'admin-2',
+    });
+  });
+
+  it('changes nothing for a channel that has nothing stored', async () => {
+    const { settings } = setup();
+    await settings.putChannelSettings('slack', { state: 'error' }, { actorId: 'admin-1' });
+
+    expect(
+      await settings.updateChannelSettings('push', { contact: 'x' }, { actorId: 'admin-1' }),
+    ).toBeUndefined();
+    expect(
+      await setup().settings.updateChannelSettings('push', { contact: 'x' }, { actorId: 'a' }),
+    ).toBeUndefined();
+    expect((await rawItem(PLATFORM_KEY)).channels).toEqual({ slack: { state: 'error' } });
+  });
+
+  it('gives a caller that asks with every notification the item read last, until it asks for a fresh one', async () => {
+    const { settings, client, time } = setup();
+    await settings.putChannelSettings('push', PUSH, { actorId: 'admin-1' });
+    client.reset();
+
+    expect(await settings.getChannelSettings('push', { fresh: false })).toEqual(PUSH);
+    // Another instance of the platform changes the channel.
+    await setup().settings.putChannelSettings(
+      'push',
+      { ...PUSH, publicKey: 'key-2' },
+      { actorId: 'admin-1' },
+    );
+    expect((await settings.getChannelSettings('push', { fresh: false })).publicKey).toBe('key-1');
+    expect(client.requests).toEqual(['GetCommand']);
+
+    expect((await settings.getChannelSettings('push', { fresh: true })).publicKey).toBe('key-2');
+    time.now += NOTIFICATION_PLATFORM_CACHE_MS;
+    expect((await settings.getChannelSettings('push', { fresh: false })).publicKey).toBe('key-2');
+    expect(client.requests).toEqual(['GetCommand', 'GetCommand', 'GetCommand']);
+  });
+
+  it('rejects a channel that is not registered and stores nothing', async () => {
+    const { settings, client } = setup();
+
+    for (const call of [
+      () => settings.getChannelSettings('teams'),
+      () => settings.putChannelSettings('teams', PUSH, { actorId: 'admin-1' }),
+      () => settings.updateChannelSettings('teams', { contact: 'x' }, { actorId: 'admin-1' }),
+    ]) {
+      expect(await rejectionOf(call())).toMatchObject({
+        code: NOTIFICATION_SETTINGS_VALIDATION_ERROR,
+        field: 'channel',
+        reason: 'unknown_channel',
+      });
+    }
+    expect(client.requests).toEqual([]);
+  });
+
+  it('never overwrites an item of a record version it does not know', async () => {
+    const { settings } = setup();
+    await ddb.send(
+      new PutCommand({ TableName: tableName, Item: { ...PLATFORM_KEY, recordVersion: 2 } }),
+    );
+
+    expect(
+      await rejectionOf(settings.putChannelSettings('push', PUSH, { actorId: 'admin-1' })),
+    ).toMatchObject({ code: NOTIFICATION_SETTINGS_VERSION_CONFLICT });
+    expect(await rawItem(PLATFORM_KEY)).toEqual({ ...PLATFORM_KEY, recordVersion: 2 });
   });
 });
 
@@ -341,6 +513,8 @@ describe('notification settings: a channel that needs no set-up', () => {
 
     expect((await settings.getPlatformSettings()).channels).toEqual([
       expect.objectContaining({ id: 'in-app', state: 'configured' }),
+      // Browser push needs a key pair, which nobody generated here.
+      expect.objectContaining({ id: 'web-push', state: 'not_configured' }),
       expect.objectContaining({ id: 'slack', state: 'not_configured' }),
     ]);
     expect((await settings.getUserSettings(me)).types.map((type) => type.channels)).toEqual([

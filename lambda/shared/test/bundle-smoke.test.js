@@ -35,6 +35,9 @@ const bundles = [
   ['trackers', 'lambda/trackers/.build/index.mjs'],
   ['migrate-memberships', 'lambda/migrate-memberships/.build/index.mjs'],
   ['v2-orchestrator', 'lambda/v2-orchestrator/.build/index.mjs'],
+  // Bundles the web-push library, which signs and encrypts browser push.
+  ['notification-delivery-lambda', 'lambda/notification-delivery/.build/index.mjs'],
+  ['notification-settings-lambda', 'lambda/notification-settings/.build/index.mjs'],
 ];
 
 describe.each(bundles)('%s bundle', (name, bundlePath) => {

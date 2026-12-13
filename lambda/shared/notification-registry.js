@@ -114,6 +114,10 @@ export const defineNotificationType = (definition) => {
 //                    channel that works without a set-up, `not_configured`
 //                    when it is left out
 //   personalDelivery whether it can be selected for personal notifications
+//   showsSettings    whether an administrator is shown what the platform
+//                    stored for the channel besides its state; `false` when
+//                    it is left out, so that a channel which keeps internal
+//                    references there (Slack) shows none of them
 // The state the platform stored for a channel is a platform setting, not part
 // of the definition.
 export const defineNotificationChannel = (definition) => {
@@ -124,6 +128,7 @@ export const defineNotificationChannel = (definition) => {
     'defaultSelected',
     'defaultState',
     'personalDelivery',
+    'showsSettings',
   ]);
   const {
     id,
@@ -132,6 +137,7 @@ export const defineNotificationChannel = (definition) => {
     defaultSelected = false,
     defaultState = NOTIFICATION_CHANNEL_STATES.NOT_CONFIGURED,
     personalDelivery = true,
+    showsSettings = false,
   } = definition;
   try {
     validateDeliveryChannel(id);
@@ -149,6 +155,9 @@ export const defineNotificationChannel = (definition) => {
   if (typeof personalDelivery !== 'boolean') {
     throw new TypeError(`Notification channel ${id}: personalDelivery must be true or false`);
   }
+  if (typeof showsSettings !== 'boolean') {
+    throw new TypeError(`Notification channel ${id}: showsSettings must be true or false`);
+  }
   return Object.freeze({
     id,
     label,
@@ -156,6 +165,7 @@ export const defineNotificationChannel = (definition) => {
     defaultSelected,
     defaultState,
     personalDelivery,
+    showsSettings,
   });
 };
 
@@ -236,6 +246,14 @@ export const notificationTypes = createNotificationTypeRegistry([
 // WebSocket of the platform, so it needs no set-up.
 export const IN_APP_CHANNEL = 'in-app';
 
+// A notification of the browser or of the installed application, which also
+// arrives while the application is closed (Web Push). The platform needs a key
+// pair for it, which a platform administrator generates
+// (lambda/notification-settings), and a person registers each device they want
+// to be reached on (lambda/shared/notification-push-devices.js). A person who
+// registered none gets nothing on this channel.
+export const WEB_PUSH_CHANNEL = 'web-push';
+
 export const notificationChannels = createNotificationChannelRegistry([
   {
     id: IN_APP_CHANNEL,
@@ -243,6 +261,14 @@ export const notificationChannels = createNotificationChannelRegistry([
     description: 'A message that appears in the application while you have it open.',
     defaultSelected: true,
     defaultState: NOTIFICATION_CHANNEL_STATES.CONFIGURED,
+  },
+  {
+    id: WEB_PUSH_CHANNEL,
+    label: 'Browser push',
+    description:
+      'A notification of your browser or device, also while the application is closed, on the devices you turned it on for.',
+    defaultSelected: true,
+    showsSettings: true,
   },
   {
     id: 'slack',

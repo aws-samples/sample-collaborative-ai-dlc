@@ -2,6 +2,7 @@ import { api } from '@/services/api';
 import { queryOptions, type QueryFunctionContext, type QueryKey } from '@tanstack/react-query';
 import { qk } from './queryKeys';
 import type { AgentCredentialStatus, SpaceAgentCredentialStatus } from '@/services/agents';
+import type { NotificationDevices } from '@/services/notificationDevices';
 import type {
   PlatformNotificationSettings,
   UserNotificationSettings,
@@ -36,6 +37,9 @@ export const personalNotificationSettingsQuery = () =>
     qk.personalNotificationSettings(),
     '/users/me/notification-settings',
   );
+
+export const notificationDevicesQuery = () =>
+  summary<NotificationDevices>(qk.notificationDevices(), '/users/me/notification-devices');
 
 // ── Platform ──
 

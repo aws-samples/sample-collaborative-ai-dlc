@@ -4508,12 +4508,24 @@ resource "aws_lambda_permission" "notifications" {
   source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
 }
 
-# /users/me/notification-settings and /admin/notification-settings — the
-# notification settings of the signed-in person and of the platform
-# (notification-settings lambda): GET reads what is in force, PUT replaces what
-# was chosen. No path part names a person: the Lambda takes the person from the
+# The routes of the notification-settings lambda:
+#   /users/me/notification-settings   the notification settings of the
+#                                     signed-in person: GET reads what is in
+#                                     force, PUT replaces what was chosen
+#   /admin/notification-settings      the same for the platform
+#   /admin/notification-settings/web-push
+#                                     PUT sets the contact of browser push
+#   /admin/notification-settings/web-push/keys
+#                                     POST generates the key pair of browser
+#                                     push
+#   /users/me/notification-devices    the devices of the signed-in person for
+#                                     browser push: GET lists them with the
+#                                     public key, POST registers one
+#   /users/me/notification-devices/{deviceId}
+#                                     DELETE removes one
+# No path part names a person: the Lambda takes the person from the
 # authenticated identity, and it requires a platform administrator on the
-# /admin route.
+# /admin routes.
 resource "aws_api_gateway_resource" "user_notification_settings" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.users_me.id
@@ -4539,19 +4551,49 @@ resource "aws_api_gateway_resource" "slack_notification_action" {
   path_part   = each.key
 }
 
+resource "aws_api_gateway_resource" "admin_notification_web_push" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_notification_settings.id
+  path_part   = "web-push"
+}
+
+resource "aws_api_gateway_resource" "admin_notification_web_push_keys" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_notification_web_push.id
+  path_part   = "keys"
+}
+
+resource "aws_api_gateway_resource" "user_notification_devices" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.users_me.id
+  path_part   = "notification-devices"
+}
+
+resource "aws_api_gateway_resource" "user_notification_device" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notification_devices.id
+  path_part   = "{deviceId}"
+}
+
 locals {
   notification_settings_resources = merge({
-    user  = aws_api_gateway_resource.user_notification_settings.id
-    admin = aws_api_gateway_resource.admin_notification_settings.id
-    slack = aws_api_gateway_resource.slack_notification_settings.id
+    user          = aws_api_gateway_resource.user_notification_settings.id
+    admin         = aws_api_gateway_resource.admin_notification_settings.id
+    web_push      = aws_api_gateway_resource.admin_notification_web_push.id
+    web_push_keys = aws_api_gateway_resource.admin_notification_web_push_keys.id
+    devices       = aws_api_gateway_resource.user_notification_devices.id
+    device        = aws_api_gateway_resource.user_notification_device.id
+    slack         = aws_api_gateway_resource.slack_notification_settings.id
   }, { for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => resource.id })
-  notification_settings_routes = merge({
-    for route in setproduct(["user", "admin"], ["GET", "PUT"]) :
-    "${route[0]}_${lower(route[1])}" => {
-      resource = local.notification_settings_resources[route[0]]
-      method   = route[1]
-    }
-    }, {
+  notification_settings_methods = {
+    user          = ["GET", "PUT"]
+    admin         = ["GET", "PUT"]
+    web_push      = ["PUT"]
+    web_push_keys = ["POST"]
+    devices       = ["GET", "POST"]
+    device        = ["DELETE"]
+  }
+  notification_settings_slack_routes = merge({
     slack_get    = { resource = aws_api_gateway_resource.slack_notification_settings.id, method = "GET" }
     slack_delete = { resource = aws_api_gateway_resource.slack_notification_settings.id, method = "DELETE" }
     }, {
@@ -4560,6 +4602,14 @@ locals {
       method   = action == "app" ? "PUT" : "POST"
     }
   })
+  notification_settings_routes = merge(local.notification_settings_slack_routes, [
+    for name, methods in local.notification_settings_methods : {
+      for method in methods : "${name}_${lower(method)}" => {
+        resource = local.notification_settings_resources[name]
+        method   = method
+      }
+    }
+  ]...)
 }
 
 resource "aws_api_gateway_method" "notification_settings" {

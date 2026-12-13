@@ -7,18 +7,27 @@
 # notification that was deleted or replaced in the meantime is not sent, and
 # text that was taken out of it is not in what is sent.
 #
-# One channel is delivered today, the in-app channel: the notification is sent
-# to the personal channel of the recipient on the WebSocket API, where the
-# open applications of that person show it. That delivery is best effort. A
-# record that keeps failing is tried again a few times and then given up, so
-# that it cannot hold back the notifications after it: the notification is in
-# the inbox either way.
+# Two channels are delivered today. In-app: the notification is sent to the
+# personal channel of the recipient on the WebSocket API, where the open
+# applications of that person show it. Browser push: the notification is sent
+# as a Web Push message to every device the recipient registered, through the
+# push service of the browser vendor. Both are best effort. A record that
+# keeps failing is tried again a few times and then given up, so that it
+# cannot hold back the notifications after it: the notification is in the
+# inbox either way.
 #
 # The role of the function holds what it needs and nothing else: it reads the
-# stream, a notification record, the notification settings and the connections
-# of a channel, and it sends to connections. It cannot list or change a
-# notification record. It needs no private resource, so it is placed in the
-# VPC only when lambda_vpc_scope is "all", like every other Lambda.
+# stream, a notification record, the notification settings, the devices of a
+# recipient, the private key of browser push and the connections of a channel,
+# it removes a device that is gone, and it sends to connections. It cannot
+# list or change a notification record, and it cannot write the private key.
+#
+# It needs no private resource, so it is placed in the VPC only when
+# lambda_vpc_scope is "all", like every other Lambda. Browser push needs a way
+# out to the push services over HTTPS (fcm.googleapis.com,
+# updates.push.services.mozilla.com, *.push.apple.com, *.notify.windows.com):
+# outside the VPC the function has one, and inside it the private subnets must
+# route to the internet, as the subnets the platform creates do.
 # -----------------------------------------------------------------------------
 resource "aws_iam_role" "notification_delivery" {
   path                 = var.iam_role_path
@@ -73,6 +82,24 @@ resource "aws_iam_role_policy" "notification_delivery" {
         Resource = var.notification_settings_table_arn
       },
       {
+        # Browser push: the devices of the recipient, which are items in the
+        # partition of that person, and the removal of one that is gone. The
+        # item of the platform is out of reach of both.
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:DeleteItem"]
+        Resource = var.notification_settings_table_arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["user#*"] }
+        }
+      },
+      {
+        # Browser push: the private key a message is signed with. The function
+        # reads it and cannot write it.
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = local.notification_vapid_private_key_arn
+      },
+      {
         # In-app channel: the connections of the personal channel of a person.
         Effect   = "Allow"
         Action   = ["dynamodb:Query"]
@@ -100,6 +127,8 @@ locals {
     NOTIFICATION_SETTINGS_TABLE = var.notification_settings_table_name
     CONNECTIONS_TABLE           = var.connections_table_name
     WEBSOCKET_ENDPOINT          = var.websocket_api_endpoint_https
+
+    NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER = local.notification_vapid_private_key_name
   }
 }
 
@@ -116,7 +145,10 @@ module "notification_delivery_lambda" {
   description   = "Delivery of notifications: sends each new record of the notification store on the channels of its recipient"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
-  timeout       = 30
+  # A push service is given 5 seconds to answer, and a batch is delivered ten
+  # notifications at a time: a batch whose push services all stay silent
+  # still ends within this time.
+  timeout = 60
 
   create_package         = false
   local_existing_package = module.notification_delivery_package.filename
