@@ -44,34 +44,67 @@ provider "docker" {
   }
 }
 
-# Calculate hash of all source files for change detection
+# The files the image build reads from lambda/: the Dockerfile, its own ignore
+# file (BuildKit reads it instead of lambda/.dockerignore) and what the COPY
+# lines take. The image tag hashes them, so a change to any of them is pushed
+# and a change to a file the image does not ship, such as a test, is not.
+# scripts/test/docker-image-inputs.test.mjs checks this list against the
+# Dockerfile and its ignore file and evaluates only this block.
 locals {
-  yjs_source_path = abspath("${path.module}/../../../../lambda/yjs-server")
+  yjs_source_path = abspath("${path.module}/../../../../lambda")
+  yjs_file_patterns = [
+    "yjs-server/Dockerfile",
+    "yjs-server/Dockerfile.dockerignore",
+    "yjs-server/package.json",
+    "yjs-server/package-lock.json",
+    "yjs-server/*.js",
+    "shared/space-permissions.js",
+    "shared/space-membership.js",
+    "shared/business-roles.js",
+    "shared/business-role-catalog.json",
+    "shared/realtime-token.js",
+    "shared/policies/space.cedar",
+  ]
+  yjs_files = sort(setunion([for p in local.yjs_file_patterns : fileset(local.yjs_source_path, p)]...))
+  # The path is hashed with the content, so a renamed file also gives a new tag.
+  yjs_files_sha = sha1(join("\n", [for f in local.yjs_files : "${f} ${filesha1("${local.yjs_source_path}/${f}")}"]))
+}
+
+# The build arguments the Dockerfile declares with ARG, in every form BuildKit
+# reads: any case, indented, several names on one line, or continued with a
+# backslash. scripts/test/docker-image-inputs.test.mjs evaluates only this
+# block.
+locals {
+  yjs_dockerfile = replace(file("${path.module}/../../../../lambda/yjs-server/Dockerfile"), "/\\\\[ \\t]*\\r?\\n/", "")
+  yjs_dockerfile_args = flatten([
+    for line in regexall("(?im)^[ \\t]*ARG[ \\t]+(.*)$", local.yjs_dockerfile) :
+    regexall("(?:^|[ \\t])([A-Za-z_][A-Za-z0-9_]*)(?:=(?:\"[^\"]*\"|'[^']*'|[^ \\t]*))?", line[0])
+  ])
+}
+
+locals {
   # The docker provider saves the build context and Dockerfile paths in state and
   # replaces the image when they change, so pass them relative to the Terraform
   # working directory: an absolute path differs in every checkout directory.
   yjs_build_context = "${path.module}/../../../../lambda"
 
-  path_include = ["**"]
-  path_exclude = ["**/node_modules/**", "**/.git/**"]
-
-  yjs_files_include = setunion([for f in local.path_include : fileset(local.yjs_source_path, f)]...)
-  yjs_files_exclude = setunion([for f in local.path_exclude : fileset(local.yjs_source_path, f)]...)
-  yjs_files         = sort(setsubtract(local.yjs_files_include, local.yjs_files_exclude))
-  yjs_shared_files  = ["space-permissions.js", "space-membership.js", "business-roles.js", "business-role-catalog.json", "policies/space.cedar", "realtime-token.js"]
-  yjs_files_sha = sha1(join("", concat(
-    [for f in local.yjs_files : filesha1("${local.yjs_source_path}/${f}")],
-    [for f in local.yjs_shared_files : filesha1("${local.yjs_source_path}/../shared/${f}")]
-  )))
-  # The OS package epoch is part of the image identity, as in the AgentCore
-  # module. The tag must change too: the task definition runs the image by tag.
-  yjs_build_sha  = var.os_packages_epoch == "" ? local.yjs_files_sha : sha1("${local.yjs_files_sha}:${var.os_packages_epoch}")
-  yjs_build_args = var.os_packages_epoch == "" ? var.docker_build_args : merge(var.docker_build_args, { OS_PACKAGES_EPOCH = var.os_packages_epoch })
+  # The build platform, the OS package epoch and the build arguments the
+  # Dockerfile declares with ARG are part of the image identity, as in the
+  # AgentCore module. The tag must change too: only a new tag pushes the
+  # rebuilt image.
+  yjs_platform       = "linux/amd64"
+  yjs_content_args   = { for name, value in var.docker_build_args : name => value if contains(local.yjs_dockerfile_args, name) }
+  yjs_build_args_sha = nonsensitive(length(local.yjs_content_args)) == 0 ? "" : nonsensitive(sha1(jsonencode(local.yjs_content_args)))
+  yjs_build_sha      = sha1(join(":", [local.yjs_files_sha, local.yjs_platform, var.os_packages_epoch, local.yjs_build_args_sha]))
+  yjs_build_args     = var.os_packages_epoch == "" ? var.docker_build_args : merge(var.docker_build_args, { OS_PACKAGES_EPOCH = var.os_packages_epoch })
   # A pre-built image (var.image_tag) replaces the build below.
   build_image   = var.image_tag == null
   yjs_image_tag = local.build_image ? substr(local.yjs_build_sha, 0, 16) : var.image_tag
-  # Pre-built images deploy by digest, so a moved tag can't change a revision.
-  yjs_image_uri = local.build_image ? module.yjs_docker_build[0].image_uri : "${aws_ecr_repository.yjs_server.repository_url}@${data.aws_ecr_image.yjs_server[0].image_digest}"
+  # The task runs the image by digest: the one this build pushed, or the
+  # pre-built tag's. A tag moved outside Terraform cannot change what new tasks
+  # start, and a new digest always rolls out a new task definition.
+  yjs_image_digest = local.build_image ? module.yjs_docker_build[0].image_id : data.aws_ecr_image.yjs_server[0].image_digest
+  yjs_image_uri    = "${aws_ecr_repository.yjs_server.repository_url}@${local.yjs_image_digest}"
 }
 
 data "aws_ecr_image" "yjs_server" {
@@ -137,7 +170,7 @@ module "yjs_docker_build" {
   image_tag        = "${local.yjs_image_tag}${substr(var.build_after, 0, 0)}"
   source_path      = local.yjs_build_context
   docker_file_path = "${local.yjs_build_context}/yjs-server/Dockerfile"
-  platform         = "linux/amd64"
+  platform         = local.yjs_platform
   # BuildKit session path instead of the provider's legacy tar.gz streaming —
   # see the agents module for rationale.
   builder    = "default"
