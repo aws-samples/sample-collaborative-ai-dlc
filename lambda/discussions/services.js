@@ -82,38 +82,6 @@ export const broadcastToScope = async (scope, payload) => {
   }
 };
 
-// Per-user delivery for mention notifications (online, in-app only) —
-// every live connection of the mentioned user, via UserIdIndex.
-export const broadcastToUser = async (userId, payload) => {
-  const connectionsTable = process.env.CONNECTIONS_TABLE;
-  const websocketEndpoint = process.env.WEBSOCKET_ENDPOINT;
-  if (!connectionsTable || !websocketEndpoint) return;
-  try {
-    const result = await ddb.send(
-      new QueryCommand({
-        TableName: connectionsTable,
-        IndexName: 'UserIdIndex',
-        KeyConditionExpression: 'userId = :uid',
-        ExpressionAttributeValues: { ':uid': userId },
-      }),
-    );
-    const api = new ApiGatewayManagementApiClient({ endpoint: websocketEndpoint });
-    const data = JSON.stringify(payload);
-    await Promise.all(
-      (result.Items || [])
-        // Never target connections whose scope token has expired.
-        .filter((item) => isTokenLive(item.tokenExp))
-        .map((item) =>
-          api
-            .send(new PostToConnectionCommand({ ConnectionId: item.connectionId, Data: data }))
-            .catch(() => {}),
-        ),
-    );
-  } catch (err) {
-    logger.error('Mention notification failed', err);
-  }
-};
-
 // ─── Realtime token issuance ───
 
 // Doc-secret resolution: REALTIME_DOC_SECRET env wins (test seam / local),

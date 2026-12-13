@@ -9,11 +9,13 @@
 // every type it publishes here and takes the `eventType` of its requests from
 // here. lambda/discussions/notifications.js is the first.
 //
-// A channel is a way to deliver notifications: browser push, Slack
-// or Teams, for example. Personal delivery is an explicit capability.
-// The inbox is not a channel: a person who has a type enabled finds its
-// records there, whatever channels they chose
-// (lambda/shared/notification-settings.js).
+// A channel is a way to reach a person outside the inbox: a message in the
+// open application, browser push, Slack or Teams, for example. Personal
+// delivery is an explicit capability. The inbox is not a channel: a person
+// who has a type enabled finds its records there, whatever channels they
+// chose (lambda/shared/notification-settings.js).
+// lambda/notification-delivery delivers a new record on the channels of its
+// recipient.
 import { validateDeliveryChannel } from './notification-store-inputs.js';
 
 // Lower-case words joined by dots: the source, then what happened.
@@ -105,20 +107,32 @@ export const defineNotificationType = (definition) => {
 //                    (recordNotificationDelivery of the notification store)
 //   label            its name in the settings
 //   description      how it reaches a person, in one sentence
-//   defaultSelected  whether a person who has not chosen is reached on it once
-//                    the platform has configured it
+//   defaultSelected  whether a person who has not chosen is reached on it
+//                    while it is configured
+//   defaultState     the state of the channel while the platform has stored
+//                    none (NOTIFICATION_CHANNEL_STATES): `configured` for a
+//                    channel that works without a set-up, `not_configured`
+//                    when it is left out
 //   personalDelivery whether it can be selected for personal notifications
-// Whether a channel is configured is a platform setting, not part of the
-// definition.
+// The state the platform stored for a channel is a platform setting, not part
+// of the definition.
 export const defineNotificationChannel = (definition) => {
   checkedKeys('channel', definition, [
     'id',
     'label',
     'description',
     'defaultSelected',
+    'defaultState',
     'personalDelivery',
   ]);
-  const { id, label, description, defaultSelected = false, personalDelivery = true } = definition;
+  const {
+    id,
+    label,
+    description,
+    defaultSelected = false,
+    defaultState = NOTIFICATION_CHANNEL_STATES.NOT_CONFIGURED,
+    personalDelivery = true,
+  } = definition;
   try {
     validateDeliveryChannel(id);
   } catch (cause) {
@@ -129,10 +143,20 @@ export const defineNotificationChannel = (definition) => {
   if (typeof defaultSelected !== 'boolean') {
     throw new TypeError(`Notification channel ${id}: defaultSelected must be true or false`);
   }
+  if (!Object.values(NOTIFICATION_CHANNEL_STATES).includes(defaultState)) {
+    throw new TypeError(`Notification channel ${id}: defaultState must be a channel state`);
+  }
   if (typeof personalDelivery !== 'boolean') {
     throw new TypeError(`Notification channel ${id}: personalDelivery must be true or false`);
   }
-  return Object.freeze({ id, label, description, defaultSelected, personalDelivery });
+  return Object.freeze({
+    id,
+    label,
+    description,
+    defaultSelected,
+    defaultState,
+    personalDelivery,
+  });
 };
 
 const registryOf = (kind, entries) => {
@@ -208,7 +232,18 @@ export const notificationTypes = createNotificationTypeRegistry([
   },
 ]);
 
+// The message that appears in the open application. It travels on the
+// WebSocket of the platform, so it needs no set-up.
+export const IN_APP_CHANNEL = 'in-app';
+
 export const notificationChannels = createNotificationChannelRegistry([
+  {
+    id: IN_APP_CHANNEL,
+    label: 'In-app',
+    description: 'A message that appears in the application while you have it open.',
+    defaultSelected: true,
+    defaultState: NOTIFICATION_CHANNEL_STATES.CONFIGURED,
+  },
   {
     id: 'slack',
     label: 'Slack',

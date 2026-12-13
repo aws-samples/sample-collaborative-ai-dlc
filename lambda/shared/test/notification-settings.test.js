@@ -330,6 +330,57 @@ describe('notification settings: a person', () => {
   });
 });
 
+describe('notification settings: a channel that needs no set-up', () => {
+  // The registered channels: the in-app channel says it is configured by default.
+  const withRegisteredChannels = () =>
+    createNotificationSettings({ ddb, tableName, types, clock: () => T0 });
+
+  it('is configured where the platform stored nothing, and reaches a person who never chose', async () => {
+    const me = person();
+    const settings = withRegisteredChannels();
+
+    expect((await settings.getPlatformSettings()).channels).toEqual([
+      expect.objectContaining({ id: 'in-app', state: 'configured' }),
+      expect.objectContaining({ id: 'slack', state: 'not_configured' }),
+    ]);
+    expect((await settings.getUserSettings(me)).types.map((type) => type.channels)).toEqual([
+      ['in-app'],
+      ['in-app'],
+    ]);
+    expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([
+      'in-app',
+    ]);
+    // A type that is off reaches nobody, on no channel.
+    expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.quiet' })).toEqual([]);
+  });
+
+  it('can be chosen and left out by a person without a set-up by the platform', async () => {
+    const me = person();
+    const settings = withRegisteredChannels();
+
+    await settings.putUserSettings(me, {
+      types: { 'test.loud': { enabled: true, channels: [] } },
+    });
+    expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([]);
+
+    await settings.putUserSettings(me, {
+      types: { 'test.loud': { enabled: true, channels: ['in-app'] } },
+    });
+    expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([
+      'in-app',
+    ]);
+  });
+
+  it('follows a state the platform stored for it', async () => {
+    await setChannelStates({ 'in-app': 'not_configured' });
+    const me = person();
+    const settings = withRegisteredChannels();
+
+    expect((await settings.getPlatformSettings()).channels[0].state).toBe('not_configured');
+    expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([]);
+  });
+});
+
 describe('notification settings: the channels a notification is delivered on', () => {
   it('reaches a person who never chose on the configured channels that are selected by default', async () => {
     await setChannelStates({ push: 'configured', slack: 'configured' });

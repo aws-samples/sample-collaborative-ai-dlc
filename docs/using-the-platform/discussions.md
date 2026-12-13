@@ -57,10 +57,10 @@ drawer back. The back arrow in the thread header returns to the thread list.
   OpenCode, Quorum answers the asks of one thread one at a time. When engine
   data is enabled, an ask that waits too long to leave time for a response
   is marked failed as busy and can be retried.
-- `@` opens a mention picker over the space members. Mentioned users who are
-  **currently online** get an in-app notification with a jump-to-thread link.
-  Offline users see the unread badge on their next visit — there is no email
-  or push delivery yet.
+- `@` opens a mention picker over the space members. A mentioned member gets
+  a notification. With the application open, it also appears as a toast that
+  opens the thread, on whatever page that member is, unless they switched this
+  off in their notification settings. There is no email or push delivery yet.
 - Every message of an intent thread is also kept as a notification record,
   whether or not its recipients are online: one for each mentioned member, and
   one per member and thread that shows the latest reply, Quorum answers

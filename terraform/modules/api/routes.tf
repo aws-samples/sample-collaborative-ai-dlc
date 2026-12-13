@@ -4596,6 +4596,40 @@ resource "aws_lambda_permission" "notification_settings" {
   source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
 }
 
+# /users/me/realtime-token — the scope token for the personal channel of the
+# signed-in person on the WebSocket API: the channel on which notifications
+# reach the open application (the in-app channel). It is served by the
+# discussions lambda, which issues every realtime token. No path part names a
+# person: the token is signed for the authenticated identity.
+resource "aws_api_gateway_resource" "user_realtime_token" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.users_me.id
+  path_part   = "realtime-token"
+}
+
+resource "aws_api_gateway_method" "user_realtime_token_post" {
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = aws_api_gateway_resource.user_realtime_token.id
+  http_method   = "POST"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_integration" "user_realtime_token_post" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.user_realtime_token.id
+  http_method             = aws_api_gateway_method.user_realtime_token_post.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.discussions_lambda_invoke_arn
+}
+
+module "cors_user_realtime_token" {
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = aws_api_gateway_resource.user_realtime_token.id
+}
+
 resource "aws_lambda_permission" "cognito_users" {
   statement_id  = "AllowAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"

@@ -113,13 +113,7 @@ const installDdbFake = () => {
     return {};
   });
   ddbMock.on(QueryCommand).callsFake(async (input) => {
-    if (input.TableName === CONNECTIONS_TABLE) {
-      if (input.IndexName === 'UserIdIndex') {
-        const uid = input.ExpressionAttributeValues[':uid'];
-        return { Items: connectionItems.filter((c) => c.userId === uid) };
-      }
-      return { Items: connectionItems };
-    }
+    if (input.TableName === CONNECTIONS_TABLE) return { Items: connectionItems };
     if (input.TableName === READ_STATE_TABLE) {
       const uid = input.ExpressionAttributeValues[':uid'];
       const sid = input.ExpressionAttributeValues[':sid'];
@@ -432,6 +426,41 @@ describe('POST /projects/{projectId}/realtime-token', () => {
     const { projectId } = await seedDefaultProject();
     expect((await postToken({ projectId, sub: OUTSIDER_SUB })).statusCode).toBe(403);
     expect((await postToken({ projectId: randomUUID() })).statusCode).toBe(403);
+  });
+});
+
+describe('POST /users/me/realtime-token', () => {
+  const PERSONAL = '/users/me/realtime-token';
+  const SUB = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+  const OTHER = '0f8fad5b-d9cb-469f-a165-70867728950e';
+
+  it('issues a token for the personal channel of the caller, without a membership', async () => {
+    const res = await call('POST', PERSONAL, { sub: SUB });
+    expect(res.statusCode).toBe(200);
+
+    const body = json(res);
+    expect(body.scopes).toEqual([`user:${SUB}`]);
+    expect(body.exp).toBe(nowSec() + 600);
+    const verified = verifyRealtimeToken(body.token, SECRET, { now: NOW.getTime() });
+    expect(verified.ok).toBe(true);
+    expect(verified.payload).toMatchObject({ sub: SUB, scopes: [`user:${SUB}`] });
+  });
+
+  it('names the caller only: nothing in a request gives a token for the channel of another person', async () => {
+    const res = await call('POST', PERSONAL, {
+      sub: SUB,
+      pathParameters: { userId: OTHER, projectId: OTHER },
+      query: { userId: OTHER },
+      body: { userId: OTHER, sub: OTHER, scopes: [`user:${OTHER}`] },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(json(res).scopes).toEqual([`user:${SUB}`]);
+  });
+
+  it('returns 401 without authenticated claims', async () => {
+    const res = await handler({ httpMethod: 'POST', resource: PERSONAL });
+    expect(res.statusCode).toBe(401);
   });
 });
 
@@ -1287,19 +1316,17 @@ describe('GET .../discussions/search', () => {
 });
 
 // =============================================================================
-// Mention notifications (online, in-app only)
+// Mentions: no WebSocket event of this service
 // =============================================================================
 
-describe('mention notifications', () => {
-  it('notifies each mentioned user on their live connections, excluding self-mentions and expired tokens', async () => {
+describe('a message that mentions somebody', () => {
+  it('sends the mentioned user no event of its own: the notification pipeline delivers mentions', async () => {
     vi.stubEnv('CONNECTIONS_TABLE', CONNECTIONS_TABLE);
     vi.stubEnv('WEBSOCKET_ENDPOINT', 'https://fake.execute-api.eu-west-1.amazonaws.com/ws');
     const { sprintId } = await seedDefaultProject();
     await seedDiscussion(sprintId, 'disc-mention');
     connectionItems = [
       { connectionId: 'conn-admin-live', userId: ADMIN_SUB, tokenExp: nowSec() + 300 },
-      { connectionId: 'conn-admin-expired', userId: ADMIN_SUB, tokenExp: nowSec() - 10 },
-      { connectionId: 'conn-member', userId: MEMBER_SUB, tokenExp: nowSec() + 300 },
     ];
 
     const res = await postMessage(sprintId, 'disc-mention', {
@@ -1309,24 +1336,10 @@ describe('mention notifications', () => {
     });
     expect(res.statusCode).toBe(201);
 
-    const notificationCalls = apiMock
+    const actions = apiMock
       .commandCalls(PostToConnectionCommand)
-      .map((c) => ({
-        connectionId: c.args[0].input.ConnectionId,
-        payload: JSON.parse(c.args[0].input.Data),
-      }))
-      .filter((c) => c.payload.type === 'discussion.mention');
-
-    // Only the admin's LIVE connection — not the expired one, and no
-    // self-mention notification for the author.
-    expect(notificationCalls.map((c) => c.connectionId)).toEqual(['conn-admin-live']);
-    expect(notificationCalls[0].payload).toMatchObject({
-      action: 'notification',
-      type: 'discussion.mention',
-      discussionId: 'disc-mention',
-      messageId: 'dm-1-mention01',
-      excerpt: 'ping @admin and @me',
-    });
+      .map((c) => JSON.parse(c.args[0].input.Data).action);
+    expect(actions).toEqual(['discussion.message']);
   });
 });
 
@@ -2229,10 +2242,7 @@ describe('intent-scoped discussions', () => {
         .commandCalls(PostToConnectionCommand)
         .map((entry) => JSON.parse(entry.args[0].input.Data.toString()));
       expect(notifications).toContainEqual(
-        expect.objectContaining({
-          type: 'discussion.mention',
-          excerpt: 'notes.pdf',
-        }),
+        expect.objectContaining({ action: 'discussion.message' }),
       );
       const sends = notifications.length;
       for (const forgetGuard of [false, true]) {

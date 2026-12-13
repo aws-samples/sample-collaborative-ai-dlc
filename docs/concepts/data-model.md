@@ -672,7 +672,9 @@ discussions service, with the mentions and replies of intent discussions (see
 [Discussion notification records](#discussion-notification-records)). Its
 reader is the notification service of the signed-in person, which the bell, the
 panel and the Notifications page of the application use (see
-[Notification service](#notification-service)). What a record is about and where
+[Notification service](#notification-service)). A new record is delivered on the
+channels of its recipient by a function that reads the stream of the table (see
+[Notification delivery](#notification-delivery)). What a record is about and where
 it leads comes from the registry of notification types (see
 [Notification types and channels](#notification-types-and-channels)); what the
 platform and each person chose is on a table of its own (see
@@ -732,15 +734,15 @@ Nothing scans, and only `deleteProjectNotifications` deletes. Every read is
 strongly consistent, so a listing or a count that follows a write shows it.
 
 The table has a stream that carries the new content of every changed item
-(`NEW_IMAGE`); it has no consumer yet. A consumer that delivers new
-notifications to their channels acts on `INSERT` records only. A read update and
-a delivery update arrive as `MODIFY`, and a deletion, by time to live or by
-`deleteProjectNotifications`, as `REMOVE`. A record that `putLatestNotification`
-replaces also arrives as `MODIFY`: its new image has another `occurrenceId` than
-the old one, no `readAt` and an empty `delivery`. A consumer that must deliver
-each newer occurrence has to act on those records as well. A display replacement
-arrives as `MODIFY` too and is no new occurrence: its new image has
-`displayReplacedAt`, which a record that a newer occurrence replaced never has.
+(`NEW_IMAGE`). Its one consumer is the delivery function (see
+[Notification delivery](#notification-delivery)). A notification that is
+created arrives as `INSERT`. A read update and a delivery update arrive as
+`MODIFY`, and a deletion, by time to live or by `deleteProjectNotifications`,
+as `REMOVE`. A record that `putLatestNotification` replaces also arrives as
+`MODIFY`: its new image has another `occurrenceId` than the old one, no
+`readAt` and an empty `delivery`. A display replacement arrives as `MODIFY`
+too and is no new occurrence: its new image has `displayReplacedAt`, which a
+record that a newer occurrence replaced never has.
 
 | Attribute                        | Meaning                                                                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1017,16 +1019,31 @@ Both are enabled by default, and both show the excerpt of the message. The
 intent page opens the thread named by `discussion` once per navigation and
 leaves the parameter in the address, as it does for `gate`.
 
-**Channels.** A channel is a way to deliver notifications: browser
-push, Slack or Teams, for example. A channel has an `id` (the name its delivery
-outcomes are stored under), a `label`, a `description` and `defaultSelected`:
-whether a person who has not chosen is reached on it once it is configured.
-`personalDelivery` controls whether it appears in personal settings. Slack is
-registered for platform setup with personal delivery disabled. The inbox is
-not a channel: every record that is written is in it.
+**Channels.** A channel is a way to reach a person besides the inbox: a message
+in the open application, browser push, Slack or Teams, for example. The inbox is
+not a channel: every record that is written is in it. A channel has:
+
+| Field              | Meaning                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------- |
+| `id`               | Lower-case letters, digits, `_` or `-`: the name a delivery outcome of the channel is stored under.       |
+| `label`            | Its name in the settings.                                                                                 |
+| `description`      | One sentence on how it reaches a person.                                                                  |
+| `defaultSelected`  | Whether a person who has not chosen is reached on it while it is configured; `false` when it is left out. |
+| `defaultState`     | The state of the channel while the platform has stored none; `not_configured` when it is left out.        |
+| `personalDelivery` | Whether it appears in personal settings; `true` when it is left out.                                      |
+
+Slack is registered for platform setup with personal delivery disabled.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
-The state is a platform setting, not part of the registry.
+The state is a platform setting, not part of the registry. A channel that needs
+no set-up says `configured` as its `defaultState`. The registered channel is:
+
+| Channel  | Label  | State without a stored one | Selected by default | Reaches                                                                                    |
+| -------- | ------ | -------------------------- | ------------------- | ------------------------------------------------------------------------------------------ |
+| `in-app` | In-app | `configured`               | yes                 | The open applications of the person (see [Notification delivery](#notification-delivery)). |
+
+So every registered type reaches a person in the application until that person
+takes the type off the channel.
 
 ### Notification settings
 
@@ -1064,32 +1081,32 @@ none that was left out.
 
 **What is in force where nothing is stored.**
 
-| Setting            | In force                                                       |
-| ------------------ | -------------------------------------------------------------- |
-| Retention period   | 30 days.                                                       |
-| State of a channel | `not_configured`; so is a stored state the code does not know. |
-| A type of a person | Enabled as the type says (`defaultEnabled`).                   |
-| Channels of a type | The configured channels that say `defaultSelected`.            |
+| Setting            | In force                                                                             |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| Retention period   | 30 days.                                                                             |
+| State of a channel | What the channel says (`defaultState`); so is a stored state the code does not know. |
+| A type of a person | Enabled as the type says (`defaultEnabled`).                                         |
+| Channels of a type | The configured channels that say `defaultSelected`.                                  |
 
 A stored choice for a type or a channel that is no longer registered is ignored.
 A channel a person chose is in force only while it is configured.
 
 **Operations.**
 
-| Operation                                    | Requests                             | Used by              |
-| -------------------------------------------- | ------------------------------------ | -------------------- |
-| `getPlatformSettings()`                      | one read                             | settings service     |
-| `putPlatformSettings({ retentionDays })`     | one conditional write                | settings service     |
-| `retentionDays()`                            | none, or one read every five minutes | writer               |
-| `enabledRecipients({ userIds, eventType })`  | one batch read per 100 people        | writer               |
-| `getUserSettings(userId)`                    | two reads at the same time           | settings service     |
-| `putUserSettings(userId, { types })`         | one read, one conditional write      | settings service     |
-| `getDeliveryChannels({ userId, eventType })` | two reads at the same time           | delivery to channels |
-| `deleteUserSettings(userId)`                 | one delete                           | deletion of a user   |
+| Operation                                    | Requests                             | Used by            |
+| -------------------------------------------- | ------------------------------------ | ------------------ |
+| `getPlatformSettings()`                      | one read                             | settings service   |
+| `putPlatformSettings({ retentionDays })`     | one conditional write                | settings service   |
+| `retentionDays()`                            | none, or one read every five minutes | writer             |
+| `enabledRecipients({ userIds, eventType })`  | one batch read per 100 people        | writer             |
+| `getUserSettings(userId)`                    | two reads at the same time           | settings service   |
+| `putUserSettings(userId, { types })`         | one read, one conditional write      | settings service   |
+| `getDeliveryChannels({ userId, eventType })` | two reads at the same time           | delivery function  |
+| `deleteUserSettings(userId)`                 | one delete                           | deletion of a user |
 
 - `putPlatformSettings` changes the retention period and nothing else; the
-  states of the channels stay as they are. Slack's admin API changes only
-  `channels.slack`, guarded by its revision.
+  states of the channels stay as they are. The in-app channel needs no set-up.
+  Slack's admin API changes only `channels.slack`, guarded by its revision.
 - `putUserSettings` replaces every choice of the person. A type or a channel
   that is not registered, and a channel that is not configured, is refused. A
   type that names no `channels` gets the default channels.
@@ -1166,7 +1183,8 @@ The provider registry exposes Slack to platform setup, while
 The function has a role of its own with `dynamodb:GetItem`, `dynamodb:PutItem`
 and `dynamodb:UpdateItem` on the settings table only. The writer of the
 notification requests may `dynamodb:GetItem` and `dynamodb:BatchGetItem` on it,
-for the retention period and the types people switched off. The user
+for the retention period and the types people switched off. The delivery
+function may `dynamodb:GetItem` on it, for the channels of a recipient. The user
 administration function and the access cleanup function may
 `dynamodb:DeleteItem` on it. Each receives the table name in
 `NOTIFICATION_SETTINGS_TABLE`.
@@ -1407,6 +1425,98 @@ A message of a type or of a version the writer does not know fails and ends in
 the dead-letter queue. A new type is therefore deployed to the writer together
 with its producer, as both are part of one deployment of the platform.
 
+### Notification delivery
+
+A notification that is written is delivered on the channels of its recipient.
+`lambda/notification-delivery` does this for every producer. It has no route:
+it runs on the stream of the notification store.
+
+```text
+notification store ── stream ──▶ delivery function ──▶ channels of the recipient
+                                       │                (notification settings)
+                                       │ in-app
+                                       ▼
+                        personal channel of the recipient ──▶ open applications
+```
+
+**What is delivered.** A record of the stream is a new notification when it is
+an `INSERT`, or a `MODIFY` whose new image is unread and has no delivery
+outcome: a record that a newer occurrence replaced. A read update, a delivery
+update and a `REMOVE` are not, and neither is a display replacement, whose new
+image has `displayReplacedAt`: taking the text of a redacted message out of a
+notification does not deliver it again. A notification that has expired is left out, and
+so is one whose recipient is not a person. For each new notification the
+function asks the notification settings for the channels of the recipient
+(`getDeliveryChannels`) and delivers on each of them. A type the person
+switched off has no record, so nothing reaches the function for it. A channel
+the settings name and the function does not deliver is left out.
+
+**In-app channel.** The notification is sent to the personal channel of the
+recipient on the application WebSocket. The message holds the entry the inbox
+returns for the same record (`lambda/shared/notification-entry.js`, which the
+notification service uses as well):
+
+```json
+{
+  "action": "notification",
+  "notification": {
+    "notificationId": "…",
+    "eventType": "discussion.mention",
+    "projectId": "…",
+    "createdAt": 1800000000000,
+    "text": "Ada Lovelace mentioned you",
+    "excerpt": "…",
+    "link": "/space/<projectId>/intent/<intentId>?discussion=<discussionId>"
+  }
+}
+```
+
+Delivery in the application is best effort. A person who has no application
+open gets nothing on this channel: the notification is in the inbox. The
+function records no delivery outcome for it and never changes the read state.
+
+**Personal channel.** `user:<userId>` is a channel of the application WebSocket
+next to `intent:<intentId>`. It carries what is meant for one person, on
+whatever page that person is.
+
+- `POST /users/me/realtime-token` issues the scope token of the channel of the
+  caller: `{ token, exp, scopes: ["user:<userId>"] }`. The discussions function
+  serves it, as it serves the other realtime tokens. The request names no
+  person, and the token needs no membership: its scope is the identity of the
+  caller.
+- The connection function admits a connection to `user:<userId>` only with a
+  token that holds this scope and was issued to the authenticated caller.
+  Nobody joins the channel of another person.
+- `sendToPersonalChannel(userId, payload)` in `lambda/shared/ws-fanout.js`
+  sends to the live connections of the channel and resolves to their number. It
+  rejects when the connections cannot be read. A connection that is gone, or
+  whose scope token has expired, is left out.
+
+**In the application.** While a person is signed in, the application holds the
+connection of the personal channel on a socket of its own; the socket of the
+intent page follows that page. `NotificationToasts`, mounted in the shell, shows
+each delivered entry as a toast for 8 seconds, three at most, and reloads the
+count and the list of the bell at once. **Open** leads to the link of the entry
+and marks the notification read, as opening it in the list does. Dismissing a
+toast, or letting it pass, leaves the notification unread. An occurrence
+(notification ID and `createdAt`) is shown once; a newer reply takes the place
+of the toast of the earlier one.
+
+**Failures.** The function answers a batch of the stream with the records that
+failed. A record fails when the settings or the connections cannot be read; a
+connection that does not take the message fails nothing. The stream is read
+again from the first record that failed, so a notification can be delivered
+more than once, which the application shows once. A record that keeps failing
+would hold back every record after it, and a toast is of use for a short time
+only: a record is tried again 3 times at most, for 5 minutes at most, and is
+then left out. Each failure logs `NotificationDeliveryFailed` with the sequence
+number of the record and the name and code of the error. No log line holds the
+text of a notification, an excerpt or a name.
+
+The function starts at the end of the stream (`LATEST`): a notification that
+was written before the function was deployed is in the inbox and is not
+delivered.
+
 ### Discussion notification records
 
 The discussions service (`lambda/discussions/notifications.js`) publishes the
@@ -1444,10 +1554,9 @@ not depend on who is connected.
   adds nothing.
 - Each request has `projectId`, `intentId`,
   `target = { discussionId, messageId, entityType, entityId }` and
-  `display = { authorName, excerpt }`. The excerpt follows the rule of the
-  mention toast: the text up to 140 characters, then `…`; the file names when
-  the message has no text. A redacted message gives a request without an
-  excerpt.
+  `display = { authorName, excerpt }`. The excerpt is the text up to 140
+  characters, then `…`; the file names when the message has no text. A redacted
+  message gives a request without an excerpt.
 
 **Redaction.** Redacting a message also takes its text out of the records. The
 service publishes two display replacements (see
@@ -1551,6 +1660,14 @@ on the table:
 - The users function has `dynamodb:Query` and `dynamodb:DeleteItem`, for the
   records of a removed member. It cannot write a record, and reaches neither
   the indexes nor the stream.
+
+The delivery function (`lambda/notification-delivery`) reads the stream of the
+table and nothing of the table itself: `dynamodb:DescribeStream`,
+`dynamodb:GetRecords`, `dynamodb:GetShardIterator` and `dynamodb:ListStreams` on
+the streams of the table. It may `dynamodb:GetItem` on the notification settings
+table, `dynamodb:Query` on the index `DocumentIdIndex` of the connections table,
+and `execute-api:ManageConnections` on the application WebSocket API. It holds
+no other permission.
 
 A producer needs `events:PutEvents` on the bus and the name of the bus in
 `NOTIFICATION_REQUEST_BUS`, and no permission on the store or on the

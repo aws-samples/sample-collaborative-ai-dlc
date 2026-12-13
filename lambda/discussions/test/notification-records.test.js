@@ -1793,7 +1793,7 @@ describe('posting with notification records', () => {
     expect(await replyOf(viewer)).toMatchObject({ target: { messageId: 'dm-lookup-fails' } });
   });
 
-  it('sends the toast, the thread broadcast and the integration event as before', async () => {
+  it('sends the thread broadcast and the integration event as before, and no event of its own to the mentioned member', async () => {
     vi.stubEnv('CONNECTIONS_TABLE', CONNECTIONS_TABLE);
     vi.stubEnv('WEBSOCKET_ENDPOINT', 'https://fake.execute-api.eu-west-1.amazonaws.com/ws');
     vi.stubEnv('NOTIFICATION_EVENT_BUS', 'bus-test');
@@ -1813,18 +1813,9 @@ describe('posting with notification records', () => {
     );
     expect(response.statusCode).toBe(201);
 
-    // The toast keeps its own excerpt rule: 140 units, cut where they end.
-    expect(framesTo(`conn-toast-${member}`)).toEqual([
-      {
-        action: 'notification',
-        type: 'discussion.mention',
-        sprintId: space.intentId,
-        discussionId,
-        messageId: 'dm-toast-as-before',
-        byName: 'Ada Author',
-        excerpt: `${text.slice(0, 140)}…`,
-      },
-    ]);
+    // A mention reaches the open application of the member as a notification
+    // on the in-app channel (lambda/notification-delivery), from the record.
+    expect(framesTo(`conn-toast-${member}`)).toEqual([]);
     expect(framesTo(`conn-thread-${space.intentId}`)).toEqual([
       {
         action: 'discussion.message',
@@ -1848,7 +1839,7 @@ describe('posting with notification records', () => {
       authorId: author,
       mentions: [member],
     });
-    // The record is stored besides the toast, with a well-formed excerpt.
+    // The record is stored with a well-formed excerpt.
     expect((await mentionsOf(member))[0].display.excerpt).toBe(`${'x'.repeat(139)}…`);
   });
 

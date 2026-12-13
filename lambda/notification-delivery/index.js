@@ -1,0 +1,164 @@
+// lambda/notification-delivery — delivers a new notification on the channels
+// of its recipient. It runs on the stream of the notification store, so it
+// sees every record the writer of the store has written
+// (lambda/shared/notification-ingest.js), whatever produced it. It has no
+// route.
+//
+// For each new notification it asks the notification settings for the
+// channels of the recipient (lambda/shared/notification-settings.js): the
+// channels the person chose for that type, among the ones that are
+// configured. A type the person switched off has no record, so nothing
+// arrives here for it.
+//
+// One channel is delivered today:
+//   in-app  the notification is sent to the personal channel of the person on
+//           the WebSocket of the platform (lambda/shared/ws-fanout.js). The
+//           open applications of that person show it. A person who has no
+//           application open gets nothing on this channel: the notification
+//           is in the inbox.
+//
+// A batch of the stream is answered record by record: a record that failed is
+// handled again, a limited number of times. Delivering a notification again is
+// safe for this channel: the application shows a notification once.
+//
+// No log line holds the text of a notification, an excerpt or a name.
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { Logger } from '@aws-lambda-powertools/logger';
+import { notificationEntryOf } from '../shared/notification-entry.js';
+import { IN_APP_CHANNEL } from '../shared/notification-registry.js';
+import { createNotificationSettings } from '../shared/notification-settings.js';
+import {
+  isExpired,
+  toNotificationRecord,
+  userIdOfPersonalKey,
+} from '../shared/notification-store-record.js';
+import { sendToPersonalChannel } from '../shared/ws-fanout.js';
+
+const logger = new Logger({ persistentKeys: { component: 'notification-delivery' } });
+
+// The number of notifications of one batch that are delivered at one time.
+const DELIVERY_CONCURRENCY = 10;
+
+// The message the application receives for a notification: the entry the
+// inbox shows for the same record.
+export const NOTIFICATION_ACTION = 'notification';
+
+// How a notification is delivered on each channel. A channel the settings
+// name and this function does not deliver is left out.
+const channelSenders = {
+  [IN_APP_CHANNEL]: ({ userId, record }) =>
+    sendToPersonalChannel(userId, {
+      action: NOTIFICATION_ACTION,
+      notification: notificationEntryOf(record),
+    }),
+};
+
+let sharedSettings;
+const defaultChannelsOf = (recipient) => {
+  sharedSettings ??= createNotificationSettings({
+    ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
+  });
+  return sharedSettings.getDeliveryChannels(recipient);
+};
+
+// The value of an attribute of a stream image. A record of the notification
+// store holds text, numbers and maps of them
+// (lambda/shared/notification-store-record.js), so these are the kinds that
+// are read; an attribute of another kind is left out.
+const valueOf = (attribute) => {
+  if (typeof attribute?.S === 'string') return attribute.S;
+  if (typeof attribute?.N === 'string') return Number(attribute.N);
+  if (attribute?.M) return itemOf(attribute.M);
+  return undefined;
+};
+const itemOf = (image) =>
+  Object.fromEntries(
+    Object.entries(image)
+      .map(([name, attribute]) => [name, valueOf(attribute)])
+      .filter(([, value]) => value !== undefined),
+  );
+
+// The new notification a record of the stream shows, or `undefined`.
+//   INSERT  a notification that was created
+//   MODIFY  a notification that a newer occurrence replaced: its new image is
+//           unread and has no delivery outcome. A read update and a delivery
+//           update change a notification that was delivered before. So does a
+//           display replacement (the text of a redacted message is taken
+//           out): its new image has `displayReplacedAt`, which the record of
+//           a newer occurrence never has.
+//   REMOVE  a notification that expired
+const newNotificationOf = ({ eventName, dynamodb }) => {
+  if (!dynamodb?.NewImage || (eventName !== 'INSERT' && eventName !== 'MODIFY')) return undefined;
+  const record = toNotificationRecord(itemOf(dynamodb.NewImage));
+  if (eventName === 'MODIFY') {
+    const delivered = Object.keys(record.delivery ?? {}).length > 0;
+    const displayReplaced = record.displayReplacedAt !== undefined;
+    if (record.readAt !== undefined || delivered || displayReplaced) return undefined;
+  }
+  return record;
+};
+
+// The error of a library names a field and a reason, or an operation; its
+// cause may hold values of the notification, so only its name is logged.
+const failureFields = (error) => ({
+  errorName: error?.name,
+  ...(error?.code ? { errorCode: error.code } : {}),
+  ...(error?.operation ? { operation: error.operation } : {}),
+  ...(error?.cause?.name ? { causeName: error.cause.name } : {}),
+});
+
+// `channelsOf({ userId, eventType })` gives the channels a notification is
+// delivered on; by default the notification settings on the table the
+// environment names, read with the first notification. `senders` holds how
+// each channel is delivered. The returned function answers one batch of the
+// stream with the records that failed.
+export const createNotificationDeliveryHandler =
+  ({
+    channelsOf = defaultChannelsOf,
+    senders = channelSenders,
+    logger: log,
+    clock = () => Date.now(),
+  }) =>
+  async (event) => {
+    const records = event?.Records ?? [];
+    const batchItemFailures = [];
+
+    const deliver = async (streamRecord) => {
+      const record = newNotificationOf(streamRecord);
+      if (!record || isExpired(record, clock())) return;
+      // Only a person has channels. Another kind of recipient has none yet.
+      const userId = userIdOfPersonalKey(record.recipientKey);
+      if (!userId) return;
+      const channels = await channelsOf({ userId, eventType: record.eventType });
+      await Promise.all(channels.map((channel) => senders[channel]?.({ userId, record })));
+    };
+
+    let next = 0;
+    const worker = async () => {
+      while (next < records.length) {
+        const streamRecord = records[next];
+        next += 1;
+        try {
+          await deliver(streamRecord);
+        } catch (error) {
+          const sequenceNumber = streamRecord.dynamodb?.SequenceNumber;
+          log.error('Notification not delivered', {
+            event: 'NotificationDeliveryFailed',
+            sequenceNumber,
+            ...failureFields(error),
+          });
+          batchItemFailures.push({ itemIdentifier: sequenceNumber });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: DELIVERY_CONCURRENCY }, worker));
+    return { batchItemFailures };
+  };
+
+const deliverBatch = createNotificationDeliveryHandler({ logger });
+
+export const handler = async (event, context) => {
+  if (context) logger.addContext(context);
+  return deliverBatch(event);
+};

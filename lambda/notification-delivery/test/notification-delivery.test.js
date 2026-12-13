@@ -1,0 +1,311 @@
+// The delivery Lambda (index.js) on batches of the stream of the notification
+// store. The stream images are real items of the store, marshalled as
+// DynamoDB does. The notification settings are a stand-in here (they are
+// covered on real tables in lambda/shared/test/notification-settings.test.js);
+// the in-app channel runs against the mocked connections table and WebSocket
+// API, so these tests cover which records are delivered, what the open
+// application receives, and what a failure does.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mockClient } from 'aws-sdk-client-mock';
+import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  ApiGatewayManagementApiClient,
+  PostToConnectionCommand,
+} from '@aws-sdk/client-apigatewaymanagementapi';
+import { marshall } from '@aws-sdk/util-dynamodb';
+import { IN_APP_CHANNEL } from '../../shared/notification-registry.js';
+import {
+  buildLatestNotificationItem,
+  buildNotificationItem,
+  personalRecipientKey,
+} from '../../shared/notification-store-record.js';
+import { createNotificationDeliveryHandler } from '../index.js';
+
+const ddbMock = mockClient(DynamoDBDocumentClient);
+const apiMock = mockClient(ApiGatewayManagementApiClient);
+
+const NOW = Date.UTC(2026, 11, 13, 12);
+const ADA = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+const GRACE = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const SECRET_TEXT = 'the text nobody may log';
+
+const content = {
+  projectId: 'p-1',
+  intentId: 'i-1',
+  target: { discussionId: 'd-1', messageId: 'm-1' },
+  display: { authorName: 'Linus', excerpt: SECRET_TEXT },
+};
+
+const mentionItem = (userId, overrides = {}) => ({
+  ...buildNotificationItem({
+    request: {
+      ...content,
+      recipientKey: personalRecipientKey(userId),
+      eventType: 'discussion.mention',
+      sourceEventId: 'discussion.mention:d-1:m-1',
+    },
+    createdAt: NOW - 1000,
+    retentionDays: 30,
+  }),
+  ...overrides,
+});
+
+const replyItem = (userId, overrides = {}) => ({
+  ...buildLatestNotificationItem({
+    request: {
+      ...content,
+      recipientKey: personalRecipientKey(userId),
+      eventType: 'discussion.reply',
+      sourceEventId: 'discussion.reply:d-1',
+    },
+    occurredAt: NOW - 1000,
+    occurrenceId: 'm-2',
+    retentionDays: 30,
+  }),
+  ...overrides,
+});
+
+let sequence = 0;
+const streamRecord = (eventName, item) => {
+  sequence += 1;
+  return {
+    eventName,
+    dynamodb: {
+      SequenceNumber: String(sequence),
+      ...(eventName === 'REMOVE' ? {} : { NewImage: marshall(item) }),
+    },
+  };
+};
+
+// The connections of the WebSocket API, by channel.
+let connections;
+const connect = (connectionId, documentId, tokenExp = Math.floor(NOW / 1000) + 600) => {
+  connections.push({ connectionId, documentId, tokenExp });
+};
+const framesTo = (connectionId) =>
+  apiMock
+    .commandCalls(PostToConnectionCommand)
+    .filter((call) => call.args[0].input.ConnectionId === connectionId)
+    .map((call) => JSON.parse(call.args[0].input.Data));
+
+const setup = ({ channelsOf = async () => [IN_APP_CHANNEL], senders } = {}) => {
+  const logger = { error: vi.fn() };
+  const asked = [];
+  const handle = createNotificationDeliveryHandler({
+    channelsOf: async (recipient) => {
+      asked.push(recipient);
+      return channelsOf(recipient);
+    },
+    ...(senders ? { senders } : {}),
+    logger,
+    clock: () => NOW,
+  });
+  return { handle, logger, asked };
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+  vi.stubEnv('CONNECTIONS_TABLE', 'connections-test');
+  vi.stubEnv('WEBSOCKET_ENDPOINT', 'https://fake.execute-api.eu-central-1.amazonaws.com/ws');
+  connections = [];
+  ddbMock.reset();
+  apiMock.reset();
+  ddbMock.on(QueryCommand).callsFake(async (input) => ({
+    Items: connections.filter(
+      (connection) => connection.documentId === input.ExpressionAttributeValues[':docId'],
+    ),
+  }));
+  apiMock.on(PostToConnectionCommand).resolves({});
+  return () => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  };
+});
+
+describe('a new notification', () => {
+  it('is sent to the open applications of its recipient, as the entry the inbox shows', async () => {
+    connect('ada-tab-1', `user:${ADA}`);
+    connect('ada-tab-2', `user:${ADA}`);
+    connect('grace-tab', `user:${GRACE}`);
+    const { handle, asked, logger } = setup();
+    const item = mentionItem(ADA);
+
+    const answer = await handle({ Records: [streamRecord('INSERT', item)] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(asked).toEqual([{ userId: ADA, eventType: 'discussion.mention' }]);
+    const frame = {
+      action: 'notification',
+      notification: {
+        notificationId: item.notificationId,
+        eventType: 'discussion.mention',
+        projectId: 'p-1',
+        createdAt: NOW - 1000,
+        text: 'Linus mentioned you',
+        excerpt: SECRET_TEXT,
+        link: '/space/p-1/intent/i-1?discussion=d-1',
+      },
+    };
+    expect(framesTo('ada-tab-1')).toEqual([frame]);
+    expect(framesTo('ada-tab-2')).toEqual([frame]);
+    expect(framesTo('grace-tab')).toEqual([]);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('reaches only the personal channel: not an intent page the person has open', async () => {
+    connect('ada-intent', 'intent:9b2f6d0e-6f1c-4f2a-9a57-3a8f0c1d2e3f');
+    const { handle } = setup();
+
+    await handle({ Records: [streamRecord('INSERT', mentionItem(ADA))] });
+
+    expect(ddbMock.commandCalls(QueryCommand)[0].args[0].input).toMatchObject({
+      TableName: 'connections-test',
+      IndexName: 'DocumentIdIndex',
+      ExpressionAttributeValues: { ':docId': `user:${ADA}` },
+    });
+    expect(apiMock.commandCalls(PostToConnectionCommand)).toHaveLength(0);
+  });
+
+  it('is not sent to a connection whose token has expired, and a connection that is gone does not fail it', async () => {
+    connect('ada-expired', `user:${ADA}`, Math.floor(NOW / 1000) - 1);
+    connect('ada-gone', `user:${ADA}`);
+    connect('ada-live', `user:${ADA}`);
+    apiMock
+      .on(PostToConnectionCommand, { ConnectionId: 'ada-gone' })
+      .rejects(Object.assign(new Error('gone'), { name: 'GoneException' }));
+    const { handle, logger } = setup();
+
+    const answer = await handle({ Records: [streamRecord('INSERT', mentionItem(ADA))] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(framesTo('ada-expired')).toEqual([]);
+    expect(framesTo('ada-live')).toHaveLength(1);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('is not sent to a person whose settings name no channel for it', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    connect('grace-tab', `user:${GRACE}`);
+    const { handle } = setup({
+      channelsOf: async ({ userId }) => (userId === ADA ? [] : [IN_APP_CHANNEL]),
+    });
+
+    await handle({
+      Records: [
+        streamRecord('INSERT', mentionItem(ADA)),
+        streamRecord('INSERT', mentionItem(GRACE)),
+      ],
+    });
+
+    expect(framesTo('ada-tab')).toEqual([]);
+    expect(framesTo('grace-tab')).toHaveLength(1);
+  });
+
+  it('leaves out a channel this function does not deliver', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const { handle } = setup({ channelsOf: async () => ['carrier-pigeon', IN_APP_CHANNEL] });
+
+    const answer = await handle({ Records: [streamRecord('INSERT', mentionItem(ADA))] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(framesTo('ada-tab')).toHaveLength(1);
+  });
+});
+
+describe('which records of the stream are a new notification', () => {
+  it('delivers a reply that a newer reply replaced', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const { handle } = setup();
+
+    await handle({ Records: [streamRecord('MODIFY', replyItem(ADA, { occurrenceId: 'm-3' }))] });
+
+    expect(framesTo('ada-tab')).toEqual([
+      expect.objectContaining({
+        notification: expect.objectContaining({ text: 'Linus replied' }),
+      }),
+    ]);
+  });
+
+  it('delivers nothing for a read update, a delivery update, a display replacement, an expiry, an expired record or a recipient that is not a person', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const { handle, asked } = setup();
+    const { unreadCreatedAt: _unread, ...read } = mentionItem(ADA, { readAt: NOW - 10 });
+
+    const answer = await handle({
+      Records: [
+        streamRecord('MODIFY', read),
+        streamRecord('MODIFY', mentionItem(ADA, { delivery: { push: { status: 'sent' } } })),
+        // The text of a redacted message was taken out of an unread record.
+        streamRecord(
+          'MODIFY',
+          mentionItem(ADA, { display: { authorName: 'Linus' }, displayReplacedAt: NOW - 10 }),
+        ),
+        streamRecord(
+          'MODIFY',
+          replyItem(ADA, { display: { authorName: 'Linus' }, displayReplacedAt: NOW - 10 }),
+        ),
+        streamRecord('REMOVE'),
+        streamRecord('INSERT', mentionItem(ADA, { expiresAt: NOW })),
+        streamRecord('INSERT', mentionItem(ADA, { recipientKey: 'audience#owners' })),
+      ],
+    });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(asked).toEqual([]);
+    expect(apiMock.commandCalls(PostToConnectionCommand)).toHaveLength(0);
+  });
+});
+
+describe('a failure', () => {
+  it('returns the record whose settings could not be read to the stream, and delivers the others', async () => {
+    connect('grace-tab', `user:${GRACE}`);
+    const failure = Object.assign(new Error(`cannot read ${SECRET_TEXT}`), {
+      name: 'NotificationSettingsError',
+      code: 'NOTIFICATION_SETTINGS_STORAGE_FAILURE',
+      operation: 'getDeliveryChannels',
+      cause: Object.assign(new Error(SECRET_TEXT), { name: 'ProvisionedThroughputExceeded' }),
+    });
+    const { handle, logger } = setup({
+      channelsOf: async ({ userId }) => {
+        if (userId === ADA) throw failure;
+        return [IN_APP_CHANNEL];
+      },
+    });
+    const failed = streamRecord('INSERT', mentionItem(ADA));
+
+    const answer = await handle({
+      Records: [failed, streamRecord('INSERT', mentionItem(GRACE))],
+    });
+
+    expect(answer).toEqual({
+      batchItemFailures: [{ itemIdentifier: failed.dynamodb.SequenceNumber }],
+    });
+    expect(framesTo('grace-tab')).toHaveLength(1);
+    expect(logger.error).toHaveBeenCalledWith('Notification not delivered', {
+      event: 'NotificationDeliveryFailed',
+      sequenceNumber: failed.dynamodb.SequenceNumber,
+      errorName: 'NotificationSettingsError',
+      errorCode: 'NOTIFICATION_SETTINGS_STORAGE_FAILURE',
+      operation: 'getDeliveryChannels',
+      causeName: 'ProvisionedThroughputExceeded',
+    });
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(SECRET_TEXT);
+  });
+
+  it('returns the record to the stream when the connections cannot be read', async () => {
+    ddbMock.on(QueryCommand).rejects(new Error('unavailable'));
+    const { handle } = setup();
+    const failed = streamRecord('INSERT', mentionItem(ADA));
+
+    const answer = await handle({ Records: [failed] });
+
+    expect(answer).toEqual({
+      batchItemFailures: [{ itemIdentifier: failed.dynamodb.SequenceNumber }],
+    });
+  });
+
+  it('answers a batch without records with no failure', async () => {
+    const { handle } = setup();
+    expect(await handle({})).toEqual({ batchItemFailures: [] });
+  });
+});

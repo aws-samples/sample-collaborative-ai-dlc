@@ -7,4 +7,3 @@ export { DiscussionInput } from './DiscussionInput';
 export { DiscussButton } from './DiscussButton';
 export { DiscussionsTab } from './DiscussionsTab';
 export { ResolveDialog } from './ResolveDialog';
-export { MentionToasts } from './MentionToasts';

@@ -20,10 +20,19 @@ const ADMIN = '/admin/notification-settings';
 const PLATFORM_KEY = { pk: 'platform', sk: 'settings' };
 const userKey = (userId) => ({ pk: `user#${userId}`, sk: 'settings' });
 
+// The in-app channel needs no set-up: it is configured where nothing is stored.
+const IN_APP = {
+  id: 'in-app',
+  label: 'In-app',
+  description: 'A message that appears in the application while you have it open.',
+  state: 'configured',
+};
+
 const DEFAULT_PLATFORM = {
   retentionDays: 30,
   retentionLimits: { minDays: 7, maxDays: 90, defaultDays: 30 },
   channels: [
+    IN_APP,
     {
       id: 'slack',
       label: 'Slack',
@@ -81,25 +90,25 @@ const enabledOf = ({ body }) =>
   Object.fromEntries(body.types.map(({ id, enabled }) => [id, enabled]));
 
 describe('notification settings service: a person', () => {
-  it('lists every registered type, enabled, for a person who never saved anything', async () => {
+  it('lists every registered type, enabled and on the in-app channel, for a person who never saved anything', async () => {
     const { service } = setup();
 
     const answer = await call(service, person(), 'GET', USER);
 
     expect(answer.status).toBe(200);
-    expect(answer.body.channels).toEqual([]);
+    expect(answer.body.channels).toEqual([IN_APP]);
     expect(answer.body.types).toEqual([
       expect.objectContaining({
         id: 'discussion.mention',
         label: 'Mentions',
         enabled: true,
-        channels: [],
+        channels: ['in-app'],
       }),
       expect.objectContaining({
         id: 'discussion.reply',
         label: 'Replies',
         enabled: true,
-        channels: [],
+        channels: ['in-app'],
       }),
     ]);
     for (const type of answer.body.types) {
@@ -125,6 +134,26 @@ describe('notification settings service: a person', () => {
     expect(saved.status).toBe(200);
     expect(enabledOf(saved)).toEqual({ 'discussion.mention': true, 'discussion.reply': false });
     expect(reloaded.body).toEqual(saved.body);
+  });
+
+  it('lets a person take a type off the in-app channel and keeps the type switched on', async () => {
+    const me = person();
+    const { service } = setup();
+
+    const saved = await call(service, me, 'PUT', USER, {
+      body: { types: { 'discussion.reply': { enabled: true, channels: [] } } },
+    });
+    const reloaded = await call(setup().service, me, 'GET', USER);
+
+    expect(saved.status).toBe(200);
+    expect(
+      Object.fromEntries(
+        reloaded.body.types.map(({ id, enabled, channels }) => [id, { enabled, channels }]),
+      ),
+    ).toEqual({
+      'discussion.mention': { enabled: true, channels: ['in-app'] },
+      'discussion.reply': { enabled: true, channels: [] },
+    });
   });
 
   it('takes the person from the identity only: nobody reads or changes the settings of another person', async () => {

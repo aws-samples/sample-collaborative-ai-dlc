@@ -8,7 +8,7 @@ Notifications are kept on the server, so they are the same on every device and a
 
 The bell shows how many of your notifications are unread. Above 99 it shows `99+`; with none it shows no number. Screen readers hear the exact number, for example "Notifications, 120 unread".
 
-The number is read again every 30 seconds while the tab is visible, and at once when you return to the tab. A hidden tab sends no request. When a refresh fails, the bell keeps the last number and shows no error.
+The number changes as soon as a notification reaches the open application (see [Toasts](#toasts)). It is also read again every 30 seconds while the tab is visible, and at once when you return to the tab. A hidden tab sends no request. When a refresh fails, the bell keeps the last number and shows no error.
 
 ## The panel
 
@@ -21,6 +21,20 @@ The panel lists your 20 most recent notifications, newest first. Each entry show
 - whether the entry is **Unread** or **Read**, the name of the space, and how long ago it happened.
 
 **Load older notifications** adds the 20 that follow. **View all notifications** opens the Notifications page. While the panel is open, the list is refreshed every 30 seconds like the number on the bell.
+
+## Toasts
+
+While you have the application open, a new notification also appears as a toast in the lower right corner, on whatever page you are. This is the **In-app** delivery channel. It is available on every platform and switched on for every kind of notification until you change it in your [notification settings](#notification-settings).
+
+A toast shows what happened and, for a mention or a reply, the start of the message.
+
+- **Open** takes you to what the notification is about and marks it read.
+- **Dismiss** removes the toast. The notification stays unread behind the bell.
+- A toast you leave alone goes away after 8 seconds. The notification stays unread behind the bell.
+
+At most three toasts are shown at a time; a newer one takes the place of the oldest. A newer reply in a thread replaces the toast of the earlier reply of that thread. Every tab you have open shows the toast.
+
+A toast is a hint and not a record: one that you missed, or that could not reach your browser, is not shown again. The notification itself is behind the bell in every case.
 
 ## The Notifications page
 
@@ -63,7 +77,7 @@ A change of the period applies to the notifications written after it. An entry t
 - **The switch** of a kind says whether you get that kind at all. A kind that is switched off is not written for you: it does not appear behind the bell, is not counted there, and reaches you on no delivery channel. Every kind is switched on until you change it.
 - **The channels** of a kind that is switched on are the delivery channels you want it on besides the bell. Only the channels the platform has set up can be selected.
 
-No delivery channel is available yet, and the card says so. Until there is one, a kind that is switched on reaches you behind the bell only.
+**In-app** is the one channel today: [toasts](#toasts) in the open application. It is selected for every kind until you change it. Clear it for a kind to get that kind behind the bell only, without a toast.
 
 A Platform Admin can now [connect a Slack workspace](../getting-started/setup.md#configure-slack-notifications).
 This sets up the platform connection. Personal Slack messages and space channel
