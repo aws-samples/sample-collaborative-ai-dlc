@@ -27,7 +27,7 @@ Deployments that require provider IP allow-listing can set it to `"public-egress
 
 Set it to `"all"` to place every Lambda function in the private subnets. This includes the `"public-egress"` functions, so all outbound Lambda traffic uses the NAT gateways. Use this only when your network policy requires it: every Lambda then depends on NAT availability, and VPC attachment can increase cold-start latency.
 
-Development environments have one address; production environments have two, and both must be allow-listed to avoid intermittent provider failures. These addresses are printed after applying the Terraform configuration.
+Development environments have one address; production environments have two, and both must be allow-listed to avoid intermittent provider failures. The deployment summary prints these addresses on its `NAT egress IPs` line, and so does `install.sh status` for a managed installation; `terraform output nat_egress_public_ips` lists them too.
 
 ### Register a GitHub Enterprise Server instance
 

@@ -193,13 +193,13 @@ print_deployment_summary() {
 
     echo ""
     echo "Infrastructure deployment complete"
-    printf '  Environment:     %s\n' "${deployed_environment:-$ENVIRONMENT}"
-    printf '  Region:          %s\n' "${region:-unknown}"
     if [[ -n "$application_url" ]]; then
         printf '  Application URL: %s\n' "$application_url"
     else
         echo "  Application URL: unavailable (run 'terraform -chdir=terraform output -raw application_url')"
     fi
+    printf '  Environment:     %s\n' "${deployed_environment:-$ENVIRONMENT}"
+    printf '  Region:          %s\n' "${region:-unknown}"
     if [[ "$custom_domain" == "true" ]]; then
         printf '  Custom domain:   %s\n' "$(tf_output application_domain)"
         aliases="$(tf_output_value application_aliases json 2>/dev/null || true)"

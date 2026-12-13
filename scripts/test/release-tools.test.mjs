@@ -1448,6 +1448,19 @@ test('standalone deployment keeps the exit code of a failed apply behind the out
   assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /output -json|initialize-inventory/);
 });
 
+test('standalone deployment summary starts with the application URL', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-summary-url-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  const lines = deployed.stdout.split('\n');
+  assert.equal(
+    lines[lines.indexOf('Infrastructure deployment complete') + 1],
+    '  Application URL: https://app.example.invalid',
+  );
+});
+
 // Replaces the fake's answer to every `terraform output` form.
 const withOutputsAnswer = (terraform, answer) =>
   writeFileSync(
@@ -2853,6 +2866,11 @@ ${fakeTerraformOutputs({
   s3_bucket_name: 'bucket-1',
   cloudfront_distribution_id: 'distribution-1',
   application_domain: 'example.invalid',
+  nat_egress_public_ips: {
+    env: 'AIDLC_FAKE_NAT_IPS',
+    fallback: '["192.0.2.10","192.0.2.11"]',
+    json: true,
+  },
 })}
 esac
 `,
@@ -3122,6 +3140,62 @@ function terraformVersionPins(text) {
   visit(yaml.load(text));
   return pins;
 }
+
+// The summary detail lines that follow its "... complete" header.
+const summaryDetails = (stdout, header) => {
+  const lines = stdout.split('\n');
+  return lines.slice(lines.indexOf(header) + 1);
+};
+
+test('installer summary starts with the application URL', () => {
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-summary-url-')),
+    createReleaseRepository(),
+  );
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(
+    summaryDetails(installed.stdout, 'Installation complete')[0],
+    '  Application URL: https://example.invalid',
+  );
+
+  const status = run('bash', [installer, 'status'], { env });
+  assert.equal(status.status, 0, status.stderr);
+  assert.equal(status.stdout.split('\n')[0], 'URL:         https://example.invalid');
+});
+
+test('installer summary and status list the NAT egress addresses for the default VPC scope', () => {
+  // With lambda_vpc_scope "required", source-control, trackers and the
+  // AgentCore runtime still go out through the NAT gateways.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-summary-nat-')),
+    createReleaseRepository(),
+  );
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.match(installed.stdout, /^ {2}NAT egress IPs: {2}192\.0\.2\.10, 192\.0\.2\.11$/m);
+
+  const status = run('bash', [installer, 'status'], { env });
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /^NAT egress IPs: 192\.0\.2\.10, 192\.0\.2\.11$/m);
+});
+
+test('installer summary and status leave out NAT addresses when the deployment has none', () => {
+  const env = {
+    ...mockedCommandEnv(
+      mkdtempSync(join(tmpdir(), 'aidlc-summary-no-nat-')),
+      createReleaseRepository(),
+    ),
+    AIDLC_FAKE_NAT_IPS: '[]',
+  };
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.doesNotMatch(installed.stdout, /NAT egress|192\.0\.2\./);
+
+  const status = run('bash', [installer, 'status'], { env });
+  assert.equal(status.status, 0, status.stderr);
+  assert.doesNotMatch(status.stdout, /NAT egress|192\.0\.2\./);
+});
 
 test('installer update reads the Terraform outputs with one call after the deployment', () => {
   const repository = createReleaseRepository();
