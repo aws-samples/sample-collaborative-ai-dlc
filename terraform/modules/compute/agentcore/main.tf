@@ -25,6 +25,11 @@ terraform {
       source  = "hashicorp/awscc"
       version = "~> 1.0, >= 1.103.0"
     }
+    # Used by modules/lambda-package; declared so that terraform test can mock it.
+    external = {
+      source  = "hashicorp/external"
+      version = ">= 1.0"
+    }
   }
 }
 
@@ -247,7 +252,7 @@ module "agentcore_docker_build" {
   count = local.build_image ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws//modules/docker-build"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   keep_remotely   = true
   create_ecr_repo = false
@@ -283,7 +288,7 @@ module "agentcore_docker_build_amd64" {
   count = var.build_amd64_image && local.build_image ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws//modules/docker-build"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   # Same as the arm64 build: published core revisions pin this image by
   # digest (amd64Image) and x86_64 environments build FROM it, so a rebuild

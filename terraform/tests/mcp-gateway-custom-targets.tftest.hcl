@@ -4,6 +4,14 @@
 # rules (never endpoints or credentials) handed to the interceptor. Plus the
 # runtime_mcp_credentials = gateway_only profile's runtime wiring. Mock
 # providers only.
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {
   mock_data "aws_partition" { defaults = { partition = "aws", dns_suffix = "amazonaws.com" } }
   mock_data "aws_region" { defaults = { region = "eu-central-1", name = "eu-central-1" } }

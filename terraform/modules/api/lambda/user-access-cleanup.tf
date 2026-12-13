@@ -52,25 +52,23 @@ resource "aws_iam_role_policy" "user_deletion" {
   })
 }
 
+module "user_access_cleanup_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/user-access-cleanup"
+}
+
 module "user_access_cleanup_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
-  function_name                  = "${var.project_name}-user-access-cleanup-${var.environment}"
-  description                    = "Hourly removal of access for users deleted outside the platform"
-  handler                        = "index.handler"
-  runtime                        = "nodejs24.x"
-  timeout                        = 900
-  reserved_concurrent_executions = 1
-  source_path = [{
-    path = "${path.module}/../../../../lambda/user-access-cleanup"
-    commands = [
-      "rm -rf .build && cd ../.. && npm run build -w user-access-cleanup-lambda",
-      ":zip lambda/user-access-cleanup/.build",
-    ]
-    patterns = ["!\\.build/.*"]
-  }]
-  hash_extra                        = local.shared_sources_hash
+  function_name                     = "${var.project_name}-user-access-cleanup-${var.environment}"
+  description                       = "Hourly removal of access for users deleted outside the platform"
+  handler                           = "index.handler"
+  runtime                           = "nodejs24.x"
+  timeout                           = 900
+  reserved_concurrent_executions    = 1
+  create_package                    = false
+  local_existing_package            = module.user_access_cleanup_package.filename
   create_role                       = false
   lambda_role                       = aws_iam_role.user_access_cleanup.arn
   vpc_subnet_ids                    = var.private_subnet_ids

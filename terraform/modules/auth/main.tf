@@ -38,18 +38,6 @@ locals {
     anytrue([for provider in values(var.sso_providers) : provider.name_claim != ""]) ? ["name"] : [],
     anytrue([for provider in values(var.sso_providers) : provider.role_claim != ""]) ? ["custom:sso_roles"] : [],
   ))
-  shared_dir = "${path.module}/../../../lambda/shared"
-  sso_sources_hash = sha256(join("", concat(
-    [
-      for file in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json}")) :
-      filesha256("${local.shared_dir}/${file}")
-    ],
-    [
-      filesha256("${path.module}/../../../config/platform-roles.json"),
-      # The bundle embeds dependencies resolved from the root lockfile.
-      filesha256("${path.module}/../../../package-lock.json"),
-    ]
-  )))
 
   # Without an explicit value, refresh tokens keep their historical lifetimes:
   # one day with enterprise SSO, seven days in local mode.
@@ -61,10 +49,16 @@ data "aws_secretsmanager_secret_version" "oidc_client_secret" {
   secret_id = var.sso_providers[each.key].client_secret_arn
 }
 
+module "sso_token_package" {
+  count      = local.sso_enabled ? 1 : 0
+  source     = "../lambda-package"
+  source_dir = "lambda/sso-token"
+}
+
 module "sso_token_lambda" {
   count   = local.sso_enabled ? 1 : 0
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   role_path                 = var.iam_role_path
   role_permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
@@ -75,18 +69,8 @@ module "sso_token_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 10
 
-  source_path = [
-    {
-      path = "${path.module}/../../../lambda/sso-token"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w sso-token-lambda",
-        ":zip lambda/sso-token/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  hash_extra = local.sso_sources_hash
+  create_package         = false
+  local_existing_package = module.sso_token_package[0].filename
 
   vpc_subnet_ids         = local.all_lambdas_in_vpc ? var.vpc_subnet_ids : null
   vpc_security_group_ids = local.all_lambdas_in_vpc ? var.vpc_security_group_ids : null

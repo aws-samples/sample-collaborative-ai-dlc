@@ -1,6 +1,14 @@
 # The built-in MCP behind AgentCore Gateway: the interceptor is the single
 # authorization point, the aidlc target only receives the context it injects,
 # and only the Gateway role may invoke either Lambda. Mock providers only.
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {
   mock_data "aws_partition" { defaults = { partition = "aws", dns_suffix = "amazonaws.com" } }
   mock_data "aws_region" { defaults = { region = "eu-central-1", name = "eu-central-1" } }

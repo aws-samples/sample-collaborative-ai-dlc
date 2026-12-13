@@ -1,5 +1,13 @@
 # The REST API access log keeps its existing format unless the identity flag
 # is on, and then adds only pseudonymous identity fields.
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {}
 
 variables {

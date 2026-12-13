@@ -2173,6 +2173,8 @@ For a local/manual checkout, pass any environment with matching `.tfvars` and `.
 ./scripts/destroy.sh installer-test
 ```
 
+Terraform builds the Lambda packages in every plan, the destroy plan included, so `destroy.sh` needs Node.js and npm and runs `npm ci --ignore-scripts` before it plans (`AIDLC_SKIP_NPM_CI=1` keeps the installed `node_modules`).
+
 !!! danger "Data loss"
 
     These commands permanently delete all application data including DynamoDB tables, Neptune databases, and S3 buckets. This action cannot be undone. Interactive runs require typing the environment name; use `--yes` only for deliberate non-production automation.
