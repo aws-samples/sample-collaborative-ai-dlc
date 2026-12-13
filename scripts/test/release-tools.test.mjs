@@ -1345,6 +1345,8 @@ test('standalone deployment checks the deployed code right after apply', (t) => 
     log,
   );
   assert.match(log, /^show -json$/m);
+  // Its duration is printed like the installer's phases, so updates can be compared.
+  assert.match(deployed.stdout, /^Deployed code check took \d+m\d{2}s\.$/m);
 });
 
 test('standalone deployment stops before the data steps when the deployed code differs', (t) => {
