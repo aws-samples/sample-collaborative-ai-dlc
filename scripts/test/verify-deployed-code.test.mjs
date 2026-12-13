@@ -271,9 +271,12 @@ test('deployment check fails when AWS runs other code than Terraform deployed', 
 });
 
 test('deployment check fails when the apply kept the old code of a rebuilt package', (t) => {
-  const { verify } = deployment(t);
+  const { terraformDir, verify } = deployment(t);
   // A fresh checkout had no package at plan time: Terraform kept the old hash,
   // AWS kept the old code, and the package built during the apply never shipped.
+  // The package is named after the files it ships (it has a manifest record),
+  // so other bytes mean other code.
+  writeFileSync(join(terraformDir, 'builds/workflows.manifest.json'), '{}');
   const state = appliedState();
   state.values.root_module.child_modules[0].resources[0].values.source_code_hash = oldCode;
   const responses = matchingAws();
@@ -290,6 +293,29 @@ test('deployment check fails when the apply kept the old code of a rebuilt packa
     ),
     result.stderr,
   );
+});
+
+test('deployment check passes, with a warning, when a new checkout rebuilt an input-named package', (t) => {
+  const { verify } = deployment(t);
+  // Package names that hash their inputs do not change on a new checkout, and
+  // the module rebuilds the missing zip during the apply with new file times:
+  // other bytes for identical code. Terraform keeps the old hash, which AWS
+  // runs. Without a content name, that cannot be told from a missed deployment.
+  const state = appliedState();
+  state.values.root_module.child_modules[0].resources[0].values.source_code_hash = oldCode;
+  const responses = matchingAws();
+  responses['lambda get-function-configuration --function-name aidlc-workflows-dev'] = {
+    CodeSha256: oldCode,
+  };
+
+  const result = verify(state, responses);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /Warning: 1 Lambda packages were rebuilt here with other bytes than the deployed ones, under names that do not follow their content/,
+  );
+  assert.match(result.stdout, /Deployed code matches this build: 2 Lambda functions/);
 });
 
 test('deployment check fails when an alias points to a version with old code', (t) => {
