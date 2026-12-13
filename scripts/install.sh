@@ -1342,8 +1342,24 @@ application_url() {
     printf '%s\n' "$url"
 }
 
+# Prints the NAT egress addresses, comma-separated, when Lambdas reach the
+# internet through the NAT gateways (lambda_vpc_scope public-egress or all):
+# operators add them to external allowlists.
+nat_egress_ips() {
+    local checkout="$1" scope
+    scope="$(terraform_output "$checkout" lambda_vpc_scope 2>/dev/null || true)"
+    [[ "$scope" == "public-egress" || "$scope" == "all" ]] || return 0
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        const ips = JSON.parse(input).nat_egress_public_ips?.value;
+        if (Array.isArray(ips)) process.stdout.write(ips.join(", "));
+      });
+    '
+}
+
 print_managed_summary() {
-    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id=""
+    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips=""
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
         load_terraform_outputs "$checkout"
         url="$(application_url "$checkout")"
@@ -1351,19 +1367,20 @@ print_managed_summary() {
             oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
             saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
             saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
+            nat_ips="$(nat_egress_ips "$checkout")"
         fi
     fi
 
     echo ""
     echo "$operation complete"
-    printf '  Release:         %s\n' "$(target_description)"
-    printf '  Environment:     %s\n' "$ENVIRONMENT"
-    printf '  Region:          %s\n' "$REGION"
     if [[ -n "$url" ]]; then
         printf '  Application URL: %s\n' "$url"
     else
         echo "  Application URL: unavailable; run the status command after Terraform is initialized."
     fi
+    printf '  Release:         %s\n' "$(target_description)"
+    printf '  Environment:     %s\n' "$ENVIRONMENT"
+    printf '  Region:          %s\n' "$REGION"
     if domain_configured; then
         printf '  Custom domain:   %s\n' "$APP_DOMAIN"
         [[ -n "$APP_DOMAIN_ALIASES" ]] && printf '  Also serving:    %s\n' "${APP_DOMAIN_ALIASES//,/, }"
@@ -1381,6 +1398,7 @@ print_managed_summary() {
     [[ -n "$oidc_callback" ]] && printf '  OIDC callback:   %s\n' "$oidc_callback"
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
+    [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
     printf '  Status:          bash %q status\n' "$SCRIPT_DIR/install.sh"
 }
 
@@ -1599,7 +1617,7 @@ destroy_command() {
 
 status_command() {
     load_config
-    local checkout version url="" commit oidc_callback="" saml_acs="" saml_entity_id=""
+    local checkout version url="" commit oidc_callback="" saml_acs="" saml_entity_id="" nat_ips=""
     checkout="$(current_checkout)"
     if [[ -z "$checkout" ]]; then
         echo "AI-DLC is not managed on this machine."
@@ -1613,8 +1631,10 @@ status_command() {
             oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
             saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
             saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
+            nat_ips="$(nat_egress_ips "$checkout")"
         fi
     fi
+    [[ -n "$url" ]] && echo "URL:         $url"
     echo "Version:     $version"
     echo "Environment: $ENVIRONMENT"
     echo "Region:      $REGION"
@@ -1650,10 +1670,10 @@ status_command() {
     else
         echo "Domain:      CloudFront default (no custom domain)"
     fi
-    [[ -n "$url" ]] && echo "URL:         $url"
     [[ -n "$oidc_callback" ]] && echo "OIDC callback: $oidc_callback"
     [[ -n "$saml_acs" ]] && echo "SAML ACS:      $saml_acs"
     [[ -n "$saml_entity_id" ]] && echo "SAML entity:   $saml_entity_id"
+    [[ -n "$nat_ips" ]] && echo "NAT egress IPs: $nat_ips"
     return 0
 }
 
