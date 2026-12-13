@@ -166,7 +166,7 @@ export function DiscussionProvider({
     reloadDiscussions();
     return () => {
       activeScope.current = null;
-      latestOpen.current++;
+      latestOpen.current += 1;
     };
   }, [scope, reloadDiscussions]);
 
