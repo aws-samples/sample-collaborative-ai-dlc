@@ -4695,6 +4695,15 @@ const closeGatesOfRunBefore = async (event, meta, intentId, response, how = 'res
   });
 };
 
+// What the run before left behind and the run that follows must not find:
+// grants that could not be retired, and gates that nothing answers any more.
+// Both are put away before the launch is written, the grants first, and a
+// start that cannot do so launches nothing and takes nothing off the row.
+// Returns that response, or null.
+const runBeforeLeftOpen = async (event, meta, intentId, response, how) =>
+  (await retirePendingGrantsOrRefuse(meta, response)) ??
+  (await closeGatesOfRunBefore(event, meta, intentId, response, how));
+
 // What the launch write of a native intent that is started again is
 // conditional on, beside the status. The row still names the launch this
 // request read: every launch names a new durable execution, so an intent that
@@ -4817,16 +4826,14 @@ const startNativeIntentAgain = async ({
   if (mcpLaunch.error) return response(mcpLaunch.statusCode, mcpLaunch.error);
   const sandboxRefused = await sandboxRuntimeRefusal(meta, meta.agentSandbox, response);
   if (sandboxRefused) return sandboxRefused;
-  const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
-  if (pendingRetirementRefused) return pendingRetirementRefused;
-  const gateLeftOpen = await closeGatesOfRunBefore(
+  const leftOpen = await runBeforeLeftOpen(
     event,
     meta,
     intentId,
     response,
     startOver ? 'started over' : 'resumed',
   );
-  if (gateLeftOpen) return gateLeftOpen;
+  if (leftOpen) return leftOpen;
   // The run that ended stays named on the row: the loop of a resume reads from
   // it that a run came before, and a hand-off that fails puts the row back as
   // it was, with the failure a member read and the launch it was in. A loop

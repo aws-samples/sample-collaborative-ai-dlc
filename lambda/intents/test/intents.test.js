@@ -23818,6 +23818,57 @@ describe('native engine', () => {
             expect(orchestratorInvokes()).toHaveLength(1);
           });
 
+          // The write that closes a gate can fail. A start over then launches
+          // nothing, as a resume does, and takes nothing off the row: the
+          // records of the workspace and the files of the answers are as they
+          // were. The request whose write lands starts the intent over.
+          it('refuses the start over while a gate of the run before cannot be closed, with the row and its records as they were, and starts over once the write lands', async () => {
+            const { projectId, id } = await seedFailedWithAll();
+            const starter = await member(projectId);
+            await spaceNamesNext(projectId);
+            leftPending(id, 'left-pending', 'run-failed', 'cb-left');
+            const before = rowsOf(id);
+            // The next write of that gate fails, once.
+            let failures = 1;
+            beforeUpdate = (input) => {
+              if (input.Key?.sk !== 'HUMAN#left-pending' || failures === 0) return;
+              failures -= 1;
+              throw Object.assign(new Error('The level of configured throughput was exceeded'), {
+                name: 'ProvisionedThroughputExceededException',
+              });
+            };
+
+            const refused = await start(starter, projectId, id, OVER);
+
+            expect(refused.statusCode, refused.body).toBe(503);
+            expect(JSON.parse(refused.body)).toEqual({
+              error:
+                'A question of the run before could not be closed; the intent was not started over. Try again.',
+              code: 'native_resume_gate_not_closed',
+            });
+            expect(orchestratorInvokes()).toHaveLength(0);
+            expect(told()).toEqual([]);
+            expect(rowsOf(id)).toEqual(before);
+            expect(metaOf(id)).toMatchObject({ status: 'FAILED', ...RECORDS, ...filesOn(id) });
+            expect(metaOf(id)).not.toHaveProperty(MARK);
+
+            const res = await start(starter, projectId, id, OVER);
+
+            expect(res.statusCode, res.body).toBe(202);
+            const reason = `started over by ${starter}@x`;
+            expect(gateRow(id, 'left-pending')).toMatchObject({
+              status: 'superseded',
+              supersededBy: reason,
+            });
+            expect(told()).toEqual([
+              { CallbackId: 'cb-left', Result: { cancelled: true, reason } },
+            ]);
+            expect(metaOf(id)).toMatchObject({ status: 'CREATED', startedBy: starter });
+            expect(metaOf(id)[MARK]).toBe(true);
+            expectRecordsGone(metaOf(id));
+            expect(orchestratorInvokes()).toHaveLength(1);
+          });
+
           describe('whose hand-off fails', () => {
             // The hand-off of the next start fails. `meanwhile` is what
             // becomes of the intent before the caller learns of it, given
