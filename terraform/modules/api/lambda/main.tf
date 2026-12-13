@@ -1345,9 +1345,10 @@ module "source_control_lambda" {
     {
       path = "${path.module}/../../../../lambda/source-control"
       commands = [
-        "cd ../.. && npm run build -w source-control",
+        "rm -rf .build && cd ../.. && npm run build -w source-control",
         ":zip lambda/source-control/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.shared_sources_hash
@@ -1596,9 +1597,10 @@ module "credential_broker_lambda" {
     {
       path = "${path.module}/../../../../lambda/credential-broker"
       commands = [
-        "cd ../.. && npm run build -w credential-broker",
+        "rm -rf .build && cd ../.. && npm run build -w credential-broker",
         ":zip lambda/credential-broker/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.shared_sources_hash
@@ -1697,9 +1699,10 @@ module "credential_metadata_lambda" {
     {
       path = "${path.module}/../../../../lambda/credential-metadata"
       commands = [
-        "cd ../.. && npm run build -w credential-metadata",
+        "rm -rf .build && cd ../.. && npm run build -w credential-metadata",
         ":zip lambda/credential-metadata/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.shared_sources_hash
@@ -1750,9 +1753,10 @@ module "projects_lambda" {
     {
       path = "${path.module}/../../../../lambda/projects"
       commands = [
-        "cd ../.. && npm run build -w projects",
+        "rm -rf .build && cd ../.. && npm run build -w projects",
         ":zip lambda/projects/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -1850,9 +1854,10 @@ module "users_lambda" {
     {
       path = "${path.module}/../../../../lambda/users"
       commands = [
-        "cd ../.. && npm run build -w users",
+        "rm -rf .build && cd ../.. && npm run build -w users",
         ":zip lambda/users/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -1886,9 +1891,10 @@ module "sprints_lambda" {
     {
       path = "${path.module}/../../../../lambda/sprints"
       commands = [
-        "cd ../.. && npm run build -w sprints",
+        "rm -rf .build && cd ../.. && npm run build -w sprints",
         ":zip lambda/sprints/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -1933,9 +1939,10 @@ module "requirements_lambda" {
     {
       path = "${path.module}/../../../../lambda/requirements"
       commands = [
-        "cd ../.. && npm run build -w requirements",
+        "rm -rf .build && cd ../.. && npm run build -w requirements",
         ":zip lambda/requirements/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -1981,9 +1988,10 @@ module "user_stories_lambda" {
     {
       path = "${path.module}/../../../../lambda/user-stories"
       commands = [
-        "cd ../.. && npm run build -w user-stories",
+        "rm -rf .build && cd ../.. && npm run build -w user-stories",
         ":zip lambda/user-stories/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2029,9 +2037,10 @@ module "tasks_lambda" {
     {
       path = "${path.module}/../../../../lambda/tasks"
       commands = [
-        "cd ../.. && npm run build -w tasks",
+        "rm -rf .build && cd ../.. && npm run build -w tasks",
         ":zip lambda/tasks/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -2076,9 +2085,10 @@ module "code_files_lambda" {
     {
       path = "${path.module}/../../../../lambda/code-files"
       commands = [
-        "cd ../.. && npm run build -w code-files",
+        "rm -rf .build && cd ../.. && npm run build -w code-files",
         ":zip lambda/code-files/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2124,9 +2134,10 @@ module "reviews_lambda" {
     {
       path = "${path.module}/../../../../lambda/reviews"
       commands = [
-        "cd ../.. && npm run build -w reviews",
+        "rm -rf .build && cd ../.. && npm run build -w reviews",
         ":zip lambda/reviews/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2172,11 +2183,10 @@ module "questions_lambda" {
     {
       path = "${path.module}/../../../../lambda/questions"
       commands = [
-        # Anchor on the module path (absolute) instead of a relative `cd ../..`
-        # so the build does not depend on the command's working directory.
-        "cd ${abspath("${path.module}/../../../..")} && npm run build -w questions",
+        "rm -rf .build && cd ../.. && npm run build -w questions",
         ":zip lambda/questions/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -2220,9 +2230,10 @@ module "sprint_graph_lambda" {
     {
       path = "${path.module}/../../../../lambda/sprint-graph"
       commands = [
-        "cd ../.. && npm run build -w sprint-graph",
+        "rm -rf .build && cd ../.. && npm run build -w sprint-graph",
         ":zip lambda/sprint-graph/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -2267,9 +2278,10 @@ module "general_info_lambda" {
     {
       path = "${path.module}/../../../../lambda/general-info"
       commands = [
-        "cd ../.. && npm run build -w general-info",
+        "rm -rf .build && cd ../.. && npm run build -w general-info",
         ":zip lambda/general-info/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2313,9 +2325,10 @@ module "github_lambda" {
     {
       path = "${path.module}/../../../../lambda/github"
       commands = [
-        "cd ../.. && npm run build -w github-lambda",
+        "rm -rf .build && cd ../.. && npm run build -w github-lambda",
         ":zip lambda/github/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2429,9 +2442,10 @@ module "gitlab_lambda" {
     {
       path = "${path.module}/../../../../lambda/gitlab"
       commands = [
-        "cd ../.. && npm run build -w gitlab-lambda",
+        "rm -rf .build && cd ../.. && npm run build -w gitlab-lambda",
         ":zip lambda/gitlab/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2541,9 +2555,10 @@ module "bitbucket_lambda" {
     {
       path = "${path.module}/../../../../lambda/bitbucket"
       commands = [
-        "cd ../.. && npm run build -w bitbucket-lambda",
+        "rm -rf .build && cd ../.. && npm run build -w bitbucket-lambda",
         ":zip lambda/bitbucket/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2647,9 +2662,10 @@ module "azure_devops_lambda" {
     {
       path = "${path.module}/../../../../lambda/azure-devops"
       commands = [
-        "cd ../.. && npm run build -w azure-devops-lambda",
+        "rm -rf .build && cd ../.. && npm run build -w azure-devops-lambda",
         ":zip lambda/azure-devops/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2763,9 +2779,10 @@ module "codecommit_lambda" {
     {
       path = "${path.module}/../../../../lambda/codecommit"
       commands = [
-        "cd ../.. && npm run build -w codecommit-lambda",
+        "rm -rf .build && cd ../.. && npm run build -w codecommit-lambda",
         ":zip lambda/codecommit/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2815,9 +2832,10 @@ module "trackers_lambda" {
     {
       path = "${path.module}/../../../../lambda/trackers"
       commands = [
-        "cd ../.. && npm run build -w trackers",
+        "rm -rf .build && cd ../.. && npm run build -w trackers",
         ":zip lambda/trackers/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -2905,9 +2923,10 @@ module "timeline_events_lambda" {
     {
       path = "${path.module}/../../../../lambda/timeline-events"
       commands = [
-        "cd ../.. && npm run build -w timeline-events",
+        "rm -rf .build && cd ../.. && npm run build -w timeline-events",
         ":zip lambda/timeline-events/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -3119,9 +3138,10 @@ module "discussions_lambda" {
     {
       path = "${path.module}/../../../../lambda/discussions"
       commands = [
-        "cd ../.. && npm run build -w discussions",
+        "rm -rf .build && cd ../.. && npm run build -w discussions",
         ":zip lambda/discussions/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.shared_sources_hash
@@ -3259,9 +3279,10 @@ module "cognito_users_lambda" {
     {
       path = "${path.module}/../../../../lambda/cognito-users"
       commands = [
-        "cd ../.. && npm run build -w cognito-users-lambda",
+        "rm -rf .build && cd ../.. && npm run build -w cognito-users-lambda",
         ":zip lambda/cognito-users/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -3303,9 +3324,10 @@ module "purge_neptune_lambda" {
     {
       path = "${path.module}/../../../../lambda/purge-neptune"
       commands = [
-        "cd ../.. && npm run build -w purge-neptune",
+        "rm -rf .build && cd ../.. && npm run build -w purge-neptune",
         ":zip lambda/purge-neptune/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Bundles npm dependencies only; rebuild when the root lockfile changes.
@@ -3350,9 +3372,10 @@ module "migrate_tracker_fields_lambda" {
     {
       path = "${path.module}/../../../../lambda/migrate-tracker-fields"
       commands = [
-        "cd ../.. && npm run build -w migrate-tracker-fields",
+        "rm -rf .build && cd ../.. && npm run build -w migrate-tracker-fields",
         ":zip lambda/migrate-tracker-fields/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -3394,9 +3417,10 @@ module "building_blocks_lambda" {
     {
       path = "${path.module}/../../../../lambda/building-blocks"
       commands = [
-        "cd ../.. && npm run build -w building-blocks",
+        "rm -rf .build && cd ../.. && npm run build -w building-blocks",
         ":zip lambda/building-blocks/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -3446,9 +3470,10 @@ module "seed_blocks_lambda" {
     {
       path = "${path.module}/../../../../lambda/seed-blocks"
       commands = [
-        "cd ../.. && npm run build -w seed-blocks",
+        "rm -rf .build && cd ../.. && npm run build -w seed-blocks",
         ":zip lambda/seed-blocks/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   # Force a rebuild when bundled lambda/shared/** changes (see local above).
@@ -3507,9 +3532,10 @@ module "workflows_lambda" {
     {
       path = "${path.module}/../../../../lambda/workflows"
       commands = [
-        "cd ../.. && npm run build -w workflows",
+        "rm -rf .build && cd ../.. && npm run build -w workflows",
         ":zip lambda/workflows/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -3915,9 +3941,10 @@ module "intents_lambda" {
     {
       path = "${path.module}/../../../../lambda/intents"
       commands = [
-        "cd ../.. && npm run build -w intents",
+        "rm -rf .build && cd ../.. && npm run build -w intents",
         ":zip lambda/intents/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.shared_sources_hash
@@ -3952,9 +3979,10 @@ module "intent_pin_lookup_lambda" {
     {
       path = "${path.module}/../../../../lambda/intent-pin-lookup"
       commands = [
-        "cd ../.. && npm run build -w intent-pin-lookup",
+        "rm -rf .build && cd ../.. && npm run build -w intent-pin-lookup",
         ":zip lambda/intent-pin-lookup/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
 
@@ -4243,9 +4271,10 @@ module "v2_orchestrator_lambda" {
     {
       path = "${path.module}/../../../../lambda/v2-orchestrator"
       commands = [
-        "cd ../.. && npm run build -w v2-orchestrator",
+        "rm -rf .build && cd ../.. && npm run build -w v2-orchestrator",
         ":zip lambda/v2-orchestrator/.build",
       ]
+      patterns = ["!\\.build/.*"]
     }
   ]
   hash_extra = local.shared_sources_hash

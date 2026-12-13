@@ -170,9 +170,10 @@ module "membership_migration_lambda" {
   source_path = [{
     path = "${path.module}/../../../../lambda/migrate-memberships"
     commands = [
-      "cd ../.. && npm run build -w migrate-memberships",
+      "rm -rf .build && cd ../.. && npm run build -w migrate-memberships",
       ":zip lambda/migrate-memberships/.build",
     ]
+    patterns = ["!\\.build/.*"]
   }]
   hash_extra                        = local.shared_sources_hash
   create_role                       = false
