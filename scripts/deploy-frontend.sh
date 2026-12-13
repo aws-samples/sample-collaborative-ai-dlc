@@ -151,8 +151,12 @@ echo "Uploading to S3 bucket: $BUCKET_NAME"
 # already-open tabs. Deleting them during deployment breaks lazy imports in
 # editors that loaded the previous entry point. Chunk names carry a hash of
 # their content, so --size-only skips the ones the bucket already has.
-aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --size-only
-aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache"
+# --only-show-errors keeps the per-file upload lines (over a thousand) out of
+# the deployment output.
+aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --size-only --only-show-errors
+echo "Uploaded hashed assets to s3://$BUCKET_NAME/assets/"
+aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache" --only-show-errors
+echo "Uploaded the entry point and static files to s3://$BUCKET_NAME/"
 
 # Invalidate CloudFront cache if distribution exists
 if [[ -n "$CLOUDFRONT_ID" ]]; then
