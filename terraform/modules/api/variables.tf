@@ -355,6 +355,16 @@ variable "notifications_lambda_name" {
   type        = string
 }
 
+variable "notification_settings_lambda_invoke_arn" {
+  description = "Invoke ARN of the notification-settings Lambda"
+  type        = string
+}
+
+variable "notification_settings_lambda_name" {
+  description = "Name of the notification-settings Lambda function"
+  type        = string
+}
+
 variable "private_subnet_ids" {
   description = "Private subnet IDs for Lambda VPC config"
   type        = list(string)

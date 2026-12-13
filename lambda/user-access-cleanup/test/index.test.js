@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ cleanup: vi.fn(), close: vi.fn(), openGraph: vi.fn() }));
 vi.mock('../../shared/user-deletion.js', async (importOriginal) => ({
@@ -17,7 +17,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.cleanup.mockReset();
   mocks.openGraph.mockResolvedValue({ g: {}, close: mocks.close });
+  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', 'notification-settings-test');
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe('scheduled user access cleanup', () => {
   it('surfaces partial failures as Lambda errors so the CloudWatch alarm detects them', async () => {

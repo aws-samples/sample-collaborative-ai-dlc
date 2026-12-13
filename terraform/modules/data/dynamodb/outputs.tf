@@ -33,6 +33,16 @@ output "notification_store_stream_arn" {
   value       = aws_dynamodb_table.notification_store.stream_arn
 }
 
+output "notification_settings_table_name" {
+  description = "Name of the notification settings table"
+  value       = aws_dynamodb_table.notification_settings.name
+}
+
+output "notification_settings_table_arn" {
+  description = "ARN of the notification settings table"
+  value       = aws_dynamodb_table.notification_settings.arn
+}
+
 output "agent_questions_table_name" {
   description = "Name of the agent questions table"
   value       = aws_dynamodb_table.agent_questions.name

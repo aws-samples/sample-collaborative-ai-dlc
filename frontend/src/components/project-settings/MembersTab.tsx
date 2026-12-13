@@ -96,16 +96,13 @@ const sameRoles = (a: string[], b: string[]) => {
 interface Props {
   projectId: string;
   userRole: ProjectRole | undefined;
-  // The page was reached from a notification about an access request: the tab
-  // then states why no request is shown.
-  accessRequestNotice?: boolean;
 }
 
-export function MembersTab(props: Props) {
-  return <MembersTabContent key={props.projectId} {...props} />;
+export function MembersTab({ projectId, userRole }: Props) {
+  return <MembersTabContent key={projectId} projectId={projectId} userRole={userRole} />;
 }
 
-function MembersTabContent({ projectId, userRole, accessRequestNotice }: Props) {
+function MembersTabContent({ projectId, userRole }: Props) {
   const { canManage } = useSpacePermissions();
   const canManageMembers = canManage ?? userRole === 'owner';
 
@@ -370,22 +367,13 @@ function MembersTabContent({ projectId, userRole, accessRequestNotice }: Props) 
 
   return (
     <div className="space-y-6">
-      {canManageMembers ? (
+      {canManageMembers && (
         <AccessRequestsCard
           projectId={projectId}
           onApproved={load}
           reloadKey={members.map((m) => m.userId).join(',')}
-          emptyNotice={accessRequestNotice}
         />
-      ) : accessRequestNotice ? (
-        <p
-          role="status"
-          data-testid="access-requests-owner-only"
-          className="rounded-lg border bg-muted/40 px-3.5 py-2.5 text-sm text-muted-foreground"
-        >
-          Only Owners can see access requests
-        </p>
-      ) : null}
+      )}
       <SettingsCard
         icon={<Users />}
         title="Members"

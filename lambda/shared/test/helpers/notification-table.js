@@ -1,7 +1,9 @@
-// DynamoDB Local fixture for the notification store: a table with the key and
-// the two local secondary indexes of the deployed notification store table
-// (terraform/modules/data/dynamodb/main.tf), a client wrapper that records the
-// requests the store sends, and helpers to read and remove raw items.
+// DynamoDB Local fixture for the notification store and the notification
+// settings: a table with the key and the two local secondary indexes of the
+// deployed notification store table, a table with the key of the deployed
+// notification settings table (terraform/modules/data/dynamodb/main.tf), a
+// client wrapper that records the requests a library sends, and helpers to
+// read and remove raw items.
 import { randomUUID } from 'node:crypto';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
@@ -17,6 +19,10 @@ import {
   NOTIFICATION_UNREAD_ATTRIBUTE,
   NOTIFICATION_UNREAD_INDEX,
 } from '../../notification-store-record.js';
+import {
+  NOTIFICATION_SETTINGS_PARTITION_KEY,
+  NOTIFICATION_SETTINGS_SORT_KEY,
+} from '../../notification-settings.js';
 
 export const client = new DynamoDBClient({
   endpoint: process.env.DYNAMODB_LOCAL_ENDPOINT,
@@ -71,6 +77,26 @@ export const createNotificationTable = async () => {
   return TableName;
 };
 
+export const createNotificationSettingsTable = async () => {
+  const TableName = `notification-settings-${randomUUID()}`;
+  await client.send(
+    new CreateTableCommand({
+      TableName,
+      BillingMode: 'PAY_PER_REQUEST',
+      KeySchema: [
+        { AttributeName: NOTIFICATION_SETTINGS_PARTITION_KEY, KeyType: 'HASH' },
+        { AttributeName: NOTIFICATION_SETTINGS_SORT_KEY, KeyType: 'RANGE' },
+      ],
+      AttributeDefinitions: [
+        { AttributeName: NOTIFICATION_SETTINGS_PARTITION_KEY, AttributeType: 'S' },
+        { AttributeName: NOTIFICATION_SETTINGS_SORT_KEY, AttributeType: 'S' },
+      ],
+    }),
+  );
+  tables.push(TableName);
+  return TableName;
+};
+
 export const cleanup = async () => {
   await Promise.all(
     tables.splice(0).map((TableName) => client.send(new DeleteTableCommand({ TableName }))),
@@ -78,7 +104,7 @@ export const cleanup = async () => {
   client.destroy();
 };
 
-// A client for the store under test. `requests` holds the command name of
+// A client for the library under test. `requests` holds the command name of
 // every request in the order it was sent. A command named in `failing` is
 // answered with a failure instead of being sent.
 export const countingClient = ({ failing = [] } = {}) => {

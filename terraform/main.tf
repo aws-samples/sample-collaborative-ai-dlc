@@ -700,6 +700,8 @@ module "lambda" {
   discussion_locks_table_arn       = module.dynamodb.discussion_locks_table_arn
   notification_store_table_name    = module.dynamodb.notification_store_table_name
   notification_store_table_arn     = module.dynamodb.notification_store_table_arn
+  notification_settings_table_name = module.dynamodb.notification_settings_table_name
+  notification_settings_table_arn  = module.dynamodb.notification_settings_table_arn
   discussion_read_state_table_name = module.dynamodb.discussion_read_state_table_name
   discussion_read_state_table_arn  = module.dynamodb.discussion_read_state_table_arn
   connections_table_name           = module.dynamodb.connections_table_name
@@ -778,6 +780,8 @@ module "api" {
   cognito_users_lambda_name                = module.lambda.cognito_users_lambda_name
   notifications_lambda_invoke_arn          = module.lambda.notifications_lambda_invoke_arn
   notifications_lambda_name                = module.lambda.notifications_lambda_name
+  notification_settings_lambda_invoke_arn  = module.lambda.notification_settings_lambda_invoke_arn
+  notification_settings_lambda_name        = module.lambda.notification_settings_lambda_name
   agent_questions_table_name               = module.dynamodb.agent_questions_table_name
   agent_outputs_table_name                 = module.dynamodb.agent_outputs_table_name
   agents_lambda_role_arn                   = module.lambda.agents_orchestrator_role_arn

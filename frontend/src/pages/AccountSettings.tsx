@@ -1,5 +1,6 @@
 import { AgentCredentialScopeCard } from '@/components/settings/AgentCredentialScopeCard';
 import { ChangePasswordCard } from '@/components/settings/ChangePasswordCard';
+import { NotificationSettingsCard } from '@/components/settings/NotificationSettingsCard';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/contexts/AuthContext';
 import type { User } from '@/services/auth';
@@ -24,8 +25,8 @@ export default function AccountSettings() {
             title="Account settings"
             subtitle={
               localAccount
-                ? 'Password and personal agent keys.'
-                : `Your organization manages your sign-in password${user?.identityProvider ? ` through ${user.identityProvider}` : ''}. Personal agent keys.`
+                ? 'Password, personal agent keys and notifications.'
+                : `Your organization manages your sign-in password${user?.identityProvider ? ` through ${user.identityProvider}` : ''}. Personal agent keys and notifications.`
             }
           />
           {user ? (
@@ -39,6 +40,8 @@ export default function AccountSettings() {
         </div>
         {localAccount && <ChangePasswordCard />}
         <AgentCredentialScopeCard scope="personal" />
+        {/* Keyed by the person: what one person chose and did not save is not shown to the next. */}
+        <NotificationSettingsCard key={user?.userId} />
       </div>
     </div>
   );

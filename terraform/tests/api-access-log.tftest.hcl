@@ -62,6 +62,8 @@ variables {
   cognito_users_lambda_name                = "cognito-users-lambda-name"
   notifications_lambda_invoke_arn          = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:notifications_lambda/invocations"
   notifications_lambda_name                = "notifications-lambda-name"
+  notification_settings_lambda_invoke_arn  = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:notification_settings_lambda/invocations"
+  notification_settings_lambda_name        = "notification-settings-lambda-name"
   api_gateway_account_id                   = "123456789012"
   v2_executions_table_name                 = "v2-executions-table-name"
   access_table_name                        = "access-table-name"

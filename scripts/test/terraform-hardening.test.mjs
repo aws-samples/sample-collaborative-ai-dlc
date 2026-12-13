@@ -17,6 +17,10 @@ import {
   NOTIFICATION_UNREAD_ATTRIBUTE,
   NOTIFICATION_UNREAD_INDEX,
 } from '../../lambda/shared/notification-store-record.js';
+import {
+  NOTIFICATION_SETTINGS_PARTITION_KEY,
+  NOTIFICATION_SETTINGS_SORT_KEY,
+} from '../../lambda/shared/notification-settings.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
@@ -120,10 +124,10 @@ const kmsAuthorizedRoles = (text) =>
 
 test('all DynamoDB tables support CMK encryption and durable tables are recoverable', () => {
   const applicationTables = read('terraform/modules/data/dynamodb/main.tf');
-  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 13);
-  assert.equal(count(applicationTables, /server_side_encryption \{/g), 13);
-  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 11);
-  assert.equal(count(applicationTables, /point_in_time_recovery/g), 11);
+  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 14);
+  assert.equal(count(applicationTables, /server_side_encryption \{/g), 14);
+  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 12);
+  assert.equal(count(applicationTables, /point_in_time_recovery/g), 12);
 
   const integrationTables = read('terraform/modules/git/main.tf');
   assert.equal(count(integrationTables, /resource "aws_dynamodb_table"/g), 4);
@@ -176,6 +180,21 @@ test('the notification store table has the key, indexes, time to live and stream
   // The delivery of new notifications reads the new content of a record.
   assert.equal(argument('stream_enabled'), 'true');
   assert.equal(argument('stream_view_type'), '"NEW_IMAGE"');
+});
+
+test('the notification settings table has the key the settings library uses, and keeps its items', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'notification_settings');
+  assert.ok(table, 'missing the notification settings table');
+
+  const argument = (name) => table.body.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+  assert.equal(argument('hash_key'), `"${NOTIFICATION_SETTINGS_PARTITION_KEY}"`);
+  assert.equal(argument('range_key'), `"${NOTIFICATION_SETTINGS_SORT_KEY}"`);
+  assert.equal(argument('deletion_protection_enabled'), 'var.deletion_protection');
+  // Settings do not expire.
+  assert.doesNotMatch(table.body, /^  ttl \{/m);
 });
 
 test('the discussion locks table has the index the notification recovery pass queries', () => {
@@ -373,6 +392,7 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
   for (const path of [
     'terraform/modules/api/lambda/main.tf',
     'terraform/modules/api/lambda/notifications.tf',
+    'terraform/modules/api/lambda/notification-settings.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',
@@ -605,7 +625,13 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
             .join('\n')
             .replaceAll('[0]', '')
         : path === 'terraform/modules/api/lambda/main.tf'
-          ? ['main.tf', 'membership.tf', 'notifications.tf', 'user-access-cleanup.tf']
+          ? [
+              'main.tf',
+              'membership.tf',
+              'notifications.tf',
+              'notification-settings.tf',
+              'user-access-cleanup.tf',
+            ]
               .map((file) => read(`terraform/modules/api/lambda/${file}`))
               .join('\n')
           : read(path);

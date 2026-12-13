@@ -10,7 +10,6 @@ import { Button } from '@/components/ui/button';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/empty-state';
 import { RelativeTime } from '@/components/ui/relative-time';
 import { useProjectsCache } from '@/hooks/useProjectsCache';
-import { describeNotification } from '@/lib/notificationKinds';
 import { notificationListQuery, notificationUnreadCountQuery } from '@/lib/notificationQueries';
 import { querySessionOpen } from '@/lib/queryClient';
 import { cn } from '@/lib/utils';
@@ -185,7 +184,6 @@ function NotificationRow({
   spaceName?: string;
   onNavigate?: () => void;
 }) {
-  const view = describeNotification(entry);
   const unread = entry.readAt == null;
   // "Mark as read" is about the reply the row shows. A newer reply that
   // replaced it since the list was read stays unread, and the refresh that
@@ -210,23 +208,24 @@ function NotificationRow({
     >
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1 space-y-0.5">
-          {view.link ? (
+          {entry.link ? (
             <Link
-              to={view.link.to}
-              state={view.link.state}
+              to={entry.link}
               onClick={open}
               className={cn(
                 'inline-flex min-h-6 items-center rounded-sm text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 unread ? 'font-semibold' : 'font-normal',
               )}
             >
-              {view.text}
+              {entry.text}
             </Link>
           ) : (
-            <p className={cn('text-sm', unread ? 'font-semibold' : 'font-normal')}>{view.text}</p>
+            <p className={cn('text-sm', unread ? 'font-semibold' : 'font-normal')}>{entry.text}</p>
           )}
-          {view.excerpt && (
-            <p className="line-clamp-2 break-words text-xs text-muted-foreground">{view.excerpt}</p>
+          {entry.excerpt && (
+            <p className="line-clamp-2 break-words text-xs text-muted-foreground">
+              {entry.excerpt}
+            </p>
           )}
           <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
             <span className={unread ? 'font-medium text-foreground' : undefined}>
@@ -249,7 +248,7 @@ function NotificationRow({
             className="shrink-0"
             onClick={() => mark.mutate()}
             loading={mark.isPending}
-            aria-label={`Mark as read: ${view.text}`}
+            aria-label={`Mark as read: ${entry.text}`}
           >
             Mark as read
           </Button>

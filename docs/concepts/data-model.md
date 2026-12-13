@@ -669,8 +669,12 @@ which stores the mentions and replies of intent discussions (see
 [Discussion notification records](#discussion-notification-records)). Its
 reader is the notification service of the signed-in person, which the bell, the
 panel and the Notifications page of the application use (see
-[Notification service](#notification-service)). The older `notifications` table
-(`userId`, `timestamp`) is left as it is; the store does not use it.
+[Notification service](#notification-service)). What a record is about and where
+it leads comes from the registry of notification types (see
+[Notification types and channels](#notification-types-and-channels)); what the
+platform and each person chose is on a table of its own (see
+[Notification settings](#notification-settings)). The older `notifications`
+table (`userId`, `timestamp`) is left as it is; the store does not use it.
 
 | Module                         | Responsibility                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -948,7 +952,8 @@ builds the store: a whole number of days from 7 to 90 (30 when it is left out),
 or a function that returns one, so that a platform setting can supply the
 period. The store asks for the period once per create and at no other time. A
 period that cannot be read or is out of range fails the create; nothing is
-stored with an assumed period.
+stored with an assumed period. The discussions service passes the retention
+period of the [notification settings](#notification-settings).
 
 A record stores `expiresAt = createdAt + retention period` when it is created,
 and that value alone decides when it is expired. A day is 86,400,000
@@ -969,7 +974,146 @@ are left to expire. Neither the deletion of a user nor the cleanup of the access
 of a user that is gone from the directory reads or writes the notification
 store table. Such records can hold names and excerpts in their display content.
 They stay under the personal recipient key of that user and remain stored at
-most 90 days after their creation plus the delay of time-to-live deletion.
+most 90 days after their creation plus the delay of time-to-live deletion. The
+notification settings of the person are deleted with the account (see
+[Notification settings](#notification-settings)).
+
+### Notification types and channels
+
+`lambda/shared/notification-registry.js` is the registry of notifications. It is
+code, not data: it reads no table, no clock and no environment variable, and a
+new type or channel is deployed with the platform.
+
+**Types.** A producer registers every type it writes and takes the `eventType`
+of its records from the registry. A type has:
+
+| Field             | Meaning                                                                                                   |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| `id`              | The `eventType` of its records: lower-case words joined by dots, the source first (`discussion.mention`). |
+| `label`           | Its name in the settings of a person.                                                                     |
+| `description`     | One sentence on what it notifies about.                                                                   |
+| `defaultEnabled`  | What is in force for a person who has not chosen; `true` when it is left out.                             |
+| `text(record)`    | The line an entry of the inbox shows.                                                                     |
+| `excerpt(record)` | Optional. A second line.                                                                                  |
+| `link(record)`    | The path in the application the entry opens, or nothing when the record lacks an ID the path needs.       |
+
+`notificationTypes.describe(record)` gives what the inbox shows for a stored
+record: `{ text, excerpt?, link? }`. A record of a type that is not registered,
+for example one a newer version wrote, reads "You have a notification", shows
+the excerpt its record holds and has no link. The registered types are:
+
+| Type                 | Label    | Text                     | Link                                                             |
+| -------------------- | -------- | ------------------------ | ---------------------------------------------------------------- |
+| `discussion.mention` | Mentions | `<author> mentioned you` | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| `discussion.reply`   | Replies  | `<author> replied`       | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+
+Both are enabled by default, and both show the excerpt of the message. The
+intent page opens the thread named by `discussion` once per navigation and
+leaves the parameter in the address, as it does for `gate`.
+
+**Channels.** A channel is a way to reach a person outside the inbox: browser
+push, Slack or Teams, for example. A channel has an `id` (the name its delivery
+outcomes are stored under), a `label`, a `description` and `defaultSelected`:
+whether a person who has not chosen is reached on it once it is configured. No
+channel is registered yet. The inbox is not a channel: every record is in it.
+
+A channel has one of three states: `not_configured`, `configured` or `error`.
+The state is a platform setting, not part of the registry.
+
+### Notification settings
+
+The notification settings are on their own table,
+`<project>-notification-settings-<environment>`, with the partition key `pk` and
+the sort key `sk`. It has no index, no stream and no time to live.
+`lambda/shared/notification-settings.js` is the only code that reads or writes
+it.
+
+| `pk`            | `sk`       | Holds                                                                                          |
+| --------------- | ---------- | ---------------------------------------------------------------------------------------------- |
+| `platform`      | `settings` | `retentionDays`; `channels`, a map from a channel ID to `{ state }`; `updatedAt`, `updatedBy`. |
+| `user#<userId>` | `settings` | `types`, a map from a type ID to `{ enabled, channels? }`; `updatedAt`.                        |
+
+Both items carry `recordVersion` (`1`). An item of a version the code does not
+know counts as not stored and is never overwritten: a write to it fails with a
+version conflict. A further level, such as a space, gets key values of its own.
+
+**What settings decide.** Settings choose the channels a notification is
+delivered on. They never decide who receives one and they keep no record out of
+the inbox: a producer writes every record, whatever a recipient chose, and reads
+no setting of a person.
+
+**What is in force where nothing is stored.**
+
+| Setting            | In force                                                       |
+| ------------------ | -------------------------------------------------------------- |
+| Retention period   | 30 days.                                                       |
+| State of a channel | `not_configured`; so is a stored state the code does not know. |
+| A type of a person | Enabled as the type says (`defaultEnabled`).                   |
+| Channels of a type | The configured channels that say `defaultSelected`.            |
+
+A stored choice for a type or a channel that is no longer registered is ignored.
+A channel a person chose is in force only while it is configured.
+
+**Operations.**
+
+| Operation                                    | Requests                                                 | Used by              |
+| -------------------------------------------- | -------------------------------------------------------- | -------------------- |
+| `getPlatformSettings()`                      | one read                                                 | settings service     |
+| `putPlatformSettings({ retentionDays })`     | one conditional write                                    | settings service     |
+| `retentionDays()`                            | none, or one read every five minutes                     | producers            |
+| `getUserSettings(userId)`                    | two reads at the same time                               | settings service     |
+| `putUserSettings(userId, { types })`         | one read, one conditional write                          | settings service     |
+| `getDeliveryChannels({ userId, eventType })` | one read, and the platform read `retentionDays()` shares | delivery to channels |
+| `deleteUserSettings(userId)`                 | one delete                                               | deletion of a user   |
+
+- `putPlatformSettings` changes the retention period and nothing else; the
+  states of the channels stay as they are. Nothing writes a channel state yet:
+  each channel brings its own set-up when it is added.
+- `putUserSettings` replaces every choice of the person. A type or a channel
+  that is not registered, and a channel that is not configured, is refused. A
+  type that names no `channels` gets the default channels.
+- `retentionDays()` is what a producer passes to the notification store. A
+  library instance works with the platform item it read last for five minutes,
+  so a new period reaches the records written after that time, and the records
+  of one message share one read at most. A failed read is not kept: the create
+  fails, and the next one reads again.
+- `getDeliveryChannels` gives the channels a notification of one type goes to
+  for one person: none for a type that is not registered or that the person
+  switched off, otherwise the configured channels the person chose.
+- The deletion of a user and the cleanup of the access of a user that is gone
+  from the directory delete the item of that person before they record the
+  deletion.
+
+**Notification settings service.** `lambda/notification-settings`, a function of
+its own, serves the settings to the application.
+
+| Route                                 | Caller         | Answer                                                                                       |
+| ------------------------------------- | -------------- | -------------------------------------------------------------------------------------------- |
+| `GET /users/me/notification-settings` | signed-in user | `{ types, channels }`: every registered type with what is in force, every registered channel |
+| `PUT /users/me/notification-settings` | signed-in user | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                 |
+| `GET /admin/notification-settings`    | Platform Admin | `{ retentionDays, retentionLimits, channels }`                                               |
+| `PUT /admin/notification-settings`    | Platform Admin | the same, after `{ retentionDays }` was stored                                               |
+
+- **Person.** The personal routes act on the authenticated identity of the
+  request and nothing else; no part of a request names a person.
+- **Platform Admin.** The `admin` routes answer `403` to anybody who is not a
+  Platform Admin, before any table request.
+- **Errors.** A value that is not allowed gives `400` with
+  `{ error, field, reason }`; an item of an unknown record version gives `409`;
+  another method gives `405`; a failed storage request gives `500`.
+- **Logs.** A change of the platform settings logs
+  `NotificationPlatformSettingsChanged` with the administrator and the new
+  period. A failure is logged with the operation, the error code and the name of
+  its cause.
+
+The function has a role of its own with `dynamodb:GetItem`, `dynamodb:PutItem`
+and `dynamodb:UpdateItem` on the settings table only. The discussions function
+may `dynamodb:GetItem` on it, for the retention period. The user administration
+function and the access cleanup function may `dynamodb:DeleteItem` on it. Each
+receives the table name in `NOTIFICATION_SETTINGS_TABLE`.
+
+The table is new and starts empty, so a deployment needs no data migration:
+until something is stored, every answer holds the values above.
 
 ### Records of a removed member
 
@@ -1024,9 +1168,11 @@ Notifications page of the application are its only clients (see
 - **Listing.** `pageSize` is a whole number from 1 to 100, and 20 when it is
   left out. `cursor` is the cursor of the page before, passed back as it is.
 - **Entry.** A client receives `notificationId`, `eventType`, `projectId`,
-  `intentId`, `target`, `display`, `occurrenceId`, `createdAt` and `readAt`.
-  The recipient key, the delivery outcomes, the record version and the expiry
-  stay in the store.
+  `occurrenceId`, `createdAt` and `readAt`, and what the type of the record
+  says about it: `text`, and `excerpt` and `link` when there are any (see
+  [Notification types and channels](#notification-types-and-channels)). The
+  recipient key, `intentId`, `target`, `display`, the delivery outcomes, the
+  record version and the expiry stay in the store.
 - **Marking one read.** The body `{ occurrenceId }` names the occurrence the
   person saw of an entry that has one: the latest reply of a thread. The
   notification is then marked only while it still shows that occurrence. When a
@@ -1064,9 +1210,12 @@ read-only and give none. The records do not depend on who is connected.
 | mention | `createNotification`    | `discussion.mention:<discussionId>:<messageId>` | Every member of the space the message mentions, except its author.                                                     |
 | reply   | `putLatestNotification` | `discussion.reply:<discussionId>`               | Every member of the space who is not the author and is not mentioned in the message: one record per member and thread. |
 
-- The event type is `discussion.mention` or `discussion.reply`. Message IDs are
-  unique within a discussion only, so both source event IDs name the
-  discussion.
+- The event type is `discussion.mention` or `discussion.reply`, both taken from
+  the registry of notification types. Message IDs are unique within a
+  discussion only, so both source event IDs name the discussion.
+- A record is written whatever its recipient chose in the notification
+  settings. The service reads one setting: the retention period of the
+  platform, which decides when a new record expires.
 - A mention record belongs to one message and is never changed by a later
   message. The reply record of a member always shows the latest reply of the
   thread that did not mention that member; a newer reply makes it unread again.
@@ -1140,6 +1289,9 @@ without a completed pass. A failed write logs `DiscussionNotificationWriteFailed
 and a failed pass `DiscussionNotificationRecoveryFailed`. No log line of the
 service holds message text, an excerpt or a name. Without
 `NOTIFICATION_STORE_TABLE` the service puts no marker and stores no record.
+While the retention period cannot be read, or without
+`NOTIFICATION_SETTINGS_TABLE`, no record is written and the markers stay for
+the recovery pass, which fails until the period can be read.
 
 ### Permissions
 
@@ -1149,6 +1301,8 @@ on the table:
 - The discussions function writes: `dynamodb:PutItem` and `dynamodb:GetItem`,
   for create and put latest, and `dynamodb:UpdateItem`, for the display
   replacement of a redacted message. It cannot delete, query or scan the store.
+  For the retention period it may `dynamodb:GetItem` on the notification
+  settings table.
 - The notification function reads and records the read state: `dynamodb:Query`
   on the two indexes, and `dynamodb:UpdateItem` and `dynamodb:GetItem` on the
   table (see [Notification service](#notification-service)). It cannot create,

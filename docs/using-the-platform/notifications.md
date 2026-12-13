@@ -30,19 +30,15 @@ The page at `/notifications` shows the same list with the same controls, with ro
 
 Selecting an entry takes you to what it is about and marks it read.
 
-| Notification                          | Opens                                       |
-| ------------------------------------- | ------------------------------------------- |
-| A mention or a reply in a discussion  | the intent, with the discussion thread open |
-| A question that waits for your answer | the intent, at that question                |
-| A review that waits for your decision | the review page of that gate                |
-| A request to join a space             | the **Members** tab of the space settings   |
-| You were added to a space             | the space                                   |
+| Notification                         | Opens                                       |
+| ------------------------------------ | ------------------------------------------- |
+| A mention or a reply in a discussion | the intent, with the discussion thread open |
 
-Only mentions and replies are written today. The other kinds are shown and opened as above as soon as the platform starts to write them.
+Each kind of notification is registered on the platform with its name, its text and the place it leads to. Mentions and replies are the two kinds today; [Notification settings](#notification-settings) lists every registered kind.
 
 An entry of a kind this version does not know reads "You have a notification", shows the text that was stored with it, and has no link. An entry whose destination is not known has no link either. Both can still be marked read.
 
-A thread that no longer exists opens the intent and says "Discussion not found". When a request to join a space has already been decided, the Members tab says "No access request is waiting"; a person who is not an Owner of the space reads "Only Owners can see access requests".
+A thread that no longer exists opens the intent and says "Discussion not found".
 
 ## How an entry becomes read
 
@@ -56,10 +52,23 @@ Nothing makes an entry unread again by hand. There is one case where it happens 
 
 ## How long entries stay
 
-A notification stays in the list, read or unread, until it expires: 30 days after it was written. For a reply entry, the 30 days start again with each newer reply. There is no way to delete or dismiss an entry before that.
+A notification stays in the list, read or unread, until it expires. A Platform Admin sets the period in [Platform Settings](platform-settings.md#notifications): from 7 to 90 days, and 30 days unless it was changed. For a reply entry, the period starts again with each newer reply. There is no way to delete or dismiss an entry before that.
+
+A change of the period applies to the notifications written after it. An entry that already exists keeps the expiry it was written with.
+
+## Notification settings
+
+**Account settings → Notifications** lists every kind of notification the platform can write, with a short description of what it tells you about.
+
+- **The switch** of a kind says whether that kind may reach you on a delivery channel. Every kind is switched on until you change it.
+- **The channels** of a kind that is switched on are the delivery channels you want it on. Only the channels the platform has set up can be selected.
+
+No delivery channel is available yet, and the card says so. Until there is one, the switches are stored and have no visible effect.
+
+Your settings never keep a notification out of the bell: a kind that is switched off is still written, listed and counted there. They are yours alone and apply to every space. **Save notifications** stores them; a save that fails says so and keeps what you chose on screen.
 
 ## Privacy
 
-You see your own notifications only. A notification is written for the members of the space at that time. When you are removed from a space, your notifications about that space are removed as well.
+You see your own notifications and your own notification settings only. A notification is written for the members of the space at that time. When you are removed from a space, your notifications about that space are removed as well.
 
 When a message is [redacted](discussions.md#moderation-redaction), its text is taken out of the notifications about it as well, usually at once and otherwise within a few minutes. The entry stays in the list and names the author only.

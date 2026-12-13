@@ -21,25 +21,16 @@ vi.mock('@/components/discussion/MentionToasts', () => ({ MentionToasts: () => n
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { NotificationThreadOpener } from './NotificationThreadOpener';
 
-const thread = (projectId: string, intentId: string, discussionId: string) => ({
-  notificationThread: { projectId, intentId, discussionId },
-});
-
-const destinations: Record<string, { to: string; state?: unknown }> = {
-  'thread d1 of i1': { to: '/space/p1/intent/i1', state: thread('p1', 'i1', 'd1') },
-  'thread d2 of i1': { to: '/space/p1/intent/i1', state: thread('p1', 'i1', 'd2') },
-  'thread gone of i1': { to: '/space/p1/intent/i1', state: thread('p1', 'i1', 'gone') },
-  'i1 without a thread': { to: '/space/p1/intent/i1' },
-  'i1 with the thread of i2': { to: '/space/p1/intent/i1', state: thread('p1', 'i2', 'd1') },
-  'i1 with the thread of another space': {
-    to: '/space/p1/intent/i1',
-    state: thread('p9', 'i1', 'd1'),
-  },
-  'i1 with a broken thread': {
-    to: '/space/p1/intent/i1',
-    state: { notificationThread: { projectId: 'p1', intentId: 'i1', discussionId: 7 } },
-  },
-  'i1 with other state': { to: '/space/p1/intent/i1', state: 'd1' },
+// The link of a mention or reply entry: the intent, with the thread in the
+// `discussion` parameter.
+const destinations: Record<string, string> = {
+  'thread d1 of i1': '/space/p1/intent/i1?discussion=d1',
+  'thread d2 of i1': '/space/p1/intent/i1?discussion=d2',
+  'thread gone of i1': '/space/p1/intent/i1?discussion=gone',
+  'i1 without a thread': '/space/p1/intent/i1',
+  'i1 with an empty thread': '/space/p1/intent/i1?discussion=',
+  'i1 with another parameter': '/space/p1/intent/i1?gate=d1',
+  'a page without an intent': '/dashboard?discussion=d1',
 };
 
 function Shell() {
@@ -48,8 +39,8 @@ function Shell() {
   return (
     <>
       <NotificationThreadOpener />
-      {Object.entries(destinations).map(([name, { to, state }]) => (
-        <button key={name} onClick={() => navigate(to, { state })}>
+      {Object.entries(destinations).map(([name, to]) => (
+        <button key={name} onClick={() => navigate(to)}>
           {name}
         </button>
       ))}
@@ -65,9 +56,9 @@ function Shell() {
   );
 }
 
-function renderShell(path: string, state?: unknown) {
+function renderShell(path: string) {
   return render(
-    <MemoryRouter initialEntries={[{ pathname: path, state }]}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route
           element={
@@ -136,8 +127,8 @@ describe('NotificationThreadOpener', () => {
     await waitFor(() => expect(shownThread()).toBe('d1'));
   });
 
-  it('opens the thread when the page is loaded with the entry in its history state', async () => {
-    renderShell('/space/p1/intent/i1', thread('p1', 'i1', 'd2'));
+  it('opens the thread when the page is loaded at the link of the entry', async () => {
+    renderShell('/space/p1/intent/i1?discussion=d2');
 
     await waitFor(() => expect(shownThread()).toBe('d2'));
   });
@@ -171,10 +162,9 @@ describe('NotificationThreadOpener', () => {
 
   it.each([
     'i1 without a thread',
-    'i1 with the thread of i2',
-    'i1 with the thread of another space',
-    'i1 with a broken thread',
-    'i1 with other state',
+    'i1 with an empty thread',
+    'i1 with another parameter',
+    'a page without an intent',
   ])('opens nothing on %s', async (name) => {
     const user = userEvent.setup();
     renderShell('/dashboard');
@@ -189,9 +179,7 @@ describe('NotificationThreadOpener', () => {
   it('renders nothing and does nothing where no discussion provider is mounted', () => {
     expect(() =>
       render(
-        <MemoryRouter
-          initialEntries={[{ pathname: '/space/p1/intent/i1', state: thread('p1', 'i1', 'd1') }]}
-        >
+        <MemoryRouter initialEntries={['/space/p1/intent/i1?discussion=d1']}>
           <NotificationThreadOpener />
         </MemoryRouter>,
       ),

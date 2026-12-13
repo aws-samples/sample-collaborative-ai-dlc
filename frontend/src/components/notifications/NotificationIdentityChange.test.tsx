@@ -24,12 +24,11 @@ import { NotificationBell } from './NotificationBell';
 
 const OF_A = [1, 2].map((index) =>
   sampleNotification(index, {
-    display: { authorName: 'Contact of A', excerpt: 'text meant for A only' },
+    text: 'Contact of A mentioned you',
+    excerpt: 'text meant for A only',
   }),
 );
-const OF_B = [
-  sampleNotification(9, { display: { authorName: 'Contact of B', excerpt: 'text for B' } }),
-];
+const OF_B = [sampleNotification(9, { text: 'Contact of B mentioned you', excerpt: 'text for B' })];
 
 // Requests of person A stay open until `answerA`, which answers them whether
 // or not they were cancelled; requests of person B are answered at once.

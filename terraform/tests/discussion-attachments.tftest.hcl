@@ -42,6 +42,8 @@ variables {
   discussion_locks_table_arn               = "test"
   notification_store_table_name            = "test"
   notification_store_table_arn             = "arn:aws:dynamodb:us-east-1:123456789012:table/notification-store"
+  notification_settings_table_name         = "test-notification-settings-name"
+  notification_settings_table_arn          = "arn:aws:dynamodb:us-east-1:123456789012:table/notification-settings"
   discussion_read_state_table_name         = "test"
   discussion_read_state_table_arn          = "test"
   connections_table_name                   = "test"
@@ -191,6 +193,13 @@ run "discussion_notification_records_and_recovery" {
   assert {
     condition = join(",", flatten([
       for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.notification_settings_table_arn)
+    ])) == "dynamodb:GetItem"
+    error_message = "The discussions function reads the retention period from the notification settings and must not change them."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement : statement.Action
       if contains(flatten([statement.Resource]), "${var.discussion_locks_table_arn}/index/pending-notifications")
     ])) == "dynamodb:Query"
     error_message = "The recovery pass must be able to query the pending-notifications index of the locks table, and nothing more of it."
@@ -294,5 +303,48 @@ run "notification_service_reads_and_marks_read" {
   assert {
     condition     = local.notifications_environment.NOTIFICATION_STORE_TABLE == var.notification_store_table_name
     error_message = "The function that serves the notification routes must know the table of the notification store."
+  }
+}
+
+run "notification_settings_service_reads_and_writes_settings_only" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  override_module {
+    target = module.notification_settings_lambda
+    outputs = {
+      lambda_function_invoke_arn = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:notification-settings/invocations"
+      lambda_function_name       = "notification-settings"
+    }
+  }
+  plan_options {
+    target = [
+      aws_iam_role_policy.notification_settings,
+      aws_iam_role_policy.notifications,
+      module.notification_settings_lambda,
+    ]
+  }
+  assert {
+    condition = join(",", sort(flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement : statement.Action
+    ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:UpdateItem"
+    error_message = "The Notification Settings service reads and writes single items: no delete, query or scan."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
+      flatten([statement.Resource]) == [var.notification_settings_table_arn]
+    ])
+    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings table."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notifications.policy).Statement :
+      !contains(flatten([statement.Resource]), var.notification_settings_table_arn)
+    ])
+    error_message = "The notification service serves the inbox and must not reach the notification settings."
+  }
+  assert {
+    condition     = local.notification_settings_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name
+    error_message = "The function that serves the settings routes must know the notification settings table."
   }
 }

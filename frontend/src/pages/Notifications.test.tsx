@@ -39,7 +39,7 @@ describe('Notifications page', () => {
     expect(entries).toHaveLength(20);
     expect(
       within(entries[0]).getByRole('link', { name: 'Author 1 mentioned you' }),
-    ).toHaveAttribute('href', '/space/p1/intent/i1');
+    ).toHaveAttribute('href', '/space/p1/intent/i1?discussion=d1');
     expect(within(entries[0]).getByText('Payments')).toBeInTheDocument();
     expect(
       within(entries[0]).getByRole('button', { name: 'Mark as read: Author 1 mentioned you' }),

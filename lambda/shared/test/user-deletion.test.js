@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
   CognitoIdentityProviderClient,
@@ -7,6 +7,7 @@ import {
   ListUsersCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
+import { createNotificationSettings } from '../notification-settings.js';
 import { personalRecipientKey } from '../notification-store-record.js';
 import { createNotificationStore } from '../notification-store.js';
 import { createMembershipStore } from '../space-membership.js';
@@ -16,6 +17,7 @@ import { resolveSpaceMemberRoles } from '../member-role-resolver.js';
 import { generateStagePolicies, previewStageResponsibilities } from '../stage-responsibilities.js';
 import {
   cleanup as cleanupNotificationTables,
+  createNotificationSettingsTable,
   createNotificationTable,
   ddb as notificationDdb,
   getRawItem,
@@ -39,6 +41,23 @@ const user = (sub = 'target', username = 'Entra_target') => ({
 let fixture;
 let store;
 let service;
+// The notification settings are the real library on a table of its own.
+let notificationSettings;
+const repliesEnabledFor = async (userId) =>
+  (await notificationSettings.getUserSettings(userId)).types.find(
+    ({ id }) => id === 'discussion.reply',
+  ).enabled;
+const disableReplies = (userId) =>
+  notificationSettings.putUserSettings(userId, {
+    types: { 'discussion.reply': { enabled: false } },
+  });
+
+beforeAll(async () => {
+  notificationSettings = createNotificationSettings({
+    ddb: notificationDdb,
+    tableName: await createNotificationSettingsTable(),
+  });
+});
 const add = (spaceId, userId, role = 'owner') =>
   store.change({ spaceId, userId, actorId: userId, role, action: 'space-created' });
 const deleteUser = () =>
@@ -73,6 +92,7 @@ beforeEach(async () => {
     userPoolId: 'pool',
     g: { V: () => traversal },
     ddb: fixture.ddb,
+    notificationSettings,
     logger,
     wait: async () => {},
   });
@@ -229,8 +249,13 @@ describe('admin account deletion', () => {
       providerName: 'Entra',
       claimValues: ['Developers'],
     });
+    await disableReplies('target');
+    await disableReplies('other');
     mock.on(AdminDeleteUserCommand).callsFake(async () => {
       expect(await store.scanUserAccess('target', { includeRequests: true })).toEqual([]);
+      // The notification settings of the person are gone, those of others stay.
+      expect(await repliesEnabledFor('target')).toBe(true);
+      expect(await repliesEnabledFor('other')).toBe(false);
       expect(invalidation.trackers).toHaveBeenCalledTimes(2);
       expect(invalidation.sourceControl).toHaveBeenCalledTimes(2);
       return {};
@@ -520,7 +545,9 @@ describe('directory cleanup', () => {
     expect(await store.getUserDeletion('target')).toBeNull();
     expect(invalidation.trackers).not.toHaveBeenCalled();
     await expect(add('b', 'target', 'member')).resolves.toBeDefined();
+    await disableReplies('target');
     expect(await cleanup(1)).toMatchObject({ usersRemoved: 1, membershipsRemoved: 2 });
+    expect(await repliesEnabledFor('target')).toBe(true);
     expect(await store.getSsoClaims('target')).toBeNull();
     expect(await store.scanUserAccess(undefined, { includeCleanupChecks: true })).toEqual([]);
   });

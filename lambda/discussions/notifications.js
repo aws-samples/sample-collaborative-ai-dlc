@@ -1,7 +1,9 @@
 // lambda/discussions — notification records for the messages of intent
 // discussions, stored in the notification store (lambda/shared/notification-store.js).
 //
-// A saved message gives two kinds of record:
+// A saved message gives two kinds of record. Both are registered notification
+// types (lambda/shared/notification-registry.js), which say how a record reads
+// in the inbox and where it leads:
 //   mention  one record per mentioned member, for that message. It is created
 //            once and never changed by a later message.
 //   reply    one record per member and thread, which always shows the latest
@@ -17,6 +19,11 @@
 // is redacted, the text is taken out of them as well: out of its mention
 // records, and out of the reply record of every member whose record still
 // shows this message. A reply record that shows a later reply is not touched.
+//
+// A record is written whatever the recipient has chosen in their notification
+// settings: the settings choose the channels a record is delivered on, not
+// whether it is in the inbox. The one setting this module reads is the
+// retention period of the platform, which decides when a new record expires.
 //
 // Durability. Before a message is written, a marker is put in the locks table.
 // The post request writes the records after its broadcast and clears the
@@ -41,13 +48,21 @@
 import { randomUUID } from 'node:crypto';
 import { DeleteCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { DISCUSSION_MENTION_TYPE, DISCUSSION_REPLY_TYPE } from '../shared/notification-registry.js';
+import { createNotificationSettings } from '../shared/notification-settings.js';
 import { createNotificationStore } from '../shared/notification-store.js';
 import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
   NOTIFICATION_TARGET_MAX_BYTES,
   personalRecipientKey,
 } from '../shared/notification-store-record.js';
-import { ddb, query, locksTable, notificationStoreTable } from './clients.js';
+import {
+  ddb,
+  query,
+  locksTable,
+  notificationSettingsTable,
+  notificationStoreTable,
+} from './clients.js';
 import {
   MENTION_EXCERPT_LENGTH,
   NOTIFICATION_ASSIST_WAIT_SECONDS,
@@ -72,15 +87,12 @@ import { intentScope } from './scope.js';
 
 const logger = new Logger({ persistentKeys: { component: 'discussions' } });
 
-export const MENTION_EVENT_TYPE = 'discussion.mention';
-export const REPLY_EVENT_TYPE = 'discussion.reply';
-
 // Message IDs are unique within a discussion only, so both source events name
 // the discussion. A mention is one event per message; the replies of a thread
 // are one event, whose record shows the latest of them.
 export const mentionSourceEventId = (discussionId, messageId) =>
-  `${MENTION_EVENT_TYPE}:${discussionId}:${messageId}`;
-export const replySourceEventId = (discussionId) => `${REPLY_EVENT_TYPE}:${discussionId}`;
+  `${DISCUSSION_MENTION_TYPE}:${discussionId}:${messageId}`;
+export const replySourceEventId = (discussionId) => `${DISCUSSION_REPLY_TYPE}:${discussionId}`;
 
 const PENDING_PARTITION = 'discussion';
 const markerKey = (discussionId, messageId) => `notify:${discussionId}:${messageId}`;
@@ -152,11 +164,20 @@ const answerCompletedAt = (vertex, message) =>
 
 // ─── Writing the records of one message ───
 
+// The platform sets how long a record is kept. The settings library reads the
+// period for the first record and keeps it for some minutes, so the records of
+// one message share one read at most.
 let cachedStore;
 const notificationStore = () => {
   const tableName = notificationStoreTable();
-  if (cachedStore?.tableName !== tableName) {
-    cachedStore = { tableName, store: createNotificationStore({ ddb, tableName }) };
+  const settingsTableName = notificationSettingsTable();
+  if (cachedStore?.tableName !== tableName || cachedStore.settingsTableName !== settingsTableName) {
+    const settings = createNotificationSettings({ ddb, tableName: settingsTableName });
+    cachedStore = {
+      tableName,
+      settingsTableName,
+      store: createNotificationStore({ ddb, tableName, retentionDays: settings.retentionDays }),
+    };
   }
   return cachedStore.store;
 };
@@ -248,13 +269,13 @@ const recordMessageNotifications = async (ids, { projectId, discussion, deadline
           ...content,
           recipientKey: personalRecipientKey(userId),
           sourceEventId: mentionSourceEventId(discussionId, messageId),
-          eventType: MENTION_EVENT_TYPE,
+          eventType: DISCUSSION_MENTION_TYPE,
         })
       : store.putLatestNotification({
           ...content,
           recipientKey: personalRecipientKey(userId),
           sourceEventId: replySourceEventId(discussionId),
-          eventType: REPLY_EVENT_TYPE,
+          eventType: DISCUSSION_REPLY_TYPE,
           occurredAt,
           occurrenceId: messageId,
         });
@@ -481,6 +502,9 @@ export const recoverPendingNotifications = async ({ timeBudgetMs }) => {
   const summary = { due: 0, cleared: 0, rearmed: 0 };
   if (!notificationStoreTable()) {
     throw new Error('NOTIFICATION_STORE_TABLE is not configured');
+  }
+  if (!notificationSettingsTable()) {
+    throw new Error('NOTIFICATION_SETTINGS_TABLE is not configured');
   }
   let ExclusiveStartKey;
   do {

@@ -55,12 +55,16 @@ export const readUserDirectory = async (cognito, userPoolId, Filter) => {
   return users;
 };
 
+// `notificationSettings` is the notification settings library
+// (notification-settings.js): what a person chose for their notifications is
+// removed with their access.
 export const createUserDeletionService = ({
   store,
   cognito,
   userPoolId,
   g,
   ddb,
+  notificationSettings,
   logger,
   wait = sleep,
 }) => {
@@ -190,6 +194,7 @@ export const createUserDeletionService = ({
       if (await store.withdrawRequest(request.pk.slice('SPACE#'.length), userId)) requestsRemoved++;
     }
     if (requests.length) logger.info('User access requests removed', { userId, requestsRemoved });
+    await notificationSettings.deleteUserSettings(userId);
     await store.recordUserDeletion({
       userId,
       actorId,
