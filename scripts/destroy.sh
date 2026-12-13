@@ -44,9 +44,17 @@ fi
 # set without attempting to reproduce Terraform's argument parser.
 unset TF_CLI_ARGS_console TF_CLI_ARGS_plan TF_CLI_ARGS_destroy
 
+# The state backup is checked with node before anything is destroyed.
+if ! command -v node >/dev/null 2>&1; then
+    echo "Error: node is required to check the state backup; nothing was destroyed." >&2
+    exit 1
+fi
+
 TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/aidlc-destroy.XXXXXX")"
 cleanup() {
     rm -rf "$TEMP_DIR"
+    # An interrupted pull must not leave part of the state, and its secrets, behind.
+    [[ -z "${BACKUP_FILE:-}" ]] || rm -f "$BACKUP_FILE.partial"
 }
 trap cleanup EXIT
 
@@ -95,10 +103,30 @@ if [[ "${AIDLC_SKIP_NPM_CI:-0}" != "1" ]]; then
     (cd "$SCRIPT_DIR/.." && npm ci --ignore-scripts)
 fi
 
+# The copy is the only undo of a destroy, so it is kept whatever the state
+# bucket's versioning, and the destroy does not start without a complete one:
+# a failed or cut-off pull leaves no file under the backup's name.
 mkdir -p "$BACKUP_DIR"
 BACKUP_FILE="$BACKUP_DIR/terraform-${ENVIRONMENT}-pre-destroy-$(date -u +%Y%m%dT%H%M%SZ).tfstate"
-terraform -chdir="$TF_DIR" state pull > "$BACKUP_FILE"
-chmod 600 "$BACKUP_FILE"
+if ! terraform -chdir="$TF_DIR" state pull > "$BACKUP_FILE.partial"; then
+    rm -f "$BACKUP_FILE.partial"
+    echo "Error: terraform state pull failed; nothing was destroyed." >&2
+    exit 1
+fi
+if ! node -e '
+  let state;
+  try { state = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); } catch {}
+  const valid = state?.version === 4 && typeof state.lineage === "string" &&
+    state.lineage !== "" && Number.isInteger(state.serial) && state.serial >= 0 &&
+    Array.isArray(state.resources);
+  process.exit(valid ? 0 : 1);
+' "$BACKUP_FILE.partial"; then
+    rm -f "$BACKUP_FILE.partial"
+    echo "Error: terraform state pull returned an empty or incomplete state; nothing was destroyed." >&2
+    exit 1
+fi
+chmod 600 "$BACKUP_FILE.partial"
+mv "$BACKUP_FILE.partial" "$BACKUP_FILE"
 echo "Terraform state backup: $BACKUP_FILE"
 
 echo "Disabling deletion protection for the confirmed teardown"

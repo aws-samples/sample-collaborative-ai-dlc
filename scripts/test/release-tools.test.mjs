@@ -1723,7 +1723,7 @@ test('standalone destroy supports custom local environments and backs up state',
 printf '%s\\n' "$*" >> "$TERRAFORM_LOG"
 case "$*" in
   *" console "*) printf 'false\\n' ;;
-  *" state pull"*) printf '{"version":4}\\n' ;;
+  *" state pull"*) printf '%s\\n' '{"version":4,"serial":3,"lineage":"test-lineage","resources":[]}' ;;
   *" state list"*)
     printf '%s\\n' \\
       module.neptune.aws_neptune_cluster.main \\
@@ -1805,7 +1805,7 @@ test('standalone destroy disables user pool protection when the pool is in state
 printf '%s\\n' "$*" >> "$TERRAFORM_LOG"
 case "$*" in
   *" console "*) printf 'false\\n' ;;
-  *" state pull"*) printf '{"version":4}\\n' ;;
+  *" state pull"*) printf '%s\\n' '{"version":4,"serial":3,"lineage":"test-lineage","resources":[]}' ;;
   *" state list"*)
     printf '%s\\n' \\
       module.auth.aws_cognito_user_pool.main \\
@@ -2058,7 +2058,7 @@ test('standalone destroy skips protection targets already removed from state', (
 printf '%s\\n' "$*" >> "$TERRAFORM_LOG"
 case "$*" in
   *" console "*) printf 'false\\n' ;;
-  *" state pull"*) printf '{"version":4}\\n' ;;
+  *" state pull"*) printf '%s\\n' '{"version":4,"serial":3,"lineage":"test-lineage","resources":[]}' ;;
   *" state list"*) printf 'module.dynamodb.aws_dynamodb_table.notifications\\n' ;;
   *" plan "*)
     for arg in "$@"; do
@@ -2101,6 +2101,95 @@ exit 0
   assert.match(commands, / destroy /);
 });
 
+// A standalone destroy of local-test whose fake terraform pulls the state the
+// way FAKE_STATE_PULL says. Returns the paths and the env for destroy.sh.
+const destroyBackupFixture = (pull) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-destroy-backup-'));
+  const bin = join(dir, 'bin');
+  const config = join(dir, 'config/environments');
+  const backups = join(dir, 'backups');
+  const terraformLog = join(dir, 'terraform.log');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(config, { recursive: true });
+  writeFileSync(join(config, 'local-test.tfvars'), 'environment = "local-test"\n');
+  writeFileSync(join(config, 'local-test.s3.tfbackend'), 'bucket = "local-test-state"\n');
+  writeFileSync(
+    join(bin, 'terraform'),
+    `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$TERRAFORM_LOG"
+case "$*" in
+  *" console "*) printf 'false\\n' ;;
+  *" state pull"*)
+    case "$FAKE_STATE_PULL" in
+      truncated) printf '{"version":4,"partial'; exit 1 ;;
+      interrupted) printf '{"version":4,"lineage":"secret-part'; kill -TERM "$PPID"; exit 0 ;;
+      *) printf '{}\\n' ;;
+    esac
+    ;;
+esac
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  const env = {
+    PATH: `${bin}:${process.env.PATH}`,
+    AIDLC_CONFIG_DIR: join(dir, 'config'),
+    AIDLC_BACKUP_DIR: backups,
+    TERRAFORM_LOG: terraformLog,
+    FAKE_STATE_PULL: pull,
+    // destroy.sh runs npm ci in the checkout first; keep the installed dependencies.
+    AIDLC_SKIP_NPM_CI: '1',
+  };
+  return { bin, backups, terraformLog, env };
+};
+
+// PATH without any directory that holds node, so `command -v node` fails.
+const pathWithoutNode = (bin) =>
+  [bin, ...process.env.PATH.split(':').filter((d) => d && !existsSync(join(d, 'node')))].join(':');
+
+test('standalone destroy changes nothing when the state backup is incomplete', () => {
+  for (const [pull, message] of [
+    ['truncated', /terraform state pull failed; nothing was destroyed/],
+    ['empty-object', /returned an empty or incomplete state; nothing was destroyed/],
+  ]) {
+    const { backups, terraformLog, env } = destroyBackupFixture(pull);
+
+    const destroyed = run('bash', [destroyTerraform, 'local-test', '--yes'], { env });
+
+    assert.equal(destroyed.status, 1, `${pull}: ${destroyed.stdout}`);
+    assert.match(destroyed.stderr, message);
+    assert.deepEqual(readdirSync(backups), [], pull);
+    const commands = readFileSync(terraformLog, 'utf8');
+    assert.doesNotMatch(commands, /(^|\s)(state list|plan|apply|destroy)(\s|$)/m, pull);
+  }
+});
+
+test('standalone destroy removes the partial state copy when it is interrupted', () => {
+  const { backups, terraformLog, env } = destroyBackupFixture('interrupted');
+
+  const destroyed = run('bash', [destroyTerraform, 'local-test', '--yes'], { env });
+
+  assert.equal(destroyed.signal, 'SIGTERM', destroyed.stderr);
+  assert.deepEqual(readdirSync(backups), []);
+  const commands = readFileSync(terraformLog, 'utf8');
+  assert.doesNotMatch(commands, /(^|\s)(state list|plan|apply|destroy)(\s|$)/m);
+});
+
+test('standalone destroy needs node before it changes anything', () => {
+  const { bin, terraformLog, env } = destroyBackupFixture('complete');
+
+  const destroyed = run('bash', [destroyTerraform, 'local-test', '--yes'], {
+    env: { ...env, PATH: pathWithoutNode(bin) },
+  });
+
+  assert.equal(destroyed.status, 1, destroyed.stdout);
+  assert.match(
+    destroyed.stderr,
+    /node is required to check the state backup; nothing was destroyed/,
+  );
+  assert.equal(existsSync(terraformLog), false);
+});
+
 test('managed destroy refuses production before command or AWS preflight', () => {
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-managed-destroy-prod-'));
   const configRoot = join(dir, 'config/collaborative-ai-dlc');
@@ -2120,6 +2209,33 @@ test('managed destroy refuses production before command or AWS preflight', () =>
   assert.equal(destroyed.status, 1);
   assert.match(destroyed.stderr, /Refusing automated destruction of a production environment/);
   assert.doesNotMatch(destroyed.stderr, /Missing required command/);
+});
+
+test('managed destroy needs node before it changes anything', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-managed-destroy-node-'));
+  const bin = join(dir, 'bin');
+  const configRoot = join(dir, 'config/collaborative-ai-dlc');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(configRoot, { recursive: true });
+  writeFileSync(join(bin, 'terraform'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+  // npm is also required; keep it so that only node is missing.
+  writeFileSync(join(bin, 'npm'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+  writeFileSync(
+    join(configRoot, 'install.conf'),
+    'AIDLC_ENVIRONMENT=dev\nAIDLC_REGION=us-east-1\n',
+  );
+
+  const destroyed = run('bash', [installer, 'destroy', '--yes'], {
+    env: {
+      PATH: pathWithoutNode(bin),
+      AIDLC_TEST_MODE: '',
+      XDG_CONFIG_HOME: join(dir, 'config'),
+      XDG_DATA_HOME: join(dir, 'data'),
+    },
+  });
+
+  assert.equal(destroyed.status, 1, destroyed.stdout);
+  assert.equal(destroyed.stderr, 'Missing required command: node\n');
 });
 
 test('installer lists prereleases by default in SemVer order', () => {
@@ -2510,10 +2626,17 @@ const mockedCommandEnv = (dir, repository) => {
   writeFileSync(
     join(bin, 'terraform'),
     `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "\${AIDLC_TERRAFORM_LOG:-/dev/null}"
 case "$*" in
   "version -json") printf '{"terraform_version":"%s"}\\n' "\${AIDLC_FAKE_TERRAFORM_VERSION:-1.14.0}" ;;
   *" show -json "*) printf '{"resource_changes":[]}\\n' ;;
-  *" state pull"*) printf '{}\\n' ;;
+  *" state pull"*)
+    case "\${AIDLC_FAKE_STATE_PULL:-}" in
+      truncated) printf '{"version":4,"partial'; exit 1 ;;
+      empty-object) printf '{}\\n' ;;
+      *) printf '%s\\n' '{"version":4,"serial":3,"lineage":"test-lineage","resources":[]}' ;;
+    esac
+    ;;
   *" output -raw application_url"*) printf 'https://example.invalid\\n' ;;
   *" output -raw user_pool_id"*) printf 'eu-central-1_pool-1\\n' ;;
   *" output -raw aws_region"*) printf 'eu-central-1\\n' ;;
@@ -2712,6 +2835,42 @@ test('installer creates permanent administrators with v1 and v2 roles', () => {
   assert.equal(ambientOverride.status, 0, ambientOverride.stderr);
   upgradeAws = readFileSync(upgradeEnv.AIDLC_AWS_LOG, 'utf8');
   assert.match(upgradeAws, /--region eu-central-1/);
+});
+
+// An installed v1.1.0 with empty command logs, ready for an update to v2.0.0.
+const installedForStateBackup = () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-state-backup-'));
+  const env = {
+    ...mockedCommandEnv(dir, repository),
+    AIDLC_TERRAFORM_LOG: join(dir, 'terraform.log'),
+  };
+  const installed = run('bash', [installer, 'install', '--version', '1.1.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  writeFileSync(env.AIDLC_AWS_LOG, '');
+  writeFileSync(env.AIDLC_TERRAFORM_LOG, '');
+  return { env, backups: join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/backups') };
+};
+
+const stateUpdate = (env, extra = {}, args = ['--version', '2.0.0']) =>
+  run('bash', [installer, 'update', ...args], { env: { ...env, ...extra } });
+
+test('managed update stops before the plan when the local state copy is incomplete', () => {
+  for (const [pull, message] of [
+    ['truncated', /terraform state pull failed; no state backup was written/],
+    ['empty-object', /returned an empty or incomplete state; no state backup was written/],
+  ]) {
+    const { env, backups } = installedForStateBackup();
+    const current = join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current');
+    const before = readlinkSync(current);
+    const updated = stateUpdate(env, { AIDLC_FAKE_STATE_PULL: pull });
+
+    assert.notEqual(updated.status, 0, `${pull}: ${updated.stdout}`);
+    assert.match(updated.stderr, message);
+    assert.deepEqual(readdirSync(backups), [], pull);
+    assert.doesNotMatch(updated.stdout, /^Phase plan/m);
+    assert.equal(readlinkSync(current), before);
+  }
 });
 
 const tfvarsOf = (env, environment = 'dev') =>
