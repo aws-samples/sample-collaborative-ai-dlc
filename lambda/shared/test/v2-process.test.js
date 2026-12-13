@@ -3659,6 +3659,101 @@ describe('createProcessStore — native workspace record', () => {
     expect(await stored('e-twice')).toEqual(first);
   });
 
+  // The launch in which the runtime read the row before it set the workspace
+  // up. Start names a new one on the row with every launch.
+  describe('for a launch', () => {
+    const LAUNCH = 'intent-e-checkouts-0123456789abcdef';
+    const NEXT_LAUNCH = 'intent-e-checkouts-fedcba9876543210';
+    const createdIn = async (executionId, durableExecutionName) => {
+      await store.createExecution(native(executionId));
+      if (durableExecutionName !== undefined) {
+        await store.updateExecution({ executionId, durableExecutionName });
+      }
+      return stored(executionId);
+    };
+
+    it('records the checkouts while the row names that launch', async () => {
+      const before = await createdIn('e-checkouts-launch', LAUNCH);
+      time = LATER;
+      const row = await store.recordNativeWorkspace({
+        executionId: 'e-checkouts-launch',
+        repos: REPOS,
+        ifDurableExecutionName: LAUNCH,
+      });
+      expect(row).toEqual({
+        ...before,
+        updatedAt: LATER,
+        nativeWorkspace: { repos: REPOS, preparedAt: LATER },
+      });
+      expect(await stored('e-checkouts-launch')).toEqual(row);
+    });
+
+    it.each([
+      ['names another launch', NEXT_LAUNCH],
+      ['names none', undefined],
+      ['names a launch of null', null],
+    ])('refuses them on a row that %s, and leaves the row alone', async (_label, named) => {
+      const executionId = `e-checkouts-not-${named ?? String(named)}`;
+      const before = await createdIn(executionId, named);
+      time = LATER;
+      await expect(
+        store.recordNativeWorkspace({
+          executionId,
+          repos: REPOS,
+          ifDurableExecutionName: LAUNCH,
+        }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      const after = await stored(executionId);
+      expect(after).toEqual(before);
+      expect(after).not.toHaveProperty('nativeWorkspace');
+    });
+
+    it('still refuses a second record in the same launch', async () => {
+      await createdIn('e-checkouts-launch-twice', LAUNCH);
+      const record = () =>
+        store.recordNativeWorkspace({
+          executionId: 'e-checkouts-launch-twice',
+          repos: REPOS,
+          ifDurableExecutionName: LAUNCH,
+        });
+      const first = await record();
+      time = LATER;
+      await expect(record()).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      expect(await stored('e-checkouts-launch-twice')).toEqual(first);
+    });
+
+    it('asks for no launch of a caller that names none, as a runtime from before', async () => {
+      const before = await createdIn('e-checkouts-no-launch', NEXT_LAUNCH);
+      ddb.send.mockClear();
+      const row = await store.recordNativeWorkspace({
+        executionId: 'e-checkouts-no-launch',
+        repos: REPOS,
+      });
+      expect(row).toEqual({ ...before, nativeWorkspace: { repos: REPOS, preparedAt: PREPARED } });
+      const [write] = ddb.send.mock.calls.map(([command]) => command.input);
+      expect(write.ConditionExpression).toBe(
+        'attribute_exists(pk) AND #engine = :native AND attribute_not_exists(nativeWorkspace)',
+      );
+      expect(write.ExpressionAttributeValues).not.toHaveProperty(':launch');
+    });
+
+    it.each([
+      ['an empty launch', ''],
+      ['a launch of null', null],
+      ['a launch that is no string', 7],
+    ])('throws on %s before any write', async (_label, ifDurableExecutionName) => {
+      ddb.send.mockClear();
+      await expect(
+        store.recordNativeWorkspace({
+          executionId: 'e-checkouts-invalid',
+          repos: REPOS,
+          ifDurableExecutionName,
+        }),
+      ).rejects.toThrow('ifDurableExecutionName must be a non-empty string or absent');
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
+  });
+
   it('refuses a platform execution and writes nothing', async () => {
     await store.createExecution(execution('e-platform'));
     const before = await stored('e-platform');
@@ -6140,6 +6235,71 @@ describe('createProcessStore — native workspace record', () => {
         expect(await stored(executionId)).toEqual(row);
       },
     );
+
+    // A job of the run before can still be setting the workspace up when the
+    // intent is started over: its loop died, or its dispatch was never
+    // answered. It read the row in the launch before. Its record is refused on
+    // the row of the start over, so the run that follows finds no record,
+    // empties the workspace and sets it up itself. The record of that run
+    // names the launch of the start over, and lands.
+    describe('beside the checkouts of a job that read the row in the launch before', () => {
+      const late = (executionId) =>
+        store.recordNativeWorkspace({ executionId, repos: REPOS, ifDurableExecutionName: FIRST });
+      const NEW_REPOS = [{ repo: 'acme/api', startCommit: SHA256 }];
+
+      it.each(ENDED)(
+        'refuses them on the row of %s that was started over, and takes those of the run that follows',
+        async (_label, status) => {
+          const executionId = `e-over-late-checkouts-${status.toLowerCase()}`;
+          // The run before ended before it recorded its checkouts.
+          await ended(executionId, status, { records: 0 });
+          const launched = await startOver(executionId, status, { nativeMethodology: NOW });
+          time = LATER;
+
+          await expect(late(executionId)).rejects.toMatchObject(CONDITION_FAILED);
+
+          expect(await stored(executionId)).toEqual(launched);
+          expectRecordsOff(launched);
+
+          const row = await store.recordNativeWorkspace({
+            executionId,
+            repos: NEW_REPOS,
+            ifDurableExecutionName: SECOND,
+          });
+          expect(row).toEqual({
+            ...launched,
+            updatedAt: LATER,
+            nativeWorkspace: { repos: NEW_REPOS, preparedAt: LATER },
+          });
+          expect(await stored(executionId)).toEqual(row);
+        },
+      );
+
+      // A hand-off that failed puts the launch of before back on the row,
+      // with no record of the checkouts, as the request read it.
+      it('takes the checkouts of that job again once the start over was rolled back, and none of the run that was taken back', async () => {
+        const executionId = 'e-over-late-checkouts-rollback';
+        const { before } = await ended(executionId, 'FAILED', { records: 0 });
+        await startOver(executionId, 'FAILED', { nativeMethodology: NOW });
+        await expect(late(executionId)).rejects.toMatchObject(CONDITION_FAILED);
+        const restored = await putBack(before, { nativeMethodology: before.nativeMethodology });
+        expect(restored).toMatchObject({ status: 'FAILED', durableExecutionName: FIRST });
+        expectRecordsOff(restored);
+        time = LATER;
+
+        await expect(
+          store.recordNativeWorkspace({
+            executionId,
+            repos: NEW_REPOS,
+            ifDurableExecutionName: SECOND,
+          }),
+        ).rejects.toMatchObject(CONDITION_FAILED);
+        const row = await late(executionId);
+
+        expect(row.nativeWorkspace).toEqual({ repos: REPOS, preparedAt: LATER });
+        expect(await stored(executionId)).toEqual(row);
+      });
+    });
   });
 
   // A launch clears `orchestratorStartedAt` and the claim of a run sets it, so
