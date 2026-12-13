@@ -135,6 +135,15 @@ for protected-resource destruction, and applies that plan without an interactive
 prompt. The frontend script uses the resulting Terraform outputs to build and
 publish the frontend.
 
+The Terraform script does not print the list of outputs that `terraform apply`
+shows, so the internal endpoints and resource IDs in it stay out of the public
+log. The log keeps the apply progress, the deployed code check, one line per
+frontend upload step, the CloudFront invalidation ID and the deployment
+summary. The summary also prints
+the SSO endpoints and, when DNS is managed outside Terraform, the CloudFront
+target of the records to create. The workflow masks the configured domains,
+the certificate ARNs and the account ID, not these values.
+
 Terraform builds every Lambda package while it plans. For each Lambda
 workspace, `terraform/modules/lambda-package` runs
 `scripts/package-lambda.mjs`, which empties the workspace's `.build` folder,

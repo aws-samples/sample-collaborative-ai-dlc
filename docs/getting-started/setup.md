@@ -75,7 +75,9 @@ The installer selects the newest available release, which may be a preview relea
 
 Follow the installer's prompts. When it asks for your administrator password, type it and press **Enter**. The characters do not appear as you type, and the installer does not save the password. It passes the password to the AWS CLI on standard input, so it does not appear in the process list. For unattended runs, set `AIDLC_ADMIN_PASSWORD` instead. The installer stops exporting it at startup, so the commands it runs (Terraform, npm and the frontend build) do not inherit it. The installer's own starting environment still holds the variable while it runs, so on a shared host prefer the prompt. Set the variable from a secret store, a masked CI secret or `read -rs AIDLC_ADMIN_PASSWORD && export AIDLC_ADMIN_PASSWORD`, not inline on the command line, where it lands in your shell history. The installer cannot clear it from the shell or CI step that called it, so unset it there when the installer finishes. If you turned on AWS CLI command history (`cli_history = enabled`), the AWS CLI also records the password in its history database.
 
-When installation finishes, open the **Application URL** printed in the terminal. Sign in with the administrator email and password you supplied.
+When installation finishes, open the **Application URL**, the first line of the summary printed in the terminal. Sign in with the administrator email and password you supplied.
+
+The summary lists only what you need after an installation: the URL, the release, the authentication settings, the SSO endpoints to register with your identity provider and, when Lambdas reach the internet through NAT gateways, the NAT addresses to allowlist. To see every Terraform output, run the `terraform -chdir=<folder>/terraform output` command printed after the infrastructure step. `bash /tmp/aidlc-install.sh status` prints these values again, with the release folder on its `Checkout:` line.
 
 You can now [add users](#users-and-access) and [connect your Git and issue-tracking providers](#configure-provider-oauth-apps). The web application is already deployed; [frontend setup](#set-up-the-frontend) covers branding and local development.
 
@@ -196,6 +198,8 @@ Edit `terraform/environments/dev.tfvars`: set `aws_region` to the same Region yo
 ```
 
 The deployment takes 15-30 minutes. Neptune DB cluster creation takes the longest.
+
+`deploy-terraform.sh` ends with a short summary that starts with the **Application URL**. It does not print the list of Terraform outputs that `terraform apply` shows; run `terraform -chdir=terraform output` to see them all.
 
 Unlike the managed installer, nothing here rewrites `dev.tfvars` for you — it is yours to edit, and the scripts only read it.
 
@@ -348,7 +352,7 @@ Because these are inlined at build time, changing the domain always requires a r
 ./scripts/deploy-frontend.sh dev
 ```
 
-This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache.
+This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache. It prints one line per upload step and one with the invalidation ID; upload errors still print.
 
 #### Branding
 
@@ -1112,7 +1116,7 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 | `"public-egress"` | Also routes OAuth connectors, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
 | `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                |
 
-Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment: one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
+Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment (the `NAT egress IPs` line of the summary and of `install.sh status`): one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
 
 #### `vpc_block_public_access_exclusion`
 
