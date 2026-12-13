@@ -65,6 +65,19 @@ const latest = (fields = {}) =>
     ...fields,
   });
 
+// The characters a message of the queue may hold: those of XML 1.0.
+const queueTakes = (character) => {
+  const code = character.codePointAt(0);
+  return (
+    code === 0x9 ||
+    code === 0xa ||
+    code === 0xd ||
+    (code >= 0x20 && code <= 0xd7ff) ||
+    (code >= 0xe000 && code <= 0xfffd) ||
+    code >= 0x10000
+  );
+};
+
 const rejectionOf = async (promise) => {
   try {
     await promise;
@@ -109,6 +122,24 @@ describe('publishing notification requests', () => {
         recipients: ['sub-grace'],
       },
     ]);
+  });
+
+  // The queue rejects a message that holds a character outside XML 1.0
+  // (InvalidMessageContents). U+FFFE and U+FFFF are the two that a message
+  // text can hold and JSON.stringify does not escape.
+  it('sends a body the queue takes for text with U+FFFE or U+FFFF, and the same text is read back', async () => {
+    const { publisher, sends, messages } = setup();
+    const display = { authorName: 'Ada\uFFFE Lovelace', excerpt: 'before \uFFFF after \u0001' };
+
+    await publisher.publish([once({ display }), latest({ display })]);
+
+    const bodies = sends.flatMap(({ Entries }) => Entries.map(({ MessageBody }) => MessageBody));
+    expect(bodies).toHaveLength(2);
+    for (const body of bodies) {
+      expect([...body].filter((character) => !queueTakes(character))).toEqual([]);
+      expect(body).toContain('before \\uffff after');
+    }
+    expect(messages().map((message) => message.display)).toEqual([display, display]);
   });
 
   it('sends a display replacement with its action and nothing but the source event, the display content and the occurrence', async () => {

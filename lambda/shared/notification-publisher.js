@@ -33,6 +33,18 @@ export class NotificationPublishError extends Error {
   }
 }
 
+// The body of a queue message. The queue takes the characters of XML 1.0
+// only, and rejects a message that holds another one. JSON.stringify writes
+// the control characters and the halves of a broken pair as escapes; it leaves
+// U+FFFE and U+FFFF as they are, which a message text can hold. They are
+// written as escapes here, and JSON.parse reads them back as the same
+// characters.
+const bodyOf = (message) =>
+  JSON.stringify(message).replace(
+    /[\uFFFE\uFFFF]/g,
+    (character) => `\\u${character.charCodeAt(0).toString(16)}`,
+  );
+
 const batchesOf = (bodies) => {
   const batches = [];
   let batch = [];
@@ -69,7 +81,7 @@ export const createNotificationPublisher = (options = {}) => {
   const publish = async (requests) => {
     const bodies = requests
       .flatMap((request) => buildNotificationMessages(request, { types }))
-      .map((message) => JSON.stringify(message));
+      .map(bodyOf);
     let failed = 0;
     let cause;
     for (const batch of batchesOf(bodies)) {
