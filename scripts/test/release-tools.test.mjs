@@ -2339,7 +2339,7 @@ const managedEnv = (dir, repository) => {
   );
   writeFileSync(
     join(config, 'collaborative-ai-dlc/terraform/environments/dev.s3.tfbackend'),
-    'bucket = "test"\n',
+    'bucket = "test-state"\nkey    = "terraform.tfstate"\nregion = "eu-central-1"\n',
   );
   return {
     XDG_DATA_HOME: data,
@@ -2666,6 +2666,17 @@ case "$*" in
     exit 0
     ;;
   *"route53 get-hosted-zone"*) printf '%s\\n' "\${AIDLC_FAKE_ZONE_NAME:-example.com.}"; exit 0 ;;
+  *"s3api get-bucket-versioning"*)
+    [[ -n "\${AIDLC_FAKE_STATE_VERSIONING_DENIED:-}" ]] && { echo 'An error occurred (AccessDenied) when calling the GetBucketVersioning operation: User: test-caller is not authorized to perform: s3:GetBucketVersioning' >&2; exit 254; }
+    printf '%s\\n' "\${AIDLC_FAKE_STATE_VERSIONING-Enabled}"
+    exit 0
+    ;;
+  *"s3api head-object"*)
+    [[ -n "\${AIDLC_FAKE_HEAD_OBJECT_DENIED:-}" ]] && { echo 'An error occurred (403) when calling the HeadObject operation: Forbidden' >&2; exit 254; }
+    [[ -n "\${AIDLC_FAKE_HEAD_OBJECT_NO_VERSION:-}" ]] && { printf '{"ETag":"etag-1"}\\n'; exit 0; }
+    printf '{"VersionId":"state-version-1","ETag":"etag-1","ContentLength":123,"LastModified":"2026-12-13T00:00:00+00:00"}\\n'
+    exit 0
+    ;;
   *"cloudfront list-distributions"*)
     [[ -n "\${AIDLC_FAKE_NO_DISTRIBUTIONS:-}" ]] && exit 0
     printf '{"DistributionList":{"Items":%s}}\\n' "\${AIDLC_FAKE_DISTRIBUTIONS:-[]}"
@@ -2855,6 +2866,124 @@ const installedForStateBackup = () => {
 const stateUpdate = (env, extra = {}, args = ['--version', '2.0.0']) =>
   run('bash', [installer, 'update', ...args], { env: { ...env, ...extra } });
 
+test('managed update records the state object version without a second terraform init', () => {
+  const { env, backups } = installedForStateBackup();
+  const updated = stateUpdate(env);
+
+  assert.equal(updated.status, 0, updated.stderr);
+  const terraform = readFileSync(env.AIDLC_TERRAFORM_LOG, 'utf8');
+  assert.doesNotMatch(terraform, /(^|\s)init(\s|$)/m);
+  assert.doesNotMatch(terraform, /state pull/);
+  const aws = readFileSync(env.AIDLC_AWS_LOG, 'utf8');
+  assert.match(aws, /s3api get-bucket-versioning --bucket test-state --region eu-central-1/);
+  assert.match(
+    aws,
+    /s3api head-object --bucket test-state --key terraform\.tfstate --region eu-central-1/,
+  );
+
+  const files = readdirSync(backups);
+  assert.equal(files.length, 1, files.join(', '));
+  assert.match(files[0], /^terraform-\d{8}T\d{6}Z\.json$/);
+  const record = join(backups, files[0]);
+  assert.equal(statSync(record).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), {
+    bucket: 'test-state',
+    key: 'terraform.tfstate',
+    region: 'eu-central-1',
+    versionId: 'state-version-1',
+    eTag: 'etag-1',
+    contentLength: 123,
+    lastModified: '2026-12-13T00:00:00+00:00',
+  });
+  assert.match(
+    updated.stdout,
+    /aws s3api get-object --bucket test-state --key terraform\.tfstate --region eu-central-1 --version-id state-version-1/,
+  );
+  assert.match(updated.stdout, /^Phase state backup took/m);
+});
+
+test('managed update keeps a validated local state copy when no state version can be recorded', () => {
+  for (const [versioning, extra] of [
+    ['Suspended', {}],
+    ['None', {}],
+    ['Enabled', { AIDLC_FAKE_HEAD_OBJECT_DENIED: '1' }],
+    ['Enabled', { AIDLC_FAKE_HEAD_OBJECT_NO_VERSION: '1' }],
+  ]) {
+    const { env, backups } = installedForStateBackup();
+    const updated = stateUpdate(env, { AIDLC_FAKE_STATE_VERSIONING: versioning, ...extra });
+
+    assert.equal(updated.status, 0, updated.stderr);
+    assert.match(
+      updated.stderr,
+      new RegExp(`bucket versioning: ${versioning}\\); saving a local copy instead`),
+    );
+    const terraform = readFileSync(env.AIDLC_TERRAFORM_LOG, 'utf8');
+    assert.match(terraform, /init -reconfigure/);
+    assert.match(terraform, /state pull/);
+    assert.equal(
+      /head-object/.test(readFileSync(env.AIDLC_AWS_LOG, 'utf8')),
+      versioning === 'Enabled',
+    );
+    const files = readdirSync(backups);
+    assert.equal(files.length, 1, files.join(', '));
+    assert.match(files[0], /^terraform-\d{8}T\d{6}Z\.tfstate$/);
+    const copy = join(backups, files[0]);
+    assert.equal(statSync(copy).mode & 0o777, 0o600);
+    assert.equal(JSON.parse(readFileSync(copy, 'utf8')).lineage, 'test-lineage');
+    assert.match(updated.stdout, new RegExp(`Terraform state backup: .*${files[0]}`));
+  }
+});
+
+const stateBackendFile = (env) =>
+  join(env.XDG_CONFIG_HOME, 'collaborative-ai-dlc/terraform/environments/dev.s3.tfbackend');
+
+test('managed update keeps a local state copy without calling AWS when the backend has no key', () => {
+  const { env, backups } = installedForStateBackup();
+  writeFileSync(stateBackendFile(env), 'bucket = "test-state"\n');
+
+  const updated = stateUpdate(env);
+
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.match(
+    updated.stderr,
+    /s3:\/\/test-state\/\? \(bucket versioning: unknown\); saving a local copy instead/,
+  );
+  assert.doesNotMatch(readFileSync(env.AIDLC_AWS_LOG, 'utf8'), /s3api/);
+  assert.match(readdirSync(backups).join(','), /^terraform-\d{8}T\d{6}Z\.tfstate$/);
+});
+
+test('managed update says why the bucket versioning could not be read, without the caller', () => {
+  const { env, backups } = installedForStateBackup();
+
+  const updated = stateUpdate(env, { AIDLC_FAKE_STATE_VERSIONING_DENIED: '1' });
+
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.match(
+    updated.stderr,
+    /bucket versioning: unknown: An error occurred \(AccessDenied\) when calling the GetBucketVersioning operation\); saving a local copy instead/,
+  );
+  assert.doesNotMatch(updated.stderr, /test-caller/);
+  assert.match(readdirSync(backups).join(','), /^terraform-\d{8}T\d{6}Z\.tfstate$/);
+});
+
+test('managed update prints a restore command that pastes safely', () => {
+  const { env } = installedForStateBackup();
+  writeFileSync(
+    stateBackendFile(env),
+    'bucket = "test-state"\nkey    = "dev/my state.tfstate"\nregion = "eu-central-1"\n',
+  );
+
+  const updated = stateUpdate(env);
+
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.ok(
+    updated.stdout.includes(
+      'aws s3api get-object --bucket test-state --key dev/my\\ state.tfstate --region eu-central-1 --version-id state-version-1 <file>',
+    ),
+    updated.stdout,
+  );
+});
+
 test('managed update stops before the plan when the local state copy is incomplete', () => {
   for (const [pull, message] of [
     ['truncated', /terraform state pull failed; no state backup was written/],
@@ -2863,7 +2992,10 @@ test('managed update stops before the plan when the local state copy is incomple
     const { env, backups } = installedForStateBackup();
     const current = join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current');
     const before = readlinkSync(current);
-    const updated = stateUpdate(env, { AIDLC_FAKE_STATE_PULL: pull });
+    const updated = stateUpdate(env, {
+      AIDLC_FAKE_STATE_VERSIONING: 'Suspended',
+      AIDLC_FAKE_STATE_PULL: pull,
+    });
 
     assert.notEqual(updated.status, 0, `${pull}: ${updated.stdout}`);
     assert.match(updated.stderr, message);

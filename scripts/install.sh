@@ -980,6 +980,14 @@ terraform_init() {
         -backend-config="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
 }
 
+# Prints one setting of an .s3.tfbackend file, without quotes.
+backend_setting() {
+    awk -v name="$2" '
+      $0 ~ "^[[:space:]]*" name "[[:space:]]*=" {
+        sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); gsub(/^"|"$/, ""); print; exit
+      }' "$1"
+}
+
 # Writes the state to $2 only when the pull is complete and is a Terraform
 # state: a failed or cut-off pull never leaves a file under the backup's name.
 pull_state_backup() {
@@ -1005,12 +1013,65 @@ pull_state_backup() {
     mv "$partial" "$backup"
 }
 
+# Prints the state bucket's versioning status, or "unknown" and the first line
+# of the CLI error, so the warning can say why no version was recorded. The
+# line ends at the operation name: the rest of an AccessDenied names the
+# caller's account and role.
+state_bucket_versioning() {
+    local bucket="$1" region="$2" error status
+    error="$(mktemp)"
+    if status="$(aws s3api get-bucket-versioning --bucket "$bucket" --region "$region" \
+        --query Status --output text 2>"$error")"; then
+        echo "$status"
+    else
+        echo "unknown: $(grep -m 1 . "$error" | sed 's/ operation: .*/ operation/')"
+    fi
+    rm -f "$error"
+}
+
+# The state bucket keeps every earlier state when versioning is on
+# (scripts/bootstrap.sh turns it on), so the backup records the version of the
+# state object instead of copying it. A bucket without versioning gets a local
+# copy of the state.
 backup_state() {
-    local checkout="$1" backup
-    backup="$DATA_ROOT/backups/terraform-$(date -u +%Y%m%dT%H%M%SZ).tfstate"
-    terraform_init "$checkout" >/dev/null
-    pull_state_backup "$checkout/terraform" "$backup"
-    echo "Terraform state backup: $backup"
+    local checkout="$1" backend bucket key region versioning="" stamp record head version
+    backend="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    bucket="$(backend_setting "$backend" bucket)"
+    key="$(backend_setting "$backend" key)"
+    region="$(backend_setting "$backend" region)"
+    region="${region:-$REGION}"
+    if [[ -n "$bucket" && -n "$key" ]]; then
+        versioning="$(state_bucket_versioning "$bucket" "$region")"
+    fi
+    if [[ "$versioning" == Enabled ]] &&
+        head="$(aws s3api head-object --bucket "$bucket" --key "$key" --region "$region" --output json)"; then
+        record="$DATA_ROOT/backups/terraform-$stamp.json"
+        version="$(node -e '
+          const fs = require("node:fs");
+          const [record, bucket, key, region] = process.argv.slice(1);
+          const head = JSON.parse(fs.readFileSync(0, "utf8"));
+          if (!head.VersionId) process.exit(1);
+          fs.writeFileSync(`${record}.partial`, JSON.stringify({
+            bucket, key, region, versionId: head.VersionId, eTag: head.ETag,
+            contentLength: head.ContentLength, lastModified: head.LastModified,
+          }, null, 2) + "\n", { mode: 0o600 });
+          fs.renameSync(`${record}.partial`, record);
+          process.stdout.write(head.VersionId);
+        ' "$record" "$bucket" "$key" "$region" <<< "$head")" || version=""
+    fi
+    if [[ -n "${version:-}" ]]; then
+        echo "Terraform state backup: version $version of s3://$bucket/$key (record: $record)"
+        echo "  To restore it, see \"Restore the Terraform state\" in docs/getting-started/setup.md:"
+        # The key comes from an editable backend file, so the command is quoted to paste safely.
+        printf '  aws s3api get-object --bucket %q --key %q --region %q --version-id %q <file>\n' \
+            "$bucket" "$key" "$region" "$version"
+    else
+        echo "Warning: could not record a version of the Terraform state in s3://${bucket:-?}/${key:-?} (bucket versioning: ${versioning:-unknown}); saving a local copy instead." >&2
+        terraform_init "$checkout" >/dev/null
+        pull_state_backup "$checkout/terraform" "$DATA_ROOT/backups/terraform-$stamp.tfstate"
+        echo "Terraform state backup: $DATA_ROOT/backups/terraform-$stamp.tfstate"
+    fi
 }
 
 deploy_v1() {
