@@ -85,11 +85,15 @@ self.addEventListener('notificationclick', (event) => {
       // (src/components/notifications/PushNotifications.tsx).
       if (open) {
         await open.focus().catch(() => {});
-        open.postMessage({
+        const message = {
           type: 'notification-open',
           notificationId,
           link: `${target.pathname}${target.search}${target.hash}`,
-        });
+        };
+        // `open` is a client of this service worker, and Client.postMessage
+        // takes no target origin: the rule is about window.postMessage.
+        // eslint-disable-next-line unicorn/require-post-message-target-origin
+        open.postMessage(message);
         return;
       }
       // A new window says which notification it was opened from, so that the
