@@ -575,6 +575,10 @@ resource "aws_api_gateway_deployment" "main" {
       aws_api_gateway_integration.user_agent_credentials_put.id,
       jsonencode({ for k, v in aws_api_gateway_method.user_notification : k => v.id }),
       jsonencode({ for k, v in aws_api_gateway_integration.user_notification : k => v.id }),
+      # The function behind the notification routes is watched as well: the
+      # ids above stay the same when an integration is pointed at another
+      # function, and the stage serves the old target until it is deployed again.
+      jsonencode({ for k, v in aws_api_gateway_integration.user_notification : k => v.uri }),
       aws_api_gateway_resource.azure_devops.id,
       aws_api_gateway_resource.azure_devops.parent_id,
       aws_api_gateway_resource.azure_devops_callback.id,

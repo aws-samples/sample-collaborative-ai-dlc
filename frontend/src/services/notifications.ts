@@ -1,5 +1,5 @@
 // The notifications of the signed-in person (bell, panel and Notifications page).
-// Backed by the cognito-users Lambda (notifications.js):
+// Backed by the notifications Lambda:
 //   GET  /users/me/notifications?pageSize=&cursor=     — one page, newest first
 //   GET  /users/me/notifications/unread-count
 //   POST /users/me/notifications/{notificationId}/read

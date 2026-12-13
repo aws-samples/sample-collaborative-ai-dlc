@@ -1,4 +1,4 @@
-// The notification service of a signed-in person (notifications.js) against
+// The notification service of a signed-in person (index.js) against
 // DynamoDB Local: the store and its table are the real ones. Time is an
 // injected clock; no test waits.
 import { randomUUID } from 'node:crypto';
@@ -11,8 +11,7 @@ import {
   getRawItem,
   requireDynamoDbLocal,
 } from '../../shared/test/helpers/notification-table.js';
-import { handler } from '../index.js';
-import { createNotificationService } from '../notifications.js';
+import { createNotificationService, handler } from '../index.js';
 
 const T0 = 1_800_000_000_123;
 const BASE = '/users/me/notifications';
@@ -460,7 +459,7 @@ describe('notification service: failures and logs', () => {
   });
 });
 
-describe('notification routes of the cognito-users handler', () => {
+describe('notification handler', () => {
   const event = (httpMethod, path, sub) => ({
     httpMethod,
     path,
@@ -494,7 +493,7 @@ describe('notification routes of the cognito-users handler', () => {
     expect(JSON.parse(answer.body)).toEqual({ error: 'Notification store not configured' });
   });
 
-  it('serves the caller from the configured table, with POST among the allowed methods', async () => {
+  it('serves the caller from the configured table, and allows GET and POST only', async () => {
     const me = person();
     const other = person();
     const mine = await seed(me);
@@ -502,7 +501,6 @@ describe('notification routes of the cognito-users handler', () => {
     vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://app.example.com');
     vi.stubEnv('NOTIFICATION_STORE_TABLE', tableName);
     vi.stubEnv('AWS_ENDPOINT_URL_DYNAMODB', process.env.DYNAMODB_LOCAL_ENDPOINT);
-    vi.stubEnv('COGNITO_USER_POOL_ID', '');
 
     const counted = await handler(event('GET', `${BASE}/unread-count`, me));
     const listed = await handler(event('GET', BASE, me));
@@ -510,7 +508,7 @@ describe('notification routes of the cognito-users handler', () => {
     const marked = await handler(event('POST', `${BASE}/${mine.notificationId}/read`, me));
 
     expect(counted.statusCode).toBe(200);
-    expect(counted.headers['Access-Control-Allow-Methods']).toBe('GET,POST,PUT,DELETE,OPTIONS');
+    expect(counted.headers['Access-Control-Allow-Methods']).toBe('GET,POST,OPTIONS');
     expect(counted.headers['Access-Control-Allow-Origin']).toBe('https://app.example.com');
     expect(JSON.parse(counted.body)).toEqual({ unreadCount: 1 });
     expect(JSON.parse(listed.body)).toEqual({ notifications: [entryOf(mine)] });

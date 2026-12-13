@@ -93,6 +93,7 @@ module "dynamodb_kms_runtime_access" {
     neptune_tasks          = aws_iam_role.neptune_tasks.name
     neptune_reader         = aws_iam_role.neptune_reader.name
     membership_migration   = aws_iam_role.membership_migration.name
+    notifications          = aws_iam_role.notifications.name
     seed_blocks            = aws_iam_role.seed_blocks.name
     source_control         = aws_iam_role.source_control.name
     trackers               = aws_iam_role.trackers.name
@@ -478,23 +479,6 @@ resource "aws_iam_role_policy" "cognito_reader" {
         Effect   = "Allow"
         Action   = ["dynamodb:PutItem"]
         Resource = [var.audit_table_arn]
-      },
-      {
-        # The notifications of a signed-in person (notifications.js): reading a
-        # page and counting the unread ones are queries on the two indexes.
-        Effect = "Allow"
-        Action = ["dynamodb:Query"]
-        Resource = [
-          "${var.notification_store_table_arn}/index/by-created-at",
-          "${var.notification_store_table_arn}/index/unread-by-created-at",
-        ]
-      },
-      {
-        # Marking read is a conditional update; the stored record is read when
-        # the update is refused. No create, delete or scan of the store.
-        Effect   = "Allow"
-        Action   = ["dynamodb:UpdateItem", "dynamodb:GetItem"]
-        Resource = var.notification_store_table_arn
       }
     ]
   })
@@ -3220,7 +3204,6 @@ locals {
     SSO_ROLE_CONFIG               = var.sso_role_config
     ACCESS_TABLE                  = var.access_table_name
     AUDIT_TABLE                   = var.audit_table_name
-    NOTIFICATION_STORE_TABLE      = var.notification_store_table_name
   }
 }
 

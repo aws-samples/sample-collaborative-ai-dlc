@@ -1,6 +1,7 @@
-// The notification service of a signed-in person: their notifications, their
-// unread count and the read state, on the notification store
-// (lambda/shared/notification-store.js).
+// lambda/notifications — the notification service of a signed-in person:
+// their notifications, their unread count and the read state, on the
+// notification store (lambda/shared/notification-store.js). The bell, the
+// panel and the Notifications page of the application are its clients.
 //
 // Routes:
 //   GET  /users/me/notifications?pageSize=&cursor=
@@ -21,10 +22,14 @@
 // a request is never read. A notification of another person is therefore
 // answered like one that does not exist.
 //
-// No log line of this module holds the text of a notification, an excerpt or
+// The function reads the store and records the read state. It does not create
+// notifications (their producers do) and does not deliver them.
+//
+// No log line of this function holds the text of a notification, an excerpt or
 // a name: a failure is logged with its operation and its error code only.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { Logger } from '@aws-lambda-powertools/logger';
 import { createNotificationStore } from '../shared/notification-store.js';
 import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
@@ -32,12 +37,14 @@ import {
   notificationValidationError,
   personalRecipientKey,
 } from '../shared/notification-store-record.js';
+import { buildResponse } from '../shared/response.js';
+import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 
 export const NOTIFICATION_DEFAULT_PAGE_SIZE = 20;
 
 const ROUTE = /\/users\/me\/notifications(?:\/(unread-count|read-all)|\/([^/]+)\/read)?$/;
 
-export const isNotificationRoute = (path) => ROUTE.test(path || '');
+const logger = new Logger({ persistentKeys: { component: 'notifications' } });
 
 let sharedStore;
 const defaultStore = () => {
@@ -118,15 +125,15 @@ const operationOf = (path) => {
 
 // `store` is the notification store to use; by default the store on the table
 // named by NOTIFICATION_STORE_TABLE, created with the first request. The
-// returned handler answers one request of `userId`, the authenticated person.
+// returned function answers one request of `userId`, the authenticated person.
 export const createNotificationService =
-  ({ store, logger }) =>
+  ({ store, logger: log }) =>
   async (event, response, userId) => {
     const [method, call] = operationOf(event.path) ?? [];
     if (!call) return response(404, { error: 'Not found' });
     if (event.httpMethod !== method) return response(405, { error: 'Method not allowed' });
     if (!store && !process.env.NOTIFICATION_STORE_TABLE) {
-      logger.error('Notification store not configured');
+      log.error('Notification store not configured');
       return response(500, { error: 'Notification store not configured' });
     }
 
@@ -147,7 +154,7 @@ export const createNotificationService =
       }
       // The store names the operation; the cause may hold values of the
       // request, so only its error name is logged.
-      logger.error('Notification request failed', {
+      log.error('Notification request failed', {
         operation: error?.operation,
         code: error?.code,
         cause: error?.cause?.name,
@@ -155,3 +162,20 @@ export const createNotificationService =
       return response(500, { error: 'Internal server error' });
     }
   };
+
+const service = createNotificationService({ logger });
+
+export const handler = async (event, context) => {
+  if (context) logger.addContext(context);
+  logSafeEventIfEnabled(logger, event);
+  const response = buildResponse(event, { methods: 'GET,POST,OPTIONS' });
+  if (event.httpMethod === 'OPTIONS') {
+    return response(200, {});
+  }
+
+  const userId = event.requestContext?.authorizer?.claims?.sub;
+  if (!userId) {
+    return response(401, { error: 'Unauthorized' });
+  }
+  return service(event, response, userId);
+};

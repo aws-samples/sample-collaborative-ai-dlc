@@ -363,7 +363,7 @@ variable "discussion_locks_table_arn" {
 }
 
 variable "notification_store_table_name" {
-  description = "DynamoDB table name of the notification store: the discussions Lambda writes mention and reply records, the cognito-users Lambda serves each person their own, and the users Lambda deletes those of a removed member"
+  description = "DynamoDB table name of the notification store: the discussions Lambda writes mention and reply records, the notifications Lambda serves each person their own, and the users Lambda deletes those of a removed member"
   type        = string
 }
 

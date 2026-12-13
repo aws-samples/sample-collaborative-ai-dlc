@@ -9,9 +9,8 @@
 // latest reply of a thread and withdraws the text of a redacted message
 // (lambda/discussions/notifications.js). The notification service of a
 // signed-in person reads it and records the read state
-// (lambda/cognito-users/notifications.js). The members route deletes the
-// records of a member who is removed from a space
-// (lambda/shared/remove-space-member.js).
+// (lambda/notifications). The members route deletes the records of a member
+// who is removed from a space (lambda/shared/remove-space-member.js).
 //
 // A notification is one item, keyed by its recipient and its ID. The ID is
 // derived from the recipient and the source event, so a second create of the

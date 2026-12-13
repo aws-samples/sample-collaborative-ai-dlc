@@ -60,6 +60,8 @@ variables {
   runtime_compatibility_version            = "runtime-compatibility-version"
   cognito_users_lambda_invoke_arn          = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:cognito_users_lambda/invocations"
   cognito_users_lambda_name                = "cognito-users-lambda-name"
+  notifications_lambda_invoke_arn          = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:notifications_lambda/invocations"
+  notifications_lambda_name                = "notifications-lambda-name"
   api_gateway_account_id                   = "123456789012"
   v2_executions_table_name                 = "v2-executions-table-name"
   access_table_name                        = "access-table-name"

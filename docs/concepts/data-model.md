@@ -998,9 +998,9 @@ its members to expire, as the deletion of a user does. Without
 
 ### Notification service
 
-The notification service (`lambda/cognito-users/notifications.js`, in the users
-function) gives a signed-in person their own notifications. The bell, the panel
-and the Notifications page of the application are its only clients (see
+The notification service (`lambda/notifications`, a function of its own) gives
+a signed-in person their own notifications. The bell, the panel and the
+Notifications page of the application are its only clients (see
 [Notifications](../using-the-platform/notifications.md)).
 
 | Route                                                | Store operation            | Answer                                                         |
@@ -1027,13 +1027,13 @@ and the Notifications page of the application are its only clients (see
   of its cause. No log line holds the text of a notification, an excerpt or a
   name.
 
-The users function may do the following on the notification store table, and
-nothing else: `dynamodb:Query` on the indexes `by-created-at` and
-`unread-by-created-at`, and `dynamodb:UpdateItem` and `dynamodb:GetItem` on the
-table. `GetItem` is needed because a refused read update reads the stored
-record. The function cannot create, delete or scan notifications. It receives
-the table name in `NOTIFICATION_STORE_TABLE`; without it every route answers
-`500`.
+The function has a role of its own, and that role holds these permissions only:
+`dynamodb:Query` on the indexes `by-created-at` and `unread-by-created-at` of
+the notification store table, and `dynamodb:UpdateItem` and `dynamodb:GetItem`
+on the table. `GetItem` is needed because a refused read update reads the stored
+record. The function cannot create, delete or scan notifications, and it reaches
+no other table, the graph or the user pool. It receives the table name in
+`NOTIFICATION_STORE_TABLE`; without it every route answers `500`.
 
 The service adds no table, index or attribute, so a deployment needs no data
 migration. Records that were stored before it was deployed are listed like any
@@ -1132,21 +1132,26 @@ service holds message text, an excerpt or a name. Without
 Two Lambdas have the table name (`NOTIFICATION_STORE_TABLE`) and a permission
 on the table:
 
-- The discussions function has `dynamodb:PutItem` and `dynamodb:GetItem`, for
-  create and put latest, and `dynamodb:UpdateItem`, for the display replacement
-  of a redacted message. It cannot delete, query or scan the store.
+- The discussions function writes: `dynamodb:PutItem` and `dynamodb:GetItem`,
+  for create and put latest, and `dynamodb:UpdateItem`, for the display
+  replacement of a redacted message. It cannot delete, query or scan the store.
+- The notification function reads and records the read state: `dynamodb:Query`
+  on the two indexes, and `dynamodb:UpdateItem` and `dynamodb:GetItem` on the
+  table (see [Notification service](#notification-service)). It cannot create,
+  delete or scan.
 - The users function has `dynamodb:Query` and `dynamodb:DeleteItem`, for the
   records of a removed member. It cannot write a record, and reaches neither
   the indexes nor the stream.
 
 A further caller needs:
 
-| Operation          | Actions                                                          |
-| ------------------ | ---------------------------------------------------------------- |
-| create, put latest | `dynamodb:PutItem`, `dynamodb:GetItem` on the table              |
-| replace display    | `dynamodb:UpdateItem` on the table                               |
-| get                | `dynamodb:GetItem` on the table                                  |
-| list, count unread | `dynamodb:Query` on the indexes of the table (`<table>/index/*`) |
-| mark read          | `dynamodb:UpdateItem`, `dynamodb:GetItem` on the table           |
-| record delivery    | `dynamodb:UpdateItem` on the table                               |
-| delete project     | `dynamodb:Query`, `dynamodb:DeleteItem` on the table             |
+| Operation          | Actions                                                                                  |
+| ------------------ | ---------------------------------------------------------------------------------------- |
+| create, put latest | `dynamodb:PutItem`, `dynamodb:GetItem` on the table                                      |
+| replace display    | `dynamodb:UpdateItem` on the table                                                       |
+| get                | `dynamodb:GetItem` on the table                                                          |
+| list, count unread | `dynamodb:Query` on the indexes of the table (`<table>/index/*`)                         |
+| mark read          | `dynamodb:UpdateItem`, `dynamodb:GetItem` on the table                                   |
+| mark all read      | `dynamodb:Query` on the index `unread-by-created-at`, `dynamodb:UpdateItem` on the table |
+| record delivery    | `dynamodb:UpdateItem` on the table                                                       |
+| delete project     | `dynamodb:Query`, `dynamodb:DeleteItem` on the table                                     |
