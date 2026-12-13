@@ -169,6 +169,39 @@ describe('notification service: list', () => {
     expect(read.body.notifications).toEqual([{ ...entryOf(record), readAt: T0 + 10 }]);
   });
 
+  it('returns an entry without the text of its message once that message is redacted', async () => {
+    const me = person();
+    const mention = {
+      recipientKey: `user#${me}`,
+      sourceEventId: `discussion.mention:disc-1:${randomUUID()}`,
+      eventType: 'discussion.mention',
+      projectId: 'space-1',
+      intentId: 'intent-1',
+      target: { discussionId: 'disc-1', messageId: 'dm-1' },
+      display: { authorName: AUTHOR, excerpt: EXCERPT },
+    };
+    const { store, service } = setup(T0 + 10);
+    const { notification: record } = await setup().store.createNotification(mention);
+
+    const written = await call(service, me, 'GET', BASE);
+    // What the discussion service does to the records of a redacted message.
+    await store.replaceNotificationDisplay({
+      recipientKey: mention.recipientKey,
+      sourceEventId: mention.sourceEventId,
+      display: { authorName: AUTHOR },
+    });
+    const redacted = await call(service, me, 'GET', BASE);
+    const marked = await call(service, me, 'POST', `${BASE}/${record.notificationId}/read`);
+
+    expect(written.body.notifications).toEqual([entryOf(record)]);
+    expect(redacted.body.notifications).toEqual([
+      { ...entryOf(record), display: { authorName: AUTHOR } },
+    ]);
+    expect(marked.body.display).toEqual({ authorName: AUTHOR });
+    expect(JSON.stringify([redacted.body, marked.body])).not.toContain(EXCERPT);
+    expect(Object.keys(redacted.body.notifications[0]).toSorted()).toEqual(ENTRY_FIELDS);
+  });
+
   it('returns no entry of another person and none that has expired', async () => {
     const me = person();
     const other = person();
