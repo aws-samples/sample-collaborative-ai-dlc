@@ -2,9 +2,9 @@
 
 set -e
 
-# Disable the AWS CLI v2 pager so commands like `cloudfront create-invalidation`
-# print their JSON result and return immediately instead of opening it in `less`
-# (which would otherwise wait for the user to press `q`).
+# Disable the AWS CLI v2 pager so AWS CLI calls return immediately instead of
+# opening their result in `less` (which would otherwise wait for the user to
+# press `q`).
 export AWS_PAGER=""
 
 ENVIRONMENT=${1:-dev}
@@ -91,8 +91,9 @@ echo "Uploaded the entry point and static files to s3://$BUCKET_NAME/"
 
 # Invalidate CloudFront cache if distribution exists
 if [[ -n "$CLOUDFRONT_ID" ]]; then
-    echo "Invalidating CloudFront cache: $CLOUDFRONT_ID"
-    aws cloudfront create-invalidation --distribution-id $CLOUDFRONT_ID --paths "/*"
+    INVALIDATION_ID="$(aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_ID" --paths "/*" \
+        --query Invalidation.Id --output text)"
+    echo "CloudFront invalidation $INVALIDATION_ID requested for /*"
 fi
 
 echo "Frontend deployment complete!"
