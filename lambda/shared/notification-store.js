@@ -15,7 +15,8 @@
 //   create, new      1 conditional write
 //   create, replay   1 refused write + 1 read
 //   get              1 read
-//   list             1 query; more only while expired records are passed over
+//   list             1 query, and 1 more for every page size + 1 expired
+//                    records it passes over
 //   count unread     1 query on the unread index
 //   mark read        1 conditional write, and 1 read when it was refused
 //   record delivery  1 conditional write
@@ -190,7 +191,9 @@ export const createNotificationStore = (options = {}) => {
 
     // One more than the page: the further record decides whether a page
     // follows. The limit of a query counts expired records as well, so the
-    // query is repeated from where it stopped until the page is decided.
+    // query is repeated from where it stopped until the page is decided. Every
+    // query has the same limit: a limit of what is still missing would, for a
+    // page that is nearly full, pass over one expired record per query.
     const wanted = pageSize + 1;
     const found = [];
     let ExclusiveStartKey = position && { recipientKey, ...position };
@@ -201,7 +204,7 @@ export const createNotificationStore = (options = {}) => {
         {
           IndexName: NOTIFICATION_CREATED_AT_INDEX,
           ScanIndexForward: false,
-          Limit: wanted - found.length,
+          Limit: wanted,
           ExclusiveStartKey,
         },
         'list',

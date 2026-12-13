@@ -167,6 +167,26 @@ describe('notification store: listing', () => {
     expect(await context.store.countUnreadNotifications({ recipientKey })).toBe(3);
   });
 
+  // Expired records are the oldest: they wait for time to live at the end of
+  // the listing, behind a page that is already full.
+  it('passes over a backlog of expired records behind a full page with a few queries, not one per record', async () => {
+    const context = setup({ retentionDays: 7 });
+    const recipientKey = recipient();
+    await seed(context, recipientKey, 20);
+    context.time.now = T0 + 6 * DAY;
+    const kept = await seed(context, recipientKey, 10);
+
+    // The twenty older records have expired, the ten newer ones have not.
+    context.time.now = T0 + 8 * DAY;
+    context.client.reset();
+
+    expect(await context.store.listNotifications({ recipientKey, pageSize: 10 })).toEqual({
+      notifications: kept,
+    });
+    // One query for the page, and one for every eleven expired records.
+    expect(context.client.requests.length).toBeLessThanOrEqual(3);
+  });
+
   it('reads the records of the recipient of the call only, whatever the cursor holds', async () => {
     const context = setup();
     const [mine, other] = [recipient(), recipient()];

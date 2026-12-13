@@ -779,9 +779,11 @@ form get returns them.
   strictly below its cursor, so no record is returned twice. A record that
   exists and stays unexpired for the whole walk is returned exactly once; a
   record created during the walk may be absent from it.
-- Expired records are never returned and never count towards a page. The
-  listing usually sends one query, and more only while it passes over expired
-  records that time to live has not deleted yet.
+- Expired records are never returned and never count towards a page. Time to
+  live deletes them some time after they expire, and until then the listing
+  passes over them: it sends one query, and one more for every `pageSize + 1`
+  expired records in its way. They are the oldest records of a recipient, so
+  it is the last page that meets them.
 
 `countUnreadNotifications({ recipientKey })` returns the number of records the
 listing would return that have no `readAt`. It reads the unread index only, so
