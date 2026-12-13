@@ -1,10 +1,11 @@
 // The Notifications card of the account settings: for each registered kind of
-// notification, whether it reaches the person outside the inbox, and on which
-// of the delivery channels the platform has set up.
+// notification, whether the person gets it at all, and on which of the
+// delivery channels the platform has set up besides the bell.
 //
-// Every notification is in the inbox, whatever is chosen here. The kinds and
-// the channels come from the server (lambda/shared/notification-registry.js);
-// this card knows none of them.
+// A kind that is switched off is not written for the person: it is neither
+// under the bell nor on a channel. The kinds and the channels come from the
+// server (lambda/shared/notification-registry.js); this card knows none of
+// them.
 //
 // What the person changed stays in this card until it is saved. A save
 // refreshes the shared read (services/notificationSettings.ts), and the card
@@ -83,7 +84,7 @@ export function NotificationSettingsCard() {
     <SettingsCard
       icon={<Bell />}
       title="Notifications"
-      description="Every notification appears in your inbox. Choose which kinds also reach you on a delivery channel."
+      description="Choose which kinds of notification you get. A kind you switch off no longer reaches you: not under the bell and not on a delivery channel."
     >
       {settings.isPending ? (
         <Skeleton className="h-24 w-full" label="Loading notification settings" />
@@ -108,8 +109,8 @@ export function NotificationSettingsCard() {
               className="rounded-lg border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground"
               data-testid="notification-settings-no-channels"
             >
-              No delivery channel is available on this platform yet, so notifications reach you in
-              the inbox only. What you choose here applies as soon as a channel is available.
+              No delivery channel is available on this platform yet, so the kinds you switch on
+              reach you under the bell only.
             </p>
           ) : (
             <ul className="space-y-1.5" aria-label="Delivery channels">

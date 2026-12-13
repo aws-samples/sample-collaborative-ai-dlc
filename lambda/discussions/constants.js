@@ -41,9 +41,9 @@ export const MESSAGE_GUARD_COMPLETE_SECONDS = 3600;
 export const POLL_ATTEMPTS = 3;
 export const POLL_INTERVAL_MS = 300;
 
-// Notification records (notifications.js). A message that still needs its
-// records has a marker in the locks table; the index below lists the markers
-// that are due. The index is defined on `aws_dynamodb_table.discussion_locks`
+// Notifications (notifications.js). A message whose notification requests
+// are not published yet has a marker in the locks table; the index below
+// lists the markers that are due. The index is defined on `aws_dynamodb_table.discussion_locks`
 // in terraform/modules/data/dynamodb, and
 // scripts/test/terraform-hardening.test.mjs compares both sides.
 export const PENDING_NOTIFICATIONS_INDEX = 'pending-notifications';
@@ -58,13 +58,15 @@ export const NOTIFICATION_MARKER_DELAY_SECONDS = MESSAGE_GUARD_PENDING_SECONDS;
 // up to 15 minutes. Recovery does not give up.
 export const NOTIFICATION_RETRY_BASE_SECONDS = 30;
 export const NOTIFICATION_RETRY_MAX_SECONDS = 900;
+// The requests of a redaction are published once more this long after the
+// message was redacted. It exceeds the time a request stays in the
+// notification queue while the writer fails (5 receives, 180 seconds apart:
+// terraform/modules/api/lambda/notification-ingest.tf), so a request that was
+// published before the redaction is not written after the last of them.
+export const NOTIFICATION_REDACTION_REPEAT_SECONDS = 1200;
 // A Quorum answer that is still running this long after it was requested
 // never completes (its grant lasts 10 minutes): the marker is cleared.
 export const NOTIFICATION_ASSIST_WAIT_SECONDS = 3600;
-// The time the post request spends on the records. What is not written by
-// then is left to the recovery pass.
-export const NOTIFICATION_INLINE_BUDGET_MS = 5000;
-export const NOTIFICATION_WRITE_CONCURRENCY = 25;
 export const NOTIFICATION_AUTHOR_NAME_LENGTH = 256;
 
 // Takeover-safety invariant: the pending window

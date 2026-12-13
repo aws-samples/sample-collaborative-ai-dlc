@@ -420,6 +420,71 @@ describe('notification settings: the channels a notification is delivered on', (
   });
 });
 
+describe('notification settings: the people who get a notification of a type', () => {
+  it('keeps everybody for a type that is on by default, and nobody for one that is off, until somebody chooses', async () => {
+    const { settings } = setup();
+    const [ada, grace] = [person(), person()];
+
+    expect(
+      await settings.enabledRecipients({ userIds: [ada, grace], eventType: 'test.loud' }),
+    ).toEqual([ada, grace]);
+    expect(
+      await settings.enabledRecipients({ userIds: [ada, grace], eventType: 'test.quiet' }),
+    ).toEqual([]);
+  });
+
+  it('leaves out a person who switched the type off, and keeps one who switched it on', async () => {
+    const { settings } = setup();
+    const [ada, grace, edsger] = [person(), person(), person()];
+    await settings.putUserSettings(ada, {
+      types: { 'test.loud': { enabled: false }, 'test.quiet': { enabled: true } },
+    });
+    await settings.putUserSettings(grace, { types: { 'test.loud': { enabled: true } } });
+
+    const userIds = [ada, grace, edsger, ada];
+    expect(await settings.enabledRecipients({ userIds, eventType: 'test.loud' })).toEqual([
+      grace,
+      edsger,
+    ]);
+    expect(await settings.enabledRecipients({ userIds, eventType: 'test.quiet' })).toEqual([ada]);
+  });
+
+  it('reads 250 people in three requests', async () => {
+    const { settings, client } = setup();
+    const userIds = Array.from({ length: 250 }, person);
+    await settings.putUserSettings(userIds[120], { types: { 'test.loud': { enabled: false } } });
+    client.reset();
+
+    const enabled = await settings.enabledRecipients({ userIds, eventType: 'test.loud' });
+
+    expect(enabled).toHaveLength(249);
+    expect(enabled).not.toContain(userIds[120]);
+    expect(client.requests).toEqual(['BatchGetCommand', 'BatchGetCommand', 'BatchGetCommand']);
+  });
+
+  it('gives nobody for a type that is not registered, without a request', async () => {
+    const { settings, client } = setup();
+
+    expect(
+      await settings.enabledRecipients({ userIds: [person()], eventType: 'test.gone' }),
+    ).toEqual([]);
+    expect(client.requests).toEqual([]);
+  });
+
+  it('fails when the settings cannot be read', async () => {
+    const { settings } = setup({ failing: ['BatchGetCommand'] });
+
+    expect(
+      await rejectionOf(
+        settings.enabledRecipients({ userIds: [person()], eventType: 'test.loud' }),
+      ),
+    ).toMatchObject({
+      code: NOTIFICATION_SETTINGS_STORAGE_FAILURE,
+      operation: 'enabledRecipients',
+    });
+  });
+});
+
 describe('notification settings: the retention period for the notification store', () => {
   it('reads the period once and works with it until it is five minutes old', async () => {
     const { settings, client, time } = setup();
@@ -497,6 +562,9 @@ describe('notification settings: an item of an unknown record version', () => {
     const { settings } = setup();
 
     expect((await settings.getUserSettings(me)).types[0].enabled).toBe(true);
+    expect(await settings.enabledRecipients({ userIds: [me], eventType: 'test.loud' })).toEqual([
+      me,
+    ]);
     expect(
       await rejectionOf(
         settings.putUserSettings(me, { types: { 'test.loud': { enabled: false } } }),

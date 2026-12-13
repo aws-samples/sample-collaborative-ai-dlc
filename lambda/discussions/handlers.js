@@ -93,7 +93,7 @@ import { publishNotificationEvent } from '../shared/notification-events.js';
 import {
   markPendingNotification,
   markPendingRedaction,
-  recordPostedMessageNotifications,
+  publishPostedMessageNotifications,
   withdrawRedactedMessageText,
 } from './notifications.js';
 
@@ -621,7 +621,7 @@ const persistPostedMessage = async (
   };
 
   // The marker precedes the message: a message that is saved always has the
-  // marker that makes the recovery pass write its notification records.
+  // marker that makes the recovery pass publish its notifications.
   const notificationMarker = await markPendingNotification(scope, discussionId, messageId);
   await retainMessageFiles(storageScope, messageId, caller.sub, payloadHash, attachments);
   await query((g) => createMessageVertex(g, { discussionId, scope, message }));
@@ -631,7 +631,7 @@ const persistPostedMessage = async (
   await completeGuard(guardKey, ownerToken);
 
   await publishPostedMessage(scope, discussion, projectId, message);
-  await recordPostedMessageNotifications(notificationMarker, { projectId, discussion });
+  await publishPostedMessageNotifications(notificationMarker, { projectId, discussion });
 
   return res(201, message);
 };
@@ -1101,7 +1101,7 @@ export const assistDiscussion = async (event, res) => {
   };
 
   // The answer is completed outside this service. The marker makes the
-  // recovery pass write its notification records once it is complete.
+  // recovery pass publish its notifications once it is complete.
   await markPendingNotification(scope, discussionId, messageId);
   await query((g) => createMessageVertex(g, { discussionId, scope, message }));
 

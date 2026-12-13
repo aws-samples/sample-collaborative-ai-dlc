@@ -11,6 +11,7 @@ import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { S3Client } from '@aws-sdk/client-s3';
+import { SQSClient } from '@aws-sdk/client-sqs';
 
 export const { cardinality, order, TextP, P } = gremlin.process;
 export const __ = gremlin.process.statics;
@@ -40,8 +41,14 @@ export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 export const ssm = new SSMClient();
 export const s3 = new S3Client();
 export const agentcore = new BedrockAgentCoreClient({});
+// The notification queue is one request of a post. A queue that does not
+// answer must not hold the post: the request is given up, and the recovery
+// pass publishes later (notifications.js).
+export const sqs = new SQSClient({
+  maxAttempts: 2,
+  requestHandler: { connectionTimeout: 1000, requestTimeout: 3000 },
+});
 
 export const locksTable = () => process.env.LOCKS_TABLE;
 export const readStateTable = () => process.env.READ_STATE_TABLE;
-export const notificationStoreTable = () => process.env.NOTIFICATION_STORE_TABLE;
-export const notificationSettingsTable = () => process.env.NOTIFICATION_SETTINGS_TABLE;
+export const notificationQueueUrl = () => process.env.NOTIFICATION_QUEUE_URL;

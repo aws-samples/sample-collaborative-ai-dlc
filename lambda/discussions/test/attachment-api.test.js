@@ -24,7 +24,7 @@ vi.mock('../clients.js', () => ({
   locksTable: () => 'locks',
   readStateTable: () => 'read-state',
   // No notification store: a redaction puts no marker and changes no record.
-  notificationStoreTable: () => undefined,
+  notificationQueueUrl: () => undefined,
 }));
 vi.mock('../services.js', () => ({
   authorizeScope: vi.fn(),

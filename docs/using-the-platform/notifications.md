@@ -60,19 +60,21 @@ A change of the period applies to the notifications written after it. An entry t
 
 **Account settings → Notifications** lists every kind of notification the platform can write, with a short description of what it tells you about.
 
-- **The switch** of a kind says whether that kind may reach you on a delivery channel. Every kind is switched on until you change it.
-- **The channels** of a kind that is switched on are the delivery channels you want it on. Only the channels the platform has set up can be selected.
+- **The switch** of a kind says whether you get that kind at all. A kind that is switched off is not written for you: it does not appear behind the bell, is not counted there, and reaches you on no delivery channel. Every kind is switched on until you change it.
+- **The channels** of a kind that is switched on are the delivery channels you want it on besides the bell. Only the channels the platform has set up can be selected.
 
-No delivery channel is available yet, and the card says so. Until there is one, the switches are stored and have no visible effect.
+No delivery channel is available yet, and the card says so. Until there is one, a kind that is switched on reaches you behind the bell only.
 
 A Platform Admin can now [connect a Slack workspace](../getting-started/setup.md#configure-slack-notifications).
 This sets up the platform connection. Personal Slack messages and space channel
 delivery are not implemented yet, so Slack does not appear among personal choices.
 
-Your settings never keep a notification out of the bell: a kind that is switched off is still written, listed and counted there. They are yours alone and apply to every space. **Save notifications** stores them; a save that fails says so and keeps what you chose on screen.
+A change applies from the next notification on. Switching a kind off leaves the entries you already have in the list until they expire, and switching it on again does not bring back what happened in between. Each message gives you one kind of notification: when a message mentions you while mentions are switched off, you get no entry for it, also not as a reply.
+
+Your settings are yours alone and apply to every space. **Save notifications** stores them; a save that fails says so and keeps what you chose on screen.
 
 ## Privacy
 
 You see your own notifications and your own notification settings only. A notification is written for the members of the space at that time. When you are removed from a space, your notifications about that space are removed as well.
 
-When a message is [redacted](discussions.md#moderation-redaction), its text is taken out of the notifications about it as well, usually at once and otherwise within a few minutes. The entry stays in the list and names the author only.
+When a message is [redacted](discussions.md#moderation-redaction), its text is taken out of the notifications about it as well, usually at once and otherwise within about 20 minutes. The entry stays in the list and names the author only.

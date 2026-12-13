@@ -93,6 +93,7 @@ module "dynamodb_kms_runtime_access" {
     neptune_tasks          = aws_iam_role.neptune_tasks.name
     neptune_reader         = aws_iam_role.neptune_reader.name
     membership_migration   = aws_iam_role.membership_migration.name
+    notification_ingest    = aws_iam_role.notification_ingest.name
     notification_settings  = aws_iam_role.notification_settings.name
     notifications          = aws_iam_role.notifications.name
     seed_blocks            = aws_iam_role.seed_blocks.name
@@ -2906,20 +2907,13 @@ resource "aws_iam_role_policy" "discussions" {
         Resource = ["${var.discussion_read_state_table_arn}", "${var.connections_table_arn}/index/*"]
       },
       {
-        # Notification records of discussion messages: a conditional write, a
-        # read of the stored record when the write is refused, and a conditional
-        # update that takes the text of a redacted message out of a record.
-        # Nothing else of the notification store is open to this function.
+        # Notifications of discussion messages are published to the notification
+        # queue. The function does not reach the notification store or the
+        # notification settings: the writer on the queue does
+        # (notification-ingest.tf).
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"]
-        Resource = var.notification_store_table_arn
-      },
-      {
-        # The retention period of the platform decides when a new record
-        # expires. The function reads the settings and never writes them.
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem"]
-        Resource = var.notification_settings_table_arn
+        Action   = ["sqs:SendMessage"]
+        Resource = aws_sqs_queue.notification_ingest.arn
       },
       {
         # The recovery pass reads the markers that are due.
@@ -3066,8 +3060,7 @@ module "discussions_lambda" {
     REALTIME_SECRET_PARAM               = var.realtime_doc_secret_param_name
     LOCKS_TABLE                         = var.discussion_locks_table_name
     READ_STATE_TABLE                    = var.discussion_read_state_table_name
-    NOTIFICATION_STORE_TABLE            = var.notification_store_table_name
-    NOTIFICATION_SETTINGS_TABLE         = var.notification_settings_table_name
+    NOTIFICATION_QUEUE_URL              = aws_sqs_queue.notification_ingest.url
     ARTIFACTS_BUCKET                    = var.artifacts_bucket_name
     V2_PROCESS_TABLE                    = var.v2_executions_table_name
     CONNECTIONS_TABLE                   = var.connections_table_name
@@ -3146,8 +3139,8 @@ resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
   treat_missing_data  = "breaching"
 }
 
-# Notification records of discussion messages that the post request did not
-# write (lambda/discussions/notifications.js) are written by this pass. A pass
+# Notifications of discussion messages that the post request did not publish
+# (lambda/discussions/notifications.js) are published by this pass. A pass
 # that fails is not retried: the next one starts a minute later.
 resource "aws_cloudwatch_event_rule" "discussion_notification_recovery" {
   name                = "${var.project_name}-discussion-notifications-${var.environment}"
@@ -3186,7 +3179,7 @@ resource "aws_cloudwatch_log_metric_filter" "discussion_notification_recovery_co
 
 resource "aws_cloudwatch_metric_alarm" "discussion_notification_recovery_missed" {
   alarm_name          = "${var.project_name}-discussion-notifications-missed-${var.environment}"
-  alarm_description   = "No completed discussion notification recovery pass for 15 minutes: missing mention and reply records are not being written. Check the scheduled target and the discussions Lambda logs for DiscussionNotificationRecoveryFailed."
+  alarm_description   = "No completed discussion notification recovery pass for 15 minutes: mention and reply notifications the post request did not publish are not being published. Check the scheduled target and the discussions Lambda logs for DiscussionNotificationRecoveryFailed."
   namespace           = "${var.project_name}/DiscussionNotificationRecovery/${var.environment}"
   metric_name         = "Completed"
   statistic           = "Sum"

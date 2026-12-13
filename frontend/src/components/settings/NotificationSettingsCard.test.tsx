@@ -105,8 +105,11 @@ describe('NotificationSettingsCard', () => {
     expect(
       screen.getByText('Somebody mentions you in a discussion of an intent.'),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/A kind you switch off no longer reaches you: not under the bell/),
+    ).toBeInTheDocument();
     expect(screen.getByTestId('notification-settings-no-channels')).toHaveTextContent(
-      'No delivery channel is available on this platform yet',
+      'No delivery channel is available on this platform yet, so the kinds you switch on reach you under the bell only.',
     );
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     expect(saveButton()).toBeDisabled();

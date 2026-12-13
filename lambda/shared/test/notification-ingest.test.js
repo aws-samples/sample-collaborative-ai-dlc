@@ -1,0 +1,514 @@
+// The writer of the notification store (notification-ingest.js) against
+// DynamoDB Local, on a store table and a settings table with the keys of the
+// deployed ones. The messages are the ones the publisher builds
+// (notification-publisher.js), taken from a queue client that keeps them.
+// Time is an injected clock; no test waits.
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { DeleteCommand } from '@aws-sdk/lib-dynamodb';
+import { NOTIFICATION_INGEST_FAILURE, createNotificationIngest } from '../notification-ingest.js';
+import { NOTIFICATION_REPLACE_DISPLAY } from '../notification-message.js';
+import { createNotificationPublisher } from '../notification-publisher.js';
+import { createNotificationTypeRegistry } from '../notification-registry.js';
+import {
+  NOTIFICATION_SETTINGS_STORAGE_FAILURE,
+  createNotificationSettings,
+} from '../notification-settings.js';
+import { createNotificationStore } from '../notification-store.js';
+import {
+  NOTIFICATION_DAY_MS,
+  NOTIFICATION_STORE_STORAGE_FAILURE,
+  NOTIFICATION_STORE_VALIDATION_ERROR,
+  deriveNotificationId,
+  personalRecipientKey,
+} from '../notification-store-record.js';
+import {
+  allItems,
+  cleanup,
+  createNotificationSettingsTable,
+  createNotificationTable,
+  ddb,
+  requireDynamoDbLocal,
+} from './helpers/notification-table.js';
+
+const T0 = 1_800_000_000_123;
+
+const types = createNotificationTypeRegistry(
+  [
+    { id: 'test.once', label: 'Once', description: 'One record per event.' },
+    {
+      id: 'test.latest',
+      label: 'Latest',
+      description: 'One record that shows the latest occurrence.',
+      storage: 'latest',
+    },
+    {
+      id: 'test.quiet',
+      label: 'Quiet',
+      description: 'Off unless a person switches it on.',
+      defaultEnabled: false,
+    },
+  ].map((type) => ({ ...type, text: () => type.label, link: () => undefined })),
+);
+
+let storeTableName;
+let settingsTableName;
+
+beforeAll(async () => {
+  requireDynamoDbLocal();
+  storeTableName = await createNotificationTable();
+  settingsTableName = await createNotificationSettingsTable();
+});
+afterAll(cleanup);
+// One platform item for the table: every test starts without it.
+beforeEach(async () => {
+  await ddb.send(
+    new DeleteCommand({ TableName: settingsTableName, Key: { pk: 'platform', sk: 'settings' } }),
+  );
+});
+
+const person = () => `sub-${randomUUID()}`;
+
+// `fails(name, command)` decides for each request of the writer whether it
+// fails instead of being sent.
+const setup = ({ fails = () => false } = {}) => {
+  const time = { now: T0 };
+  const clock = () => time.now;
+  const client = {
+    send: (command) =>
+      fails(command.constructor.name, command)
+        ? Promise.reject(
+            Object.assign(new Error('storage is unavailable'), { name: 'Unavailable' }),
+          )
+        : ddb.send(command),
+  };
+  const { ingest } = createNotificationIngest({
+    ddb: client,
+    storeTableName,
+    settingsTableName,
+    types,
+    clock,
+  });
+  const settings = createNotificationSettings({ ddb, tableName: settingsTableName, types, clock });
+  const store = createNotificationStore({ ddb, tableName: storeTableName, clock });
+  return { time, ingest, settings, store };
+};
+
+// The message bodies the publisher puts on the queue for these requests.
+const bodiesOf = async (...requests) => {
+  const bodies = [];
+  const sqs = {
+    send: async ({ input }) => {
+      bodies.push(...input.Entries.map(({ MessageBody }) => MessageBody));
+      return {};
+    },
+  };
+  await createNotificationPublisher({ sqs, queueUrl: 'queue', types }).publish(requests);
+  return bodies;
+};
+
+const request = (fields = {}) => {
+  const thing = randomUUID();
+  return {
+    eventType: 'test.once',
+    sourceEventId: `test:${thing}`,
+    projectId: 'space-1',
+    intentId: 'intent-1',
+    target: { thingId: thing },
+    display: { authorName: 'Ada Lovelace', excerpt: 'Can you look at this?' },
+    ...fields,
+  };
+};
+
+const recordOf = (store, userId, { sourceEventId }) => {
+  const recipientKey = personalRecipientKey(userId);
+  return store.getNotification({
+    recipientKey,
+    notificationId: deriveNotificationId({ recipientKey, sourceEventId }),
+  });
+};
+
+const rejectionOf = async (promise) => {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+};
+
+describe('ingesting a notification message', () => {
+  it('writes one unread record per recipient, kept for the default period', async () => {
+    const { ingest, store } = setup();
+    const [grace, edsger] = [person(), person()];
+    const published = request({ recipients: [grace, edsger] });
+    const [body] = await bodiesOf(published);
+
+    expect(await ingest(body)).toEqual({ recipients: 2, written: 2 });
+
+    for (const userId of [grace, edsger]) {
+      expect(await recordOf(store, userId, published)).toMatchObject({
+        recipientKey: personalRecipientKey(userId),
+        eventType: 'test.once',
+        sourceEventId: published.sourceEventId,
+        projectId: 'space-1',
+        intentId: 'intent-1',
+        target: published.target,
+        display: published.display,
+        createdAt: T0,
+        expiresAt: T0 + 30 * NOTIFICATION_DAY_MS,
+      });
+      expect(
+        await store.countUnreadNotifications({ recipientKey: personalRecipientKey(userId) }),
+      ).toBe(1);
+    }
+  });
+
+  it('writes no record for a person who switched the type off, and no record of a type that is off for a person who did not switch it on', async () => {
+    const { ingest, settings, store } = setup();
+    const [off, on, silent] = [person(), person(), person()];
+    await settings.putUserSettings(off, { types: { 'test.once': { enabled: false } } });
+    await settings.putUserSettings(on, { types: { 'test.quiet': { enabled: true } } });
+    const loud = request({ recipients: [off, on, silent] });
+    const quiet = request({ eventType: 'test.quiet', recipients: [off, on, silent] });
+    const [loudBody, quietBody] = await bodiesOf(loud, quiet);
+
+    expect(await ingest(loudBody)).toEqual({ recipients: 3, written: 2 });
+    expect(await ingest(quietBody)).toEqual({ recipients: 3, written: 1 });
+
+    expect(await recordOf(store, off, loud)).toBeNull();
+    expect(await recordOf(store, on, loud)).not.toBeNull();
+    expect(await recordOf(store, silent, loud)).not.toBeNull();
+    expect(await recordOf(store, on, quiet)).not.toBeNull();
+    expect(await recordOf(store, silent, quiet)).toBeNull();
+    for (const recipientKey of [off].map(personalRecipientKey)) {
+      expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
+    }
+  });
+
+  it('follows a choice from the next message on: switched off, then on again', async () => {
+    const { ingest, settings, store } = setup();
+    const me = person();
+    const [first, second, third] = [1, 2, 3].map(() => request({ recipients: [me] }));
+    const [firstBody, secondBody, thirdBody] = await bodiesOf(first, second, third);
+
+    await ingest(firstBody);
+    await settings.putUserSettings(me, { types: { 'test.once': { enabled: false } } });
+    await ingest(secondBody);
+    await settings.putUserSettings(me, { types: { 'test.once': { enabled: true } } });
+    await ingest(thirdBody);
+
+    // The record of before stays; what was skipped is not written later.
+    expect(await recordOf(store, me, first)).not.toBeNull();
+    expect(await recordOf(store, me, second)).toBeNull();
+    expect(await recordOf(store, me, third)).not.toBeNull();
+  });
+
+  it('keeps one record for a type that is stored as the latest, whatever the order of the messages', async () => {
+    const { ingest, store } = setup();
+    const me = person();
+    const event = request({ eventType: 'test.latest', recipients: [me] });
+    const occurrence = (occurrenceId, occurredAt, excerpt) => ({
+      ...event,
+      occurredAt,
+      occurrenceId,
+      display: { authorName: 'Ada Lovelace', excerpt },
+    });
+    const [older, newer] = await bodiesOf(
+      occurrence('reply-1', T0 - 2_000, 'First reply'),
+      occurrence('reply-2', T0 - 1_000, 'Second reply'),
+    );
+
+    await ingest(newer);
+    await ingest(older);
+
+    expect(await recordOf(store, me, event)).toMatchObject({
+      createdAt: T0 - 1_000,
+      occurrenceId: 'reply-2',
+      display: { authorName: 'Ada Lovelace', excerpt: 'Second reply' },
+    });
+    const recipientKey = personalRecipientKey(me);
+    expect(
+      (await store.listNotifications({ recipientKey, pageSize: 20 })).notifications,
+    ).toHaveLength(1);
+  });
+
+  it('changes nothing when a message is handled again: a read record stays read', async () => {
+    const { ingest, store } = setup();
+    const me = person();
+    const published = request({ recipients: [me] });
+    const [body] = await bodiesOf(published);
+    await ingest(body);
+    const { notificationId, recipientKey } = await recordOf(store, me, published);
+    await store.markNotificationRead({ recipientKey, notificationId });
+
+    expect(await ingest(body)).toEqual({ recipients: 1, written: 1 });
+
+    expect((await recordOf(store, me, published)).readAt).toBe(T0);
+    expect(
+      (await store.listNotifications({ recipientKey, pageSize: 20 })).notifications,
+    ).toHaveLength(1);
+  });
+
+  it('keeps a new record for the period the platform has set', async () => {
+    const { ingest, settings, store } = setup();
+    await settings.putPlatformSettings({ retentionDays: 14 }, { actorId: 'sub-admin' });
+    const me = person();
+    const published = request({ recipients: [me] });
+    const [body] = await bodiesOf(published);
+
+    await ingest(body);
+
+    expect((await recordOf(store, me, published)).expiresAt).toBe(T0 + 14 * NOTIFICATION_DAY_MS);
+  });
+
+  it('writes the records of 250 people from the three messages of one request', async () => {
+    const { ingest, store } = setup();
+    const recipients = Array.from({ length: 250 }, person);
+    const published = request({ recipients });
+    const bodies = await bodiesOf(published);
+    expect(bodies).toHaveLength(3);
+
+    const results = [];
+    for (const body of bodies) results.push(await ingest(body));
+
+    expect(results.map(({ written }) => written)).toEqual([100, 100, 50]);
+    expect(await recordOf(store, recipients[0], published)).not.toBeNull();
+    expect(await recordOf(store, recipients[249], published)).not.toBeNull();
+  });
+});
+
+// What a producer publishes when the text of its event was purged.
+const replacementOf = ({ eventType, sourceEventId }, fields) => ({
+  action: NOTIFICATION_REPLACE_DISPLAY,
+  eventType,
+  sourceEventId,
+  display: { authorName: 'Ada Lovelace' },
+  ...fields,
+});
+
+describe('ingesting a display replacement', () => {
+  it('takes the text out of the stored records, of a person who switched the type off since as well, and creates no record', async () => {
+    const { ingest, settings, store } = setup();
+    const [reader, off, without] = [person(), person(), person()];
+    const published = request({ recipients: [reader, off] });
+    const [body, replacement] = await bodiesOf(
+      published,
+      replacementOf(published, { recipients: [reader, off, without] }),
+    );
+    await ingest(body);
+    const { notificationId, recipientKey } = await recordOf(store, reader, published);
+    await store.markNotificationRead({ recipientKey, notificationId });
+    await settings.putUserSettings(off, { types: { 'test.once': { enabled: false } } });
+
+    expect(await ingest(replacement)).toEqual({ recipients: 3, replaced: 2 });
+
+    for (const userId of [reader, off]) {
+      expect((await recordOf(store, userId, published)).display).toEqual({
+        authorName: 'Ada Lovelace',
+      });
+    }
+    expect(await recordOf(store, reader, published)).toMatchObject({
+      readAt: T0,
+      createdAt: T0,
+      target: published.target,
+    });
+    expect(await recordOf(store, without, published)).toBeNull();
+    // Handled again, it gives the same records.
+    expect(await ingest(replacement)).toEqual({ recipients: 3, replaced: 2 });
+  });
+
+  it('changes a record of the latest occurrence while it shows the occurrence that is named, and not a later one', async () => {
+    const { ingest, store } = setup();
+    const [behind, ahead] = [person(), person()];
+    const event = request({ eventType: 'test.latest' });
+    const occurrence = (occurrenceId, occurredAt, excerpt, recipients) => ({
+      ...event,
+      occurredAt,
+      occurrenceId,
+      display: { authorName: 'Ada Lovelace', excerpt },
+      recipients,
+    });
+    const [first, second, replacement] = await bodiesOf(
+      occurrence('reply-1', T0 - 2_000, 'First reply', [behind, ahead]),
+      occurrence('reply-2', T0 - 1_000, 'Second reply', [ahead]),
+      replacementOf(event, { occurrenceId: 'reply-1', recipients: [behind, ahead] }),
+    );
+    await ingest(first);
+    await ingest(second);
+
+    expect(await ingest(replacement)).toEqual({ recipients: 2, replaced: 1 });
+
+    expect(await recordOf(store, behind, event)).toMatchObject({
+      occurrenceId: 'reply-1',
+      display: { authorName: 'Ada Lovelace' },
+    });
+    expect((await recordOf(store, behind, event)).display).not.toHaveProperty('excerpt');
+    expect(await recordOf(store, ahead, event)).toMatchObject({
+      occurrenceId: 'reply-2',
+      display: { authorName: 'Ada Lovelace', excerpt: 'Second reply' },
+    });
+  });
+
+  it('reads no setting, and fails when a record is not changed so that the message is handled again', async () => {
+    const recipients = [person(), person()];
+    const published = request({ recipients });
+    const [body, replacement] = await bodiesOf(published, replacementOf(published, { recipients }));
+    const requests = [];
+    let failing = false;
+    const { ingest, store } = setup({
+      fails: (name, command) => {
+        requests.push(`${name} ${command.input.TableName}`);
+        return failing && name === 'UpdateCommand';
+      },
+    });
+    await ingest(body);
+    requests.length = 0;
+    failing = true;
+
+    const error = await rejectionOf(ingest(replacement));
+
+    expect(error).toMatchObject({ code: NOTIFICATION_INGEST_FAILURE, failed: 2 });
+    expect(error.cause).toMatchObject({
+      code: NOTIFICATION_STORE_STORAGE_FAILURE,
+      operation: 'replaceDisplay',
+    });
+    expect(`${error.message} ${error.cause.message}`).not.toMatch(/Ada|Can you look/);
+    expect(requests).toEqual(recipients.map(() => `UpdateCommand ${storeTableName}`));
+
+    failing = false;
+    expect(await ingest(replacement)).toEqual({ recipients: 2, replaced: 2 });
+    for (const userId of recipients) {
+      expect((await recordOf(store, userId, published)).display).toEqual({
+        authorName: 'Ada Lovelace',
+      });
+    }
+  });
+});
+
+describe('a message that cannot be ingested', () => {
+  it.each([
+    ['text that is not JSON', 'not json', 'message', 'invalid_json'],
+    ['a list', '[]', 'message', 'invalid_type'],
+    [
+      'another version of the contract',
+      JSON.stringify({ version: 2 }),
+      'version',
+      'unknown_version',
+    ],
+    [
+      'no recipients',
+      JSON.stringify({ version: 1, eventType: 'test.once' }),
+      'recipients',
+      'invalid_type',
+    ],
+    [
+      'a type that is not registered',
+      JSON.stringify({
+        version: 1,
+        eventType: 'test.gone',
+        sourceEventId: 'e',
+        recipients: ['sub-a'],
+      }),
+      'eventType',
+      'unknown_type',
+    ],
+    [
+      'an action that is not known',
+      JSON.stringify({
+        version: 1,
+        action: 'delete',
+        eventType: 'test.once',
+        sourceEventId: 'e',
+        recipients: ['sub-a'],
+      }),
+      'action',
+      'unknown_action',
+    ],
+  ])('refuses %s without a request to a table', async (_case, body, field, reason) => {
+    let requests = 0;
+    const { ingest } = setup({
+      fails: () => {
+        requests += 1;
+        return false;
+      },
+    });
+
+    expect(await rejectionOf(ingest(body))).toMatchObject({
+      code: NOTIFICATION_STORE_VALIDATION_ERROR,
+      field,
+      reason,
+    });
+    expect(requests).toBe(0);
+  });
+
+  it('fails and writes nothing while the settings cannot be read', async () => {
+    const before = (await allItems(storeTableName)).length;
+    const { ingest } = setup({ fails: (name) => name === 'BatchGetCommand' });
+    const [body] = await bodiesOf(request({ recipients: [person()] }));
+
+    expect(await rejectionOf(ingest(body))).toMatchObject({
+      code: NOTIFICATION_SETTINGS_STORAGE_FAILURE,
+      operation: 'enabledRecipients',
+    });
+    expect(await allItems(storeTableName)).toHaveLength(before);
+  });
+
+  it('fails while the retention period cannot be read, and writes the records when the message is handled again', async () => {
+    let unreadable = true;
+    const { ingest, store } = setup({
+      fails: (name, command) =>
+        unreadable && name === 'GetCommand' && command.input.Key?.pk === 'platform',
+    });
+    const me = person();
+    const published = request({ recipients: [me] });
+    const [body] = await bodiesOf(published);
+
+    const error = await rejectionOf(ingest(body));
+
+    expect(error).toMatchObject({ code: NOTIFICATION_INGEST_FAILURE, failed: 1 });
+    expect(error.cause).toMatchObject({
+      code: NOTIFICATION_STORE_STORAGE_FAILURE,
+      operation: 'readRetention',
+    });
+    expect(await recordOf(store, me, published)).toBeNull();
+
+    unreadable = false;
+    expect(await ingest(body)).toEqual({ recipients: 1, written: 1 });
+    expect(await recordOf(store, me, published)).not.toBeNull();
+  });
+
+  it('fails when a record is not written, names no content, and completes the message when it is handled again', async () => {
+    const recipients = Array.from({ length: 5 }, person);
+    const published = request({ recipients });
+    const [body] = await bodiesOf(published);
+    let writes = 0;
+    let failing = true;
+    const { ingest, store } = setup({
+      fails: (name) => {
+        if (name !== 'PutCommand') return false;
+        writes += 1;
+        return failing && writes === 3;
+      },
+    });
+
+    const error = await rejectionOf(ingest(body));
+
+    expect(error).toMatchObject({ code: NOTIFICATION_INGEST_FAILURE, failed: 1 });
+    expect(error.cause).toMatchObject({
+      code: NOTIFICATION_STORE_STORAGE_FAILURE,
+      operation: 'create',
+    });
+    expect(`${error.message} ${error.cause.message}`).not.toMatch(/Ada|Can you look/);
+    const written = await Promise.all(
+      recipients.map((userId) => recordOf(store, userId, published)),
+    );
+    expect(written.filter(Boolean)).toHaveLength(4);
+
+    failing = false;
+    expect(await ingest(body)).toEqual({ recipients: 5, written: 5 });
+    for (const userId of recipients) {
+      expect(await recordOf(store, userId, published)).not.toBeNull();
+    }
+  });
+});
