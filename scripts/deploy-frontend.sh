@@ -75,15 +75,19 @@ fi
 
 echo "Building frontend..."
 npm ci --ignore-scripts
-npm run build
+# Vite lists every built file at its default level; warnings and errors stay.
+npm run build -- --logLevel warn
 
 # Upload to S3
 echo "Uploading to S3 bucket: $BUCKET_NAME"
 # Publish hashed chunks before the entry point, and retain previous chunks for
 # already-open tabs. Deleting them during deployment breaks lazy imports in
-# editors that loaded the previous entry point.
-aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable"
-aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache"
+# editors that loaded the previous entry point. --only-show-errors keeps the
+# per-file upload lines (over a thousand) out of the deployment output.
+aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --only-show-errors
+echo "Uploaded hashed assets to s3://$BUCKET_NAME/assets/"
+aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache" --only-show-errors
+echo "Uploaded the entry point and static files to s3://$BUCKET_NAME/"
 
 # Invalidate CloudFront cache if distribution exists
 if [[ -n "$CLOUDFRONT_ID" ]]; then

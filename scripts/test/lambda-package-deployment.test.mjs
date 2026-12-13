@@ -175,7 +175,7 @@ else if (command === 'plan') {
 set -eu
 if [[ "$*" == 'ci --ignore-scripts' ]]; then
   [[ "$PWD" == */frontend ]] && echo frontend-ci >> "$EVENTS" || echo root-ci >> "$EVENTS"
-elif [[ "$PWD" == */frontend && "$*" == 'run build' ]]; then
+elif [[ "$PWD" == */frontend && "$*" == 'run build -- --logLevel warn' ]]; then
   [[ -f .env ]]
   echo frontend-build >> "$EVENTS"
   mkdir -p dist/assets
@@ -212,7 +212,7 @@ set -eu
 case "$1 $2" in
   'ecs describe-clusters') echo None ;;
   'lambda invoke') echo seed >> "$EVENTS"; echo None ;;
-  's3 sync') [[ -d "$3" ]]; echo "upload $4" >> "$EVENTS" ;;
+  's3 sync') [[ -d "$3" && " $* " == *' --only-show-errors '* ]] || exit 97; echo "upload $4" >> "$EVENTS" ;;
   'cloudfront create-invalidation') echo invalidate >> "$EVENTS" ;;
   *) exit 98 ;;
 esac
