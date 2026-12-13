@@ -1,6 +1,8 @@
 terraform {
-  # terraform_data (used for plan-time configuration guards) requires 1.4.
-  required_version = ">= 1.4"
+  # The S3 backend uses native state locking (use_lockfile, generally
+  # available in 1.11), and the tests in tests/ use override_during (1.11).
+  # scripts/install.sh checks the same minimum.
+  required_version = ">= 1.11"
   required_providers {
     aws = {
       source  = "hashicorp/aws"

@@ -2625,17 +2625,52 @@ for (const command of ['node', 'npm']) {
   });
 }
 
-test('installer rejects Terraform older than 1.4 during preflight', () => {
+test('installer rejects Terraform without S3 native locking during preflight', () => {
   const repository = createReleaseRepository();
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-old-terraform-'));
   const env = mockedCommandEnv(dir, repository);
   const installed = run('bash', [installer, 'install', '--version', '2.0.0'], {
-    env: { ...env, AIDLC_FAKE_TERRAFORM_VERSION: '1.3.9' },
+    env: { ...env, AIDLC_FAKE_TERRAFORM_VERSION: '1.10.5' },
   });
 
   assert.equal(installed.status, 1);
-  assert.match(installed.stderr, /Terraform 1\.4 or later is required; found 1\.3\.9/);
+  assert.match(
+    installed.stderr,
+    /Terraform 1\.11 or later is required \(the S3 state backend uses use_lockfile\); found 1\.10\.5/,
+  );
   assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), false);
+});
+
+test('installer accepts the minimum Terraform version', () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-minimum-terraform-'));
+  const env = mockedCommandEnv(dir, repository);
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], {
+    env: { ...env, AIDLC_FAKE_TERRAFORM_VERSION: '1.11.0' },
+  });
+
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.doesNotMatch(installed.stderr, /or later is required/);
+  assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), true);
+});
+
+test('managed destroy checks the Terraform version before asking for confirmation', () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-destroy-old-terraform-'));
+  const env = mockedCommandEnv(dir, repository);
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+
+  // No --yes and no terminal: without the version check first, the destroy
+  // would stop at the confirmation instead.
+  const destroyed = run('bash', [installer, 'destroy'], {
+    env: { ...env, AIDLC_FAKE_TERRAFORM_VERSION: '1.10.5' },
+  });
+  assert.equal(destroyed.status, 1);
+  assert.match(destroyed.stderr, /Terraform 1\.11 or later is required .*; found 1\.10\.5/);
+  assert.doesNotMatch(destroyed.stderr, /interactive terminal/);
+  assert.doesNotMatch(destroyed.stdout, /WARNING: This permanently destroys/);
+  assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), true);
 });
 
 test('installer creates permanent administrators with v1 and v2 roles', () => {

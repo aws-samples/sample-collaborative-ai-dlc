@@ -3,7 +3,7 @@
 # needs the cross-region provider, so the alias is declared here instead of
 # being threaded through modules/frontend.
 terraform {
-  required_version = ">= 1.4"
+  required_version = ">= 1.11"
 
   required_providers {
     aws = {
