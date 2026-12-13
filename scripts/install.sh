@@ -1214,10 +1214,69 @@ EOF
     fi
 }
 
+# Every `terraform output` call reads the whole state, which takes seconds on a
+# deployed stack, so the installer reads all outputs of a checkout with one
+# call and looks them up locally. This file is downloaded on its own and can
+# deploy a checkout without scripts/lib/terraform-outputs.sh, so it keeps its
+# own copy of the lookup. The cache is a snapshot: read it only after the
+# deployment step of the command.
+TERRAFORM_OUTPUTS_CHECKOUT=""
+TERRAFORM_OUTPUTS_JSON=""
+TERRAFORM_OUTPUTS_ERROR=""
+
+# Loads the outputs once per checkout. Call it in the current shell before the
+# lookups: a load inside a command substitution is lost with the subshell.
+load_terraform_outputs() {
+    local checkout="$1" stderr_file
+    [[ "$TERRAFORM_OUTPUTS_CHECKOUT" == "$checkout" ]] && return 0
+    stderr_file="$(mktemp "${TMPDIR:-/tmp}/aidlc-tf-outputs.XXXXXX")"
+    if TERRAFORM_OUTPUTS_JSON="$(terraform -chdir="$checkout/terraform" output -json 2>"$stderr_file")"; then
+        TERRAFORM_OUTPUTS_ERROR=""
+    else
+        TERRAFORM_OUTPUTS_JSON=""
+        TERRAFORM_OUTPUTS_ERROR="$(cat "$stderr_file")"
+    fi
+    rm -f "$stderr_file"
+    TERRAFORM_OUTPUTS_CHECKOUT="$checkout"
+}
+
+# terraform_output CHECKOUT NAME
+# Prints a string, number or bool output like `terraform output -raw NAME`,
+# and fails with Terraform's message when the state cannot be read or has no
+# such output.
+terraform_output() {
+    local checkout="$1" name="$2"
+    load_terraform_outputs "$checkout"
+    if [[ -n "$TERRAFORM_OUTPUTS_ERROR" ]]; then
+        printf '%s\n' "$TERRAFORM_OUTPUTS_ERROR" >&2
+        return 1
+    fi
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
+      const name = process.argv[1];
+      const fail = (summary, detail) => {
+        console.error(`Error: ${summary}\n\n${detail}`);
+        process.exit(1);
+      };
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        const outputs = JSON.parse(input || "{}");
+        if (!Object.hasOwn(outputs, name)) {
+          fail(`Output "${name}" not found`, "The output variable requested could not be found in the state file.");
+        }
+        const { value } = outputs[name];
+        if (typeof value === "object") {
+          fail("Unsupported value for raw output", `The -raw option only supports strings, numbers, and boolean values, but output value "${name}" is not one.`);
+        }
+        process.stdout.write(String(value));
+      });
+    ' "$name"
+}
+
 configure_administrator() {
     local checkout="$1" role="$2" create_user="$3" pool pool_region caller_account profile_label
-    pool="$(terraform -chdir="$checkout/terraform" output -raw user_pool_id)"
-    pool_region="$(terraform -chdir="$checkout/terraform" output -raw aws_region)"
+    load_terraform_outputs "$checkout"
+    pool="$(terraform_output "$checkout" user_pool_id)"
+    pool_region="$(terraform_output "$checkout" aws_region)"
     if ! aws cognito-idp describe-user-pool \
         --user-pool-id "$pool" --region "$pool_region" >/dev/null 2>&1; then
         caller_account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null || printf 'unknown')"
@@ -1275,9 +1334,9 @@ current_version() {
 
 application_url() {
     local checkout="$1" url domain
-    url="$(terraform -chdir="$checkout/terraform" output -raw application_url 2>/dev/null || true)"
+    url="$(terraform_output "$checkout" application_url 2>/dev/null || true)"
     if [[ -z "$url" ]]; then
-        domain="$(terraform -chdir="$checkout/terraform" output -raw cloudfront_domain_name 2>/dev/null || true)"
+        domain="$(terraform_output "$checkout" cloudfront_domain_name 2>/dev/null || true)"
         [[ -n "$domain" ]] && url="https://$domain"
     fi
     printf '%s\n' "$url"
@@ -1286,11 +1345,12 @@ application_url() {
 print_managed_summary() {
     local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id=""
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
+        load_terraform_outputs "$checkout"
         url="$(application_url "$checkout")"
         if [[ "${VERSION%%.*}" -ge 2 ]]; then
-            oidc_callback="$(terraform -chdir="$checkout/terraform" output -raw oidc_idp_callback_url 2>/dev/null || true)"
-            saml_acs="$(terraform -chdir="$checkout/terraform" output -raw saml_acs_url 2>/dev/null || true)"
-            saml_entity_id="$(terraform -chdir="$checkout/terraform" output -raw saml_entity_id 2>/dev/null || true)"
+            oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
+            saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
+            saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
         fi
     fi
 
@@ -1331,7 +1391,7 @@ print_dns_instructions() {
     local checkout="$1" target host
     [[ -n "$ROUTE53_ZONE_ID" ]] && return 0
     [[ "${AIDLC_TEST_MODE:-0}" == 1 ]] && return 0
-    target="$(terraform -chdir="$checkout/terraform" output -raw dns_target 2>/dev/null || true)"
+    target="$(terraform_output "$checkout" dns_target 2>/dev/null || true)"
     [[ -z "$target" ]] && return 0
 
     echo ""
@@ -1547,11 +1607,12 @@ status_command() {
     fi
     version="$(current_version)"
     if command -v terraform >/dev/null 2>&1; then
+        load_terraform_outputs "$checkout"
         url="$(application_url "$checkout")"
         if [[ "${version%%.*}" -ge 2 ]]; then
-            oidc_callback="$(terraform -chdir="$checkout/terraform" output -raw oidc_idp_callback_url 2>/dev/null || true)"
-            saml_acs="$(terraform -chdir="$checkout/terraform" output -raw saml_acs_url 2>/dev/null || true)"
-            saml_entity_id="$(terraform -chdir="$checkout/terraform" output -raw saml_entity_id 2>/dev/null || true)"
+            oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
+            saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
+            saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
         fi
     fi
     echo "Version:     $version"
