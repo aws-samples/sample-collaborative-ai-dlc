@@ -2820,6 +2820,8 @@ test('installer creates permanent administrators with v1 and v2 roles', () => {
   assert.match(upgradeAws, /--region eu-central-1/);
 });
 
+const STATE_BACKUP_NAME = /^terraform-\d{8}T\d{6}Z\.(json|tfstate)$/;
+
 // An installed v1.1.0 with empty command logs, ready for an update to v2.0.0.
 const installedForStateBackup = () => {
   const repository = createReleaseRepository();
@@ -2975,6 +2977,99 @@ test('managed update stops before the plan when the local state copy is incomple
     assert.doesNotMatch(updated.stdout, /^Phase plan/m);
     assert.equal(readlinkSync(current), before);
   }
+});
+
+test('managed update keeps the newest backups of each kind and every pre-destroy copy', () => {
+  const { env, backups } = installedForStateBackup();
+  const day = (n) => `202001${String(n).padStart(2, '0')}T000000Z`;
+  for (let n = 1; n <= 12; n += 1) {
+    writeFileSync(join(backups, `terraform-${day(n)}.json`), '{}\n');
+    writeFileSync(join(backups, `terraform-${day(n)}.tfstate`), '{}\n');
+  }
+  writeFileSync(join(backups, 'terraform-dev-pre-destroy-20190101T000000Z.tfstate'), '{}\n');
+  writeFileSync(join(backups, 'notes.txt'), 'kept\n');
+
+  const updated = stateUpdate(env);
+  assert.equal(updated.status, 0, updated.stderr);
+  const kind = (suffix) =>
+    readdirSync(backups)
+      .filter((name) => STATE_BACKUP_NAME.test(name) && name.endsWith(suffix))
+      .toSorted();
+  // Ten kept per kind: the new version record plus the nine newest records,
+  // and the ten newest local copies.
+  assert.equal(kind('.json').length, 10);
+  assert.equal(kind('.json')[0], `terraform-${day(4)}.json`);
+  assert.equal(kind('.json').filter((name) => !name.startsWith('terraform-2020')).length, 1);
+  assert.deepEqual(
+    kind('.tfstate'),
+    Array.from({ length: 10 }, (_, i) => `terraform-${day(i + 3)}.tfstate`),
+  );
+  assert.ok(existsSync(join(backups, 'terraform-dev-pre-destroy-20190101T000000Z.tfstate')));
+  assert.ok(existsSync(join(backups, 'notes.txt')));
+
+  const fewer = stateUpdate(env, { AIDLC_BACKUP_KEEP: '3' }, ['--version', '2.0.0', '--reapply']);
+  assert.equal(fewer.status, 0, fewer.stderr);
+  assert.equal(kind('.json').length, 3);
+  assert.deepEqual(
+    kind('.tfstate'),
+    [10, 11, 12].map((n) => `terraform-${day(n)}.tfstate`),
+  );
+  assert.ok(existsSync(join(backups, 'terraform-dev-pre-destroy-20190101T000000Z.tfstate')));
+
+  const entries = readdirSync(backups).toSorted();
+  // A number too large for shell arithmetic would overflow in the pruning loop.
+  for (const keep of ['0', 'ten', '99999999999999999999']) {
+    const invalid = stateUpdate(env, { AIDLC_BACKUP_KEEP: keep }, [
+      '--version',
+      '2.0.0',
+      '--reapply',
+    ]);
+    assert.notEqual(invalid.status, 0, keep);
+    assert.ok(
+      invalid.stderr.includes(
+        `AIDLC_BACKUP_KEEP must be a whole number from 1 to 9999; found '${keep}'`,
+      ),
+      invalid.stderr,
+    );
+    assert.deepEqual(readdirSync(backups).toSorted(), entries, keep);
+    assert.doesNotMatch(invalid.stdout, /^Phase plan/m, keep);
+  }
+});
+
+test('managed update refuses an invalid AIDLC_BACKUP_KEEP before it changes anything', () => {
+  const { env } = installedForStateBackup();
+  const ssoTfvars = join(
+    env.XDG_CONFIG_HOME,
+    'collaborative-ai-dlc/terraform/environments/dev.sso.tfvars.json',
+  );
+  rmSync(ssoTfvars, { force: true });
+
+  const updated = stateUpdate(env, { AIDLC_BACKUP_KEEP: 'ten' });
+
+  assert.equal(updated.status, 1, updated.stdout);
+  assert.match(
+    updated.stderr,
+    /AIDLC_BACKUP_KEEP must be a whole number from 1 to 9999; found 'ten'/,
+  );
+  assert.equal(existsSync(ssoTfvars), false);
+  assert.equal(readFileSync(env.AIDLC_AWS_LOG, 'utf8'), '');
+});
+
+test('managed update removes partial state copies left by an interrupted run', () => {
+  const { env, backups } = installedForStateBackup();
+  writeFileSync(join(backups, 'terraform-20200101T000000Z.tfstate.partial'), '{"version":4');
+  writeFileSync(
+    join(backups, 'terraform-dev-pre-destroy-20200101T000000Z.tfstate.partial'),
+    '{"version":4',
+  );
+
+  const updated = stateUpdate(env);
+
+  assert.equal(updated.status, 0, updated.stderr);
+  assert.deepEqual(
+    readdirSync(backups).filter((name) => name.endsWith('.partial')),
+    [],
+  );
 });
 
 const tfvarsOf = (env, environment = 'dev') =>
