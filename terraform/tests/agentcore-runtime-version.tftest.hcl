@@ -3,6 +3,14 @@
 # update, so the mocked resource below stays on "47" while the read performed
 # after the update reports "48".
 
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }

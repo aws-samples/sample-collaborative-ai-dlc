@@ -1,67 +1,60 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const modulesDir = join(root, 'terraform/modules');
+const terraformRoot = join(root, 'terraform');
+const packageModule = join(terraformRoot, 'modules/lambda-package');
 
 const terraformDirs = (directory) => {
   const children = readdirSync(directory).map((name) => join(directory, name));
   const nested = children.filter((path) => statSync(path).isDirectory()).flatMap(terraformDirs);
   return children.some((path) => path.endsWith('.tf')) ? [directory, ...nested] : nested;
 };
-// Comments are dropped so a mention of the lockfile in a comment does not count.
+// Comments are dropped so a mention in a comment does not count.
 const moduleText = (directory) =>
   readdirSync(directory)
     .filter((name) => name.endsWith('.tf'))
     .map((name) => readFileSync(join(directory, name), 'utf8'))
     .join('\n')
     .replace(/^\s*(#|\/\/).*$/gm, '');
-const moduleBlocks = (text) =>
-  [...text.matchAll(/^module "([^"]+)" \{[\s\S]*?^\}/gm)].map(([block, name]) => ({ name, block }));
+const moduleBlocks = (directory) =>
+  [...moduleText(directory).matchAll(/^module "([^"]+)" \{[\s\S]*?^\}/gm)].map(([block, name]) => ({
+    id: `${relative(root, directory)}:${name}`,
+    name,
+    directory,
+    block,
+    source: block.match(/^\s*source\s*=\s*"([^"]+)"/m)?.[1],
+  }));
+const allModules = [terraformRoot, ...terraformDirs(join(terraformRoot, 'modules'))].flatMap(
+  moduleBlocks,
+);
+const localSource = ({ directory, source }) =>
+  source?.startsWith('.') ? resolve(directory, source) : undefined;
 
-// The expression of a two-space-indented local, up to the next local or the end of the block.
-const localExpression = (text, name) =>
-  text.match(new RegExp(`^  ${name}\\s*=([\\s\\S]*?)(?=^  [a-z_][a-z0-9_]*\\s*=|^\\})`, 'm'))?.[1];
-const coversLockfile = (directory, text, name, seen = new Set()) => {
-  if (seen.has(name)) return false;
-  seen.add(name);
-  const expression = localExpression(text, name);
-  assert.ok(expression, `missing local "${name}"`);
-  for (const [, ups] of expression.matchAll(
-    /filesha256\("\$\{path\.module\}((?:\/\.\.)+)\/package-lock\.json"\)/g,
-  )) {
-    if (resolve(directory, ups.slice(1)) === root) return true;
-  }
-  return [...expression.matchAll(/local\.([a-z_][a-z0-9_]*)/g)].some(([, next]) =>
-    coversLockfile(directory, text, next, seen),
-  );
-};
+const lambdaModules = allModules.filter(({ source }) =>
+  /^terraform-aws-modules\/lambda\/aws(\/\/.*)?$/.test(source ?? ''),
+);
+const functionModules = lambdaModules.filter(({ source }) => !source.includes('//'));
+const packageCalls = allModules.filter((module) => localSource(module) === packageModule);
 
-// Every module of the upstream Lambda package that builds its package with
-// commands counts as bundled; a new build style is covered by default.
-const lambdaModules = terraformDirs(modulesDir).flatMap((directory) => {
-  const text = moduleText(directory);
-  return moduleBlocks(text)
-    .filter(({ block }) =>
-      /source\s+= "terraform-aws-modules\/lambda\/aws(\/\/[^"]*)?"/.test(block),
-    )
-    .map(({ name, block }) => ({
-      id: `${relative(root, directory)}:${name}`,
-      directory,
-      block,
-      text,
-    }));
-});
-const bundledLambdas = lambdaModules.filter(({ block }) => /^\s*commands\s*=/m.test(block));
-
-test('only aliases and image builds are left out of the bundled Lambda packages', () => {
-  // Guards the parser: a module skipped by mistake would pass the next test.
+test('only aliases and image builds are left out of the Lambda function modules', () => {
+  // Guards the parser: a module skipped by mistake would pass the next tests.
   assert.deepEqual(
     lambdaModules
-      .filter((lambda) => !bundledLambdas.includes(lambda))
+      .filter((lambda) => !functionModules.includes(lambda))
       .map(({ id }) => id)
       .toSorted(),
     [
@@ -73,82 +66,169 @@ test('only aliases and image builds are left out of the bundled Lambda packages'
       'terraform/modules/realtime/yjs-server:yjs_docker_build',
     ],
   );
-  assert.ok(bundledLambdas.length > 0);
+  assert.ok(functionModules.length > 0);
 });
 
-test('every bundled Lambda archive hash covers the root lockfile', () => {
-  // esbuild embeds dependencies resolved from the root package-lock.json, while
-  // the module only hashes source_path and hash_extra. Without the lockfile in
-  // hash_extra, a dependency-only change keeps the archive name and an existing
-  // archive is deployed again with the old dependencies.
-  for (const { id, directory, block, text } of bundledLambdas) {
-    const hashExtra = block.match(/^\s*hash_extra\s+= local\.([a-z_][a-z0-9_]*)\s*$/m)?.[1];
-    assert.ok(hashExtra, `${id} must set hash_extra from a local`);
-    assert.ok(
-      coversLockfile(directory, text, hashExtra),
-      `${id}: local.${hashExtra} must include the root package-lock.json`,
+test('every Lambda function deploys a zip built by modules/lambda-package', () => {
+  // The module's own packaging names a zip by a hash of its inputs, and an
+  // input left out of that hash ships nothing. A lambda-package zip is named
+  // by the files it ships.
+  const packageIds = new Set(packageCalls.map(({ directory, name }) => `${directory}:${name}`));
+  for (const { id, directory, block } of functionModules) {
+    assert.match(block, /^\s*create_package\s*=\s*false\s*$/m, `${id}: create_package = false`);
+    const packageReference = block.match(
+      /^\s*local_existing_package\s*=\s*(?:module\.([a-z0-9_]+)(?:\[0\])?\.filename|var\.lambda_packages\["[a-z0-9-]+"\])\s*$/m,
     );
-  }
-});
-
-// Lambdas whose build writes into a .build folder under lambda/ (at any
-// depth, with or without ./ or a trailing slash); the managed-environments
-// ones build into terraform/builds and need no filter.
-const buildsInSourceDir = bundledLambdas.filter(({ block }) =>
-  /":zip (?:\.\/)?lambda\/[^"]*\.build\/?"/.test(block),
-);
-
-test('every bundled Lambda zips either its own .build folder or a folder under terraform/builds', () => {
-  // A Lambda that zipped another folder inside its source path would be
-  // skipped by the .build check below and churn the same way.
-  for (const { id, block } of bundledLambdas) {
-    const targets = [...block.matchAll(/":zip ([^"]+)"/g)].map((match) => match[1]);
-    assert.ok(targets.length > 0, `${id} must zip its build output`);
-    for (const target of targets) {
-      assert.match(
-        target,
-        /^(?:(?:\.\/)?lambda\/[^"]*\.build\/?|terraform\/builds\/.+)$/,
-        `${id} zips ${target}: build into lambda/<name>/.build or under terraform/builds`,
+    assert.ok(
+      packageReference,
+      `${id} must take local_existing_package from modules/lambda-package`,
+    );
+    if (packageReference[1]) {
+      assert.ok(
+        packageIds.has(`${directory}:${packageReference[1]}`),
+        `${id}: module.${packageReference[1]}`,
       );
     }
   }
-  assert.ok(buildsInSourceDir.length > 0);
 });
 
-test('every Lambda that builds inside its source directory keeps .build out of the archive name', () => {
-  // The module hashes every file under source_path. Without the filter, the
-  // first build adds .build/ there, so the next plan gets a new archive name
-  // and uploads unchanged code again.
-  for (const { id, block } of buildsInSourceDir) {
-    assert.ok(
-      block.includes('patterns = ["!\\\\.build/.*"]'),
-      `${id} must exclude .build/ from the hash`,
+test('the WebSocket Lambdas get their zips from modules/lambda-package', () => {
+  const realtime = allModules.find(({ id }) => id === 'terraform:realtime');
+  assert.match(
+    realtime.block,
+    /lambda_packages = \{ for name, package in module\.realtime_lambda_package : name => package\.filename \}/,
+  );
+  assert.ok(packageCalls.some(({ id }) => id === 'terraform:realtime_lambda_package'));
+});
+
+test('no Lambda function module keeps the module packaging inputs', () => {
+  for (const { id, block } of functionModules) {
+    assert.doesNotMatch(
+      block,
+      /^\s*(source_path|hash_extra|patterns|commands|artifacts_dir)\s*=/m,
+      `${id} must not package its own zip`,
     );
   }
 });
 
-test('every bundled Lambda build starts from an empty output folder', () => {
-  // The build output is no longer part of the archive name, so a file left
-  // there by an earlier build would ship under an unchanged name.
-  for (const { id, block } of bundledLambdas) {
-    const builds = [...block.matchAll(/"([^"]*npm run build[^"]*)"/g)].map((match) => match[1]);
-    assert.ok(builds.length > 0, `${id} must build with npm run build`);
-    const targets = [...block.matchAll(/":zip ([^"]+)"/g)].map((match) => match[1]);
-    for (const command of builds) {
-      const outdir = command.match(/--outdir=\.\.\/\.\.\/(\S+)/)?.[1];
-      const cleaned = outdir
-        ? command.startsWith(`cd ../.. && rm -rf ${outdir} && `)
-        : command.startsWith('rm -rf .build && ');
-      assert.ok(cleaned, `${id}: "${command}" must remove its output folder first`);
-      if (outdir) assert.ok(targets.includes(outdir), `${id} must zip ${outdir}`);
+test('each workspace is packaged by one call', () => {
+  // Two packagers of one workspace would run at the same time during a plan,
+  // and each empties the .build folder that the other is zipping.
+  const sourceDirs = packageCalls.map(({ block }) => block.match(/source_dir\s*=\s*"([^"]+)"/)[1]);
+  assert.deepEqual(
+    sourceDirs.filter((directory, index) => sourceDirs.indexOf(directory) !== index),
+    [],
+  );
+});
+
+test('every package builds an existing workspace', () => {
+  for (const { id, block } of packageCalls) {
+    const sourceDir = block.match(/^\s*source_dir\s*=\s*"([^"$]+)(\$\{each\.key\})?"/m);
+    assert.ok(sourceDir, `${id} must set source_dir`);
+    const directories = sourceDir[2]
+      ? JSON.parse(block.match(/toset\((\[[^\]]+\])\)/)[1]).map((key) => sourceDir[1] + key)
+      : [sourceDir[1]];
+    for (const directory of directories) {
+      const manifest = join(root, directory, 'package.json');
+      assert.ok(existsSync(manifest), `${id}: ${directory} has no package.json`);
+      assert.ok(JSON.parse(readFileSync(manifest, 'utf8')).scripts?.build, `${id}: ${directory}`);
     }
   }
 });
 
-test('no bundled Lambda command embeds an absolute path', () => {
-  // Commands are part of the archive hash; an absolute path renames the
-  // archive in every new checkout directory.
-  for (const { id, block } of bundledLambdas) {
-    assert.doesNotMatch(block, /abspath\(/, `${id} must use a relative cd in its commands`);
+test('every terraform-aws-modules/lambda call pins the same exact version', () => {
+  // Modules are not in .terraform.lock.hcl: with a range, each init takes the
+  // newest release, so two operators could deploy with different module code.
+  const fixtures = terraformDirs(join(terraformRoot, 'tests/fixtures')).flatMap(moduleBlocks);
+  const calls = [
+    ...lambdaModules,
+    ...fixtures.filter(({ source }) => source?.startsWith('terraform-aws-modules/lambda/aws')),
+  ];
+  const versions = calls.map(({ id, block }) => {
+    const version = block.match(/^\s*version\s*=\s*"(\d+\.\d+\.\d+)"\s*$/m)?.[1];
+    assert.ok(version, `${id} must pin an exact version`);
+    return version;
+  });
+  assert.ok(fixtures.length > 0);
+  assert.deepEqual([...new Set(versions)], ['8.13.4']);
+});
+
+// A module whose own block has depends_on gets its data sources read at
+// apply, so the package name would be unknown at plan time.
+const buildsPackages = (directory, packager = packageModule) =>
+  directory === packager ||
+  moduleBlocks(directory).some((module) => {
+    const target = localSource(module);
+    return target !== undefined && buildsPackages(target, packager);
+  });
+
+// Every *.tftest.hcl under a directory, module-level tests folders included.
+const tftestFiles = (directory) =>
+  readdirSync(directory, { withFileTypes: true }).flatMap(({ name }) => {
+    const path = join(directory, name);
+    if (statSync(path).isDirectory()) return name.startsWith('.') ? [] : tftestFiles(path);
+    return name.endsWith('.tftest.hcl') ? [path] : [];
+  });
+
+// The Terraform tests under terraformDir that plan a module building Lambda
+// packages without mocking the external provider. terraform test runs from
+// the module above a tests folder, and a run's module source is relative to it.
+const unmockedPackageTests = (terraformDir) => {
+  const packager = join(terraformDir, 'modules/lambda-package');
+  return tftestFiles(terraformDir)
+    .filter((file) => {
+      const testDir = dirname(file);
+      const configDir = basename(testDir) === 'tests' ? dirname(testDir) : testDir;
+      const text = readFileSync(file, 'utf8');
+      const planned = [...text.matchAll(/^run "[^"]+" \{[\s\S]*?^\}/gm)].map(
+        ([run]) => run.match(/source\s*=\s*"(\.\.?\/[^"]+)"/)?.[1] ?? '.',
+      );
+      const buildsInTest = planned.some((source) =>
+        buildsPackages(resolve(configDir, source), packager),
+      );
+      return buildsInTest && !text.includes('mock_provider "external"');
+    })
+    .map((file) => relative(terraformDir, file));
+};
+
+test('Terraform tests of modules that build Lambda packages mock the external provider', () => {
+  // Unmocked, every run builds the real packages, which needs node_modules
+  // that the Terraform workflow does not install.
+  assert.deepEqual(unmockedPackageTests(terraformRoot), ['tests/lambda-packaging.tftest.hcl']);
+});
+
+test('the mock check also reads module-level tests folders', (t) => {
+  const tree = mkdtempSync(join(tmpdir(), 'lambda-mock-check-'));
+  t.after(() => rmSync(tree, { recursive: true, force: true }));
+  const write = (path, text) => {
+    mkdirSync(dirname(join(tree, path)), { recursive: true });
+    writeFileSync(join(tree, path), text);
+  };
+  const run = (source) => `run "plan" {\n  command = plan\n${source}}\n`;
+  write('main.tf', 'module "fn" {\n  source = "./modules/fn"\n}\n');
+  write('tests/root.tftest.hcl', `mock_provider "external" {}\n${run('')}`);
+  write('modules/lambda-package/main.tf', 'data "external" "package" {}\n');
+  write('modules/fn/main.tf', 'module "zip" {\n  source = "../lambda-package"\n}\n');
+  write('modules/fn/tests/fn.tftest.hcl', run(''));
+  write('modules/fn/tests/mocked.tftest.hcl', `mock_provider "external" {}\n${run('')}`);
+  write('modules/other/main.tf', 'locals {}\n');
+  write('modules/other/tests/other.tftest.hcl', run(''));
+  write('modules/other/tests/sibling.tftest.hcl', run('  module {\n    source = "../fn"\n  }\n'));
+  write('modules/fn/fn.tftest.hcl', run(''));
+  assert.deepEqual(unmockedPackageTests(tree).toSorted(), [
+    'modules/fn/fn.tftest.hcl',
+    'modules/fn/tests/fn.tftest.hcl',
+    'modules/other/tests/sibling.tftest.hcl',
+  ]);
+});
+
+test('no module that builds Lambda packages is called with depends_on', () => {
+  const callers = allModules.filter((module) => {
+    const target = localSource(module);
+    return target !== undefined && target !== packageModule && buildsPackages(target);
+  });
+  assert.ok(callers.length > 0);
+  for (const { id, block } of [...callers, ...packageCalls]) {
+    assert.doesNotMatch(block, /^\s*depends_on\s*=/m, `${id} must not have depends_on`);
   }
 });

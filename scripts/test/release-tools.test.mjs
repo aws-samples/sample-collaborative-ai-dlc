@@ -1068,6 +1068,10 @@ esac
   writeFileSync(
     join(bin, 'aws'),
     `#!/usr/bin/env bash
+if [[ "$1" == --version ]]; then
+  printf 'aws-cli/2.27.53 Python/3.13.4 Linux/6.8 exe/x86_64\\n'
+  exit 0
+fi
 if [[ "$*" == *"ecs describe-clusters"* ]]; then
   printf 'None\\n'
   exit 0
@@ -1085,6 +1089,9 @@ fi
   writeFileSync(
     join(bin, 'node'),
     `#!/usr/bin/env bash
+if [[ "$1" == */verify-deployed-code.mjs ]]; then
+  exit 0
+fi
 if [[ "$1" == */initialize-agent-auth-inventory.mjs ]]; then
   exit 0
 fi
@@ -1175,6 +1182,10 @@ esac
     join(bin, 'aws'),
     `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$AIDLC_AWS_LOG"
+if [[ "$1" == --version ]]; then
+  printf '%s\\n' "\${AIDLC_FAKE_AWS_VERSION:-aws-cli/2.27.53 Python/3.13.4 Linux/6.8 exe/x86_64}"
+  exit 0
+fi
 if [[ "$*" == *"ecs describe-clusters"* ]]; then
   printf 'None\\n'
   exit 0
@@ -1199,6 +1210,11 @@ fi
 if [[ "$1" == */prepare-aidlc-releases.mjs ]]; then
   printf 'prepare-releases %s %s\\n' "$AWS_REGION" "$SEED_BLOCKS_FUNCTION" >> "$AIDLC_TERRAFORM_LOG"
   exit "\${AIDLC_FAKE_RELEASE_PREP_EXIT:-0}"
+fi
+if [[ "$1" == */verify-deployed-code.mjs ]]; then
+  cat > /dev/null
+  printf 'verify-deployed-code %s\\n' "$AWS_REGION" >> "$AIDLC_TERRAFORM_LOG"
+  exit "\${AIDLC_FAKE_VERIFY_EXIT:-0}"
 fi
 exec '${process.execPath}' "$@"
 `,
@@ -1312,6 +1328,93 @@ test('standalone deployment can skip the post-apply baseline seed', () => {
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.match(deployed.stdout, /Skipping AI-DLC default workflow/);
   assert.doesNotMatch(readFileSync(awsLog, 'utf8'), /lambda invoke/);
+});
+
+test('standalone deployment checks the deployed code right after apply', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-verify-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+
+  assert.equal(deployed.status, 0, deployed.stderr);
+  const log = readFileSync(terraformLog, 'utf8');
+  assert.ok(log.indexOf('apply ') < log.indexOf('verify-deployed-code eu-west-1'), log);
+  assert.ok(
+    log.indexOf('verify-deployed-code eu-west-1') < log.indexOf('initialize-inventory'),
+    log,
+  );
+  assert.match(log, /^show -json$/m);
+});
+
+test('standalone deployment stops before the data steps when the deployed code differs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-verify-fail-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { env, terraformLog, awsLog, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_VERIFY_EXIT: '1' },
+  });
+
+  assert.equal(deployed.status, 1);
+  assert.match(
+    deployed.stderr,
+    /Terraform applied the plan, but AWS does not run what this deployment built/,
+  );
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /initialize-inventory|prepare-releases/);
+  assert.doesNotMatch(readFileSync(awsLog, 'utf8'), /lambda invoke/);
+});
+
+test('standalone deployment warns when the deployed code check is skipped', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-verify-skip-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_SKIP_DEPLOY_VERIFY: '1', AIDLC_FAKE_VERIFY_EXIT: '1' },
+  });
+
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.match(
+    deployed.stderr,
+    /WARNING: AIDLC_SKIP_DEPLOY_VERIFY=1: the deployed Lambda code and container images were NOT checked/,
+  );
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /^verify-deployed-code /m);
+});
+
+test('standalone deployment stops before Terraform when the AWS CLI is too old for the check', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-verify-cli-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  // 2.9 sorts after 2.27 as text; the version must compare as numbers.
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_AWS_VERSION: 'aws-cli/2.9.60 Python/3.11.6 Linux/6.8 exe/x86_64' },
+  });
+
+  assert.equal(deployed.status, 1);
+  assert.match(
+    deployed.stderr,
+    /Error: the deployed code check needs AWS CLI 2\.27\.53 or later; found: aws-cli\/2\.9\.60 /,
+  );
+  assert.match(deployed.stderr, /Upgrade the AWS CLI/);
+  assert.equal(existsSync(terraformLog), false, 'Terraform ran with an AWS CLI that is too old');
+});
+
+test('standalone deployment accepts an older AWS CLI when the check is skipped', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-verify-cli-skip-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: {
+      ...env,
+      AIDLC_SKIP_DEPLOY_VERIFY: '1',
+      AIDLC_FAKE_AWS_VERSION: 'aws-cli/2.9.60 Python/3.11.6 Linux/6.8 exe/x86_64',
+    },
+  });
+
+  assert.equal(deployed.status, 0, deployed.stderr);
 });
 
 test('deployment prepares supported catalogs after apply even when baseline reseeding is skipped', () => {
@@ -1636,17 +1739,31 @@ exit 0
 `,
     { mode: 0o755 },
   );
+  writeFileSync(
+    join(bin, 'npm'),
+    `#!/usr/bin/env bash
+printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
+`,
+    { mode: 0o755 },
+  );
 
   const destroyed = run('bash', [destroyTerraform, 'local-test', '--yes'], {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       AIDLC_CONFIG_DIR: join(dir, 'config'),
       AIDLC_BACKUP_DIR: backups,
+      AIDLC_SKIP_NPM_CI: '',
       TERRAFORM_LOG: terraformLog,
     },
   });
 
   assert.equal(destroyed.status, 0, destroyed.stderr);
+  // The destroy plan builds the Lambda packages, which need the root dependencies.
+  const installed = readFileSync(terraformLog, 'utf8').indexOf(
+    `npm ci --ignore-scripts in ${root}\n`,
+  );
+  assert.notEqual(installed, -1);
+  assert.ok(installed < readFileSync(terraformLog, 'utf8').indexOf('plan '));
   assert.match(destroyed.stdout, /Environment destruction complete/);
   assert.match(destroyed.stdout, /State bucket:\s+s3:\/\/local-test-state \(retained\)/);
   assert.equal(readdirSync(backups).length, 1);
@@ -1709,6 +1826,7 @@ exit 0
       PATH: `${bin}:${process.env.PATH}`,
       AIDLC_CONFIG_DIR: join(dir, 'config'),
       AIDLC_BACKUP_DIR: join(dir, 'backups'),
+      AIDLC_SKIP_NPM_CI: '1',
       TERRAFORM_LOG: terraformLog,
     },
   });
@@ -1836,6 +1954,7 @@ test('standalone destroy normalizes command-specific Terraform variable inputs',
     TF_DATA_DIR: join(dir, '.terraform-data'),
     TF_IN_AUTOMATION: '1',
     AIDLC_BACKUP_DIR: join(dir, 'backups'),
+    AIDLC_SKIP_NPM_CI: '1',
   };
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
@@ -1953,11 +2072,16 @@ exit 0
     { mode: 0o755 },
   );
 
+  writeFileSync(join(bin, 'npm'), '#!/usr/bin/env bash\necho "npm $*" >> "$TERRAFORM_LOG"\n', {
+    mode: 0o755,
+  });
+
   const destroyed = run('bash', [destroyTerraform, 'retry', '--yes'], {
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       AIDLC_CONFIG_DIR: join(dir, 'config'),
       AIDLC_BACKUP_DIR: join(dir, 'backups'),
+      AIDLC_SKIP_NPM_CI: '1',
       TERRAFORM_LOG: terraformLog,
     },
   });
@@ -1965,6 +2089,8 @@ exit 0
   assert.equal(destroyed.status, 0, destroyed.stderr);
   assert.match(destroyed.stdout, /Environment destruction complete/);
   const commands = readFileSync(terraformLog, 'utf8');
+  // AIDLC_SKIP_NPM_CI=1 keeps the installed dependencies, as in deploy-terraform.sh.
+  assert.doesNotMatch(commands, /^npm /m);
   assert.match(commands, / state list/);
   assert.match(commands, /plan .*module\.dynamodb\.aws_dynamodb_table\.notifications/);
   assert.doesNotMatch(commands, /plan .*module\.dynamodb\.aws_dynamodb_table\.sessions/);
@@ -2479,6 +2605,23 @@ test('installer accepts a non-default DOCKER_HOST without a container CLI on PAT
   assert.match(installed.stderr, /A managed installation already exists/);
   assert.doesNotMatch(installed.stderr, /Missing required command: docker/);
 });
+
+// The destroy plan builds the Lambda packages, so a destroy needs node and npm.
+for (const command of ['node', 'npm']) {
+  test(`managed destroy requires ${command} before it touches the installation`, () => {
+    const dir = mkdtempSync(join(tmpdir(), `aidlc-destroy-needs-${command}-`));
+    const env = mockedCommandEnv(dir, join(dir, 'unused-repository'));
+    const path = isolatedInstallerPath(env);
+    rmSync(join(path, command));
+
+    const destroyed = run('bash', [installer, 'destroy', '--yes'], {
+      env: { ...env, PATH: path },
+    });
+    assert.equal(destroyed.status, 1);
+    assert.match(destroyed.stderr, new RegExp(`Missing required command: ${command}\\n`));
+    assert.doesNotMatch(destroyed.stderr, /No managed installation/);
+  });
+}
 
 test('installer rejects Terraform older than 1.4 during preflight', () => {
   const repository = createReleaseRepository();

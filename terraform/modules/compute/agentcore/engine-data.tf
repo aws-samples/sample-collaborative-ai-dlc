@@ -20,7 +20,6 @@ locals {
   # holds no Neptune, DynamoDB, S3, SSM or websocket access of its own, and
   # reaches source-control only through the `runtime` alias.
   runtime_direct_data_access = !(var.enable_engine_data && var.enforce_runtime_grants)
-  engine_data_dir            = "${path.module}/../../../../lambda/engine-data"
   artifacts_objects          = "${var.artifacts_bucket_arn}/"
 
   # The S3 IAM grammar is looser than the handlers' key grammar; both apply.
@@ -149,11 +148,17 @@ resource "aws_iam_role_policy" "engine_data" {
   })
 }
 
+module "engine_data_package" {
+  count      = local.engine_data_enabled ? 1 : 0
+  source     = "../../lambda-package"
+  source_dir = "lambda/engine-data"
+}
+
 module "engine_data_lambda" {
   count = local.engine_data_enabled ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-engine-data-${var.environment}"
   description   = "Grant-verified process-state access for the AgentCore engine"
@@ -162,17 +167,8 @@ module "engine_data_lambda" {
   timeout       = 120
   memory_size   = 512
 
-  source_path = [
-    {
-      path = local.engine_data_dir
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w engine-data",
-        ":zip lambda/engine-data/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-  hash_extra = local.mcp_shared_sources_hash
+  create_package         = false
+  local_existing_package = module.engine_data_package[0].filename
 
   create_role = false
   lambda_role = aws_iam_role.engine_data[0].arn

@@ -1,5 +1,14 @@
 # Each API route that opens an AgentCore runtime session is throttled at the
 # stage, with the defaults or the configured limits, and no other route is.
+
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {}
 
 variables {

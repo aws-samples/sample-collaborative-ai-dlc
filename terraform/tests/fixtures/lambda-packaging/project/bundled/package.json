@@ -1,0 +1,7 @@
+{
+  "name": "bundled",
+  "private": true,
+  "scripts": {
+    "build": "mkdir -p .build && cp index.js version.js .build/"
+  }
+}

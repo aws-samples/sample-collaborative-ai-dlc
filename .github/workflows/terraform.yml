@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - 'terraform/**'
+      # Run by the Lambda packaging test.
+      - 'scripts/package-lambda.mjs'
       # Catalogs and Dockerfiles that Terraform reads with file() (see
       # workflow-paths.test.mjs).
       - 'config/platform-roles.json'
@@ -16,6 +18,8 @@ on:
   pull_request:
     paths:
       - 'terraform/**'
+      # Run by the Lambda packaging test.
+      - 'scripts/package-lambda.mjs'
       # Catalogs and Dockerfiles that Terraform reads with file() (see
       # workflow-paths.test.mjs).
       - 'config/platform-roles.json'
@@ -180,6 +184,13 @@ jobs:
 
       - name: Methodology connections alias and its grant (mock providers)
         run: terraform test -filter=tests/methodology-connections.tftest.hcl
+
+      # The Lambda packager (scripts/package-lambda.mjs) needs Node 22.2 or
+      # later. Only this test runs it: the others mock the external provider,
+      # and its fixture workspace has no dependencies to install.
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: 24
 
       - name: Lambda packaging on clean runners (mock AWS)
         run: terraform test -filter=tests/lambda-packaging.tftest.hcl -parallelism=2
