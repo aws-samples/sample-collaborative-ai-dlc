@@ -295,7 +295,7 @@ output "yjs_ecs_service_name" {
 }
 
 output "yjs_image_uri" {
-  description = "Full image URI with tag for the deployed yjs-server image"
+  description = "Full image URI, by digest, for the deployed yjs-server image"
   value       = module.yjs_server.yjs_image_uri
 }
 

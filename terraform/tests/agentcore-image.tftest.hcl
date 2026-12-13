@@ -106,10 +106,6 @@ run "os_packages_epoch_rebuilds_image" {
     error_message = "A new OS package epoch must give the image a new tag and rebuild trigger."
   }
   assert {
-    condition     = local.agentcore_build_sha != local.agentcore_files_sha
-    error_message = "The rebuild trigger must change with the OS package epoch."
-  }
-  assert {
     condition     = nonsensitive(local.agentcore_build_args) == tomap({ HTTP_PROXY = "http://proxy.example.com:8080", OS_PACKAGES_EPOCH = "2026-W48" })
     error_message = "Both builds must receive the epoch as OS_PACKAGES_EPOCH next to the configured build arguments."
   }
@@ -133,7 +129,7 @@ run "same_os_packages_epoch_keeps_image" {
   }
 }
 
-run "empty_os_packages_epoch_keeps_source_hash" {
+run "empty_os_packages_epoch_adds_no_build_arg" {
   command = plan
   module { source = "./modules/compute/agentcore" }
   override_module {
@@ -145,12 +141,48 @@ run "empty_os_packages_epoch_keeps_source_hash" {
     outputs = { image_uri = "example.test/agentcore:test-amd64" }
   }
   assert {
-    condition     = local.agentcore_build_sha == local.agentcore_files_sha && output.image_tag == substr(local.agentcore_files_sha, 0, 16)
-    error_message = "Without an epoch the tag and trigger must stay the source hash, so existing deployments do not rebuild."
-  }
-  assert {
     condition     = !contains(keys(nonsensitive(local.agentcore_build_args)), "OS_PACKAGES_EPOCH")
     error_message = "Without an epoch the build arguments must stay unchanged."
+  }
+}
+
+run "build_args_change_the_image_tag" {
+  command = plan
+  module { source = "./modules/compute/agentcore" }
+  override_module {
+    target  = module.agentcore_docker_build
+    outputs = { image_uri = "example.test/agentcore:test" }
+  }
+  override_module {
+    target  = module.agentcore_docker_build_amd64
+    outputs = { image_uri = "example.test/agentcore:test-amd64" }
+  }
+  variables {
+    docker_build_args = { KIRO_CLI_VERSION = "2.30.0" }
+  }
+  assert {
+    condition     = output.image_tag != run.builds_image_by_default.image_tag && output.image_tag == substr(local.agentcore_build_sha, 0, 16)
+    error_message = "A build argument the Dockerfile declares must give the image a new tag, so the rebuilt image is pushed."
+  }
+}
+
+run "undeclared_build_args_keep_the_image_tag" {
+  command = plan
+  module { source = "./modules/compute/agentcore" }
+  override_module {
+    target  = module.agentcore_docker_build
+    outputs = { image_uri = "example.test/agentcore:test" }
+  }
+  override_module {
+    target  = module.agentcore_docker_build_amd64
+    outputs = { image_uri = "example.test/agentcore:test-amd64" }
+  }
+  variables {
+    docker_build_args = { HTTPS_PROXY = "http://proxy.example.com:3128", no_proxy = "localhost" }
+  }
+  assert {
+    condition     = output.image_tag == run.builds_image_by_default.image_tag
+    error_message = "Arguments the Dockerfile does not declare, such as proxy settings, must not give the image a new tag."
   }
 }
 
