@@ -71,7 +71,7 @@ const VARIABLE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 // Base tools describe what the core image ships (lambda/agentcore/Dockerfile);
 // keep them and the apt pins in step with its Node.js image and Debian release.
-const NODE = { version: '24.22.3', source: 'base' };
+const NODE = { version: '24.24.0', source: 'base' };
 const PYTHON = { version: '3.13', source: 'base' };
 const RUST_APT_PACKAGES = [{ name: 'build-essential', version: '12.12' }];
 
