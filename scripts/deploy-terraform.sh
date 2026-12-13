@@ -266,7 +266,7 @@ print_dns_instructions() {
 # Fails the deployment when AWS does not run the Lambda code and images this
 # apply built. It runs before any data step, so new data never meets old code.
 verify_deployed_code() {
-    local region
+    local region start="$SECONDS" elapsed
     if [[ "${AIDLC_SKIP_DEPLOY_VERIFY:-0}" == "1" ]]; then
         echo "WARNING: AIDLC_SKIP_DEPLOY_VERIFY=1: the deployed Lambda code and container images were NOT checked." >&2
         echo "WARNING: if this apply left old code running, nothing reports it. Unset the variable once the cause is fixed." >&2
@@ -279,6 +279,9 @@ verify_deployed_code() {
         echo "The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run." >&2
         exit 1
     fi
+    # Printed like the installer's phase durations, so updates can be compared.
+    elapsed=$((SECONDS - start))
+    printf 'Deployed code check took %dm%02ds.\n' $((elapsed / 60)) $((elapsed % 60))
 }
 
 # The deployed code check reads the AgentCore runtime with the
