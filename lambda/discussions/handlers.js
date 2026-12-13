@@ -86,7 +86,7 @@ import {
 } from './attachments.js';
 
 let issueGatewayGrant = gatewayGrantIssuerFromEnv();
-export const __setGatewayGrantIssuer = (issuer) => {
+export const setGatewayGrantIssuer = (issuer) => {
   issueGatewayGrant = issuer;
 };
 import { publishNotificationEvent } from '../shared/notification-events.js';
