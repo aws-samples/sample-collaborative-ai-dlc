@@ -887,6 +887,18 @@ const addReadConditions = (
   }
 };
 
+// The launch a record of a native workspace is written in: the name of a
+// durable execution, or nothing for a caller that names none. Throws for
+// anything else, before a write is sent.
+const assertLaunchOrAbsent = (ifDurableExecutionName) => {
+  if (
+    ifDurableExecutionName !== undefined &&
+    (typeof ifDurableExecutionName !== 'string' || !ifDurableExecutionName)
+  ) {
+    throw new Error('ifDurableExecutionName must be a non-empty string or absent');
+  }
+};
+
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
   const ddb = rejectPhantomExecutionWrites(retryTransactionConflicts(client));
@@ -3673,12 +3685,24 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // these commits, and the record is the mark that the checkout is complete.
   // It is written once: a second preparation must not move a starting point
   // that work was already counted from. `startCommit` is null for a repository
-  // without any commit. Refused with ConditionalCheckFailedException when the
-  // execution is missing, is not native, or already has the record.
-  const recordNativeWorkspace = async ({ executionId, repos }) => {
+  // without any commit.
+  //
+  // `ifDurableExecutionName` is the launch in which the caller read the row
+  // before it set the workspace up. A launch that starts the intent again
+  // names a new durable execution on the row, and one that starts it over
+  // takes this record off (writeNativeRecords), so that the run that follows
+  // empties the workspace and sets it up itself. So the record is refused once
+  // the row names another launch, in the same write: a job of the run before
+  // never records its checkouts on a row that was launched again.
+  //
+  // Refused with ConditionalCheckFailedException when the execution is
+  // missing, is not native, already has the record, or is no longer in that
+  // launch.
+  const recordNativeWorkspace = async ({ executionId, repos, ifDurableExecutionName }) => {
     if (!Array.isArray(repos) || repos.length === 0) {
       throw new Error('repos must be a non-empty array of { repo, startCommit }');
     }
+    assertLaunchOrAbsent(ifDurableExecutionName);
     const named = new Set();
     const recorded = repos.map((entry) => {
       const { repo, startCommit } = entry ?? {};
@@ -3700,12 +3724,14 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         Key: executionMetaKey(executionId),
         UpdateExpression: 'SET nativeWorkspace = :workspace, updatedAt = :ts',
         ConditionExpression:
-          'attribute_exists(pk) AND #engine = :native AND attribute_not_exists(nativeWorkspace)',
+          'attribute_exists(pk) AND #engine = :native AND attribute_not_exists(nativeWorkspace)' +
+          (ifDurableExecutionName === undefined ? '' : ' AND durableExecutionName = :launch'),
         ExpressionAttributeNames: { '#engine': 'engine' },
         ExpressionAttributeValues: {
           ':workspace': { repos: recorded, preparedAt: ts },
           ':native': NATIVE_ENGINE,
           ':ts': ts,
+          ...(ifDurableExecutionName === undefined ? {} : { ':launch': ifDurableExecutionName }),
         },
         ReturnValues: 'ALL_NEW',
       }),
@@ -3735,12 +3761,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     if (!hasOnlyKeys(install, NATIVE_INSTALL_KEYS)) {
       throw new Error('install must be { id, version, sources } and nothing else');
     }
-    if (
-      ifDurableExecutionName !== undefined &&
-      (typeof ifDurableExecutionName !== 'string' || !ifDurableExecutionName)
-    ) {
-      throw new Error('ifDurableExecutionName must be a non-empty string or absent');
-    }
+    assertLaunchOrAbsent(ifDurableExecutionName);
     const { id, version, sources } = install;
     if (typeof id !== 'string' || !NATIVE_INSTALL_LIMITS.id.test(id)) {
       throw new Error('id must be 1 to 64 lower-case letters, digits or "-"');

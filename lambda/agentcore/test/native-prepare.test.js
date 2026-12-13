@@ -73,6 +73,9 @@ const ids = { projectId: 'p1', intentId: 'i1', executionId: 'i1' };
 const COMMIT_A = 'a'.repeat(40);
 const COMMIT_B = 'b'.repeat(40);
 
+// The launch the row names when prepare reads it.
+const LAUNCH = 'intent-i1-0123456789abcdef';
+
 // The primary repository of an intent is one of its repositories, and the
 // first of them, unless a test says otherwise.
 const nativeMeta = ({ repos = ['acme/api', 'acme/web'], ...over } = {}) => ({
@@ -81,6 +84,7 @@ const nativeMeta = ({ repos = ['acme/api', 'acme/web'], ...over } = {}) => ({
   projectId: 'p1',
   engine: 'native',
   status: 'RUNNING',
+  durableExecutionName: LAUNCH,
   repos,
   primaryRepo: repos[0],
   branch: 'aidlc/add-search',
@@ -109,15 +113,20 @@ const INSTALLED = {
 const METHODOLOGY = { ...INSTALLED, reused: false };
 const fakeInstall = () => vi.fn(async () => ({ install: INSTALLED, reused: false }));
 
-// The execution row, as the process store hands it out and takes the record.
-const storeOf = (meta) => ({
+// The execution row, as the process store hands it out and takes the record:
+// once, and only in the launch that the row names. `row` is the execution as
+// it is now, which is `meta` unless a test moves it on meanwhile.
+const storeOf = (meta, row = meta) => ({
   getExecution: vi.fn(async () => meta),
-  recordNativeWorkspace: vi.fn(async ({ repos }) => {
-    if (meta.nativeWorkspace) {
-      throw Object.assign(new Error('recorded'), { name: 'ConditionalCheckFailedException' });
+  recordNativeWorkspace: vi.fn(async ({ repos, ifDurableExecutionName }) => {
+    if (
+      row.nativeWorkspace ||
+      (ifDurableExecutionName !== undefined && ifDurableExecutionName !== row.durableExecutionName)
+    ) {
+      throw Object.assign(new Error('refused'), { name: 'ConditionalCheckFailedException' });
     }
-    meta.nativeWorkspace = { repos, preparedAt: '2026-12-02T08:00:00.000Z' };
-    return meta;
+    row.nativeWorkspace = { repos, preparedAt: '2026-12-02T08:00:00.000Z' };
+    return row;
   }),
 });
 
@@ -560,13 +569,19 @@ describe('nativePrepare', () => {
       const meta = nativeMeta();
       const deps = depsFor(meta, { enterScope: (_ids, operation) => operation() });
       await nativePrepare(ids, deps);
-      expect(deps.store.recordNativeWorkspace).toHaveBeenCalledExactlyOnceWith({
-        executionId: 'i1',
-        repos: [
-          { repo: 'acme/api', startCommit: COMMIT_A },
-          { repo: 'acme/web', startCommit: COMMIT_B },
+      // With the launch in which the row was read.
+      expect(deps.store.recordNativeWorkspace.mock.calls).toEqual([
+        [
+          {
+            executionId: 'i1',
+            repos: [
+              { repo: 'acme/api', startCommit: COMMIT_A },
+              { repo: 'acme/web', startCommit: COMMIT_B },
+            ],
+            ifDurableExecutionName: LAUNCH,
+          },
         ],
-      });
+      ]);
       expect(
         deps.git.mock.calls.map(([command, args, options]) => [command, args, options]),
       ).toEqual(
@@ -745,6 +760,37 @@ describe('nativePrepare', () => {
       expect(deps.materializeAttachments).not.toHaveBeenCalled();
     });
 
+    // The intent was started again while this job cloned: the row names
+    // another launch by now, and a start over has taken the records off it.
+    // The run that follows sets the workspace up itself, so these checkouts
+    // are not recorded, and nothing more is done for a run that is over.
+    it('is refused for a row that was launched again since the job read it, and fails the run', async () => {
+      const meta = nativeMeta();
+      const row = structuredClone(meta);
+      const clone = fakeCheckoutRepos();
+      const deps = depsFor(meta, {
+        store: storeOf(meta, row),
+        enterScope: (_ids, operation) => operation(),
+        checkoutRepos: vi.fn(async (...args) => {
+          const cloned = await clone(...args);
+          row.durableExecutionName = 'intent-i1-fedcba9876543210';
+          return cloned;
+        }),
+      });
+
+      expect(await nativePrepare(ids, deps)).toEqual({
+        ok: false,
+        reason: 'native_record_failed',
+        detail: 'ConditionalCheckFailedException',
+      });
+
+      expect(deps.store.recordNativeWorkspace).toHaveBeenCalledOnce();
+      expect(deps.store.recordNativeWorkspace.mock.calls[0][0].ifDurableExecutionName).toBe(LAUNCH);
+      expect(row).not.toHaveProperty('nativeWorkspace');
+      expect(deps.materializeAttachments).not.toHaveBeenCalled();
+      expect(deps.install).not.toHaveBeenCalled();
+    });
+
     it('passes on why the scope could not be entered', async () => {
       // The storage is gone between the check and the checkout.
       vi.spyOn(mountTable, 'read').mockReturnValue('');
@@ -823,10 +869,9 @@ describe('nativePrepare', () => {
       });
       // The fresh checkouts are recorded, the files of the intent placed
       // again and the methodology installed again.
-      expect(deps.store.recordNativeWorkspace).toHaveBeenCalledExactlyOnceWith({
-        executionId: 'i1',
-        repos: REPOS,
-      });
+      expect(deps.store.recordNativeWorkspace.mock.calls).toEqual([
+        [{ executionId: 'i1', repos: REPOS, ifDurableExecutionName: LAUNCH }],
+      ]);
       expect(deps.materializeAttachments).toHaveBeenCalledExactlyOnceWith({
         workspaceDir: workspace,
         attachments: NOTES,

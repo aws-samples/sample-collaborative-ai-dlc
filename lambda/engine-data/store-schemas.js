@@ -255,9 +255,16 @@ export const STORE_OPS = Object.freeze({
     stageIds: (args) => ownedStage(args[0]),
   }),
   // Written once by the runtime that prepared a native intent's workspace; the
-  // store refuses a second record.
+  // store refuses a second record, and one of a launch that the row no longer
+  // names (`ifDurableExecutionName`).
   recordNativeWorkspace: op({
-    args: [z.strictObject({ executionId: id, repos: nativeWorkspaceRepos })],
+    args: [
+      z.strictObject({
+        executionId: id,
+        repos: nativeWorkspaceRepos,
+        ifDurableExecutionName: id.optional(),
+      }),
+    ],
     executionId: inputExecution,
     checkMeta: otherThanExecutionRepos,
   }),

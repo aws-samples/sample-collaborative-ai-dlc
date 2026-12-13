@@ -172,7 +172,13 @@ const freshCheckouts = async ({ meta, executionId, workspace, store, checkoutRep
     repos.push({ repo, startCommit: commit || null });
   }
   try {
-    await store.recordNativeWorkspace({ executionId, repos });
+    // In the launch that `meta` was read in: an intent that was started again
+    // since sets its workspace up itself, and these checkouts are not its own.
+    await store.recordNativeWorkspace({
+      executionId,
+      repos,
+      ifDurableExecutionName: meta.durableExecutionName,
+    });
   } catch (error) {
     logger.error('the start commits were not recorded', error);
     return failure('native_record_failed', error.code ?? error.name);
