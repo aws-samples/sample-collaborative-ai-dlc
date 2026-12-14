@@ -254,6 +254,23 @@ run "removed_member_notification_records" {
 run "notification_writer_takes_requests_from_the_bus" {
   command = plan
   module { source = "./modules/api/lambda" }
+  # The role of the Notification Settings service names the two Slack secrets,
+  # which exist only after an apply: the run reads that role, so it gives them
+  # an ARN for the plan.
+  override_resource {
+    target          = aws_secretsmanager_secret.slack_app
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-app-test"
+    }
+  }
+  override_resource {
+    target          = aws_secretsmanager_secret.slack_tokens
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test"
+    }
+  }
   override_module {
     target = module.notification_ingest_lambda
     outputs = {
