@@ -153,17 +153,67 @@ tf_summarize_init() (
 # Before the planned changes, Terraform prints one line per resource it
 # refreshes and per data source it reads, with the resource ID: about 2,500
 # lines on a deployed stack, which public CI logs must not carry. This drops
-# those lines, prints how many there were in their place, and passes every
-# other line (changes, warnings, the "Plan:" line) through as it arrives.
+# those lines and passes every other line (changes, warnings, the "Plan:"
+# line) through as it arrives. The refresh takes minutes on a deployed stack,
+# so the filter shows it is alive: a start line, a running count every 250
+# lines, a note while one data source reads for 30 s or more (from
+# Terraform's own "Still reading" lines, without the address), and the
+# totals so far before the next line it passes. On a terminal the count is
+# one line rewritten in place, updated every 10 lines; AIDLC_UI_TTY=1 or 0
+# overrides the check.
 # It ignores Ctrl-C and SIGTERM for the reason given at tf_hide_apply_outputs.
 tf_hide_plan_refresh() (
     trap '' INT TERM
-    exec awk '
-      BEGIN { esc = sprintf("%c", 27) }
+    local in_place="${AIDLC_UI_TTY:-}"
+    if [[ -z "$in_place" ]]; then
+        in_place=0
+        [[ -t 1 ]] && in_place=1
+    fi
+    exec awk -v in_place="$in_place" '
+      BEGIN { esc = sprintf("%c", 27); every = (in_place == 1) ? 10 : 250 }
+      function show(text) {
+        if (in_place == 1) { printf "\r%s%s[K", text, esc; open = 1 }
+        else print text
+        fflush()
+      }
+      function end_line() {
+        if (open) printf "\n"
+        open = 0
+      }
+      function counted() {
+        if (!started) {
+          started = 1
+          print "Refreshing the deployed resources..."
+          fflush()
+        }
+        if ((resources + sources) % every) return
+        # A new count ends the wait the long-read note reports.
+        noted = 0
+        show(sprintf("  Refreshed %d so far (Lambda packages built: %d)...", resources + sources, packages))
+      }
+      # "[10s elapsed]" or "[1m10s elapsed]" at the end of the line.
+      function elapsed_seconds(text,   minutes) {
+        sub(/.*\[/, "", text)
+        sub(/s elapsed\]$/, "", text)
+        minutes = 0
+        if (index(text, "m")) {
+          minutes = substr(text, 1, index(text, "m") - 1)
+          text = substr(text, index(text, "m") + 1)
+        }
+        return minutes * 60 + text
+      }
+      # Lambda package builds read for 10 to 25 s each; a note marks only a
+      # longer wait, then one every 30 s.
+      function still_reading(seconds) {
+        if (seconds < 30 || seconds < noted + 30) return
+        noted = seconds
+        show(sprintf("  Refreshed %d so far; one data source still reading after %ds...", resources + sources, seconds))
+      }
       function report() {
-        if (resources + sources == 0) return
+        end_line()
+        if (resources + sources == reported) return
+        reported = resources + sources
         printf "Refreshed %d resources and read %d data sources.\n", resources, sources
-        resources = sources = 0
       }
       {
         line = $0
@@ -172,8 +222,16 @@ tf_hide_plan_refresh() (
       }
       # The bracket names the resource: [id=...], or a resource identity
       # such as [name=...] or [arn=...] on newer providers.
-      line ~ /^[^ ].*: Refreshing state\.\.\.( \[[a-z_]+=.*\])?$/ { resources++; next }
-      line ~ /^[^ ].*: Read complete after [0-9hms.]+( \[[a-z_]+=.*\])?$/ { sources++; next }
+      line ~ /^[^ ].*: Refreshing state\.\.\.( \[[a-z_]+=.*\])?$/ { resources++; counted(); next }
+      line ~ /^[^ ].*: Read complete after [0-9hms.]+( \[[a-z_]+=.*\])?$/ {
+        sources++
+        # Each Lambda package (terraform/modules/lambda-package) is built
+        # while the plan reads it.
+        if (line ~ /\.data\.external\.package: /) packages++
+        counted()
+        next
+      }
+      line ~ /^[^ ].*: Still reading\.\.\. \[[0-9ms]+ elapsed\]$/ { still_reading(elapsed_seconds(line)); next }
       line ~ /^[^ ].*: (Reading\.\.\.|Still reading\.\.\. \[.*\])$/ { next }
       { report(); print; fflush() }
       END { report() }
