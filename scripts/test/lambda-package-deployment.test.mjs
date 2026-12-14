@@ -327,6 +327,16 @@ test('the workflow prints the apply without its output list', (t) => {
   assertOutputListHidden(deploy(deploymentFixture(t)));
 });
 
+test('the workflow runs Terraform without the setup-terraform wrapper', () => {
+  // The wrapper would sit between Terraform and the output filters, die on a
+  // cancel, and copy the hidden output list into the step outputs.
+  const setups = workflow.split('uses: hashicorp/setup-terraform@').slice(1);
+  assert.ok(setups.length > 0, 'the workflow sets up Terraform');
+  for (const setup of setups) {
+    assert.match(setup.split('\n      - ')[0], /^\s+terraform_wrapper: false$/m);
+  }
+});
+
 test('in GitHub Actions each deployment script masks the values it loads', (t) => {
   const result = deploy(deploymentFixture(t), { GITHUB_ACTIONS: 'true' });
   assert.equal(result.status, 0, result.stderr);
