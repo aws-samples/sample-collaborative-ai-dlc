@@ -448,9 +448,26 @@ yjs_image_repository_url       = "111122223333.dkr.ecr.us-east-1.amazonaws.com/s
   `ecr:BatchCheckLayerAvailability`, and `ecr:DescribeImages` for the plan's
   digest lookup). The Standard managed environment shows the AgentCore image's
   scan only if the policy also allows `ecr:DescribeImageScanFindings`.
-- Switching an existing deployment to them deletes the repositories Terraform
-  created, with their images; running revisions keep working only while the
-  images they pin are also in the new repositories.
+- These settings are meant for new deployments. To switch an existing one, keep
+  the repositories it created: Terraform would otherwise delete them (with
+  their images outside `prod`; in `prod` the delete fails part-way, after the
+  runtime has switched), while the published Standard environment, the
+  environments built on it, and earlier Yjs task definitions (used by a
+  deployment rollback) still pull from them. Apply this version once with the
+  URLs unset, then copy the images over and, before setting the URLs, run:
+
+  ```bash
+  terraform -chdir=terraform state rm \
+    'module.agentcore.aws_ecr_repository.agentcore[0]' \
+    'module.yjs_server.aws_ecr_repository.yjs_server[0]' \
+    'module.yjs_server.aws_ecr_lifecycle_policy.yjs_server[0]'
+  ```
+
+  After the switch, the Standard environment offers an update to the new
+  repository, even for the same digest. Until an admin publishes it, builds
+  based on Standard fail, because they may pull only from the new repository.
+  Publish it, update the environments built on it, and delete the old
+  repositories yourself once nothing uses them.
 
 ### Bootstrap the first platform administrator
 
