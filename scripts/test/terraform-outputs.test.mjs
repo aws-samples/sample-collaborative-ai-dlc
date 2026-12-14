@@ -242,6 +242,24 @@ test('tf_hide_plan_refresh replaces the refresh lines with their count', () => {
   );
 });
 
+test('tf_hide_plan_refresh also drops refresh lines named by a resource identity', () => {
+  // Newer providers name some resources by identity instead of [id=...], as
+  // a deployed stack's AgentCore gateway does.
+  const identityLines = [
+    `${esc}[0m${esc}[1mmodule.agentcore.aws_bedrockagentcore_gateway.mcp[0]: Refreshing state... [name=collaborative-ai-dlc-mcp-dev]${esc}[0m`,
+    `${esc}[0m${esc}[1mmodule.agentcore.aws_bedrockagentcore_gateway_target.custom["echo"]: Refreshing state... [name=echo]${esc}[0m`,
+    `${esc}[0m${esc}[1mdata.aws_iam_role.this: Read complete after 0s [arn=arn:aws:iam::000000000000:role/x]${esc}[0m`,
+  ];
+  const result = hidePlanRefresh(
+    `${[...refreshLines, ...identityLines, ...planLines].join('\n')}\n`,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    `Refreshed 4 resources and read 3 data sources.\n${planLines.join('\n')}\n`,
+  );
+});
+
 test('tf_hide_plan_refresh counts refresh lines when the plan stops after them', () => {
   const result = hidePlanRefresh(`${refreshLines.slice(0, 3).join('\n')}\n`);
   assert.equal(result.stdout, 'Refreshed 2 resources and read 0 data sources.\n');
