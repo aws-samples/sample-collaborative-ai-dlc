@@ -4,6 +4,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import {
+  NOTIFICATION_CREATED_AT_INDEX,
+  NOTIFICATION_PARTITION_KEY,
+  NOTIFICATION_SORT_KEY,
+  NOTIFICATION_TTL_ATTRIBUTE,
+  NOTIFICATION_UNREAD_ATTRIBUTE,
+  NOTIFICATION_UNREAD_INDEX,
+} from '../../lambda/shared/notification-store-record.js';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const count = (text, pattern) => text.match(pattern)?.length ?? 0;
@@ -106,10 +115,10 @@ const kmsAuthorizedRoles = (text) =>
 
 test('all DynamoDB tables support CMK encryption and durable tables are recoverable', () => {
   const applicationTables = read('terraform/modules/data/dynamodb/main.tf');
-  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 12);
-  assert.equal(count(applicationTables, /server_side_encryption \{/g), 12);
-  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 10);
-  assert.equal(count(applicationTables, /point_in_time_recovery/g), 10);
+  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 13);
+  assert.equal(count(applicationTables, /server_side_encryption \{/g), 13);
+  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 11);
+  assert.equal(count(applicationTables, /point_in_time_recovery/g), 11);
 
   const integrationTables = read('terraform/modules/git/main.tf');
   assert.equal(count(integrationTables, /resource "aws_dynamodb_table"/g), 4);
@@ -122,6 +131,46 @@ test('all DynamoDB tables support CMK encryption and durable tables are recovera
     agentcore,
     /resource "aws_dynamodb_table" "v2_executions"[\s\S]*?deletion_protection_enabled = var\.deletion_protection[\s\S]*?server_side_encryption \{[\s\S]*?point_in_time_recovery/,
   );
+});
+
+test('the notification store table has the key, indexes, time to live and stream the store uses', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'notification_store');
+  assert.ok(table, 'missing the notification store table');
+
+  // Arguments of the table itself are indented by two spaces, those of its
+  // blocks by four.
+  const argument = (name) => table.body.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+  const blocks = (type) =>
+    [...table.body.matchAll(new RegExp(`^  ${type} \\{([^}]*)\\}`, 'gm'))].map(([, body]) =>
+      Object.fromEntries(
+        [...body.matchAll(/^\s*(\w+)\s*=\s*(.+)$/gm)].map(([, name, value]) => [name, value]),
+      ),
+    );
+
+  assert.equal(argument('hash_key'), `"${NOTIFICATION_PARTITION_KEY}"`);
+  assert.equal(argument('range_key'), `"${NOTIFICATION_SORT_KEY}"`);
+  assert.deepEqual(blocks('local_secondary_index'), [
+    {
+      name: `"${NOTIFICATION_CREATED_AT_INDEX}"`,
+      range_key: '"createdAt"',
+      projection_type: '"ALL"',
+    },
+    {
+      name: `"${NOTIFICATION_UNREAD_INDEX}"`,
+      range_key: `"${NOTIFICATION_UNREAD_ATTRIBUTE}"`,
+      projection_type: '"INCLUDE"',
+      non_key_attributes: '["expiresAt"]',
+    },
+  ]);
+  assert.deepEqual(blocks('ttl'), [
+    { attribute_name: `"${NOTIFICATION_TTL_ATTRIBUTE}"`, enabled: 'true' },
+  ]);
+  // The delivery of new notifications reads the new content of a record.
+  assert.equal(argument('stream_enabled'), 'true');
+  assert.equal(argument('stream_view_type'), '"NEW_IMAGE"');
 });
 
 test('Neptune and production S3 resources resist accidental deletion', () => {

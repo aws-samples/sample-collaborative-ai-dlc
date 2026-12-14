@@ -29,6 +29,8 @@ terraform/builds
 .kiro/
 .coordination/
 .beads/
+# npm install log written by the AI-DLC agent workspace at set-up
+.aidlc-npm-install.log
 *.swp
 *.swo
 

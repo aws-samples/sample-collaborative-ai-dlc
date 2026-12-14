@@ -69,6 +69,76 @@ resource "aws_dynamodb_table" "notifications" {
   tags = var.tags
 }
 
+# Durable notification records: one item per recipient and notification. The
+# key, index and attribute names are the ones that
+# lambda/shared/notification-store-record.js exports. A local secondary index
+# can only be created together with its table.
+resource "aws_dynamodb_table" "notification_store" {
+  name                        = "${var.project_name}-notification-store-${var.environment}"
+  billing_mode                = local.billing_mode
+  hash_key                    = "recipientKey"
+  range_key                   = "notificationId"
+  read_capacity               = local.read_capacity
+  write_capacity              = local.write_capacity
+  deletion_protection_enabled = var.deletion_protection
+
+  # Every change of a record with its new content, for the delivery of new
+  # notifications to their channels.
+  stream_enabled   = true
+  stream_view_type = "NEW_IMAGE"
+
+  attribute {
+    name = "recipientKey"
+    type = "S"
+  }
+
+  attribute {
+    name = "notificationId"
+    type = "S"
+  }
+
+  attribute {
+    name = "createdAt"
+    type = "N"
+  }
+
+  attribute {
+    name = "unreadCreatedAt"
+    type = "N"
+  }
+
+  # Every record of a recipient by creation time: the listing.
+  local_secondary_index {
+    name            = "by-created-at"
+    range_key       = "createdAt"
+    projection_type = "ALL"
+  }
+
+  # The unread records of a recipient only: the unread count.
+  local_secondary_index {
+    name               = "unread-by-created-at"
+    range_key          = "unreadCreatedAt"
+    projection_type    = "INCLUDE"
+    non_key_attributes = ["expiresAt"]
+  }
+
+  ttl {
+    attribute_name = "ttl"
+    enabled        = true
+  }
+
+  server_side_encryption {
+    enabled     = var.kms_key_arn != ""
+    kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  tags = var.tags
+}
+
 resource "aws_dynamodb_table" "agent_questions" {
   name                        = "${var.project_name}-agent-questions-${var.environment}"
   billing_mode                = local.billing_mode
