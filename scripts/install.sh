@@ -55,6 +55,7 @@ PERSISTED_AUTH_MODE="local"
 SOURCE=""
 ASSUME_YES="${AIDLC_YES:-0}"
 ALLOW_DOWNGRADE="${AIDLC_ALLOW_DOWNGRADE:-0}"
+BACKUP_KEEP="${AIDLC_BACKUP_KEEP:-10}"
 REAPPLY=0
 REFRESH_OS_PACKAGES=0
 
@@ -577,8 +578,15 @@ validate_alias_availability() {
     done
 }
 
+# The S3 state backend written by bootstrap.sh uses native locking
+# (use_lockfile), which Terraform supports from 1.10 and made generally
+# available in 1.11, and terraform init loads terraform/tests, which use
+# override_during (1.11). Keep in step with required_version in terraform/.
+TERRAFORM_MINIMUM_VERSION="1.11.0"
+
 require_terraform_version() {
     local version
+    local required="Terraform ${TERRAFORM_MINIMUM_VERSION%.0} or later is required (the S3 state backend uses use_lockfile)"
     if ! version="$(terraform version -json 2>/dev/null | node -e '
       let input = "";
       process.stdin.setEncoding("utf8");
@@ -593,15 +601,15 @@ require_terraform_version() {
         }
       });
     ')"; then
-        echo "Could not determine the Terraform version; Terraform 1.4 or later is required." >&2
+        echo "Could not determine the Terraform version; $required." >&2
         return 1
     fi
     if ! is_semver "$version"; then
-        echo "Could not parse Terraform version '$version'; Terraform 1.4 or later is required." >&2
+        echo "Could not parse Terraform version '$version'; $required." >&2
         return 1
     fi
-    if [[ "$(version_cmp "$version" "1.4.0")" -lt 0 ]]; then
-        echo "Terraform 1.4 or later is required; found $version." >&2
+    if [[ "$(version_cmp "$version" "$TERRAFORM_MINIMUM_VERSION")" -lt 0 ]]; then
+        echo "$required; found $version. Upgrade Terraform: https://developer.hashicorp.com/terraform/install" >&2
         return 1
     fi
 }
@@ -623,6 +631,7 @@ require_commands() {
 require_destroy_commands() {
     [[ "${AIDLC_TEST_MODE:-0}" == 1 ]] && return
     # The destroy plan builds the Lambda packages: node and npm as well.
+    # destroy.sh also checks the state backup with node before it destroys anything.
     local missing=0 command
     for command in terraform node npm; do
         if ! command -v "$command" >/dev/null 2>&1; then
@@ -630,7 +639,9 @@ require_destroy_commands() {
             missing=1
         fi
     done
-    return "$missing"
+    [[ "$missing" == 0 ]] || return 1
+    # Check before the destroy confirmation, not after the operator answers it.
+    require_terraform_version
 }
 
 confirm() {
@@ -983,13 +994,123 @@ terraform_init() {
         -backend-config="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
 }
 
+# Prints one setting of an .s3.tfbackend file, without quotes.
+backend_setting() {
+    awk -v name="$2" '
+      $0 ~ "^[[:space:]]*" name "[[:space:]]*=" {
+        sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); gsub(/^"|"$/, ""); print; exit
+      }' "$1"
+}
+
+# Writes the state to $2 only when the pull is complete and is a Terraform
+# state: a failed or cut-off pull never leaves a file under the backup's name.
+pull_state_backup() {
+    local tf_dir="$1" backup="$2" partial="$2.partial"
+    if ! terraform -chdir="$tf_dir" state pull > "$partial"; then
+        rm -f "$partial"
+        echo "Error: terraform state pull failed; no state backup was written." >&2
+        return 1
+    fi
+    if ! node -e '
+      let state;
+      try { state = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); } catch {}
+      const valid = state?.version === 4 && typeof state.lineage === "string" &&
+        state.lineage !== "" && Number.isInteger(state.serial) && state.serial >= 0 &&
+        Array.isArray(state.resources);
+      process.exit(valid ? 0 : 1);
+    ' "$partial"; then
+        rm -f "$partial"
+        echo "Error: terraform state pull returned an empty or incomplete state; no state backup was written." >&2
+        return 1
+    fi
+    chmod 600 "$partial"
+    mv "$partial" "$backup"
+}
+
+# Checked when the update starts, before it changes anything.
+require_valid_backup_keep() {
+    [[ "$BACKUP_KEEP" =~ ^[1-9][0-9]{0,3}$ ]] && return
+    echo "AIDLC_BACKUP_KEEP must be a whole number from 1 to 9999; found '$BACKUP_KEEP'." >&2
+    return 1
+}
+
+# Keeps the newest AIDLC_BACKUP_KEEP update backups of each kind. Pre-destroy
+# copies have another name and are never removed. A partial copy is never a
+# backup: one is left only by a run interrupted during the pull.
+prune_backups() {
+    local suffix name names=() i
+    rm -f "$DATA_ROOT/backups"/terraform-*.partial
+    for suffix in json tfstate; do
+        names=()
+        while IFS= read -r name; do
+            [[ "$name" =~ ^terraform-[0-9]{8}T[0-9]{6}Z\.$suffix$ ]] && names+=("$name")
+        done < <(ls -1 "$DATA_ROOT/backups" | sort -r)
+        for ((i = BACKUP_KEEP; i < ${#names[@]}; i++)); do
+            rm -f "$DATA_ROOT/backups/${names[i]}"
+        done
+    done
+}
+
+# Prints the state bucket's versioning status, or "unknown" and the first line
+# of the CLI error, so the warning can say why no version was recorded. The
+# line ends at the operation name: the rest of an AccessDenied names the
+# caller's account and role.
+state_bucket_versioning() {
+    local bucket="$1" region="$2" error status
+    error="$(mktemp)"
+    if status="$(aws s3api get-bucket-versioning --bucket "$bucket" --region "$region" \
+        --query Status --output text 2>"$error")"; then
+        echo "$status"
+    else
+        echo "unknown: $(grep -m 1 . "$error" | sed 's/ operation: .*/ operation/')"
+    fi
+    rm -f "$error"
+}
+
+# The state bucket keeps every earlier state when versioning is on
+# (scripts/bootstrap.sh turns it on), so the backup records the version of the
+# state object instead of copying it. A bucket without versioning gets a local
+# copy of the state.
 backup_state() {
-    local checkout="$1" backup
-    backup="$DATA_ROOT/backups/terraform-$(date -u +%Y%m%dT%H%M%SZ).tfstate"
-    terraform_init "$checkout" >/dev/null
-    terraform -chdir="$checkout/terraform" state pull > "$backup"
-    chmod 600 "$backup"
-    echo "Terraform state backup: $backup"
+    local checkout="$1" backend bucket key region versioning="" stamp record head version
+    backend="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    bucket="$(backend_setting "$backend" bucket)"
+    key="$(backend_setting "$backend" key)"
+    region="$(backend_setting "$backend" region)"
+    region="${region:-$REGION}"
+    if [[ -n "$bucket" && -n "$key" ]]; then
+        versioning="$(state_bucket_versioning "$bucket" "$region")"
+    fi
+    if [[ "$versioning" == Enabled ]] &&
+        head="$(aws s3api head-object --bucket "$bucket" --key "$key" --region "$region" --output json)"; then
+        record="$DATA_ROOT/backups/terraform-$stamp.json"
+        version="$(node -e '
+          const fs = require("node:fs");
+          const [record, bucket, key, region] = process.argv.slice(1);
+          const head = JSON.parse(fs.readFileSync(0, "utf8"));
+          if (!head.VersionId) process.exit(1);
+          fs.writeFileSync(`${record}.partial`, JSON.stringify({
+            bucket, key, region, versionId: head.VersionId, eTag: head.ETag,
+            contentLength: head.ContentLength, lastModified: head.LastModified,
+          }, null, 2) + "\n", { mode: 0o600 });
+          fs.renameSync(`${record}.partial`, record);
+          process.stdout.write(head.VersionId);
+        ' "$record" "$bucket" "$key" "$region" <<< "$head")" || version=""
+    fi
+    if [[ -n "${version:-}" ]]; then
+        echo "Terraform state backup: version $version of s3://$bucket/$key (record: $record)"
+        echo "  To restore it, see \"Restore the Terraform state\" in docs/getting-started/setup.md:"
+        # The key comes from an editable backend file, so the command is quoted to paste safely.
+        printf '  aws s3api get-object --bucket %q --key %q --region %q --version-id %q <file>\n' \
+            "$bucket" "$key" "$region" "$version"
+    else
+        echo "Warning: could not record a version of the Terraform state in s3://${bucket:-?}/${key:-?} (bucket versioning: ${versioning:-unknown}); saving a local copy instead." >&2
+        terraform_init "$checkout" >/dev/null
+        pull_state_backup "$checkout/terraform" "$DATA_ROOT/backups/terraform-$stamp.tfstate"
+        echo "Terraform state backup: $DATA_ROOT/backups/terraform-$stamp.tfstate"
+    fi
+    prune_backups
 }
 
 deploy_v1() {
@@ -1297,6 +1418,7 @@ adopt_command() {
 }
 
 update_command() {
+    require_valid_backup_keep
     require_commands
     load_config
     aws_environment
