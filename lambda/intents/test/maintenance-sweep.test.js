@@ -12,6 +12,7 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { createProcessStore } from '../../shared/v2-process-store.js';
 import { unitKey, unitPrKey } from '../../shared/v2-process-keys.js';
+import { nativeStageInstanceId } from '../../shared/native-progress.js';
 import { createV2Table, deleteV2Table, makeDdb } from '../../agentcore/test/helpers/v2-table.js';
 
 // The scheduled sweeps against DynamoDB Local: each reads its sparse index one
@@ -625,5 +626,255 @@ describe('scheduled maintenance tick', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// A native intent has stage rows for its pages (shared/native-progress.js):
+// one for every stage that its plan runs, written by its loop after a turn. A
+// row says RUNNING for as long as a turn runs and WAITING_FOR_HUMAN for as
+// long as the run waits at a gate, which can be days, and only the loop moves
+// it. No background job may take such a row for one that nothing owns.
+//
+// The two sweeps of a tick select their rows from the sparse index GSI3:
+//   - the durable watchdog reads the partition ACTIVE_EXECUTIONS, which holds
+//     the row of every intent that is CREATED, RUNNING or WAITING, and judges
+//     each by its durable execution alone;
+//   - the PR-wait reconciler reads the partition PR_WAITS, which holds the
+//     UNIT rows of lanes that wait on a pull request. A native intent has no
+//     unit, so it has no row there.
+// A stage row is in neither partition. These tests record what a tick asks of
+// the table, so a sweep that began to read the stage rows of an intent, by
+// their keys or with the other rows of the intent, fails them.
+describe('the stage rows of a native intent', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const DAYS_AGO = new Date(Date.now() - 3 * DAY_MS).toISOString();
+  const GATE = 'native-question';
+  const PLAN = {
+    scope: 'poc',
+    phases: [
+      {
+        id: 'shaping',
+        name: 'Shaping',
+        stages: [{ id: 'outline' }, { id: 'survey', excluded: true }, { id: 'sketch' }],
+      },
+      { id: 'making', name: 'Making', stages: [{ id: 'build' }] },
+    ],
+  };
+  const runOf = (executionId) => `run-${executionId}`;
+
+  // A native intent as its loop left it three days ago: at the stage
+  // `sketch`, which is in the state `inProgress`, and while it waits with the
+  // question of its last turn open.
+  const seedNative = async (executionId, { status, inProgress }) => {
+    const aged = createProcessStore({
+      ddb: db.doc,
+      tableName: process.env.V2_PROCESS_TABLE,
+      clock: () => DAYS_AGO,
+    });
+    await aged.createExecution({
+      executionId,
+      intentId: executionId,
+      projectId: 'project-1',
+      engine: 'native',
+      repos: ['owner/repo'],
+      branch: `aidlc/${executionId}`,
+      baseBranch: 'main',
+    });
+    await aged.updateExecution({
+      executionId,
+      status,
+      orchestratorRunId: runOf(executionId),
+      orchestratorStartedAt: DAYS_AGO,
+      orchestratorExpiresAt: '2099-01-01T00:00:00.000Z',
+      durableExecutionArn: arnOf(executionId),
+      ...(status === 'WAITING' ? { pendingHumanTaskId: GATE } : {}),
+    });
+    const stage = (stageId, phase, state) => ({
+      stageInstanceId: nativeStageInstanceId(executionId, stageId),
+      stageId,
+      phase,
+      state,
+    });
+    await aged.writeNativeStages({
+      executionId,
+      ifOrchestratorRunId: runOf(executionId),
+      stages: [
+        stage('outline', 'shaping', 'SUCCEEDED'),
+        stage('sketch', 'shaping', inProgress),
+        stage('build', 'making', 'PENDING'),
+      ],
+      nativePlan: PLAN,
+      currentPhase: 'shaping',
+      currentStage: 'sketch',
+    });
+    if (status === 'WAITING') {
+      await aged.createHumanTask({
+        executionId,
+        humanTaskId: GATE,
+        stageInstanceId: null,
+        kind: 'question',
+        questions: JSON.stringify([{ text: 'Which plan?', type: 'single', options: [] }]),
+      });
+    }
+  };
+
+  // Every row of the intent, as the table holds it.
+  const rowsOf = async (executionId) => {
+    const { Items } = await db.doc.send(
+      new QueryCommand({
+        TableName: process.env.V2_PROCESS_TABLE,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: { ':pk': `EXEC#${executionId}` },
+        ConsistentRead: true,
+      }),
+    );
+    return Items;
+  };
+  const stageRows = (rows) => rows.filter((row) => row.sk.startsWith('STAGE#'));
+
+  // One scheduled tick, with everything it asks of the table: each command
+  // with the partition it names and, for a single row, its sort key.
+  const tickAndRecord = async () => {
+    const send = vi.spyOn(DynamoDBDocumentClient.prototype, 'send');
+    try {
+      const out = await scheduledTick();
+      const asked = send.mock.calls.flatMap(([command]) => {
+        const { input } = command;
+        const single = (key) => ({ pk: key?.pk, sk: key?.sk });
+        if (command instanceof QueryCommand) {
+          return [
+            { query: input.IndexName ?? 'table', pk: input.ExpressionAttributeValues[':pk'] },
+          ];
+        }
+        if (input.TransactItems) {
+          return input.TransactItems.map((item) => {
+            const [[kind, write]] = Object.entries(item);
+            return { write: kind, ...single(write.Key ?? write.Item) };
+          });
+        }
+        return [
+          {
+            [command instanceof GetCommand ? 'get' : 'write']: command.constructor.name,
+            ...single(input.Key ?? input.Item),
+          },
+        ];
+      });
+      return { out, asked };
+    } finally {
+      send.mockRestore();
+    }
+  };
+  const ofIntent = (asked, executionId) =>
+    asked.filter((command) => command.pk === `EXEC#${executionId}`);
+  // What a sweep reads to find its rows.
+  const expectReadsOfTheTwoIndexesOnly = (asked) => {
+    const queries = asked.filter((command) => command.query);
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.every((command) => command.query === 'GSI3')).toBe(true);
+    expect([...new Set(queries.map((command) => command.pk))].toSorted()).toEqual([
+      'ACTIVE_EXECUTIONS',
+      'PR_WAITS',
+    ]);
+  };
+
+  it.each([
+    ['is running, with a stage row that has said RUNNING for days', 'RUNNING', 'RUNNING'],
+    [
+      'waits at a gate, with a stage row that has said WAITING_FOR_HUMAN for days',
+      'WAITING',
+      'WAITING_FOR_HUMAN',
+    ],
+  ])(
+    'leaves a native intent alone that %s, while its durable execution runs',
+    async (_label, status, inProgress) => {
+      const id = 'native-live';
+      await seedNative(id, { status, inProgress });
+      const before = await rowsOf(id);
+      expect(stageRows(before).map((row) => [row.stageId, row.state, row.updatedAt])).toEqual(
+        expect.arrayContaining([
+          ['outline', 'SUCCEEDED', DAYS_AGO],
+          ['sketch', inProgress, DAYS_AGO],
+          ['build', 'PENDING', DAYS_AGO],
+        ]),
+      );
+
+      // Two ticks: the second one finds the same rows again.
+      for (const lap of [1, 2]) {
+        const { out, asked } = await tickAndRecord();
+
+        // The watchdog found the intent in its index, asked for its durable
+        // execution and left it; the reconciler found no wait of it.
+        expect(out.durableExecutions).toMatchObject({
+          checked: 1,
+          repaired: 0,
+          skipped: 1,
+          errors: [],
+        });
+        expect(out.prWaits).toMatchObject({ checked: 0, stale: 0, woken: 0, errors: [] });
+        expectReadsOfTheTwoIndexesOnly(asked);
+        // Neither sweep read or wrote a row of the intent beyond the one the
+        // index gave it.
+        expect(ofIntent(asked, id), `tick ${lap}`).toEqual([]);
+      }
+
+      expect(durableCalls).toEqual([id, id]);
+      expect(await rowsOf(id)).toEqual(before);
+    },
+  );
+
+  it('fails a native intent whose durable execution has ended, by the execution alone, and leaves its stage rows as they were', async () => {
+    const id = 'native-ended';
+    await seedNative(id, { status: 'RUNNING', inProgress: 'RUNNING' });
+    const before = await rowsOf(id);
+    durableStatus = () => 'FAILED';
+
+    const { out, asked } = await tickAndRecord();
+
+    expect(out.durableExecutions).toMatchObject({ checked: 1, repaired: 1, errors: [] });
+    expect(out.prWaits).toMatchObject({ checked: 0, errors: [] });
+    expect(await store.getExecution(id)).toMatchObject({
+      engine: 'native',
+      status: 'FAILED',
+      failureReason: 'durable_execution_failed',
+      orchestratorRunId: runOf(id),
+      // The plan and the place stay for the page of the failed intent.
+      nativePlan: PLAN,
+      currentPhase: 'shaping',
+      currentStage: 'sketch',
+    });
+    // The repair writes the row of the intent and one event. It reads no
+    // stage row to decide, and writes none: the row of the stage in progress
+    // still says RUNNING, as the loop left it.
+    expectReadsOfTheTwoIndexesOnly(asked);
+    const touched = ofIntent(asked, id);
+    expect(touched.map((command) => command.sk.split('#')[0]).toSorted()).toEqual([
+      'EVENT',
+      'META',
+    ]);
+    expect(touched.every((command) => command.write)).toBe(true);
+    const after = await rowsOf(id);
+    expect(stageRows(after)).toEqual(stageRows(before));
+    expect(stageRows(after).map((row) => [row.stageId, row.state])).toEqual(
+      expect.arrayContaining([
+        ['outline', 'SUCCEEDED'],
+        ['sketch', 'RUNNING'],
+        ['build', 'PENDING'],
+      ]),
+    );
+
+    // The intent has left the index of the watchdog: the next tick finds none.
+    const next = await tickAndRecord();
+    expect(next.out.durableExecutions).toMatchObject({ checked: 0, repaired: 0 });
+    expect(ofIntent(next.asked, id)).toEqual([]);
+    expect(await rowsOf(id)).toEqual(after);
+  });
+
+  it('lists a native intent once among the active intents, and none of its stage rows there or among the PR waits', async () => {
+    await seedNative('native-indexed', { status: 'WAITING', inProgress: 'WAITING_FOR_HUMAN' });
+
+    const active = await store.listActiveExecutions({ limit: 100 });
+    expect(active.map((row) => row.sk)).toEqual(['META']);
+    expect(await store.listUnitPrWaits({ limit: 100 })).toEqual([]);
+    expect(stageRows(await rowsOf('native-indexed')).filter((row) => 'GSI3PK' in row)).toEqual([]);
   });
 });

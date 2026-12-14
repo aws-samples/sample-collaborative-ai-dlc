@@ -74,6 +74,8 @@ import {
   readNativeGateAnswer,
   storedNativeGateAnswer,
 } from '../../shared/native-gate.js';
+import { nativeStageInstanceId } from '../../shared/native-progress.js';
+import { buildMetricRow, buildStageRow } from '../../shared/v2-process-keys.js';
 
 const RELEASE_PROFILE = 'current-stable';
 
@@ -18409,6 +18411,81 @@ describe('native engine', () => {
     ['constructionGateAutonomy', 'autonomous'],
     ['sparseCheckout', { 'owner/repo': ['src'] }],
   ];
+  // What the loop of a native intent keeps for its pages once a turn has
+  // reported how far its methodology is (shared/native-progress.js): the plan
+  // on the row of the intent, the stage the intent is at, and a stage row for
+  // every stage that the plan does not leave out. The ids name no methodology.
+  const PROGRESS_PLAN = {
+    scope: 'poc',
+    phases: [
+      {
+        id: 'shaping',
+        name: 'Shaping',
+        stages: [{ id: 'outline' }, { id: 'survey', excluded: true }, { id: 'sketch' }],
+      },
+      { id: 'making', name: 'Making it', stages: [{ id: 'build' }, { id: 'check' }] },
+    ],
+  };
+  const PROGRESS_PHASE = {
+    outline: 'shaping',
+    sketch: 'shaping',
+    build: 'making',
+    check: 'making',
+  };
+  const PROGRESS_WRITTEN_AT = '2026-12-10T08:00:00.000Z';
+  // The states of the stage rows while the intent is in a status. The loop
+  // says of the stage in progress, `sketch`, what it knows of the turn: it
+  // runs, waits for a member, or failed.
+  const PROGRESS_ROWS = {
+    RUNNING: { outline: 'SUCCEEDED', sketch: 'RUNNING', build: 'PENDING', check: 'PENDING' },
+    WAITING: {
+      outline: 'SUCCEEDED',
+      sketch: 'WAITING_FOR_HUMAN',
+      build: 'PENDING',
+      check: 'PENDING',
+    },
+    FAILED: { outline: 'SUCCEEDED', sketch: 'FAILED', build: 'PENDING', check: 'PENDING' },
+    SUCCEEDED: { outline: 'SUCCEEDED', sketch: 'SUCCEEDED', build: 'SKIPPED', check: 'SUCCEEDED' },
+  };
+  const stageRowKey = (intentId, stageId) =>
+    keyOf(`EXEC#${intentId}`, `STAGE#${nativeStageInstanceId(intentId, stageId)}`);
+  // The stage rows as the store writes them for the loop (writeNativeStages):
+  // whole, under the run of the intent, and without a time of a start.
+  const seedStageRows = (intentId, states, runId = 'run-7') => {
+    for (const [stageId, state] of Object.entries(states)) {
+      procStore.set(stageRowKey(intentId, stageId), {
+        ...buildStageRow({
+          executionId: intentId,
+          stageInstanceId: nativeStageInstanceId(intentId, stageId),
+          stageId,
+          phase: PROGRESS_PHASE[stageId],
+          state,
+          now: PROGRESS_WRITTEN_AT,
+        }),
+        startedAt: null,
+        orchestratorRunId: runId,
+      });
+    }
+  };
+  // The rows with the plan and the place on the row of the intent. The intent
+  // is at the stage that waits, runs or failed, and at none once all ended.
+  const seedProgress = (intentId, states, { plan = PROGRESS_PLAN, runId } = {}) => {
+    seedStageRows(intentId, states, runId);
+    const at = ['WAITING_FOR_HUMAN', 'RUNNING', 'FAILED']
+      .map((state) => Object.keys(states).find((stageId) => states[stageId] === state))
+      .find(Boolean);
+    setStatus(intentId, {
+      nativePlan: plan,
+      currentPhase: at ? PROGRESS_PHASE[at] : null,
+      currentStage: at ?? null,
+    });
+  };
+  const stageRowsOf = (intentId) =>
+    structuredClone(
+      [...procStore.values()].filter(
+        (row) => row.pk === `EXEC#${intentId}` && String(row.sk).startsWith('STAGE#'),
+      ),
+    );
 
   describe('with the flag disabled', () => {
     it.each([
@@ -24383,6 +24460,155 @@ describe('native engine', () => {
           });
         });
 
+        // The stage rows and the plan of a native intent are for its pages
+        // (PROGRESS_PLAN above). A start writes the launch and nothing of
+        // them: what the run before reported stays until the loop of the
+        // launch takes it. Its claim of a start over takes the plan off the
+        // row, and the first step of its next turn moves the stage that
+        // failed (both are the store's and the loop's, and tested there).
+        describe('of an intent with the stage rows of the run before', () => {
+          const PLACE = ['nativePlan', 'currentPhase', 'currentStage'];
+          const REPORTED = {
+            nativePlan: PROGRESS_PLAN,
+            currentPhase: 'shaping',
+            currentStage: 'sketch',
+          };
+          // A failed intent as its loop left it: the stage in progress failed
+          // with the turn.
+          const seedFailedWithStages = async () => {
+            const seeded = await seedFailed();
+            seedProgress(seeded.id, PROGRESS_ROWS.FAILED, { runId: 'run-failed' });
+            expect(metaOf(seeded.id)).toMatchObject(REPORTED);
+            return seeded;
+          };
+          const STARTS = [
+            ['a resume', {}],
+            ['a start over', { startOver: true }],
+          ];
+          const shownStates = async (sub, projectId, id) => {
+            const res = await request(sub, projectId, id, 'GET');
+            expect(res.statusCode, res.body).toBe(200);
+            const detail = JSON.parse(res.body);
+            return {
+              status: detail.intent.status,
+              scope: detail.intent.scope,
+              currentStage: detail.intent.currentStage,
+              planned: detail.plan?.graph.nodes.map((node) => node.stageId) ?? null,
+              states: Object.fromEntries(
+                detail.stages.map((stage) => [stage.stageId, stage.state]),
+              ),
+            };
+          };
+          const SHOWN = {
+            scope: 'poc',
+            currentStage: 'sketch',
+            planned: ['outline', 'survey', 'sketch', 'build', 'check'],
+            states: PROGRESS_ROWS.FAILED,
+          };
+
+          it.each(STARTS)(
+            'launches %s and leaves the stage rows, the plan and the place as the run before left them',
+            async (_label, body) => {
+              const { sub, projectId, id } = await seedFailedWithStages();
+              const before = structuredClone(metaOf(id));
+              const rows = stageRowsOf(id);
+
+              const res = await start(sub, projectId, id, body);
+
+              expect(res.statusCode, res.body).toBe(202);
+              expect(JSON.parse(res.body)).toMatchObject({
+                id,
+                status: 'CREATED',
+                scope: 'poc',
+                currentPhase: 'shaping',
+                currentStage: 'sketch',
+              });
+              const meta = metaOf(id);
+              expect(meta).toMatchObject({ status: 'CREATED', ...REPORTED });
+              expect(changedFields(before, meta).filter((field) => PLACE.includes(field))).toEqual(
+                [],
+              );
+              expect(stageRowsOf(id)).toEqual(rows);
+              expect(orchestratorInvokes()).toHaveLength(1);
+              // Until the loop of the launch reports, the page shows what the
+              // run before reported.
+              expect(await shownStates(sub, projectId, id)).toEqual({
+                status: 'CREATED',
+                ...SHOWN,
+              });
+            },
+          );
+
+          it('writes nothing but the launch and the failure when it resumes such an intent', async () => {
+            const { sub, projectId, id } = await seedFailedWithStages();
+            const before = structuredClone(metaOf(id));
+            const all = rowsOf(id).filter((row) => row.sk !== 'META');
+
+            expect((await start(sub, projectId, id, {})).statusCode).toBe(202);
+
+            expect(changedFields(before, metaOf(id))).toEqual(
+              [...LAUNCHED, 'failure', 'failureReason'].toSorted(),
+            );
+            expect(rowsOf(id).filter((row) => row.sk !== 'META')).toEqual(all);
+          });
+
+          it.each(STARTS)(
+            'puts the row back with its plan and its place when the hand-off of %s fails, and has not touched a stage row',
+            async (_label, body) => {
+              const { sub, projectId, id } = await seedFailedWithStages();
+              const before = structuredClone(metaOf(id));
+              const rows = stageRowsOf(id);
+              const seen = {};
+              lambdaMock
+                .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+                .callsFakeOnce(() => {
+                  seen.meta = structuredClone(metaOf(id));
+                  seen.rows = stageRowsOf(id);
+                  throw new Error('invoke failed');
+                });
+              const { Logger } = await import('@aws-lambda-powertools/logger');
+              const logged = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+              let res;
+              try {
+                res = await start(sub, projectId, id, body);
+              } finally {
+                logged.mockRestore();
+              }
+
+              expect(res.statusCode).toBe(500);
+              // The launch that was handed off held the plan, the place and
+              // the rows of the run before.
+              expect(seen.meta).toMatchObject({ status: 'CREATED', ...REPORTED });
+              expect(seen.rows).toEqual(rows);
+              // The rollback put the row back: nothing differs but the time
+              // of the write and, after a start over, the revision of the
+              // attachments, which the launch and its rollback each move on.
+              const meta = metaOf(id);
+              expect(meta).toMatchObject({
+                status: 'FAILED',
+                ...FAILURE,
+                orchestratorRunId: 'run-failed',
+                ...REPORTED,
+              });
+              expect(
+                changedFields(before, meta).filter(
+                  (field) => !['attachmentRevision', 'updatedAt'].includes(field),
+                ),
+              ).toEqual([]);
+              expect(stageRowsOf(id)).toEqual(rows);
+              expect(await shownStates(sub, projectId, id)).toEqual({
+                status: 'FAILED',
+                ...SHOWN,
+              });
+
+              // The next start is taken, with the rows still as they were.
+              expect((await start(sub, projectId, id, body)).statusCode).toBe(202);
+              expect(metaOf(id)).toMatchObject({ status: 'CREATED', ...REPORTED });
+              expect(stageRowsOf(id)).toEqual(rows);
+            },
+          );
+        });
+
         it('leaves the restart of a platform intent as it was: no flag, no methodology, no minute', async () => {
           const sub = `u-${randomUUID()}`;
           const projectId = await seedV2Project(sub);
@@ -26560,6 +26786,1031 @@ describe('native engine', () => {
         expect(sent).toHaveLength(1);
         expect(sent[0].CallbackId).toBe('cb-native');
         expect(JSON.parse(Buffer.from(sent[0].Result).toString())).toEqual({ answer: REPLY });
+      });
+    });
+
+    // Once a turn has reported how far its methodology is, a native intent has
+    // a plan on its row and stage rows (PROGRESS_PLAN above). They are for its
+    // pages: the detail gives them out, and nothing decides from them. Every
+    // other reader of stage rows was written for the rows of the stage
+    // engine, and has to answer for an intent with these rows as it answered
+    // for one without.
+    describe('the stages that a turn reported', () => {
+      const RUNTIME = {
+        runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/native',
+        runtimeEndpoint: 'revision_r_3',
+      };
+      const STATUSES = [
+        'DRAFT',
+        'CREATED',
+        'RUNNING',
+        'WAITING',
+        'SUCCEEDED',
+        'FAILED',
+        'CANCELLED',
+      ];
+      // The rows an intent in a status has. One that was launched again has
+      // the rows of the run that failed, and a cancel leaves them as they are.
+      const rowsWhile = (status) => PROGRESS_ROWS[status] ?? PROGRESS_ROWS.FAILED;
+      // A native intent in a status, as its loop leaves the row; while it
+      // waits, with the question of its last turn open.
+      const nativeIn = async (status) => {
+        const owner = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(owner);
+        const { id } = JSON.parse((await createNative(owner, projectId)).body);
+        if (status !== 'DRAFT') {
+          setStatus(id, {
+            status,
+            // A cancel takes the run off the row.
+            orchestratorRunId: status === 'CANCELLED' ? null : 'run-7',
+            environment: RUNTIME,
+            ...(status === 'WAITING' ? { pendingHumanTaskId: GATE } : {}),
+            ...(status === 'FAILED'
+              ? {
+                  failureReason: 'cli_nonzero_exit: exit code 1',
+                  failure: { code: 'cli_nonzero_exit', message: 'exit code 1' },
+                }
+              : {}),
+            ...(['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(status)
+              ? { completedAt: '2026-12-10T09:00:00.000Z' }
+              : {}),
+          });
+        }
+        if (status === 'WAITING') {
+          seedGate(id, GATE, { stageInstanceId: null, callbackId: 'cb-native' });
+          procStore.get(keyOf(`EXEC#${id}`, `HUMAN#${GATE}`)).questions = JSON.stringify([
+            { text: 'Which plan do you want?', type: 'single', options: [] },
+          ]);
+        }
+        return { owner, projectId, id, gateKey: keyOf(`EXEC#${id}`, `HUMAN#${GATE}`) };
+      };
+      const withRole = async (projectId, role) => {
+        const sub = `u-${randomUUID()}`;
+        await seedMembership(projectId, sub, role);
+        return sub;
+      };
+      const detailOf = async (sub, projectId, id) => {
+        const res = await request(sub, projectId, id, 'GET');
+        expect(res.statusCode, res.body).toBe(200);
+        return JSON.parse(res.body);
+      };
+      const listOf = async (sub, projectId, queryStringParameters = null) => {
+        const res = await handler({
+          httpMethod: 'GET',
+          path: `/projects/${projectId}/intents`,
+          pathParameters: { projectId },
+          queryStringParameters,
+          ...claims(sub),
+        });
+        expect(res.statusCode, res.body).toBe(200);
+        const list = JSON.parse(res.body);
+        return Object.fromEntries((list.items ?? list).map((intent) => [intent.id, intent]));
+      };
+      const statesOf = (stages) =>
+        Object.fromEntries(stages.map((stage) => [stage.stageId, stage.state]));
+      const planOf = (intentId) =>
+        Object.fromEntries(
+          ['nativePlan', 'currentPhase', 'currentStage'].map((field) => [
+            field,
+            structuredClone(metaOf(intentId)[field]),
+          ]),
+        );
+      // The plan as a page reads a compiled workflow: the phases with a path
+      // each, every stage as a node in its order with the path of its phase,
+      // and the stages that the scope runs and leaves out.
+      const PHASES_VIEW = [
+        {
+          phaseId: 'shaping',
+          name: 'Shaping',
+          kind: 'phase',
+          path: '01',
+          parentPath: null,
+          order: 1,
+        },
+        {
+          phaseId: 'making',
+          name: 'Making it',
+          kind: 'phase',
+          path: '02',
+          parentPath: null,
+          order: 2,
+        },
+      ];
+      const PLAN_VIEW = {
+        phases: PHASES_VIEW,
+        scopeGrid: {
+          poc: {
+            outline: 'EXECUTE',
+            survey: 'SKIP',
+            sketch: 'EXECUTE',
+            build: 'EXECUTE',
+            check: 'EXECUTE',
+          },
+        },
+        graph: {
+          nodes: [
+            { stageId: 'outline', phasePath: '01', order: 1 },
+            { stageId: 'survey', phasePath: '01', order: 2 },
+            { stageId: 'sketch', phasePath: '01', order: 3 },
+            { stageId: 'build', phasePath: '02', order: 4 },
+            { stageId: 'check', phasePath: '02', order: 5 },
+          ],
+          edges: [],
+        },
+      };
+      // Reads of a workflow: the versions of one are the rows below `WF#`.
+      const workflowReads = () =>
+        ddbMock
+          .calls()
+          .map((call) => call.args[0].input)
+          .filter((input) =>
+            [input.Key?.pk, input.ExpressionAttributeValues?.[':pk']].some((pk) =>
+              String(pk ?? '').startsWith('WF#'),
+            ),
+          );
+
+      describe('on the page of the intent', () => {
+        it('gives a page the plan in the shape of a compiled workflow, a row for every stage that the plan runs, and where the intent is', async () => {
+          const { owner, projectId, id } = await nativeIn('RUNNING');
+          seedProgress(id, PROGRESS_ROWS.RUNNING);
+
+          const detail = await detailOf(owner, projectId, id);
+
+          expect(detail.plan).toEqual(PLAN_VIEW);
+          // One row for each stage row, mapped as the row of a platform stage.
+          expect(detail.stages).toHaveLength(4);
+          expect(statesOf(detail.stages)).toEqual(PROGRESS_ROWS.RUNNING);
+          expect(detail.stages.find((stage) => stage.stageId === 'sketch')).toEqual({
+            stageInstanceId: nativeStageInstanceId(id, 'sketch'),
+            stageId: 'sketch',
+            unitSlug: null,
+            sectionIndex: null,
+            phase: 'shaping',
+            state: 'RUNNING',
+            attempt: 0,
+            cli: null,
+            resolvedModel: null,
+            runtimeError: null,
+            startedAt: null,
+            completedAt: null,
+            updatedAt: PROGRESS_WRITTEN_AT,
+            waitMs: 0,
+            parkedAt: null,
+            pendingHumanTaskId: null,
+            laneResuming: false,
+          });
+          // A page joins a row with its node by the id of the stage. The
+          // stage that the scope leaves out is a node and has no row.
+          const nodes = detail.plan.graph.nodes.map((node) => node.stageId);
+          expect(detail.stages.every((stage) => nodes.includes(stage.stageId))).toBe(true);
+          expect(detail.stages.map((stage) => stage.stageId)).not.toContain('survey');
+          expect(detail.intent).toMatchObject({
+            id,
+            engine: 'native',
+            status: 'RUNNING',
+            scope: 'poc',
+            currentPhase: 'shaping',
+            currentStage: 'sketch',
+          });
+        });
+
+        it.each([
+          ['before a turn has reported', () => {}],
+          [
+            // The claim of a start over takes the plan off the row, and the
+            // rows stay until the first report of the new attempt.
+            'that was started over, while the stage rows of the attempt before are still there',
+            (id) => {
+              seedStageRows(id, PROGRESS_ROWS.FAILED, 'run-before');
+              setStatus(id, { currentPhase: null, currentStage: null });
+            },
+          ],
+        ])('gives a page no plan and no stage for an intent %s', async (_label, arrange) => {
+          const { owner, projectId, id } = await nativeIn('RUNNING');
+          arrange(id);
+          const rows = stageRowsOf(id);
+
+          const detail = await detailOf(owner, projectId, id);
+
+          // The key is there for a native intent, and says that it has none.
+          expect(detail).toHaveProperty('plan', null);
+          expect(detail.stages).toEqual([]);
+          expect(detail.intent).toMatchObject({
+            engine: 'native',
+            scope: null,
+            currentPhase: null,
+            currentStage: null,
+          });
+          expect((await listOf(owner, projectId))[id]).toMatchObject({
+            scope: null,
+            currentPhase: null,
+            currentStage: null,
+          });
+          // The read hides the rows and leaves them in the table.
+          expect(stageRowsOf(id)).toEqual(rows);
+        });
+
+        it.each([
+          ['a text', 'shaping, making'],
+          ['a number', 7],
+          ['a list', [{ id: 'shaping', name: 'Shaping', stages: [{ id: 'outline' }] }]],
+          ['an object without phases', {}],
+          ['phases that are no list', { phases: 'shaping' }],
+          ['an empty list of phases', { phases: [] }],
+          ['a phase without a name', { phases: [{ id: 'shaping', stages: [{ id: 'outline' }] }] }],
+          [
+            'a stage that is named twice',
+            {
+              phases: [
+                { id: 'shaping', name: 'Shaping', stages: [{ id: 'outline' }, { id: 'outline' }] },
+              ],
+            },
+          ],
+          // A scope is shown as part of a plan, and never on its own.
+          ['a scope and no phases', { scope: 'poc' }],
+          ['a scope that is no name', { scope: 7, phases: PROGRESS_PLAN.phases }],
+        ])(
+          'takes %s where the plan should be for no plan, and still reads the intent',
+          async (_label, nativePlan) => {
+            const { owner, projectId, id } = await nativeIn('RUNNING');
+            seedProgress(id, PROGRESS_ROWS.RUNNING, { plan: nativePlan });
+
+            const detail = await detailOf(owner, projectId, id);
+
+            expect(detail).toHaveProperty('plan', null);
+            expect(detail.stages).toEqual([]);
+            expect(detail.intent).toMatchObject({ id, engine: 'native', scope: null });
+            expect((await listOf(owner, projectId))[id]).toMatchObject({ id, scope: null });
+          },
+        );
+
+        it('shows the scope as the plan is read, so that it names the grid of that plan', async () => {
+          const { owner, projectId, id } = await nativeIn('RUNNING');
+          seedProgress(id, PROGRESS_ROWS.RUNNING, {
+            plan: { scope: '  poc  ', phases: PROGRESS_PLAN.phases },
+          });
+
+          const detail = await detailOf(owner, projectId, id);
+
+          expect(detail.intent.scope).toBe('poc');
+          expect(Object.keys(detail.plan.scopeGrid)).toEqual(['poc']);
+          expect((await listOf(owner, projectId))[id]).toMatchObject({ id, scope: 'poc' });
+        });
+
+        it('shows a plan without a scope with the stages that it runs alone, and no scope on the intent', async () => {
+          const { owner, projectId, id } = await nativeIn('RUNNING');
+          seedProgress(id, PROGRESS_ROWS.RUNNING, {
+            plan: { scope: null, phases: PROGRESS_PLAN.phases },
+          });
+
+          const detail = await detailOf(owner, projectId, id);
+
+          expect(detail.plan).toEqual({
+            phases: PHASES_VIEW,
+            scopeGrid: {},
+            graph: {
+              nodes: [
+                { stageId: 'outline', phasePath: '01', order: 1 },
+                { stageId: 'sketch', phasePath: '01', order: 2 },
+                { stageId: 'build', phasePath: '02', order: 3 },
+                { stageId: 'check', phasePath: '02', order: 4 },
+              ],
+              edges: [],
+            },
+          });
+          expect(statesOf(detail.stages)).toEqual(PROGRESS_ROWS.RUNNING);
+          expect(detail.intent).toMatchObject({
+            scope: null,
+            currentPhase: 'shaping',
+            currentStage: 'sketch',
+          });
+          expect((await listOf(owner, projectId))[id].scope).toBeNull();
+        });
+
+        it.each(STATUSES)(
+          'reads a native intent that is %s with its plan and its stage rows',
+          async (status) => {
+            const { owner, projectId, id } = await nativeIn(status);
+            seedProgress(id, rowsWhile(status));
+
+            const detail = await detailOf(owner, projectId, id);
+
+            expect(detail.intent).toMatchObject({ id, engine: 'native', status, scope: 'poc' });
+            expect(detail.plan).toEqual(PLAN_VIEW);
+            expect(statesOf(detail.stages)).toEqual(rowsWhile(status));
+            expect(detail.stages.every((stage) => stage.laneResuming === false)).toBe(true);
+          },
+        );
+
+        it('shows the scope of the plan, and never one that sits on the row', async () => {
+          const { owner, projectId, id } = await nativeIn('RUNNING');
+          // A native intent is given no scope (native_input_not_supported), so
+          // its row holds none. If one sat there, it would not be shown.
+          setStatus(id, { scope: 'feature' });
+          const shown = async () => [
+            (await detailOf(owner, projectId, id)).intent.scope,
+            (await listOf(owner, projectId))[id].scope,
+          ];
+
+          expect(await shown()).toEqual([null, null]);
+          seedProgress(id, PROGRESS_ROWS.RUNNING);
+          expect(await shown()).toEqual(['poc', 'poc']);
+          seedProgress(id, PROGRESS_ROWS.RUNNING, {
+            plan: { scope: null, phases: PROGRESS_PLAN.phases },
+          });
+          expect(await shown()).toEqual([null, null]);
+        });
+
+        it('shows a viewer of the space the plan and the stage rows, and whoever is no member what they got before', async () => {
+          const { owner, projectId, id } = await nativeIn('WAITING');
+          seedProgress(id, PROGRESS_ROWS.WAITING);
+          const viewer = await withRole(projectId, 'viewer');
+          const stranger = `stranger-${randomUUID()}`;
+          const other = `u-${randomUUID()}`;
+          const otherProjectId = await seedV2Project(other);
+          // What a non-member is told of a native draft, which has no rows.
+          const draft = JSON.parse((await createNative(owner, projectId)).body);
+          const before = structuredClone([...procStore]);
+
+          const detail = await detailOf(viewer, projectId, id);
+          expect(detail.plan).toEqual(PLAN_VIEW);
+          expect(statesOf(detail.stages)).toEqual(PROGRESS_ROWS.WAITING);
+          expect(detail.intent).toMatchObject({ scope: 'poc', currentStage: 'sketch' });
+          expect((await listOf(viewer, projectId))[id]).toMatchObject({
+            scope: 'poc',
+            currentPhase: 'shaping',
+            currentStage: 'sketch',
+          });
+
+          const refused = await request(stranger, projectId, id, 'GET');
+          expect(refused.statusCode).toBe(403);
+          expect(refused.body).toBe((await request(stranger, projectId, draft.id, 'GET')).body);
+          const listed = await handler({
+            httpMethod: 'GET',
+            path: `/projects/${projectId}/intents`,
+            pathParameters: { projectId },
+            ...claims(stranger),
+          });
+          expect(listed.statusCode).toBe(403);
+          // A member of another space finds no such intent there.
+          const elsewhere = await request(other, otherProjectId, id, 'GET');
+          expect(elsewhere.statusCode).toBe(404);
+          expect(JSON.parse(elsewhere.body)).toEqual({ error: 'Intent not found' });
+          expect(await listOf(other, otherProjectId)).toEqual({});
+          // A read writes nothing.
+          expect([...procStore]).toEqual(before);
+        });
+
+        // The keys of the detail of a platform intent, as they were before a
+        // native intent had stage rows.
+        const PLATFORM_DETAIL = [
+          'intent',
+          'stages',
+          'events',
+          'gates',
+          'steering',
+          'metrics',
+          'outputs',
+          'sensorRuns',
+          'artifacts',
+          'pullRequests',
+          'quorumEdits',
+          'composes',
+          'unitCompletion',
+          'unitPlan',
+          'delivery',
+          'units',
+          'unitPrs',
+          'feedbackBatches',
+        ];
+
+        it('leaves the page of a platform intent as it was: every stage row, its own scope, and no plan', async () => {
+          const sub = `u-${randomUUID()}`;
+          const projectId = await seedV2Project(sub);
+          const { id } = JSON.parse((await createIntent(sub, projectId)).body);
+          setStatus(id, {
+            status: 'RUNNING',
+            orchestratorRunId: 'run-7',
+            currentPhase: 'inception',
+            currentStage: 'requirements',
+          });
+          for (const [stageInstanceId, stageId, state] of [
+            ['si-capture', 'capture', 'SUCCEEDED'],
+            ['si-req', 'requirements', 'RUNNING'],
+          ]) {
+            procStore.set(
+              keyOf(`EXEC#${id}`, `STAGE#${stageInstanceId}`),
+              buildStageRow({
+                executionId: id,
+                stageInstanceId,
+                stageId,
+                phase: 'inception',
+                state,
+                now: PROGRESS_WRITTEN_AT,
+              }),
+            );
+          }
+
+          const res = await request(sub, projectId, id, 'GET');
+
+          expect(res.statusCode).toBe(200);
+          const detail = JSON.parse(res.body);
+          expect(Object.keys(detail)).toEqual(PLATFORM_DETAIL);
+          expect(detail.intent).not.toHaveProperty('engine');
+          expect(detail.intent).toMatchObject({
+            scope: 'feature',
+            currentPhase: 'inception',
+            currentStage: 'requirements',
+          });
+          expect(statesOf(detail.stages)).toEqual({
+            capture: 'SUCCEEDED',
+            requirements: 'RUNNING',
+          });
+
+          // Nothing writes the plan of a native intent onto such a row. If
+          // it ever sat there, the page would be the same to the byte: no
+          // plan, every row, and the scope of the row.
+          setStatus(id, { nativePlan: PROGRESS_PLAN });
+          const again = await request(sub, projectId, id, 'GET');
+          expect(again.body).toBe(res.body);
+          expect((await listOf(sub, projectId))[id]).toMatchObject({
+            scope: 'feature',
+            currentPhase: 'inception',
+            currentStage: 'requirements',
+          });
+        });
+
+        it('gives the detail of a native intent the keys of a platform intent and the plan', async () => {
+          const { owner, projectId, id } = await nativeIn('RUNNING');
+          seedProgress(id, PROGRESS_ROWS.RUNNING);
+
+          const detail = await detailOf(owner, projectId, id);
+
+          expect(Object.keys(detail).toSorted()).toEqual([...PLATFORM_DETAIL, 'plan'].toSorted());
+        });
+      });
+
+      describe('in the list of the space', () => {
+        it.each([
+          ['the list', null],
+          ['a page of the list', { paged: '1' }],
+        ])(
+          'shows in %s the scope of the plan and the stage a native intent is at, null for the three without a plan, and a platform intent as before',
+          async (_label, query) => {
+            const { owner, projectId, id } = await nativeIn('WAITING');
+            seedProgress(id, PROGRESS_ROWS.WAITING);
+            const draft = JSON.parse((await createNative(owner, projectId)).body);
+            const ended = JSON.parse((await createNative(owner, projectId)).body);
+            setStatus(ended.id, { status: 'SUCCEEDED', orchestratorRunId: 'run-7' });
+            seedProgress(ended.id, PROGRESS_ROWS.SUCCEEDED);
+            const platform = JSON.parse((await createIntent(owner, projectId)).body);
+            setStatus(platform.id, {
+              status: 'RUNNING',
+              currentPhase: 'inception',
+              currentStage: 'requirements',
+            });
+
+            const list = await listOf(owner, projectId, query);
+
+            expect(Object.keys(list).toSorted()).toEqual(
+              [id, draft.id, ended.id, platform.id].toSorted(),
+            );
+            expect(list[id]).toMatchObject({
+              engine: 'native',
+              status: 'WAITING',
+              scope: 'poc',
+              currentPhase: 'shaping',
+              currentStage: 'sketch',
+            });
+            expect(list[draft.id]).toMatchObject({
+              engine: 'native',
+              scope: null,
+              currentPhase: null,
+              currentStage: null,
+            });
+            // An intent whose stages have all ended is at none, and keeps its scope.
+            expect(list[ended.id]).toMatchObject({
+              scope: 'poc',
+              currentPhase: null,
+              currentStage: null,
+            });
+            expect(list[platform.id]).toMatchObject({
+              scope: 'feature',
+              currentPhase: 'inception',
+              currentStage: 'requirements',
+            });
+            expect(list[platform.id]).not.toHaveProperty('engine');
+            // The plan and the rows are for the page of the intent alone.
+            for (const intent of Object.values(list)) {
+              expect(intent).not.toHaveProperty('plan');
+              expect(intent).not.toHaveProperty('nativePlan');
+              expect(intent).not.toHaveProperty('stages');
+            }
+          },
+        );
+      });
+
+      describe('the routes that a native intent keeps', () => {
+        const get = (sub, projectId, id, suffix, over = {}) =>
+          request(sub, projectId, id, 'GET', suffix, { queryStringParameters: null, ...over });
+        // The reads that go through the stage rows or beside them.
+        const reads = async (sub, projectId, id) => {
+          const answers = {};
+          const keep = (name, res, pick = (body) => body) => {
+            answers[name] = { statusCode: res.statusCode, body: pick(JSON.parse(res.body)) };
+          };
+          keep('audit', await get(sub, projectId, id, '/audit'));
+          keep('artifacts', await get(sub, projectId, id, '/artifacts'));
+          keep(
+            'impact',
+            await get(sub, projectId, id, '/artifacts/a1/impact', {
+              pathParameters: { projectId, intentId: id, artifactId: 'a1' },
+            }),
+          );
+          keep('outputs', await get(sub, projectId, id, '/outputs'));
+          keep(
+            'outputs of the intent',
+            await get(sub, projectId, id, '/outputs', {
+              queryStringParameters: { stageInstanceId: 'intent' },
+            }),
+          );
+          // The usage of its turns, which is priced with the model of a stage
+          // row where a sample names a stage.
+          keep('usage on its page', await get(sub, projectId, id, ''), (detail) => detail.metrics);
+          keep(
+            'usage of the space',
+            await handler({
+              httpMethod: 'GET',
+              path: `/projects/${projectId}/intents/metrics`,
+              pathParameters: { projectId },
+              ...claims(sub),
+            }),
+          );
+          return answers;
+        };
+
+        it.each(['RUNNING', 'WAITING', 'FAILED', 'SUCCEEDED'])(
+          'answer the reads of an intent that is %s as they did before it had stage rows, and write nothing',
+          async (status) => {
+            const { owner, projectId, id } = await nativeIn(status);
+            // What a turn said, which belongs to no stage.
+            procStore.set(keyOf(`EXEC#${id}`, 'OUTPUT#000000000001'), {
+              pk: `EXEC#${id}`,
+              sk: 'OUTPUT#000000000001',
+              type: 'Output',
+              executionId: id,
+              stageInstanceId: null,
+              unitSlug: null,
+              seq: 1,
+              kind: 'stdout',
+              content: 'The outline is written.',
+              timestamp: '2026-12-10T08:00:01.000Z',
+            });
+            // The usage of that turn, as the runtime records it: under no stage.
+            const usage = buildMetricRow({
+              executionId: id,
+              metricId: 'turn-1-0',
+              metrics: { tokensInput: 1200, tokensOutput: 300 },
+              resolvedModel: 'us.anthropic.claude-opus-4-8',
+              measured: true,
+              now: '2026-12-10T08:00:02.000Z',
+            });
+            procStore.set(keyOf(usage.pk, usage.sk), usage);
+            const without = await reads(owner, projectId, id);
+            expect(Object.values(without).map((answer) => answer.statusCode)).toEqual([
+              200, 200, 404, 200, 200, 200, 200,
+            ]);
+            expect(without.impact.body).toEqual({ error: 'Artifact not found' });
+            expect(without.outputs.body.outputs.map((output) => output.content)).toEqual([
+              'The outline is written.',
+            ]);
+            expect(without['usage on its page'].body).toMatchObject([
+              {
+                metricId: 'turn-1-0',
+                stageInstanceId: null,
+                model: 'us.anthropic.claude-opus-4-8',
+                metrics: { tokensInput: 1200, tokensOutput: 300 },
+              },
+            ]);
+            expect(without['usage of the space'].body.perIntent).toMatchObject([
+              { intentId: id, metrics: { tokensInput: 1200, tokensOutput: 300 } },
+            ]);
+            seedProgress(id, rowsWhile(status));
+            const before = structuredClone([...procStore]);
+
+            const withRows = await reads(owner, projectId, id);
+
+            // The audit counts the stages the page shows. Nothing else differs.
+            expect(withRows).toEqual({
+              ...without,
+              audit: {
+                statusCode: 200,
+                body: {
+                  ...without.audit.body,
+                  summary: { ...without.audit.body.summary, stageCount: 4 },
+                },
+              },
+            });
+            expect(without.audit.body.summary.stageCount).toBe(0);
+            expect([...procStore]).toEqual(before);
+
+            // The rows that an attempt before left, on an intent whose plan
+            // is gone: its page shows no stage, and the audit counts none.
+            setStatus(id, { nativePlan: undefined });
+            expect(await reads(owner, projectId, id)).toEqual(without);
+          },
+        );
+
+        it.each([
+          ['runs', 'RUNNING'],
+          ['waits at a gate', 'WAITING'],
+        ])(
+          'cancel an intent that %s for a Member and leave the stage rows as the loop wrote them, without asking a stage for a role',
+          async (_label, status) => {
+            const { projectId, id, gateKey } = await nativeIn(status);
+            seedProgress(id, rowsWhile(status));
+            const member = await withRole(projectId, 'member');
+            // Stage roles are enforced, and a Member who is no Owner is asked
+            // for a decision on the stages that run or wait.
+            procStore.set(keyOf('SETTINGS#STAGE_ROLES', 'CURRENT'), { enabled: true });
+            const rows = stageRowsOf(id);
+            const reported = planOf(id);
+            const members = vi.spyOn(membershipStore, 'listMembers');
+            const workflows = workflowReads().length;
+            planSpy.loadExecutionPlan.mockClear();
+
+            let res;
+            try {
+              res = await request(member, projectId, id, 'POST', '/cancel');
+              // No workflow is read for the stages of the rows, no plan is
+              // loaded, and no member is listed to resolve the roles of one.
+              expect(members).not.toHaveBeenCalled();
+            } finally {
+              members.mockRestore();
+            }
+
+            expect(res.statusCode, res.body).toBe(200);
+            expect(JSON.parse(res.body)).toMatchObject({
+              id,
+              engine: 'native',
+              status: 'CANCELLED',
+              scope: 'poc',
+            });
+            expect(metaOf(id)).toMatchObject({ status: 'CANCELLED', pendingHumanTaskId: null });
+            expect(metaOf(id).orchestratorRunId).toBeNull();
+            expect(workflowReads()).toHaveLength(workflows);
+            expect(planSpy.loadExecutionPlan).not.toHaveBeenCalled();
+            // The cancel has taken the run off the row, so the loop can write
+            // no row from here on: the rows, the plan and the place stay.
+            expect(stageRowsOf(id)).toEqual(rows);
+            expect(planOf(id)).toEqual(reported);
+            expect(agentcoreMock.commandCalls(StopRuntimeSessionCommand)).toHaveLength(1);
+            if (status === 'WAITING') {
+              expect(procStore.get(gateKey).status).toBe('superseded');
+              expect(callbacks().map((sent) => sent.CallbackId)).toEqual(['cb-native']);
+            }
+            // The page of the cancelled intent shows them still.
+            const detail = await detailOf(member, projectId, id);
+            expect(detail.intent.status).toBe('CANCELLED');
+            expect(detail.plan).toEqual(PLAN_VIEW);
+            expect(statesOf(detail.stages)).toEqual(rowsWhile(status));
+          },
+        );
+
+        it('owe no resume for an answered gate because a stage row waits', async () => {
+          const { owner, projectId, id } = await nativeIn('WAITING');
+          seedProgress(id, PROGRESS_ROWS.WAITING);
+          // An earlier question that was answered: its callback was sent, and
+          // the mark that it was consumed was not written.
+          seedGate(id, 'answered-before', {
+            status: 'answered',
+            stageInstanceId: null,
+            callbackId: 'cb-before',
+          });
+          // The same on a gate that names the stage row that waits. The loop
+          // writes no stage onto a gate; a row is looked at only for such a
+          // gate, and the row of a native intent names no gate it waits on.
+          seedGate(id, 'answered-at-the-row', {
+            status: 'answered',
+            stageInstanceId: nativeStageInstanceId(id, 'sketch'),
+            callbackId: 'cb-at-the-row',
+          });
+          const before = structuredClone([...procStore]);
+
+          const detail = await detailOf(owner, projectId, id);
+          expect(
+            Object.fromEntries(
+              detail.gates.map((gate) => [gate.humanTaskId, gate.resumeAvailable]),
+            ),
+          ).toEqual({
+            [GATE]: false,
+            'answered-before': false,
+            'answered-at-the-row': false,
+          });
+          expect(statesOf(detail.stages).sketch).toBe('WAITING_FOR_HUMAN');
+
+          const res = await request(owner, projectId, id, 'POST', '/resume');
+
+          expect(res.statusCode).toBe(200);
+          expect(JSON.parse(res.body)).toMatchObject({
+            resumed: false,
+            intent: { id, engine: 'native', status: 'WAITING' },
+          });
+          expect(callbacks()).toEqual([]);
+          expect([...procStore]).toEqual(before);
+        });
+
+        it('send the recorded answer of the gate it waits at again, as before, and leave the stage row to the loop', async () => {
+          const { owner, projectId, id, gateKey } = await nativeIn('WAITING');
+          seedProgress(id, PROGRESS_ROWS.WAITING);
+          // The answer was recorded and its callback never arrived.
+          procStore.set(gateKey, { ...procStore.get(gateKey), status: 'answered', answer: REPLY });
+          const rows = stageRowsOf(id);
+
+          const detail = await detailOf(owner, projectId, id);
+          expect(detail.gates.map((gate) => [gate.humanTaskId, gate.resumeAvailable])).toEqual([
+            [GATE, true],
+          ]);
+
+          const res = await request(owner, projectId, id, 'POST', '/resume');
+
+          expect(res.statusCode).toBe(200);
+          expect(JSON.parse(res.body)).toMatchObject({
+            resumed: true,
+            intent: { id, engine: 'native' },
+          });
+          const sent = callbacks();
+          expect(sent.map((callback) => callback.CallbackId)).toEqual(['cb-native']);
+          expect(JSON.parse(Buffer.from(sent[0].Result).toString())).toEqual({ answer: REPLY });
+          expect(stageRowsOf(id)).toEqual(rows);
+        });
+
+        it('take the shared draft and the answer at the open gate, and leave the stage row that waits to the loop', async () => {
+          const { projectId, id, gateKey } = await nativeIn('WAITING');
+          seedProgress(id, PROGRESS_ROWS.WAITING);
+          const member = await withRole(projectId, 'member');
+          const rows = stageRowsOf(id);
+          const reported = planOf(id);
+
+          const draft = await request(member, projectId, id, 'PUT', `/gates/${GATE}/draft`, {
+            pathParameters: { projectId, intentId: id, humanTaskId: GATE },
+            body: JSON.stringify({ answers: [{ selectedOptions: [], freeText: 'the small' }] }),
+          });
+          expect(draft.statusCode, draft.body).toBe(200);
+          expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', draftSavedBy: member });
+          expect(stageRowsOf(id)).toEqual(rows);
+
+          const res = await answerGate(member, projectId, id, GATE, { answer: REPLY });
+
+          expect(res.statusCode, res.body).toBe(200);
+          expect(procStore.get(gateKey)).toMatchObject({
+            status: 'answered',
+            answer: REPLY,
+            answeredBy: member,
+          });
+          // Nothing of the stage is written onto the gate.
+          expect(procStore.get(gateKey).stageInstanceId).toBeNull();
+          const sent = callbacks();
+          expect(sent.map((callback) => callback.CallbackId)).toEqual(['cb-native']);
+          expect(JSON.parse(Buffer.from(sent[0].Result).toString())).toEqual({ answer: REPLY });
+          // The route moves no stage: the loop does, when the turn of the
+          // answer begins.
+          expect(stageRowsOf(id)).toEqual(rows);
+          expect(planOf(id)).toEqual(reported);
+          const detail = await detailOf(member, projectId, id);
+          expect(statesOf(detail.stages).sketch).toBe('WAITING_FOR_HUMAN');
+          expect(detail.gates.map((gate) => [gate.humanTaskId, gate.status])).toEqual([
+            [GATE, 'answered'],
+          ]);
+        });
+
+        it('delete the stage rows with the intent, for an Owner alone', async () => {
+          const { owner, projectId, id } = await nativeIn('FAILED');
+          seedProgress(id, PROGRESS_ROWS.FAILED);
+          const member = await withRole(projectId, 'member');
+          const rows = stageRowsOf(id);
+          expect(rows).toHaveLength(4);
+
+          const refused = await request(member, projectId, id, 'DELETE');
+          expect(refused.statusCode).toBe(403);
+          expect(stageRowsOf(id)).toEqual(rows);
+
+          const res = await request(owner, projectId, id, 'DELETE');
+
+          expect(res.statusCode, res.body).toBe(204);
+          expect([...procStore.values()].filter((row) => row.pk === `EXEC#${id}`)).toEqual([]);
+          expect((await request(owner, projectId, id, 'GET')).statusCode).toBe(404);
+        });
+
+        it('still refuse to delete an intent that runs, and keep its stage rows', async () => {
+          const { owner, projectId, id } = await nativeIn('RUNNING');
+          seedProgress(id, PROGRESS_ROWS.RUNNING);
+          const before = structuredClone([...procStore]);
+
+          const res = await request(owner, projectId, id, 'DELETE');
+
+          expect(res.statusCode).toBe(409);
+          expect([...procStore]).toEqual(before);
+        });
+      });
+
+      // The rule of an intent without a workflow: every Owner and Member may
+      // act, and nobody else. A stage row names a stage, and the routes look
+      // for the roles of the stages that run, wait or stand behind a gate. For
+      // a native intent there are none to find, with rows as without.
+      describe('who may act while stage roles are enforced', () => {
+        const ENFORCED = [
+          [
+            'the platform',
+            () => procStore.set(keyOf('SETTINGS#STAGE_ROLES', 'CURRENT'), { enabled: true }),
+          ],
+          [
+            'the space alone',
+            (projectId) => {
+              procStore.set(keyOf('SETTINGS#STAGE_ROLES', 'CURRENT'), { enabled: false });
+              procStore.set(keyOf(`SPACE#${projectId}`, 'SETTINGS#STAGE_ROLES'), { enabled: true });
+            },
+          ],
+        ];
+        let members;
+        beforeEach(() => {
+          members = vi.spyOn(membershipStore, 'listMembers');
+        });
+        afterEach(() => members.mockRestore());
+
+        it.each(ENFORCED)(
+          'lets every Owner and Member answer, write the shared draft and cancel an intent with stage rows, and nobody else, enforced by %s',
+          async (_by, enforce) => {
+            const { owner, projectId, id, gateKey } = await nativeIn('RUNNING');
+            const member = await withRole(projectId, 'member');
+            const viewer = await withRole(projectId, 'viewer');
+            const stranger = `u-${randomUUID()}`;
+            enforce(projectId);
+            // The intent as its loop leaves it at a question: it waits, and
+            // so does the stage in progress.
+            const park = () => {
+              setStatus(id, {
+                status: 'WAITING',
+                orchestratorRunId: 'run-7',
+                pendingHumanTaskId: GATE,
+              });
+              seedGate(id, GATE, { stageInstanceId: null });
+              seedProgress(id, PROGRESS_ROWS.WAITING);
+            };
+            // And during a turn: it runs, and so does the stage in progress.
+            const turn = () => {
+              setStatus(id, {
+                status: 'RUNNING',
+                orchestratorRunId: 'run-7',
+                pendingHumanTaskId: null,
+              });
+              seedProgress(id, PROGRESS_ROWS.RUNNING);
+            };
+            park();
+            const room = {
+              action: 'realtime-permissions',
+              scope: `intent:${id}`,
+              docName: `intent-sq-${id}-${GATE}`,
+            };
+            const reply = {
+              answer: { answers: [{ selectedOptions: [], freeText: 'the small plan' }] },
+            };
+            const saveDraft = (sub) =>
+              request(sub, projectId, id, 'PUT', `/gates/${GATE}/draft`, {
+                pathParameters: { projectId, intentId: id, humanTaskId: GATE },
+                body: JSON.stringify({ answers: [{ selectedOptions: [], freeText: 'the small' }] }),
+              });
+            const cancel = (sub) => request(sub, projectId, id, 'POST', '/cancel');
+            const workflows = workflowReads().length;
+            planSpy.loadExecutionPlan.mockClear();
+
+            // The draft of an answer, which members write together.
+            expect(await handler({ ...room, sub: owner })).toMatchObject({
+              read: true,
+              write: true,
+            });
+            expect(await handler({ ...room, sub: member })).toMatchObject({
+              read: true,
+              write: true,
+            });
+            expect(await handler({ ...room, sub: viewer })).toMatchObject({
+              read: true,
+              write: false,
+            });
+            expect(await handler({ ...room, sub: stranger })).toMatchObject({
+              read: false,
+              write: false,
+            });
+
+            // A viewer and a non-member are refused everything, while the
+            // intent waits and while it runs, and nothing is written.
+            for (const arrange of [park, turn]) {
+              arrange();
+              const before = structuredClone([...procStore]);
+              for (const sub of [viewer, stranger]) {
+                expect((await saveDraft(sub)).statusCode).toBe(403);
+                expect((await answerGate(sub, projectId, id, GATE, reply)).statusCode).toBe(403);
+                expect((await cancel(sub)).statusCode).toBe(403);
+              }
+              expect([...procStore]).toEqual(before);
+            }
+
+            park();
+            const rows = stageRowsOf(id);
+            for (const sub of [owner, member]) {
+              expect((await saveDraft(sub)).statusCode).toBe(200);
+              expect(procStore.get(gateKey)).toMatchObject({
+                status: 'pending',
+                draftSavedBy: sub,
+              });
+            }
+            const answered = await answerGate(member, projectId, id, GATE, reply);
+            expect(answered.statusCode, answered.body).toBe(200);
+            expect(procStore.get(gateKey)).toMatchObject({
+              status: 'answered',
+              answeredBy: member,
+            });
+
+            park();
+            expect((await answerGate(owner, projectId, id, GATE, reply)).statusCode).toBe(200);
+            expect(procStore.get(gateKey)).toMatchObject({ status: 'answered', answeredBy: owner });
+            // No route has moved a stage.
+            expect(stageRowsOf(id)).toEqual(rows);
+
+            // Each of the two cancels it, while it waits and while it runs.
+            for (const [arrange, sub] of [
+              [park, member],
+              [turn, member],
+              [park, owner],
+              [turn, owner],
+            ]) {
+              arrange();
+              const cancelled = await cancel(sub);
+              expect(cancelled.statusCode, cancelled.body).toBe(200);
+              expect(metaOf(id).status).toBe('CANCELLED');
+            }
+
+            // None of it looked for a role of a stage: no workflow was read,
+            // no plan was loaded, and no member was listed.
+            expect(workflowReads()).toHaveLength(workflows);
+            expect(planSpy.loadExecutionPlan).not.toHaveBeenCalled();
+            expect(members).not.toHaveBeenCalled();
+          },
+        );
+
+        // The same request for a platform intent does look for the roles of
+        // the stage behind the gate, under either setting: what the test
+        // above counts is counted here.
+        it.each(ENFORCED)(
+          'still looks for the roles of the stage behind the gate of a platform intent, enforced by %s',
+          async (_by, enforce) => {
+            const owner = `u-${randomUUID()}`;
+            const projectId = await seedV2Project(owner);
+            const member = await withRole(projectId, 'member');
+            const { id } = JSON.parse((await createIntent(owner, projectId)).body);
+            setStatus(id, {
+              status: 'WAITING',
+              orchestratorRunId: 'run-7',
+              pendingHumanTaskId: GATE,
+            });
+            seedGate(id, GATE, { stageInstanceId: 'si-req' });
+            procStore.set(
+              keyOf(`EXEC#${id}`, 'STAGE#si-req'),
+              buildStageRow({
+                executionId: id,
+                stageInstanceId: 'si-req',
+                stageId: 'requirements',
+                state: 'WAITING_FOR_HUMAN',
+                now: PROGRESS_WRITTEN_AT,
+              }),
+            );
+            seedStagePolicies([
+              {
+                stageId: 'requirements',
+                permissions: {
+                  decisionMakerRoles: ['product-owner'],
+                  contributorRoles: ['business-analyst'],
+                },
+              },
+            ]);
+            enforce(projectId);
+            const workflows = workflowReads().length;
+            planSpy.loadExecutionPlan.mockClear();
+
+            const access = await handler({
+              action: 'realtime-permissions',
+              scope: `intent:${id}`,
+              docName: `intent-sq-${id}-${GATE}`,
+              sub: member,
+            });
+
+            // A Member who holds no role of the stage reads the draft of its
+            // answer and may not write it.
+            expect(access).toMatchObject({ read: true, write: false });
+            expect(workflowReads().length).toBeGreaterThan(workflows);
+            expect(members).toHaveBeenCalled();
+          },
+        );
       });
     });
 
