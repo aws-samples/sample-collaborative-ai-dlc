@@ -1,8 +1,14 @@
 // The durable notification store: create a notification once per source event
-// and recipient, get it by its ID, list the notifications of a recipient, count
-// the unread ones, mark one read, and record the outcome of a delivery attempt
-// on a channel. It is a library on the notification store table; nothing calls
-// it yet, and it writes no log line.
+// and recipient, replace the record of a source event with its latest
+// occurrence, replace the display content of a record, get a notification by
+// its ID, list the notifications of a recipient, count the unread ones, mark
+// one read, record the outcome of a delivery attempt on a channel, and delete
+// the records of a recipient that belong to one project. It is a library on
+// the notification store table and writes no log line. The Discussions service
+// is its first caller: it creates mention records, puts the latest reply of a
+// thread and withdraws the text of a redacted message
+// (lambda/discussions/notifications.js). The members route deletes the records
+// of a member who is removed from a space (lambda/shared/remove-space-member.js).
 //
 // A notification is one item, keyed by its recipient and its ID. The ID is
 // derived from the recipient and the source event, so a second create of the
@@ -11,16 +17,27 @@
 // record of a recipient by creation time (the listing) and the unread records
 // only (the unread count).
 //
-// Requests per call. Nothing scans, and nothing deletes.
+// Requests per call. Nothing scans, and only the deletion for a project
+// deletes.
 //   create, new      1 conditional write
 //   create, replay   1 refused write + 1 read
+//   put latest       1 conditional write, and 1 read when it was refused
+//   replace display  1 conditional write
 //   get              1 read
 //   list             1 query, and 1 more for every page size + 1 expired
 //                    records it passes over
 //   count unread     1 query on the unread index
 //   mark read        1 conditional write, and 1 read when it was refused
 //   record delivery  1 conditional write
-import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+//   delete project   1 query for every 100 records of the recipient, and
+//                    1 conditional delete for every record of the project
+import {
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import {
   decodeNotificationCursor,
   encodeNotificationCursor,
@@ -32,9 +49,12 @@ import {
   NOTIFICATION_CREATED_AT_INDEX,
   NOTIFICATION_PARTITION_KEY,
   NOTIFICATION_RETENTION_DEFAULT_DAYS,
+  NOTIFICATION_SORT_KEY,
   NOTIFICATION_UNREAD_ATTRIBUTE,
   NOTIFICATION_UNREAD_INDEX,
+  buildLatestNotificationItem,
   buildNotificationItem,
+  deriveNotificationId,
   isExpired,
   isNotificationId,
   isNotificationRetentionDays,
@@ -43,7 +63,14 @@ import {
   notificationValidationError,
   toNotificationRecord,
   validateCreateRequest,
+  validateDisplayReplacement,
+  validateLatestRequest,
+  validateProjectDeletion,
 } from './notification-store-record.js';
+
+// The records of a recipient that one query of the deletion for a project
+// reads, and so the most deletes that are sent at once.
+const DELETION_PAGE_SIZE = 100;
 
 // True for a stored record that is not expired, false for an expired one and
 // for a key that holds no item: a comparison with an absent attribute is
@@ -148,6 +175,111 @@ export const createNotificationStore = (options = {}) => {
     );
     if (written) return { created: true, notification: toNotificationRecord(item) };
     return { created: false, notification: await findActive(item, now, 'create') };
+  };
+
+  // Stores the latest occurrence of a source event as the one record of that
+  // event for the recipient (see validateLatestRequest). The record keeps its
+  // ID. A newer occurrence replaces the whole record: it holds the new content,
+  // is unread, has no delivery outcome, takes the time of the occurrence as its
+  // creation time and starts its retention period there. An expired record
+  // that is not deleted yet is replaced as well.
+  //
+  // The write is refused, and changes nothing, when the stored record shows
+  // this occurrence (a replay) or a newer one. Occurrences are ordered by
+  // their time and, at the same time, by their ID, so the result does not
+  // depend on the order in which the writes arrive.
+  //
+  // Resolves to `{ stored: true, notification }` when the record was written
+  // and to `{ stored: false, notification }` when it was not, where
+  // `notification` is the stored record, or `null` when there is none. An
+  // occurrence whose retention period is already over is not written.
+  const putLatestNotification = async (request) => {
+    const { request: valid, occurredAt, occurrenceId } = validateLatestRequest(request);
+    const days = await readRetentionDays();
+    const now = clock();
+    const item = buildLatestNotificationItem({
+      request: valid,
+      occurredAt,
+      occurrenceId,
+      retentionDays: days,
+    });
+    const written =
+      !isExpired(item, now) &&
+      (await send(
+        new PutCommand({
+          TableName: tableName,
+          Item: item,
+          ConditionExpression:
+            'attribute_not_exists(#recipientKey) OR #expiresAt <= :now OR ' +
+            '#createdAt < :occurredAt OR ' +
+            '(#createdAt = :occurredAt AND #occurrenceId < :occurrenceId)',
+          ExpressionAttributeNames: {
+            '#recipientKey': NOTIFICATION_PARTITION_KEY,
+            '#expiresAt': 'expiresAt',
+            '#createdAt': 'createdAt',
+            '#occurrenceId': 'occurrenceId',
+          },
+          ExpressionAttributeValues: {
+            ':now': now,
+            ':occurredAt': occurredAt,
+            ':occurrenceId': occurrenceId,
+          },
+        }),
+        'putLatest',
+      ));
+    if (written) return { stored: true, notification: toNotificationRecord(item) };
+    return { stored: false, notification: await findActive(item, now, 'putLatest') };
+  };
+
+  // Replaces the display content of the record of a source event for one
+  // recipient, when that record is stored (see validateDisplayReplacement). A
+  // producer calls it for text that was purged at its source, a redacted
+  // discussion message for example. Nothing else of the record changes: it
+  // keeps its read state, its times and its delivery outcomes. A record that
+  // is expired and not deleted yet is changed as well, since it still holds
+  // the text. A record is never created.
+  //
+  // The time of the first replacement is stored as `displayReplacedAt`. It
+  // tells a reader of the table stream that this change is not a newer
+  // occurrence, which replaces the whole record and so has no such time.
+  //
+  // Resolves to `true` when a record was changed and to `false` when there was
+  // none to change. Safe to repeat: a repeated call changes nothing.
+  const replaceNotificationDisplay = async (replacement) => {
+    const { recipientKey, sourceEventId, display, occurrenceId } =
+      validateDisplayReplacement(replacement);
+    const hasDisplay = Object.keys(display).length > 0;
+    const shownOnly = occurrenceId !== undefined;
+    const written = await send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: {
+          recipientKey,
+          notificationId: deriveNotificationId({ recipientKey, sourceEventId }),
+        },
+        UpdateExpression:
+          'SET #replacedAt = if_not_exists(#replacedAt, :now)' +
+          (hasDisplay ? ', #display = :display' : ' REMOVE #display'),
+        // Both conditions are false for a key that holds no item.
+        ConditionExpression: shownOnly
+          ? '#occurrenceId = :occurrenceId'
+          : 'attribute_exists(#recipientKey)',
+        ExpressionAttributeNames: {
+          '#display': 'display',
+          '#replacedAt': 'displayReplacedAt',
+          ...(shownOnly
+            ? { '#occurrenceId': 'occurrenceId' }
+            : { '#recipientKey': NOTIFICATION_PARTITION_KEY }),
+        },
+        ExpressionAttributeValues: {
+          ':now': clock(),
+          ...(hasDisplay ? { ':display': display } : {}),
+          ...(shownOnly ? { ':occurrenceId': occurrenceId } : {}),
+        },
+      }),
+      'replaceDisplay',
+    );
+    return Boolean(written);
   };
 
   // Resolves to the record, or to `null` when there is none for this recipient.
@@ -299,12 +431,76 @@ export const createNotificationStore = (options = {}) => {
     return written ?? null;
   };
 
+  // Deletes the records of one recipient that belong to one project, read or
+  // not, expired or not (see validateProjectDeletion). The service that takes
+  // the access to a project away from a person calls it: a member who is
+  // removed from a space keeps no notification of that space. The records of
+  // other projects and the records without a project stay.
+  //
+  // It reads the records of the recipient page by page and deletes those of
+  // the project. Each delete is refused when the record is no longer one of
+  // the project. A record that is written after its page was read stays.
+  //
+  // Resolves to the number of records deleted. Safe to repeat: a repeated call
+  // deletes what is left. A failure leaves the records that were not reached.
+  const deleteProjectNotifications = async (deletion) => {
+    const { recipientKey, projectId } = validateProjectDeletion(deletion);
+    const ofProject = {
+      ConditionExpression: '#projectId = :projectId',
+      ExpressionAttributeNames: { '#projectId': 'projectId' },
+      ExpressionAttributeValues: { ':projectId': projectId },
+    };
+    let deleted = 0;
+    let ExclusiveStartKey;
+    do {
+      const page = await send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: '#recipientKey = :recipientKey',
+          FilterExpression: ofProject.ConditionExpression,
+          ProjectionExpression: '#notificationId',
+          ExpressionAttributeNames: {
+            ...ofProject.ExpressionAttributeNames,
+            '#recipientKey': NOTIFICATION_PARTITION_KEY,
+            '#notificationId': NOTIFICATION_SORT_KEY,
+          },
+          ExpressionAttributeValues: {
+            ...ofProject.ExpressionAttributeValues,
+            ':recipientKey': recipientKey,
+          },
+          ConsistentRead: true,
+          Limit: DELETION_PAGE_SIZE,
+          ExclusiveStartKey,
+        }),
+        'deleteProject',
+      );
+      const outcomes = await Promise.all(
+        page.Items.map(({ notificationId }) =>
+          send(
+            new DeleteCommand({
+              TableName: tableName,
+              Key: { recipientKey, notificationId },
+              ...ofProject,
+            }),
+            'deleteProject',
+          ),
+        ),
+      );
+      deleted += outcomes.filter(Boolean).length;
+      ExclusiveStartKey = page.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    return deleted;
+  };
+
   return {
     createNotification,
+    putLatestNotification,
+    replaceNotificationDisplay,
     getNotification,
     listNotifications,
     countUnreadNotifications,
     markNotificationRead,
     recordNotificationDelivery,
+    deleteProjectNotifications,
   };
 };

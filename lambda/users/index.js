@@ -17,6 +17,7 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { buildResponse } from '../shared/response.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import { removeSpaceMember } from '../shared/remove-space-member.js';
+import { createNotificationStore } from '../shared/notification-store.js';
 import { handleAccessRequests } from './access-requests.js';
 import { Logger } from '@aws-lambda-powertools/logger';
 
@@ -38,6 +39,11 @@ const memberRoleView = (member, ssoRoles = []) => ({
 });
 
 const logger = new Logger({ persistentKeys: { component: 'users' } });
+
+// The store a removed member's notification records of the space are deleted
+// from. Without the table name no record is stored, and none is deleted.
+const notificationStore = () =>
+  process.env.NOTIFICATION_STORE_TABLE ? createNotificationStore({ ddb }) : undefined;
 
 const getConnection = async () => {
   const host = process.env.NEPTUNE_ENDPOINT;
@@ -217,6 +223,7 @@ export const handler = async (event, context) => {
         g,
         ddb,
         store: membershipStore,
+        notifications: notificationStore(),
         spaceId: projectId,
         userId,
         actorId,

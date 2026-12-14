@@ -86,10 +86,16 @@ import {
 } from './attachments.js';
 
 let issueGatewayGrant = gatewayGrantIssuerFromEnv();
-export const __setGatewayGrantIssuer = (issuer) => {
+export const setGatewayGrantIssuer = (issuer) => {
   issueGatewayGrant = issuer;
 };
 import { publishNotificationEvent } from '../shared/notification-events.js';
+import {
+  markPendingNotification,
+  markPendingRedaction,
+  recordPostedMessageNotifications,
+  withdrawRedactedMessageText,
+} from './notifications.js';
 
 const logger = new Logger({ persistentKeys: { component: 'discussions' } });
 
@@ -614,6 +620,9 @@ const persistPostedMessage = async (
     sprintId: scope.rootId,
   };
 
+  // The marker precedes the message: a message that is saved always has the
+  // marker that makes the recovery pass write its notification records.
+  const notificationMarker = await markPendingNotification(scope, discussionId, messageId);
   await retainMessageFiles(storageScope, messageId, caller.sub, payloadHash, attachments);
   await query((g) => createMessageVertex(g, { discussionId, scope, message }));
   if (attachments.some((attachment) => attachment.kind === 'file')) {
@@ -622,6 +631,7 @@ const persistPostedMessage = async (
   await completeGuard(guardKey, ownerToken);
 
   await publishPostedMessage(scope, discussion, projectId, message);
+  await recordPostedMessageNotifications(notificationMarker, { projectId, discussion });
 
   return res(201, message);
 };
@@ -1015,6 +1025,7 @@ export const assistDiscussion = async (event, res) => {
 
   if (existing) {
     const updatedAt = new Date().toISOString();
+    await markPendingNotification(scope, discussionId, messageId);
     await query((g) =>
       updateAssistMessageVertex(g, {
         discussionId,
@@ -1089,6 +1100,9 @@ export const assistDiscussion = async (event, res) => {
     sprintId: scope.rootId,
   };
 
+  // The answer is completed outside this service. The marker makes the
+  // recovery pass write its notification records once it is complete.
+  await markPendingNotification(scope, discussionId, messageId);
   await query((g) => createMessageVertex(g, { discussionId, scope, message }));
 
   await broadcastToScope(scope, {
@@ -1230,6 +1244,10 @@ export const redactMessage = async (event, res) => {
   const hasFiles = original.attachments.some((attachment) => attachment.kind === 'file');
   const storageScope = attachmentScopeFor(scope, discussionId);
   if (hasFiles) await attachmentStore.beginRedaction(storageScope, messageId);
+  // The marker precedes the redaction: a message that is redacted always has
+  // the marker that makes the recovery pass take its text out of the
+  // notification records.
+  const redactionMarker = await markPendingRedaction(scope, discussionId, messageId);
 
   // The original content is REPLACED (purged from Neptune); the audit trail
   // is preserved. `updated_at` is bumped so the redaction propagates through
@@ -1291,6 +1309,7 @@ export const redactMessage = async (event, res) => {
     redactedBy: caller.displayName,
     updatedAt: now,
   });
+  await withdrawRedactedMessageText(redactionMarker, { projectId: auth.projectId, discussion });
 
   if (hasFiles) {
     await cleanupDiscussionAttachments(storageScope).catch((error) =>

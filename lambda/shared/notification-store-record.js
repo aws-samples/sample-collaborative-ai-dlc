@@ -38,16 +38,19 @@ export const NOTIFICATION_STORE_VALIDATION_ERROR = 'NOTIFICATION_STORE_VALIDATIO
 export const NOTIFICATION_STORE_STORAGE_FAILURE = 'NOTIFICATION_STORE_STORAGE_FAILURE';
 
 const RECIPIENT_KEY_MAX_BYTES = 512;
+const SOURCE_EVENT_ID_MAX_BYTES = 512;
+const OCCURRENCE_ID_MAX_BYTES = 256;
 const PERSONAL_KEY_PREFIX = 'user#';
 const NOTIFICATION_ID_FORMAT = /^[A-Za-z0-9_-]{1,128}$/;
 
 const REQUIRED_TEXT_FIELDS = [
   ['recipientKey', RECIPIENT_KEY_MAX_BYTES],
-  ['sourceEventId', 512],
+  ['sourceEventId', SOURCE_EVENT_ID_MAX_BYTES],
   ['eventType', 128],
 ];
+const PROJECT_ID_MAX_BYTES = 256;
 const OPTIONAL_ID_FIELDS = [
-  ['projectId', 256],
+  ['projectId', PROJECT_ID_MAX_BYTES],
   ['intentId', 256],
 ];
 // Flat maps of text. `target` holds the IDs a client needs to open what the
@@ -178,6 +181,67 @@ export const validateCreateRequest = (request) => {
   return valid;
 };
 
+// The request of a record that always shows the latest occurrence of its
+// source event (for a discussion thread: the latest reply). It holds the
+// fields of a create request and two more: `occurredAt`, the time of the
+// occurrence in epoch milliseconds, and `occurrenceId`, the ID of the
+// occurrence (the message). The two order the occurrences of one source event:
+// by time, and by ID when the times are equal.
+export const validateLatestRequest = (request) => {
+  if (!isMap(request)) throw notificationValidationError('request', 'invalid_type');
+  const { occurredAt, occurrenceId, ...create } = request;
+  const valid = validateCreateRequest(create);
+  if (occurredAt === undefined || occurredAt === null) {
+    throw notificationValidationError('occurredAt', 'required');
+  }
+  if (!Number.isSafeInteger(occurredAt) || occurredAt <= 0) {
+    throw notificationValidationError('occurredAt', 'invalid_type');
+  }
+  return {
+    request: valid,
+    occurredAt,
+    occurrenceId: checkedText(occurrenceId, 'occurrenceId', OCCURRENCE_ID_MAX_BYTES),
+  };
+};
+
+// The request that replaces the display content of the record of a source
+// event for one recipient. The recipient and the source event name the record,
+// as in a create request. `display` is the content the record gets; without
+// one, or with an empty one, the record has no display content afterwards.
+// `occurrenceId` is optional: with it, only a record that shows that
+// occurrence is changed.
+export const validateDisplayReplacement = (request) => {
+  if (!isMap(request)) throw notificationValidationError('request', 'invalid_type');
+  const { recipientKey, sourceEventId, display, occurrenceId, ...unknown } = request;
+  if (Object.keys(unknown).length > 0)
+    throw notificationValidationError('request', 'unknown_field');
+  const valid = {
+    recipientKey: checkedText(recipientKey, 'recipientKey', RECIPIENT_KEY_MAX_BYTES),
+    sourceEventId: checkedText(sourceEventId, 'sourceEventId', SOURCE_EVENT_ID_MAX_BYTES),
+    display:
+      display === undefined || display === null
+        ? {}
+        : checkedTextMap(display, 'display', NOTIFICATION_DISPLAY_MAX_BYTES),
+  };
+  if (occurrenceId !== undefined && occurrenceId !== null) {
+    valid.occurrenceId = checkedText(occurrenceId, 'occurrenceId', OCCURRENCE_ID_MAX_BYTES);
+  }
+  return valid;
+};
+
+// The request that deletes the records of one recipient that belong to one
+// project: the recipient key and the project ID, as a create request has them.
+export const validateProjectDeletion = (request) => {
+  if (!isMap(request)) throw notificationValidationError('request', 'invalid_type');
+  const { recipientKey, projectId, ...unknown } = request;
+  if (Object.keys(unknown).length > 0)
+    throw notificationValidationError('request', 'unknown_field');
+  return {
+    recipientKey: checkedText(recipientKey, 'recipientKey', RECIPIENT_KEY_MAX_BYTES),
+    projectId: checkedText(projectId, 'projectId', PROJECT_ID_MAX_BYTES),
+  };
+};
+
 const lengthPrefixed = (text) => {
   const bytes = Buffer.from(text, 'utf8');
   const length = Buffer.alloc(4);
@@ -221,6 +285,20 @@ export const buildNotificationItem = ({ request, createdAt, retentionDays }) => 
     delivery: {},
   };
 };
+
+// The item that is stored for the latest occurrence of a source event. It is a
+// new notification of that time: unread, with no delivery outcome, and with a
+// retention period that starts at the occurrence. `occurrenceId` is stored so
+// that a later write can be compared with this one.
+export const buildLatestNotificationItem = ({
+  request,
+  occurredAt,
+  occurrenceId,
+  retentionDays,
+}) => ({
+  ...buildNotificationItem({ request, createdAt: occurredAt, retentionDays }),
+  occurrenceId,
+});
 
 // The record a caller receives: the stored item without the attribute that
 // only places it in the unread index. `readAt` tells whether it is read.
