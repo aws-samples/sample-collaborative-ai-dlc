@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -170,19 +172,26 @@ const planLines = [
   'Warning: Argument is deprecated',
   `${esc}[1mPlan:${esc}[0m ${esc}[0m0 to add, 1 to change, 0 to destroy.`,
 ];
-const hidePlanRefresh = (input) =>
+const hidePlanRefresh = (input, env = {}) =>
   spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_plan_refresh'], {
     encoding: 'utf8',
-    env: { ...process.env, LIB: lib },
+    env: { ...process.env, LIB: lib, ...env },
     input,
   });
+const started = 'Refreshing the deployed resources...\n';
+const refreshing = (count, from = 0) =>
+  Array.from(
+    { length: count },
+    (_, index) =>
+      `module.api.aws_iam_role.r${from + index}: Refreshing state... [id=role-${from + index}]`,
+  );
 
 test('tf_hide_plan_refresh replaces the refresh lines with their count', () => {
   const result = hidePlanRefresh(`${[...refreshLines, ...planLines].join('\n')}\n`);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(
     result.stdout,
-    `Refreshed 2 resources and read 2 data sources.\n${planLines.join('\n')}\n`,
+    `${started}Refreshed 2 resources and read 2 data sources.\n${planLines.join('\n')}\n`,
   );
 });
 
@@ -200,18 +209,117 @@ test('tf_hide_plan_refresh also drops refresh lines named by a resource identity
   assert.equal(result.status, 0, result.stderr);
   assert.equal(
     result.stdout,
-    `Refreshed 4 resources and read 3 data sources.\n${planLines.join('\n')}\n`,
+    `${started}Refreshed 4 resources and read 3 data sources.\n${planLines.join('\n')}\n`,
   );
 });
 
 test('tf_hide_plan_refresh counts refresh lines when the plan stops after them', () => {
   const result = hidePlanRefresh(`${refreshLines.slice(0, 3).join('\n')}\n`);
-  assert.equal(result.stdout, 'Refreshed 2 resources and read 0 data sources.\n');
+  assert.equal(result.stdout, `${started}Refreshed 2 resources and read 0 data sources.\n`);
+});
+
+test('tf_hide_plan_refresh prints a running count every 250 lines, with the Lambda packages', () => {
+  const packageRead =
+    'module.api.module.handler_package.data.external.package: Read complete after 12s [id=-]';
+  const result = hidePlanRefresh(
+    `${[...refreshing(249), packageRead, ...refreshing(300, 249)].join('\n')}\n`,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    `${started}  Read 250 resources and data sources so far (Lambda packages built: 1)...\n` +
+      '  Read 500 resources and data sources so far (Lambda packages built: 1)...\n' +
+      'Refreshed 549 resources and read 1 data sources.\n',
+  );
+});
+
+test('tf_hide_plan_refresh keeps its count across a line in the middle of the refresh', () => {
+  // A warning, say. The start line is not repeated and the count does not
+  // start over, so the last totals line holds every refresh line.
+  const result = hidePlanRefresh(
+    `${[...refreshing(3), 'Warning: a provider note', ...refreshing(2, 3)].join('\n')}\n`,
+  );
+  assert.equal(
+    result.stdout,
+    `${started}Refreshed 3 resources and read 0 data sources.\n` +
+      'Warning: a provider note\n' +
+      'Refreshed 5 resources and read 0 data sources.\n',
+  );
+});
+
+test('tf_hide_plan_refresh notes a data source that reads for 30 s or more, without its address', () => {
+  const slow = 'module.agentcore.module.runtime_package.data.external.package';
+  const result = hidePlanRefresh(
+    `${[
+      ...refreshing(1),
+      ...['10s', '20s', '30s', '40s', '50s', '1m0s', '1m10s'].map(
+        (elapsed) => `${esc}[0m${esc}[1m${slow}: Still reading... [${elapsed} elapsed]${esc}[0m`,
+      ),
+    ].join('\n')}\n`,
+  );
+  assert.equal(
+    result.stdout,
+    `${started}  Read 1 resources and data sources so far; one data source still reading after 30s...\n` +
+      '  Read 1 resources and data sources so far; one data source still reading after 60s...\n' +
+      'Refreshed 1 resources and read 0 data sources.\n',
+  );
+});
+
+test('tf_hide_plan_refresh rewrites the count in place on a terminal', () => {
+  const result = hidePlanRefresh(`${[...refreshing(25), ...planLines.slice(1, 2)].join('\n')}\n`, {
+    AIDLC_UI_TTY: '1',
+  });
+  assert.equal(
+    result.stdout,
+    `${started}\r  Read 10 resources and data sources so far (Lambda packages built: 0)...${esc}[K` +
+      `\r  Read 20 resources and data sources so far (Lambda packages built: 0)...${esc}[K\n` +
+      `Refreshed 25 resources and read 0 data sources.\n${planLines[1]}\n`,
+  );
 });
 
 test('tf_hide_plan_refresh prints nothing extra for a plan without refresh lines', () => {
   const input = `${planLines.join('\n')}\n`;
   assert.equal(hidePlanRefresh(input).stdout, input);
+});
+
+// Runs the refresh filter with a terminal on stdout, as a person's shell has.
+const onTerminal = (input, term) => {
+  const program = `
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", 'source "$LIB"; tf_hide_plan_refresh < "$INPUT"'])
+out = b""
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode())
+`;
+  const directory = mkdtempSync(join(tmpdir(), 'aidlc-tty-'));
+  try {
+    writeFileSync(join(directory, 'input'), input);
+    const env = { ...process.env, LIB: lib, INPUT: join(directory, 'input'), TERM: term };
+    delete env.AIDLC_UI_TTY;
+    return spawnSync('python3', ['-c', program], { encoding: 'utf8', env }).stdout;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+test('tf_hide_plan_refresh rewrites in place on a terminal, but not on a dumb one', () => {
+  const input = `${refreshing(25).join('\n')}\n`;
+  assert.ok(
+    onTerminal(input, 'xterm-256color').includes('\r  Read 20 resources and data sources so far'),
+  );
+  const dumb = onTerminal(input, 'dumb');
+  assert.ok(!dumb.includes('\r  Refreshed') && !dumb.includes(`${esc}[K`), JSON.stringify(dumb));
+  assert.match(dumb, /Refreshed 25 resources and read 0 data sources\./);
 });
 
 // Ctrl-C (SIGINT) and a CI cancel (SIGTERM) signal the whole process group.
