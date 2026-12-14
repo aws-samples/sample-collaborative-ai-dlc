@@ -59,8 +59,9 @@ export const NOTIFICATION_MARKER_DELAY_SECONDS = MESSAGE_GUARD_PENDING_SECONDS;
 export const NOTIFICATION_RETRY_BASE_SECONDS = 30;
 export const NOTIFICATION_RETRY_MAX_SECONDS = 900;
 // The requests of a redaction are published once more this long after the
-// message was redacted. It exceeds the time a request stays in the
-// notification queue while the writer fails (5 receives, 180 seconds apart:
+// message was redacted. It exceeds the time a request can be on its way to
+// the writer while the writer fails (5 minutes of delivery attempts of the
+// bus, then 10 minutes with the function:
 // terraform/modules/api/lambda/notification-ingest.tf), so a request that was
 // published before the redaction is not written after the last of them.
 export const NOTIFICATION_REDACTION_REPEAT_SECONDS = 1200;

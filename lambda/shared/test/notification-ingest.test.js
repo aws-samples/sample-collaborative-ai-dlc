@@ -1,7 +1,7 @@
 // The writer of the notification store (notification-ingest.js) against
 // DynamoDB Local, on a store table and a settings table with the keys of the
 // deployed ones. The messages are the ones the publisher builds
-// (notification-publisher.js), taken from a queue client that keeps them.
+// (notification-publisher.js), taken from a bus client that keeps them.
 // Time is an injected clock; no test waits.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -94,17 +94,18 @@ const setup = ({ fails = () => false } = {}) => {
   return { time, ingest, settings, store };
 };
 
-// The message bodies the publisher puts on the queue for these requests.
-const bodiesOf = async (...requests) => {
-  const bodies = [];
-  const sqs = {
+// The messages of these requests as the writer gets them: the detail of each
+// event the publisher puts on the bus, which the bus hands on as a value.
+const messagesOf = async (...requests) => {
+  const messages = [];
+  const eventBridge = {
     send: async ({ input }) => {
-      bodies.push(...input.Entries.map(({ MessageBody }) => MessageBody));
-      return {};
+      messages.push(...input.Entries.map(({ Detail }) => JSON.parse(Detail)));
+      return { FailedEntryCount: 0 };
     },
   };
-  await createNotificationPublisher({ sqs, queueUrl: 'queue', types }).publish(requests);
-  return bodies;
+  await createNotificationPublisher({ eventBridge, busName: 'bus', types }).publish(requests);
+  return messages;
 };
 
 const request = (fields = {}) => {
@@ -142,9 +143,9 @@ describe('ingesting a notification message', () => {
     const { ingest, store } = setup();
     const [grace, edsger] = [person(), person()];
     const published = request({ recipients: [grace, edsger] });
-    const [body] = await bodiesOf(published);
+    const [message] = await messagesOf(published);
 
-    expect(await ingest(body)).toEqual({ recipients: 2, written: 2 });
+    expect(await ingest(message)).toEqual({ recipients: 2, written: 2 });
 
     for (const userId of [grace, edsger]) {
       expect(await recordOf(store, userId, published)).toMatchObject({
@@ -171,10 +172,10 @@ describe('ingesting a notification message', () => {
     await settings.putUserSettings(on, { types: { 'test.quiet': { enabled: true } } });
     const loud = request({ recipients: [off, on, silent] });
     const quiet = request({ eventType: 'test.quiet', recipients: [off, on, silent] });
-    const [loudBody, quietBody] = await bodiesOf(loud, quiet);
+    const [loudMessage, quietMessage] = await messagesOf(loud, quiet);
 
-    expect(await ingest(loudBody)).toEqual({ recipients: 3, written: 2 });
-    expect(await ingest(quietBody)).toEqual({ recipients: 3, written: 1 });
+    expect(await ingest(loudMessage)).toEqual({ recipients: 3, written: 2 });
+    expect(await ingest(quietMessage)).toEqual({ recipients: 3, written: 1 });
 
     expect(await recordOf(store, off, loud)).toBeNull();
     expect(await recordOf(store, on, loud)).not.toBeNull();
@@ -190,13 +191,13 @@ describe('ingesting a notification message', () => {
     const { ingest, settings, store } = setup();
     const me = person();
     const [first, second, third] = [1, 2, 3].map(() => request({ recipients: [me] }));
-    const [firstBody, secondBody, thirdBody] = await bodiesOf(first, second, third);
+    const [firstMessage, secondMessage, thirdMessage] = await messagesOf(first, second, third);
 
-    await ingest(firstBody);
+    await ingest(firstMessage);
     await settings.putUserSettings(me, { types: { 'test.once': { enabled: false } } });
-    await ingest(secondBody);
+    await ingest(secondMessage);
     await settings.putUserSettings(me, { types: { 'test.once': { enabled: true } } });
-    await ingest(thirdBody);
+    await ingest(thirdMessage);
 
     // The record of before stays; what was skipped is not written later.
     expect(await recordOf(store, me, first)).not.toBeNull();
@@ -214,7 +215,7 @@ describe('ingesting a notification message', () => {
       occurrenceId,
       display: { authorName: 'Ada Lovelace', excerpt },
     });
-    const [older, newer] = await bodiesOf(
+    const [older, newer] = await messagesOf(
       occurrence('reply-1', T0 - 2_000, 'First reply'),
       occurrence('reply-2', T0 - 1_000, 'Second reply'),
     );
@@ -237,12 +238,12 @@ describe('ingesting a notification message', () => {
     const { ingest, store } = setup();
     const me = person();
     const published = request({ recipients: [me] });
-    const [body] = await bodiesOf(published);
-    await ingest(body);
+    const [message] = await messagesOf(published);
+    await ingest(message);
     const { notificationId, recipientKey } = await recordOf(store, me, published);
     await store.markNotificationRead({ recipientKey, notificationId });
 
-    expect(await ingest(body)).toEqual({ recipients: 1, written: 1 });
+    expect(await ingest(message)).toEqual({ recipients: 1, written: 1 });
 
     expect((await recordOf(store, me, published)).readAt).toBe(T0);
     expect(
@@ -255,9 +256,9 @@ describe('ingesting a notification message', () => {
     await settings.putPlatformSettings({ retentionDays: 14 }, { actorId: 'sub-admin' });
     const me = person();
     const published = request({ recipients: [me] });
-    const [body] = await bodiesOf(published);
+    const [message] = await messagesOf(published);
 
-    await ingest(body);
+    await ingest(message);
 
     expect((await recordOf(store, me, published)).expiresAt).toBe(T0 + 14 * NOTIFICATION_DAY_MS);
   });
@@ -266,11 +267,11 @@ describe('ingesting a notification message', () => {
     const { ingest, store } = setup();
     const recipients = Array.from({ length: 250 }, person);
     const published = request({ recipients });
-    const bodies = await bodiesOf(published);
-    expect(bodies).toHaveLength(3);
+    const messages = await messagesOf(published);
+    expect(messages).toHaveLength(3);
 
     const results = [];
-    for (const body of bodies) results.push(await ingest(body));
+    for (const message of messages) results.push(await ingest(message));
 
     expect(results.map(({ written }) => written)).toEqual([100, 100, 50]);
     expect(await recordOf(store, recipients[0], published)).not.toBeNull();
@@ -292,11 +293,11 @@ describe('ingesting a display replacement', () => {
     const { ingest, settings, store } = setup();
     const [reader, off, without] = [person(), person(), person()];
     const published = request({ recipients: [reader, off] });
-    const [body, replacement] = await bodiesOf(
+    const [message, replacement] = await messagesOf(
       published,
       replacementOf(published, { recipients: [reader, off, without] }),
     );
-    await ingest(body);
+    await ingest(message);
     const { notificationId, recipientKey } = await recordOf(store, reader, published);
     await store.markNotificationRead({ recipientKey, notificationId });
     await settings.putUserSettings(off, { types: { 'test.once': { enabled: false } } });
@@ -329,7 +330,7 @@ describe('ingesting a display replacement', () => {
       display: { authorName: 'Ada Lovelace', excerpt },
       recipients,
     });
-    const [first, second, replacement] = await bodiesOf(
+    const [first, second, replacement] = await messagesOf(
       occurrence('reply-1', T0 - 2_000, 'First reply', [behind, ahead]),
       occurrence('reply-2', T0 - 1_000, 'Second reply', [ahead]),
       replacementOf(event, { occurrenceId: 'reply-1', recipients: [behind, ahead] }),
@@ -353,7 +354,10 @@ describe('ingesting a display replacement', () => {
   it('reads no setting, and fails when a record is not changed so that the message is handled again', async () => {
     const recipients = [person(), person()];
     const published = request({ recipients });
-    const [body, replacement] = await bodiesOf(published, replacementOf(published, { recipients }));
+    const [message, replacement] = await messagesOf(
+      published,
+      replacementOf(published, { recipients }),
+    );
     const requests = [];
     let failing = false;
     const { ingest, store } = setup({
@@ -362,7 +366,7 @@ describe('ingesting a display replacement', () => {
         return failing && name === 'UpdateCommand';
       },
     });
-    await ingest(body);
+    await ingest(message);
     requests.length = 0;
     failing = true;
 
@@ -388,44 +392,29 @@ describe('ingesting a display replacement', () => {
 
 describe('a message that cannot be ingested', () => {
   it.each([
-    ['text that is not JSON', 'not json', 'message', 'invalid_json'],
-    ['a list', '[]', 'message', 'invalid_type'],
-    [
-      'another version of the contract',
-      JSON.stringify({ version: 2 }),
-      'version',
-      'unknown_version',
-    ],
-    [
-      'no recipients',
-      JSON.stringify({ version: 1, eventType: 'test.once' }),
-      'recipients',
-      'invalid_type',
-    ],
+    ['an event without a detail', undefined, 'message', 'invalid_type'],
+    ['a list', [], 'message', 'invalid_type'],
+    ['another version of the contract', { version: 2 }, 'version', 'unknown_version'],
+    ['no recipients', { version: 1, eventType: 'test.once' }, 'recipients', 'invalid_type'],
     [
       'a type that is not registered',
-      JSON.stringify({
-        version: 1,
-        eventType: 'test.gone',
-        sourceEventId: 'e',
-        recipients: ['sub-a'],
-      }),
+      { version: 1, eventType: 'test.gone', sourceEventId: 'e', recipients: ['sub-a'] },
       'eventType',
       'unknown_type',
     ],
     [
       'an action that is not known',
-      JSON.stringify({
+      {
         version: 1,
         action: 'delete',
         eventType: 'test.once',
         sourceEventId: 'e',
         recipients: ['sub-a'],
-      }),
+      },
       'action',
       'unknown_action',
     ],
-  ])('refuses %s without a request to a table', async (_case, body, field, reason) => {
+  ])('refuses %s without a request to a table', async (_case, message, field, reason) => {
     let requests = 0;
     const { ingest } = setup({
       fails: () => {
@@ -434,7 +423,7 @@ describe('a message that cannot be ingested', () => {
       },
     });
 
-    expect(await rejectionOf(ingest(body))).toMatchObject({
+    expect(await rejectionOf(ingest(message))).toMatchObject({
       code: NOTIFICATION_STORE_VALIDATION_ERROR,
       field,
       reason,
@@ -445,9 +434,9 @@ describe('a message that cannot be ingested', () => {
   it('fails and writes nothing while the settings cannot be read', async () => {
     const before = (await allItems(storeTableName)).length;
     const { ingest } = setup({ fails: (name) => name === 'BatchGetCommand' });
-    const [body] = await bodiesOf(request({ recipients: [person()] }));
+    const [message] = await messagesOf(request({ recipients: [person()] }));
 
-    expect(await rejectionOf(ingest(body))).toMatchObject({
+    expect(await rejectionOf(ingest(message))).toMatchObject({
       code: NOTIFICATION_SETTINGS_STORAGE_FAILURE,
       operation: 'enabledRecipients',
     });
@@ -462,9 +451,9 @@ describe('a message that cannot be ingested', () => {
     });
     const me = person();
     const published = request({ recipients: [me] });
-    const [body] = await bodiesOf(published);
+    const [message] = await messagesOf(published);
 
-    const error = await rejectionOf(ingest(body));
+    const error = await rejectionOf(ingest(message));
 
     expect(error).toMatchObject({ code: NOTIFICATION_INGEST_FAILURE, failed: 1 });
     expect(error.cause).toMatchObject({
@@ -474,14 +463,14 @@ describe('a message that cannot be ingested', () => {
     expect(await recordOf(store, me, published)).toBeNull();
 
     unreadable = false;
-    expect(await ingest(body)).toEqual({ recipients: 1, written: 1 });
+    expect(await ingest(message)).toEqual({ recipients: 1, written: 1 });
     expect(await recordOf(store, me, published)).not.toBeNull();
   });
 
   it('fails when a record is not written, names no content, and completes the message when it is handled again', async () => {
     const recipients = Array.from({ length: 5 }, person);
     const published = request({ recipients });
-    const [body] = await bodiesOf(published);
+    const [message] = await messagesOf(published);
     let writes = 0;
     let failing = true;
     const { ingest, store } = setup({
@@ -492,7 +481,7 @@ describe('a message that cannot be ingested', () => {
       },
     });
 
-    const error = await rejectionOf(ingest(body));
+    const error = await rejectionOf(ingest(message));
 
     expect(error).toMatchObject({ code: NOTIFICATION_INGEST_FAILURE, failed: 1 });
     expect(error.cause).toMatchObject({
@@ -506,7 +495,7 @@ describe('a message that cannot be ingested', () => {
     expect(written.filter(Boolean)).toHaveLength(4);
 
     failing = false;
-    expect(await ingest(body)).toEqual({ recipients: 5, written: 5 });
+    expect(await ingest(message)).toEqual({ recipients: 5, written: 5 });
     for (const userId of recipients) {
       expect(await recordOf(store, userId, published)).not.toBeNull();
     }

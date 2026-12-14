@@ -143,11 +143,11 @@ run "discussion_file_permissions_and_cleanup" {
 run "discussions_stop_the_runtime_sessions_they_open" {
   command = plan
   module { source = "./modules/api/lambda" }
-  # The queue's ARN is computed: without it the policy of the function cannot be read.
+  # The bus's ARN is computed: without it the policy of the function cannot be read.
   override_resource {
-    target          = aws_sqs_queue.notification_ingest
+    target          = aws_cloudwatch_event_bus.notifications
     override_during = plan
-    values          = { arn = "arn:aws:sqs:us-east-1:123456789012:test-notification-ingest-test" }
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:event-bus/test-test-events" }
   }
   plan_options {
     target = [aws_iam_role_policy.discussions]
@@ -171,11 +171,11 @@ run "discussion_notification_requests_and_recovery" {
     override_during = plan
     values          = { arn = "arn:aws:events:us-east-1:123456789012:rule/test-discussion-notifications-test" }
   }
-  # The queue's ARN is computed too: without it the policy of the function cannot be read.
+  # The bus's ARN is computed too: without it the policy of the function cannot be read.
   override_resource {
-    target          = aws_sqs_queue.notification_ingest
+    target          = aws_cloudwatch_event_bus.notifications
     override_during = plan
-    values          = { arn = "arn:aws:sqs:us-east-1:123456789012:test-notification-ingest-test" }
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:event-bus/test-test-events" }
   }
   plan_options {
     target = [
@@ -189,9 +189,17 @@ run "discussion_notification_requests_and_recovery" {
   assert {
     condition = join(",", flatten([
       for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement : statement.Action
-      if contains(flatten([statement.Resource]), aws_sqs_queue.notification_ingest.arn)
-    ])) == "sqs:SendMessage"
-    error_message = "The discussions function publishes its notification requests to the notification queue, and must not take messages from it."
+      if contains(flatten([statement.Resource]), aws_cloudwatch_event_bus.notifications.arn)
+    ])) == "events:PutEvents"
+    error_message = "The discussions function publishes its notification requests to the event bus, and holds no other permission on it."
+  }
+  assert {
+    condition = (
+      !var.notification_events_enabled &&
+      aws_cloudwatch_event_bus.notifications.name == "${var.project_name}-${var.environment}-events" &&
+      length(local.notification_event_env) == 0
+    )
+    error_message = "Every deployment has the event bus, also one that has not enabled the outbound notification events, which stay off."
   }
   assert {
     condition = join(",", flatten([
@@ -243,7 +251,7 @@ run "removed_member_notification_records" {
   }
 }
 
-run "notification_writer_takes_requests_from_the_queue" {
+run "notification_writer_takes_requests_from_the_bus" {
   command = plan
   module { source = "./modules/api/lambda" }
   override_module {
@@ -253,11 +261,16 @@ run "notification_writer_takes_requests_from_the_queue" {
       lambda_function_name = "notification-ingest"
     }
   }
-  # Computed values the assertions compare: the ARN of the queue and of the dead-letter queue.
+  # Computed values the assertions compare: the ARN of the bus, of the rule and of the dead-letter queue.
   override_resource {
-    target          = aws_sqs_queue.notification_ingest
+    target          = aws_cloudwatch_event_bus.notifications
     override_during = plan
-    values          = { arn = "arn:aws:sqs:us-east-1:123456789012:test-notification-ingest-test" }
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:event-bus/test-test-events" }
+  }
+  override_resource {
+    target          = aws_cloudwatch_event_rule.notification_ingest
+    override_during = plan
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:rule/test-test-events/test-notification-ingest-test" }
   }
   override_resource {
     target          = aws_sqs_queue.notification_ingest_dlq
@@ -270,8 +283,10 @@ run "notification_writer_takes_requests_from_the_queue" {
       aws_iam_role_policy.discussions,
       aws_iam_role_policy.notifications,
       aws_iam_role_policy.notification_settings,
-      aws_lambda_event_source_mapping.notification_ingest,
-      aws_sqs_queue_redrive_allow_policy.notification_ingest_dlq,
+      aws_cloudwatch_event_target.notification_ingest,
+      aws_lambda_permission.notification_ingest,
+      aws_lambda_function_event_invoke_config.notification_ingest,
+      aws_sqs_queue_policy.notification_ingest_dlq,
       aws_cloudwatch_metric_alarm.notification_ingest_dead_letters,
     ]
   }
@@ -290,11 +305,11 @@ run "notification_writer_takes_requests_from_the_queue" {
     error_message = "The writer reads the retention period and who switched a type off, and must not change a setting."
   }
   assert {
-    condition = join(",", sort(flatten([
+    condition = join(",", flatten([
       for statement in jsondecode(aws_iam_role_policy.notification_ingest.policy).Statement : statement.Action
-      if contains(flatten([statement.Resource]), aws_sqs_queue.notification_ingest.arn)
-    ]))) == "sqs:DeleteMessage,sqs:GetQueueAttributes,sqs:ReceiveMessage"
-    error_message = "The writer takes messages from the notification queue and must not publish to it."
+      if contains(flatten([statement.Resource]), aws_sqs_queue.notification_ingest_dlq.arn)
+    ])) == "sqs:SendMessage"
+    error_message = "The writer sends a request it gave up to the dead-letter queue, and must not take messages from it."
   }
   assert {
     condition = alltrue([
@@ -302,11 +317,11 @@ run "notification_writer_takes_requests_from_the_queue" {
         for resource in flatten([statement.Resource]) : contains([
           var.notification_store_table_arn,
           var.notification_settings_table_arn,
-          aws_sqs_queue.notification_ingest.arn,
+          aws_sqs_queue.notification_ingest_dlq.arn,
         ], resource)
       ])
     ])
-    error_message = "The role of the writer must hold no permission outside the two tables and the queue: no index, no stream, no dead-letter queue."
+    error_message = "The role of the writer must hold no permission outside the two tables and the dead-letter queue: no index, no stream, and nothing on the event bus."
   }
   assert {
     condition = alltrue([
@@ -315,7 +330,7 @@ run "notification_writer_takes_requests_from_the_queue" {
         !startswith(resource, var.notification_store_table_arn) && !startswith(resource, var.notification_settings_table_arn)
       ])
     ])
-    error_message = "A producer must not reach the notification store or the notification settings: the writer on the queue is the only one that writes a record."
+    error_message = "A producer must not reach the notification store or the notification settings: the writer on the bus is the only one that writes a record."
   }
   assert {
     condition = alltrue([
@@ -324,33 +339,57 @@ run "notification_writer_takes_requests_from_the_queue" {
         !contains(flatten([statement.Action]), "dynamodb:PutItem") || !contains(flatten([statement.Resource]), var.notification_store_table_arn)
       ])
     ])
-    error_message = "The writer on the queue is the only function that creates a record in the notification store."
+    error_message = "The writer on the bus is the only function that creates a record in the notification store."
   }
   assert {
     condition = (
-      aws_lambda_event_source_mapping.notification_ingest.event_source_arn == aws_sqs_queue.notification_ingest.arn &&
-      aws_lambda_event_source_mapping.notification_ingest.function_name == "arn:aws:lambda:us-east-1:123456789012:function:notification-ingest" &&
-      join(",", aws_lambda_event_source_mapping.notification_ingest.function_response_types) == "ReportBatchItemFailures" &&
-      aws_lambda_event_source_mapping.notification_ingest.scaling_config[0].maximum_concurrency == 10
+      aws_cloudwatch_event_rule.notification_ingest.event_bus_name == aws_cloudwatch_event_bus.notifications.name &&
+      jsondecode(aws_cloudwatch_event_rule.notification_ingest.event_pattern) == {
+        source        = [local.notification_request_source]
+        "detail-type" = [local.notification_request_detail_type]
+      }
     )
-    error_message = "The writer must run on the notification queue, return only the failed messages to it, and stay within its share of the concurrency."
+    error_message = "The rule of the writer must match the notification requests on the event bus and nothing else."
   }
   assert {
     condition = (
-      jsondecode(aws_sqs_queue.notification_ingest.redrive_policy).deadLetterTargetArn == aws_sqs_queue.notification_ingest_dlq.arn &&
-      jsondecode(aws_sqs_queue.notification_ingest.redrive_policy).maxReceiveCount == 5 &&
-      join(",", jsondecode(aws_sqs_queue_redrive_allow_policy.notification_ingest_dlq.redrive_allow_policy).sourceQueueArns) == aws_sqs_queue.notification_ingest.arn &&
+      aws_cloudwatch_event_target.notification_ingest.event_bus_name == aws_cloudwatch_event_bus.notifications.name &&
+      aws_cloudwatch_event_target.notification_ingest.arn == "arn:aws:lambda:us-east-1:123456789012:function:notification-ingest" &&
+      aws_lambda_permission.notification_ingest.function_name == "notification-ingest" &&
+      aws_lambda_permission.notification_ingest.principal == "events.amazonaws.com" &&
+      aws_lambda_permission.notification_ingest.source_arn == aws_cloudwatch_event_rule.notification_ingest.arn
+    )
+    error_message = "The rule must hand the requests to the writer, and only this rule may invoke it."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_event_target.notification_ingest.retry_policy[0].maximum_event_age_in_seconds == local.notification_ingest_delivery_seconds &&
+      aws_lambda_function_event_invoke_config.notification_ingest.maximum_event_age_in_seconds == local.notification_ingest_retry_seconds &&
+      aws_lambda_function_event_invoke_config.notification_ingest.maximum_retry_attempts == 2
+    )
+    error_message = "The bus and the function must give a request up after the delivery time and the retry time of this module: scripts/test/terraform-hardening.test.mjs holds their sum below the time after which a redaction is repeated."
+  }
+  assert {
+    condition = (
+      try(aws_cloudwatch_event_target.notification_ingest.dead_letter_config[0].arn, null) == aws_sqs_queue.notification_ingest_dlq.arn &&
+      try(aws_lambda_function_event_invoke_config.notification_ingest.destination_config[0].on_failure[0].destination, null) == aws_sqs_queue.notification_ingest_dlq.arn &&
       aws_sqs_queue.notification_ingest_dlq.message_retention_seconds == 1209600
     )
-    error_message = "A message that keeps failing must be moved to the dead-letter queue of the notification queue and stay there for 14 days."
+    error_message = "A request the bus could not hand over and a request the writer gave up must both be moved to the dead-letter queue and stay there for 14 days."
   }
   assert {
-    condition     = aws_sqs_queue.notification_ingest.visibility_timeout_seconds >= 6 * local.notification_ingest_timeout_seconds
-    error_message = "A message must stay hidden for at least six times the timeout of the writer, or a second writer takes a batch that is still being handled."
+    condition = alltrue([
+      for statement in jsondecode(aws_sqs_queue_policy.notification_ingest_dlq.policy).Statement :
+      statement.Principal == { Service = "events.amazonaws.com" } &&
+      statement.Action == "sqs:SendMessage" &&
+      statement.Resource == aws_sqs_queue.notification_ingest_dlq.arn &&
+      statement.Condition.ArnEquals["aws:SourceArn"] == aws_cloudwatch_event_rule.notification_ingest.arn
+    ])
+    error_message = "Only the rule of the writer may send to the dead-letter queue as the event service."
   }
   assert {
-    condition     = aws_sqs_queue.notification_ingest.sqs_managed_sse_enabled && aws_sqs_queue.notification_ingest_dlq.sqs_managed_sse_enabled
-    error_message = "Notification requests hold names and excerpts: both queues must be encrypted at rest."
+    condition     = aws_sqs_queue.notification_ingest_dlq.sqs_managed_sse_enabled
+    error_message = "Notification requests hold names and excerpts: the dead-letter queue must be encrypted at rest."
   }
   assert {
     condition = (

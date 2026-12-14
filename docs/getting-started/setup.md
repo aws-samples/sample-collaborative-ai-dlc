@@ -141,9 +141,9 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`mcp_gateway_custom_targets`](#mcp_gateway_custom_targets)                                   | Customer MCP endpoints, credentials, and space/stage/tool allow rules.                     |
 | [`neptune_apply_immediately`](#neptune_apply_immediately)                                     | Apply a Neptune resize now or at the maintenance window.                                   |
 | [`neptune_instance_class`](#neptune_instance_class)                                           | Capacity of the single Neptune database instance.                                          |
-| [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the notification event bus to create.                                              |
+| [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the platform's event bus.                                                          |
 | [`notification_event_source`](#notification_event_source)                                     | Event source string that notification consumers match.                                     |
-| [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to a new EventBridge bus.                                        |
+| [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to the platform's EventBridge bus.                               |
 | [`os_packages_epoch`](#os_packages_epoch)                                                     | Refresh OS packages in locally built AgentCore and Yjs images.                             |
 | [`powertools_log_event`](#powertools_log_event)                                               | Enable sanitized incoming API-event logging.                                               |
 | [`powertools_log_level`](#powertools_log_level)                                               | Minimum severity for Powertools structured logs.                                           |
@@ -2137,7 +2137,7 @@ Only stage sessions can call these targets; discussion and conflict sessions can
 
 **Type:** bool. **Default:** `false`.
 
-`false` creates no notification bus and publishes no notification feed. `true` creates an EventBridge bus and enables best-effort events for `discussion.message`, `discussion.resolved`, `gate.pending`, and `space.created`. It does not create rules, targets, or a chat integration; configure consumers separately.
+`false` publishes no notification feed. `true` enables best-effort events for `discussion.message`, `discussion.resolved`, `gate.pending`, and `space.created` on the platform's EventBridge bus. It does not create rules, targets, or a chat integration; configure consumers separately. Every deployment creates the bus whatever this is set to, because the platform's own notifications travel on it.
 
 Example: `notification_events_enabled = true`. Events may be missed or duplicated, so consumers must deduplicate and reconcile if completeness matters. See [notification events](../using-the-platform/notification-events.md).
 
@@ -2145,15 +2145,15 @@ Example: `notification_events_enabled = true`. Events may be missed or duplicate
 
 **Type:** string. **Default:** `""`.
 
-When notifications are enabled, `""` creates `<project_name>-<environment>-events`. Otherwise supply 1–256 letters, digits, dots, underscores, or hyphens for the bus to create. This names a Terraform-managed bus; it does not automatically adopt an existing bus. Ignored while notifications are disabled.
+The name of the platform's EventBridge bus, which every deployment creates: `""` creates `<project_name>-<environment>-events`. Otherwise supply 1–256 letters, digits, dots, underscores, or hyphens for the bus to create. This names a Terraform-managed bus; it does not automatically adopt an existing bus.
 
-Example: `notification_event_bus_name = "team-aidlc-events"`. Changing it requires consumers to use the new bus.
+Example: `notification_event_bus_name = "team-aidlc-events"`. Changing it replaces the bus: consumers must use the new one and put their rules on it again.
 
 #### `notification_event_source`
 
 **Type:** string. **Default:** `"collaborative-ai-dlc"`.
 
-The `source` value on notification events, used in EventBridge rule patterns. Allowed: 1–256 letters, digits, dots, underscores, or hyphens, without the reserved `aws.` prefix. It affects published events only when notifications are enabled.
+The `source` value on notification events, used in EventBridge rule patterns. Allowed: 1–256 letters, digits, dots, underscores, or hyphens, without the reserved `aws.` prefix and other than `collaborative-ai-dlc.internal`, the source of the platform's own events on the bus. It affects published events only when notifications are enabled.
 
 Example: `notification_event_source = "com.example.aidlc"`. Match the same string in your rules; changing it without updating consumers stops those rules matching new events.
 

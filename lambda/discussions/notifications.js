@@ -1,6 +1,6 @@
 // lambda/discussions — notifications for the messages of intent discussions.
-// This module is a producer: it publishes notification requests to the
-// notification queue (lambda/shared/notification-publisher.js). It does not
+// This module is a producer: it publishes notification requests to the event
+// bus of the platform (lambda/shared/notification-publisher.js). It does not
 // write to the notification store and reads no notification setting; the
 // writer of the store does both (lambda/shared/notification-ingest.js).
 //
@@ -29,7 +29,7 @@
 //
 // Durability. Before a message is written, a marker is put in the locks table.
 // The post request publishes after its broadcast and clears the marker. When
-// it could not (a crash, a queue that did not take the requests), the marker
+// it could not (a crash, a bus that did not take the requests), the marker
 // stays, and the scheduled recovery pass publishes. A Quorum answer is
 // completed outside this service, so its marker is always settled by the
 // pass, once the answer is complete. Publishing again is safe: the writer
@@ -37,12 +37,12 @@
 // reply only.
 //
 // A redaction has a marker of its own, put before the message is redacted. The
-// redact request publishes the requests right away. The queue does not keep
-// the order of its messages, and a request that was published before the
+// redact request publishes the requests right away. The bus does not keep
+// the order of its events, and a request that was published before the
 // redaction, with the text, can still be on its way to the writer. The marker
 // therefore stays until the requests of the redaction were published once
 // more, at least NOTIFICATION_REDACTION_REPEAT_SECONDS after the redaction:
-// by then, a request from before it was written or has left the queue.
+// by then, a request from before it was written or was given up.
 //
 // Removal. The records a member has of a space are deleted when the member is
 // removed from it. The members route does that, not this module
@@ -60,7 +60,7 @@ import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
   NOTIFICATION_TARGET_MAX_BYTES,
 } from '../shared/notification-store-record.js';
-import { ddb, query, locksTable, notificationQueueUrl, sqs } from './clients.js';
+import { ddb, eventBridge, query, locksTable, notificationRequestBus } from './clients.js';
 import {
   MENTION_EXCERPT_LENGTH,
   NOTIFICATION_ASSIST_WAIT_SECONDS,
@@ -163,9 +163,12 @@ const answerCompletedAt = (vertex, message) =>
 
 let cachedPublisher;
 const notificationPublisher = () => {
-  const queueUrl = notificationQueueUrl();
-  if (cachedPublisher?.queueUrl !== queueUrl) {
-    cachedPublisher = { queueUrl, publisher: createNotificationPublisher({ sqs, queueUrl }) };
+  const busName = notificationRequestBus();
+  if (cachedPublisher?.busName !== busName) {
+    cachedPublisher = {
+      busName,
+      publisher: createNotificationPublisher({ eventBridge, busName }),
+    };
   }
   return cachedPublisher.publisher;
 };
@@ -187,11 +190,11 @@ const WAITING = { status: 'waiting' };
 // thread and the space are stored now. With `redaction`, the requests take the
 // message text out of the records that show the message instead, and create
 // none. Resolves to `{ status }`:
-//   settled     nothing is left to publish: the queue took the requests, or
+//   settled     nothing is left to publish: the bus took the requests, or
 //               the message gives none (it is gone, it is a failed answer, or
 //               its requests are not valid and never will be)
 //   waiting     a Quorum answer that is still running
-//   incomplete  the queue did not take every request; a later run publishes
+//   incomplete  the bus did not take every request; a later run publishes
 //               them again
 // A failed read rejects.
 const publishMessageNotifications = async (ids, { projectId, discussion } = {}) => {
@@ -287,11 +290,12 @@ const publishMessageNotifications = async (ids, { projectId, discussion } = {}) 
 
 // ─── Markers (locks table) ───
 
-const notificationsEnabled = (scope) => scope?.kind === 'intent' && Boolean(notificationQueueUrl());
+const notificationsEnabled = (scope) =>
+  scope?.kind === 'intent' && Boolean(notificationRequestBus());
 
 // Puts the marker of a message that is about to be written, or of a Quorum
 // answer that is about to start. Resolves to the marker, or to `null` when
-// this scope gives no notifications (a v1 sprint, or no queue configured).
+// this scope gives no notifications (a v1 sprint, or no bus configured).
 // A failure rejects: the caller must not write the message without its marker.
 export const markPendingNotification = async (
   scope,
@@ -375,7 +379,7 @@ const logPublishFailure = (ids, operation, error) =>
     ...errorFields(error),
   });
 
-// What happens to a marker whose requests the queue took. It is cleared; the
+// What happens to a marker whose requests the bus took. It is cleared; the
 // marker of a redaction is cleared by a publish that is late enough to be the
 // last one, and is made due at that time by an earlier one. Resolves to what
 // was done.
@@ -394,7 +398,7 @@ const settlePublished = async (marker) => {
 // ─── The post request ───
 
 // Publishes the notifications of a message the request has just saved, and
-// settles the marker when the queue took them. Never rejects: what was not
+// settles the marker when the bus took them. Never rejects: what was not
 // published is published by the recovery pass, and the post answers as it
 // does without this step.
 export const publishPostedMessageNotifications = async (marker, { projectId, discussion }) => {
@@ -460,8 +464,8 @@ const settleMarker = async (marker) => {
 export const recoverPendingNotifications = async ({ timeBudgetMs }) => {
   const deadline = Date.now() + timeBudgetMs;
   const summary = { due: 0, cleared: 0, rearmed: 0 };
-  if (!notificationQueueUrl()) {
-    throw new Error('NOTIFICATION_QUEUE_URL is not configured');
+  if (!notificationRequestBus()) {
+    throw new Error('NOTIFICATION_REQUEST_BUS is not configured');
   }
   let ExclusiveStartKey;
   do {

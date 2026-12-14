@@ -1,8 +1,8 @@
-// The writer of the notification store: it takes one message of the
-// notification queue (lambda/shared/notification-message.js) and writes the
-// records of its recipients. Every producer publishes to the queue
-// (lambda/shared/notification-publisher.js), so every notification is handled
-// here, the same way:
+// The writer of the notification store: it takes one message
+// (lambda/shared/notification-message.js) and writes the records of its
+// recipients. Every producer publishes its messages to the event bus of the
+// platform (lambda/shared/notification-publisher.js), so every notification
+// is handled here, the same way:
 //   - the type must be registered (lambda/shared/notification-registry.js);
 //   - a recipient who has switched the type off gets no record
 //     (lambda/shared/notification-settings.js);
@@ -21,7 +21,7 @@
 // therefore either handled completely, or it fails and is handled again.
 //
 // This is a library and writes no log line. lambda/notification-ingest runs
-// it on the queue.
+// it on the events of the bus.
 import {
   NOTIFICATION_REPLACE_DISPLAY,
   displayReplacementOf,
@@ -90,16 +90,16 @@ export const createNotificationIngest = (options = {}) => {
     if (failures.length > 0) throw new NotificationIngestError(failures.length, failures[0]);
   };
 
-  // Writes the records of one message, given as the text of the queue record.
+  // Writes the records of one message, given as the detail of its event.
   // Resolves to `{ recipients, written }`: the number of people the message
   // names and the number of them a record was written for or was stored
   // already. A display replacement resolves to `{ recipients, replaced }`, the
   // number of them whose record was changed. Throws a validation error for
-  // text that is not a message and for a type that is not registered, a
+  // a value that is not a message and for a type that is not registered, a
   // storage failure when the settings cannot be read, and a
   // NotificationIngestError when a record was not written.
-  const ingest = async (body) => {
-    const { action, content, recipients } = parseNotificationMessage(body);
+  const ingest = async (message) => {
+    const { action, content, recipients } = parseNotificationMessage(message);
     const type = types.get(content.eventType);
     if (!type) throw notificationValidationError('eventType', 'unknown_type');
 

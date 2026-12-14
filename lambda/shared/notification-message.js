@@ -1,5 +1,5 @@
 // The notification request of a producer and the message that carries it on
-// the notification queue. Pure: no queue, no table, no clock and no
+// the event bus of the platform. Pure: no bus, no table, no clock and no
 // environment.
 //
 // A producer says what happened and who is to be notified. It does not write
@@ -142,18 +142,13 @@ export const buildNotificationMessages = (request, { types }) => {
   return messages;
 };
 
-// The message of a queue record: `{ content, recipients }`, where `content` is
-// what every record of the message holds, and `action` when the message has
-// one. Throws a validation error for text that is not a message of this
-// version, and for an action that is not known. The content itself is checked
-// when the records are written.
-export const parseNotificationMessage = (body) => {
-  let message;
-  try {
-    message = JSON.parse(body);
-  } catch {
-    throw notificationValidationError('message', 'invalid_json');
-  }
+// A message as the writer gets it, the detail of an event of the bus:
+// `{ content, recipients }`, where `content` is what every record of the
+// message holds, and `action` when the message has one. Throws a validation
+// error for a value that is not a message of this version, and for an action
+// that is not known. The content itself is checked when the records are
+// written.
+export const parseNotificationMessage = (message) => {
   if (!isMap(message)) throw notificationValidationError('message', 'invalid_type');
   const { version, action, recipients, ...content } = message;
   if (version !== NOTIFICATION_MESSAGE_VERSION) {

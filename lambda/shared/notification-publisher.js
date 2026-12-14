@@ -1,8 +1,8 @@
 // The one way a producer asks for notifications: it publishes notification
-// requests (lambda/shared/notification-message.js) to the notification queue.
-// The writer of the notification store takes them from there
-// (lambda/shared/notification-ingest.js). A producer does not write to the
-// store and reads no notification setting.
+// requests (lambda/shared/notification-message.js) to the event bus of the
+// platform. A rule of the bus hands them to the writer of the notification
+// store (lambda/shared/notification-ingest.js). A producer does not write to
+// the store and reads no notification setting.
 //
 // A request is checked before anything is sent, so a request the writer would
 // reject fails here, where its producer can see it. Delivery is at least once:
@@ -10,19 +10,27 @@
 //
 // This is a library and writes no log line. Its errors hold no value of a
 // request.
-import { SendMessageBatchCommand } from '@aws-sdk/client-sqs';
+import { PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { buildNotificationMessages } from './notification-message.js';
 import { notificationTypes } from './notification-registry.js';
 import { notificationValidationError } from './notification-store-record.js';
 
 export const NOTIFICATION_PUBLISH_FAILURE = 'NOTIFICATION_PUBLISH_FAILURE';
 
-// The limits of one send to the queue. The size is kept well below the limit
+// The event that carries a message: the rule of the writer matches both
+// values (terraform/modules/api/lambda/notification-ingest.tf). The source is
+// not the one of the outbound notification events
+// (lambda/shared/notification-events.js), which integrations put their own
+// rules on: a rule on that source never gets a notification request.
+export const NOTIFICATION_REQUEST_SOURCE = 'collaborative-ai-dlc.internal';
+export const NOTIFICATION_REQUEST_DETAIL_TYPE = 'notification.requested';
+
+// The limits of one send to the bus. The size is kept well below the limit
 // of the service.
 const BATCH_MAX_MESSAGES = 10;
 const BATCH_MAX_BYTES = 200_000;
 
-// `failed` is the number of messages the queue did not take; a later publish
+// `failed` is the number of messages the bus did not take; a later publish
 // of the same requests is safe.
 export class NotificationPublishError extends Error {
   constructor(failed, cause) {
@@ -33,24 +41,24 @@ export class NotificationPublishError extends Error {
   }
 }
 
-// The body of a queue message. The queue takes the characters of XML 1.0
-// only, and rejects a message that holds another one. JSON.stringify writes
-// the control characters and the halves of a broken pair as escapes; it leaves
-// U+FFFE and U+FFFF as they are, which a message text can hold. They are
-// written as escapes here, and JSON.parse reads them back as the same
-// characters.
-const bodyOf = (message) =>
+// The detail of an event. JSON.stringify writes the control characters and
+// the halves of a broken pair as escapes; it leaves U+FFFE and U+FFFF as they
+// are, which a message text can hold. The two are no characters of XML 1.0,
+// and a service that takes those only refuses the text (SQS does). They are
+// written as escapes here, so a detail is taken wherever it is sent, and
+// JSON.parse reads them back as the same characters.
+const detailOf = (message) =>
   JSON.stringify(message).replace(
     /[\uFFFE\uFFFF]/g,
     (character) => `\\u${character.charCodeAt(0).toString(16)}`,
   );
 
-const batchesOf = (bodies) => {
+const batchesOf = (details) => {
   const batches = [];
   let batch = [];
   let bytes = 0;
-  for (const body of bodies) {
-    const size = Buffer.byteLength(body);
+  for (const detail of details) {
+    const size = Buffer.byteLength(detail);
     if (
       batch.length === BATCH_MAX_MESSAGES ||
       (batch.length > 0 && bytes + size > BATCH_MAX_BYTES)
@@ -59,47 +67,55 @@ const batchesOf = (bodies) => {
       batch = [];
       bytes = 0;
     }
-    batch.push(body);
+    batch.push(detail);
     bytes += size;
   }
   if (batch.length > 0) batches.push(batch);
   return batches;
 };
 
-// `sqs` is an SQS client and `queueUrl` the notification queue. `types` is the
-// registry the requests are checked against; the registered types unless a
-// test supplies its own.
+// `eventBridge` is an EventBridge client and `busName` the event bus of the
+// platform. `types` is the registry the requests are checked against; the
+// registered types unless a test supplies its own.
 export const createNotificationPublisher = (options = {}) => {
-  const { sqs, queueUrl = process.env.NOTIFICATION_QUEUE_URL, types = notificationTypes } = options;
-  if (!sqs) throw notificationValidationError('sqs', 'required');
-  if (!queueUrl) throw notificationValidationError('queueUrl', 'required');
+  const {
+    eventBridge,
+    busName = process.env.NOTIFICATION_REQUEST_BUS,
+    types = notificationTypes,
+  } = options;
+  if (!eventBridge) throw notificationValidationError('eventBridge', 'required');
+  if (!busName) throw notificationValidationError('busName', 'required');
 
   // Publishes the requests and resolves to `{ messages }`, the number of
-  // messages the queue took. Throws a validation error, and sends nothing,
+  // messages the bus took. Throws a validation error, and sends nothing,
   // when one request is not valid. Throws a NotificationPublishError when the
-  // queue did not take every message; some may have been taken.
+  // bus did not take every message; some may have been taken.
   const publish = async (requests) => {
-    const bodies = requests
+    const details = requests
       .flatMap((request) => buildNotificationMessages(request, { types }))
-      .map(bodyOf);
+      .map(detailOf);
     let failed = 0;
     let cause;
-    for (const batch of batchesOf(bodies)) {
+    for (const batch of batchesOf(details)) {
       try {
-        const { Failed = [] } = await sqs.send(
-          new SendMessageBatchCommand({
-            QueueUrl: queueUrl,
-            Entries: batch.map((MessageBody, index) => ({ Id: String(index), MessageBody })),
+        const { FailedEntryCount = 0 } = await eventBridge.send(
+          new PutEventsCommand({
+            Entries: batch.map((Detail) => ({
+              EventBusName: busName,
+              Source: NOTIFICATION_REQUEST_SOURCE,
+              DetailType: NOTIFICATION_REQUEST_DETAIL_TYPE,
+              Detail,
+            })),
           }),
         );
-        failed += Failed.length;
+        failed += FailedEntryCount;
       } catch (error) {
         failed += batch.length;
         cause ??= error;
       }
     }
     if (failed > 0) throw new NotificationPublishError(failed, cause);
-    return { messages: bodies.length };
+    return { messages: details.length };
   };
 
   return { publish };

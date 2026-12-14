@@ -3,10 +3,10 @@ import { seedMembership, removeMembership } from '../../../test/seed-membership.
 // per mentioned member and one reply record per member and thread. Runs the
 // real handler against the gremlin server and DynamoDB Local, with a locks
 // table that has the index of the pending markers. The handler publishes to
-// the notification queue; the queue of these tests hands each message it
+// the event bus of the platform; the bus of these tests hands each message it
 // takes to the real writer of the notification store
 // (lambda/shared/notification-ingest.js) on real tables, so a test reads the
-// records a post leads to. A queue failure is injected on that queue; the
+// records a post leads to. A bus failure is injected on that bus; the
 // recovery pass is started the way the schedule starts it, through the
 // handler.
 
@@ -32,11 +32,14 @@ import {
 } from '@aws-sdk/client-bedrock-agentcore';
 import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
-import { SQSClient, SendMessageBatchCommand } from '@aws-sdk/client-sqs';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { createEngineGraphOps } from '../../shared/engine-graph-ops.js';
 import { createNotificationIngest } from '../../shared/notification-ingest.js';
+import {
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
+} from '../../shared/notification-publisher.js';
 import { createNotificationSettings } from '../../shared/notification-settings.js';
 import { createNotificationStore } from '../../shared/notification-store.js';
 import {
@@ -70,7 +73,7 @@ const LOCKS_TABLE = 'discussion-locks-notification-records';
 const READ_STATE_TABLE = 'discussion-read-state-notification-records';
 const CONNECTIONS_TABLE = 'connections-notification-records';
 const PROCESS_TABLE = 'v2-process-notification-records';
-const QUEUE_URL = 'https://sqs.test/123456789012/notification-ingest';
+const BUS_NAME = 'platform-test-events';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const apiMock = mockClient(ApiGatewayManagementApiClient);
@@ -78,7 +81,6 @@ const agentcoreMock = mockClient(BedrockAgentCoreClient);
 const lambdaMock = mockClient(LambdaClient);
 const ssmMock = mockClient(SSMClient);
 const eventsMock = mockClient(EventBridgeClient);
-const sqsMock = mockClient(SQSClient);
 
 let handler;
 let handlerDdb;
@@ -99,14 +101,16 @@ let warnLog;
 let infoLog;
 let run = 0;
 
-// The notification queue of the tests. `queueDown` fails every send;
-// `queueRefuses` decides for each message whether the queue reports it as not
-// taken. A message the queue takes is handed to the writer at once.
-// `queueMessages` holds the messages the queue took within a test, and
-// `writerFailures` what the writer rejected; no test expects one.
-let queueDown = false;
-let queueRefuses = () => false;
-let queueMessages = [];
+// The event bus of the tests. `busDown` fails every send of notification
+// requests; `busRefuses` decides for each message whether the bus reports it
+// as not taken. A message the bus takes is handed to the writer at once, as
+// the rule of the bus does. `busMessages` holds the messages the bus took
+// within a test, and `writerFailures` what the writer rejected; no test
+// expects one. The integration events of the service go to the same client
+// with another source; the bus takes them and hands them to nobody.
+let busDown = false;
+let busRefuses = () => false;
+let busMessages = [];
 let writerFailures = [];
 // Fails the marker query of the handler.
 let failLocksQuery = false;
@@ -114,25 +118,37 @@ let failLocksQuery = false;
 const injectedFailure = (name = 'InjectedStorageFailure') =>
   Object.assign(new Error('injected failure'), { name });
 
-const takeFromQueue = async ({ QueueUrl, Entries }) => {
-  expect(QueueUrl).toBe(QUEUE_URL);
-  if (queueDown) throw injectedFailure('InjectedQueueFailure');
-  const Failed = [];
-  for (const { Id, MessageBody } of Entries) {
-    const message = JSON.parse(MessageBody);
-    if (queueRefuses(message)) {
-      Failed.push({ Id, SenderFault: false, Code: 'InternalError' });
+const isRequest = ({ Source }) => Source === NOTIFICATION_REQUEST_SOURCE;
+
+const takeOnBus = async ({ Entries }) => {
+  if (!Entries.every(isRequest)) return { FailedEntryCount: 0 };
+  if (busDown) throw injectedFailure('InjectedBusFailure');
+  const taken = [];
+  for (const { EventBusName, DetailType, Detail } of Entries) {
+    expect(EventBusName).toBe(BUS_NAME);
+    expect(DetailType).toBe(NOTIFICATION_REQUEST_DETAIL_TYPE);
+    const message = JSON.parse(Detail);
+    if (busRefuses(message)) {
+      taken.push({ ErrorCode: 'InternalFailure' });
       continue;
     }
-    queueMessages.push(message);
+    taken.push({ EventId: `event-${busMessages.length}` });
+    busMessages.push(message);
     try {
-      await writer.ingest(MessageBody);
+      await writer.ingest(message);
     } catch (error) {
       writerFailures.push(error);
     }
   }
-  return { Failed };
+  return { FailedEntryCount: taken.filter((entry) => entry.ErrorCode).length, Entries: taken };
 };
+
+// The sends of notification requests within a test.
+const requestSends = () =>
+  eventsMock
+    .commandCalls(PutEventsCommand)
+    .map((sent) => sent.args[0].input)
+    .filter(({ Entries }) => Entries.every(isRequest));
 
 beforeAll(async () => {
   vi.stubEnv('GREMLIN_PARTITION', PARTITION);
@@ -143,7 +159,7 @@ beforeAll(async () => {
   vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'test');
   vi.stubEnv('LOCKS_TABLE', LOCKS_TABLE);
   vi.stubEnv('READ_STATE_TABLE', READ_STATE_TABLE);
-  vi.stubEnv('NOTIFICATION_QUEUE_URL', QUEUE_URL);
+  vi.stubEnv('NOTIFICATION_REQUEST_BUS', BUS_NAME);
   NOTIFICATION_TABLE = await createNotificationTable();
   SETTINGS_TABLE = await createNotificationSettingsTable();
   writer = createNotificationIngest({
@@ -320,13 +336,11 @@ beforeEach(async () => {
       new DeleteCommand({ TableName: LOCKS_TABLE, Key: { lockId: marker.lockId } }),
     );
   }
-  queueDown = false;
-  queueRefuses = () => false;
-  queueMessages = [];
+  busDown = false;
+  busRefuses = () => false;
+  busMessages = [];
   writerFailures = [];
   failLocksQuery = false;
-  sqsMock.reset();
-  sqsMock.on(SendMessageBatchCommand).callsFake(takeFromQueue);
   errorLog.mockClear();
   warnLog.mockClear();
   infoLog.mockClear();
@@ -351,12 +365,12 @@ beforeEach(async () => {
   }));
   ssmMock.reset();
   eventsMock.reset();
-  eventsMock.on(PutEventsCommand).resolves({ FailedEntryCount: 0 });
+  eventsMock.on(PutEventsCommand).callsFake(takeOnBus);
 });
 
 afterEach(() => {
   expect(writerFailures).toEqual([]);
-  vi.stubEnv('NOTIFICATION_QUEUE_URL', QUEUE_URL);
+  vi.stubEnv('NOTIFICATION_REQUEST_BUS', BUS_NAME);
   vi.stubEnv('CONNECTIONS_TABLE', undefined);
   vi.stubEnv('WEBSOCKET_ENDPOINT', undefined);
   vi.stubEnv('NOTIFICATION_EVENT_BUS', undefined);
@@ -833,25 +847,25 @@ describe('record content', () => {
   });
 });
 
-// ─── A queue that does not take the notifications, and the recovery pass ───
+// ─── A bus that does not take the notifications, and the recovery pass ───
 
-describe('a queue that does not take the notifications', () => {
+describe('a bus that does not take the notifications', () => {
   it('answers the post as always, keeps one message, and logs the failure without text or names', async () => {
     const space = await seedSpace();
     const { owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
-    queueDown = true;
+    busDown = true;
 
     const response = await post(
       space,
       discussionId,
-      { id: 'dm-queue-is-down', content: 'A text nobody may log', mentions: [member] },
+      { id: 'dm-bus-is-down', content: 'A text nobody may log', mentions: [member] },
       { name: 'Ada Unloggable' },
     );
 
     expect(response.statusCode).toBe(201);
     expect(json(response)).toMatchObject({
-      id: 'dm-queue-is-down',
+      id: 'dm-bus-is-down',
       content: 'A text nobody may log',
       authorId: space.users.author,
       authorName: 'Ada Unloggable',
@@ -862,20 +876,20 @@ describe('a queue that does not take the notifications', () => {
     for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
 
     // One entry, with what is needed to find the message: the mention and
-    // the reply are two messages the queue did not take.
+    // the reply are two messages the bus did not take.
     expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toEqual([
       {
         event: 'DiscussionNotificationPublishFailed',
         projectId: space.projectId,
         intentId: space.intentId,
         discussionId,
-        messageId: 'dm-queue-is-down',
+        messageId: 'dm-bus-is-down',
         operation: 'publish',
         rejected: false,
         errorName: 'NotificationPublishError',
         errorCode: 'NOTIFICATION_PUBLISH_FAILURE',
         failed: 2,
-        causeName: 'InjectedQueueFailure',
+        causeName: 'InjectedBusFailure',
       },
     ]);
     const lines = everyLogLine();
@@ -887,10 +901,10 @@ describe('a queue that does not take the notifications', () => {
     const [marker, ...rest] = await markers();
     expect(rest).toEqual([]);
     expect(marker).toMatchObject({
-      lockId: `notify:${discussionId}:dm-queue-is-down`,
+      lockId: `notify:${discussionId}:dm-bus-is-down`,
       intentId: space.intentId,
       discussionId,
-      messageId: 'dm-queue-is-down',
+      messageId: 'dm-bus-is-down',
       attempts: 0,
     });
     expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE] - marker.markedAt).toBe(
@@ -903,14 +917,14 @@ describe('a queue that does not take the notifications', () => {
     const space = await seedSpace();
     const { author, owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
-    queueDown = true;
+    busDown = true;
     await post(
       space,
       discussionId,
       { id: 'dm-recovered-all', content: 'Recovered', mentions: [member] },
       { name: 'Ada Author' },
     );
-    queueDown = false;
+    busDown = false;
 
     // The marker is not due yet: the pass leaves it alone.
     expect(await recover()).toEqual({ ok: true });
@@ -954,7 +968,7 @@ describe('a queue that does not take the notifications', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('publishes everything again after the queue took a part, and keeps a read record read', async () => {
+  it('publishes everything again after the bus took a part, and keeps a read record read', async () => {
     const space = await seedSpace({
       author: 'member',
       owner: 'owner',
@@ -967,15 +981,15 @@ describe('a queue that does not take the notifications', () => {
       .filter(([short]) => short !== 'author')
       .map(([, userId]) => userId);
     const discussionId = await openThread(space);
-    // The queue takes the mention and not the replies.
-    queueRefuses = (message) => message.eventType === 'discussion.reply';
+    // The bus takes the mention and not the replies.
+    busRefuses = (message) => message.eventType === 'discussion.reply';
     const response = await post(space, discussionId, {
       id: 'dm-half-written',
       content: 'Half',
       mentions: [space.users.mentioned],
     });
     expect(response.statusCode).toBe(201);
-    queueRefuses = () => false;
+    busRefuses = () => false;
 
     const written = (await Promise.all(recipients.map(recordsOf))).flat();
     expect(written).toHaveLength(1);
@@ -1006,13 +1020,13 @@ describe('a queue that does not take the notifications', () => {
     const space = await seedSpace();
     const { owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
-    queueDown = true;
+    busDown = true;
     await post(space, discussionId, {
       id: 'dm-member-leaves',
       content: 'Hello',
       mentions: [member],
     });
-    queueDown = false;
+    busDown = false;
     await removeMembership(space.projectId, member);
     await removeMembership(space.projectId, viewer);
 
@@ -1034,9 +1048,9 @@ describe('a queue that does not take the notifications', () => {
       content: 'The secret original text',
       mentions: [member],
     };
-    queueDown = true;
+    busDown = true;
     expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
-    queueDown = false;
+    busDown = false;
 
     expect((await redact(space, discussionId, 'dm-redacted-later')).statusCode).toBe(200);
     // The author's browser sends the request again, with the original text.
@@ -1061,9 +1075,9 @@ describe('a queue that does not take the notifications', () => {
   it('writes no record for a message that no longer exists, and clears its marker', async () => {
     const space = await seedSpace();
     const discussionId = await openThread(space);
-    queueDown = true;
+    busDown = true;
     await post(space, discussionId, { id: 'dm-gone-message', content: 'Gone' });
-    queueDown = false;
+    busDown = false;
     await g.V().has('DiscussionMessage', 'id', 'dm-gone-message').drop().next();
 
     await makeMarkersDue();
@@ -1116,10 +1130,10 @@ describe('a queue that does not take the notifications', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('keeps the marker and tries again later while the queue keeps failing', async () => {
+  it('keeps the marker and tries again later while the bus keeps failing', async () => {
     const space = await seedSpace();
     const discussionId = await openThread(space);
-    queueDown = true;
+    busDown = true;
     await post(space, discussionId, { id: 'dm-still-failing', content: 'Again' });
     await makeMarkersDue();
 
@@ -1136,7 +1150,7 @@ describe('a queue that does not take the notifications', () => {
       before + NOTIFICATION_RETRY_BASE_SECONDS + 5,
     );
 
-    // The second failure waits twice as long; then the queue is back.
+    // The second failure waits twice as long; then the bus is back.
     await makeMarkersDue();
     await recover();
     const [again] = await markers();
@@ -1144,7 +1158,7 @@ describe('a queue that does not take the notifications', () => {
     expect(again[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
       before + 2 * NOTIFICATION_RETRY_BASE_SECONDS,
     );
-    queueDown = false;
+    busDown = false;
     await makeMarkersDue();
     await recover();
     expect(await replyOf(space.users.owner)).toMatchObject({
@@ -1169,8 +1183,7 @@ describe('a queue that does not take the notifications', () => {
 
 describe('records of a message that is redacted', () => {
   const SECRET = 'The secret original text';
-  const replacements = () =>
-    queueMessages.filter((message) => message.action === 'replace-display');
+  const replacements = () => busMessages.filter((message) => message.action === 'replace-display');
 
   it('takes the message text out of the mention record and the reply records, and keeps the rest of each record', async () => {
     const space = await seedSpace();
@@ -1259,9 +1272,9 @@ describe('records of a message that is redacted', () => {
     const discussionId = await openThread(space);
     const body = { id: 'dm-late-request', content: SECRET, mentions: [member] };
     expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
-    // The queue took the requests of the post, and the writer has not written
+    // The bus took the requests of the post, and the writer has not written
     // the records of these two people when the message is redacted.
-    const early = queueMessages.map((message) => JSON.stringify(message));
+    const early = [...busMessages];
     for (const userId of [member, viewer]) {
       for (const { recipientKey, notificationId } of await recordsOf(userId)) {
         await tableDdb.send(
@@ -1298,14 +1311,14 @@ describe('records of a message that is redacted', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('answers the redaction when the queue does not take the requests, and takes the text out by the recovery pass', async () => {
+  it('answers the redaction when the bus does not take the requests, and takes the text out by the recovery pass', async () => {
     const space = await seedSpace();
     const { member, viewer } = space.users;
     const discussionId = await openThread(space);
     const body = { id: 'dm-redacted-failing', content: SECRET, mentions: [member] };
     expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
 
-    queueDown = true;
+    busDown = true;
     const response = await redact(space, discussionId, 'dm-redacted-failing');
     expect(response.statusCode).toBe(200);
     expect(json(response).redacted).toBe(true);
@@ -1321,13 +1334,13 @@ describe('records of a message that is redacted', () => {
       first.markedAt + NOTIFICATION_MARKER_DELAY_SECONDS,
     );
 
-    // The queue still fails at the first pass: the marker is kept.
+    // The bus still fails at the first pass: the marker is kept.
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
     expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
     expect((await markers())[0].attempts).toBe(1);
 
-    queueDown = false;
+    busDown = false;
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
     expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
@@ -1408,13 +1421,13 @@ describe('records of a Quorum answer', () => {
     const discussionId = await openThread(space);
     const placeholder = await startAnswer(space, discussionId, 'assist-request-recovered');
     await completeAnswer(space, discussionId, placeholder, 'Recovered answer');
-    queueDown = true;
+    busDown = true;
     await makeMarkersDue();
     await recover();
     for (const userId of Object.values(space.users)) expect(await recordsOf(userId)).toEqual([]);
     expect(await markers()).toMatchObject([{ attempts: 1 }]);
 
-    queueDown = false;
+    busDown = false;
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
 
@@ -1558,13 +1571,13 @@ describe('records of a Quorum answer', () => {
     });
 
     // Order 2: the records of the answer first, then those of the member
-    // message, which the queue had not taken.
+    // message, which the bus had not taken.
     const second = await seedSpace();
     const secondThread = await openThread(second);
     const secondAnswer = await startAnswer(second, secondThread, 'assist-request-order-two');
-    queueDown = true;
+    busDown = true;
     await post(second, secondThread, { id: 'dm-written-late', content: 'Meanwhile' });
-    queueDown = false;
+    busDown = false;
     await completeAnswer(second, secondThread, secondAnswer, 'Answer after the message');
     const [answerMarker, messageMarker] = (await markers()).toSorted(
       (a, b) => a.markedAt - b.markedAt || (a.messageId === secondAnswer.id ? -1 : 1),
@@ -1743,10 +1756,13 @@ describe('posting with notification records', () => {
         message: json(response),
       },
     ]);
+    // The integration event is one event of its own, besides the requests.
     const events = eventsMock
       .commandCalls(PutEventsCommand)
-      .map((sent) => sent.args[0].input.Entries[0]);
+      .flatMap((sent) => sent.args[0].input.Entries)
+      .filter((entry) => !isRequest(entry));
     expect(events.map((entry) => entry.DetailType)).toEqual(['discussion.message']);
+    expect(events[0].EventBusName).toBe('bus-test');
     expect(JSON.parse(events[0].Detail)).toMatchObject({
       projectId: space.projectId,
       intentId: space.intentId,
@@ -1780,27 +1796,27 @@ describe('posting with notification records', () => {
     );
     expect(records.every((record) => record.eventType === 'discussion.reply')).toBe(true);
     expect(await recordsOf(space.users.author)).toEqual([]);
-    // One send to the queue: two messages of at most 100 people.
-    expect(sqsMock.commandCalls(SendMessageBatchCommand)).toHaveLength(1);
-    expect(queueMessages.map(({ recipients: people }) => people.length)).toEqual([100, 99]);
+    // One send to the bus: two messages of at most 100 people.
+    expect(requestSends()).toHaveLength(1);
+    expect(busMessages.map(({ recipients: people }) => people.length)).toEqual([100, 99]);
     expect(await markers()).toEqual([]);
     expect(errorLog).not.toHaveBeenCalled();
   }, 120_000);
 
-  it('stores no marker and publishes nothing when no notification queue is configured', async () => {
+  it('stores no marker and publishes nothing when no bus is configured', async () => {
     const space = await seedSpace();
     const discussionId = await openThread(space);
-    vi.stubEnv('NOTIFICATION_QUEUE_URL', undefined);
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', undefined);
 
     const response = await post(space, discussionId, {
-      id: 'dm-no-queue',
+      id: 'dm-no-bus-configured',
       content: 'Hello',
       mentions: [space.users.member],
     });
 
     expect(response.statusCode).toBe(201);
     expect(await markers()).toEqual([]);
-    expect(sqsMock.commandCalls(SendMessageBatchCommand)).toEqual([]);
+    expect(requestSends()).toEqual([]);
     expect(await recordsOf(space.users.member)).toEqual([]);
     expect(await recover()).toEqual({ ok: false });
     expect(logged(errorLog, 'DiscussionNotificationRecoveryFailed')).toHaveLength(1);
@@ -1837,7 +1853,7 @@ describe('notifications and the notification settings', () => {
 
     expect(response.statusCode).toBe(201);
     // The handler publishes for every member; the writer leaves two of them out.
-    expect(queueMessages.map(({ eventType, recipients: people }) => [eventType, people])).toEqual([
+    expect(busMessages.map(({ eventType, recipients: people }) => [eventType, people])).toEqual([
       ['discussion.mention', [member]],
       ['discussion.reply', expect.arrayContaining([owner, viewer])],
     ]);

@@ -1,5 +1,5 @@
 // The notification publisher (notification-publisher.js) and the message it
-// puts on the queue (notification-message.js). The queue is a client that
+// puts on the event bus (notification-message.js). The bus is a client that
 // keeps what it was sent; no test needs a table.
 import { describe, expect, it } from 'vitest';
 import {
@@ -8,6 +8,8 @@ import {
 } from '../notification-message.js';
 import {
   NOTIFICATION_PUBLISH_FAILURE,
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
   createNotificationPublisher,
 } from '../notification-publisher.js';
 import { createNotificationTypeRegistry } from '../notification-registry.js';
@@ -16,7 +18,7 @@ import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
 } from '../notification-store-record.js';
 
-const QUEUE_URL = 'https://sqs.test/123456789012/notification-ingest';
+const BUS_NAME = 'platform-test-events';
 
 const types = createNotificationTypeRegistry(
   [
@@ -30,19 +32,19 @@ const types = createNotificationTypeRegistry(
   ].map((type) => ({ ...type, text: () => type.label, link: () => undefined })),
 );
 
-// `answer(input, n)` decides what the queue says to its n-th send; by default
+// `answer(input, n)` decides what the bus says to its n-th send; by default
 // it takes every message.
-const setup = (answer = () => ({})) => {
+const setup = (answer = () => ({ FailedEntryCount: 0 })) => {
   const sends = [];
-  const sqs = {
+  const eventBridge = {
     send: async (command) => {
       sends.push(command.input);
       return answer(command.input, sends.length);
     },
   };
-  const publisher = createNotificationPublisher({ sqs, queueUrl: QUEUE_URL, types });
+  const publisher = createNotificationPublisher({ eventBridge, busName: BUS_NAME, types });
   const messages = () =>
-    sends.flatMap(({ Entries }) => Entries.map(({ MessageBody }) => JSON.parse(MessageBody)));
+    sends.flatMap(({ Entries }) => Entries.map(({ Detail }) => JSON.parse(Detail)));
   return { publisher, sends, messages };
 };
 
@@ -65,8 +67,8 @@ const latest = (fields = {}) =>
     ...fields,
   });
 
-// The characters a message of the queue may hold: those of XML 1.0.
-const queueTakes = (character) => {
+// The characters of XML 1.0, which every service takes.
+const everyServiceTakes = (character) => {
   const code = character.codePointAt(0);
   return (
     code === 0x9 ||
@@ -98,8 +100,16 @@ describe('publishing notification requests', () => {
 
     expect(result).toEqual({ messages: 2 });
     expect(sends).toHaveLength(1);
-    expect(sends[0].QueueUrl).toBe(QUEUE_URL);
-    expect(sends[0].Entries.map(({ Id }) => Id)).toEqual(['0', '1']);
+    // Each message is one event of the bus, which the rule of the writer matches.
+    const event = {
+      EventBusName: BUS_NAME,
+      Source: NOTIFICATION_REQUEST_SOURCE,
+      DetailType: NOTIFICATION_REQUEST_DETAIL_TYPE,
+    };
+    expect(sends[0].Entries).toEqual([
+      { ...event, Detail: expect.any(String) },
+      { ...event, Detail: expect.any(String) },
+    ]);
     expect(messages()).toEqual([
       {
         version: NOTIFICATION_MESSAGE_VERSION,
@@ -124,20 +134,19 @@ describe('publishing notification requests', () => {
     ]);
   });
 
-  // The queue rejects a message that holds a character outside XML 1.0
-  // (InvalidMessageContents). U+FFFE and U+FFFF are the two that a message
+  // U+FFFE and U+FFFF are the two characters outside XML 1.0 that a message
   // text can hold and JSON.stringify does not escape.
-  it('sends a body the queue takes for text with U+FFFE or U+FFFF, and the same text is read back', async () => {
+  it('sends a detail every service takes for text with U+FFFE or U+FFFF, and the same text is read back', async () => {
     const { publisher, sends, messages } = setup();
     const display = { authorName: 'Ada\uFFFE Lovelace', excerpt: 'before \uFFFF after \u0001' };
 
     await publisher.publish([once({ display }), latest({ display })]);
 
-    const bodies = sends.flatMap(({ Entries }) => Entries.map(({ MessageBody }) => MessageBody));
-    expect(bodies).toHaveLength(2);
-    for (const body of bodies) {
-      expect([...body].filter((character) => !queueTakes(character))).toEqual([]);
-      expect(body).toContain('before \\uffff after');
+    const details = sends.flatMap(({ Entries }) => Entries.map(({ Detail }) => Detail));
+    expect(details).toHaveLength(2);
+    for (const detail of details) {
+      expect([...detail].filter((character) => !everyServiceTakes(character))).toEqual([]);
+      expect(detail).toContain('before \\uffff after');
     }
     expect(messages().map((message) => message.display)).toEqual([display, display]);
   });
@@ -282,7 +291,7 @@ describe('publishing notification requests', () => {
     },
   );
 
-  it('fails when the queue does not answer, with the number of messages and nothing of their content', async () => {
+  it('fails when the bus does not answer, with the number of messages and nothing of their content', async () => {
     const { publisher } = setup(() => {
       throw Object.assign(new Error('Ada Lovelace: connect ETIMEDOUT'), { name: 'TimeoutError' });
     });
@@ -294,10 +303,17 @@ describe('publishing notification requests', () => {
     expect(error.message).not.toMatch(/Ada|sub-grace/);
   });
 
-  it('fails when the queue takes a part only, and still offers every send', async () => {
+  it('fails when the bus takes a part only, and still offers every send', async () => {
     const recipients = Array.from({ length: 1_050 }, (_, i) => `sub-${i}`);
-    const { publisher, sends } = setup((_input, n) =>
-      n === 1 ? { Failed: [{ Id: '3', Code: 'InternalError' }] } : {},
+    const { publisher, sends } = setup((input, n) =>
+      n === 1
+        ? {
+            FailedEntryCount: 1,
+            Entries: input.Entries.map((_entry, index) =>
+              index === 3 ? { ErrorCode: 'InternalFailure' } : { EventId: `event-${index}` },
+            ),
+          }
+        : { FailedEntryCount: 0 },
     );
 
     const error = await rejectionOf(publisher.publish([once({ recipients })]));
@@ -306,10 +322,12 @@ describe('publishing notification requests', () => {
     expect(sends).toHaveLength(2);
   });
 
-  it('needs a client and a queue', () => {
-    expect(() => createNotificationPublisher({ queueUrl: QUEUE_URL })).toThrow(/sqs required/);
-    expect(() => createNotificationPublisher({ sqs: {}, queueUrl: '' })).toThrow(
-      /queueUrl required/,
+  it('needs a client and a bus', () => {
+    expect(() => createNotificationPublisher({ busName: BUS_NAME })).toThrow(
+      /eventBridge required/,
+    );
+    expect(() => createNotificationPublisher({ eventBridge: {}, busName: '' })).toThrow(
+      /busName required/,
     );
   });
 });

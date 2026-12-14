@@ -665,7 +665,7 @@ installation ordering, legacy Admin conversion, pagination, and recovery.
 The notification store keeps one durable notification per source event and
 recipient on its own table, `<project>-notification-store-<environment>`. It is
 a library in `lambda/shared/`. A producer does not write to it: it publishes a
-notification request to the notification queue, and one writer takes the
+notification request to the event bus of the platform, and one writer takes the
 requests from there and writes the records (see
 [Notification ingestion](#notification-ingestion)). The first producer is the
 discussions service, with the mentions and replies of intent discussions (see
@@ -710,7 +710,7 @@ out of reach.
 | `unread-by-created-at` | `unreadCreatedAt` | keys and `expiresAt` | the unread records of a recipient only        |
 
 Each operation is built for one caller of the notification architecture: the
-writer of the notification queue creates, the notification service lists,
+writer of the notification requests creates, the notification service lists,
 counts and marks read, the delivery of notifications to channels records its
 outcomes, and the removal of a member from a space deletes the records that
 member has of the space.
@@ -957,8 +957,8 @@ builds the store: a whole number of days from 7 to 90 (30 when it is left out),
 or a function that returns one, so that a platform setting can supply the
 period. The store asks for the period once per create and at no other time. A
 period that cannot be read or is out of range fails the create; nothing is
-stored with an assumed period. The writer of the notification queue passes the
-retention period of the [notification settings](#notification-settings).
+stored with an assumed period. The writer of the notification requests passes
+the retention period of the [notification settings](#notification-settings).
 
 A record stores `expiresAt = createdAt + retention period` when it is created,
 and that value alone decides when it is expired. A day is 86,400,000
@@ -1054,9 +1054,9 @@ information. A further level, such as a space, gets key values of its own.
 notification at all, and the channels it is delivered on besides the inbox. A
 type a person switched off gives that person no record: it is neither in the
 inbox nor on a channel. Settings never add a recipient: who is notified about
-an event is the decision of its producer. The writer of the notification queue
-applies the settings, the same way for every producer; a producer reads none
-(see [Notification ingestion](#notification-ingestion)).
+an event is the decision of its producer. The writer of the notification
+requests applies the settings, the same way for every producer; a producer
+reads none (see [Notification ingestion](#notification-ingestion)).
 
 A change applies to the notifications that are written after it. Switching a
 type off removes no record that exists, and switching it on again brings back
@@ -1165,7 +1165,7 @@ The provider registry exposes Slack to platform setup, while
 
 The function has a role of its own with `dynamodb:GetItem`, `dynamodb:PutItem`
 and `dynamodb:UpdateItem` on the settings table only. The writer of the
-notification queue may `dynamodb:GetItem` and `dynamodb:BatchGetItem` on it,
+notification requests may `dynamodb:GetItem` and `dynamodb:BatchGetItem` on it,
 for the retention period and the types people switched off. The user
 administration function and the access cleanup function may
 `dynamodb:DeleteItem` on it. Each receives the table name in
@@ -1265,23 +1265,31 @@ other.
 ### Notification ingestion
 
 Every notification reaches the store the same way. A producer publishes a
-notification request to the notification queue and does nothing else: it does
-not write to the store and reads no notification setting. One writer takes the
-requests from the queue and writes the records.
+notification request to the event bus of the platform and does nothing else: it
+does not write to the store and reads no notification setting. A rule of the
+bus hands each request to one writer, which writes the records.
 
 ```text
-producer ── publish ──▶ notification queue ──▶ writer ──▶ notification store
-                              │ after 5 failed attempts
+producer ── publish ──▶ event bus ── rule ──▶ writer ──▶ notification store
+                              │ not handed over, or given up by the writer
                               ▼
                         dead-letter queue ──▶ alarm
 ```
 
-| Module                       | Responsibility                                                                                                                              |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `notification-message.js`    | The request of a producer and the message that carries it on the queue: validation and the split into messages. No queue or storage access. |
-| `notification-publisher.js`  | `createNotificationPublisher({ sqs })`: sends the requests of a producer to the queue.                                                      |
-| `notification-ingest.js`     | `createNotificationIngest({ ddb })`: the writer. Writes the records of one message.                                                         |
-| `lambda/notification-ingest` | The function that runs the writer on the queue. It has no route.                                                                            |
+The bus is the EventBridge bus `<project>-<environment>-events`, which every
+deployment has. It is also where the platform publishes the optional
+[notification events](../using-the-platform/notification-events.md) for
+integrations. A request is an event with the source
+`collaborative-ai-dlc.internal` and the detail type `notification.requested`;
+the outbound events have another source, so a rule of an integration on that
+source gets no request.
+
+| Module                       | Responsibility                                                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `notification-message.js`    | The request of a producer and the message that carries it on the bus: validation and the split into messages. No bus or storage access. |
+| `notification-publisher.js`  | `createNotificationPublisher({ eventBridge })`: sends the requests of a producer to the bus.                                            |
+| `notification-ingest.js`     | `createNotificationIngest({ ddb })`: the writer. Writes the records of one message.                                                     |
+| `lambda/notification-ingest` | The function the rule of the bus invokes with each message. It has no route.                                                            |
 
 **Request.** A producer says what happened and who is to be notified:
 
@@ -1300,12 +1308,12 @@ well, and only a record that still shows that occurrence is changed.
 
 `publish(requests)` checks every request before anything is sent, with the
 checks of the store, so a request the writer would reject fails at its
-producer. It then sends the requests as messages: a message holds the content
-of a request, the version of the contract (`1`) and at most 100 recipients; a
-request for more people is several messages. A request without recipients is
-no message. When the queue does not take a message, the call fails with a
-`NotificationPublishError` that holds the number of messages that were not
-taken. Publishing the same requests again is safe.
+producer. It then sends the requests as messages, each the detail of one event:
+a message holds the content of a request, the version of the contract (`1`)
+and at most 100 recipients; a request for more people is several messages. A
+request without recipients is no message. When the bus does not take a
+message, the call fails with a `NotificationPublishError` that holds the number
+of messages that were not taken. Publishing the same requests again is safe.
 
 **Writer.** For each message, the writer:
 
@@ -1333,26 +1341,37 @@ again after the time such a request can take (see
 [Discussion notification records](#discussion-notification-records)).
 
 A person who switches a type off stops getting records with the next message
-the writer handles. A message that was published before and is still on the
-queue follows the setting at the time it is handled.
+the writer handles. A message that was published before and is still on its way
+follows the setting at the time it is handled.
 
-**Queue.** `<project>-notification-ingest-<environment>` is a standard queue,
-encrypted at rest. The function takes up to 10 messages per invocation and
-answers with the messages that failed, so only those return to the queue. At
-most 10 invocations run at one time. A message that failed five times is moved
-to `<project>-notification-ingest-dlq-<environment>`, where it stays for 14
-days.
+**Delivery and retries.** The rule `<project>-notification-ingest-<environment>`
+invokes the function asynchronously, once for each message. A message is tried
+in two steps:
+
+| Step                                            | Tried for                                            | Then                           |
+| ----------------------------------------------- | ---------------------------------------------------- | ------------------------------ |
+| The bus cannot hand the message to the function | 5 minutes                                            | moved to the dead-letter queue |
+| The function fails, or is throttled             | two more runs after a failure, 10 minutes altogether | moved to the dead-letter queue |
+
+A message is therefore written or given up within 16 minutes, the 30-second
+timeout of the function included. The dead-letter queue
+`<project>-notification-ingest-dlq-<environment>` is encrypted at rest and
+keeps a message for 14 days. Nothing limits how many messages are handled at
+one time besides the concurrency of the account.
 
 **Operations.** A message that was not handled logs `NotificationIngestFailed`
-with the ID of the message, the number of the attempt, an error code, and the
-operation and the count of the records that failed. No log line holds the text
-of a notification, an excerpt or a name. The alarm
+with the ID of the event, an error code, and the operation and the count of the
+records that failed. No log line holds the text of a notification, an excerpt
+or a name. The alarm
 `<project>-notification-ingest-dead-letters-<environment>` reports a message in
-the dead-letter queue: its recipients have no notification. After the cause is
-removed, a redrive of the dead-letter queue to the notification queue writes
-the records; the writer handles such a message like any other. That includes
-its text: a request for a discussion message that was redacted in the meantime
-stores the excerpt again, and nothing takes it out afterwards.
+the dead-letter queue: its recipients have no notification. A message of that
+queue holds the event of the request: as its body when the bus could not hand
+it over, and as `requestPayload` of its body when the function gave it up.
+After the cause is removed, invoking the function with that event writes the
+records; nothing does so by itself. The writer handles such an event like any
+other. That includes its text: a request for a discussion message that was
+redacted in the meantime stores the excerpt again, and nothing takes it out
+afterwards.
 
 A message of a type or of a version the writer does not know fails and ends in
 the dead-letter queue. A new type is therefore deployed to the writer together
@@ -1412,14 +1431,14 @@ is redacted; when it cannot be written, the redaction fails and nothing is
 purged. The redact request publishes the replacements right after the message
 is redacted, and answers as before whatever happens to them.
 
-The queue does not keep the order of its messages, and a request that was
+The bus does not keep the order of its events, and a request that was
 published before the redaction, with the text, can still be on its way to the
 writer. The marker therefore stays until the replacements were published once
-more, at least 20 minutes after the redaction: a request leaves the queue
-within 15 minutes while the writer fails (5 attempts, 180 seconds apart). When
-the queue did not take the replacements of the redact request, the recovery
-pass publishes them as it publishes the requests of a message, and once more
-after the 20 minutes.
+more, at least 20 minutes after the redaction: a request is written or given up
+within 16 minutes (see [Notification ingestion](#notification-ingestion)). When
+the bus did not take the replacements of the redact request, the recovery pass
+publishes them as it publishes the requests of a message, and once more after
+the 20 minutes.
 
 A member who was removed from the space has no record of it any more (see
 [Records of a removed member](#records-of-a-removed-member)).
@@ -1428,8 +1447,8 @@ Two cases are not covered, and both keep the excerpt until the record expires.
 The reply record of a person who was not mentioned and is no longer a member
 of the space without having been removed from it, a deleted user for example,
 is not reached. A request from before the redaction that is written after the
-last replacement brings the excerpt back: a writer that did not run for more
-than 20 minutes, or a redrive of the dead-letter queue.
+last replacement brings the excerpt back: an event of the dead-letter queue
+that the function is invoked with afterwards.
 
 **Durability.** Before a message is written, the service puts a marker in the
 discussion locks table (`lockId = notify:<discussionId>:<messageId>`, no
@@ -1437,10 +1456,10 @@ expiry). When the marker cannot be written, the post fails and no message is
 saved. After the message is saved and broadcast, the same request publishes the
 notification requests and deletes the marker. The post answers as before
 whatever happens to the requests. The marker guarantees that the requests of a
-saved message reach the queue; from there on the queue and its dead-letter
-queue hold them.
+saved message reach the bus; from there on the bus and the function try them,
+and the dead-letter queue holds what they give up.
 
-A marker that is still there (the request crashed, the queue did not take a
+A marker that is still there (the request crashed, the bus did not take a
 message) is settled by the recovery pass. EventBridge invokes the discussions
 function every minute with `{ "source": "discussion-notification-recovery" }`.
 The pass queries the index `pending-notifications` of the locks table
@@ -1467,21 +1486,21 @@ without a completed pass. A publish that failed logs
 `DiscussionNotificationRecoveryFailed`. A request the checks reject is logged
 the same way with `rejected: true`, and its marker is deleted: publishing it
 again would fail again. No log line of the service holds message text, an
-excerpt or a name. Without `NOTIFICATION_QUEUE_URL` the service puts no marker
-and publishes nothing.
+excerpt or a name. Without `NOTIFICATION_REQUEST_BUS` the service puts no
+marker and publishes nothing.
 
 ### Permissions
 
 Two Lambdas have the table name (`NOTIFICATION_STORE_TABLE`) and a permission
 on the table:
 
-- The writer of the notification queue (`lambda/notification-ingest`) writes:
-  `dynamodb:PutItem` and `dynamodb:GetItem`, for create and put latest, and
-  `dynamodb:UpdateItem`, for a display replacement. It cannot delete, query or
-  scan the store. It may `dynamodb:GetItem` and
-  `dynamodb:BatchGetItem` on the notification settings table, and take messages
-  from the notification queue (`sqs:ReceiveMessage`, `sqs:DeleteMessage`,
-  `sqs:GetQueueAttributes`). It holds no other permission.
+- The writer of the notification requests (`lambda/notification-ingest`)
+  writes: `dynamodb:PutItem` and `dynamodb:GetItem`, for create and put latest,
+  and `dynamodb:UpdateItem`, for a display replacement. It cannot delete, query
+  or scan the store. It may `dynamodb:GetItem` and `dynamodb:BatchGetItem` on
+  the notification settings table, and send a message it gave up to the
+  dead-letter queue (`sqs:SendMessage`). It holds no other permission, and none
+  on the bus: only the rule of the bus may invoke it.
 - The notification function reads and records the read state: `dynamodb:Query`
   on the two indexes, and `dynamodb:UpdateItem` and `dynamodb:GetItem` on the
   table (see [Notification service](#notification-service)). It cannot create,
@@ -1490,8 +1509,8 @@ on the table:
   records of a removed member. It cannot write a record, and reaches neither
   the indexes nor the stream.
 
-A producer needs `sqs:SendMessage` on the notification queue and the URL of the
-queue in `NOTIFICATION_QUEUE_URL`, and no permission on the store or on the
+A producer needs `events:PutEvents` on the bus and the name of the bus in
+`NOTIFICATION_REQUEST_BUS`, and no permission on the store or on the
 notification settings. The discussions function is the one producer today.
 
 A further caller needs:

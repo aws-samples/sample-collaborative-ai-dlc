@@ -1,8 +1,8 @@
-// The writer Lambda (index.js) on batches of the notification queue. The
-// writer itself is covered on real tables in
-// lambda/shared/test/notification-ingest.test.js; here it is a stand-in, so
-// these tests cover what the function adds: one answer per message of a
-// batch, and what it logs.
+// The writer Lambda (index.js) on an event of the bus. The writer itself is
+// covered on real tables in lambda/shared/test/notification-ingest.test.js;
+// here it is a stand-in, so these tests cover what the function adds: it
+// hands the detail of the event to the writer, fails the invocation when the
+// message was not written, and what it logs.
 import { describe, expect, it, vi } from 'vitest';
 import {
   NOTIFICATION_INGEST_FAILURE,
@@ -11,10 +11,13 @@ import {
 import { notificationStorageFailure } from '../../shared/notification-store-record.js';
 import { createNotificationIngestHandler } from '../index.js';
 
-const record = (messageId, body, receiveCount = 1) => ({
-  messageId,
-  body,
-  attributes: { ApproximateReceiveCount: String(receiveCount) },
+// An event as the rule of the bus hands it to the function.
+const busEvent = (id, detail) => ({
+  version: '0',
+  id,
+  'detail-type': 'notification.requested',
+  source: 'collaborative-ai-dlc.internal',
+  detail,
 });
 
 const setup = (ingest) => {
@@ -22,36 +25,38 @@ const setup = (ingest) => {
   return { logger, handle: createNotificationIngestHandler({ ingest, logger }) };
 };
 
-describe('the writer on a batch of the queue', () => {
-  it('hands every message to the writer, in order, and reports no failure', async () => {
-    const bodies = [];
-    const { handle, logger } = setup(async (body) => {
-      bodies.push(body);
+const rejectionOf = async (promise) => {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+};
+
+describe('the writer on an event of the bus', () => {
+  it('hands the detail of the event to the writer', async () => {
+    const messages = [];
+    const { handle, logger } = setup(async (message) => {
+      messages.push(message);
     });
+    const detail = { version: 1, eventType: 'test.once', recipients: ['sub-grace'] };
 
-    const answer = await handle({ Records: [record('m-1', 'first'), record('m-2', 'second')] });
+    await handle(busEvent('event-1', detail));
 
-    expect(answer).toEqual({ batchItemFailures: [] });
-    expect(bodies).toEqual(['first', 'second']);
+    expect(messages).toEqual([detail]);
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('returns only the message that failed to the queue, and handles the ones after it', async () => {
-    const handled = [];
-    const { handle } = setup(async (body) => {
-      if (body === 'second') throw new Error('unavailable');
-      handled.push(body);
+  it('fails the invocation when the message was not written, so that it is run again', async () => {
+    const { handle } = setup(async () => {
+      throw new Error('unavailable');
     });
 
-    const answer = await handle({
-      Records: [record('m-1', 'first'), record('m-2', 'second'), record('m-3', 'third')],
-    });
-
-    expect(answer).toEqual({ batchItemFailures: [{ itemIdentifier: 'm-2' }] });
-    expect(handled).toEqual(['first', 'third']);
+    expect(await rejectionOf(handle(busEvent('event-1', {})))).toBeInstanceOf(Error);
   });
 
-  it('logs a failure with the message ID, the operation and the count, and nothing of the notification', async () => {
+  it('logs a failure with the event ID, the operation and the count, and nothing of the notification', async () => {
     const cause = notificationStorageFailure(
       'create',
       Object.assign(new Error('Ada Lovelace: Can you look at this?'), { name: 'Throttled' }),
@@ -60,12 +65,13 @@ describe('the writer on a batch of the queue', () => {
       throw new NotificationIngestError(3, cause);
     });
 
-    await handle({ Records: [record('m-1', '{"display":{"authorName":"Ada Lovelace"}}', 4)] });
+    const error = await rejectionOf(
+      handle(busEvent('event-1', { display: { authorName: 'Ada Lovelace' } })),
+    );
 
     expect(logger.error).toHaveBeenCalledExactlyOnceWith('Notification message not ingested', {
       event: 'NotificationIngestFailed',
-      messageId: 'm-1',
-      receiveCount: 4,
+      eventId: 'event-1',
       errorName: 'NotificationIngestError',
       errorCode: NOTIFICATION_INGEST_FAILURE,
       failed: 3,
@@ -74,13 +80,22 @@ describe('the writer on a batch of the queue', () => {
       causeName: 'NotificationStoreError',
     });
     expect(JSON.stringify(logger.error.mock.calls)).not.toMatch(/Ada|Can you look/);
+    // Lambda logs the error of the invocation and keeps it with the
+    // dead-letter record: it holds no cause and no value either.
+    expect(error.cause).toBeUndefined();
+    expect(`${error.message} ${error.stack} ${JSON.stringify(error)}`).not.toMatch(
+      /Ada|Can you look/,
+    );
   });
 
-  it('answers an event without messages', async () => {
-    const { handle } = setup(async () => {
-      throw new Error('not called');
+  it('fails an event without a detail like any other message that is not valid', async () => {
+    const seen = [];
+    const { handle } = setup(async (message) => {
+      seen.push(message);
+      throw new Error('not a message');
     });
 
-    expect(await handle({})).toEqual({ batchItemFailures: [] });
+    expect(await rejectionOf(handle({}))).toBeInstanceOf(Error);
+    expect(seen).toEqual([undefined]);
   });
 });

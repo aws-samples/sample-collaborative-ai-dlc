@@ -5,10 +5,15 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
+  NOTIFICATION_REDACTION_REPEAT_SECONDS,
   PENDING_NOTIFICATION_ATTRIBUTE,
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
   PENDING_NOTIFICATIONS_INDEX,
 } from '../../lambda/discussions/constants.js';
+import {
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
+} from '../../lambda/shared/notification-publisher.js';
 import {
   NOTIFICATION_CREATED_AT_INDEX,
   NOTIFICATION_PARTITION_KEY,
@@ -243,6 +248,36 @@ test('the discussion locks table has the index the notification recovery pass qu
     table.body,
     /^  ttl \{\s*attribute_name\s*=\s*"expiresAt"\s*enabled\s*=\s*true\s*\}/m,
   );
+});
+
+test('the rule of the notification writer matches the event the publisher sends, within the time a redaction waits', () => {
+  const ingest = read('terraform/modules/api/lambda/notification-ingest.tf');
+  const local = (name) => ingest.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+
+  assert.equal(local('notification_request_source'), `"${NOTIFICATION_REQUEST_SOURCE}"`);
+  assert.equal(local('notification_request_detail_type'), `"${NOTIFICATION_REQUEST_DETAIL_TYPE}"`);
+
+  // An integration puts its rules on the source of the outbound notification
+  // events. That source is never the one of the requests: not by default, and
+  // not by the choice of a deployment.
+  const variables = read('terraform/variables.tf');
+  const source = variables.slice(variables.indexOf('variable "notification_event_source" {'));
+  const outbound = source.slice(0, source.indexOf('\n}\n'));
+  assert.notEqual(outbound.match(/^  default\s*=\s*"([^"]+)"$/m)?.[1], NOTIFICATION_REQUEST_SOURCE);
+  assert.ok(
+    outbound.includes(`var.notification_event_source != "${NOTIFICATION_REQUEST_SOURCE}"`),
+    'a deployment must not be able to give the outbound events the source of the requests',
+  );
+
+  // The discussions function repeats the requests of a redaction after the
+  // longest time an earlier request can be on its way to the writer.
+  const seconds = [
+    'notification_ingest_delivery_seconds',
+    'notification_ingest_retry_seconds',
+    'notification_ingest_timeout_seconds',
+  ].map((name) => Number(local(name)));
+  assert.ok(seconds.every((value) => Number.isInteger(value) && value > 0));
+  assert.ok(seconds.reduce((sum, value) => sum + value) < NOTIFICATION_REDACTION_REPEAT_SECONDS);
 });
 
 test('Neptune and production S3 resources resist accidental deletion', () => {

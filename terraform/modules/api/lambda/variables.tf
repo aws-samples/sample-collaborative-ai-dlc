@@ -512,13 +512,13 @@ variable "gateway_grant_key_arn" {
 }
 
 variable "notification_events_enabled" {
-  description = "Create an EventBridge bus and publish notification events to it"
+  description = "Publish notification events to the event bus of the platform"
   type        = bool
   default     = false
 }
 
 variable "notification_event_bus_name" {
-  description = "Name of the notification event bus. Empty uses <project>-<environment>-events"
+  description = "Name of the event bus of the platform. Empty uses <project>-<environment>-events"
   type        = string
   default     = ""
 }
