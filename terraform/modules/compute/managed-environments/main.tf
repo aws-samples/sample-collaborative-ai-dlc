@@ -16,13 +16,6 @@ locals {
     }]
   })
 
-  shared_dir = "${path.module}/../../../../lambda/shared"
-  # Also fold in the root lockfile: the bundles embed the resolved dependencies.
-  shared_sources_hash = sha256(join("", concat([
-    for f in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json}")) :
-    filesha256("${local.shared_dir}/${f}")
-  ], [filesha256("${path.module}/../../../../package-lock.json")])))
-
   managed_runtime_arn                     = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:runtime/*"
   managed_workload_identity_directory_arn = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default"
   managed_workload_identity_arn           = "${local.managed_workload_identity_directory_arn}/workload-identity/*"
@@ -422,24 +415,24 @@ resource "aws_iam_role_policy" "control" {
   })
 }
 
+# One build of lambda/environments holds the entry points of the four
+# functions below; each one picks its own handler.
+module "environments_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/environments"
+}
+
 module "control_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-environment-control-${var.environment}"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 60
-  artifacts_dir = "builds/managed-environments/environment-control"
 
-  source_path = [{
-    path = "${path.module}/../../../../lambda/environments"
-    commands = [
-      "cd ../.. && rm -rf terraform/builds/managed-environments/environment-control/source && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/environment-control/source",
-      ":zip terraform/builds/managed-environments/environment-control/source",
-    ]
-  }]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.environments_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.control.arn
@@ -835,22 +828,15 @@ resource "aws_iam_role_policy" "status" {
 
 module "status_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-environment-status-${var.environment}"
   handler       = "status.handler"
   runtime       = "nodejs24.x"
   timeout       = 300
-  artifacts_dir = "builds/managed-environments/environment-status"
 
-  source_path = [{
-    path = "${path.module}/../../../../lambda/environments"
-    commands = [
-      "cd ../.. && rm -rf terraform/builds/managed-environments/environment-status/source && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/environment-status/source",
-      ":zip terraform/builds/managed-environments/environment-status/source",
-    ]
-  }]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.environments_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.status.arn
@@ -1146,22 +1132,15 @@ resource "aws_iam_role_policy" "tool_control" {
 
 module "tool_control_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-tool-control-${var.environment}"
   handler       = "tools-index.handler"
   runtime       = "nodejs24.x"
   timeout       = 60
-  artifacts_dir = "builds/managed-environments/tool-control"
 
-  source_path = [{
-    path = "${path.module}/../../../../lambda/environments"
-    commands = [
-      "cd ../.. && rm -rf terraform/builds/managed-environments/tool-control/source && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/tool-control/source",
-      ":zip terraform/builds/managed-environments/tool-control/source",
-    ]
-  }]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.environments_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.tool_control.arn
@@ -1296,22 +1275,15 @@ resource "aws_iam_role_policy" "tool_status" {
 
 module "tool_status_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-tool-status-${var.environment}"
   handler       = "tools-status.handler"
   runtime       = "nodejs24.x"
   timeout       = 300
-  artifacts_dir = "builds/managed-environments/tool-status"
 
-  source_path = [{
-    path = "${path.module}/../../../../lambda/environments"
-    commands = [
-      "cd ../.. && rm -rf terraform/builds/managed-environments/tool-status/source && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/tool-status/source",
-      ":zip terraform/builds/managed-environments/tool-status/source",
-    ]
-  }]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.environments_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.tool_status.arn

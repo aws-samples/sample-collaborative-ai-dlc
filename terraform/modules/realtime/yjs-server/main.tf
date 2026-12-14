@@ -155,7 +155,7 @@ module "yjs_docker_build" {
   count = local.build_image ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws//modules/docker-build"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   keep_remotely   = true
   create_ecr_repo = false

@@ -1,5 +1,13 @@
 # Plans the root module with mock providers: no AWS calls. Covers the CORS
 # allowlist that the API and the artifacts bucket share (local.cors_origin_list).
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {
   mock_data "aws_partition" { defaults = { partition = "aws", dns_suffix = "amazonaws.com" } }
   mock_data "aws_region" { defaults = { region = "us-east-1", name = "us-east-1" } }
