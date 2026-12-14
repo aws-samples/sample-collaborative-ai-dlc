@@ -59,9 +59,14 @@ locals {
   }
 }
 
+module "notification_settings_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/notification-settings"
+}
+
 module "notification_settings_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-notification-settings-${var.environment}"
   description   = "Notification settings of the signed-in person and of the platform"
@@ -69,19 +74,8 @@ module "notification_settings_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 25
 
-  source_path = [
-    {
-      path = "${path.module}/../../../../lambda/notification-settings"
-      commands = [
-        "rm -rf .build && cd ../.. && npm run build -w notification-settings-lambda",
-        ":zip lambda/notification-settings/.build",
-      ]
-      patterns = ["!\\.build/.*"]
-    }
-  ]
-
-  # Force a rebuild when bundled lambda/shared/** changes (see the local in main.tf).
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.notification_settings_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.notification_settings.arn
