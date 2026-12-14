@@ -389,6 +389,7 @@ const cloneOnLatestBase = async ({ store, environment, actor }) => {
     createdBy: actor,
     reason: 'latest-base',
     clearUpdateAvailable: true,
+    agentContext: sourceRevision.agentContext ?? null,
   });
 };
 
@@ -610,15 +611,26 @@ export const createHandler = ({
       baseEnvironmentId,
       environment.compute,
     );
+    const description =
+      data.description !== undefined
+        ? String(data.description).trim()
+        : (environment.description ?? '');
+    const shareWithAgents =
+      data.shareWithAgents !== undefined
+        ? data.shareWithAgents === true
+        : environment.shareWithAgents === true;
     const revision = await store.createRevision({
       environment,
       recipe: prepared.recipe,
       flattenedRecipe: prepared.flattenedRecipe,
       createdBy: actor,
+      // Versioned with the recipe, so agents see it only once this revision
+      // is published (META keeps the edited values for the builder form).
+      agentContext: shareWithAgents ? { description } : null,
     });
     const updated = await store.updateEnvironment(environmentId, {
       ...(data.name?.trim() ? { name: data.name.trim() } : {}),
-      ...(data.description !== undefined ? { description: String(data.description).trim() } : {}),
+      ...(data.description !== undefined ? { description } : {}),
       ...(data.shareWithAgents !== undefined
         ? { shareWithAgents: data.shareWithAgents === true }
         : {}),
@@ -705,6 +717,7 @@ export const createHandler = ({
       flattenedRecipe: revision.flattenedRecipe,
       createdBy: actor,
       reason: 'retry',
+      agentContext: revision.agentContext ?? null,
     });
     return response(
       202,

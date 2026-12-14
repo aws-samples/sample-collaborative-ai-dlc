@@ -453,7 +453,7 @@ export function EnvironmentBuilder({
                   </Label>
                   <p className="mt-1 text-[11px] text-muted-foreground">
                     Adds the description and installed tools to each stage prompt. Applies to
-                    intents created after the change.
+                    intents created after this revision is published.
                   </p>
                 </div>
                 <Switch

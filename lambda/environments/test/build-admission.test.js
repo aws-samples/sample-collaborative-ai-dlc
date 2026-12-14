@@ -319,4 +319,27 @@ describe('build admission for existing environments', () => {
     expect(ctx.s3Client.send).not.toHaveBeenCalled();
     expect(ctx.codebuildClient.send).not.toHaveBeenCalled();
   });
+
+  it('carries the published revision agent context onto a latest-base rebuild', async () => {
+    const environment = environmentFor('arm64', {
+      status: 'PUBLISHED',
+      publishedRevisionId: 'r-1',
+      updateAvailable: true,
+      compute: null,
+    });
+    const ctx = setup({ environments: [environment], revisionStatus: 'PUBLISHED' });
+    const published = {
+      ...revisionFor(environment, 'PUBLISHED'),
+      agentContext: { description: 'Use glab.' },
+    };
+    ctx.store.getRevision.mockImplementation(async (id) =>
+      id === 'standard' ? STANDARD_REVISION : published,
+    );
+    const res = await post(ctx.handler, `/environments/${environment.environmentId}/rebuild`);
+    expect(res.statusCode).toBe(202);
+    expect(ctx.store.createRevision.mock.calls[0][0]).toMatchObject({
+      reason: 'latest-base',
+      agentContext: { description: 'Use glab.' },
+    });
+  });
 });

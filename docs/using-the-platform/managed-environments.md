@@ -671,9 +671,11 @@ Write the description for the agent: what the environment is for and how to
 use its tools. Platform administrators own it, and it reaches agents as
 instructions, so review it as you would a custom rule.
 
-An intent pins its environment when it is created, so changing the setting or
-the description affects only intents created afterwards. Saving either one
-creates a new revision, like any other definition change.
+An intent pins its environment when it is created, and the setting and the
+description are saved on the revision with the recipe. Saving either one
+creates a new revision, like any other definition change, and agents see it
+only once that revision is published: intents created before then keep the
+published revision's description and tools.
 
 ### Compute types: microVMs and Instances
 

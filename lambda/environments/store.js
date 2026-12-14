@@ -173,6 +173,9 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
           : null,
       verification: null,
       scanFindings: null,
+      // The agent context is versioned with the image: an intent reads it
+      // from the published revision, so a saved change waits for publish.
+      agentContext: shareWithAgents === true ? { description } : null,
     };
     await ddb.send(
       new TransactWriteCommand({
@@ -204,6 +207,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     createdBy,
     reason = 'edited',
     clearUpdateAvailable = false,
+    agentContext = null,
   }) => {
     const createdAt = now();
     const revisionId = `r-${nextId()}`;
@@ -232,6 +236,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
           : null,
       verification: null,
       scanFindings: null,
+      agentContext,
     };
     await ddb.send(
       new TransactWriteCommand({

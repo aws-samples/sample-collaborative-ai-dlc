@@ -58,24 +58,43 @@ describe('environment snapshots', () => {
     }
   });
 
-  it('carries agent context only when the environment shares it with agents', async () => {
-    const resolve = (environmentValue) =>
+  it('carries agent context only when the published revision shares it with agents', async () => {
+    const resolve = (revisionValue) =>
       resolveEnvironmentSnapshot({
-        ddb: ddb(revision, environmentValue),
+        ddb: ddb(revisionValue),
         tableName: 'registry',
         environmentId: 'custom',
         fallback: { compatibilityVersion: '2' },
       });
-    const described = { ...environment, description: 'GitLab CLI is signed in.' };
+    const shared = { ...revision, agentContext: { description: 'GitLab CLI is signed in.' } };
 
-    expect((await resolve(described)).agentContext).toBeUndefined();
-    expect((await resolve({ ...described, shareWithAgents: false })).agentContext).toBeUndefined();
-    expect((await resolve({ ...described, shareWithAgents: true })).agentContext).toEqual({
+    expect((await resolve(revision)).agentContext).toBeUndefined();
+    expect((await resolve({ ...revision, agentContext: null })).agentContext).toBeUndefined();
+    expect((await resolve(shared)).agentContext).toEqual({
       description: 'GitLab CLI is signed in.',
     });
-    expect((await resolve({ ...environment, shareWithAgents: true })).agentContext).toEqual({
+    expect((await resolve({ ...revision, agentContext: {} })).agentContext).toEqual({
       description: '',
     });
+  });
+
+  it('ignores a description saved on META until its revision is published', async () => {
+    // Saving creates a DRAFT r-2 that adds glab and patches META straight
+    // away; the published r-1 has neither, so the agent must not be told.
+    const snapshot = await resolveEnvironmentSnapshot({
+      ddb: ddb(revision, {
+        ...environment,
+        currentRevisionId: 'r-2',
+        shareWithAgents: true,
+        description: 'Use `glab` for merge request work.',
+      }),
+      tableName: 'registry',
+      environmentId: 'custom',
+      fallback: { compatibilityVersion: '2' },
+    });
+
+    expect(snapshot.revisionId).toBe('r-1');
+    expect(snapshot.agentContext).toBeUndefined();
   });
 
   it('returns immutable image and runtime fields from the published revision', async () => {

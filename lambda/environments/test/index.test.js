@@ -519,6 +519,71 @@ describe('managed environment handler', () => {
       );
     });
 
+    it.each([
+      [
+        'turns sharing on with a new description',
+        {},
+        { shareWithAgents: true, description: ' Use glab. ' },
+        { description: 'Use glab.' },
+      ],
+      [
+        'keeps the saved choice and description',
+        { shareWithAgents: true, description: 'Use jq.' },
+        {},
+        { description: 'Use jq.' },
+      ],
+      [
+        'keeps sharing and takes the new description',
+        { shareWithAgents: true, description: 'Use jq.' },
+        { description: 'Use glab.' },
+        { description: 'Use glab.' },
+      ],
+      [
+        'turns sharing off',
+        { shareWithAgents: true, description: 'Use jq.' },
+        { shareWithAgents: false },
+        null,
+      ],
+      ['leaves an unshared environment unshared', { description: 'Use jq.' }, {}, null],
+    ])(
+      'records the agent context on the new revision when it %s',
+      async (_label, meta, body, expected) => {
+        const environment = {
+          environmentId: 'go-x86',
+          name: 'Go x86',
+          status: 'PUBLISHED',
+          baseEnvironmentId: 'standard',
+          currentRevisionId: 'r-1',
+          compute: { type: 'instances', architecture: 'x86_64' },
+          ...meta,
+        };
+        const store = {
+          ...storeBase(),
+          getEnvironment: vi
+            .fn()
+            .mockImplementation(async (id) => (id === 'standard' ? standard : environment)),
+          getRevision: vi.fn().mockResolvedValue(standardRevision),
+          createRevision: vi.fn().mockResolvedValue({ revisionId: 'r-2' }),
+          updateEnvironment: vi.fn().mockImplementation(async (_id, patch) => ({
+            ...environment,
+            ...patch,
+          })),
+        };
+        const response = await createHandler({ store, toolStore })({
+          httpMethod: 'PUT',
+          path: '/environments/go-x86',
+          body: JSON.stringify({
+            baseEnvironmentId: 'standard',
+            recipe: { ...CATALOG_RECIPE, toolVersionIds: ['tv-go-x86'] },
+            ...body,
+          }),
+          ...claims('platform-admin'),
+        });
+        expect(response.statusCode).toBe(200);
+        expect(store.createRevision.mock.calls[0][0].agentContext).toEqual(expected);
+      },
+    );
+
     it('rejects an arm64 tool build with an actionable error', async () => {
       const { store, response } = create(['tv-go-arm']);
       const result = await response;
@@ -652,6 +717,7 @@ describe('managed environment handler', () => {
       status: 'FAILED',
       recipe: CATALOG_RECIPE,
       flattenedRecipe: CATALOG_RECIPE,
+      agentContext: { description: 'Use glab.' },
     };
     const replacement = {
       ...failed,
@@ -699,6 +765,7 @@ describe('managed environment handler', () => {
         reason: 'retry',
         recipe: CATALOG_RECIPE,
         flattenedRecipe: CATALOG_RECIPE,
+        agentContext: { description: 'Use glab.' },
       }),
     );
     expect(store.updateRevision).toHaveBeenNthCalledWith(
