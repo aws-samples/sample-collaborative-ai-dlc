@@ -332,6 +332,16 @@ test('the workflow prints the apply without its output list', (t) => {
   assertOutputListHidden(deploy(deploymentFixture(t)));
 });
 
+test('the workflow runs Terraform without the setup-terraform wrapper', () => {
+  // The wrapper would sit between Terraform and the output filters, die on a
+  // cancel, and copy the hidden output list into the step outputs.
+  const setups = workflow.split('uses: hashicorp/setup-terraform@').slice(1);
+  assert.ok(setups.length > 0, 'the workflow sets up Terraform');
+  for (const setup of setups) {
+    assert.match(setup.split('\n      - ')[0], /^\s+terraform_wrapper: false$/m);
+  }
+});
+
 test('the filtered plan asks for no input, so a prompt cannot hide behind the filter', (t) => {
   const fixture = deploymentFixture(t);
   const result = deploy(fixture);
