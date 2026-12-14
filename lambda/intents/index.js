@@ -2354,25 +2354,32 @@ const mapQuorumEdit = (q) => ({
 // What only a platform intent has: the stage actions, the correction of an
 // answer, the edits of an artifact, the composer, the export of a workflow and
 // its delivery. Each entry is a route of the handler below, by its method and
-// the end of its path, with the words its refusal starts with, and whether the
-// route is for platform admins alone. A route that a later change builds for a
-// native intent leaves this list (docs/development/native-execution-plan.md).
+// its path below the intent as the API names it, with the words its refusal
+// starts with, and whether the route is for platform admins alone. A route that
+// a later change builds for a native intent leaves this list
+// (docs/development/native-execution-plan.md).
+const platformOnly = (method, path, action, { adminOnly = false } = {}) => ({
+  method,
+  path: new RegExp(`/intents/[^/]+${path.replaceAll(/\{\w+\}/g, '[^/]+')}$`),
+  action,
+  adminOnly,
+});
 const PLATFORM_ONLY_ROUTES = [
-  { method: 'POST', suffix: '/rewind', action: 'Restarting from a stage' },
-  { method: 'POST', suffix: '/repair', action: 'Repairing an execution' },
-  { method: 'POST', suffix: '/recompose', action: 'Reshaping the remaining stages' },
-  { method: 'POST', suffix: '/compose', action: 'Composing a workflow' },
-  { method: 'POST', suffix: '/compose-report-upload', action: 'Composing a workflow' },
-  { method: 'POST', suffix: '/revise', action: 'Revising an answer' },
-  { method: 'PUT', suffix: '/content', action: 'Editing an artifact' },
-  { method: 'POST', suffix: '/verify', action: 'Verifying an artifact' },
-  { method: 'POST', suffix: '/quorum-edit', action: 'A Quorum edit' },
-  { method: 'POST', suffix: '/decision', action: 'A Quorum edit' },
-  { method: 'GET', suffix: '/feedback', action: 'Unit review feedback' },
-  { method: 'POST', suffix: '/feedback', action: 'Unit review feedback' },
-  { method: 'POST', suffix: '/export', action: 'Exporting the workspace' },
-  { method: 'POST', suffix: '/derive', action: 'Deriving the knowledge graph', adminOnly: true },
-  { method: 'POST', suffix: '/delivery', action: 'Checking the delivery' },
+  platformOnly('POST', '/rewind', 'Restarting from a stage'),
+  platformOnly('POST', '/repair', 'Repairing an execution'),
+  platformOnly('POST', '/recompose', 'Reshaping the remaining stages'),
+  platformOnly('POST', '/compose', 'Composing a workflow'),
+  platformOnly('POST', '/compose-report-upload', 'Composing a workflow'),
+  platformOnly('POST', '/gates/{humanTaskId}/revise', 'Revising an answer'),
+  platformOnly('PUT', '/artifacts/{artifactId}/content', 'Editing an artifact'),
+  platformOnly('POST', '/artifacts/{artifactId}/verify', 'Verifying an artifact'),
+  platformOnly('POST', '/artifacts/{artifactId}/quorum-edit', 'A Quorum edit'),
+  platformOnly('POST', '/quorum-edits/{editId}/decision', 'A Quorum edit'),
+  platformOnly('GET', '/units/{sectionIndex}/{unitSlug}/feedback', 'Unit review feedback'),
+  platformOnly('POST', '/units/{sectionIndex}/{unitSlug}/feedback', 'Unit review feedback'),
+  platformOnly('POST', '/export', 'Exporting the workspace'),
+  platformOnly('POST', '/derive', 'Deriving the knowledge graph', { adminOnly: true }),
+  platformOnly('POST', '/delivery', 'Checking the delivery'),
 ];
 
 // A native intent has no stage plan these routes could act on, and nothing
@@ -2383,7 +2390,7 @@ const PLATFORM_ONLY_ROUTES = [
 // to another space: its route answers as it did.
 const refusedForNative = async ({ event, projectId, intentId, response }) => {
   const route = PLATFORM_ONLY_ROUTES.find(
-    ({ method, suffix }) => method === event.httpMethod && event.path?.endsWith(suffix),
+    ({ method, path }) => method === event.httpMethod && path.test(event.path ?? ''),
   );
   if (!route) return null;
   // A route for platform admins answers everybody else itself, as it did.
