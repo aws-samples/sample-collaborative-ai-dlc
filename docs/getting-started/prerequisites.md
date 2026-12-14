@@ -26,7 +26,7 @@ To deploy AIDLC Collaborative to AWS, install the following additional tools. Fo
 
 | Tool                                                                                                                  | Version          | Purpose                                                                               |
 | --------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------- |
-| [Terraform](https://developer.hashicorp.com/terraform/install)                                                        | 1.4 or later     | Infrastructure provisioning                                                           |
+| [Terraform](https://developer.hashicorp.com/terraform/install)                                                        | 1.11 or later    | Infrastructure provisioning                                                           |
 | [AWS Command Line Interface (AWS CLI)](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) | 2.27.53 or later | AWS resource management and credential handling                                       |
 | curl                                                                                                                  | HTTPS support    | Authenticated Public ECR base-image manifest preflight                                |
 | [Docker](https://docs.docker.com/get-docker/) (default)                                                               | 20.10 or later   | Lambda packaging and container builds; alternatives use the override documented below |
@@ -34,7 +34,7 @@ To deploy AIDLC Collaborative to AWS, install the following additional tools. Fo
 Run the following commands to confirm the default Docker-based deployment tools are installed. If you use an alternative container runtime, follow the section below instead of the Docker verification command.
 
 ```bash
-terraform --version  # Expected output: v1.4 or later
+terraform --version  # Expected output: v1.11 or later
 aws --version        # Expected output: aws-cli/2.27.53 or later
 docker --version     # Expected output: Docker version 20.10 or later
 ```
