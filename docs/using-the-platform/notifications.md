@@ -40,7 +40,7 @@ Selecting an entry takes you to what it is about and marks it read.
 
 Only mentions and replies are written today. The other kinds are shown and opened as above as soon as the platform starts to write them.
 
-An entry of a kind this version does not know reads "You have a notification" and has no link. An entry whose destination is not known has no link either. Both can still be marked read.
+An entry of a kind this version does not know reads "You have a notification", shows the text that was stored with it, and has no link. An entry whose destination is not known has no link either. Both can still be marked read.
 
 A thread that no longer exists opens the intent and says "Discussion not found". When a request to join a space has already been decided, the Members tab says "No access request is waiting"; a person who is not an Owner of the space reads "Only Owners can see access requests".
 

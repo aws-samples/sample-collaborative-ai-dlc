@@ -103,14 +103,14 @@ describe('NotificationList entries', () => {
     expect(backend.calls).toEqual({ list: 1, older: 0, count: 1 });
   });
 
-  it('shows an entry of an unknown kind as text without a link', async () => {
+  it('shows an entry of an unknown kind with its stored text and without a link', async () => {
     backend.entries = [sampleNotification(1, { eventType: 'something.new' })];
     renderList();
 
     const [row] = await rows();
     expect(within(row).getByText('You have a notification')).toBeInTheDocument();
+    expect(within(row).getByText('Excerpt 1')).toBeInTheDocument();
     expect(within(row).queryByRole('link')).not.toBeInTheDocument();
-    expect(within(row).queryByText('Excerpt 1')).not.toBeInTheDocument();
     expect(
       within(row).getByRole('button', { name: 'Mark as read: You have a notification' }),
     ).toBeInTheDocument();

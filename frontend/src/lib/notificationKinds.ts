@@ -31,6 +31,7 @@ export interface NotificationLinkState {
 export interface NotificationView {
   kind: NotificationKind;
   text: string;
+  /** The stored text of a thread entry and of an entry of an unknown kind. */
   excerpt?: string;
   /** Absent for an unknown kind and for a record that lacks an ID its link needs. */
   link?: { to: string; state?: NotificationLinkState };
@@ -114,11 +115,14 @@ const textFor = (kind: NotificationKind, entry: NotificationEntry): string => {
 
 export function describeNotification(entry: NotificationEntry): NotificationView {
   const kind = kindOf(entry);
-  const thread = kind === 'mention' || kind === 'reply';
+  // A thread entry shows the start of its message. An entry of a kind this
+  // version does not know shows the text its record holds: nothing else tells
+  // the person what happened.
+  const showsStoredText = kind === 'mention' || kind === 'reply' || kind === 'unknown';
   return {
     kind,
     text: textFor(kind, entry),
-    excerpt: thread ? textOf(entry.display, 'excerpt') : undefined,
+    excerpt: showsStoredText ? textOf(entry.display, 'excerpt') : undefined,
     link: linkOf(kind, entry),
   };
 }

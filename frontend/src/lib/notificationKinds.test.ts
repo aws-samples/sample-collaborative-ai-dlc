@@ -101,16 +101,25 @@ describe('describeNotification', () => {
     });
   });
 
-  it('shows an unknown kind without a link and without its stored text', () => {
+  it('shows an unknown kind with its stored text and without a link', () => {
     expect(
       describeNotification(
         entry({
           eventType: 'something.new',
           target: { discussionId: 'd1', humanTaskId: 't1' },
-          display: { authorName: 'Ada', excerpt: 'not shown' },
+          display: { authorName: 'Ada', excerpt: 'The build of release 4 failed' },
         }),
       ),
     ).toEqual({
+      kind: 'unknown',
+      text: 'You have a notification',
+      excerpt: 'The build of release 4 failed',
+      link: undefined,
+    });
+  });
+
+  it('shows an unknown kind that holds no text as a notification without a link', () => {
+    expect(describeNotification(entry({ eventType: 'something.new' }))).toEqual({
       kind: 'unknown',
       text: 'You have a notification',
       excerpt: undefined,
