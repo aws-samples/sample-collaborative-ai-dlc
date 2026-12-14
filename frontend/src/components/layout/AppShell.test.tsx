@@ -1331,6 +1331,7 @@ describe.each([
         <span data-testid="open-thread">{discussion?.activeDiscussion?.id ?? 'none'}</span>
         <button onClick={() => discussion?.close()}>Close thread</button>
         <Link to="/space/p1/intent/i1/graph">Open graph</Link>
+        <Link to="/space/p3">Open another space</Link>
       </>
     );
   }
@@ -1367,7 +1368,8 @@ describe.each([
       </Mode>,
     );
 
-  const deliverMention = () =>
+  // Without a thread named, a mention of thread disc-1 of intent i1 in space p1.
+  const deliverMention = (thread: Record<string, string> = {}) =>
     act(() => {
       for (const handler of shellTestState.realtimeHandlers.get('notification') ?? []) {
         handler({
@@ -1380,12 +1382,13 @@ describe.each([
           excerpt: 'ping @me',
           projectId: 'p1',
           intentId: 'i1',
+          ...thread,
         });
       }
     });
 
-  const jump = async () => {
-    deliverMention();
+  const jump = async (thread?: Record<string, string>) => {
+    deliverMention(thread);
     await userEvent.click(await screen.findByTestId('mention-toast-jump-button'));
   };
 
@@ -1468,6 +1471,46 @@ describe.each([
 
     expect(screen.getByTestId('current-location')).toHaveTextContent(`${INTENT}/graph`);
     expect(panelState()).toBe('closed');
+  });
+
+  // The provider that started a jump is gone once the user is in another
+  // space, and its lookup can still answer.
+  it('keeps a newer jump when the lookup of an older one answers after a change of space', async () => {
+    const mentioned = (id: string, intentId: string) => ({
+      id,
+      entityType: 'intent',
+      entityTitle: 'Mentioned thread',
+      sprintId: intentId,
+      messageCount: 2,
+      unreadCount: 1,
+    });
+    let answerFirstLookup = () => {};
+    const firstLookup = new Promise<void>((resolve) => {
+      answerFirstLookup = resolve;
+    });
+    shellTestState.discussionList.mockImplementation(async (scope: { intentId?: string }) => {
+      if (scope.intentId === 'i1') {
+        await firstLookup;
+        return [mentioned('disc-1', 'i1')];
+      }
+      return scope.intentId === 'i3' ? [mentioned('disc-3', 'i3')] : [];
+    });
+    renderForJump('/space/p2/intent/i9');
+
+    await jump();
+    await userEvent.click(screen.getByRole('link', { name: 'Open another space' }));
+    expect(screen.getByTestId('current-location')).toHaveTextContent('/space/p3');
+    await jump({ projectId: 'p3', intentId: 'i3', sprintId: 'i3', discussionId: 'disc-3' });
+    await waitFor(() => expect(screen.getByTestId('open-thread')).toHaveTextContent('disc-3'));
+
+    await act(async () => {
+      answerFirstLookup();
+      // A timer fires after everything the answer has queued.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(screen.getByTestId('open-thread')).toHaveTextContent('disc-3');
+    expect(screen.getByTestId('current-location')).toHaveTextContent('/space/p3/intent/i3');
   });
 });
 

@@ -85,8 +85,14 @@ interface DiscussionContextValue {
   /** The mentioned message a toast jump asked to highlight; one-shot. */
   highlightMessageId: string | null;
   clearHighlight: () => void;
-  /** Advances on every toast jump that shows a thread, even one already open. */
+  /**
+   * Advances on every toast jump that shows a thread, even one already open.
+   * Back at 0 once a panel reports the jump as shown: a panel that mounts
+   * later then finds no jump left to bring forward.
+   */
   jumpSeq: number;
+  /** For the panel that brought the thread of a jump forward. */
+  jumpShown: () => void;
 }
 
 const DiscussionContext = createContext<DiscussionContextValue | null>(null);
@@ -396,6 +402,18 @@ export function DiscussionProvider({
   const pendingJumpRef = pendingJump ?? ownPendingJump;
   const [jumpTick, setJumpTick] = useState(0);
   const [jumpSeq, setJumpSeq] = useState(0);
+  const jumpShown = useCallback(() => setJumpSeq(0), []);
+
+  // Entering or leaving a space unmounts this provider, and its notifications
+  // go with it. A lookup still on its way then ends like one whose
+  // notification was dismissed: left alone, it would take the user to its
+  // thread later, also in place of a jump they started since.
+  useEffect(
+    () => () => {
+      jumpTokenRef.current += 1;
+    },
+    [],
+  );
 
   const jumpToMention = useCallback(
     async (toast: MentionToast): Promise<MentionJumpOutcome> => {
@@ -527,6 +545,7 @@ export function DiscussionProvider({
       highlightMessageId,
       clearHighlight,
       jumpSeq,
+      jumpShown,
     }),
     [
       scope,
@@ -549,6 +568,7 @@ export function DiscussionProvider({
       highlightMessageId,
       clearHighlight,
       jumpSeq,
+      jumpShown,
     ],
   );
 

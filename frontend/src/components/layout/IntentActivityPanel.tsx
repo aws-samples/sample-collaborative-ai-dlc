@@ -89,15 +89,12 @@ export function IntentActivityPanel({
   );
 
   // Opening a thread (from any entry point) jumps to the Discuss tab, where
-  // it swaps in for the list. Other tabs stay reachable while it's open. A
-  // toast jump to the thread that is already open changes neither the open
-  // state nor the thread id, so its counter is what brings the tab forward.
+  // it swaps in for the list. Other tabs stay reachable while it's open.
   const discussionOpen = !!discussionsCtx?.isOpen;
   const activeDiscussionId = discussionsCtx?.activeDiscussion?.id ?? null;
-  const discussionJumpSeq = discussionsCtx?.jumpSeq ?? 0;
   useEffect(() => {
     if (discussionOpen) setActiveTab('discussions');
-  }, [discussionOpen, activeDiscussionId, discussionJumpSeq]);
+  }, [discussionOpen, activeDiscussionId]);
 
   // "View output" on a stage focuses the Agent tab on that stage's buffer.
   const [selectedKey, setSelectedKey] = useState<string>(FOLLOW_KEY);
@@ -114,6 +111,20 @@ export function IntentActivityPanel({
   useEffect(() => {
     if (activityTabRequest) setActiveTab(activityTabRequest.tab);
   }, [activityTabRequest]);
+
+  // A toast jump asks for the Discuss tab once, and after the effects above.
+  // A panel that the jump opens runs them all when it mounts, for whatever was
+  // asked before it was hidden, and the last of them would cover the thread.
+  // Reported as shown, the jump is not taken up again by a panel that mounts
+  // later. A jump to the thread that is already open changes neither the open
+  // state nor the thread id: its counter is what brings the tab forward.
+  const discussionJumpSeq = discussionsCtx?.jumpSeq ?? 0;
+  const discussionJumpShown = discussionsCtx?.jumpShown;
+  useEffect(() => {
+    if (!discussionJumpSeq) return;
+    if (discussionOpen) setActiveTab('discussions');
+    discussionJumpShown?.();
+  }, [discussionJumpSeq, discussionJumpShown, discussionOpen]);
 
   // Reset pinned selection when the intent changes.
   const intentKey = detail?.intent.id ?? null;

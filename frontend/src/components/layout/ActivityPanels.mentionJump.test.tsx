@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Fragment, StrictMode, useCallback, useState } from 'react';
 import { act, render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Outlet, Route, Routes, useLocation, useParams } from 'react-router';
@@ -13,6 +14,9 @@ const listDiscussions = vi.hoisted(() => vi.fn());
 const realtimeHandlers = vi.hoisted(
   () => new Map<string, (data: Record<string, unknown>) => void>(),
 );
+// What the intent page asked of its activity panel: above 0 once a document
+// was opened in Preview.
+const intentRequests = vi.hoisted(() => ({ previewSeq: 0 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ user: { userId: 'me', email: 'me@example.com', displayName: 'Me' } }),
@@ -51,7 +55,7 @@ vi.mock('@/contexts/IntentContext', () => ({
     detail: { intent: { id: 'intent-1' }, events: [] },
     stageRows: [],
     agentFocus: null,
-    previewSeq: 0,
+    previewSeq: intentRequests.previewSeq,
     outputBuffers: new Map(),
     outputRows: new Map(),
     outputVersion: 1,
@@ -106,33 +110,40 @@ const SPRINT_9 = '/space/project-1/sprint/sprint-9';
 
 // Mirrors AppShell: the provider wraps both the routed page and the panel, and
 // intent routes get the intent panel while sprint routes get the sprint one.
+// The panel can be hidden, which unmounts it, and a thread that opens shows it.
 function Shell() {
   const { intentId, sprintId } = useParams<{ intentId: string; sprintId: string }>();
   const location = useLocation();
+  const [panelShown, setPanelShown] = useState(true);
+  const showPanel = useCallback(() => setPanelShown(true), []);
+  const panel = intentId ? (
+    <IntentActivityPanel onClose={() => {}} />
+  ) : (
+    <ActivityPanel sprintId={sprintId} onClose={() => {}} />
+  );
   return (
-    <DiscussionProvider>
+    <DiscussionProvider onDiscussionOpen={showPanel}>
       <span data-testid="path">{location.pathname}</span>
+      <button onClick={() => setPanelShown(false)}>Hide activity</button>
       <Outlet />
-      {intentId ? (
-        <IntentActivityPanel onClose={() => {}} />
-      ) : (
-        <ActivityPanel sprintId={sprintId} onClose={() => {}} />
-      )}
+      {panelShown && panel}
     </DiscussionProvider>
   );
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, Mode: typeof Fragment | typeof StrictMode = Fragment) {
   return render(
-    <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route element={<Shell />}>
-          <Route path="/space/:projectId/intent/:intentId" element={<p>intent</p>} />
-          <Route path="/space/:projectId/intent/:intentId/compose" element={<p>compose</p>} />
-          <Route path="/space/:projectId/sprint/:sprintId" element={<p>sprint</p>} />
-        </Route>
-      </Routes>
-    </MemoryRouter>,
+    <Mode>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route element={<Shell />}>
+            <Route path="/space/:projectId/intent/:intentId" element={<p>intent</p>} />
+            <Route path="/space/:projectId/intent/:intentId/compose" element={<p>compose</p>} />
+            <Route path="/space/:projectId/sprint/:sprintId" element={<p>sprint</p>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    </Mode>,
   );
 }
 
@@ -197,6 +208,7 @@ const openThreadThenSwitchTo = async (
 
 beforeEach(() => {
   realtimeHandlers.clear();
+  intentRequests.previewSeq = 0;
   vi.spyOn(console, 'error').mockImplementation(() => {});
   listDiscussions
     .mockReset()
@@ -270,5 +282,27 @@ describe('jump to a thread that is already open behind another activity-panel ta
     expect(selected(/Timeline/)).toBe(true);
     expect(screen.queryByTestId('thread-panel')).not.toBeInTheDocument();
     expect(toasts()).toHaveLength(1);
+  });
+});
+
+// A panel that mounts takes up what was asked of it before it was hidden, a
+// document in Preview for one. The jump is the newer request. As the app runs
+// in production and under StrictMode, which mounts every effect twice.
+describe.each([
+  ['', Fragment],
+  [' under StrictMode', StrictMode],
+])('jump to a thread while the activity panel is hidden%s', (_mode, Mode) => {
+  it('shows the thread instead of the document that was in Preview', async () => {
+    intentRequests.previewSeq = 1;
+    renderAt(INTENT_1, Mode);
+    expect(selected(/Preview/)).toBe(true);
+    await user.click(screen.getByRole('button', { name: 'Hide activity' }));
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+
+    deliver(intentMention('dm-1'));
+    await clickJump();
+
+    await expectThreadDisplayed('disc-1');
+    await waitFor(() => expect(toasts()).toHaveLength(0));
   });
 });
