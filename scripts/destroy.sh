@@ -59,7 +59,13 @@ cleanup() {
 trap cleanup EXIT
 
 echo "Initializing Terraform for environment: $ENVIRONMENT"
-terraform -chdir="$TF_DIR" init -reconfigure -backend-config="$BACKEND_FILE"
+# In a managed install or CI, skips the modules of terraform/tests, as
+# deploy-terraform.sh does; a developer's own checkout keeps them.
+TF_INIT_TEST_ARGS=()
+if [[ "${AIDLC_MANAGED_INSTALL:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    TF_INIT_TEST_ARGS=(-test-directory=.no-tests)
+fi
+terraform -chdir="$TF_DIR" init -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE"
 
 if ! EFFECTIVE_ENVIRONMENT_IS_PROD="$(
     printf '%s\n' 'var.environment == "prod"' |
