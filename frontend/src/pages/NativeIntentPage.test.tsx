@@ -697,8 +697,7 @@ describe('Work of a native intent', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Intent actions' }));
 
     expect(await screen.findByRole('menuitem', { name: 'Cancel run' })).toBeEnabled();
-    const reshape = screen.getByRole('menuitem', { name: /Reshape remaining stages/ });
-    expect(reshape).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.queryByRole('menuitem', { name: /Reshape remaining stages/ })).toBeNull();
     expect(compiled).not.toHaveBeenCalled();
     expect(workflowGet).not.toHaveBeenCalled();
   });
@@ -3752,5 +3751,269 @@ describe('a native intent whose agent works for a long time', () => {
     // Its agent may still work: the route refuses to start it again, so the
     // line that says it stalled offers no Resume.
     expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// What only the stage engine of a platform intent serves. The API refuses
+// these actions for a native intent, and its pages do not render their
+// controls. Each case gives the native intent what makes the control render
+// for a platform intent, and the platform intent beside it shows that it does.
+// ---------------------------------------------------------------------------
+describe('the actions of the stage engine on the pages of a native intent', () => {
+  const PAGES = ['Work', 'Overview'] as const;
+  const PAST_DRAFT: Status[] = [
+    'CREATED',
+    'RUNNING',
+    'WAITING',
+    'FAILED',
+    'SUCCEEDED',
+    'CANCELLED',
+  ];
+
+  describe('in the menu of the intent', () => {
+    const RESHAPE_REFUSED = 'Only while the run is waiting or has failed';
+    const EXPORT_REFUSED = 'Not available before the workflow starts';
+    const STILL_RUNNING = 'The engine still reports this run as running.';
+
+    // The menu of an owner, opened once the page has read that release pinning is on.
+    const openMenu = async () => {
+      await screen.findByRole('heading', { name: 'Health endpoint' });
+      await waitFor(() => expect(sharedChannels).toHaveBeenCalled());
+      await act(async () => {
+        await sharedChannels.mock.results[0].value;
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Intent actions' }));
+      await screen.findByRole('menuitem', { name: 'Intent configuration' });
+    };
+    // Every item as a member reads it: its label, and its reason where it is disabled.
+    const menuItems = () => screen.getAllByRole('menuitem').map((item) => item.textContent?.trim());
+
+    const NATIVE_MENU: [Status, string[]][] = [
+      ['CREATED', ['Intent configuration', 'Audit', 'Cancel run', 'Delete intent']],
+      ['RUNNING', ['Intent configuration', 'Audit', 'Cancel run']],
+      ['WAITING', ['Intent configuration', 'Audit', 'Cancel run', 'Delete intent']],
+      [
+        'FAILED',
+        ['Intent configuration', 'Audit', 'Start over', 'Close failed run', 'Delete intent'],
+      ],
+      ['SUCCEEDED', ['Intent configuration', 'Audit', 'Delete intent']],
+      ['CANCELLED', ['Intent configuration', 'Audit', 'Start over', 'Delete intent']],
+    ];
+
+    it.each(
+      NATIVE_MENU.flatMap(([status, items]) => PAGES.map((page) => [status, page, items] as const)),
+    )(
+      'offers a %s native intent on %s neither the reshape, the download nor the rerun',
+      async (status, section, items) => {
+        sharedChannels.mockResolvedValue({ pinningEnabled: true });
+        get.mockResolvedValue(nativeDetail(status));
+        renderSection(section);
+
+        await openMenu();
+        expect(menuItems()).toEqual(items);
+        expect(screen.getAllByRole('separator')).toHaveLength(1);
+      },
+    );
+
+    it('offers a native draft on Overview none of the three', async () => {
+      sharedChannels.mockResolvedValue({ pinningEnabled: true });
+      get.mockResolvedValue(nativeDetail('DRAFT'));
+      renderSection('Overview');
+      await screen.findByText('Draft — not started yet');
+
+      await openMenu();
+      expect(menuItems()).toEqual(['Intent configuration', 'Audit', 'Delete intent']);
+    });
+
+    // The menu of a platform intent, as it was: the same items, in the same
+    // order, with the same reasons.
+    const platformMenu = (reshape: string, download: string, runItems: string[]) => [
+      'Intent configuration',
+      `Reshape remaining stages${reshape}`,
+      `Download workspace${download}`,
+      'Audit',
+      'Rerun intent with another AI-DLC version',
+      ...runItems,
+    ];
+    const PLATFORM_MENU: [Status, string[]][] = [
+      ['CREATED', platformMenu(RESHAPE_REFUSED, EXPORT_REFUSED, ['Cancel run', 'Delete intent'])],
+      ['RUNNING', platformMenu(RESHAPE_REFUSED, '', [`Cancel run${STILL_RUNNING}`])],
+      ['WAITING', platformMenu('', '', ['Cancel run', 'Delete intent'])],
+      ['FAILED', platformMenu('', '', ['Close failed run', 'Delete intent'])],
+      ['SUCCEEDED', platformMenu(RESHAPE_REFUSED, '', ['Delete intent'])],
+      ['CANCELLED', platformMenu(RESHAPE_REFUSED, '', ['Delete intent'])],
+    ];
+
+    it.each(
+      PLATFORM_MENU.flatMap(([status, items]) =>
+        PAGES.map((page) => [status, page, items] as const),
+      ),
+    )('keeps the menu of a %s platform intent on %s as it was', async (status, section, items) => {
+      sharedChannels.mockResolvedValue({ pinningEnabled: true });
+      get.mockResolvedValue(platformDetail(status));
+      renderSection(section);
+
+      await openMenu();
+      expect(menuItems()).toEqual(items);
+      expect(screen.getAllByRole('separator')).toHaveLength(1);
+    });
+
+    it('keeps the menu of a platform draft on Overview as it was', async () => {
+      sharedChannels.mockResolvedValue({ pinningEnabled: true });
+      get.mockResolvedValue(platformDetail('DRAFT'));
+      renderSection('Overview');
+      await screen.findByText('Draft — not started yet');
+
+      await openMenu();
+      expect(menuItems()).toEqual(platformMenu(RESHAPE_REFUSED, EXPORT_REFUSED, ['Delete intent']));
+    });
+
+    it.each(PAGES)(
+      'keeps the rerun out of the menu of a platform intent on %s while release pinning is off',
+      async (section) => {
+        get.mockResolvedValue(platformDetail('WAITING'));
+        renderSection(section);
+
+        await openMenu();
+        expect(menuItems()).toEqual([
+          'Intent configuration',
+          'Reshape remaining stages',
+          'Download workspace',
+          'Audit',
+          'Cancel run',
+          'Delete intent',
+        ]);
+      },
+    );
+  });
+
+  // An answered question that the reader may decide on: a platform intent
+  // offers to correct the answer until it has ended.
+  describe('a correction of an answer', () => {
+    const REVISABLE: Status[] = ['CREATED', 'RUNNING', 'WAITING', 'FAILED'];
+    const answered = (detail: typeof nativeDetail | typeof platformDetail, status: Status) =>
+      detail(status, {
+        gates: [
+          {
+            ...nativeGate(),
+            status: 'answered',
+            answer: { answers: [{ selectedOptions: [], freeText: 'the small plan' }] },
+            answeredBy: 'u1',
+            answeredByName: 'Alex',
+            answeredAt: ago(2 * MINUTE),
+          },
+        ],
+      });
+    // The answer as a member opens it under the past questions.
+    const openAnswer = async () => {
+      await userEvent.click(
+        await screen.findByRole('button', { name: /Past questions & corrections/ }),
+      );
+      const row = within(await screen.findByTestId('history-row-native-question'));
+      await userEvent.click(row.getByRole('button', { name: /Which plan should this run\?/ }));
+      expect(row.getByText('the small plan')).toBeInTheDocument();
+      await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
+      return row;
+    };
+
+    it.each(REVISABLE)('is not offered on Work of a %s native intent', async (status) => {
+      space.role = 'member';
+      get.mockResolvedValue(answered(nativeDetail, status));
+      renderSection('Work');
+
+      const row = await openAnswer();
+      // The member may decide on the question: that is not what holds it back.
+      await act(async () => {
+        await getResponsibilities.mock.results[0].value;
+      });
+      expect(row.queryByRole('button', { name: 'Revise answer' })).toBeNull();
+      expect(row.queryByPlaceholderText('What should the agent do differently?')).toBeNull();
+    });
+
+    it.each(REVISABLE)('is still offered on Work of a %s platform intent', async (status) => {
+      space.role = 'member';
+      get.mockResolvedValue(answered(platformDetail, status));
+      renderSection('Work');
+
+      const row = await openAnswer();
+      expect(await row.findByRole('button', { name: 'Revise answer' })).toBeEnabled();
+    });
+  });
+
+  // A unit whose pull request is in review: a platform intent offers to hand
+  // the comments of the review to the agent.
+  describe('the feedback of a review on a unit', () => {
+    const inReview = {
+      unitPlan: {
+        units: [{ slug: 'health-route', dependsOn: [] }],
+        batches: [['health-route']],
+        unitCount: 1,
+        skipMatrix: {},
+        walkingSkeleton: 'health-route',
+        autonomyMode: 'autonomous',
+        promotedAt: null,
+      },
+      units: [
+        {
+          sectionIndex: 1,
+          slug: 'health-route',
+          dependsOn: [],
+          state: 'PR_READY',
+          batchIndex: 0,
+          branch: 'aidlc/health-endpoint--s1-unit-health-route',
+          startedAt: ago(15 * MINUTE),
+          mergedAt: null,
+          failureReason: null,
+          blockedOn: null,
+          updatedAt: ago(3 * MINUTE),
+        },
+      ],
+      unitPrs: [
+        {
+          sectionIndex: 1,
+          unitSlug: 'health-route',
+          repository: 'acme/shop',
+          provider: 'github',
+          providerId: '101',
+          number: 7,
+          url: 'https://example.test/acme/shop/pull/7',
+          sourceBranch: 'aidlc/health-endpoint--s1-unit-health-route',
+          targetBranch: 'aidlc/health-endpoint',
+          headSha: 'a',
+          readyHeadSha: 'a',
+          targetSha: 'b',
+          state: 'READY',
+          mergeable: true,
+          commentCount: 2,
+          repositoryOutcome: null,
+          createdAt: ago(10 * MINUTE),
+          updatedAt: ago(3 * MINUTE),
+          mergedAt: null,
+          closedAt: null,
+        },
+      ],
+    };
+    // The card of the unit is on the page, with its pull request.
+    const unitCard = async () => {
+      expect(await screen.findByText('Health Route')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Open acme/shop pull request' })).toBeInTheDocument();
+    };
+
+    it.each(PAST_DRAFT)('is not offered on Work of a %s native intent', async (status) => {
+      get.mockResolvedValue(nativeDetail(status, inReview));
+      renderSection('Work');
+
+      await unitCard();
+      expect(screen.queryByRole('button', { name: 'Address feedback' })).toBeNull();
+    });
+
+    it.each(PAST_DRAFT)('is still offered on Work of a %s platform intent', async (status) => {
+      get.mockResolvedValue(platformDetail(status, inReview));
+      renderSection('Work');
+
+      await unitCard();
+      expect(screen.getByRole('button', { name: 'Address feedback' })).toBeInTheDocument();
+    });
   });
 });
