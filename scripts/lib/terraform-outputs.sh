@@ -57,6 +57,34 @@ tf_output_value() {
     ' "$1" "${2:-raw}"
 }
 
+# In GitHub Actions, registers with ::add-mask:: the loaded values that
+# identify the deployment and that the deployment summary prints: the SSO
+# endpoints with the Cognito domain and user pool ID in them, the CloudFront
+# hostname DNS records point at, and the NAT egress addresses. The log then
+# shows *** for them in this step and every later step of the job. Does nothing
+# outside GitHub Actions or when no outputs are loaded.
+tf_mask_outputs_in_ci() {
+    [[ "${GITHUB_ACTIONS:-}" == "true" && -n "$TF_OUTPUTS_JSON" ]] || return 0
+    printf '%s' "$TF_OUTPUTS_JSON" | node -e '
+      const names = ["oidc_idp_callback_url", "saml_acs_url", "saml_entity_id",
+        "cognito_hosted_ui_domain", "user_pool_id", "dns_target", "nat_egress_public_ips"];
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        const outputs = JSON.parse(input);
+        const values = new Set();
+        for (const value of names.flatMap((name) => [outputs[name]?.value ?? []].flat())) {
+          // None of these has whitespace; a line break would start another
+          // workflow command, so such a value is not echoed at all.
+          if (typeof value !== "string" || !value || /\s/.test(value)) continue;
+          values.add(value);
+          // The bare hostname of a URL, which a line can print on its own.
+          if (URL.canParse(value) && new URL(value).host) values.add(new URL(value).host);
+        }
+        for (const value of values) console.log(`::add-mask::${value}`);
+      });
+    '
+}
+
 # terraform apply PLAN | tf_hide_apply_outputs
 # After an apply, Terraform prints every root output, over 80 on a deployed
 # stack, including internal endpoints and IDs that public CI logs must not

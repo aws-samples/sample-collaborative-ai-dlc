@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+// The scripts mask deployment values when GITHUB_ACTIONS is true, which CI
+// sets for this process too; each test that wants the masks sets it itself.
+delete process.env.GITHUB_ACTIONS;
 const lib = join(root, 'scripts/lib/terraform-outputs.sh');
 
 const bash = (source, env = {}) =>
@@ -252,3 +255,62 @@ for (const [filterName, signalName] of ['tf_hide_apply_outputs', 'tf_hide_plan_r
     assert.equal(stdout, 'Stopping operation...\nApply cancelled.\n');
   });
 }
+
+const deploymentOutputs = JSON.stringify(
+  Object.fromEntries(
+    Object.entries({
+      oidc_idp_callback_url:
+        'https://auth-0example.auth.eu-west-1.amazoncognito.com/oauth2/idpresponse',
+      saml_acs_url: 'https://auth-0example.auth.eu-west-1.amazoncognito.com/saml2/idpresponse',
+      saml_entity_id: 'urn:amazon:cognito:sp:eu-west-1_0example',
+      cognito_hosted_ui_domain: 'https://auth-0example.auth.eu-west-1.amazoncognito.com',
+      user_pool_id: 'eu-west-1_0example',
+      dns_target: 'd0example.cloudfront.net',
+      nat_egress_public_ips: ['192.0.2.10', '192.0.2.11'],
+      application_url: 'https://app.example.invalid',
+      s3_bucket_name: 'frontend-bucket',
+    }).map(([name, value]) => [name, { sensitive: false, value }]),
+  ),
+);
+const maskOutputs = (env) =>
+  bash('TF_OUTPUTS_JSON="$OUTPUTS"\ntf_mask_outputs_in_ci', { OUTPUTS: deploymentOutputs, ...env });
+
+test('tf_mask_outputs_in_ci masks the deployment values in GitHub Actions', () => {
+  const result = maskOutputs({ GITHUB_ACTIONS: 'true' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split('\n').toSorted(), [
+    '::add-mask::192.0.2.10',
+    '::add-mask::192.0.2.11',
+    '::add-mask::auth-0example.auth.eu-west-1.amazoncognito.com',
+    '::add-mask::d0example.cloudfront.net',
+    '::add-mask::eu-west-1_0example',
+    '::add-mask::https://auth-0example.auth.eu-west-1.amazoncognito.com',
+    '::add-mask::https://auth-0example.auth.eu-west-1.amazoncognito.com/oauth2/idpresponse',
+    '::add-mask::https://auth-0example.auth.eu-west-1.amazoncognito.com/saml2/idpresponse',
+    '::add-mask::urn:amazon:cognito:sp:eu-west-1_0example',
+  ]);
+});
+
+test('tf_mask_outputs_in_ci prints nothing outside GitHub Actions', () => {
+  for (const env of [{}, { GITHUB_ACTIONS: 'false' }]) {
+    const result = maskOutputs(env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+  }
+});
+
+test('tf_mask_outputs_in_ci skips missing, empty and multiline values', () => {
+  const incomplete = JSON.stringify({
+    saml_entity_id: { value: '' },
+    dns_target: { value: 'line one\n::warning::injected' },
+    nat_egress_public_ips: { value: [] },
+  });
+  const result = bash('TF_OUTPUTS_JSON="$OUTPUTS"\ntf_mask_outputs_in_ci', {
+    OUTPUTS: incomplete,
+    GITHUB_ACTIONS: 'true',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+  // A failed load leaves nothing to mask.
+  assert.equal(bash('tf_mask_outputs_in_ci', { GITHUB_ACTIONS: 'true' }).stdout, '');
+});

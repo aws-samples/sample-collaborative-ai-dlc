@@ -17,6 +17,9 @@ import test from 'node:test';
 import { stubPublicEcr } from './helpers/public-ecr.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+// The scripts mask deployment values when GITHUB_ACTIONS is true, which CI
+// sets for this process too; each test that wants the masks sets it itself.
+delete process.env.GITHUB_ACTIONS;
 const workflow = readFileSync(join(root, '.github/workflows/deploy-demo.yml'), 'utf8');
 const stepSource = (name) => workflow.split(`      - name: ${name}\n`)[1]?.split('\n      - ')[0];
 const step = (name) => {
@@ -322,6 +325,24 @@ const assertOutputListHidden = (result) => {
 
 test('the workflow prints the apply without its output list', (t) => {
   assertOutputListHidden(deploy(deploymentFixture(t)));
+});
+
+test('in GitHub Actions each deployment script masks the values it loads', (t) => {
+  const result = deploy(deploymentFixture(t), { GITHUB_ACTIONS: 'true' });
+  assert.equal(result.status, 0, result.stderr);
+  // deploy-terraform.sh after the apply, then generate-env.sh and deploy-frontend.sh.
+  assert.equal(result.stdout.match(/^::add-mask::test-pool$/gm)?.length, 3);
+  const lines = result.stdout.split('\n');
+  assert.ok(
+    lines.indexOf('::add-mask::test-pool') <
+      lines.indexOf('Deploying frontend for environment: prod'),
+  );
+});
+
+test('outside GitHub Actions the deployment scripts mask nothing', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /::add-mask::/);
 });
 
 test('a managed install prints the apply without its output list', (t) => {

@@ -36,6 +36,7 @@ echo "Deploying frontend for environment: $ENVIRONMENT"
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
 cd "$TF_DIR"
 tf_outputs_load
+tf_mask_outputs_in_ci
 
 # Safety: the initialized backend MUST match the requested environment before we
 # read the bucket/distribution — otherwise the `s3 sync --delete` below could

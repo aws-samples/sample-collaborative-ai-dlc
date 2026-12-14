@@ -141,10 +141,23 @@ refreshes the state (one count line replaces them), so the internal endpoints
 and resource IDs in them stay out of the public log. The plan still prints its
 planned changes, which can name resources. The log keeps the apply progress,
 the deployed code check, one line per frontend upload step, the CloudFront
-invalidation ID and the deployment summary. The summary also prints
-the SSO endpoints and, when DNS is managed outside Terraform, the CloudFront
-target of the records to create. The workflow masks the configured domains,
-the certificate ARNs and the account ID, not these values.
+invalidation ID and the deployment summary.
+
+The workflow masks the configured domains, the certificate ARNs and the
+account ID. In GitHub Actions the deployment scripts also register with
+`::add-mask::` the values that identify the stack: the OIDC callback, the SAML
+ACS URL and entity ID (and in them the Cognito domain and user pool ID), the
+CloudFront hostname that DNS records point at, and the NAT egress addresses.
+`deploy-terraform.sh` masks the deployed values before the plan and the new
+ones right after the apply, and `generate-env.sh`, `deploy-frontend.sh` and
+the installer mask what they read. The log shows `***` in their place for the
+rest of the job, including the summary, so read them with `terraform output`
+(for example `terraform -chdir=terraform output -raw oidc_idp_callback_url`)
+from a machine with access to the state. Without a custom domain the
+application URL is the CloudFront hostname, so it shows as `https://***` too.
+Values a first deployment creates can appear in the apply progress before they
+are masked, and a release whose scripts predate this masking prints them.
+Outside GitHub Actions nothing is masked.
 
 Terraform builds every Lambda package while it plans. For each Lambda
 workspace, `terraform/modules/lambda-package` runs

@@ -156,6 +156,15 @@ inspect_plan() {
 # shellcheck source=lib/terraform-outputs.sh
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
 
+# In GitHub Actions, masks the values of the deployed state before the plan or
+# the apply can print them (resource IDs, changed outputs). The values this
+# apply creates are masked right after it.
+mask_deployed_outputs_in_ci() {
+    [[ "${GITHUB_ACTIONS:-}" == "true" ]] || return 0
+    tf_outputs_load -chdir="$TF_DIR"
+    tf_mask_outputs_in_ci
+}
+
 # Reads the outputs loaded after the apply.
 tf_output() {
     tf_output_value "$1" 2>/dev/null || true
@@ -416,6 +425,7 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     cd "$TF_DIR"
     echo "Initializing Terraform..."
     terraform init -lockfile=readonly -reconfigure -backend-config="$BACKEND_FILE"
+    mask_deployed_outputs_in_ci
 
     mkdir -p "$(dirname "$PLAN_FILE")"
     echo "Planning deployment..."
@@ -440,6 +450,7 @@ fi
 
 cd "$TF_DIR"
 if [[ "$PHASE" == "apply" ]]; then
+    mask_deployed_outputs_in_ci
     inspect_plan "$PLAN_FILE"
 fi
 stop_retired_agent_tasks "$TFVARS_FILE"
@@ -449,6 +460,7 @@ echo "Applying changes..."
 terraform apply "$PLAN_FILE" | tf_hide_apply_outputs
 printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
 tf_outputs_load -chdir="$TF_DIR"
+tf_mask_outputs_in_ci
 verify_deployed_code
 
 # All selection, execution and invocation writers are deployed before this
