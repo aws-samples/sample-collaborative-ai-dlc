@@ -1200,16 +1200,16 @@ twice:
   written for the member in between. A failure here fails the request with the
   member already removed; what is left is at most what was written in between.
 
-A notification request that is on its way at that moment can still give the
-person a record, which stays until it expires: the discussions service read the
-members before the removal, and the writer of the store handles the request
-after the second deletion. That is usually within a second of the removal, and
-within 16 minutes while the writer fails (see
-[Notification ingestion](#notification-ingestion)); a request that was given up
-and is handled from the dead-letter queue later does the same, without the
-excerpt. Such a record is about a message that was posted while the person was
-a member. The discussions service reads the members again for every message, so
-no later message gives the person a record.
+A notification request that is on its way at that moment gives the person no
+record: the discussions service named the members before the removal, and the
+writer of the store reads the membership of every recipient again when it
+handles the request (see [Notification ingestion](#notification-ingestion)).
+That holds for a request that is tried again while the writer fails, and for
+one that is handled from the dead-letter queue days later. What is left is a
+request whose membership read comes before the removal and whose write comes
+after the second deletion, within one invocation of the writer. Such a record
+is about a message that was posted while the person was a member, and stays
+until it expires.
 
 Nothing else deletes records. The deletion of a space leaves the records of
 its members to expire, as the deletion of a user does. Without
@@ -1324,9 +1324,13 @@ of messages that were not taken. Publishing the same requests again is safe.
 **Writer.** For each message, the writer:
 
 1. checks the version of the message and that the type is registered;
-2. leaves out the recipients who switched the type off (`enabledRecipients` of
+2. leaves out the recipients who are no longer members of the space of the
+   message (`membersAmong` of the membership store, one batch read per 100
+   people): a request names the members at the time it was published, and it
+   can be handled much later;
+3. leaves out the recipients who switched the type off (`enabledRecipients` of
    the [notification settings](#notification-settings));
-3. writes one record for each remaining recipient, with `createNotification`
+4. writes one record for each remaining recipient, with `createNotification`
    or, for a type that is stored as `latest`, with `putLatestNotification`. The
    record is kept for the retention period of the platform.
 
@@ -1384,7 +1388,8 @@ the dead-letter queue: its recipients have no notification. A message of that
 queue holds the event of the request: as its body when the bus could not hand
 it over, and as `requestPayload` of its body when the function gave it up.
 After the cause is removed, invoking the function with that event, unchanged,
-writes the records; nothing does so by itself. A request that is older than 16
+writes the records; nothing does so by itself. A recipient who was removed from
+the space in the meantime gets none. A request that is older than 16
 minutes by then is written without its excerpt (see the writer above): the
 recipients get the notification, and a discussion message that was redacted in
 the meantime does not get its text back. This holds for every such request,
@@ -1516,8 +1521,9 @@ on the table:
   writes: `dynamodb:PutItem` and `dynamodb:GetItem`, for create and put latest,
   and `dynamodb:UpdateItem`, for a display replacement. It cannot delete, query
   or scan the store. It may `dynamodb:GetItem` and `dynamodb:BatchGetItem` on
-  the notification settings table, and send a message it gave up to the
-  dead-letter queue (`sqs:SendMessage`). It holds no other permission, and none
+  the notification settings table, `dynamodb:BatchGetItem` on the access
+  table (`ACCESS_TABLE`), for the membership of the recipients, and send a
+  message it gave up to the dead-letter queue (`sqs:SendMessage`). It holds no other permission, and none
   on the bus: only the rule of the bus may invoke it.
 - The notification function reads and records the read state: `dynamodb:Query`
   on the two indexes, and `dynamodb:UpdateItem` and `dynamodb:GetItem` on the

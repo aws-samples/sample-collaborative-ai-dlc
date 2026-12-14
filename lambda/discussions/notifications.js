@@ -19,7 +19,9 @@
 // requests without message text; a message that is gone gives none.
 //
 // Who is to be notified is decided here. Whether a member gets the record is
-// decided by the writer: a member who has switched the type off gets none.
+// decided by the writer: a member who has switched the type off gets none,
+// and neither does a person who is no longer a member when the request is
+// handled.
 //
 // Redaction. The records of a message hold an excerpt of it. When the message
 // is redacted, this module asks the writer to take the text out of them as

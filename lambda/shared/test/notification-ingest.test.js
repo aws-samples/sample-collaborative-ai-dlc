@@ -6,6 +6,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DeleteCommand } from '@aws-sdk/lib-dynamodb';
+import { createTestMembershipStore } from '../../../test/membership-store.js';
+import { createMembershipStore } from '../space-membership.js';
 import {
   NOTIFICATION_INGEST_FAILURE,
   NOTIFICATION_MESSAGE_FRESH_SECONDS,
@@ -73,10 +75,14 @@ beforeEach(async () => {
 
 const person = () => `sub-${randomUUID()}`;
 
+// Everybody a message names is a member of its space, unless a test brings
+// the membership store of a space with it.
+const everybody = { membersAmong: async (spaceId, userIds) => userIds };
+
 // `fails(name, command)` decides for each request of the writer whether it
 // fails instead of being sent. A message is handled at the time it was
 // published unless a test says when that was.
-const setup = ({ fails = () => false } = {}) => {
+const setup = ({ fails = () => false, memberships = everybody } = {}) => {
   const time = { now: T0 };
   const clock = () => time.now;
   const client = {
@@ -91,6 +97,7 @@ const setup = ({ fails = () => false } = {}) => {
     ddb: client,
     storeTableName,
     settingsTableName,
+    memberships,
     types,
     clock,
   });
@@ -376,6 +383,7 @@ describe('a message that is handled late', () => {
       ddb,
       storeTableName,
       settingsTableName,
+      memberships: everybody,
       types,
       clock: () => T0,
     });
@@ -386,6 +394,70 @@ describe('a message that is handled late', () => {
     await (options === undefined ? ingest(message) : ingest(message, options));
 
     expect((await recordOf(store, me, published)).display).toEqual({ authorName: 'Ada Lovelace' });
+  });
+});
+
+describe('a recipient who is no longer a member of the space', () => {
+  let fixture;
+  beforeAll(async () => {
+    fixture = await createTestMembershipStore(createMembershipStore);
+  });
+  afterAll(async () => {
+    await fixture.cleanup();
+  });
+
+  const join = (spaceId, userId, role) =>
+    fixture.store.change({ spaceId, userId, role, actorId: userId, action: 'space-created' });
+
+  it('gets no record from a request that was published while they were a member, also when it is handled days later from the dead-letter queue', async () => {
+    const spaceId = `space-${randomUUID()}`;
+    const [owner, removed, elsewhere] = [person(), person(), person()];
+    await join(spaceId, owner, 'owner');
+    await join(spaceId, removed, 'member');
+    // A member of another space is no member of this one.
+    await join(`space-${randomUUID()}`, elsewhere, 'owner');
+    const { time, ingest, store } = setup({ memberships: fixture.store });
+    const mention = request({ projectId: spaceId, recipients: [owner, removed, elsewhere] });
+    const [message] = await messagesOf(mention);
+
+    // The request is on its way when the member is removed.
+    await fixture.store.change({
+      spaceId,
+      userId: removed,
+      actorId: owner,
+      before: await fixture.store.get(spaceId, removed),
+      role: null,
+      action: 'member-removed',
+    });
+
+    expect(await ingest(message)).toEqual({ recipients: 3, written: 1 });
+    expect(await recordOf(store, owner, mention)).not.toBeNull();
+    expect(await recordOf(store, removed, mention)).toBeNull();
+    expect(await recordOf(store, elsewhere, mention)).toBeNull();
+
+    // An operator handles the request again from the dead-letter queue.
+    const published = time.now;
+    time.now += 3 * 86_400_000;
+    expect(await ingest(message, { publishedAt: published })).toEqual({
+      recipients: 3,
+      written: 1,
+    });
+    expect(await recordOf(store, removed, mention)).toBeNull();
+    expect(
+      await store.countUnreadNotifications({ recipientKey: personalRecipientKey(removed) }),
+    ).toBe(0);
+  });
+
+  it('fails and writes nothing while the members cannot be read', async () => {
+    const before = (await allItems(storeTableName)).length;
+    const unavailable = Object.assign(new Error('storage is unavailable'), { name: 'Unavailable' });
+    const { ingest } = setup({
+      memberships: { membersAmong: () => Promise.reject(unavailable) },
+    });
+    const [message] = await messagesOf(request({ recipients: [person()] }));
+
+    expect(await rejectionOf(ingest(message))).toBe(unavailable);
+    expect(await allItems(storeTableName)).toHaveLength(before);
   });
 });
 

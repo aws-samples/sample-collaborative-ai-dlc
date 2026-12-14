@@ -4,6 +4,10 @@
 // platform (lambda/shared/notification-publisher.js), so every notification
 // is handled here, the same way:
 //   - the type must be registered (lambda/shared/notification-registry.js);
+//   - a recipient who is no longer a member of the space of the notification
+//     gets no record (lambda/shared/space-membership.js): a producer names
+//     the members at the time of its request, and a request can be handled
+//     much later, from the dead-letter queue for example;
 //   - a recipient who has switched the type off gets no record
 //     (lambda/shared/notification-settings.js);
 //   - a record is kept for the retention period of the platform;
@@ -42,6 +46,7 @@ import { NOTIFICATION_STORAGE, notificationTypes } from './notification-registry
 import { createNotificationSettings } from './notification-settings.js';
 import { createNotificationStore } from './notification-store.js';
 import { notificationValidationError } from './notification-store-record.js';
+import { membershipStore } from './space-membership.js';
 
 export const NOTIFICATION_INGEST_FAILURE = 'NOTIFICATION_INGEST_FAILURE';
 
@@ -84,6 +89,7 @@ export const createNotificationIngest = (options = {}) => {
     ddb,
     storeTableName = process.env.NOTIFICATION_STORE_TABLE,
     settingsTableName = process.env.NOTIFICATION_SETTINGS_TABLE,
+    memberships = membershipStore,
     types = notificationTypes,
     clock,
   } = options;
@@ -125,7 +131,8 @@ export const createNotificationIngest = (options = {}) => {
   // already. A display replacement resolves to `{ recipients, replaced }`, the
   // number of them whose record was changed. Throws a validation error for
   // a value that is not a message and for a type that is not registered, a
-  // storage failure when the settings cannot be read, and a
+  // storage failure when the settings cannot be read, the error of the
+  // membership store when the members cannot be read, and a
   // NotificationIngestError when a record was not written.
   const ingest = async (message, { publishedAt } = {}) => {
     const { action, content, recipients } = parseNotificationMessage(message);
@@ -146,8 +153,11 @@ export const createNotificationIngest = (options = {}) => {
     // No time is no number, and so is not fresh.
     const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
     const stored = fresh ? content : withoutExcerpt(content);
+    // A person who was removed from the space since the request was published
+    // gets no record: their records of the space were deleted with the removal.
+    const members = await memberships.membersAmong(content.projectId, recipients);
     const enabled = await settings.enabledRecipients({
-      userIds: recipients,
+      userIds: members,
       eventType: type.id,
     });
     await writeAll(enabled, (userId) => {

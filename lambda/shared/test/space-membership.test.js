@@ -26,6 +26,28 @@ const add = (spaceId, userId, role = 'owner') =>
     action: 'space-created',
   });
 
+describe('the members among a list of people', () => {
+  it('gives the people who are members of the space, in the order given, from one read per 100 people', async () => {
+    const people = Array.from({ length: 205 }, (_, index) => `among-${index}`);
+    const members = people.filter((_, index) => index % 2 === 0);
+    await Promise.all(members.map((userId) => add('among', userId, 'viewer')));
+    await add('among-other', 'among-1');
+    const sent = vi.spyOn(fixture.ddb, 'send');
+
+    try {
+      expect(await fixture.store.membersAmong('among', [...people, 'among-0'])).toEqual(members);
+      expect(sent.mock.calls.map(([command]) => command.constructor.name)).toEqual([
+        'BatchGetCommand',
+        'BatchGetCommand',
+        'BatchGetCommand',
+      ]);
+      expect(await fixture.store.membersAmong('among', [])).toEqual([]);
+    } finally {
+      sent.mockRestore();
+    }
+  });
+});
+
 describe('authoritative membership and history', () => {
   it('updates sorted local roles without changing access or other role sources, and audits the values', async () => {
     await add('business', 'owner');

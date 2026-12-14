@@ -322,6 +322,16 @@ run "notification_writer_takes_requests_from_the_bus" {
     error_message = "The writer reads the retention period and who switched a type off, and must not change a setting."
   }
   assert {
+    condition = (
+      join(",", flatten([
+        for statement in jsondecode(aws_iam_role_policy.notification_ingest.policy).Statement : statement.Action
+        if contains(flatten([statement.Resource]), var.access_table_arn)
+      ])) == "dynamodb:BatchGetItem" &&
+      local.notification_ingest_environment.ACCESS_TABLE == var.access_table_name
+    )
+    error_message = "The writer reads whether the recipients of a request are members of its space, and must not list or change a membership."
+  }
+  assert {
     condition = join(",", flatten([
       for statement in jsondecode(aws_iam_role_policy.notification_ingest.policy).Statement : statement.Action
       if contains(flatten([statement.Resource]), aws_sqs_queue.notification_ingest_dlq.arn)
@@ -334,11 +344,12 @@ run "notification_writer_takes_requests_from_the_bus" {
         for resource in flatten([statement.Resource]) : contains([
           var.notification_store_table_arn,
           var.notification_settings_table_arn,
+          var.access_table_arn,
           aws_sqs_queue.notification_ingest_dlq.arn,
         ], resource)
       ])
     ])
-    error_message = "The role of the writer must hold no permission outside the two tables and the dead-letter queue: no index, no stream, and nothing on the event bus."
+    error_message = "The role of the writer must hold no permission outside the two notification tables, the access table and the dead-letter queue: no index, no stream, and nothing on the event bus."
   }
   assert {
     condition = alltrue([

@@ -2,8 +2,8 @@
 # Notification ingestion: the rule of the event bus that hands the notification
 # requests of the producers to the one writer of the notification store
 # (lambda/notification-ingest). Every producer publishes its requests to the
-# bus; the writer leaves out the recipients who switched the type off, and
-# writes the records.
+# bus; the writer leaves out the recipients who are no longer members of the
+# space and those who switched the type off, and writes the records.
 #
 # A request that is not written is tried again: by the bus while it cannot
 # hand the event to the function, and by Lambda while the function fails. A
@@ -12,8 +12,8 @@
 #
 # The role of the writer holds what it needs and nothing else: it creates a
 # record and reads it back, it replaces the display content of a record, it
-# reads the notification settings, and it sends a request it gave up to the
-# dead-letter queue. It needs no private resource, so it is placed in the VPC
+# reads the notification settings and whether the recipients are members of
+# the space, and it sends a request it gave up to the dead-letter queue. It needs no private resource, so it is placed in the VPC
 # only when lambda_vpc_scope is "all", like every other Lambda.
 # -----------------------------------------------------------------------------
 locals {
@@ -107,6 +107,14 @@ resource "aws_iam_role_policy" "notification_ingest" {
         Resource = var.notification_settings_table_arn
       },
       {
+        # Which recipients of a request are still members of its space: a
+        # person who was removed gets no record from a request that is handled
+        # afterwards. The writer never changes a membership.
+        Effect   = "Allow"
+        Action   = ["dynamodb:BatchGetItem"]
+        Resource = var.access_table_arn
+      },
+      {
         # Lambda sends a request the function gave up to the dead-letter queue
         # with the role of the function.
         Effect   = "Allow"
@@ -127,6 +135,7 @@ locals {
     POWERTOOLS_LOGGER_LOG_EVENT = tostring(var.powertools_log_event)
     NOTIFICATION_STORE_TABLE    = var.notification_store_table_name
     NOTIFICATION_SETTINGS_TABLE = var.notification_settings_table_name
+    ACCESS_TABLE                = var.access_table_name
   }
 }
 
