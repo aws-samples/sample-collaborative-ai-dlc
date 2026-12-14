@@ -140,8 +140,10 @@ tf_hide_plan_refresh() (
         gsub(esc "\\[[0-9;]*m", "", line)
         sub(/[ \r]+$/, "", line)
       }
-      line ~ /^[^ ].*: Refreshing state\.\.\.( \[id=.*\])?$/ { resources++; next }
-      line ~ /^[^ ].*: Read complete after [0-9hms.]+( \[id=.*\])?$/ { sources++; next }
+      # The bracket names the resource: [id=...], or a resource identity
+      # such as [name=...] or [arn=...] on newer providers.
+      line ~ /^[^ ].*: Refreshing state\.\.\.( \[[a-z_]+=.*\])?$/ { resources++; next }
+      line ~ /^[^ ].*: Read complete after [0-9hms.]+( \[[a-z_]+=.*\])?$/ { sources++; next }
       line ~ /^[^ ].*: (Reading\.\.\.|Still reading\.\.\. \[.*\])$/ { next }
       { report(); print; fflush() }
       END { report() }
