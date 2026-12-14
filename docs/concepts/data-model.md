@@ -532,6 +532,11 @@ Different records have different update behavior:
   through events, steering, attempts, and graph lineage.
 - Durable callbacks are stored with waiting work so an execution can suspend
   without consuming compute and resume from the same point.
+- The stage rows of a native intent, and `nativePlan`, `currentPhase` and
+  `currentStage` on its execution row, are a projection of the progress its
+  methodology reported at the end of the last turn. Its orchestrator loop
+  rewrites them from every report and schedules nothing from them; see
+  [Durable execution state](execution.md#durable-execution-state).
 
 The key builders and record constructors in
 `lambda/shared/v2-process-keys.js` are the implementation source of truth. The
