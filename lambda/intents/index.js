@@ -135,6 +135,7 @@ import {
   isNativeExecution,
   nativeUnsupportedInputError,
   normalizeEngine,
+  notSupportedForNative,
   readNativeExecution,
 } from '../shared/native-execution.js';
 import { nativeGateAnswerIssue, storedNativeGateAnswer } from '../shared/native-gate.js';
@@ -2349,6 +2350,49 @@ const mapQuorumEdit = (q) => ({
   completedAt: q.completedAt ?? null,
 });
 
+// ── Routes of the stage engine ──
+// What only a platform intent has: the stage actions, the correction of an
+// answer, the edits of an artifact, the composer, the export of a workflow and
+// its delivery. Each entry is a route of the handler below, by its method and
+// the end of its path, with the words its refusal starts with, and whether the
+// route is for platform admins alone. A route that a later change builds for a
+// native intent leaves this list (docs/development/native-execution-plan.md).
+const PLATFORM_ONLY_ROUTES = [
+  { method: 'POST', suffix: '/rewind', action: 'Restarting from a stage' },
+  { method: 'POST', suffix: '/repair', action: 'Repairing an execution' },
+  { method: 'POST', suffix: '/recompose', action: 'Reshaping the remaining stages' },
+  { method: 'POST', suffix: '/compose', action: 'Composing a workflow' },
+  { method: 'POST', suffix: '/compose-report-upload', action: 'Composing a workflow' },
+  { method: 'POST', suffix: '/revise', action: 'Revising an answer' },
+  { method: 'PUT', suffix: '/content', action: 'Editing an artifact' },
+  { method: 'POST', suffix: '/verify', action: 'Verifying an artifact' },
+  { method: 'POST', suffix: '/quorum-edit', action: 'A Quorum edit' },
+  { method: 'POST', suffix: '/decision', action: 'A Quorum edit' },
+  { method: 'GET', suffix: '/feedback', action: 'Unit review feedback' },
+  { method: 'POST', suffix: '/feedback', action: 'Unit review feedback' },
+  { method: 'POST', suffix: '/export', action: 'Exporting the workspace' },
+  { method: 'POST', suffix: '/derive', action: 'Deriving the knowledge graph', adminOnly: true },
+  { method: 'POST', suffix: '/delivery', action: 'Checking the delivery' },
+];
+
+// A native intent has no stage plan these routes could act on, and nothing
+// would carry what they record into a turn of the coding CLI. It is refused
+// before the route is entered, so the request is not read, nothing is written
+// and neither a model nor the runtime is called for it, whatever the flag says.
+// A platform intent passes, and so does an intent that is not there or belongs
+// to another space: its route answers as it did.
+const refusedForNative = async ({ event, projectId, intentId, response }) => {
+  const route = PLATFORM_ONLY_ROUTES.find(
+    ({ method, suffix }) => method === event.httpMethod && event.path?.endsWith(suffix),
+  );
+  if (!route) return null;
+  // A route for platform admins answers everybody else itself, as it did.
+  if (route.adminOnly && requirePlatformAdmin(event)) return null;
+  const meta = await store.getExecution(intentId, { consistentRead: true });
+  if (meta?.projectId !== projectId || !isNativeExecution(meta)) return null;
+  return response(409, notSupportedForNative(route.action));
+};
+
 // A route that starts, ends or deletes a run is refused while a lease holds the
 // execution: a delivery in progress, or the cleanup of the branches of a run
 // that ended.
@@ -3581,12 +3625,7 @@ const nativeGateAnswer = async ({
   if (!isNativeExecution(meta)) return { answer };
   if (!(await nativeExecutionEnabled())) return { refusal: nativeExecutionDisabled(response) };
   if (steeringMessage) {
-    return {
-      refusal: response(409, {
-        error: 'A note to the agent is not supported for a native intent',
-        code: 'not_supported_for_native',
-      }),
-    };
+    return { refusal: response(409, notSupportedForNative('A note to the agent')) };
   }
   if (answerStatus !== 'answered') {
     return {
@@ -5558,16 +5597,6 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
     return response(409, {
       error: 'Choose the AI-DLC configuration before composing',
       code: 'intent_configuration_required',
-    });
-  }
-  // A native intent has no stage plan, and a proposal could not be applied to
-  // it: `scope` and `composedGrid` are refused on a native draft. Refused here,
-  // whatever the flag says, so that no mode of this route reaches the composer
-  // and spends a model call (docs/development/native-execution-plan.md).
-  if (isNativeExecution(meta)) {
-    return response(409, {
-      error: 'Composing a workflow is not supported for a native intent',
-      code: 'not_supported_for_native',
     });
   }
   const data = body ? JSON.parse(body) : {};
@@ -9811,7 +9840,9 @@ export const handler = async (event, context) => {
     ) {
       return response(403, VIEWER_DENIED);
     }
-    const refused = await heldByLease({ event, projectId, intentId, response });
+    const refused =
+      (await refusedForNative({ event, projectId, intentId, response })) ??
+      (await heldByLease({ event, projectId, intentId, response }));
     if (refused) return refused;
 
     // Await each route so failures reach catch and finally closes the graph
