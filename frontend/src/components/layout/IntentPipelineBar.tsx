@@ -8,7 +8,7 @@ import { humanizeStageId } from '@/components/intent/documentHelpers';
 import { withInferredFailure } from '@/components/intent/inferredFailure';
 import { displayStageName } from '@/lib/displayNames';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
-import { isNativeIntent } from '@/lib/nativeIntent';
+import { isNativeIntent, showsStageViews } from '@/lib/nativeIntent';
 import type { IntentSection } from '@/lib/intentSectionPreference';
 
 export function detectSection(pathname: string): IntentSection {
@@ -137,9 +137,13 @@ export function IntentPhaseBreadcrumb({
   }, [phaseKey]);
 
   const intent = detail?.intent;
-  // A native intent has no workflow, so no plan ever arrives to end the
-  // placeholder below. Its phases are shown once its stages are synced.
-  if (isNativeIntent(intent)) return null;
+  // A native intent has no workflow: its stages are those its run reported.
+  const allSelected = isNativeIntent(intent)
+    ? 'All stages of this phase are selected.'
+    : 'All workflow stages in this phase are selected.';
+  // A native intent without a plan has no phases to show, and no plan is on
+  // its way to end the placeholder below. With one, it has it at once.
+  if (!showsStageViews(detail)) return null;
   if (intent && (!compiled || !workflowPhases)) {
     return (
       <Skeleton
@@ -329,7 +333,7 @@ export function IntentPhaseBreadcrumb({
                   <span>
                     {group.excluded > 0
                       ? `${group.excluded} ${group.excluded === 1 ? 'stage is' : 'stages are'} outside this selection.`
-                      : 'All workflow stages in this phase are selected.'}
+                      : allSelected}
                   </span>
                   {group.excluded > 0 && onOpenScopeDefinition && (
                     <button

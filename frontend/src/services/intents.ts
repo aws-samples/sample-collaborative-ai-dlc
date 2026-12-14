@@ -5,6 +5,7 @@ import { qk } from '../lib/queryKeys';
 import type { AgentCli, ConversationLanguage } from './projects';
 import type { AgentCredentialSource } from './agents';
 import type { DraftAnswer } from './questions';
+import type { PhaseNode } from './workflows';
 
 // AI-DLC v2 intents — the v2 unit of work (the v1 sprint analog). An intent
 // runs a compiled workflow's stages through dynamic phases. Process/runtime
@@ -95,8 +96,10 @@ export interface Intent {
   executionId: string;
   projectId: string;
   // Present on a native intent only: it runs the AI-DLC methodology itself
-  // instead of the platform's stage engine, so it has no workflow, scope,
-  // release or stage plan. A platform intent carries neither field.
+  // instead of the platform's stage engine, so it has no workflow and no
+  // release. Its scope, its current phase and stage, and its plan
+  // (`IntentDetail.plan`) are what its run reports. A platform intent carries
+  // neither field.
   engine?: 'native';
   // The repository that holds AI-DLC's framework files and records.
   primaryRepo?: string;
@@ -962,9 +965,29 @@ export interface IntentFeedbackBatch {
   completedAt: string | null;
 }
 
+/**
+ * The plan of a native intent: the phases and stages its run reported, in
+ * order, and which of them its scope runs. `scopeGrid` has one entry, under
+ * `intent.scope`, or none when the run named no scope. The plan has no
+ * dependencies between stages, so `edges` is empty.
+ */
+export interface IntentPlan {
+  phases: PhaseNode[];
+  scopeGrid: Record<string, Record<string, 'EXECUTE' | 'SKIP'>>;
+  graph: {
+    nodes: { stageId: string; phasePath: string; order: number }[];
+    edges: [];
+  };
+}
+
 // The assembled detail returned by GET /projects/{id}/intents/{intentId}.
 export interface IntentDetail {
   intent: Intent;
+  // On a native intent only: its plan, or null while it has none (before the
+  // first turn that reports progress, after a start over, or when its progress
+  // cannot be read), and then it has no stage rows either. A platform intent
+  // carries no such key: its plan is its compiled workflow.
+  plan?: IntentPlan | null;
   stages: IntentStage[];
   events: IntentActivityEvent[];
   gates: IntentGate[];

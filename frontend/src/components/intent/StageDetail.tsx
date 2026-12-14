@@ -51,7 +51,7 @@ import { useReturnFocus } from '@/components/intent/useReturnFocus';
 import { GATE_NOUN, GATE_VERB } from '@/components/intent/IntentOutcomeCallout';
 import { ageLabel, deriveSensorStatus, getStatus } from '@/lib/statusModel';
 import { describeFailure } from '@/lib/failureReasons';
-import { isNativeIntent } from '@/lib/nativeIntent';
+import { isNativeIntent, stageGatesOf } from '@/lib/nativeIntent';
 import type { IntentArtifact, IntentGate, IntentMetric } from '@/services/intents';
 
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
@@ -320,8 +320,10 @@ export function StageDetail({
   const [expandedArtifactInstance, setExpandedArtifactInstance] = useState<string | null>(null);
   const detailsRequestSeq =
     stageDetailsRequest?.rowKey === stageRowKey(row) ? stageDetailsRequest.seq : undefined;
-  // A native intent has no stage engine to restart or retry a stage with.
+  // A native intent has no stage engine to restart or retry a stage with, and
+  // no workflow that is compiled into its plan.
   const native = isNativeIntent(detail?.intent);
+  const unplannedNote = native ? 'not in the plan of this run' : 'not in the compiled plan';
   const canRewind =
     !native &&
     mayControlStage(row.stageId) &&
@@ -413,7 +415,9 @@ export function StageDetail({
     ? currentArtifacts.length
     : Math.min(currentArtifacts.length, PRIMARY_ARTIFACT_COUNT);
   const hiddenArtifactCount = Math.max(0, currentArtifacts.length - PRIMARY_ARTIFACT_COUNT);
-  const stageGates = instanceId ? gates.filter((g) => g.stageInstanceId === instanceId) : [];
+  // A gate of a native intent names no stage: the stage that waits shows the
+  // open gate of the intent, with the line and the link of every other gate.
+  const stageGates = stageGatesOf(row, detail?.intent, gates);
   // Only an open gate is shown by default, as one line with its action; the
   // answered and withdrawn ones are history, counted under Details.
   const openGates = stageGates.filter((g) => g.status === 'pending');
@@ -490,8 +494,16 @@ export function StageDetail({
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {timing && !durationInHeading && <span>{timing}</span>}
           {attemptRan && <span>Attempt {row.attempt}</span>}
-          {!row.planned && <span className="italic">not in the compiled plan</span>}
+          {!row.planned && <span className="italic">{unplannedNote}</span>}
         </div>
+      )}
+
+      {/* Nothing is recorded for one stage of a native intent: without a gate
+          to link to, the detail says where its output and usage are. */}
+      {native && !nextGate && (
+        <p className="text-xs text-muted-foreground">
+          Output and usage of this run are kept for the run as a whole, not for each stage.
+        </p>
       )}
 
       {failure && (

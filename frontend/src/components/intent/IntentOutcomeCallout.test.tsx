@@ -1530,6 +1530,159 @@ describe('IntentOutcomeCallout — a native intent is not restarted from a stage
   );
 });
 
+// A native intent names a stage once its run reported one: `currentStage` on
+// the intent, and a row for every stage of its plan. The line then places it
+// at that stage as it places a platform intent, and still speaks of no
+// workflow, no restart from a stage and no stage engine that parks a run.
+describe('IntentOutcomeCallout — a native intent that has a stage', () => {
+  // A row as the backend writes it: a state, the time of the write, and no
+  // time of a start or an end.
+  const nativeStage = (stageId: string, state: IntentStage['state'], updatedAt = minutesAgo(3)) =>
+    makeStage({
+      stageId,
+      state,
+      attempt: 0,
+      cli: null,
+      startedAt: null,
+      completedAt: null,
+      updatedAt,
+    });
+  const nativeAt = (
+    over: Partial<Intent>,
+    stages: IntentStage[],
+    rest: Partial<IntentDetail> = {},
+  ) =>
+    makeDetail({
+      intent: makeIntent({
+        engine: 'native',
+        workflowId: null,
+        workflowVersion: null,
+        scope: 'poc',
+        currentPhase: 'construction',
+        currentStage: 'code-generation',
+        createdAt: minutesAgo(90),
+        updatedAt: minutesAgo(3),
+        ...over,
+      }),
+      stages,
+      ...rest,
+    });
+  const done = nativeStage('requirements-analysis', 'SUCCEEDED');
+
+  it('a running intent: "Working on" the stage', () => {
+    renderCallout({
+      detail: nativeAt({ status: 'RUNNING' }, [done, nativeStage('code-generation', 'RUNNING')]),
+    });
+    expect(status()).toHaveTextContent('Working on Code Generation · last activity 3 min ago');
+  });
+
+  it('a failed intent: "Failed at" the stage, with the reason and a Resume', () => {
+    renderCallout({
+      detail: nativeAt(
+        {
+          status: 'FAILED',
+          failureReason: 'native_turn_timeout',
+          failure: { code: 'native_turn_timeout', message: 'native_turn_timeout' },
+        },
+        [done, nativeStage('code-generation', 'FAILED')],
+      ),
+      actions: {
+        restartFromStage: { stageId: 'code-generation', onClick: vi.fn() },
+        startAgain: { onClick: vi.fn() },
+      },
+    });
+    expect(status()).toHaveTextContent(
+      'Failed at Code Generation — The agent did not finish its work within the time allowed.',
+    );
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Restart/ })).toBeNull();
+    expect(status()).not.toHaveTextContent(/workflow/i);
+  });
+
+  it('a failed intent without a failed row: the stage it was at', () => {
+    renderCallout({
+      detail: nativeAt(
+        {
+          status: 'FAILED',
+          failureReason: 'native_turn_timeout',
+          failure: { code: 'native_turn_timeout', message: 'native_turn_timeout' },
+        },
+        // A watchdog ended the intent: the row was left running.
+        [done, nativeStage('code-generation', 'RUNNING')],
+      ),
+    });
+    expect(status()).toHaveTextContent(/^Failed at Code Generation — /);
+  });
+
+  it('a stalled intent: "Stalled at" the stage, counted from the last write of a row', () => {
+    renderCallout({
+      detail: nativeAt({ status: 'RUNNING', updatedAt: minutesAgo(50) }, [
+        nativeStage('requirements-analysis', 'SUCCEEDED', minutesAgo(70)),
+        nativeStage('code-generation', 'RUNNING', minutesAgo(45)),
+      ]),
+    });
+    expect(status()).toHaveAttribute('data-outcome', 'stalled');
+    expect(status()).toHaveTextContent('Stalled at Code Generation — no activity for 45 min');
+  });
+
+  it('a row that was written a moment ago keeps a quiet intent from reading as stalled', () => {
+    renderCallout({
+      detail: nativeAt({ status: 'RUNNING', updatedAt: minutesAgo(50) }, [
+        nativeStage('code-generation', 'RUNNING', minutesAgo(4)),
+      ]),
+    });
+    expect(status()).toHaveAttribute('data-outcome', 'running');
+    expect(status()).toHaveTextContent('Working on Code Generation · last activity 4 min ago');
+  });
+
+  it('a waiting intent whose question is closed: the stage waits, and nothing parks it', () => {
+    renderCallout({
+      detail: nativeAt(
+        { status: 'WAITING' },
+        [done, nativeStage('code-generation', 'WAITING_FOR_HUMAN')],
+        { gates: [makeGate({ stageInstanceId: null, status: 'answered' })] },
+      ),
+      links: { details: '/space/shop/intent/1' },
+    });
+    expect(status()).toHaveTextContent('Waiting at Code Generation — nothing to answer');
+    expect(status()).not.toHaveTextContent(/Parked/);
+    expect(screen.getByRole('link', { name: 'View activity' })).toHaveAttribute(
+      'href',
+      '/space/shop/intent/1',
+    );
+  });
+
+  it('a waiting intent with its question open: the question, as without a stage', () => {
+    renderCallout({
+      detail: nativeAt(
+        { status: 'WAITING', pendingHumanTaskId: 'q-1' },
+        [done, nativeStage('code-generation', 'WAITING_FOR_HUMAN')],
+        { gates: [makeGate({ stageInstanceId: null })] },
+      ),
+      links: { gate: (gate) => `/review/${gate.humanTaskId}` },
+    });
+    expect(status()).toHaveTextContent('Questions need your answers');
+    expect(
+      screen.getByRole('link', { name: 'Answer: Which LLM router should the cart use?' }),
+    ).toHaveAttribute('href', '/review/q-1');
+  });
+
+  it('keeps the words of the stage engine for the same waiting stage of a platform intent', () => {
+    const native = nativeAt(
+      { status: 'WAITING' },
+      [done, nativeStage('code-generation', 'WAITING_FOR_HUMAN')],
+      { gates: [makeGate({ stageInstanceId: null, status: 'answered' })] },
+    );
+    renderCallout({
+      detail: {
+        ...native,
+        intent: makeIntent({ ...native.intent, engine: undefined, workflowId: 'wf-1' }),
+      },
+    });
+    expect(status()).toHaveTextContent('Parked at Code Generation — nothing to answer');
+  });
+});
+
 describe('IntentOutcomeCallout — a reader who cannot answer', () => {
   it('says what is open and offers View instead of Answer', () => {
     renderCallout({

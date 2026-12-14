@@ -368,7 +368,7 @@ describe('timeline events with incomplete historical metadata', () => {
 });
 
 // What a native run records: the events it shares with a platform run, and
-// four of its own. The summaries are the backend's.
+// five of its own. The summaries are the backend's.
 describe('timeline events of a native run', () => {
   const INSTALLED = 'AI-DLC 2.11.5 installed from awslabs/aidlc-workflows at 30d674ed';
   const orchestrator = { actor: 'orchestrator' };
@@ -524,11 +524,58 @@ describe('timeline events of a native run', () => {
     ]);
   });
 
+  const UNREAD = 'The progress of the run could not be read, so its stages are not shown';
+
+  it('says that the progress could not be read as the line itself, as a notice of the run', () => {
+    const unread = describeTimelineEvent(
+      event('v2.native.progressUnread', UNREAD, orchestrator),
+      ctx,
+    );
+    expect(unread).toMatchObject({
+      label: UNREAD,
+      // The summary is the line: it is not said a second time below it.
+      excerpt: null,
+      tone: 'waiting',
+      category: 'run',
+      runLevel: true,
+      groupKey: null,
+    });
+    // Nothing failed, and nobody is asked: it is neither an error nor a question.
+    expect(unread.tone).toBe(
+      describeTimelineEvent(event('v2.pr.skipped', 'No PR for shop: nothing changed'), ctx).tone,
+    );
+  });
+
+  it('keeps unread progress out of the errors and the questions of a run', () => {
+    const groups = buildTimeline(
+      [
+        event('v2.workspace.initialized', 'Workspace prepared', orchestrator),
+        event('v2.native.progressUnread', UNREAD, orchestrator),
+      ],
+      { ...ctx, native: true },
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0].kind).toBe('run');
+    expect(groups[0].entries.map((entry) => entry.label)).toEqual([UNREAD, 'Workspace ready']);
+    expect(filterTimeline(groups, 'errors')).toEqual([]);
+    expect(filterTimeline(groups, 'questions')).toEqual([]);
+  });
+
+  it('does not make an identifier the line of unread progress', () => {
+    const withId = event(
+      'v2.native.progressUnread',
+      'Progress of 3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f could not be read',
+      orchestrator,
+    );
+    expect(describeTimelineEvent(withId, ctx)).toMatchObject({ label: UNREAD, excerpt: null });
+  });
+
   it.each([
     ['v2.native.installed', 'Methodology installed'],
     ['v2.native.attention', 'The run needs attention'],
     ['v2.native.resumed', 'Run resumed'],
     ['v2.native.startedOver', 'Run started over'],
+    ['v2.native.progressUnread', UNREAD],
   ])('%s remains readable without a summary', (type, label) => {
     expect(describeTimelineEvent(event(type, null), ctx)).toMatchObject({ label, excerpt: null });
   });

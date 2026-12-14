@@ -1261,6 +1261,199 @@ describe('IntentContext', () => {
       expect(screen.getByTestId('phase-path')).toHaveTextContent('unknown-phase'),
     );
   });
+  // A native intent has no workflow. Its plan comes with its detail, and the
+  // same code joins it with its stage rows that joins a compiled workflow.
+  describe('the plan of a native intent', () => {
+    const phase = (phaseId: string, path: string) => ({
+      phaseId,
+      name: phaseId.charAt(0).toUpperCase() + phaseId.slice(1),
+      kind: 'phase',
+      path,
+      parentPath: null,
+      order: Number(path),
+    });
+    const plan = (scopeGrid: Record<string, unknown>) => ({
+      phases: [phase('initialization', '01'), phase('inception', '02'), phase('operation', '03')],
+      scopeGrid,
+      graph: {
+        nodes: [
+          { stageId: 'state-init', phasePath: '01', order: 1 },
+          { stageId: 'requirements-analysis', phasePath: '02', order: 2 },
+          { stageId: 'user-stories', phasePath: '02', order: 3 },
+          { stageId: 'deployment', phasePath: '03', order: 4 },
+        ],
+        edges: [],
+      },
+    });
+    const POC = {
+      'state-init': 'EXECUTE',
+      'requirements-analysis': 'EXECUTE',
+      'user-stories': 'SKIP',
+      deployment: 'SKIP',
+    };
+    const stage = (stageId: string, phaseId: string, state: string) => ({
+      stageInstanceId: `si-${stageId}`,
+      stageId,
+      phase: phaseId,
+      state,
+      attempt: 0,
+      startedAt: null,
+      completedAt: null,
+      updatedAt: '2026-01-01T00:00:00Z',
+    });
+    const native = (over: Record<string, unknown> = {}) => ({
+      engine: 'native',
+      workflowId: null,
+      workflowVersion: null,
+      scope: 'Poc',
+      currentPhase: 'inception',
+      currentStage: 'requirements-analysis',
+      ...over,
+    });
+
+    function PlanProbe() {
+      const {
+        stageRows,
+        compiled: joined,
+        workflowPhases,
+        phaseNameOf,
+        currentPhasePath,
+        initializationPhasePaths,
+        stageEdges,
+        detail: loaded,
+      } = useIntent();
+      return (
+        <div>
+          <div data-testid="loaded">{loaded ? 'loaded' : 'loading'}</div>
+          <div data-testid="plan">{joined ? 'plan' : 'no plan'}</div>
+          <div data-testid="planned-rows">
+            {stageRows
+              .map((r) => `${phaseNameOf(r.phase ?? '')}/${r.stageId}:${r.state}:${r.planned}`)
+              .join(',')}
+          </div>
+          <div data-testid="phases">
+            {workflowPhases ? workflowPhases.map((p) => p.path).join(',') : 'null'}
+          </div>
+          <div data-testid="init">{[...initializationPhasePaths].join(',')}</div>
+          <div data-testid="edges">{stageEdges.length}</div>
+          <div data-testid="at">{currentPhasePath ?? 'null'}</div>
+        </div>
+      );
+    }
+
+    it('joins the stages its scope runs with their rows, by the key of the scope as it was reported', async () => {
+      get.mockResolvedValue({
+        ...detail(native()),
+        plan: plan({ Poc: POC }),
+        stages: [
+          stage('state-init', 'initialization', 'SUCCEEDED'),
+          stage('requirements-analysis', 'inception', 'RUNNING'),
+        ],
+      });
+      renderProvider(<PlanProbe />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('planned-rows')).toHaveTextContent(
+          'Initialization/state-init:SUCCEEDED:true,Inception/requirements-analysis:RUNNING:true',
+        ),
+      );
+      expect(screen.getByTestId('phases')).toHaveTextContent('01,02,03');
+      expect(screen.getByTestId('init')).toHaveTextContent('01');
+      expect(screen.getByTestId('at')).toHaveTextContent('02');
+      expect(screen.getByTestId('edges')).toHaveTextContent('0');
+      expect(compiled).not.toHaveBeenCalled();
+      expect(workflowGet).not.toHaveBeenCalled();
+    });
+
+    it('takes every stage of a plan whose run named no scope', async () => {
+      get.mockResolvedValue({
+        ...detail(native({ scope: null })),
+        plan: plan({}),
+        stages: [stage('state-init', 'initialization', 'SUCCEEDED')],
+      });
+      renderProvider(<PlanProbe />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('planned-rows')).toHaveTextContent(
+          [
+            'Initialization/state-init:SUCCEEDED:true',
+            'Inception/requirements-analysis:PENDING:true',
+            'Inception/user-stories:PENDING:true',
+            'Operation/deployment:PENDING:true',
+          ].join(','),
+        ),
+      );
+    });
+
+    it.each([
+      ['is null', { plan: null }],
+      ['is absent', {}],
+    ])(
+      'has no plan, no phases and no rows while its plan %s, and asks for no workflow',
+      async (_name, over) => {
+        get.mockResolvedValue({
+          ...detail(native({ currentPhase: null, currentStage: null })),
+          ...over,
+        });
+        renderProvider(<PlanProbe />);
+
+        await waitFor(() => expect(screen.getByTestId('loaded')).toHaveTextContent('loaded'));
+        expect(screen.getByTestId('plan')).toHaveTextContent('no plan');
+        expect(screen.getByTestId('phases')).toHaveTextContent('null');
+        expect(screen.getByTestId('planned-rows')).toBeEmptyDOMElement();
+        expect(compiled).not.toHaveBeenCalled();
+        expect(workflowGet).not.toHaveBeenCalled();
+      },
+    );
+
+    it('follows the plan and the rows of the next detail, and drops both with a plan that is gone', async () => {
+      get.mockResolvedValue({
+        ...detail(native({ currentPhase: null, currentStage: null })),
+        plan: null,
+      });
+      renderProvider(<PlanProbe />);
+      await waitFor(() => expect(screen.getByTestId('loaded')).toHaveTextContent('loaded'));
+      expect(screen.getByTestId('plan')).toHaveTextContent('no plan');
+
+      get.mockResolvedValue({
+        ...detail(native()),
+        plan: plan({ Poc: POC }),
+        stages: [stage('requirements-analysis', 'inception', 'WAITING_FOR_HUMAN')],
+      });
+      act(() => capturedOnEvent?.({ action: 'agent.stage' }));
+      await waitFor(() =>
+        expect(screen.getByTestId('planned-rows')).toHaveTextContent(
+          'Initialization/state-init:PENDING:true,Inception/requirements-analysis:WAITING_FOR_HUMAN:true',
+        ),
+      );
+
+      // A start over: the new attempt has reported nothing yet.
+      get.mockResolvedValue({
+        ...detail(native({ currentPhase: null, currentStage: null })),
+        plan: null,
+      });
+      act(() => capturedOnEvent?.({ action: 'agent.stage' }));
+      await waitFor(() => expect(screen.getByTestId('plan')).toHaveTextContent('no plan'));
+      expect(screen.getByTestId('planned-rows')).toBeEmptyDOMElement();
+      expect(compiled).not.toHaveBeenCalled();
+    });
+
+    it('does not read a plan off the detail of a platform intent, which compiles its workflow', async () => {
+      get.mockResolvedValue({ ...detail(), plan: plan({ feature: POC }) });
+      compiled.mockResolvedValue({
+        scopeGrid: { feature: { 'stage-a': 'EXECUTE' } },
+        graph: { nodes: [{ stageId: 'stage-a', phasePath: 'p', order: 0 }], edges: [] },
+      });
+      renderProvider(<PlanProbe />);
+
+      await waitFor(() =>
+        expect(screen.getByTestId('planned-rows')).toHaveTextContent('P/stage-a:PENDING:true'),
+      );
+      expect(screen.getByTestId('planned-rows')).not.toHaveTextContent('requirements-analysis');
+      expect(compiled).toHaveBeenCalled();
+    });
+  });
+
   it('pages artifact bodies in after the detail loads', async () => {
     get.mockResolvedValue({ ...detail(), artifacts: [artifact('a'), artifact('b')] });
     artifactContents

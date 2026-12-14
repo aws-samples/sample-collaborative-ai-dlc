@@ -361,12 +361,14 @@ function humanizeType(type: string): string {
 // The events only a native run records. The install of its methodology is the
 // last part of preparing its workspace, a run that stopped for a member waits
 // as a question does, and a run that was resumed or started over works again
-// as a resumed stage does.
+// as a resumed stage does. Progress that could not be read is a notice, as a
+// skipped pull request is: the run goes on, and its pages show no stages.
 const NATIVE_EVENT_TONES: Record<string, TimelineTone> = {
   'v2.native.installed': 'workspace',
   'v2.native.attention': 'waiting',
   'v2.native.resumed': 'running',
   'v2.native.startedOver': 'running',
+  'v2.native.progressUnread': 'waiting',
 };
 
 // A run that a member started again, and the line of its entry when the
@@ -375,6 +377,11 @@ const NATIVE_RUN_AGAIN_LABELS: Record<string, string> = {
   'v2.native.resumed': 'Run resumed',
   'v2.native.startedOver': 'Run started over',
 };
+
+// Why the pages of a native intent show no stages, when the summary cannot be
+// the line.
+const NATIVE_PROGRESS_UNREAD_LABEL =
+  'The progress of the run could not be read, so its stages are not shown';
 
 function releaseTone(type: string): TimelineTone | null {
   if (!RELEASE_EVENT_FAMILIES.some((family) => type.startsWith(family))) return null;
@@ -1045,8 +1052,9 @@ function describeWorkspaceEvent(event: IntentActivityEvent): TimelineContent | n
 
 // What a native run records beside the events it shares with a platform run.
 // The summaries are the backend's: which methodology was installed, at which
-// version and commit, why the run needs a member, and who resumed it or
-// started it over. They are shown as they are, so this names no methodology.
+// version and commit, why the run needs a member, who resumed it or started
+// it over, and that its progress could not be read. They are shown as they
+// are, so this names no methodology.
 function describeNativeEvent(event: IntentActivityEvent): TimelineContent | null {
   const excerpt = boundedExcerpt(event.summary) || null;
   switch (event.type) {
@@ -1062,6 +1070,16 @@ function describeNativeEvent(event: IntentActivityEvent): TimelineContent | null
       const summary = event.summary ?? '';
       return {
         label: isCleanSummary(summary) ? summary : NATIVE_RUN_AGAIN_LABELS[event.type],
+        category: 'run',
+        runLevel: true,
+      };
+    }
+    case 'v2.native.progressUnread': {
+      // The summary is the whole line here too: it says what could not be
+      // read and what the pages leave out for it.
+      const summary = event.summary ?? '';
+      return {
+        label: isCleanSummary(summary) ? summary : NATIVE_PROGRESS_UNREAD_LABEL,
         category: 'run',
         runLevel: true,
       };

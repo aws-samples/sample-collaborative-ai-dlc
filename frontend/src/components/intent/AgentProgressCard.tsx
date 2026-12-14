@@ -7,7 +7,7 @@ import { latestProgressLine } from '@/components/agent-output/AgentOutputTranscr
 import { displayStageName } from '@/lib/displayNames';
 import { isNativeIntent } from '@/lib/nativeIntent';
 import { statusLabel as registryStatusLabel } from '@/lib/statusModel';
-import type { IntentActivityEvent, IntentDetail } from '@/services/intents';
+import type { Intent, IntentActivityEvent, IntentDetail } from '@/services/intents';
 
 // What the engine records while it prepares the workspace of a native intent:
 // the checkout of its repositories, and the install of its methodology.
@@ -24,6 +24,17 @@ function preparingWorkspace(detail: IntentDetail | null): { label: string; line:
     label: registryStatusLabel('intent', 'CREATED'),
     line: detail.events.findLast(isPrepareEvent)?.summary ?? 'Preparing the workspace…',
   };
+}
+
+// The stage instance whose output the card quotes and opens, null for the
+// output of the run. A platform intent prints into the pane of the stage that
+// runs. A native intent prints into one pane whatever stage runs: its stage
+// rows hold no output.
+function outputInstanceOf(
+  intent: Pick<Intent, 'engine'> | undefined,
+  runningRow: { stageInstanceId: string | null } | undefined,
+): string | null {
+  return isNativeIntent(intent) ? null : (runningRow?.stageInstanceId ?? null);
 }
 
 // ---------------------------------------------------------------------------
@@ -79,7 +90,8 @@ export function AgentProgressCard() {
       /^Stage ([\w.-]+)/,
       (_match, stageId: string) => `Stage ${displayStageName(stageId)}`,
     ) ?? null;
-  const bufferKey = runningRow?.stageInstanceId ?? INTENT_OUTPUT_KEY;
+  const outputInstanceId = outputInstanceOf(intent, runningRow);
+  const bufferKey = outputInstanceId ?? INTENT_OUTPUT_KEY;
 
   useTick(isRunning ?? false);
 
@@ -97,7 +109,7 @@ export function AgentProgressCard() {
   const phaseName = runningRow?.phase ? phaseNameOf(runningRow.phase) : null;
   const statusLabel =
     preparing?.label ?? (isWaiting && !activePendingGate ? 'Resuming' : 'Running');
-  // A native run has no stage event to quote. Until its agent prints, its
+  // A native run records no stage event to quote. Until its agent prints, its
   // workspace is being prepared or the agent is starting.
   const statusSummary =
     preparing?.line ??
@@ -155,7 +167,7 @@ export function AgentProgressCard() {
           variant="ghost"
           size="sm"
           className="h-7 shrink-0 text-xs"
-          onClick={() => focusOutput(runningRow?.stageInstanceId ?? null)}
+          onClick={() => focusOutput(outputInstanceId)}
         >
           View live output
         </Button>

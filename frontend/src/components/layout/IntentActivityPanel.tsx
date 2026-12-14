@@ -43,7 +43,12 @@ import {
 } from '@/components/ui/select';
 import { DiscussionsTab } from '@/components/discussion/DiscussionsTab';
 import { DiscussionPanel, useDiscussions } from '@/components/discussion';
-import { INTENT_OUTPUT_KEY, useIntent, type OutputPaneStatus } from '@/contexts/IntentContext';
+import {
+  INTENT_OUTPUT_KEY,
+  useIntent,
+  type IntentStageRow,
+  type OutputPaneStatus,
+} from '@/contexts/IntentContext';
 import { isAgentRunning, isNativeIntent, nativeChoiceText } from '@/lib/nativeIntent';
 import { artifactAccent } from '@/components/intent/artifactAccent';
 import { crossUnitReportForEvent } from '@/components/intent/CrossUnitFindings';
@@ -245,11 +250,18 @@ export function IntentActivityPanel({
 // Agent tab — streamed output per stage instance, following the run by default
 // ---------------------------------------------------------------------------
 
-// A native intent has no stage rows, so no started stage offers the pane of its
-// output, and after a reload nothing would ever load what is stored. The pane
-// is offered while the intent is active, and until one read has shown whether
-// a finished intent left any output. Shown, the pane loads like every other,
-// and a pane that holds output is offered below whatever its intent.
+// The stage rows of a native intent hold no output: everything its agent
+// prints is in the one pane of the run, whatever stage runs. So no row has a
+// pane of its own, and the run is followed in that one pane.
+function rowsWithPane(native: boolean, stageRows: IntentStageRow[]): IntentStageRow[] {
+  return native ? [] : stageRows;
+}
+
+// No started stage offers the pane of a native intent's output then, and after
+// a reload nothing would ever load what is stored. The pane is offered while
+// the intent is active, and until one read has shown whether a finished intent
+// left any output. Shown, the pane loads like every other, and a pane that
+// holds output is offered below whatever its intent.
 function nativePaneOffered(
   intent: Pick<Intent, 'status'> | undefined,
   pane: OutputPaneStatus,
@@ -291,7 +303,8 @@ function AgentTab({
   // is offered for any stage that ran — not just ones with a filled buffer),
   // then any unrecognized buffer keys. Recomputed per render — the panel
   // re-renders on every outputVersion bump anyway, and the maps are tiny.
-  const startedKeys = stageRows
+  const paneRows = rowsWithPane(native, stageRows);
+  const startedKeys = paneRows
     .filter((row) => row.stageInstanceId)
     .map((row) => row.stageInstanceId as string);
   const orderedKeys: string[] = [];
@@ -315,7 +328,7 @@ function AgentTab({
   // never advance to the live one. `findLast` picks the most-advanced running
   // row when a prior stage's terminal transition hasn't landed yet (both
   // briefly read RUNNING).
-  const runningRow = stageRows.findLast((s) => s.state === 'RUNNING' && s.stageInstanceId);
+  const runningRow = paneRows.findLast((s) => s.state === 'RUNNING' && s.stageInstanceId);
   const followKey = runningRow?.stageInstanceId ?? orderedKeys[orderedKeys.length - 1] ?? null;
 
   const displayKey = selectedKey === FOLLOW_KEY ? followKey : selectedKey;

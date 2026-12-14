@@ -25,7 +25,7 @@ import {
 import { Progress } from '@/components/ui/progress';
 import { displayStageName, humanizeSlug } from '@/lib/displayNames';
 import { describeFailure } from '@/lib/failureReasons';
-import { isNativeIntent } from '@/lib/nativeIntent';
+import { isNativeIntent, stageGatesOf } from '@/lib/nativeIntent';
 import { SETTLED_STATES, withInferredFailure } from '@/components/intent/inferredFailure';
 import { TONE_CLASSES, ageLabel, deriveIntentStatus, getStatus } from '@/lib/statusModel';
 import { formatAbsolute } from '@/lib/timeAgo';
@@ -142,13 +142,18 @@ export function IntentStageList() {
   // folding the default keeps it folded until another stage takes its place.
   // A waiting stage with an open question comes before one whose questions
   // were all answered but which is still parked.
+  const intent = detail?.intent;
   const defaultStageKey = useMemo(() => {
+    const withOpenGate = rows.find(
+      (r) =>
+        r.state === 'WAITING_FOR_HUMAN' &&
+        stageGatesOf(r, intent, gates).some((g) => g.status === 'pending'),
+    );
+    if (withOpenGate) return stageRowKey(withOpenGate);
+    // A stage of a native intent records nothing of its own: only the one
+    // that links to the open gate has something to read without a click.
+    if (isNativeIntent(intent)) return null;
     const pick =
-      rows.find(
-        (r) =>
-          r.state === 'WAITING_FOR_HUMAN' &&
-          gates.some((g) => g.status === 'pending' && g.stageInstanceId === r.stageInstanceId),
-      ) ??
       rows.find((r) => r.state === 'WAITING_FOR_HUMAN') ??
       rows.find((r) => r.state === 'FAILED') ??
       rows.find((r) => r.state === 'RUNNING') ??
@@ -156,7 +161,7 @@ export function IntentStageList() {
         ? rows.find((r) => r.stageId === currentStage && !SETTLED_STATES.has(r.state))
         : undefined);
     return pick ? stageRowKey(pick) : null;
-  }, [currentStage, gates, rows, stalledSince]);
+  }, [currentStage, gates, intent, rows, stalledSince]);
   const [foldedDefault, setFoldedDefault] = useState<string | null>(null);
   const openStageKey =
     selectedStageId ?? (defaultStageKey !== foldedDefault ? defaultStageKey : null);

@@ -37,7 +37,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { IntentNotFoundState } from '@/components/intent/IntentNotFoundState';
 import { NativeFailureDetails } from '@/components/intent/NativeFailureDetails';
-import { isNativeIntent } from '@/lib/nativeIntent';
+import { isNativeIntent, showsStageViews } from '@/lib/nativeIntent';
 import { Skeleton } from '@/components/ui/skeleton';
 
 // Display-only rewrite of `prompt`: the Overview announces the decision, the
@@ -338,11 +338,13 @@ function IntentOverview() {
   }
 
   const intent = detail.intent;
-  // A native intent has no workflow and, until its stages are synced, no stage
-  // rows: the views of stages are left out, and so is the action that looks
-  // for a delivery it does not make yet. It has no workflow to replay either:
-  // where a platform intent is restarted, its run is resumed.
+  // A native intent has no workflow. Its plan and its stage rows are what its
+  // run reported: without a plan the views of stages are left out, and nothing
+  // waits for one. The action that looks for a delivery it does not make yet
+  // is left out too, and where a platform intent is restarted, its run is
+  // resumed.
   const native = isNativeIntent(intent);
+  const stageViews = showsStageViews(detail);
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
   const mayStartAgain = startAgainAvailable(intent, derived.stalled, Boolean(failedStage));
   const viewOnlyReason = readOnly ? VIEW_ONLY_REASON : undefined;
@@ -486,11 +488,12 @@ function IntentOverview() {
           actions={outcomeActions}
         />
 
-        {/* The stage list holds the recorded reason of a failed stage. A native
-            intent has no stage list, so its reason goes below the line above. */}
+        {/* The stage list holds the recorded reason of a failed stage. A stage
+            of a native intent records none, so its reason goes below the line
+            above. */}
         <NativeFailureDetails intent={intent} />
 
-        {!native && (
+        {stageViews && (
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-sm">Execution progress</CardTitle>
@@ -512,7 +515,7 @@ function IntentOverview() {
                 metrics={totals}
                 cost={cost}
                 wallTime={wallTime}
-                stagesRun={native ? undefined : stagesRun}
+                stagesRun={stageViews ? stagesRun : undefined}
                 stageTokens={stageTokens}
                 incomplete={detail.metrics.some((metric) => metric.incomplete)}
                 compact

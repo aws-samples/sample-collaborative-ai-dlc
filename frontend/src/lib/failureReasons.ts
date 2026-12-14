@@ -58,14 +58,15 @@ export const FAILURE_SENTENCES: Record<string, string> = {
   orchestrator_error: GENERIC_FAILURE_SENTENCE,
 };
 
-// A native intent runs without stages, so its failures name none. Its reasons
-// come from preparing the workspace (lambda/agentcore/commands/native-prepare.js,
-// native-install.js), from a run of the agent (commands/native-turn.js,
-// native-turn.js) and from the loop of the orchestrator around the two. This
-// table is read first for a native intent, and only for one: a reason it shares
-// with a platform stage keeps its sentence above for a platform intent, and a
-// shared reason that is not listed here already reads without a stage. The
-// sentences name no file, state or command of a methodology.
+// A native intent runs without the stage engine, so its failures name no
+// stage. Its reasons come from preparing the workspace
+// (lambda/agentcore/commands/native-prepare.js, native-install.js), from a run
+// of the agent (commands/native-turn.js, native-turn.js) and from the loop of
+// the orchestrator around the two. This table is read first for a native
+// intent, and only for one: a reason it shares with a platform stage keeps its
+// sentence above for a platform intent, and a shared reason that is not listed
+// here already reads without a stage. The sentences name no file, state or
+// command of a methodology.
 export const NATIVE_FAILURE_SENTENCES: Record<string, string> = {
   // Preparing the workspace
   native_identifier_invalid: 'The identifiers of this intent cannot be used for a workspace.',

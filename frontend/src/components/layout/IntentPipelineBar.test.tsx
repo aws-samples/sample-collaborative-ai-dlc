@@ -479,6 +479,87 @@ describe('IntentPhaseBreadcrumb', () => {
   });
 });
 
+// A native intent has no workflow. Its bar shows the phases of the plan its
+// run reported, once it has one, and nothing stands in for a plan before.
+describe('IntentPhaseBreadcrumb for a native intent', () => {
+  const nativeContext = (over: Record<string, unknown> = {}) => ({
+    ...readyContext,
+    detail: {
+      ...readyContext.detail,
+      intent: {
+        status: 'RUNNING',
+        engine: 'native',
+        scope: 'poc',
+        composedGrid: null,
+        skipStageIds: null,
+      },
+      plan: {},
+      stages: [],
+    },
+    compiled: {
+      scopeGrid: {
+        poc: { requirements: 'EXECUTE', design: 'SKIP', build: 'EXECUTE', release: 'EXECUTE' },
+      },
+      graph: readyContext.compiled.graph,
+    },
+    stageRows: [
+      row('requirements', 'SUCCEEDED'),
+      row('build', 'RUNNING'),
+      row('release', 'PENDING'),
+    ],
+    ...over,
+  });
+
+  it('shows nothing while it has no plan, also no placeholder for one', () => {
+    const context = nativeContext({ compiled: null, workflowPhases: null, stageRows: [] });
+    mockUseIntent.mockReturnValue({ ...context, detail: { ...context.detail, plan: null } });
+
+    const { container } = render(<IntentPhaseBreadcrumb />);
+
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('still holds the place of the bar of a platform intent whose workflow has not answered', () => {
+    mockUseIntent.mockReturnValue({ ...readyContext, compiled: null, workflowPhases: null });
+
+    render(<IntentPhaseBreadcrumb />);
+
+    expect(screen.getByTestId('intent-phase-breadcrumb-placeholder')).toBeInTheDocument();
+  });
+
+  it('shows the phases of its plan, counts what its scope leaves out, and names no workflow', async () => {
+    const user = userEvent.setup();
+    mockUseIntent.mockReturnValue(nativeContext());
+
+    render(<IntentPhaseBreadcrumb />);
+
+    const inception = screen.getByRole('button', { name: /Inception/ });
+    expect(inception).toHaveTextContent('1 of 1 stage done');
+    await user.click(inception);
+    expect(screen.getByText('1 stage is outside this selection.')).toBeVisible();
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByRole('button', { name: /Operation/ }));
+    const popover = within(screen.getByRole('dialog'));
+    expect(popover.getByText('All stages of this phase are selected.')).toBeVisible();
+    expect(popover.queryByText(/workflow/i)).toBeNull();
+  });
+
+  it('keeps the words of a workflow for the same phase of a platform intent', async () => {
+    const user = userEvent.setup();
+    const native = nativeContext();
+    mockUseIntent.mockReturnValue({
+      ...native,
+      detail: { ...native.detail, intent: { ...native.detail.intent, engine: undefined } },
+    });
+
+    render(<IntentPhaseBreadcrumb />);
+
+    await user.click(screen.getByRole('button', { name: /Operation/ }));
+    expect(screen.getByText('All workflow stages in this phase are selected.')).toBeVisible();
+  });
+});
+
 describe('detectSection', () => {
   it('maps intent routes', () => {
     expect(detectSection('/space/p/intent/i')).toBe('work');

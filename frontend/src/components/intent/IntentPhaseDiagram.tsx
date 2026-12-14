@@ -20,6 +20,7 @@ import {
 import { stageRowKey, useIntent, type IntentStageRow } from '@/contexts/IntentContext';
 import { displayStageName } from '@/lib/displayNames';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import { getStatus } from '@/lib/statusModel';
 import {
   EDGE_STYLES,
@@ -114,6 +115,8 @@ export interface StageDependenciesSheetProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   triggerLabel?: string;
+  /** The heading of the sheet. */
+  title?: string;
   className?: string;
   /** Individual statuses currently visible in the unit chooser. */
   unitStates?: StageState[];
@@ -130,6 +133,7 @@ export function StageDependenciesSheet({
   open: openProp,
   onOpenChange,
   triggerLabel = 'View stage dependencies',
+  title = 'Stage dependencies',
   className,
   unitStates,
   edgeKinds,
@@ -195,7 +199,7 @@ export function StageDependenciesSheet({
       </SheetTrigger>
       <SheetContent side="bottom" className="flex max-h-[85vh] flex-col gap-4 overflow-hidden">
         <SheetHeader className="pr-8 text-left">
-          <SheetTitle>Stage dependencies</SheetTitle>
+          <SheetTitle>{title}</SheetTitle>
           <SheetDescription>{summary || 'No stages resolved yet.'}</SheetDescription>
         </SheetHeader>
         {(legendStates.length > 0 || (edgeKinds?.length ?? 0) > 0) && (
@@ -296,6 +300,15 @@ export function IntentStageDependencies({ className }: { className?: string }) {
     openStageDetails,
   } = useIntent();
   const [open, setOpen] = useState(false);
+  // The plan of a native intent has no dependencies between its stages: its
+  // sheet shows the stages of the run by phase, and says so.
+  const words = isNativeIntent(detail?.intent)
+    ? { trigger: 'View stages by phase', title: 'Stages by phase', loading: 'Loading stages…' }
+    : {
+        trigger: 'View stage dependencies',
+        title: 'Stage dependencies',
+        loading: 'Loading dependencies…',
+      };
   // A fan-out stage is one node for every unit lane: clicking it asks which
   // unit to open instead of guessing, since the lanes can differ (one failed).
   const [choiceStageId, setChoiceStageId] = useState<string | null>(null);
@@ -396,6 +409,8 @@ export function IntentStageDependencies({ className }: { className?: string }) {
       key={intentId}
       open={open}
       onOpenChange={changeOpen}
+      triggerLabel={words.trigger}
+      title={words.title}
       className={className}
       unitStates={choiceRows.map((row) => row.state)}
       edgeKinds={edgeKinds}
@@ -436,7 +451,7 @@ export function IntentStageDependencies({ className }: { className?: string }) {
         <Suspense
           fallback={
             <p role="status" className="text-sm text-muted-foreground">
-              Loading dependencies…
+              {words.loading}
             </p>
           }
         >

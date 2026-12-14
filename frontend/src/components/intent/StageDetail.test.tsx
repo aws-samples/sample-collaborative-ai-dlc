@@ -388,6 +388,128 @@ describe('StageDetail', () => {
     });
   });
 
+  // Nothing is recorded for one stage of a native intent: no output, no usage,
+  // no document, no check and no gate of its own. Its detail shows the open
+  // question of the intent while it waits, and says where the rest is.
+  describe('a stage of a native intent', () => {
+    const SENTENCE =
+      'Output and usage of this run are kept for the run as a whole, not for each stage.';
+    const nativeRow = {
+      ...row,
+      stageId: 'requirements-analysis',
+      stageInstanceId: 'si-0000000000000001',
+      attempt: 0,
+      state: 'SUCCEEDED' as const,
+    };
+    // A gate of a native intent names no stage.
+    const question = (status: string) => ({
+      humanTaskId: 'q-1',
+      stageInstanceId: null,
+      kind: 'question',
+      status,
+      prompt: null,
+      options: null,
+    });
+    const native = (status: string) => ({ intent: { status, engine: 'native' }, metrics: [] });
+    const renderStage = (over: Record<string, unknown> = {}) =>
+      render(
+        <MemoryRouter>
+          <StageDetail row={{ ...nativeRow, ...over }} />
+        </MemoryRouter>,
+      );
+
+    it.each(['SUCCEEDED', 'RUNNING', 'PENDING', 'FAILED', 'SKIPPED'] as const)(
+      'says where output and usage are for a stage that is %s, and shows nothing else',
+      (state) => {
+        g.intentDetail = native('FAILED');
+        const { container } = renderStage({ state });
+
+        expect(container).toHaveTextContent(new RegExp(`^${SENTENCE}$`));
+        expect(screen.queryByRole('button')).toBeNull();
+        expect(screen.queryByRole('link')).toBeNull();
+      },
+    );
+
+    it('shows the open question of the intent on the stage that waits, in the place of the sentence', () => {
+      g.intentDetail = native('WAITING');
+      g.stageGates = [question('answered'), { ...question('pending'), humanTaskId: 'q-2' }];
+      renderStage({ state: 'WAITING_FOR_HUMAN' });
+
+      expect(screen.getByText('1 question waiting for you')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Answer' })).toHaveAttribute(
+        'href',
+        '/space/p1/intent/i1/review/q-2',
+      );
+      expect(screen.queryByText(SENTENCE)).toBeNull();
+      // The answered question is not counted as an earlier one of this stage.
+      expect(screen.queryByRole('button', { name: /^Details/ })).toBeNull();
+    });
+
+    it('reads neutrally, with View, for a reader who may not answer that question', () => {
+      g.gateDecide = false;
+      g.intentDetail = native('WAITING');
+      g.stageGates = [question('pending')];
+      renderStage({ state: 'WAITING_FOR_HUMAN' });
+
+      expect(screen.getByText('1 question waiting for an answer')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'View' })).toHaveAttribute(
+        'href',
+        '/space/p1/intent/i1/review/q-1',
+      );
+      expect(screen.queryByRole('link', { name: 'Answer' })).toBeNull();
+    });
+
+    it.each(['superseded', 'answered'])(
+      'shows no line on a stage that still waits once the question is %s',
+      (status) => {
+        g.intentDetail = native('CANCELLED');
+        g.stageGates = [question(status)];
+        renderStage({ state: 'WAITING_FOR_HUMAN' });
+
+        expect(screen.queryByText(/waiting for/)).toBeNull();
+        expect(screen.queryByRole('link')).toBeNull();
+        expect(screen.getByText(SENTENCE)).toBeInTheDocument();
+      },
+    );
+
+    it.each(['RUNNING', 'SUCCEEDED', 'FAILED', 'PENDING'] as const)(
+      'shows the open question on no stage that is %s',
+      (state) => {
+        g.intentDetail = native('WAITING');
+        g.stageGates = [question('pending')];
+        renderStage({ state });
+
+        expect(screen.queryByText(/waiting for/)).toBeNull();
+        expect(screen.queryByRole('link')).toBeNull();
+      },
+    );
+
+    it('says of a row outside the plan that it is not in the plan of the run', () => {
+      g.intentDetail = native('RUNNING');
+      renderStage({ planned: false });
+
+      expect(screen.getByText('not in the plan of this run')).toBeInTheDocument();
+      expect(screen.queryByText(/compiled/)).toBeNull();
+    });
+
+    it('keeps the words of a compiled plan, and no such sentence, for a platform stage', () => {
+      g.intentDetail = { intent: { status: 'RUNNING' }, metrics: [] };
+      renderStage({ planned: false });
+
+      expect(screen.getByText('not in the compiled plan')).toBeInTheDocument();
+      expect(screen.queryByText(SENTENCE)).toBeNull();
+    });
+
+    it('shows a question that names no stage on no stage of a platform intent', () => {
+      g.intentDetail = { intent: { status: 'WAITING' }, metrics: [] };
+      g.stageGates = [question('pending')];
+      renderStage({ state: 'WAITING_FOR_HUMAN' });
+
+      expect(screen.queryByText(/waiting for you/)).toBeNull();
+      expect(screen.queryByRole('link', { name: 'Answer' })).toBeNull();
+    });
+  });
+
   // Gates read as a status, away from the action row.
   // A stage with four gates used to show four pills ("Question · Answered"
   // twice, "Question · Withdrawn", "Question · Waiting for answer") beside a
