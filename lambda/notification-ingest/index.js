@@ -6,7 +6,9 @@
 //
 // One invocation is one message. An invocation that fails is run again by
 // Lambda, and a message that keeps failing ends in the dead-letter queue.
-// Handling a message again is safe.
+// Handling a message again is safe, also by hand with an event of that queue:
+// the writer gets the time of the event with the message, and writes a
+// message that is handled late without its excerpt.
 //
 // No log line holds the text of a notification, an excerpt or a name: a
 // failure is logged with the ID of the event, an error code, an operation and
@@ -19,11 +21,11 @@ import { createNotificationIngest } from '../shared/notification-ingest.js';
 const logger = new Logger({ persistentKeys: { component: 'notification-ingest' } });
 
 let sharedIngest;
-const defaultIngest = (message) => {
+const defaultIngest = (message, options) => {
   sharedIngest ??= createNotificationIngest({
     ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
   });
-  return sharedIngest.ingest(message);
+  return sharedIngest.ingest(message, options);
 };
 
 // The error of a library names a field and a reason, or an operation; its
@@ -42,13 +44,15 @@ const failureFields = (error) => ({
 // `ingest` writes the records of one message; by default the writer on the
 // tables the environment names, created with the first message. The returned
 // function handles one event of the bus and rejects when its message was not
-// written, so Lambda runs the invocation again.
+// written, so Lambda runs the invocation again. `time` of the event is when
+// the bus took the message from its producer; an event that names no time
+// gives none, which the writer takes for late.
 export const createNotificationIngestHandler =
   ({ ingest = defaultIngest, logger: log }) =>
   async (event) => {
     let failure;
     try {
-      await ingest(event?.detail);
+      await ingest(event?.detail, { publishedAt: Date.parse(event?.time) });
       return;
     } catch (error) {
       failure = error;

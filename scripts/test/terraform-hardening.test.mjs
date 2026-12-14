@@ -5,11 +5,13 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
+  MESSAGE_GUARD_PENDING_SECONDS,
   NOTIFICATION_REDACTION_REPEAT_SECONDS,
   PENDING_NOTIFICATION_ATTRIBUTE,
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
   PENDING_NOTIFICATIONS_INDEX,
 } from '../../lambda/discussions/constants.js';
+import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
 import {
   NOTIFICATION_REQUEST_DETAIL_TYPE,
   NOTIFICATION_REQUEST_SOURCE,
@@ -269,15 +271,25 @@ test('the rule of the notification writer matches the event the publisher sends,
     'a deployment must not be able to give the outbound events the source of the requests',
   );
 
-  // The discussions function repeats the requests of a redaction after the
-  // longest time an earlier request can be on its way to the writer.
+  // Three times that depend on each other. The bus and the function try a
+  // request for no longer than the writer stores it with its excerpt, so no
+  // request loses its text on the way. And the discussions function repeats
+  // the requests of a redaction later than that, so a request the writer
+  // stores with its excerpt is corrected afterwards. The room in between is
+  // for a request that is published after the redaction began, by a run that
+  // read the message before: a run of that function ends within the pending
+  // window of its message guard.
   const seconds = [
     'notification_ingest_delivery_seconds',
     'notification_ingest_retry_seconds',
     'notification_ingest_timeout_seconds',
   ].map((name) => Number(local(name)));
   assert.ok(seconds.every((value) => Number.isInteger(value) && value > 0));
-  assert.ok(seconds.reduce((sum, value) => sum + value) < NOTIFICATION_REDACTION_REPEAT_SECONDS);
+  assert.ok(seconds.reduce((sum, value) => sum + value) <= NOTIFICATION_MESSAGE_FRESH_SECONDS);
+  assert.ok(
+    NOTIFICATION_MESSAGE_FRESH_SECONDS + MESSAGE_GUARD_PENDING_SECONDS <=
+      NOTIFICATION_REDACTION_REPEAT_SECONDS,
+  );
 });
 
 test('Neptune and production S3 resources resist accidental deletion', () => {

@@ -6,7 +6,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { DeleteCommand } from '@aws-sdk/lib-dynamodb';
-import { NOTIFICATION_INGEST_FAILURE, createNotificationIngest } from '../notification-ingest.js';
+import {
+  NOTIFICATION_INGEST_FAILURE,
+  NOTIFICATION_MESSAGE_FRESH_SECONDS,
+  createNotificationIngest,
+} from '../notification-ingest.js';
 import { NOTIFICATION_REPLACE_DISPLAY } from '../notification-message.js';
 import { createNotificationPublisher } from '../notification-publisher.js';
 import { createNotificationTypeRegistry } from '../notification-registry.js';
@@ -70,7 +74,8 @@ beforeEach(async () => {
 const person = () => `sub-${randomUUID()}`;
 
 // `fails(name, command)` decides for each request of the writer whether it
-// fails instead of being sent.
+// fails instead of being sent. A message is handled at the time it was
+// published unless a test says when that was.
 const setup = ({ fails = () => false } = {}) => {
   const time = { now: T0 };
   const clock = () => time.now;
@@ -82,13 +87,14 @@ const setup = ({ fails = () => false } = {}) => {
           )
         : ddb.send(command),
   };
-  const { ingest } = createNotificationIngest({
+  const writer = createNotificationIngest({
     ddb: client,
     storeTableName,
     settingsTableName,
     types,
     clock,
   });
+  const ingest = (message, options = { publishedAt: time.now }) => writer.ingest(message, options);
   const settings = createNotificationSettings({ ddb, tableName: settingsTableName, types, clock });
   const store = createNotificationStore({ ddb, tableName: storeTableName, clock });
   return { time, ingest, settings, store };
@@ -286,6 +292,101 @@ const replacementOf = ({ eventType, sourceEventId }, fields) => ({
   sourceEventId,
   display: { authorName: 'Ada Lovelace' },
   ...fields,
+});
+
+describe('a message that is handled late', () => {
+  const FRESH_MS = NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
+
+  it('is written with its excerpt up to 16 minutes after it was published, and without it from then on', async () => {
+    const { ingest, store, time } = setup();
+    const [intime, late] = [person(), person()];
+    const published = request({ recipients: [intime] });
+    const replayed = request({ recipients: [late] });
+    const [first, second] = await messagesOf(published, replayed);
+    time.now = T0 + FRESH_MS;
+
+    expect(await ingest(first, { publishedAt: T0 })).toEqual({ recipients: 1, written: 1 });
+    expect(await ingest(second, { publishedAt: T0 - 1 })).toEqual({ recipients: 1, written: 1 });
+
+    expect((await recordOf(store, intime, published)).display).toEqual(published.display);
+    // The notification is there, with everything but the text of its source.
+    expect(await recordOf(store, late, replayed)).toMatchObject({
+      eventType: 'test.once',
+      projectId: 'space-1',
+      intentId: 'intent-1',
+      target: replayed.target,
+      display: { authorName: 'Ada Lovelace' },
+      createdAt: time.now,
+    });
+    expect(await store.countUnreadNotifications({ recipientKey: personalRecipientKey(late) })).toBe(
+      1,
+    );
+  });
+
+  it('does not bring back the text of a message that was redacted while it waited in the dead-letter queue', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    const mention = request({ recipients: [me] });
+    const [withText, replacement] = await messagesOf(mention, {
+      eventType: 'test.once',
+      sourceEventId: mention.sourceEventId,
+      action: NOTIFICATION_REPLACE_DISPLAY,
+      display: { authorName: 'Ada Lovelace' },
+      recipients: [me],
+    });
+    // The writer was down: the request was given up, and both replacements of
+    // the redaction found no record to change.
+    expect(await ingest(replacement)).toEqual({ recipients: 1, replaced: 0 });
+    time.now = T0 + 60 * 60_000;
+    expect(await ingest(replacement)).toEqual({ recipients: 1, replaced: 0 });
+
+    // An operator invokes the function with the event of the queue.
+    await ingest(withText, { publishedAt: T0 });
+
+    expect((await recordOf(store, me, mention)).display).toEqual({ authorName: 'Ada Lovelace' });
+  });
+
+  it('is written without its excerpt as the latest occurrence too, and with no display content when the excerpt was all of it', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    const reply = request({
+      eventType: 'test.latest',
+      recipients: [me],
+      occurredAt: T0,
+      occurrenceId: 'm-1',
+    });
+    const bare = request({ recipients: [me], display: { excerpt: 'Only the text' } });
+    const [replyMessage, bareMessage] = await messagesOf(reply, bare);
+    time.now = T0 + FRESH_MS + 1;
+
+    await ingest(replyMessage, { publishedAt: T0 });
+    await ingest(bareMessage, { publishedAt: T0 });
+
+    expect((await recordOf(store, me, reply)).display).toEqual({ authorName: 'Ada Lovelace' });
+    expect((await recordOf(store, me, bare)).display).toBeUndefined();
+  });
+
+  it.each([
+    ['no time', {}],
+    ['no options', undefined],
+    ['a time that is none', { publishedAt: Number.NaN }],
+  ])('counts a message with %s as late', async (_case, options) => {
+    const { store } = setup();
+    const { ingest } = createNotificationIngest({
+      ddb,
+      storeTableName,
+      settingsTableName,
+      types,
+      clock: () => T0,
+    });
+    const me = person();
+    const published = request({ recipients: [me] });
+    const [message] = await messagesOf(published);
+
+    await (options === undefined ? ingest(message) : ingest(message, options));
+
+    expect((await recordOf(store, me, published)).display).toEqual({ authorName: 'Ada Lovelace' });
+  });
 });
 
 describe('ingesting a display replacement', () => {

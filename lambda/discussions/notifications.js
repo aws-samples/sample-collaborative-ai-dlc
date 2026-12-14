@@ -42,7 +42,9 @@
 // redaction, with the text, can still be on its way to the writer. The marker
 // therefore stays until the requests of the redaction were published once
 // more, at least NOTIFICATION_REDACTION_REPEAT_SECONDS after the redaction:
-// by then, a request from before it was written or was given up.
+// by then, a request from before it was written or was given up. A request
+// that was given up and is handled again later is written without its
+// excerpt (lambda/shared/notification-ingest.js).
 //
 // Removal. The records a member has of a space are deleted when the member is
 // removed from it. The members route does that, not this module

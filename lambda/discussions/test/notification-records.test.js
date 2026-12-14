@@ -35,7 +35,10 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { createEngineGraphOps } from '../../shared/engine-graph-ops.js';
-import { createNotificationIngest } from '../../shared/notification-ingest.js';
+import {
+  NOTIFICATION_MESSAGE_FRESH_SECONDS,
+  createNotificationIngest,
+} from '../../shared/notification-ingest.js';
 import {
   NOTIFICATION_REQUEST_DETAIL_TYPE,
   NOTIFICATION_REQUEST_SOURCE,
@@ -104,7 +107,8 @@ let run = 0;
 // The event bus of the tests. `busDown` fails every send of notification
 // requests; `busRefuses` decides for each message whether the bus reports it
 // as not taken. A message the bus takes is handed to the writer at once, as
-// the rule of the bus does. `busMessages` holds the messages the bus took
+// the rule of the bus does, with the time the bus took it. `busMessages` holds
+// the messages the bus took
 // within a test, and `writerFailures` what the writer rejected; no test
 // expects one. The integration events of the service go to the same client
 // with another source; the bus takes them and hands them to nobody.
@@ -135,7 +139,7 @@ const takeOnBus = async ({ Entries }) => {
     taken.push({ EventId: `event-${busMessages.length}` });
     busMessages.push(message);
     try {
-      await writer.ingest(message);
+      await writer.ingest(message, { publishedAt: Date.now() });
     } catch (error) {
       writerFailures.push(error);
     }
@@ -501,6 +505,17 @@ const recordsOf = async (userId) =>
       }),
     )
   ).Items;
+
+// Removes the records of these people: as if the writer had not written them.
+const forgetRecordsOf = async (...userIds) => {
+  for (const userId of userIds) {
+    for (const { recipientKey, notificationId } of await recordsOf(userId)) {
+      await tableDdb.send(
+        new DeleteCommand({ TableName: NOTIFICATION_TABLE, Key: { recipientKey, notificationId } }),
+      );
+    }
+  }
+};
 
 const mentionsOf = async (userId) =>
   (await recordsOf(userId)).filter((record) => record.eventType === 'discussion.mention');
@@ -1275,19 +1290,10 @@ describe('records of a message that is redacted', () => {
     // The bus took the requests of the post, and the writer has not written
     // the records of these two people when the message is redacted.
     const early = [...busMessages];
-    for (const userId of [member, viewer]) {
-      for (const { recipientKey, notificationId } of await recordsOf(userId)) {
-        await tableDdb.send(
-          new DeleteCommand({
-            TableName: NOTIFICATION_TABLE,
-            Key: { recipientKey, notificationId },
-          }),
-        );
-      }
-    }
+    await forgetRecordsOf(member, viewer);
 
     expect((await redact(space, discussionId, 'dm-late-request')).statusCode).toBe(200);
-    for (const message of early) await writer.ingest(message);
+    for (const message of early) await writer.ingest(message, { publishedAt: Date.now() });
     expect((await mentionsOf(member))[0].display.excerpt).toBe(SECRET);
     expect((await replyOf(viewer)).display.excerpt).toBe(SECRET);
 
@@ -1309,6 +1315,33 @@ describe('records of a message that is redacted', () => {
     expect((await replyOf(viewer)).display).toEqual(display);
     expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
     expect(await markers()).toEqual([]);
+  });
+
+  it('does not bring the text back when a request from before the redaction was given up and is handled after the last replacement', async () => {
+    const space = await seedSpace();
+    const { member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    const body = { id: 'dm-dead-letter', content: SECRET, mentions: [member] };
+    expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
+    // The writer gave the requests of the post up: they are in the
+    // dead-letter queue, and these two people have no record.
+    const givenUp = [...busMessages];
+    await forgetRecordsOf(member, viewer);
+
+    expect((await redact(space, discussionId, 'dm-dead-letter')).statusCode).toBe(200);
+    await makeRedactionRepeatDue();
+    expect(await recover()).toEqual({ ok: true });
+    expect(await markers()).toEqual([]);
+
+    // The function is invoked with the events of the queue, which are older
+    // by then than the writer stores a request with its excerpt.
+    const publishedAt = Date.now() - (NOTIFICATION_MESSAGE_FRESH_SECONDS + 1) * 1000;
+    for (const message of givenUp) await writer.ingest(message, { publishedAt });
+
+    const display = { authorName: 'Ada Author' };
+    expect((await mentionsOf(member))[0].display).toEqual(display);
+    expect((await replyOf(viewer)).display).toEqual(display);
+    expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
   });
 
   it('answers the redaction when the bus does not take the requests, and takes the text out by the recovery pass', async () => {

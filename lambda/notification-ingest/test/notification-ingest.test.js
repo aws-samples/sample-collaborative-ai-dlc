@@ -11,12 +11,15 @@ import {
 import { notificationStorageFailure } from '../../shared/notification-store-record.js';
 import { createNotificationIngestHandler } from '../index.js';
 
-// An event as the rule of the bus hands it to the function.
+// An event as the rule of the bus hands it to the function. `time` is when
+// the bus took it from its producer.
+const PUBLISHED = '2026-12-14T09:30:00Z';
 const busEvent = (id, detail) => ({
   version: '0',
   id,
   'detail-type': 'notification.requested',
   source: 'collaborative-ai-dlc.internal',
+  time: PUBLISHED,
   detail,
 });
 
@@ -35,17 +38,29 @@ const rejectionOf = async (promise) => {
 };
 
 describe('the writer on an event of the bus', () => {
-  it('hands the detail of the event to the writer', async () => {
-    const messages = [];
-    const { handle, logger } = setup(async (message) => {
-      messages.push(message);
-    });
+  it('hands the detail of the event to the writer, with the time the event was published', async () => {
+    const ingest = vi.fn(async () => {});
+    const { handle, logger } = setup(ingest);
     const detail = { version: 1, eventType: 'test.once', recipients: ['sub-grace'] };
 
     await handle(busEvent('event-1', detail));
 
-    expect(messages).toEqual([detail]);
+    expect(ingest.mock.calls).toEqual([[detail, { publishedAt: Date.parse(PUBLISHED) }]]);
     expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('gives the writer no time for an event that names none, which the writer takes for late', async () => {
+    const ingest = vi.fn(async () => {});
+    const { handle } = setup(ingest);
+    const { time: _, ...event } = busEvent('event-1', { version: 1 });
+
+    await handle(event);
+    await handle({ ...event, time: 'yesterday' });
+
+    expect(ingest.mock.calls.map(([, options]) => options)).toEqual([
+      { publishedAt: Number.NaN },
+      { publishedAt: Number.NaN },
+    ]);
   });
 
   it('fails the invocation when the message was not written, so that it is run again', async () => {

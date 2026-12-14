@@ -20,6 +20,16 @@
 // only, and a display replacement gives the same content again. A message is
 // therefore either handled completely, or it fails and is handled again.
 //
+// A message that is handled late is written without its excerpt. The excerpt
+// quotes the source of the notification, and that text can be purged there
+// while the message is on its way (a discussion message that is redacted). A
+// producer publishes its display replacement once more, later than
+// NOTIFICATION_MESSAGE_FRESH_SECONDS after the purge, so a message that is
+// handled within that time of its publication is corrected afterwards. An
+// older one would bring the text back for good: it is one that was given up
+// and is handled again by hand, from the dead-letter queue. Its recipients
+// get the notification and not the text.
+//
 // This is a library and writes no log line. lambda/notification-ingest runs
 // it on the events of the bus.
 import {
@@ -34,6 +44,15 @@ import { createNotificationStore } from './notification-store.js';
 import { notificationValidationError } from './notification-store-record.js';
 
 export const NOTIFICATION_INGEST_FAILURE = 'NOTIFICATION_INGEST_FAILURE';
+
+// How long after it was published a message is written with its excerpt. The
+// bus and the function try a message for less than this time
+// (terraform/modules/api/lambda/notification-ingest.tf), so nothing they
+// hand over is older. A producer whose text can be purged repeats its display
+// replacement after a longer time (NOTIFICATION_REDACTION_REPEAT_SECONDS of
+// lambda/discussions). scripts/test/terraform-hardening.test.mjs compares
+// the three.
+export const NOTIFICATION_MESSAGE_FRESH_SECONDS = 960;
 
 // The number of record writes of one message that are in flight at one time.
 const WRITE_CONCURRENCY = 25;
@@ -50,6 +69,12 @@ export class NotificationIngestError extends Error {
   }
 }
 
+// The content of a message without the text that quotes its source.
+const withoutExcerpt = ({ display, ...content }) => {
+  const { excerpt: _, ...kept } = display ?? {};
+  return Object.keys(kept).length > 0 ? { ...content, display: kept } : content;
+};
+
 // `ddb` is a DynamoDB document client. The two tables are the notification
 // store and the notification settings; by default the ones the environment
 // names. `types` is the registry of notification types; the registered ones
@@ -62,6 +87,7 @@ export const createNotificationIngest = (options = {}) => {
     types = notificationTypes,
     clock,
   } = options;
+  const now = clock ?? (() => Date.now());
   const settings = createNotificationSettings({ ddb, tableName: settingsTableName, types, clock });
   const store = createNotificationStore({
     ddb,
@@ -91,6 +117,9 @@ export const createNotificationIngest = (options = {}) => {
   };
 
   // Writes the records of one message, given as the detail of its event.
+  // `publishedAt` is the time of that event in epoch milliseconds: a message
+  // that is older than NOTIFICATION_MESSAGE_FRESH_SECONDS, or that has no
+  // time, is written without its excerpt.
   // Resolves to `{ recipients, written }`: the number of people the message
   // names and the number of them a record was written for or was stored
   // already. A display replacement resolves to `{ recipients, replaced }`, the
@@ -98,7 +127,7 @@ export const createNotificationIngest = (options = {}) => {
   // a value that is not a message and for a type that is not registered, a
   // storage failure when the settings cannot be read, and a
   // NotificationIngestError when a record was not written.
-  const ingest = async (message) => {
+  const ingest = async (message, { publishedAt } = {}) => {
     const { action, content, recipients } = parseNotificationMessage(message);
     const type = types.get(content.eventType);
     if (!type) throw notificationValidationError('eventType', 'unknown_type');
@@ -114,12 +143,15 @@ export const createNotificationIngest = (options = {}) => {
       return { recipients: recipients.length, replaced };
     }
 
+    // No time is no number, and so is not fresh.
+    const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
+    const stored = fresh ? content : withoutExcerpt(content);
     const enabled = await settings.enabledRecipients({
       userIds: recipients,
       eventType: type.id,
     });
     await writeAll(enabled, (userId) => {
-      const request = recordRequestOf(content, userId);
+      const request = recordRequestOf(stored, userId);
       return type.storage === NOTIFICATION_STORAGE.LATEST
         ? store.putLatestNotification(request)
         : store.createNotification(request);

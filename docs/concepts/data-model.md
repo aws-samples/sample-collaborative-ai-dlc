@@ -1340,6 +1340,16 @@ after it stores its own content, so a producer publishes a display replacement
 again after the time such a request can take (see
 [Discussion notification records](#discussion-notification-records)).
 
+A message that is handled late is written without its excerpt. The function
+hands the writer the time of the event (`time`: when the bus took the message
+from its producer), and a message that is older than 16 minutes
+(`NOTIFICATION_MESSAGE_FRESH_SECONDS`), or whose event names no time, gets a
+record with everything but `display.excerpt`. The excerpt quotes the source of
+the notification, and a producer can only correct a record that is stored when
+its display replacement is handled. The bus and the function try a message for
+less than 16 minutes, so only a message that was given up and is handled again
+by hand is that old. A display replacement is handled the same at any age.
+
 A person who switches a type off stops getting records with the next message
 the writer handles. A message that was published before and is still on its way
 follows the setting at the time it is handled.
@@ -1367,11 +1377,12 @@ or a name. The alarm
 the dead-letter queue: its recipients have no notification. A message of that
 queue holds the event of the request: as its body when the bus could not hand
 it over, and as `requestPayload` of its body when the function gave it up.
-After the cause is removed, invoking the function with that event writes the
-records; nothing does so by itself. The writer handles such an event like any
-other. That includes its text: a request for a discussion message that was
-redacted in the meantime stores the excerpt again, and nothing takes it out
-afterwards.
+After the cause is removed, invoking the function with that event, unchanged,
+writes the records; nothing does so by itself. A request that is older than 16
+minutes by then is written without its excerpt (see the writer above): the
+recipients get the notification, and a discussion message that was redacted in
+the meantime does not get its text back. This holds for every such request,
+also where nothing was redacted.
 
 A message of a type or of a version the writer does not know fails and ends in
 the dead-letter queue. A new type is therefore deployed to the writer together
@@ -1438,17 +1449,18 @@ more, at least 20 minutes after the redaction: a request is written or given up
 within 16 minutes (see [Notification ingestion](#notification-ingestion)). When
 the bus did not take the replacements of the redact request, the recovery pass
 publishes them as it publishes the requests of a message, and once more after
-the 20 minutes.
+the 20 minutes. A request from before the redaction that was given up and is
+handled after the last replacement, as an event of the dead-letter queue that
+the function is invoked with, is older than 16 minutes by then: the writer
+stores it without the excerpt.
 
 A member who was removed from the space has no record of it any more (see
 [Records of a removed member](#records-of-a-removed-member)).
 
-Two cases are not covered, and both keep the excerpt until the record expires.
-The reply record of a person who was not mentioned and is no longer a member
-of the space without having been removed from it, a deleted user for example,
-is not reached. A request from before the redaction that is written after the
-last replacement brings the excerpt back: an event of the dead-letter queue
-that the function is invoked with afterwards.
+One case is not covered and keeps the excerpt until the record expires: the
+reply record of a person who was not mentioned and is no longer a member of the
+space without having been removed from it, a deleted user for example, is not
+reached.
 
 **Durability.** Before a message is written, the service puts a marker in the
 discussion locks table (`lockId = notify:<discussionId>:<messageId>`, no

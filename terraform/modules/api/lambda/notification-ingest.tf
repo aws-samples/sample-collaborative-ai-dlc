@@ -30,9 +30,12 @@ locals {
 
   # How long a request is tried: while the bus cannot hand it to the function,
   # and then while the function fails or is throttled. With the timeout of the
-  # function, a request is written or given up within 16 minutes:
-  # lambda/discussions repeats the requests of a redaction after 20 minutes
-  # (NOTIFICATION_REDACTION_REPEAT_SECONDS), which must stay the longer time.
+  # function, a request is written or given up within 16 minutes. The writer
+  # stores a request with its excerpt for that long
+  # (NOTIFICATION_MESSAGE_FRESH_SECONDS of lambda/shared/notification-ingest.js),
+  # which must stay the longer time, and lambda/discussions repeats the
+  # requests of a redaction after 20 minutes
+  # (NOTIFICATION_REDACTION_REPEAT_SECONDS), which must stay longer still.
   notification_ingest_delivery_seconds = 300
   notification_ingest_retry_seconds    = 600
 }
@@ -217,7 +220,7 @@ resource "aws_lambda_function_event_invoke_config" "notification_ingest" {
 
 resource "aws_cloudwatch_metric_alarm" "notification_ingest_dead_letters" {
   alarm_name          = "${var.project_name}-notification-ingest-dead-letters-${var.environment}"
-  alarm_description   = "A notification request could not be written to the notification store and was moved to the dead-letter queue: its recipients have no notification. Check the notification-ingest Lambda logs for NotificationIngestFailed. Each message of the queue holds the event of a request: invoke the function with it to write the records."
+  alarm_description   = "A notification request could not be written to the notification store and was moved to the dead-letter queue: its recipients have no notification. Check the notification-ingest Lambda logs for NotificationIngestFailed. Each message of the queue holds the event of a request: as its body when the bus could not hand it over, and as requestPayload of its body when the function gave it up. Invoke the function with that event, unchanged, to write the records. A request that is older than 16 minutes is written without its excerpt, because the message it quotes may have been redacted since."
   namespace           = "AWS/SQS"
   metric_name         = "ApproximateNumberOfMessagesVisible"
   dimensions          = { QueueName = aws_sqs_queue.notification_ingest_dlq.name }

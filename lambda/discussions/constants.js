@@ -62,8 +62,12 @@ export const NOTIFICATION_RETRY_MAX_SECONDS = 900;
 // message was redacted. It exceeds the time a request can be on its way to
 // the writer while the writer fails (5 minutes of delivery attempts of the
 // bus, then 10 minutes with the function:
-// terraform/modules/api/lambda/notification-ingest.tf), so a request that was
-// published before the redaction is not written after the last of them.
+// terraform/modules/api/lambda/notification-ingest.tf), and the time the
+// writer stores a request with its excerpt
+// (NOTIFICATION_MESSAGE_FRESH_SECONDS of lambda/shared/notification-ingest.js).
+// So a request that was published before the redaction is not written with
+// the text after the last of them: not on its way, and not when it was given
+// up and is handled again from the dead-letter queue.
 export const NOTIFICATION_REDACTION_REPEAT_SECONDS = 1200;
 // A Quorum answer that is still running this long after it was requested
 // never completes (its grant lasts 10 minutes): the marker is cleared.
