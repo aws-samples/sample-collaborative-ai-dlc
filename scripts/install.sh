@@ -2,6 +2,11 @@
 set -euo pipefail
 umask 077
 export AWS_PAGER=""
+# Take the automation password out of the environment before any command
+# runs, so git, node, terraform and the npm build code do not inherit it.
+ADMIN_PASSWORD="${AIDLC_ADMIN_PASSWORD:-}"
+export -n ADMIN_PASSWORD
+unset AIDLC_ADMIN_PASSWORD
 
 APP_NAME="collaborative-ai-dlc"
 DEFAULT_REPOSITORY="https://github.com/aws-samples/sample-collaborative-ai-dlc.git"
@@ -713,8 +718,7 @@ password_policy_hint() {
 }
 
 prompt_password() {
-    if [[ -n "${AIDLC_ADMIN_PASSWORD:-}" ]]; then
-        ADMIN_PASSWORD="$AIDLC_ADMIN_PASSWORD"
+    if [[ -n "$ADMIN_PASSWORD" ]]; then
         if ! validate_password "$ADMIN_PASSWORD"; then
             echo "AIDLC_ADMIN_PASSWORD does not meet the Cognito password policy." >&2
             password_policy_hint
@@ -1229,15 +1233,18 @@ configure_administrator() {
         if ! aws cognito-idp admin-get-user \
             --user-pool-id "$pool" --username "$ADMIN_USERNAME" \
             --region "$pool_region" >/dev/null 2>&1; then
-            aws cognito-idp admin-create-user \
+            # The AWS CLI reads the password from stdin (printf is a shell
+            # builtin): in argv, any local user could read it with ps.
+            printf '%s' "$ADMIN_PASSWORD" | aws cognito-idp admin-create-user \
                 --user-pool-id "$pool" --username "$ADMIN_USERNAME" \
-                --temporary-password "$ADMIN_PASSWORD" --message-action SUPPRESS \
+                --temporary-password file:///dev/stdin --message-action SUPPRESS \
                 --user-attributes "Name=email,Value=$ADMIN_USERNAME" "Name=email_verified,Value=true" \
                 --region "$pool_region" >/dev/null
         fi
-        aws cognito-idp admin-set-user-password \
+        printf '%s' "$ADMIN_PASSWORD" | aws cognito-idp admin-set-user-password \
             --user-pool-id "$pool" --username "$ADMIN_USERNAME" \
-            --password "$ADMIN_PASSWORD" --permanent --region "$pool_region" >/dev/null
+            --password file:///dev/stdin --permanent --region "$pool_region" >/dev/null
+        unset ADMIN_PASSWORD
     fi
     aws cognito-idp admin-add-user-to-group \
         --user-pool-id "$pool" --username "$ADMIN_USERNAME" --group-name "$role" \
@@ -1370,7 +1377,6 @@ install_command() {
     fi
     write_config
     switch_current "$checkout"
-    unset ADMIN_PASSWORD AIDLC_ADMIN_PASSWORD || true
     print_managed_summary "Installation" "$checkout"
 }
 

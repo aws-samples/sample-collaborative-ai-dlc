@@ -73,7 +73,7 @@ The installer selects the newest available release, which may be a preview relea
 
 ### 3. Set your password and sign in
 
-Follow the installer's prompts. When it asks for your administrator password, type it and press **Enter**. The characters do not appear as you type, and the installer does not save the password.
+Follow the installer's prompts. When it asks for your administrator password, type it and press **Enter**. The characters do not appear as you type, and the installer does not save the password. It passes the password to the AWS CLI on standard input, so it does not appear in the process list. For unattended runs, set `AIDLC_ADMIN_PASSWORD` instead. The installer stops exporting it at startup, so the commands it runs (Terraform, npm and the frontend build) do not inherit it. The installer's own starting environment still holds the variable while it runs, so on a shared host prefer the prompt. Set the variable from a secret store, a masked CI secret or `read -rs AIDLC_ADMIN_PASSWORD && export AIDLC_ADMIN_PASSWORD`, not inline on the command line, where it lands in your shell history. The installer cannot clear it from the shell or CI step that called it, so unset it there when the installer finishes. If you turned on AWS CLI command history (`cli_history = enabled`), the AWS CLI also records the password in its history database.
 
 When installation finishes, open the **Application URL** printed in the terminal. Sign in with the administrator email and password you supplied.
 

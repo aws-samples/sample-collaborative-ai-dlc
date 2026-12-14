@@ -2267,6 +2267,10 @@ test('installer rejects --no-domain combined with domain configuration flags', (
   }
 });
 
+// Fake commands append their environment to AIDLC_CHILD_ENV_LOG when a test
+// sets it, to show which child processes inherit a secret.
+const recordChildEnv = '[[ -z "${AIDLC_CHILD_ENV_LOG:-}" ]] || env >> "$AIDLC_CHILD_ENV_LOG"';
+
 const createReleaseRepository = () => {
   const repository = mkdtempSync(join(tmpdir(), 'aidlc-releases-'));
   execFileSync('git', ['init', '-q'], { cwd: repository });
@@ -2304,12 +2308,16 @@ const createReleaseRepository = () => {
   writeFileSync(join(repository, 'scripts/bootstrap.sh'), '#!/usr/bin/env bash\nexit 99\n', {
     mode: 0o755,
   });
-  writeFileSync(join(repository, 'scripts/deploy-terraform.sh'), '#!/usr/bin/env bash\nexit 0\n', {
-    mode: 0o755,
-  });
-  writeFileSync(join(repository, 'scripts/deploy-frontend.sh'), '#!/usr/bin/env bash\nexit 0\n', {
-    mode: 0o755,
-  });
+  writeFileSync(
+    join(repository, 'scripts/deploy-terraform.sh'),
+    `#!/usr/bin/env bash\n${recordChildEnv}\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(repository, 'scripts/deploy-frontend.sh'),
+    `#!/usr/bin/env bash\n${recordChildEnv}\nexit 0\n`,
+    { mode: 0o755 },
+  );
   writeFileSync(
     join(repository, 'scripts/destroy.sh'),
     '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$AIDLC_DESTROY_LOG"\nexit "${AIDLC_DESTROY_EXIT:-0}"\n',
@@ -2626,6 +2634,7 @@ const mockedCommandEnv = (dir, repository) => {
   writeFileSync(
     join(bin, 'terraform'),
     `#!/usr/bin/env bash
+${recordChildEnv}
 printf '%s\\n' "$*" >> "\${AIDLC_TERRAFORM_LOG:-/dev/null}"
 case "$*" in
   "version -json") printf '{"terraform_version":"%s"}\\n' "\${AIDLC_FAKE_TERRAFORM_VERSION:-1.14.0}" ;;
@@ -2657,6 +2666,12 @@ esac
     join(bin, 'aws'),
     `#!/usr/bin/env bash
 printf 'profile=%s region=%s %s\\n' "\${AWS_PROFILE:-}" "\${AWS_REGION:-}" "$*" >> "$AIDLC_AWS_LOG"
+${recordChildEnv}
+# Like the AWS CLI, read a parameter given as file:///dev/stdin.
+if [[ "$*" == *"file:///dev/stdin"* ]]; then
+  { cat; printf '\\n'; } >> "$AIDLC_AWS_STDIN_LOG"
+fi
+[[ -n "\${AIDLC_FAKE_AWS_FAIL:-}" && "$*" == *"$AIDLC_FAKE_AWS_FAIL"* ]] && exit 1
 case "$*" in
   *"acm describe-certificate"*)
     printf '{"Certificate":{"Status":"%s","DomainName":"%s","SubjectAlternativeNames":%s}}\\n' \\
@@ -2688,11 +2703,14 @@ exit 0
 `,
     { mode: 0o755 },
   );
-  writeFileSync(join(bin, 'npm'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'npm'), `#!/usr/bin/env bash\n${recordChildEnv}\nexit 0\n`, {
+    mode: 0o755,
+  });
   return {
     ...env,
     PATH: `${bin}:${process.env.PATH}`,
     AIDLC_AWS_LOG: awsLog,
+    AIDLC_AWS_STDIN_LOG: join(dir, 'aws-stdin.log'),
     AIDLC_TEST_MODE: '',
   };
 };
@@ -2982,6 +3000,60 @@ test('installer creates permanent administrators with v1 and v2 roles', () => {
   assert.equal(ambientOverride.status, 0, ambientOverride.stderr);
   upgradeAws = readFileSync(upgradeEnv.AIDLC_AWS_LOG, 'utf8');
   assert.match(upgradeAws, /--region eu-central-1/);
+});
+
+const filesContaining = (dir, text) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((path) => readFileSync(path).includes(text));
+
+// Quotes, a backslash and a dollar sign check that the value reaches the
+// AWS CLI unchanged.
+const adminPassword = 'Pw-1 "quoted" \\back$HOME';
+
+const adminSecretEnv = (dir) => ({
+  ...mockedCommandEnv(dir, createReleaseRepository()),
+  AIDLC_ADMIN_PASSWORD: adminPassword,
+  // A caller that exported a variable with the installer's internal name
+  // must not make the installer export the real password to its children.
+  ADMIN_PASSWORD: 'exported-by-caller',
+  AIDLC_CHILD_ENV_LOG: join(dir, 'child-env.log'),
+  TMPDIR: dir,
+});
+
+test('installer keeps the administrator password out of argv, child environments and files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-admin-secret-'));
+  const env = adminSecretEnv(dir);
+
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(`${installed.stdout}${installed.stderr}`.includes(adminPassword), false);
+  // aws.log holds every AWS CLI argv and child-env.log every child environment.
+  assert.deepEqual(filesContaining(dir, adminPassword), [env.AIDLC_AWS_STDIN_LOG]);
+  assert.match(readFileSync(env.AIDLC_CHILD_ENV_LOG, 'utf8'), /^AIDLC_CHILD_ENV_LOG=/m);
+  const awsLog = readFileSync(env.AIDLC_AWS_LOG, 'utf8');
+  assert.match(awsLog, /admin-create-user .*--temporary-password file:\/\/\/dev\/stdin/);
+  assert.match(awsLog, /admin-set-user-password .*--password file:\/\/\/dev\/stdin/);
+  assert.equal(
+    readFileSync(env.AIDLC_AWS_STDIN_LOG, 'utf8'),
+    `${adminPassword}\n${adminPassword}\n`,
+  );
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('installer leaves no copy of the administrator password when Cognito rejects it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-admin-secret-failure-'));
+  const env = { ...adminSecretEnv(dir), AIDLC_FAKE_AWS_FAIL: 'admin-set-user-password' };
+
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+
+  assert.equal(installed.status, 1);
+  assert.equal(`${installed.stdout}${installed.stderr}`.includes(adminPassword), false);
+  assert.deepEqual(filesContaining(dir, adminPassword), [env.AIDLC_AWS_STDIN_LOG]);
+  assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), false);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 const STATE_BACKUP_NAME = /^terraform-\d{8}T\d{6}Z\.(json|tfstate)$/;
@@ -3313,8 +3385,13 @@ test('installer supports SSO-only and can create a local admin when reconfigured
   assert.match(status.stdout, /OIDC callback:\s+https:\/\/broker\.example\.invalid/);
 
   if (existsSync(env.AIDLC_AWS_LOG)) writeFileSync(env.AIDLC_AWS_LOG, '');
-  const local = run('bash', [installer, 'update', '--version', '2.0.0', '--no-sso'], { env });
+  const childEnvLog = join(dir, 'child-env.log');
+  const local = run('bash', [installer, 'update', '--version', '2.0.0', '--no-sso'], {
+    env: { ...env, AIDLC_CHILD_ENV_LOG: childEnvLog },
+  });
   assert.equal(local.status, 0, local.stderr);
+  assert.match(readFileSync(childEnvLog, 'utf8'), /^AIDLC_CHILD_ENV_LOG=/m);
+  assert.deepEqual(filesContaining(dir, 'NotStored123!'), [env.AIDLC_AWS_STDIN_LOG]);
   assert.equal(ssoTfvarsOf(env).auth_mode, 'local');
   assert.deepEqual(ssoTfvarsOf(env).sso_providers, {});
   const updateAws = readFileSync(env.AIDLC_AWS_LOG, 'utf8');
