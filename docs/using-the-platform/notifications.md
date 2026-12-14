@@ -60,6 +60,6 @@ A notification stays in the list, read or unread, until it expires: 30 days afte
 
 ## Privacy
 
-You see your own notifications only. A notification is written for the members of the space at that time. Leaving the space later does not change or remove the entries you already have; opening such an entry follows the access rules of the space.
+You see your own notifications only. A notification is written for the members of the space at that time. When you are removed from a space, your notifications about that space are removed as well.
 
-When a message is [redacted](discussions.md#moderation-redaction), its text is taken out of the notifications about it as well, usually at once and otherwise within a few minutes. The entry stays in the list and names the author only. One case is not covered: a reply entry of a person who was not mentioned in the message and has left the space since keeps the text until it expires.
+When a message is [redacted](discussions.md#moderation-redaction), its text is taken out of the notifications about it as well, usually at once and otherwise within a few minutes. The entry stays in the list and names the author only.
