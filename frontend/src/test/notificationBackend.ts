@@ -76,22 +76,26 @@ export function notificationBackend(
     };
   });
 
-  api.post.mockReset().mockImplementation(async (path: string) => {
-    if (path === `${BASE}/read-all`) {
-      if (backend.failing.has('markAll')) throw unavailable();
-      const unread = backend.entries.filter((entry) => entry.readAt == null);
-      for (const entry of unread) entry.readAt = NOTIFICATION_READ_AT;
-      backend.unreadCount = undefined;
-      return { marked: unread.length };
-    }
-    const id = /^\/users\/me\/notifications\/([^/]+)\/read$/.exec(path)?.[1];
-    if (!id) throw new Error(`Unexpected POST ${path}`);
-    if (backend.failing.has('markRead')) throw unavailable();
-    const entry = backend.entries.find((item) => item.notificationId === decodeURIComponent(id));
-    if (!entry) throw new Error('Notification not found');
-    entry.readAt ??= NOTIFICATION_READ_AT;
-    return { ...entry };
-  });
+  api.post
+    .mockReset()
+    .mockImplementation(async (path: string, body?: { occurrenceId?: string }) => {
+      if (path === `${BASE}/read-all`) {
+        if (backend.failing.has('markAll')) throw unavailable();
+        const unread = backend.entries.filter((entry) => entry.readAt == null);
+        for (const entry of unread) entry.readAt = NOTIFICATION_READ_AT;
+        backend.unreadCount = undefined;
+        return { marked: unread.length };
+      }
+      const id = /^\/users\/me\/notifications\/([^/]+)\/read$/.exec(path)?.[1];
+      if (!id) throw new Error(`Unexpected POST ${path}`);
+      if (backend.failing.has('markRead')) throw unavailable();
+      const entry = backend.entries.find((item) => item.notificationId === decodeURIComponent(id));
+      if (!entry) throw new Error('Notification not found');
+      // An entry that shows another occurrence than the one named stays unread.
+      const seen = body?.occurrenceId;
+      if (seen === undefined || seen === entry.occurrenceId) entry.readAt ??= NOTIFICATION_READ_AT;
+      return { ...entry };
+    });
 
   return backend;
 }

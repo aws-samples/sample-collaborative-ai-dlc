@@ -12,15 +12,19 @@
 //     { unreadCount }
 //   POST /users/me/notifications/{notificationId}/read
 //     Marks one notification read and answers it. 404 when the caller has no
-//     such notification.
+//     such notification. A body `{ occurrenceId }` names the occurrence the
+//     person saw of an entry that shows the latest one (the latest reply of a
+//     thread): the notification is then marked only while it still shows that
+//     occurrence, and is answered unread, as it is, when a newer one replaced
+//     it in between.
 //   POST /users/me/notifications/read-all
 //     Marks every notification read that is unread at the time of the call:
 //     { marked }.
 //
 // The person is the authenticated identity of the request and nothing else:
-// no path part, query parameter or body field names a person, and the body of
-// a request is never read. A notification of another person is therefore
-// answered like one that does not exist.
+// no path part, query parameter or body field names a person. The only body
+// field that is read is `occurrenceId` of a mark-read request. A notification
+// of another person is therefore answered like one that does not exist.
 //
 // The function reads the store and records the read state. It does not create
 // notifications (their producers do) and does not deliver them.
@@ -33,6 +37,7 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import { createNotificationStore } from '../shared/notification-store.js';
 import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
+  isMap,
   isNotificationId,
   notificationValidationError,
   personalRecipientKey,
@@ -54,9 +59,10 @@ const defaultStore = () => {
   return sharedStore;
 };
 
-// What a client receives of a stored record: what the screen shows and the IDs
-// of what the notification is about. The recipient key, the delivery outcomes,
-// the record version and the expiry stay in the store.
+// What a client receives of a stored record: what the screen shows, the IDs
+// of what the notification is about, and the occurrence it shows, which a
+// mark-read request hands back. The recipient key, the delivery outcomes, the
+// record version and the expiry stay in the store.
 const toEntry = ({
   notificationId,
   eventType,
@@ -64,9 +70,20 @@ const toEntry = ({
   intentId,
   target,
   display,
+  occurrenceId,
   createdAt,
   readAt,
-}) => ({ notificationId, eventType, projectId, intentId, target, display, createdAt, readAt });
+}) => ({
+  notificationId,
+  eventType,
+  projectId,
+  intentId,
+  target,
+  display,
+  occurrenceId,
+  createdAt,
+  readAt,
+});
 
 // A query parameter is text. Only digits are a whole number: the store checks
 // the range.
@@ -86,11 +103,30 @@ const list = async (store, recipientKey, event) => {
   return [200, { notifications: page.notifications.map(toEntry), cursor: page.cursor }];
 };
 
-const markRead = async (store, recipientKey, notificationId) => {
+// The occurrence a mark-read request names in its body, or `undefined` for a
+// request without one. No other field of the body is read; the store checks
+// the value.
+const seenOccurrenceOf = (body) => {
+  if (!body) return undefined;
+  let fields;
+  try {
+    fields = JSON.parse(body);
+  } catch {
+    throw notificationValidationError('body', 'invalid_json');
+  }
+  if (!isMap(fields)) throw notificationValidationError('body', 'invalid_type');
+  return fields.occurrenceId ?? undefined;
+};
+
+const markRead = async (store, recipientKey, notificationId, event) => {
   if (!isNotificationId(notificationId)) {
     throw notificationValidationError('notificationId', 'invalid');
   }
-  const notification = await store.markNotificationRead({ recipientKey, notificationId });
+  const notification = await store.markNotificationRead({
+    recipientKey,
+    notificationId,
+    occurrenceId: seenOccurrenceOf(event.body),
+  });
   return notification ? [200, toEntry(notification)] : [404, { error: 'Notification not found' }];
 };
 
@@ -118,7 +154,10 @@ const operationOf = (path) => {
     ];
   }
   if (notificationId !== undefined) {
-    return ['POST', (store, recipientKey) => markRead(store, recipientKey, notificationId)];
+    return [
+      'POST',
+      (store, recipientKey, event) => markRead(store, recipientKey, notificationId, event),
+    ];
   }
   return ['GET', list];
 };

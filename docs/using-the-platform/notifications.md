@@ -47,7 +47,7 @@ A thread that no longer exists opens the intent and says "Discussion not found".
 ## How an entry becomes read
 
 - **Open it.** Selecting an entry marks it read.
-- **Mark as read**, next to each unread entry, marks that entry and leaves you where you are.
+- **Mark as read**, next to each unread entry, marks that entry and leaves you where you are. When a newer reply has arrived in the same thread since the list was last refreshed, the entry changes to that reply and stays unread.
 - **Mark all as read**, at the top of the list, marks every notification that is unread at that moment, including the ones the list has not loaded. A notification that arrives afterwards stays unread.
 
 When a mark fails, a short message appears next to the control and the entry stays unread; try again.

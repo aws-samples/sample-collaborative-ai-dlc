@@ -69,6 +69,7 @@ import {
   validateCreateRequest,
   validateDisplayReplacement,
   validateLatestRequest,
+  validateOccurrenceId,
   validateProjectDeletion,
 } from './notification-store-record.js';
 
@@ -379,31 +380,43 @@ export const createNotificationStore = (options = {}) => {
     return count;
   };
 
-  // Resolves to the record, read, or to `null` when there is none for this
+  // Resolves to the record, or to `null` when there is none for this
   // recipient, as for get. The first call records the time of the call as the
   // read time and takes the record out of the unread index; a notification
   // that is already read is returned as it is. Only the read state is written,
   // so a delivery outcome recorded at the same time is kept. Safe to repeat.
+  //
+  // `occurrenceId` is optional: the occurrence the caller saw of a record that
+  // shows the latest occurrence of its source event. With it, the record is
+  // marked only while it still shows that occurrence. A record that a newer
+  // occurrence replaced in between is another notification: it stays unread
+  // and is returned as it is, without a read time. So is a record that holds
+  // no occurrence.
   const markNotificationRead = async (target) => {
-    const { recipientKey, notificationId } = target ?? {};
+    const { recipientKey, notificationId, occurrenceId } = target ?? {};
     if (!isUsableRecipientKey(recipientKey) || !isNotificationId(notificationId)) return null;
+    const seenOnly = occurrenceId !== undefined && occurrenceId !== null;
+    const seen = seenOnly ? validateOccurrenceId(occurrenceId) : undefined;
     const now = clock();
     const written = await update(
       { recipientKey, notificationId },
       {
         UpdateExpression: 'SET #readAt = :now REMOVE #unread',
-        ConditionExpression: `${IS_ACTIVE} AND attribute_not_exists(#readAt)`,
+        ConditionExpression:
+          `${IS_ACTIVE} AND attribute_not_exists(#readAt)` +
+          (seenOnly ? ' AND #occurrenceId = :seen' : ''),
         ExpressionAttributeNames: {
           '#expiresAt': 'expiresAt',
           '#readAt': 'readAt',
           '#unread': NOTIFICATION_UNREAD_ATTRIBUTE,
+          ...(seenOnly ? { '#occurrenceId': 'occurrenceId' } : {}),
         },
-        ExpressionAttributeValues: { ':now': now },
+        ExpressionAttributeValues: { ':now': now, ...(seenOnly ? { ':seen': seen } : {}) },
       },
       'markRead',
     );
-    // Refused: the record is already read, or there is none. The stored record
-    // tells which, and gives the first read time.
+    // Refused: the record is already read, shows another occurrence, or there
+    // is none. The stored record tells which, and gives the first read time.
     return written ?? findActive({ recipientKey, notificationId }, now, 'markRead');
   };
 

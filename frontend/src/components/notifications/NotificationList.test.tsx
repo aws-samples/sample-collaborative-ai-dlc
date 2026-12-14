@@ -225,6 +225,55 @@ describe('NotificationList read state', () => {
     expect(backend.calls).toEqual({ list: 2, older: 0, count: 2 });
   });
 
+  it('"Mark as read" on a reply leaves a newer reply of the thread unread', async () => {
+    const user = userEvent.setup();
+    const reply = (messageId: string) =>
+      sampleNotification(1, {
+        eventType: 'discussion.reply',
+        display: { authorName: 'Grace Hopper', excerpt: `Reply ${messageId}` },
+        occurrenceId: messageId,
+      });
+    backend.entries = [reply('m1')];
+    renderList();
+
+    const [row] = await rows();
+    expect(within(row).getByText('Reply m1')).toBeInTheDocument();
+    // A newer reply replaces the entry before the list is read again.
+    backend.entries = [reply('m2')];
+    await user.click(within(row).getByRole('button', { name: /^Mark as read/ }));
+
+    expect(await within(row).findByText('Reply m2')).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith('/users/me/notifications/n1/read', {
+      occurrenceId: 'm1',
+    });
+    expect(within(row).getByText('Unread')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    await user.click(within(row).getByRole('button', { name: /^Mark as read/ }));
+
+    await waitFor(() => expect(within(row).getByText('Read')).toBeInTheDocument());
+    expect(api.post).toHaveBeenLastCalledWith('/users/me/notifications/n1/read', {
+      occurrenceId: 'm2',
+    });
+  });
+
+  it('opening a reply marks whatever its thread shows by then', async () => {
+    const user = userEvent.setup();
+    backend.entries = [
+      sampleNotification(1, { eventType: 'discussion.reply', occurrenceId: 'm1' }),
+    ];
+    renderList();
+
+    const [row] = await rows();
+    backend.entries = [
+      sampleNotification(1, { eventType: 'discussion.reply', occurrenceId: 'm2' }),
+    ];
+    await user.click(within(row).getByRole('link', { name: 'Author 1 replied' }));
+
+    expect(api.post).toHaveBeenCalledWith('/users/me/notifications/n1/read', {});
+    await waitFor(() => expect(within(row).getByText('Read')).toBeInTheDocument());
+  });
+
   it('shows the error next to "Mark as read" when it fails, and still refreshes', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(2);

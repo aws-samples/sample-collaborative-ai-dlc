@@ -187,12 +187,16 @@ function NotificationRow({
 }) {
   const view = describeNotification(entry);
   const unread = entry.readAt == null;
+  // "Mark as read" is about the reply the row shows. A newer reply that
+  // replaced it since the list was read stays unread, and the refresh that
+  // follows shows it.
   const mark = useMutation({
-    mutationFn: () => notificationsService.markRead(entry.notificationId),
+    mutationFn: () => notificationsService.markRead(entry.notificationId, entry.occurrenceId),
   });
 
-  // A mark-read that fails leaves the entry unread and never holds the
-  // navigation back.
+  // Opening an entry shows its thread, newer replies included, so it marks
+  // whatever the entry holds by then. A mark-read that fails leaves the entry
+  // unread and never holds the navigation back.
   const open = () => {
     if (unread) void notificationsService.markRead(entry.notificationId).catch(() => {});
     onNavigate?.();

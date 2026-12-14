@@ -21,6 +21,11 @@ export interface NotificationEntry {
   target?: Record<string, string>;
   /** The stored text of the notification. */
   display?: Record<string, string>;
+  /**
+   * The occurrence a reply entry shows: the latest reply of its thread.
+   * Absent on an entry that is never replaced.
+   */
+  occurrenceId?: string;
   /** Epoch milliseconds. */
   createdAt: number;
   /** Epoch milliseconds; absent while the notification is unread. */
@@ -48,10 +53,15 @@ export const notificationsService = {
     (await api.get<{ unreadCount: number }>(`${BASE}/unread-count`, options)).unreadCount,
 
   // The list and the count change together, so both are refreshed after every
-  // mark-read, also after one that failed.
-  markRead: (notificationId: string) =>
+  // mark-read, also after one that failed. With `seenOccurrenceId` the entry
+  // is marked only while it still shows that occurrence: when a newer reply
+  // replaced it in between, the answer is the newer entry, unread.
+  markRead: (notificationId: string, seenOccurrenceId?: string) =>
     afterWrite(
-      api.post<NotificationEntry>(`${BASE}/${encodeURIComponent(notificationId)}/read`, {}),
+      api.post<NotificationEntry>(
+        `${BASE}/${encodeURIComponent(notificationId)}/read`,
+        seenOccurrenceId ? { occurrenceId: seenOccurrenceId } : {},
+      ),
       qk.notifications(),
     ),
 

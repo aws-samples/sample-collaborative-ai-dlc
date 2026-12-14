@@ -62,6 +62,22 @@ const seed = async (userId, createdAt = T0) => {
   return notification;
 };
 
+// The reply record of one thread of the person, showing the reply `messageId`.
+const seedReply = async (userId, messageId, occurredAt) => {
+  const { notification } = await setup(occurredAt).store.putLatestNotification({
+    recipientKey: `user#${userId}`,
+    sourceEventId: 'discussion.reply:disc-1',
+    eventType: 'discussion.reply',
+    projectId: 'space-1',
+    intentId: 'intent-1',
+    target: { discussionId: 'disc-1', messageId },
+    display: { authorName: AUTHOR, excerpt: `text of ${messageId}` },
+    occurredAt,
+    occurrenceId: messageId,
+  });
+  return notification;
+};
+
 const respond = (statusCode, body) => ({ statusCode, body: JSON.stringify(body) });
 
 const call = async (service, userId, httpMethod, path, extra = {}) => {
@@ -248,6 +264,44 @@ describe('notification service: unread count and read state', () => {
     });
   });
 
+  it('leaves a reply entry unread when a newer reply replaced the one the person saw', async () => {
+    const me = person();
+    await seedReply(me, 'dm-a', T0);
+    const [shown] = (await call(setup(T0 + 1).service, me, 'GET', BASE)).body.notifications;
+    const newer = await seedReply(me, 'dm-b', T0 + 10_000);
+    const path = `${BASE}/${shown.notificationId}/read`;
+    const seen = (occurrenceId) => ({ body: JSON.stringify({ occurrenceId }) });
+
+    const late = await call(setup(T0 + 20_000).service, me, 'POST', path, seen(shown.occurrenceId));
+
+    expect(shown).toMatchObject({ occurrenceId: 'dm-a', display: { excerpt: 'text of dm-a' } });
+    expect(late).toEqual({
+      status: 200,
+      body: { ...entryOf(newer), occurrenceId: 'dm-b' },
+    });
+    expect((await call(setup().service, me, 'GET', `${BASE}/unread-count`)).body).toEqual({
+      unreadCount: 1,
+    });
+
+    const current = await call(setup(T0 + 30_000).service, me, 'POST', path, seen('dm-b'));
+
+    expect(current.body).toEqual({ ...late.body, readAt: T0 + 30_000 });
+    expect((await call(setup().service, me, 'GET', `${BASE}/unread-count`)).body).toEqual({
+      unreadCount: 0,
+    });
+  });
+
+  it('marks what a reply entry shows when the request names no occurrence', async () => {
+    const me = person();
+    await seedReply(me, 'dm-a', T0);
+    const newer = await seedReply(me, 'dm-b', T0 + 10_000);
+    const path = `${BASE}/${newer.notificationId}/read`;
+
+    const marked = await call(setup(T0 + 20_000).service, me, 'POST', path, { body: '{}' });
+
+    expect(marked.body).toEqual({ ...entryOf(newer), occurrenceId: 'dm-b', readAt: T0 + 20_000 });
+  });
+
   it('answers 404 for the notification of another person, as for one that does not exist, and changes nothing', async () => {
     const me = person();
     const other = person();
@@ -418,6 +472,28 @@ describe('notification service: refused requests', () => {
       expect(await getRawItem(tableName, record)).toEqual({ ...record, unreadCreatedAt: T0 });
     },
   );
+
+  it.each([
+    ['a body that is no JSON', '{', 'body', 'invalid_json'],
+    ['a body that is no object', '["dm-a"]', 'body', 'invalid_type'],
+    ['an occurrence that is no text', '{"occurrenceId":7}', 'occurrenceId', 'invalid_type'],
+    ['an empty occurrence', '{"occurrenceId":""}', 'occurrenceId', 'required'],
+  ])('answers 400 for a mark-read with %s and changes nothing', async (_, body, field, reason) => {
+    const me = person();
+    const record = await seed(me);
+    const { service, client } = setup(T0 + 50);
+
+    const answer = await call(service, me, 'POST', `${BASE}/${record.notificationId}/read`, {
+      body,
+    });
+
+    expect(answer).toEqual({
+      status: 400,
+      body: { error: 'Invalid notification request', field, reason },
+    });
+    expect(client.requests).toEqual([]);
+    expect(await getRawItem(tableName, record)).toEqual({ ...record, unreadCreatedAt: T0 });
+  });
 
   it.each([
     ['DELETE', BASE],
