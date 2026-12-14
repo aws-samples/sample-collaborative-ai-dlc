@@ -237,3 +237,62 @@ run "removed_member_notification_records" {
     error_message = "The users function must not reach the indexes or the stream of the notification store."
   }
 }
+
+run "notification_service_reads_and_marks_read" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  override_module {
+    target = module.notifications_lambda
+    outputs = {
+      lambda_function_invoke_arn = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:notifications/invocations"
+      lambda_function_name       = "notifications"
+    }
+  }
+  plan_options {
+    target = [
+      aws_iam_role_policy.notifications,
+      aws_iam_role_policy.cognito_reader,
+      module.notifications_lambda,
+    ]
+  }
+  assert {
+    condition = join(",", sort(flatten([
+      for statement in jsondecode(aws_iam_role_policy.notifications.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.notification_store_table_arn)
+    ]))) == "dynamodb:GetItem,dynamodb:UpdateItem"
+    error_message = "The notification service may only mark a record read and read it back: no create, delete, query or scan of the table of the notification store."
+  }
+  assert {
+    condition = join(",", sort(flatten([
+      for statement in jsondecode(aws_iam_role_policy.notifications.policy).Statement : statement.Resource
+      if contains(flatten([statement.Action]), "dynamodb:Query")
+    ]))) == "${var.notification_store_table_arn}/index/by-created-at,${var.notification_store_table_arn}/index/unread-by-created-at"
+    error_message = "The notification service must query the two indexes of the notification store, and nothing else."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notifications.policy).Statement :
+      flatten([statement.Action]) == ["dynamodb:Query"]
+      if anytrue([for resource in flatten([statement.Resource]) : startswith(resource, "${var.notification_store_table_arn}/")])
+    ])
+    error_message = "The indexes of the notification store are open to queries only, and its stream is not open at all."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notifications.policy).Statement :
+      alltrue([for resource in flatten([statement.Resource]) : startswith(resource, var.notification_store_table_arn)])
+    ])
+    error_message = "The role of the notification service must hold no permission outside the notification store."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.cognito_reader.policy).Statement :
+      !anytrue([for resource in flatten([statement.Resource]) : startswith(resource, var.notification_store_table_arn)])
+    ])
+    error_message = "The users function does not serve notifications and must not reach the notification store."
+  }
+  assert {
+    condition     = local.notifications_environment.NOTIFICATION_STORE_TABLE == var.notification_store_table_name
+    error_message = "The function that serves the notification routes must know the table of the notification store."
+  }
+}

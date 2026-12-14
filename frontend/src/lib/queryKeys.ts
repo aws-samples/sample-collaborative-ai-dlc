@@ -71,4 +71,10 @@ export const qk = {
   projectCapabilities: (projectId: string) => ['project', projectId, 'agent-capabilities'] as const,
   personalCredentials: () => ['me', 'agent-credentials'] as const,
   // --- end settings ---
+  // --- notifications (bell, panel and page; factories in lib/notificationQueries.ts) ---
+  // The count and the list sit under one prefix, which every mark-read refreshes.
+  notifications: () => ['me', 'notifications'] as const,
+  notificationUnreadCount: () => ['me', 'notifications', 'unread-count'] as const,
+  notificationList: () => ['me', 'notifications', 'list'] as const,
+  // --- end notifications ---
 } satisfies Record<string, (...args: never[]) => QueryKey>;

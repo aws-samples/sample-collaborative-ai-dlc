@@ -328,12 +328,24 @@ describe('CommandPalette pages', () => {
     expect(screen.getByRole('option', { name: /source control/i })).toBeInTheDocument();
   });
 
-  it('lists Spaces, My work, authoring, every admin tab and account settings', () => {
+  it('finds Notifications by its name and by "unread", and never by "inbox"', () => {
+    renderPalette();
+    typeSearch('unread');
+    expect(screen.getByRole('option', { name: 'Notifications' })).toBeInTheDocument();
+    typeSearch('notif');
+    expect(screen.getByRole('option', { name: 'Notifications' })).toBeInTheDocument();
+    typeSearch('inbox');
+    expect(screen.queryByRole('option', { name: 'Notifications' })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'My work' })).toBeInTheDocument();
+  });
+
+  it('lists Spaces, My work, Notifications, authoring, every admin tab and account settings', () => {
     renderPalette();
     const pages = screen.getByRole('group', { name: 'Pages' });
     for (const name of [
       'Spaces',
       'My work',
+      'Notifications',
       'Workflows',
       'Block library',
       'Admin › Users',
@@ -377,6 +389,7 @@ describe('CommandPalette actions', () => {
   it.each([
     ['Spaces', '/dashboard'],
     ['My work', '/my-work'],
+    ['Notifications', '/notifications'],
   ])('opens %s at %s', (name, path) => {
     renderPalette();
     const pages = screen.getByRole('group', { name: 'Pages' });

@@ -4430,6 +4430,84 @@ module "cors_admin_sso_mappings_provider" {
   resource_id = aws_api_gateway_resource.admin_sso_mappings_provider.id
 }
 
+# /users/me/notifications — the notifications of the signed-in person
+# (notifications lambda): GET lists a page, GET /unread-count counts the unread
+# ones, POST /{notificationId}/read marks one read and POST /read-all marks all
+# read. No path part names a person: the Lambda takes the person from the
+# authenticated identity.
+resource "aws_api_gateway_resource" "user_notifications" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.users_me.id
+  path_part   = "notifications"
+}
+
+resource "aws_api_gateway_resource" "user_notifications_unread_count" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notifications.id
+  path_part   = "unread-count"
+}
+
+resource "aws_api_gateway_resource" "user_notifications_read_all" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notifications.id
+  path_part   = "read-all"
+}
+
+resource "aws_api_gateway_resource" "user_notification" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notifications.id
+  path_part   = "{notificationId}"
+}
+
+resource "aws_api_gateway_resource" "user_notification_read" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notification.id
+  path_part   = "read"
+}
+
+locals {
+  user_notification_routes = {
+    list_get         = { resource = aws_api_gateway_resource.user_notifications.id, method = "GET" }
+    unread_count_get = { resource = aws_api_gateway_resource.user_notifications_unread_count.id, method = "GET" }
+    read_all_post    = { resource = aws_api_gateway_resource.user_notifications_read_all.id, method = "POST" }
+    read_post        = { resource = aws_api_gateway_resource.user_notification_read.id, method = "POST" }
+  }
+}
+
+resource "aws_api_gateway_method" "user_notification" {
+  for_each      = local.user_notification_routes
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = each.value.resource
+  http_method   = each.value.method
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_integration" "user_notification" {
+  for_each                = local.user_notification_routes
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = each.value.resource
+  http_method             = aws_api_gateway_method.user_notification[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.notifications_lambda_invoke_arn
+}
+
+module "cors_user_notifications" {
+  for_each    = local.user_notification_routes
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = each.value.resource
+}
+
+resource "aws_lambda_permission" "notifications" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = var.notifications_lambda_name
+  principal     = "apigateway.${local.dns_suffix}"
+  source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
+}
+
 resource "aws_lambda_permission" "cognito_users" {
   statement_id  = "AllowAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"

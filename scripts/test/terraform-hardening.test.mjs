@@ -372,6 +372,7 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
 
   for (const path of [
     'terraform/modules/api/lambda/main.tf',
+    'terraform/modules/api/lambda/notifications.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',
@@ -604,7 +605,7 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
             .join('\n')
             .replaceAll('[0]', '')
         : path === 'terraform/modules/api/lambda/main.tf'
-          ? ['main.tf', 'membership.tf', 'user-access-cleanup.tf']
+          ? ['main.tf', 'membership.tf', 'notifications.tf', 'user-access-cleanup.tf']
               .map((file) => read(`terraform/modules/api/lambda/${file}`))
               .join('\n')
           : read(path);

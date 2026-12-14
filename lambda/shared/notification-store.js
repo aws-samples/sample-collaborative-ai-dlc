@@ -2,13 +2,15 @@
 // and recipient, replace the record of a source event with its latest
 // occurrence, replace the display content of a record, get a notification by
 // its ID, list the notifications of a recipient, count the unread ones, mark
-// one read, record the outcome of a delivery attempt on a channel, and delete
-// the records of a recipient that belong to one project. It is a library on
-// the notification store table and writes no log line. The Discussions service
-// is its first caller: it creates mention records, puts the latest reply of a
-// thread and withdraws the text of a redacted message
-// (lambda/discussions/notifications.js). The members route deletes the records
-// of a member who is removed from a space (lambda/shared/remove-space-member.js).
+// one read, mark all read, record the outcome of a delivery attempt on a
+// channel, and delete the records of a recipient that belong to one project.
+// It is a library on the notification store table and writes no log line. The
+// Discussions service writes to it: it creates mention records, puts the
+// latest reply of a thread and withdraws the text of a redacted message
+// (lambda/discussions/notifications.js). The notification service of a
+// signed-in person reads it and records the read state
+// (lambda/notifications). The members route deletes the records of a member
+// who is removed from a space (lambda/shared/remove-space-member.js).
 //
 // A notification is one item, keyed by its recipient and its ID. The ID is
 // derived from the recipient and the source event, so a second create of the
@@ -28,6 +30,8 @@
 //                    records it passes over
 //   count unread     1 query on the unread index
 //   mark read        1 conditional write, and 1 read when it was refused
+//   mark all read    1 query on the unread index, and 1 conditional write per
+//                    unread record
 //   record delivery  1 conditional write
 //   delete project   1 query for every 100 records of the recipient, and
 //                    1 conditional delete for every record of the project
@@ -65,6 +69,7 @@ import {
   validateCreateRequest,
   validateDisplayReplacement,
   validateLatestRequest,
+  validateOccurrenceId,
   validateProjectDeletion,
 } from './notification-store-record.js';
 
@@ -77,6 +82,9 @@ const DELETION_PAGE_SIZE = 100;
 // false. As a write condition it therefore also keeps an update from creating
 // an item.
 const IS_ACTIVE = '#expiresAt > :now';
+
+// The number of writes of mark all read that are in flight at one time.
+const MARK_ALL_CONCURRENCY = 25;
 
 // `retentionDays` is the period a new record is kept: a number of days, or a
 // function that returns one (it may be asynchronous), so that a platform
@@ -372,32 +380,103 @@ export const createNotificationStore = (options = {}) => {
     return count;
   };
 
-  // Resolves to the record, read, or to `null` when there is none for this
+  // Resolves to the record, or to `null` when there is none for this
   // recipient, as for get. The first call records the time of the call as the
   // read time and takes the record out of the unread index; a notification
   // that is already read is returned as it is. Only the read state is written,
   // so a delivery outcome recorded at the same time is kept. Safe to repeat.
+  //
+  // `occurrenceId` is optional: the occurrence the caller saw of a record that
+  // shows the latest occurrence of its source event. With it, the record is
+  // marked only while it still shows that occurrence. A record that a newer
+  // occurrence replaced in between is another notification: it stays unread
+  // and is returned as it is, without a read time. So is a record that holds
+  // no occurrence.
   const markNotificationRead = async (target) => {
-    const { recipientKey, notificationId } = target ?? {};
+    const { recipientKey, notificationId, occurrenceId } = target ?? {};
     if (!isUsableRecipientKey(recipientKey) || !isNotificationId(notificationId)) return null;
+    const seenOnly = occurrenceId !== undefined && occurrenceId !== null;
+    const seen = seenOnly ? validateOccurrenceId(occurrenceId) : undefined;
     const now = clock();
     const written = await update(
       { recipientKey, notificationId },
       {
         UpdateExpression: 'SET #readAt = :now REMOVE #unread',
-        ConditionExpression: `${IS_ACTIVE} AND attribute_not_exists(#readAt)`,
+        ConditionExpression:
+          `${IS_ACTIVE} AND attribute_not_exists(#readAt)` +
+          (seenOnly ? ' AND #occurrenceId = :seen' : ''),
         ExpressionAttributeNames: {
           '#expiresAt': 'expiresAt',
           '#readAt': 'readAt',
           '#unread': NOTIFICATION_UNREAD_ATTRIBUTE,
+          ...(seenOnly ? { '#occurrenceId': 'occurrenceId' } : {}),
         },
-        ExpressionAttributeValues: { ':now': now },
+        ExpressionAttributeValues: { ':now': now, ...(seenOnly ? { ':seen': seen } : {}) },
       },
       'markRead',
     );
-    // Refused: the record is already read, or there is none. The stored record
-    // tells which, and gives the first read time.
+    // Refused: the record is already read, shows another occurrence, or there
+    // is none. The stored record tells which, and gives the first read time.
     return written ?? findActive({ recipientKey, notificationId }, now, 'markRead');
+  };
+
+  // Marks every record of the recipient that is unread at the time of the
+  // call, whatever their number, and resolves to the number it marked. It
+  // reads the unread index only, up to the time of the call, so a record that
+  // is created later stays unread. Each record is marked with a write that
+  // names the unread time the query saw: a record that was replaced by a later
+  // occurrence in between is another notification and stays unread, and a
+  // record that was marked read in between keeps its first read time. Only the
+  // read state is written. Safe to repeat. A recipient key that cannot name a
+  // recipient marks nothing. A failed call may have marked some records.
+  const markAllNotificationsRead = async (marking) => {
+    const { recipientKey } = marking ?? {};
+    if (!isUsableRecipientKey(recipientKey)) return 0;
+    const now = clock();
+    const markSeen = ({ notificationId, [NOTIFICATION_UNREAD_ATTRIBUTE]: seen }) =>
+      send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { recipientKey, notificationId },
+          UpdateExpression: 'SET #readAt = :now REMOVE #unread',
+          ConditionExpression: `${IS_ACTIVE} AND #unread = :seen`,
+          ExpressionAttributeNames: {
+            '#expiresAt': 'expiresAt',
+            '#readAt': 'readAt',
+            '#unread': NOTIFICATION_UNREAD_ATTRIBUTE,
+          },
+          ExpressionAttributeValues: { ':now': now, ':seen': seen },
+        }),
+        'markAllRead',
+      );
+
+    let marked = 0;
+    let ExclusiveStartKey;
+    do {
+      const result = await query(
+        recipientKey,
+        now,
+        {
+          IndexName: NOTIFICATION_UNREAD_INDEX,
+          KeyConditionExpression: '#recipientKey = :recipientKey AND #unread <= :now',
+          ExpressionAttributeNames: {
+            '#recipientKey': NOTIFICATION_PARTITION_KEY,
+            '#expiresAt': 'expiresAt',
+            '#unread': NOTIFICATION_UNREAD_ATTRIBUTE,
+          },
+          ExclusiveStartKey,
+        },
+        'markAllRead',
+      );
+      for (let start = 0; start < result.Items.length; start += MARK_ALL_CONCURRENCY) {
+        const written = await Promise.all(
+          result.Items.slice(start, start + MARK_ALL_CONCURRENCY).map(markSeen),
+        );
+        marked += written.filter(Boolean).length;
+      }
+      ExclusiveStartKey = result.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    return marked;
   };
 
   // Records the outcome of a delivery attempt on one channel: `status` (`sent`
@@ -500,6 +579,7 @@ export const createNotificationStore = (options = {}) => {
     listNotifications,
     countUnreadNotifications,
     markNotificationRead,
+    markAllNotificationsRead,
     recordNotificationDelivery,
     deleteProjectNotifications,
   };

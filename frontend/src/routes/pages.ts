@@ -15,6 +15,7 @@ export const SprintLayout = lazyWithPreload(() =>
   import('@/components/layout/SprintLayout').then((m) => ({ default: m.SprintLayout })),
 );
 export const MyWork = lazyWithPreload(() => import('@/pages/MyWork'));
+export const Notifications = lazyWithPreload(() => import('@/pages/Notifications'));
 export const Spaces = lazyWithPreload(() => import('@/pages/Spaces'));
 export const NewSpacePage = lazyWithPreload(() => import('@/pages/NewSpacePage'));
 export const BrowseSpaces = lazyWithPreload(() => import('@/pages/BrowseSpaces'));

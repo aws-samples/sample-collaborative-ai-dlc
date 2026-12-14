@@ -155,6 +155,66 @@ describe('put latest: a newer occurrence', () => {
   });
 });
 
+describe('mark read: the occurrence the caller saw', () => {
+  // The caller shows reply A; reply B replaces the record before it reads again.
+  const replaced = async () => {
+    const { store, time } = setup();
+    const t = thread();
+    await store.putLatestNotification(t.reply('dm-a', T0));
+    time.now = T0 + 10_000;
+    const { notification } = await store.putLatestNotification(t.reply('dm-b', T0 + 10_000));
+    time.now = T0 + 20_000;
+    return { store, t, latest: notification };
+  };
+
+  it('leaves the record unread when a newer occurrence replaced the one that was seen', async () => {
+    const { store, t, latest } = await replaced();
+
+    const answer = await store.markNotificationRead({ ...t, occurrenceId: 'dm-a' });
+
+    expect(answer).toEqual(latest);
+    expect(answer).not.toHaveProperty('readAt');
+    expect((await getRawItem(tableName, t)).unreadCreatedAt).toBe(T0 + 10_000);
+    expect(await store.countUnreadNotifications({ recipientKey: t.recipientKey })).toBe(1);
+
+    const seen = await store.markNotificationRead({ ...t, occurrenceId: 'dm-b' });
+
+    expect(seen).toEqual({ ...latest, readAt: T0 + 20_000 });
+    expect(await store.countUnreadNotifications({ recipientKey: t.recipientKey })).toBe(0);
+  });
+
+  it('marks what the record shows when no occurrence is named', async () => {
+    const { store, t, latest } = await replaced();
+
+    expect(await store.markNotificationRead(t)).toEqual({ ...latest, readAt: T0 + 20_000 });
+  });
+
+  it('leaves a record unread that holds no occurrence when one is named', async () => {
+    const { store } = setup();
+    const { reply, ...t } = thread();
+    const { occurredAt: _, occurrenceId: __, ...mention } = reply('dm-a', T0);
+    const { notification } = await store.createNotification(mention);
+
+    expect(await store.markNotificationRead({ ...t, occurrenceId: 'dm-a' })).toEqual(notification);
+    expect(await store.countUnreadNotifications({ recipientKey: t.recipientKey })).toBe(1);
+  });
+
+  it.each([
+    ['', 'required'],
+    [7, 'invalid_type'],
+    ['x'.repeat(257), 'too_long'],
+  ])('rejects the occurrence %j before anything is sent', async (occurrenceId, reason) => {
+    const { store, client } = setup();
+    const error = await rejectionOf(store.markNotificationRead({ ...thread(), occurrenceId }));
+    expect(error).toMatchObject({
+      code: NOTIFICATION_STORE_VALIDATION_ERROR,
+      field: 'occurrenceId',
+      reason,
+    });
+    expect(client.requests).toEqual([]);
+  });
+});
+
 describe('put latest: an older occurrence never replaces a newer one', () => {
   it('refuses the older occurrence that arrives second and changes nothing', async () => {
     const { store, client } = setup();

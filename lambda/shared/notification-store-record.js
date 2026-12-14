@@ -204,6 +204,11 @@ export const validateLatestRequest = (request) => {
   };
 };
 
+// The ID of an occurrence, as a latest request holds it. Throws a validation
+// error for a value that cannot be one.
+export const validateOccurrenceId = (occurrenceId) =>
+  checkedText(occurrenceId, 'occurrenceId', OCCURRENCE_ID_MAX_BYTES);
+
 // The request that replaces the display content of the record of a source
 // event for one recipient. The recipient and the source event name the record,
 // as in a create request. `display` is the content the record gets; without

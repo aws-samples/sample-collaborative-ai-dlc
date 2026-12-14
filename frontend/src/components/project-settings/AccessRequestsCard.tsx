@@ -21,10 +21,14 @@ interface Props {
   onApproved: () => void;
   // Reloads the requests when it changes, for example after a direct add.
   reloadKey?: unknown;
+  // States that no request waits instead of rendering nothing, for a person
+  // who arrived from a notification about a request.
+  emptyNotice?: boolean;
 }
 
-export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) {
+export function AccessRequestsCard({ projectId, onApproved, reloadKey, emptyNotice }: Props) {
   const [requests, setRequests] = useState<AccessRequest[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [roles, setRoles] = useState<Record<string, ProjectRole>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -34,6 +38,7 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
     try {
       const next = await projectsService.listAccessRequests(projectId);
       setRequests(next);
+      setLoaded(true);
       // The Spaces page and the space page show this number from the space
       // list: keep that copy current.
       updatePendingAccessRequests(projectId, () => next.length);
@@ -67,7 +72,17 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
     }
   };
 
-  if (requests.length === 0 && !error) return null;
+  if (requests.length === 0 && !error) {
+    return emptyNotice && loaded ? (
+      <p
+        role="status"
+        data-testid="access-requests-none-waiting"
+        className="rounded-lg border bg-muted/40 px-3.5 py-2.5 text-sm text-muted-foreground"
+      >
+        No access request is waiting
+      </p>
+    ) : null;
+  }
 
   return (
     <SettingsCard

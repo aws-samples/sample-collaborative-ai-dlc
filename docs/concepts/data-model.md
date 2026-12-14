@@ -666,8 +666,10 @@ The notification store keeps one durable notification per source event and
 recipient on its own table, `<project>-notification-store-<environment>`. It is
 a library in `lambda/shared/`. Its first producer is the discussions service,
 which stores the mentions and replies of intent discussions (see
-[Discussion notification records](#discussion-notification-records)). No route
-or user interface reads the store yet. The older `notifications` table
+[Discussion notification records](#discussion-notification-records)). Its
+reader is the notification service of the signed-in person, which the bell, the
+panel and the Notifications page of the application use (see
+[Notification service](#notification-service)). The older `notifications` table
 (`userId`, `timestamp`) is left as it is; the store does not use it.
 
 | Module                         | Responsibility                                                                                                                 |
@@ -701,9 +703,9 @@ out of reach.
 | `unread-by-created-at` | `unreadCreatedAt` | keys and `expiresAt` | the unread records of a recipient only        |
 
 Each operation is built for one caller of the notification architecture:
-producers create, the inbox lists, counts and marks read, the delivery of
-notifications to channels records its outcomes, and the removal of a member
-from a space deletes the records that member has of the space.
+producers create, the notification service lists, counts and marks read, the
+delivery of notifications to channels records its outcomes, and the removal of
+a member from a space deletes the records that member has of the space.
 
 | Operation                                                                        | Requests                                                                                     | For        |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
@@ -711,9 +713,10 @@ from a space deletes the records that member has of the space.
 | `putLatestNotification(request)`                                                 | one conditional write; a refused one adds one read                                           | producers  |
 | `replaceNotificationDisplay(replacement)`                                        | one conditional write                                                                        | producers  |
 | `getNotification({ recipientKey, notificationId })`                              | one read                                                                                     | all        |
-| `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                                                                 | inbox      |
-| `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                                                          | inbox      |
-| `markNotificationRead({ recipientKey, notificationId })`                         | one conditional write; a refused one adds one read                                           | inbox      |
+| `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                                                                 | service    |
+| `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                                                          | service    |
+| `markNotificationRead({ recipientKey, notificationId, occurrenceId })`           | one conditional write; a refused one adds one read                                           | service    |
+| `markAllNotificationsRead({ recipientKey })`                                     | one query on `unread-by-created-at` per page, one conditional write per unread one           | service    |
 | `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })` | one conditional write                                                                        | delivery   |
 | `deleteProjectNotifications({ recipientKey, projectId })`                        | one query per 100 records of the recipient; one conditional delete per record of the project | membership |
 
@@ -874,13 +877,39 @@ creates an item, and a read update and a delivery update made at the same time
 are both kept. No update changes an ID, `createdAt`, `expiresAt`, `ttl`,
 `target` or `display`.
 
-`markNotificationRead({ recipientKey, notificationId })` stores the time of the
-call as `readAt`, once, and removes `unreadCreatedAt`, which takes the record
-out of the unread index. A notification that is already read is returned as it
-is, with its first `readAt`; this also holds when several calls arrive at the
-same time. No update makes a notification unread; a record of
-`putLatestNotification` is unread again only when a newer occurrence replaces
+`markNotificationRead({ recipientKey, notificationId, occurrenceId })` stores
+the time of the call as `readAt`, once, and removes `unreadCreatedAt`, which
+takes the record out of the unread index. A notification that is already read
+is returned as it is, with its first `readAt`; this also holds when several
+calls arrive at the same time. No update makes a notification unread; a record
+of `putLatestNotification` is unread again only when a newer occurrence replaces
 it.
+
+`occurrenceId` is optional: the occurrence the caller saw of a record of
+`putLatestNotification`. With it, the write also requires that the record still
+shows that occurrence. A record that a newer occurrence replaced in between is
+another notification: it stays unread and is returned as it is, without
+`readAt`. Without `occurrenceId` the record is marked whatever it shows.
+
+`markAllNotificationsRead({ recipientKey })` marks every record of the recipient
+that is unread at the time of the call, whatever their number, and resolves to
+the number of records it marked. It takes no page size and returns no cursor.
+
+- It reads the unread index only, up to the time of the call, and follows the
+  pages of that query to the end. A notification that is created after the call
+  started stays unread.
+- Each record is marked with its own conditional write, at most 25 at a time.
+  The write names the unread time the query saw. A record that a newer
+  occurrence replaced in between is another notification and stays unread; a
+  record that was marked read in between keeps its first `readAt`. Neither
+  counts towards the result.
+- Only the read state is written: `readAt` is set and `unreadCreatedAt` is
+  removed, as for a single read update. No record is created or deleted.
+- The call is safe to repeat: a second call marks what is still unread and
+  resolves to that number, 0 when there is none. A recipient key that cannot
+  name a recipient marks nothing, without a storage request.
+- The writes are not one transaction. A call that fails throws, and some
+  records may already be marked; repeating the call marks the rest.
 
 `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })`
 stores the outcome of one delivery attempt in `delivery.<channel>`:
@@ -972,6 +1001,57 @@ later message gives the person a record.
 Nothing else deletes records. The deletion of a space leaves the records of
 its members to expire, as the deletion of a user does. Without
 `NOTIFICATION_STORE_TABLE` the route deletes nothing.
+
+### Notification service
+
+The notification service (`lambda/notifications`, a function of its own) gives
+a signed-in person their own notifications. The bell, the panel and the
+Notifications page of the application are its only clients (see
+[Notifications](../using-the-platform/notifications.md)).
+
+| Route                                                | Store operation            | Answer                                                                     |
+| ---------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------- |
+| `GET /users/me/notifications?pageSize=&cursor=`      | `listNotifications`        | `{ notifications, cursor }`; `cursor` only when more exist                 |
+| `GET /users/me/notifications/unread-count`           | `countUnreadNotifications` | `{ unreadCount }`                                                          |
+| `POST /users/me/notifications/{notificationId}/read` | `markNotificationRead`     | the notification as it is stored; `404` when the person has no such record |
+| `POST /users/me/notifications/read-all`              | `markAllNotificationsRead` | `{ marked }`: the number of notifications the call marked read             |
+
+- **Person.** The recipient is the personal recipient key of the authenticated
+  identity of the request and nothing else. No path part, query parameter or
+  body field names a person; the only body field that is read is `occurrenceId`
+  of a mark-read request. A notification of another person is answered like one
+  that does not exist. Every route requires the Cognito authorizer of the API.
+- **Listing.** `pageSize` is a whole number from 1 to 100, and 20 when it is
+  left out. `cursor` is the cursor of the page before, passed back as it is.
+- **Entry.** A client receives `notificationId`, `eventType`, `projectId`,
+  `intentId`, `target`, `display`, `occurrenceId`, `createdAt` and `readAt`.
+  The recipient key, the delivery outcomes, the record version and the expiry
+  stay in the store.
+- **Marking one read.** The body `{ occurrenceId }` names the occurrence the
+  person saw of an entry that has one: the latest reply of a thread. The
+  notification is then marked only while it still shows that occurrence. When a
+  newer reply replaced it in between, the answer is `200` with the notification
+  as it is, unread, so a reply the person has not seen is not marked with the
+  one they saw. A request without `occurrenceId` marks whatever the notification
+  shows; opening an entry sends such a request, since it shows the thread.
+- **Errors.** A value that is not allowed gives `400` with
+  `{ error, field, reason }`; another method on a route gives `405`; a failed
+  storage request gives `500` and no part of a result.
+- **Logs.** A failure is logged with the operation, the error code and the name
+  of its cause. No log line holds the text of a notification, an excerpt or a
+  name.
+
+The function has a role of its own, and that role holds these permissions only:
+`dynamodb:Query` on the indexes `by-created-at` and `unread-by-created-at` of
+the notification store table, and `dynamodb:UpdateItem` and `dynamodb:GetItem`
+on the table. `GetItem` is needed because a refused read update reads the stored
+record. The function cannot create, delete or scan notifications, and it reaches
+no other table, the graph or the user pool. It receives the table name in
+`NOTIFICATION_STORE_TABLE`; without it every route answers `500`.
+
+The service adds no table, index or attribute, so a deployment needs no data
+migration. Records that were stored before it was deployed are listed like any
+other.
 
 ### Discussion notification records
 
@@ -1066,21 +1146,26 @@ service holds message text, an excerpt or a name. Without
 Two Lambdas have the table name (`NOTIFICATION_STORE_TABLE`) and a permission
 on the table:
 
-- The discussions function has `dynamodb:PutItem` and `dynamodb:GetItem`, for
-  create and put latest, and `dynamodb:UpdateItem`, for the display replacement
-  of a redacted message. It cannot delete, query or scan the store.
+- The discussions function writes: `dynamodb:PutItem` and `dynamodb:GetItem`,
+  for create and put latest, and `dynamodb:UpdateItem`, for the display
+  replacement of a redacted message. It cannot delete, query or scan the store.
+- The notification function reads and records the read state: `dynamodb:Query`
+  on the two indexes, and `dynamodb:UpdateItem` and `dynamodb:GetItem` on the
+  table (see [Notification service](#notification-service)). It cannot create,
+  delete or scan.
 - The users function has `dynamodb:Query` and `dynamodb:DeleteItem`, for the
   records of a removed member. It cannot write a record, and reaches neither
   the indexes nor the stream.
 
 A further caller needs:
 
-| Operation          | Actions                                                          |
-| ------------------ | ---------------------------------------------------------------- |
-| create, put latest | `dynamodb:PutItem`, `dynamodb:GetItem` on the table              |
-| replace display    | `dynamodb:UpdateItem` on the table                               |
-| get                | `dynamodb:GetItem` on the table                                  |
-| list, count unread | `dynamodb:Query` on the indexes of the table (`<table>/index/*`) |
-| mark read          | `dynamodb:UpdateItem`, `dynamodb:GetItem` on the table           |
-| record delivery    | `dynamodb:UpdateItem` on the table                               |
-| delete project     | `dynamodb:Query`, `dynamodb:DeleteItem` on the table             |
+| Operation          | Actions                                                                                  |
+| ------------------ | ---------------------------------------------------------------------------------------- |
+| create, put latest | `dynamodb:PutItem`, `dynamodb:GetItem` on the table                                      |
+| replace display    | `dynamodb:UpdateItem` on the table                                                       |
+| get                | `dynamodb:GetItem` on the table                                                          |
+| list, count unread | `dynamodb:Query` on the indexes of the table (`<table>/index/*`)                         |
+| mark read          | `dynamodb:UpdateItem`, `dynamodb:GetItem` on the table                                   |
+| mark all read      | `dynamodb:Query` on the index `unread-by-created-at`, `dynamodb:UpdateItem` on the table |
+| record delivery    | `dynamodb:UpdateItem` on the table                                                       |
+| delete project     | `dynamodb:Query`, `dynamodb:DeleteItem` on the table                                     |

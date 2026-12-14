@@ -6,7 +6,8 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { useParams, useNavigate, useSearchParams } from 'react-router';
+import { useLocation, useParams, useNavigate, useSearchParams } from 'react-router';
+import type { NotificationLinkState } from '@/lib/notificationKinds';
 import { projectsService, type Project } from '@/services/projects';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -65,6 +66,8 @@ export default function ProjectSettings() {
   const { canManage } = useSpacePermissions();
   const { projectId } = useParams<{ projectId: string }>();
   const navigate = useNavigate();
+  const fromAccessRequestNotification =
+    (useLocation().state as NotificationLinkState | null)?.fromAccessRequestNotification === true;
 
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
@@ -210,7 +213,11 @@ export default function ProjectSettings() {
             </TabsContent>
 
             <TabsContent value="members" className="mt-5">
-              <MembersTab projectId={projectId} userRole={userRole} />
+              <MembersTab
+                projectId={projectId}
+                userRole={userRole}
+                accessRequestNotice={fromAccessRequestNotification}
+              />
             </TabsContent>
 
             <TabsContent value="agent" className="mt-5">
