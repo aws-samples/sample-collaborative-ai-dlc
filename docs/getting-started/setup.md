@@ -807,7 +807,7 @@ AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
   terraform -chdir="$(readlink "$data/current")/terraform" init
 ```
 
-Because the installer skips the test modules, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
+The installer skips the test modules by pointing `terraform init` at the empty folder `terraform/.terraform/no-tests`; do not put files there. Because of this, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
 
 The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), the generated settings, the branding assets, the `VITE_*` environment and the Node.js version are all unchanged; a checkout with local changes always builds. It holds one build, is kept after `destroy`, and is safe to delete. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
 

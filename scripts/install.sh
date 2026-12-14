@@ -991,8 +991,9 @@ use_terraform_plugin_cache() {
 terraform_init() {
     local checkout="$1"
     # A managed checkout never runs terraform/tests: skip their modules, as
-    # deploy-terraform.sh does in a managed install.
-    terraform -chdir="$checkout/terraform" init -reconfigure -test-directory=.no-tests \
+    # deploy-terraform.sh does in a managed install (empty folder, see there).
+    mkdir -p "$checkout/terraform/.terraform/no-tests"
+    terraform -chdir="$checkout/terraform" init -reconfigure -test-directory=.terraform/no-tests \
         -backend-config="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
 }
 

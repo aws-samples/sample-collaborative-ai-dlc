@@ -553,19 +553,26 @@ test('managed and CI init skip the modules of terraform/tests, a developer check
     const at = lines.indexOf(condition);
     assert.ok(at > 0, `${name}: no managed or CI condition`);
     assert.equal(lines[at - 1], 'TF_INIT_TEST_ARGS=()', name);
-    assert.equal(lines[at + 1], 'TF_INIT_TEST_ARGS=(-test-directory=.no-tests)', name);
-    assert.match(lines[at + 3], /^terraform .*\binit .*\$\{TF_INIT_TEST_ARGS\[@\]\+/, name);
+    // An empty folder: Terraform warns about a missing one.
+    assert.match(lines[at + 1], /^mkdir -p "?(\$TF_DIR\/)?\.terraform\/no-tests"?$/, name);
+    assert.equal(lines[at + 2], 'TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)', name);
+    assert.match(lines[at + 4], /^terraform .*\binit .*\$\{TF_INIT_TEST_ARGS\[@\]\+/, name);
   }
   // A managed checkout is never a developer's: the installer always skips
   // them, and runs destroy.sh as a managed install.
   const installScript = read('install.sh');
-  assert.match(installScript, /init -reconfigure -test-directory=\.no-tests \\\n/);
+  assert.match(
+    installScript,
+    /mkdir -p "\$checkout\/terraform\/\.terraform\/no-tests"\n\s*terraform -chdir="\$checkout\/terraform" init -reconfigure -test-directory=\.terraform\/no-tests \\\n/,
+  );
   assert.match(
     installScript,
     /AIDLC_MANAGED_INSTALL=1 \\\n\s*AIDLC_YES=1 \\\n\s*bash "\$destroy_script"/,
   );
-  // The folder must not exist, or init would load whatever is in it.
-  assert.equal(existsSync(join(root, 'terraform', '.no-tests')), false);
+  // Init would load whatever is in the folder, so it stays empty: nothing in
+  // the repository may put a test there.
+  const skipped = join(root, 'terraform', '.terraform', 'no-tests');
+  assert.deepEqual(existsSync(skipped) ? readdirSync(skipped) : [], []);
 });
 
 test('Yjs image ships its shared authorization modules and Cedar policy for its non-root runtime', () => {

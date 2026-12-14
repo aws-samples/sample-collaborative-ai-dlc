@@ -156,7 +156,9 @@ if (command === 'init') {
   // A managed install and CI never run terraform/tests, so init skips their
   // modules there; a developer's checkout keeps them for terraform validate.
   const skipsTests = process.env.AIDLC_MANAGED_INSTALL === '1' || process.env.GITHUB_ACTIONS === 'true';
-  assert.equal(args.includes('-test-directory=.no-tests'), skipsTests, 'init test modules: ' + args.join(' '));
+  assert.equal(args.includes('-test-directory=.terraform/no-tests'), skipsTests, 'init test modules: ' + args.join(' '));
+  // Terraform warns "Test directory does not exist" for a missing folder.
+  if (skipsTests) assert.deepEqual(fs.readdirSync('.terraform/no-tests'), []);
 }
 else if (command === 'plan') {
   assert.ok(args.includes('-var-file=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.tfvars'));

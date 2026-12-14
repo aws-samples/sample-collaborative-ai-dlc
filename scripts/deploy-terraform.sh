@@ -426,12 +426,15 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     echo "Initializing Terraform..."
     # A managed install and CI start from a fresh checkout and never run
     # terraform/tests, whose modules are over 90% of the downloads (about 670
-    # of 720, 790 MB). There -test-directory names a folder that does not
-    # exist, so init skips them. A developer's own checkout keeps them, so
-    # `terraform validate` and `terraform test` still work after a deploy.
+    # of 720, 790 MB). There -test-directory names an empty folder, so init
+    # skips them; a missing folder would make Terraform warn about it. Nothing
+    # may write into .terraform/no-tests, or init would load what is there. A
+    # developer's own checkout keeps them, so `terraform validate` and
+    # `terraform test` still work after a deploy.
     TF_INIT_TEST_ARGS=()
     if [[ "${AIDLC_MANAGED_INSTALL:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
-        TF_INIT_TEST_ARGS=(-test-directory=.no-tests)
+        mkdir -p .terraform/no-tests
+        TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)
     fi
     terraform init -lockfile=readonly -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE"
     mask_deployed_outputs_in_ci
