@@ -2340,6 +2340,36 @@ const mapQuorumEdit = (q) => ({
   completedAt: q.completedAt ?? null,
 });
 
+// A route that starts, ends or deletes a run is refused while a lease holds the
+// execution: a delivery in progress, or the cleanup of the branches of a run
+// that ended.
+const heldByLease = async ({ event, projectId, intentId, response }) => {
+  const { httpMethod, path } = event;
+  if (
+    intentId &&
+    (httpMethod === 'DELETE' ||
+      (httpMethod === 'POST' && /\/(start|rewind|recompose|cancel|repair)$/.test(path ?? '')))
+  ) {
+    const current = await store.getExecution(intentId, { consistentRead: true });
+    const held = (until) => current?.projectId === projectId && Date.parse(until) > Date.now();
+    if (!path?.endsWith('/start') && held(current?.deliveryLeaseUntil)) {
+      return response(409, {
+        error: 'Delivery is in progress. Wait for it to finish before changing this execution.',
+        code: 'delivery_in_progress',
+      });
+    }
+    // The ended run's unused-branch cleanup holds it (store claimBranchCleanup):
+    // a relaunch now could have a branch it re-created deleted.
+    if (held(current?.branchCleanupLeaseUntil)) {
+      return response(409, {
+        error: "The run's unused branches are being cleaned up. Try again in a moment.",
+        code: 'branch_cleanup_in_progress',
+      });
+    }
+  }
+  return null;
+};
+
 // ── Authorization ──
 const authorize = async (g, projectId, sub, response) => {
   if (!sub) return { res: response(401, { error: 'Unauthorized' }) };
@@ -9695,28 +9725,8 @@ export const handler = async (event, context) => {
     ) {
       return response(403, VIEWER_DENIED);
     }
-    if (
-      intentId &&
-      (httpMethod === 'DELETE' ||
-        (httpMethod === 'POST' && /\/(start|rewind|recompose|cancel|repair)$/.test(path ?? '')))
-    ) {
-      const current = await store.getExecution(intentId, { consistentRead: true });
-      const held = (until) => current?.projectId === projectId && Date.parse(until) > Date.now();
-      if (!path?.endsWith('/start') && held(current?.deliveryLeaseUntil)) {
-        return response(409, {
-          error: 'Delivery is in progress. Wait for it to finish before changing this execution.',
-          code: 'delivery_in_progress',
-        });
-      }
-      // The ended run's unused-branch cleanup holds it (store claimBranchCleanup):
-      // a relaunch now could have a branch it re-created deleted.
-      if (held(current?.branchCleanupLeaseUntil)) {
-        return response(409, {
-          error: "The run's unused branches are being cleaned up. Try again in a moment.",
-          code: 'branch_cleanup_in_progress',
-        });
-      }
-    }
+    const refused = await heldByLease({ event, projectId, intentId, response });
+    if (refused) return refused;
 
     // Await each route so failures reach catch and finally closes the graph
     // connection only after the route has finished using it.
