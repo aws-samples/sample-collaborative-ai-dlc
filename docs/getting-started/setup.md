@@ -248,14 +248,15 @@ To remove a whole environment, see [Destroy infrastructure](#destroy-infrastruct
 
 These environment variables are useful when iterating:
 
-| Variable                                                     | Effect                                                                                                     |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| <code style="white-space: nowrap">AIDLC_SKIP_NPM_CI=1</code> | Skips the root `npm ci` before planning. Saves a lot of time on repeat runs when dependencies are current. |
-| <code style="white-space: nowrap">AIDLC_KEEP_PLAN=1</code>   | Keeps the plan file after a successful apply instead of deleting it.                                       |
-| <code style="white-space: nowrap">AIDLC_TFVARS_FILE</code>   | Path to an alternative `.tfvars`, overriding the `<environment>.tfvars` convention.                        |
-| <code style="white-space: nowrap">AIDLC_BACKEND_FILE</code>  | Path to an alternative `.s3.tfbackend`.                                                                    |
-| <code style="white-space: nowrap">AIDLC_CONFIG_DIR</code>    | Directory holding `environments/`, if you keep Terraform configuration outside the checkout.               |
-| <code style="white-space: nowrap">AIDLC_ALLOW_DESTROY</code> | Protected resources a plan may [destroy on purpose](#destroy-protected-resources-on-purpose).              |
+| Variable                                                            | Effect                                                                                                     |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| <code style="white-space: nowrap">AIDLC_SKIP_NPM_CI=1</code>        | Skips the root `npm ci` before planning. Saves a lot of time on repeat runs when dependencies are current. |
+| <code style="white-space: nowrap">AIDLC_KEEP_PLAN=1</code>          | Keeps the plan file after a successful apply instead of deleting it.                                       |
+| <code style="white-space: nowrap">AIDLC_TFVARS_FILE</code>          | Path to an alternative `.tfvars`, overriding the `<environment>.tfvars` convention.                        |
+| <code style="white-space: nowrap">AIDLC_BACKEND_FILE</code>         | Path to an alternative `.s3.tfbackend`.                                                                    |
+| <code style="white-space: nowrap">AIDLC_CONFIG_DIR</code>           | Directory holding `environments/`, if you keep Terraform configuration outside the checkout.               |
+| <code style="white-space: nowrap">AIDLC_ALLOW_DESTROY</code>        | Protected resources a plan may [destroy on purpose](#destroy-protected-resources-on-purpose).              |
+| <code style="white-space: nowrap">AIDLC_SKIP_DEPLOY_VERIFY=1</code> | Skips the [deployed code check](#check-the-deployed-code) after the apply, with a warning.                 |
 
 ### Skip updating built-in blocks and workflows
 
@@ -720,7 +721,7 @@ To install the newest available release:
 bash /tmp/aidlc-install.sh update
 ```
 
-The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources.
+The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources. After the apply, it [checks that AWS runs the code it built](#check-the-deployed-code).
 
 If that release is already installed, it prints `Already on AI-DLC v<version>.` and stops. To apply configuration changes without waiting for a new release, follow [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
@@ -807,6 +808,38 @@ Run the command for the part of the application you changed:
 | Custom domain                   | both, in that order                 |
 
 A domain change needs both steps: Terraform updates the distribution and the OAuth redirect URIs, then the frontend has to be rebuilt because the endpoint URLs are inlined into the bundle at build time.
+
+### Check the deployed code
+
+After `terraform apply`, `deploy-terraform.sh` checks that AWS runs the code this deployment built, before it initializes the agent authentication inventory and reseeds the baseline. The managed installer runs the same script, so `install` and `update` include the check. The check only reads from AWS; it never changes a function or an image. It needs AWS CLI 2.27.53 or later, so the script stops before the plan when the AWS CLI is older.
+
+It compares:
+
+- **Each Lambda function in the Terraform state:** the code hash AWS reports (`CodeSha256`), the hash Terraform recorded (`source_code_hash`), and the hash of the package file the state names, when that file is on this computer. Without the file, it compares AWS with the state and says how many packages it did not find. The package file is compared only when the package is named after the files it ships (a `<name>.manifest.json` record sits next to its zip): a package named after its inputs is rebuilt with new file times on every new checkout, so other bytes do not mean other code. For those, it compares AWS with the state and prints a warning with their count.
+- **Each Lambda alias:** the code of the version the alias points to.
+- **Each image this deployment pushed:** the digest its ECR tag holds now, against the digest Terraform pushed or last read during this run. A tag overwritten before the plan is not detected: the plan reads the tag's new digest, and the check then expects it.
+- **The AgentCore runtime:** the digest of its container image.
+- **The Yjs ECS service:** the image of its current task definition, and the image digest of the service's own container in its running tasks of that task definition. Tasks still starting, and the containers ECS adds by itself (such as the GuardDuty security agent), are not compared; the check says how many tasks still starting it skipped.
+
+On success it prints one line with what it checked, then how long the check took (`Deployed code check took 0m12s.`). Otherwise it prints one line per difference, with the resource address, the expected value and the actual one, and the deployment fails. Account IDs in these lines show as `<account>`. Terraform has already applied the plan at that point. The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run, and the managed installer does not record the new version, so the next `install` or `update` deploys it again.
+
+| Message                                                             | Meaning                                                                                                                                                                                                                            | What to do                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the package this run built (...) was not deployed`                 | The apply kept the function's previous code although this run built a different package. This happens on a fresh checkout when the package did not exist yet when Terraform planned, for a package named after the files it ships. | Run the same deployment again from the same checkout: the new plan reads the package. On a managed installation, run the same `update` again; it reuses the checkout of that version.                                                               |
+| `AWS runs other code than Terraform deployed`                       | The function's code was changed outside Terraform, for example in the console. Terraform does not compare the code in AWS, so its plans show no change and a new deployment does not undo it.                                      | Find out what changed it. To restore this build from the checkout that has the package, upload it with `aws lambda update-function-code --function-name <name> --zip-file fileb://terraform/<package>`. Unlike the check, this command changes AWS. |
+| `alias <name> points to version <n>, which runs other code`         | The alias does not point to the code this deployment published, for example after an interrupted apply or a change by hand.                                                                                                        | Deploy again. If the message stays, compare the alias with the function's versions in the Lambda console.                                                                                                                                           |
+| `ECR tag ... no longer holds the pushed image`                      | Another image was pushed to the same tag after this deployment last pushed or read it. The repositories allow tags to be overwritten.                                                                                              | Find out what pushed it before you deploy again.                                                                                                                                                                                                    |
+| `runs another image than ...` or `a running task has another image` | The AgentCore runtime or the Yjs service does not run the image this deployment built, for example after a change by hand.                                                                                                         | Find out what changed it, then deploy again.                                                                                                                                                                                                        |
+| `could not be checked: ...`                                         | AWS refused a read, the resource or the ECR tag does not exist, or AWS kept throttling the reads after the AWS CLI's retries. The message ends with the AWS error.                                                                 | For access denied, give the deployment identity the [read permissions of the check](prerequisites.md#read-permissions-for-the-deployed-code-check). Then deploy again.                                                                              |
+| `the deployed code check needs AWS CLI 2.27.53 or later`            | The AWS CLI on this computer has no `bedrock-agentcore-control` commands. The script stopped before the plan, so nothing changed.                                                                                                  | [Upgrade the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), then deploy again.                                                                                                                            |
+
+`AIDLC_SKIP_DEPLOY_VERIFY=1` skips the check and prints a warning on every run. Use it only to finish a deployment while you investigate a difference you understand, or while the deployment identity cannot get the read permissions yet. Unset it afterwards: with it, an apply that leaves old code running is not reported.
+
+If you run Terraform yourself, run the same check from the `terraform` directory after the apply:
+
+```bash
+terraform show -json | AWS_REGION="$(terraform output -raw aws_region)" node ../scripts/verify-deployed-code.mjs
+```
 
 ### Refresh OS packages
 
