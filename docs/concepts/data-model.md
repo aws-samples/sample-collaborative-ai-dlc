@@ -1010,14 +1010,19 @@ record: `{ text, excerpt?, link? }`. A record of a type that is not registered,
 for example one a newer version wrote, reads "You have a notification", shows
 the excerpt its record holds and has no link. The registered types are:
 
-| Type                 | Label    | Stored   | Text                     | Link                                                             |
-| -------------------- | -------- | -------- | ------------------------ | ---------------------------------------------------------------- |
-| `discussion.mention` | Mentions | `once`   | `<author> mentioned you` | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
-| `discussion.reply`   | Replies  | `latest` | `<author> replied`       | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| Type                 | Label     | Stored   | Text                                  | Link                                                             |
+| -------------------- | --------- | -------- | ------------------------------------- | ---------------------------------------------------------------- |
+| `discussion.mention` | Mentions  | `once`   | `<author> mentioned you`              | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| `discussion.reply`   | Replies   | `latest` | `<author> replied`                    | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| `gate.question`      | Questions | `once`   | `Question in “<intent title>”`        | `/space/<projectId>/intent/<intentId>?gate=<humanTaskId>`        |
+| `gate.approval`      | Gates     | `once`   | `Decision needed in “<intent title>”` | `/space/<projectId>/intent/<intentId>?gate=<humanTaskId>`        |
 
-Both are enabled by default, and both show the excerpt of the message. The
-intent page opens the thread named by `discussion` once per navigation and
-leaves the parameter in the address, as it does for `gate`.
+All four are enabled by default and show the excerpt their record holds: of the
+message for the discussion types, of the question or the prompt of the gate for
+the gate types. A gate record without a title of the intent reads `Question`
+or `Decision needed`. The intent page opens the thread named by `discussion`
+once per navigation and leaves the parameter in the address, as it does for
+`gate`, which selects the pending gate with that ID.
 
 **Channels.** A channel is a way to reach a person besides the inbox: a message
 in the open application, browser push, Slack or Teams, for example. The inbox is
@@ -1504,7 +1509,11 @@ deployment has. It is also where the platform publishes the optional
 integrations. A request is an event with the source
 `collaborative-ai-dlc.internal` and the detail type `notification.requested`;
 the outbound events have another source, so a rule of an integration on that
-source gets no request.
+source gets no request. The bus carries one more event of the platform for
+itself, the gate notice, with the same source and the detail type
+`notification.gate-pending` (see
+[Gate notification records](#gate-notification-records)); the rule of the
+writer does not match it.
 
 | Module                       | Responsibility                                                                                                                          |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1936,6 +1945,102 @@ again would fail again. No log line of the service holds message text, an
 excerpt or a name. Without `NOTIFICATION_REQUEST_BUS` the service puts no
 marker and publishes nothing.
 
+### Gate notification records
+
+The intents service (`lambda/intents/gate-notifications.js`) publishes the
+notification request of a gate of an intent that waits for a person: one
+request per gate, for the people who may act on it.
+
+```text
+orchestrator ── gate notice ──▶ event bus ── rule ──▶ intents function ── notification request ──▶ event bus ──▶ writer
+```
+
+**Gate notice.** The orchestrator does not decide who is notified. When a run
+parks on a gate, it publishes a gate notice to the event bus of the platform
+(`lambda/shared/gate-pending-notice.js`): an event with the source
+`collaborative-ai-dlc.internal`, the detail type `notification.gate-pending`
+and the detail `{ version: 1, projectId, intentId, executionId, humanTaskId }`.
+A notice names the gate and holds nothing of it. It is not the outbound
+[`gate.pending` event](../using-the-platform/notification-events.md), which has
+the source of the deployment and is published only where that feed is enabled.
+
+The notice is published inside the durable step that already tells the outside
+that the gate waits, so it adds no operation to a run and is not published
+again at replay:
+
+| Gate                                                                                 | Step                                | Published                                                                                                          |
+| ------------------------------------------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| A question or a checkpoint of an agent                                               | `gate-answered-early-<humanTaskId>` | When the stage has parked and the gate is still unanswered: after the park grace of the runtime, about 12 seconds. |
+| A gate the engine raises (stage review, section gates, the gates of a native intent) | `gate-open-<name>`                  | When the gate opens.                                                                                               |
+
+Publishing takes 2 seconds at most and never fails the step: a gate opens
+whether or not somebody is told. A notice the bus did not take is logged
+(`GatePendingNoticeNotPublished`, with the IDs of the gate) and is not
+published later.
+
+**Request.** A rule of the bus (`<project>-gate-notifications-<environment>`)
+hands each notice to the intents function, which reads the gate and the intent
+again and publishes the request:
+
+| Gate needs                                             | Type            | Source event ID                    | Recipients                              |
+| ------------------------------------------------------ | --------------- | ---------------------------------- | --------------------------------------- |
+| an answer to a question of an agent                    | `gate.question` | `gate:<executionId>:<humanTaskId>` | The members who may decide on the gate. |
+| a review, an approval or another decision (`approval`) | `gate.approval` | `gate:<executionId>:<humanTaskId>` | The members who may decide on the gate. |
+
+- The split is the `need` of the outbound `gate.pending` event (`gateNeed`): a
+  `question` gate that is not a checkpoint needs an answer, every other gate a
+  decision.
+- The recipients are the members for whom the answer route would accept a
+  decision at that moment. One module holds both questions,
+  `lambda/intents/gate-access.js`: `mayActOnGate` for one member (the answer
+  and edit routes) and `whoMayActOnGate` for the members of the space (the
+  notification). While business roles are not enforced in the space, they are
+  every Owner and Member. While they are, the stage of the gate names them:
+  its Decision Makers; its Contributors when no member is one; the Owners when
+  no member is either. For a stage without a role mapping, a workflow version
+  from before stage permissions and a native intent they are every Owner and
+  Member. For a gate of a section they are the Owners and the Members who may
+  decide for every stage the gate affects. A Viewer is never one of them.
+- The person who started the intent is a recipient only as one of those
+  members. Nobody is left out as the author: a gate has none.
+- Each request has `projectId`, `intentId`, `target = { humanTaskId }` and
+  `display = { intentTitle, excerpt }`: the title of the intent up to 80
+  characters and the question or the prompt of the gate up to 140, on one
+  line, then `…`. Either is left out when it is empty.
+- Whether a recipient gets the record is decided by the writer, from the
+  notification settings of that person and their membership.
+- A gate that is not `pending` when the notice is handled gives no request,
+  and neither does a notice whose intent is gone or belongs to another space.
+
+**What a record does not follow.** A record is stored once per gate and member
+and is not changed afterwards:
+
+- It stays, unread, when somebody else answers the gate and when a rewind or a
+  cancellation supersedes it. Taking it back needs an action the writer does
+  not have yet.
+- The recipients are the people who may decide when the notice is handled. A
+  member who gets the role, or joins the space, afterwards is not notified
+  about a gate that already waits.
+- There is no reminder for a gate that stays open.
+
+**Durability.** The notice is best effort on the side of the orchestrator and
+tried again from the bus on: the bus tries for an hour to hand a notice to the
+function; an invocation that fails (a read, the bus) ends with an error, and
+Lambda invokes the function twice more. A notice that is given up is in the
+dead-letter queue of the intents function
+(`<project>-intents-attachment-events-dlq-<environment>`), which the function
+shares with its attachment events and which has no alarm. Handling a notice
+twice is safe: the request names the same source event, and the writer creates
+each record once.
+
+**Operations.** A handled notice logs `GateNotificationsRequested` with the IDs
+of the gate and the number of recipients, and a failed one
+`GateNotificationsFailed` with the name and code of the error. A request the
+checks reject is logged the same way with `rejected: true` and is not tried
+again, and a notice of a version the function does not read logs
+`GateNotificationNoticeRejected`. No log line holds a question, a prompt or a
+title. Without `NOTIFICATION_REQUEST_BUS` the orchestrator publishes no notice.
+
 ### Permissions
 
 Two Lambdas have the table name (`NOTIFICATION_STORE_TABLE`) and a permission
@@ -1973,7 +2078,10 @@ subnets must provide it.
 
 A producer needs `events:PutEvents` on the bus and the name of the bus in
 `NOTIFICATION_REQUEST_BUS`, and no permission on the store or on the
-notification settings. The discussions function is the one producer today.
+notification settings. The discussions function and the intents function are
+the producers today. The orchestrator has `events:PutEvents` on the bus as
+well, for the gate notice, and holds no permission on memberships, business
+roles or sign-in claims: the intents function works out who may act on a gate.
 
 A further caller needs:
 

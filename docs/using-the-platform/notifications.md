@@ -1,6 +1,6 @@
 # Notifications
 
-The bell in the header collects what happened for you while you were not looking: somebody mentioned you in a discussion, or replied in a thread of a space you belong to. It is on every page of the application, next to the user menu.
+The bell in the header collects what happened for you while you were not looking: somebody mentioned you in a discussion or replied in a thread of a space you belong to, an agent asked a question you can answer, or an intent waits for a decision you can give. It is on every page of the application, next to the user menu.
 
 Notifications are kept on the server, so they are the same on every device and are there whether or not you were online when they were written. They are separate from the [notification events](notification-events.md) the platform can publish to other systems.
 
@@ -16,8 +16,8 @@ Select the bell, or press Enter or Space on it, to open the panel. Escape closes
 
 The panel lists your 20 most recent notifications, newest first. Each entry shows:
 
-- what happened, for example "Ada Lovelace mentioned you" or "Ada Lovelace replied";
-- for a mention or a reply, the start of the message;
+- what happened, for example "Ada Lovelace mentioned you", "Ada Lovelace replied" or "Question in “Checkout redesign”";
+- the start of the text it is about: of the message for a mention or a reply, of the question or of what is to be decided for a [question or a gate](#questions-and-gates);
 - whether the entry is **Unread** or **Read**, the name of the space, and how long ago it happened.
 
 **Load older notifications** adds the 20 that follow. **View all notifications** opens the Notifications page. While the panel is open, the list is refreshed every 30 seconds like the number on the bell.
@@ -26,7 +26,7 @@ The panel lists your 20 most recent notifications, newest first. Each entry show
 
 While you have the application open, a new notification also appears as a toast in the lower right corner, on whatever page you are. This is the **In-app** delivery channel. It is available on every platform and switched on for every kind of notification until you change it in your [notification settings](#notification-settings).
 
-A toast shows what happened and, for a mention or a reply, the start of the message.
+A toast shows what happened and the start of the text it is about, as the entry behind the bell does.
 
 - **Open** takes you to what the notification is about and marks it read.
 - **Dismiss** removes the toast. The notification stays unread behind the bell.
@@ -53,7 +53,7 @@ Until a Platform Admin has set browser push up, the card says so and offers noth
 
 ### What a push notification shows
 
-It shows what the toast shows: what happened and, for a mention or a reply, the start of the message. The browser or the device shows it, so it can appear on a lock screen, depending on the notification settings of the device.
+It shows what the toast shows: what happened and the start of the message, of the question or of what is to be decided. The browser or the device shows it, so it can appear on a lock screen, depending on the notification settings of the device.
 
 Selecting it opens the application at what the notification is about and marks it read. When your session has ended in the meantime, the application asks you to sign in first and then opens it. A newer reply in a thread takes the place of the push notification of the earlier reply of that thread.
 
@@ -84,12 +84,35 @@ Selecting an entry takes you to what it is about and marks it read.
 | Notification                         | Opens                                       |
 | ------------------------------------ | ------------------------------------------- |
 | A mention or a reply in a discussion | the intent, with the discussion thread open |
+| A question or a gate                 | the intent, with that question or gate open |
 
-Each kind of notification is registered on the platform with its name, its text and the place it leads to. Mentions and replies are the two kinds today; [Notification settings](#notification-settings) lists every registered kind.
+Each kind of notification is registered on the platform with its name, its text and the place it leads to. Mentions, replies, questions and gates are the four kinds today; [Notification settings](#notification-settings) lists every registered kind.
 
 An entry of a kind this version does not know reads "You have a notification", shows the text that was stored with it, and has no link. An entry whose destination is not known has no link either. Both can still be marked read.
 
-A thread that no longer exists opens the intent and says "Discussion not found".
+A thread that no longer exists opens the intent and says "Discussion not found". A question or a gate that somebody answered in the meantime opens the intent as it is now.
+
+## Questions and gates
+
+An intent stops and waits for a person in two cases, and each is a kind of notification of its own:
+
+- **Questions**: an agent asks a question and needs an answer to go on. The entry reads "Question in “<title of the intent>”".
+- **Gates**: the intent waits for a review, an approval or another decision, for example the review of a stage, the confirmation of a plan, or what to do after a unit failed. The entry reads "Decision needed in “<title of the intent>”".
+
+You get the notification when you are one of the people who can give the answer: the people whose answer or decision the platform accepts. **Who can act?** on the question or the gate shows who they are.
+
+- **Business roles are not enforced** in the space: every Owner and every Member. A Viewer cannot answer and is not notified.
+- **Business roles are enforced**: the people whose business role lets them decide for the stage. They are its Decision Makers; when nobody is assigned as one, its Contributors; when neither is assigned, the Owners of the space. For a stage without a role mapping, including on older intents, they are every Owner and every Member. When Collab asks what to do after several units failed, they are the Owners and the Members who can decide for every affected stage.
+
+[Stage responsibilities](projects.md#stage-responsibilities) describes these rules and where a Space Owner sets them. Somebody who can edit the shared draft of a stage and cannot decide is not notified. Neither is the person who started the intent, unless they are among the people above.
+
+A question is announced once the intent has stopped to wait for it, which takes about 12 seconds from the moment the agent asked. An answer that is given within that time lets the agent go on, and nobody is notified. A gate is announced as soon as it opens.
+
+What these notifications do not do:
+
+- **They are not taken back.** When somebody else answers, or the intent is rewound or cancelled, your entry stays in the list as it is, unread until you read it. Opening it shows the intent as it is now.
+- **They are sent once, to the people who could answer at that moment.** Somebody who gets the role or joins the space later is not notified about a question that is already open, and there is no reminder for one that stays open.
+- **They can be missing.** The notification is sent next to the work of the intent and never holds it up: when it cannot be sent, the intent waits all the same and shows the question on its page.
 
 ## How an entry becomes read
 
@@ -141,6 +164,6 @@ implemented yet.
 
 ## Privacy
 
-You see your own notifications, your own notification settings and your own devices only. A notification is written for the members of the space at that time. When you are removed from a space, your notifications about that space are removed as well. A push notification is encrypted for your browser: the push service of the browser vendor passes it on and cannot read it.
+You see your own notifications, your own notification settings and your own devices only. A notification is written for the members of the space at that time. A question or a gate notifies only the people who can answer it, and its entry, toast and push notification show the start of its text. When you are removed from a space, your notifications about that space are removed as well. A push notification is encrypted for your browser: the push service of the browser vendor passes it on and cannot read it.
 
 When a message is [redacted](discussions.md#moderation-redaction), its text is taken out of the notifications about it as well, usually at once and otherwise within about 20 minutes. The entry stays in the list and names the author only. A push notification that was sent before the redaction is not changed: the device shows the text until the notification is dismissed there.

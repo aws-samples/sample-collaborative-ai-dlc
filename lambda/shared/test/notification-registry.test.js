@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   DISCUSSION_MENTION_TYPE,
   DISCUSSION_REPLY_TYPE,
+  GATE_APPROVAL_TYPE,
+  GATE_QUESTION_TYPE,
   createNotificationChannelRegistry,
   createNotificationTypeRegistry,
   IN_APP_CHANNEL,
@@ -31,7 +33,7 @@ const type = (fields = {}) => ({
 });
 
 describe('registered notification types', () => {
-  it('holds the two discussion types, enabled unless a person chooses otherwise: a mention is stored once, a reply as the latest of its thread', () => {
+  it('holds the discussion and the gate types, enabled unless a person chooses otherwise: a reply is stored as the latest of its thread, every other type once', () => {
     expect(
       notificationTypes.list.map(({ id, label, defaultEnabled, storage }) => ({
         id,
@@ -42,6 +44,8 @@ describe('registered notification types', () => {
     ).toEqual([
       { id: 'discussion.mention', label: 'Mentions', defaultEnabled: true, storage: 'once' },
       { id: 'discussion.reply', label: 'Replies', defaultEnabled: true, storage: 'latest' },
+      { id: 'gate.question', label: 'Questions', defaultEnabled: true, storage: 'once' },
+      { id: 'gate.approval', label: 'Gates', defaultEnabled: true, storage: 'once' },
     ]);
     for (const { description } of notificationTypes.list) expect(description).not.toBe('');
   });
@@ -74,6 +78,53 @@ describe('registered notification types', () => {
     ['a target', { target: undefined }],
   ])('gives no link for a record without %s', (_missing, fields) => {
     expect(notificationTypes.describe(record(fields)).link).toBeUndefined();
+  });
+
+  describe('of a gate', () => {
+    const gateRecord = (fields = {}) => ({
+      eventType: GATE_QUESTION_TYPE,
+      projectId: 'space 1',
+      intentId: 'intent/1',
+      target: { humanTaskId: 'q-1?' },
+      display: { intentTitle: 'Customer portal', excerpt: 'Which database?' },
+      ...fields,
+    });
+
+    it.each([
+      [GATE_QUESTION_TYPE, 'Question in “Customer portal”'],
+      [GATE_APPROVAL_TYPE, 'Decision needed in “Customer portal”'],
+    ])(
+      'shows a %s record with its intent, its excerpt and the gate it opens',
+      (eventType, text) => {
+        expect(notificationTypes.describe(gateRecord({ eventType }))).toEqual({
+          text,
+          excerpt: 'Which database?',
+          link: '/space/space%201/intent/intent%2F1?gate=q-1%3F',
+        });
+      },
+    );
+
+    it.each([
+      [GATE_QUESTION_TYPE, 'Question'],
+      [GATE_APPROVAL_TYPE, 'Decision needed'],
+    ])(
+      'names no intent and shows no excerpt for a %s record without stored text',
+      (eventType, text) => {
+        expect(notificationTypes.describe(gateRecord({ eventType, display: undefined }))).toEqual({
+          text,
+          link: '/space/space%201/intent/intent%2F1?gate=q-1%3F',
+        });
+      },
+    );
+
+    it.each([
+      ['the space', { projectId: undefined }],
+      ['the intent', { intentId: undefined }],
+      ['the gate', { target: {} }],
+      ['a target', { target: undefined }],
+    ])('gives no link for a record without %s', (_missing, fields) => {
+      expect(notificationTypes.describe(gateRecord(fields)).link).toBeUndefined();
+    });
   });
 
   it('shows a record of a type that is not registered with its stored text and without a link', () => {

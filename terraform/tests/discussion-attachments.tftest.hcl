@@ -439,6 +439,112 @@ run "notification_writer_takes_requests_from_the_bus" {
   }
 }
 
+run "gate_notices_reach_the_intents_function" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  override_module {
+    target = module.intents_lambda
+    outputs = {
+      lambda_function_arn  = "arn:aws:lambda:us-east-1:123456789012:function:intents"
+      lambda_function_name = "intents"
+    }
+  }
+  # Computed values the assertions compare: the ARN of the bus, of the two rules and of the dead-letter queue.
+  override_resource {
+    target          = aws_cloudwatch_event_bus.notifications
+    override_during = plan
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:event-bus/test-test-events" }
+  }
+  override_resource {
+    target          = aws_cloudwatch_event_rule.gate_notifications
+    override_during = plan
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:rule/test-test-events/test-gate-notifications-test" }
+  }
+  override_resource {
+    target          = aws_cloudwatch_event_rule.intents_attachment_created
+    override_during = plan
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:rule/test-intents-attachment-created-test" }
+  }
+  override_resource {
+    target          = aws_sqs_queue.intents_attachment_events_dlq
+    override_during = plan
+    values          = { arn = "arn:aws:sqs:us-east-1:123456789012:test-intents-attachment-events-dlq-test" }
+  }
+  plan_options {
+    target = [
+      aws_iam_role_policy.gate_notifications,
+      aws_cloudwatch_event_target.gate_notifications,
+      aws_lambda_permission.gate_notifications,
+      aws_sqs_queue_policy.intents_attachment_events_dlq,
+    ]
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_event_rule.gate_notifications.event_bus_name == aws_cloudwatch_event_bus.notifications.name &&
+      jsondecode(aws_cloudwatch_event_rule.gate_notifications.event_pattern) == {
+        source        = [local.notification_request_source]
+        "detail-type" = [local.gate_pending_detail_type]
+      } &&
+      local.gate_pending_detail_type != "notification.requested"
+    )
+    error_message = "The rule must match the gate notices on the event bus and nothing else: a notification request must not reach the intents function."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_event_target.gate_notifications.event_bus_name == aws_cloudwatch_event_bus.notifications.name &&
+      aws_cloudwatch_event_target.gate_notifications.arn == "arn:aws:lambda:us-east-1:123456789012:function:intents" &&
+      aws_lambda_permission.gate_notifications.function_name == "intents" &&
+      aws_lambda_permission.gate_notifications.principal == "events.amazonaws.com" &&
+      aws_lambda_permission.gate_notifications.source_arn == aws_cloudwatch_event_rule.gate_notifications.arn
+    )
+    error_message = "The rule must hand the gate notices to the intents function, which owns the rule of who may act on a gate."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_event_target.gate_notifications.retry_policy[0].maximum_event_age_in_seconds == local.gate_notification_delivery_seconds &&
+      try(aws_cloudwatch_event_target.gate_notifications.dead_letter_config[0].arn, null) == aws_sqs_queue.intents_attachment_events_dlq.arn
+    )
+    error_message = "A gate notice the bus could not hand over within the delivery time must be moved to the dead-letter queue of the intents function."
+  }
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(aws_sqs_queue_policy.intents_attachment_events_dlq.policy).Statement :
+      statement.Principal == { Service = "events.amazonaws.com" } &&
+      statement.Action == "sqs:SendMessage" &&
+      sort(flatten([statement.Condition.ArnEquals["aws:SourceArn"]])) == sort([
+        aws_cloudwatch_event_rule.intents_attachment_created.arn,
+        aws_cloudwatch_event_rule.gate_notifications.arn,
+      ])
+    ])
+    error_message = "The two rules that hand events to the intents function, and no other rule, may send to its dead-letter queue as the event service."
+  }
+  assert {
+    condition = (
+      join(",", sort(keys(aws_iam_role_policy.gate_notifications))) == "intents,v2_orchestrator" &&
+      alltrue([
+        for policy in values(aws_iam_role_policy.gate_notifications) :
+        jsondecode(policy.policy).Statement == [{
+          Effect   = "Allow"
+          Action   = ["events:PutEvents"]
+          Resource = aws_cloudwatch_event_bus.notifications.arn
+        }]
+      ])
+    )
+    error_message = "The orchestrator and the intents function, and nobody else, gain one permission each: to put events on the event bus of the platform."
+  }
+  assert {
+    condition = (
+      !contains(keys(local.membership_readers), "v2_orchestrator") &&
+      !contains(local.sso_claim_readers, "v2_orchestrator")
+    )
+    error_message = "The orchestrator must not read memberships or sign-in claims: the intents function works out who may act on a gate."
+  }
+  assert {
+    condition     = local.intents_environment.NOTIFICATION_REQUEST_BUS == aws_cloudwatch_event_bus.notifications.name
+    error_message = "The intents function must know the event bus its notification requests go to."
+  }
+}
+
 run "notification_delivery_reads_the_stream_and_sends_in_app_and_as_browser_push" {
   command = plan
   module { source = "./modules/api/lambda" }

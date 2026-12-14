@@ -15,6 +15,7 @@ import { createHash, randomUUID, randomBytes } from 'node:crypto';
 import { fromNodeProviderChain } from '@aws-sdk/credential-providers';
 import { getUrlAndHeaders } from 'gremlin-aws-sigv4/lib/utils.js';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
 import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb';
 import {
   LambdaClient,
@@ -116,12 +117,12 @@ import {
   listMergedBlocks,
 } from '../shared/v2-workflow-plan.js';
 import { stageInstanceId as planStageInstanceId } from '../shared/v2-execution-plan.js';
-import {
-  isSectionGate,
-  sectionGateRoleAccess,
-  sectionGateStageIds,
-} from '../shared/stage-responsibilities.js';
+import { isSectionGate } from '../shared/stage-responsibilities.js';
 import { mayActOnStages } from '../shared/intent-stage-permissions.js';
+import { isGatePendingNotice } from '../shared/gate-pending-notice.js';
+import { createNotificationPublisher } from '../shared/notification-publisher.js';
+import { createGateAccess } from './gate-access.js';
+import { createGateNotifications } from './gate-notifications.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
 import {
   effectiveStageSkipping,
@@ -283,6 +284,7 @@ const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
 const s3 = new S3Client({});
 const lambdaClient = new LambdaClient({});
+const eventBridge = new EventBridgeClient({});
 const agentcore = new BedrockAgentCoreClient({});
 // Failed workspace releases on intent deletion are queued here and retried by
 // the environments status poller (shared/runtime-session.js).
@@ -2099,25 +2101,27 @@ const requireArtifactStageDecision = async (event, meta, intentId, artifact) => 
     await requireStageDecision(event, meta, intentId, [artifact.stageInstanceId]);
 };
 
-const mayActOnGate = async ({ meta, intentId, gate, userId, role, action }) => {
-  if (!spacePermissions(role).write) return false;
-  if (!(await enforceStageRoles(meta.projectId))) return true;
-  let stageIds;
-  if (isSectionGate(gate)) {
-    const roleAccess = sectionGateRoleAccess(role);
-    if (roleAccess !== undefined) return roleAccess;
-    const plan = await intentMethodology.loadPlan(meta);
-    if (!plan.valid) return false;
-    const unitPlan = await store.getUnitPlan(intentId, { consistentRead: true });
-    stageIds = sectionGateStageIds(gate, plan.plan.stages, unitPlan);
-  } else {
-    const stage =
-      gate.stageInstanceId &&
-      (await store.getStage(intentId, gate.stageInstanceId, { consistentRead: true }));
-    stageIds = [stage?.stageId];
-  }
-  return mayActOnStages({ ddb, s3, meta, stageIds, userId, action, membershipRole: role });
-};
+// Who may act on a gate: one member (the answer and edit routes), and every
+// member the answer route would accept (the notifications of a pending gate).
+const { mayActOnGate, whoMayActOnGate } = createGateAccess({
+  ddb,
+  s3,
+  store,
+  loadPlan: (meta) => intentMethodology.loadPlan(meta),
+});
+
+// The notifications of a gate a run parked on. The orchestrator publishes a
+// notice to the event bus of the platform, and a rule of the bus hands it to
+// this function (lambda/shared/gate-pending-notice.js).
+let gateNotificationPublisher;
+const gateNotifications = createGateNotifications({
+  store,
+  whoMayActOnGate,
+  publish: (requests) => {
+    gateNotificationPublisher ??= createNotificationPublisher({ eventBridge });
+    return gateNotificationPublisher.publish(requests);
+  },
+});
 
 // A restart retires the run and resets its stages: it must not happen under an
 // open Quorum edit session (the session would stay attached to a run that no
@@ -9320,6 +9324,7 @@ export const handler = async (event, context) => {
     await ingestAttachmentUpload(event);
     return { ok: true };
   }
+  if (isGatePendingNotice(event)) return gateNotifications.handle(event);
   if (event?.action === 'repair-durable-executions') {
     return runDurableExecutionWatchdog({
       ...event,
