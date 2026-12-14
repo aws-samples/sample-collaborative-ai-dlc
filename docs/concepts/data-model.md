@@ -957,8 +957,13 @@ read-only and give none. The records do not depend on who is connected.
   message. The reply record of a member always shows the latest reply of the
   thread that did not mention that member; a newer reply makes it unread again.
 - A completed Quorum answer is a reply for every member of the space, the
-  member who asked included. Its time is the time the answer was completed. A
-  failed answer gives no record.
+  member who asked included. Its time is the time the answer was completed,
+  which the agent runtime stores with the answer (`assist_completed_at` on the
+  message) apart from its last update. A redaction changes the last update, not
+  that time, so a redacted answer whose records are written later does not
+  replace a newer reply and is not unread again. An answer of a runtime from
+  before the time was stored counts from its last update, and from the time it
+  was asked for once it is redacted. A failed answer gives no record.
 - Members are the members of the space when the records are written. A mention
   of the author, of somebody who is not a member, or a repeated mention adds
   nothing.

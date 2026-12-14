@@ -1353,6 +1353,86 @@ describe('records of a Quorum answer', () => {
     expect(await markers()).toEqual([]);
   });
 
+  // A runtime from before the completion time was stored leaves the answer
+  // with its last update only.
+  const dropCompletionTime = (discussionId, placeholder) =>
+    g
+      .V()
+      .has('Discussion', 'id', discussionId)
+      .out('HAS_MESSAGE')
+      .has('DiscussionMessage', 'id', placeholder.id)
+      .properties('assist_completed_at')
+      .drop()
+      .next();
+
+  it.each([
+    ['that stores the completion time', 'assist-request-redacted', undefined],
+    [
+      'from before the completion time was stored',
+      'assist-request-redacted-old',
+      dropCompletionTime,
+    ],
+  ])(
+    'keeps a newer reply and a read answer when an answer of a runtime %s is redacted before all of its records are written',
+    async (_, requestId, afterCompletion) => {
+      const space = await seedSpace();
+      const { author, owner, member, viewer } = space.users;
+      const discussionId = await openThread(space);
+      const placeholder = await startAnswer(space, discussionId, requestId);
+      const completed = await completeAnswer(
+        space,
+        discussionId,
+        placeholder,
+        'An answer to redact',
+      );
+      await afterCompletion?.(discussionId, placeholder);
+      // The first pass cannot write the record of one member: the marker stays.
+      failStoreWrite = (n, command) =>
+        command.input.Item.recipientKey === personalRecipientKey(viewer);
+      await makeMarkersDue();
+      await recover();
+      expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
+      failStoreWrite = () => false;
+
+      // A member reads the answer and replies; the owner reads that reply.
+      await markRead(await replyOf(member));
+      const reply = { id: 'dm-after-answer', content: 'A newer reply' };
+      expect((await post(space, discussionId, reply, { sub: member })).statusCode).toBe(201);
+      await markRead(await replyOf(owner));
+      const answer = await replyOf(member);
+      expect(answer).toMatchObject({
+        occurrenceId: placeholder.id,
+        createdAt: Date.parse(completed.updatedAt),
+        readAt: expect.any(Number),
+      });
+      const newer = {
+        author: await replyOf(author),
+        owner: await replyOf(owner),
+        viewer: await replyOf(viewer),
+      };
+      expect(newer.owner).toMatchObject({
+        occurrenceId: 'dm-after-answer',
+        readAt: expect.any(Number),
+      });
+
+      // A redaction changes the last update of the answer, not the time it was
+      // completed: the pass that fills its records must not take it for newer.
+      expect((await redact(space, discussionId, placeholder.id)).statusCode).toBe(200);
+      await makeMarkersDue();
+      expect(await recover()).toEqual({ ok: true });
+
+      expect(await markers()).toEqual([]);
+      for (const [short, record] of Object.entries(newer)) {
+        expect(await replyOf(space.users[short])).toEqual(record);
+      }
+      expect(await replyOf(member)).toEqual({
+        ...answer,
+        display: { authorName: 'Quorum' },
+        displayReplacedAt: expect.any(Number),
+      });
+    },
+  );
+
   it('creates no record for a failed answer and changes none', async () => {
     const space = await seedSpace();
     const { author, viewer } = space.users;

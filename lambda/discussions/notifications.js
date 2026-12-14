@@ -136,6 +136,16 @@ const recordTarget = (discussion, discussionId, messageId) => {
   return target;
 };
 
+// The time a Quorum answer was completed. It is stored with the answer, apart
+// from its last update: a redaction changes the last update, and an answer
+// that counted from there would replace a newer reply and be unread again. An
+// answer completed by a runtime that does not store the time yet has its last
+// update only. Once such an answer is redacted, the time it was asked for
+// counts, which is before every later reply.
+const answerCompletedAt = (vertex, message) =>
+  getVal(vertex, 'assist_completed_at') ||
+  (message.redacted ? message.createdAt : message.updatedAt);
+
 // ─── Writing the records of one message ───
 
 let cachedStore;
@@ -192,7 +202,9 @@ const recordMessageNotifications = async (ids, { projectId, discussion, deadline
   // A Quorum answer has no member as its author, and counts from the time it
   // was completed.
   const authorId = fromQuorum ? null : message.authorId;
-  const occurredAt = Date.parse(fromQuorum ? message.updatedAt : message.createdAt);
+  const occurredAt = Date.parse(
+    fromQuorum ? answerCompletedAt(vertex, message) : message.createdAt,
+  );
   const members = [...new Set(await query((g) => fetchProjectMemberIds(g, spaceId)))].filter(
     (userId) => userId !== authorId,
   );
