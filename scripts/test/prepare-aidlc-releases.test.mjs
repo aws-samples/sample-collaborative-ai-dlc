@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { prepareSupportedReleases } from '../prepare-aidlc-releases.mjs';
+import { runThroughSymlink } from './helpers/run-through-symlink.mjs';
 import { AIDLC_COMPATIBILITY_PROFILES } from '../../lambda/shared/aidlc-compatibility-profiles.js';
 import { AIDLC_RELEASE_IMPORTER_REVISION } from '../../lambda/shared/aidlc-release-importer.js';
 
@@ -119,4 +120,13 @@ test('reports a version kept on its older closure and still prepares the others'
   assert.deepEqual(keptOnOlder, [[kept.id, 'release_channel_pinned']]);
   assert.equal(prepared.length, 10);
   assert.ok(!prepared.includes(kept.id));
+});
+
+test('the release preparation runs when its checkout is reached through a symlink', (t) => {
+  const result = runThroughSymlink(t, 'prepare-aidlc-releases.mjs', [
+    'SEED_BLOCKS_FUNCTION',
+    'AWS_REGION',
+  ]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /SEED_BLOCKS_FUNCTION and AWS_REGION are required/);
 });
