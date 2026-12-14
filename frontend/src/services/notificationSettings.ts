@@ -46,6 +46,35 @@ export interface PlatformNotificationSettings {
   channels: NotificationChannel[];
 }
 
+export interface SlackNotificationSettings {
+  revision: number;
+  state: NotificationChannelState;
+  appConfigured: boolean;
+  clientId: string | null;
+  workspace: { id: string; name: string } | null;
+  checkedAt: number | null;
+  issue: { code: string; message: string } | null;
+  redirectUri: string;
+}
+
+const slackPath = '/admin/notification-settings/slack';
+const refreshSlack = <T>(write: Promise<T>) =>
+  afterWrite(write, qk.platformNotificationSettings(), qk.personalNotificationSettings());
+
+export const slackNotificationSettingsService = {
+  saveApp: (revision: number, clientId: string, clientSecret: string) =>
+    refreshSlack(
+      api.put<SlackNotificationSettings>(`${slackPath}/app`, { revision, clientId, clientSecret }),
+    ),
+  authorize: (revision: number) =>
+    api.post<{ url: string }>(`${slackPath}/authorize`, { revision }),
+  callback: (code: string, state: string) =>
+    refreshSlack(api.post<SlackNotificationSettings>(`${slackPath}/callback`, { code, state })),
+  check: (revision: number) =>
+    refreshSlack(api.post<SlackNotificationSettings>(`${slackPath}/check`, { revision })),
+  disconnect: (revision: number) => refreshSlack(api.delete(slackPath, { revision })),
+};
+
 /** What a person chose. `channels` is left out to keep the default channels. */
 export type NotificationTypeChoices = Record<string, { enabled: boolean; channels?: string[] }>;
 

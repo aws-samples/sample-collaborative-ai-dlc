@@ -16,7 +16,7 @@ import { TRACKER_PROVIDERS } from './lib/trackerProviders';
 import { UnsavedChangesGuard } from './components/UnsavedChangesGuard';
 import { RouteFallback } from './components/RouteFallback';
 import { APP_ROUTES, type RouteEntry } from './routes/registry';
-import { AppShell, GitOAuthCallback, JiraCallback, NotFound } from './routes/pages';
+import { AppShell, GitOAuthCallback, JiraCallback, SlackCallback, NotFound } from './routes/pages';
 // Side effect: starts the bounded prefetch scheduler.
 import './lib/prefetch';
 
@@ -69,6 +69,14 @@ function AppRouteTree() {
               />
             ),
           )}
+          <Route
+            path="/slack/callback"
+            element={
+              <ProtectedRoute requirePlatformAdmin>
+                <SlackCallback />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path={TRACKER_PROVIDERS['jira-cloud'].callbackPath}
             element={

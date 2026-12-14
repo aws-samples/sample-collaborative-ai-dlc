@@ -190,13 +190,15 @@ export const createNotificationSettings = (options = {}) => {
 
   // ─── What is in force ───
 
-  const channelViews = (platform) =>
-    channels.list.map(({ id, label, description }) => ({
-      id,
-      label,
-      description,
-      state: stateOf(platform?.channels?.[id]),
-    }));
+  const channelViews = (platform, personal = false) =>
+    channels.list
+      .filter((channel) => !personal || channel.personalDelivery)
+      .map(({ id, label, description }) => ({
+        id,
+        label,
+        description,
+        state: stateOf(platform?.channels?.[id]),
+      }));
 
   const configuredIn = (views) =>
     new Set(views.filter(({ state }) => state === CONFIGURED).map(({ id }) => id));
@@ -215,7 +217,7 @@ export const createNotificationSettings = (options = {}) => {
   // stored earlier names it in vain. `channels` holds the choice also while
   // the type is disabled, so that enabling it again brings the choice back.
   const userView = (user, platform) => {
-    const available = channelViews(platform);
+    const available = channelViews(platform, true);
     const configured = configuredIn(available);
     const selectedByDefault = channels.list
       .filter(({ id, defaultSelected }) => defaultSelected && configured.has(id))
@@ -317,7 +319,7 @@ export const createNotificationSettings = (options = {}) => {
       if (choice.channels === undefined || choice.channels === null) continue;
       if (!Array.isArray(choice.channels)) throw invalid('channels', 'invalid_type');
       for (const channel of choice.channels) {
-        if (typeof channel !== 'string' || !channels.get(channel)) {
+        if (typeof channel !== 'string' || !channels.get(channel)?.personalDelivery) {
           throw invalid('channels', 'unknown_channel');
         }
         if (!configured.has(channel)) throw invalid('channels', 'not_configured');
@@ -332,7 +334,7 @@ export const createNotificationSettings = (options = {}) => {
   // platform has not configured, are rejected and nothing is stored.
   const putUserSettings = async (userId, input) => {
     const platform = await read(PLATFORM_KEY, 'putUser');
-    const chosen = validUserTypes(input, configuredIn(channelViews(platform)));
+    const chosen = validUserTypes(input, configuredIn(channelViews(platform, true)));
     const item = {
       ...userKey(userId),
       recordVersion: NOTIFICATION_SETTINGS_RECORD_VERSION,

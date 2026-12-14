@@ -19,6 +19,10 @@
 //   PUT /admin/notification-settings
 //     { retentionDays } sets the period a new notification is kept and answers
 //     as GET does. Platform administrators only.
+//   /admin/notification-settings/slack
+//     GET reads connection metadata; DELETE disconnects the workspace.
+//     PUT /app saves app credentials. POST /authorize, /callback and /check
+//     install or check the Slack app. Every route requires a Platform Admin.
 //
 // The person is the authenticated identity of the request and nothing else:
 // no path part, query parameter or body field names a person, so nobody reads
@@ -28,6 +32,7 @@
 // sends nothing and writes no notification.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { requirePlatformAdmin } from '../shared/authz.js';
 import {
@@ -37,12 +42,46 @@ import {
 } from '../shared/notification-settings.js';
 import { buildResponse } from '../shared/response.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
+import { createSlackClient, SlackSettingsError } from './slack-client.js';
+import { createSlackStore } from './slack-store.js';
+import { createSlackSettings } from './slack.js';
 
 const ROUTE = /\/(users\/me|admin)\/notification-settings$/;
+const SLACK_ROUTE = /\/admin\/notification-settings\/slack(?:\/(app|authorize|callback|check))?$/;
 
 const logger = new Logger({ persistentKeys: { component: 'notification-settings' } });
 
 let sharedSettings;
+let sharedSlack;
+const defaultSlack = () => {
+  if (!process.env.SLACK_APP_SECRET_ARN || !process.env.SLACK_TOKEN_SECRET_ARN) {
+    throw new SlackSettingsError(
+      503,
+      'SLACK_NOT_PROVISIONED',
+      'Slack setup is not available in this deployment yet.',
+    );
+  }
+  sharedSlack ??= createSlackSettings({
+    store: createSlackStore({
+      ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      secrets: new SecretsManagerClient({}),
+      tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+      appSecretId: process.env.SLACK_APP_SECRET_ARN,
+      tokenSecretId: process.env.SLACK_TOKEN_SECRET_ARN,
+    }),
+    client: createSlackClient(),
+    redirectUri: process.env.SLACK_REDIRECT_URI,
+  });
+  return sharedSlack;
+};
+const SLACK_METHODS = {
+  'GET ': 'get',
+  'PUT app': 'saveApp',
+  'POST authorize': 'authorize',
+  'POST callback': 'callback',
+  'POST check': 'check',
+  'DELETE ': 'disconnect',
+};
 const defaultSettings = () => {
   sharedSettings ??= createNotificationSettings({
     ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
@@ -63,8 +102,29 @@ const bodyOf = (event) => {
 // named by NOTIFICATION_SETTINGS_TABLE, created with the first request. The
 // returned function answers one request of `userId`, the authenticated person.
 export const createNotificationSettingsService =
-  ({ settings, logger: log }) =>
+  ({ settings, slack, logger: log }) =>
   async (event, response, userId) => {
+    if (!userId) return response(401, { error: 'Unauthorized' });
+    const slackRoute = SLACK_ROUTE.exec(event.path || '');
+    if (slackRoute) {
+      const denied = requirePlatformAdmin(event);
+      if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
+      const operation = SLACK_METHODS[`${event.httpMethod} ${slackRoute[1] ?? ''}`];
+      if (!operation) return response(405, { error: 'Method not allowed' });
+      try {
+        const body = operation === 'get' ? undefined : bodyOf(event);
+        if (body === INVALID_BODY) return response(400, { error: 'Invalid JSON body' });
+        const saved = await (slack ?? defaultSlack())[operation](body, userId);
+        if (!['get', 'authorize'].includes(operation))
+          log.info('Slack settings changed', { operation, actorId: userId });
+        return response(200, saved);
+      } catch (error) {
+        if (error instanceof SlackSettingsError)
+          return response(error.status, { error: error.message, code: error.code });
+        log.error('Slack settings request failed', { operation, cause: error?.name });
+        return response(500, { error: 'Could not update Slack settings. Try again.' });
+      }
+    }
     const [, level] = ROUTE.exec(event.path || '') ?? [];
     if (!level) return response(404, { error: 'Not found' });
     const write = event.httpMethod === 'PUT';
@@ -136,8 +196,16 @@ const service = createNotificationSettingsService({ logger });
 
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
-  logSafeEventIfEnabled(logger, event);
-  const response = buildResponse(event, { methods: 'GET,PUT,OPTIONS' });
+  logSafeEventIfEnabled(logger, {
+    ...event,
+    body: undefined,
+    queryStringParameters: undefined,
+    multiValueQueryStringParameters: undefined,
+    rawQueryString: undefined,
+  });
+  const response = buildResponse(event, {
+    methods: SLACK_ROUTE.test(event.path || '') ? 'GET,PUT,POST,DELETE,OPTIONS' : 'GET,PUT,OPTIONS',
+  });
   if (event.httpMethod === 'OPTIONS') {
     return response(200, {});
   }

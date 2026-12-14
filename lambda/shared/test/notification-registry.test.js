@@ -125,8 +125,10 @@ describe('notification channels', () => {
     ...fields,
   });
 
-  it('has no channel registered yet', () => {
-    expect(notificationChannels.list).toEqual([]);
+  it('registers Slack for platform setup without enabling personal delivery', () => {
+    expect(notificationChannels.list).toEqual([
+      expect.objectContaining({ id: 'slack', personalDelivery: false, defaultSelected: false }),
+    ]);
     expect(notificationChannels.get('push')).toBeUndefined();
   });
 

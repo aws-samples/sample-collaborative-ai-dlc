@@ -141,7 +141,7 @@ resource "aws_dynamodb_table" "notification_store" {
 
 # Notification settings: one item for the platform and one per person. The
 # key names are the ones that lambda/shared/notification-settings.js exports.
-# Settings do not expire, so the table has no time to live.
+# Only Slack OAuth attempt items carry expiresAt; permanent settings do not.
 resource "aws_dynamodb_table" "notification_settings" {
   name                        = "${var.project_name}-notification-settings-${var.environment}"
   billing_mode                = local.billing_mode
@@ -150,6 +150,11 @@ resource "aws_dynamodb_table" "notification_settings" {
   read_capacity               = local.read_capacity
   write_capacity              = local.write_capacity
   deletion_protection_enabled = var.deletion_protection
+
+  ttl {
+    attribute_name = "expiresAt"
+    enabled        = true
+  }
 
   attribute {
     name = "pk"

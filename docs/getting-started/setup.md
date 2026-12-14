@@ -458,6 +458,41 @@ A reset needs a verified email address. The installer creates the first administ
 
 Codes are sent with Cognito's default email sender (`email_sending_account = "COGNITO_DEFAULT"`), which Amazon Cognito limits to 50 messages a day per account, invitations included. The auth module does not configure Amazon SES for the user pool, so that limit applies to every reset; once it is reached, reset requests fail until the quota resets.
 
+## Configure Slack notifications
+
+A Platform Admin can connect one Slack workspace in **Platform Admin → Notifications → Slack**.
+This configures the app connection; sending personal and space notifications is separate work.
+
+1. Open [Slack app management](https://api.slack.com/apps), select **Create New App**,
+   then **Pick features** under **From scratch**. Name it **AI-DLC** and select
+   your workspace. This app serves the workspace; each person does not need
+   their own app. No Marketplace publication or AI agent template is needed.
+2. Under **OAuth & Permissions**, add the bot scope `chat:write`.
+3. Add the **Authorization callback URL** shown in the platform's Slack Setup guide
+   to the Slack app's **Redirect URLs**. It is `https://<your-platform-host>/slack/callback`.
+   Use the exact HTTPS URL shown, including the deployment's canonical hostname.
+4. From Slack's **Basic Information → App Credentials**, copy the **Client ID**
+   and **Client Secret** into the platform's Slack card and select **Save credentials**.
+5. Select **Add to Slack**, choose the workspace and approve access. The platform
+   stores the resulting bot token automatically. The card shows the workspace
+   name once connected.
+6. Select **Check connection**. This verifies the credential and permission
+   without sending a message or checking access to a particular channel.
+
+App credentials and workspace tokens are stored in Secrets Manager, never in
+Terraform variables or frontend configuration. If token rotation is enabled in
+Slack, the platform refreshes expiring tokens when they are next needed.
+
+Use **Rotate** to replace the app's client credentials, **Reconnect** to repeat
+Slack authorization, and **Disconnect** to stop using the workspace connection.
+Disconnect keeps the app credentials and notification choices; it does not
+uninstall the Slack app. Disconnect before changing the app or workspace.
+Only workspace installations are supported; organization-wide installations
+are rejected.
+
+For a separate free workspace and a repeatable test procedure, see
+[Slack connection testing](../development/testing.md#slack-connection).
+
 ## Configure provider OAuth apps
 
 The platform integrates with external providers as code hosts (GitHub, GitLab, Bitbucket, Azure Repos, AWS CodeCommit) and issue trackers (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud) so an intent can be started from a tracker issue or work item. For each OAuth provider you want to enable, register an OAuth app and paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, Azure Repos, GitHub App) in the deployed app. CodeCommit needs no OAuth app and no secret: a platform admin sets one shared connection to an IAM role in the repository account, and every space uses it (see [CodeCommit](#codecommit-code-host) below).
@@ -1075,11 +1110,11 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 
 **Type:** string. **Default:** `"required"`.
 
-| Value             | Behavior                                                                                                                               |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `"required"`      | Only Lambdas needing private resources join the VPC; source-control, trackers, and the VPC AgentCore runtime already use NAT egress.   |
-| `"public-egress"` | Also routes OAuth connectors, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
-| `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                |
+| Value             | Behavior                                                                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"required"`      | Only Lambdas needing private resources join the VPC; source-control, trackers, and the VPC AgentCore runtime already use NAT egress.                                |
+| `"public-egress"` | Also routes OAuth connectors, Slack notification settings, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
+| `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                                             |
 
 Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment: one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
 

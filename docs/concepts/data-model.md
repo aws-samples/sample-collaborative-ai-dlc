@@ -1011,11 +1011,13 @@ Both are enabled by default, and both show the excerpt of the message. The
 intent page opens the thread named by `discussion` once per navigation and
 leaves the parameter in the address, as it does for `gate`.
 
-**Channels.** A channel is a way to reach a person outside the inbox: browser
+**Channels.** A channel is a way to deliver notifications: browser
 push, Slack or Teams, for example. A channel has an `id` (the name its delivery
 outcomes are stored under), a `label`, a `description` and `defaultSelected`:
-whether a person who has not chosen is reached on it once it is configured. No
-channel is registered yet. The inbox is not a channel: every record is in it.
+whether a person who has not chosen is reached on it once it is configured.
+`personalDelivery` controls whether it appears in personal settings. Slack is
+registered for platform setup with personal delivery disabled. The inbox is
+not a channel: every record is in it.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry.
@@ -1024,18 +1026,23 @@ The state is a platform setting, not part of the registry.
 
 The notification settings are on their own table,
 `<project>-notification-settings-<environment>`, with the partition key `pk` and
-the sort key `sk`. It has no index, no stream and no time to live.
-`lambda/shared/notification-settings.js` is the only code that reads or writes
-it.
+the sort key `sk`. It has no index or stream. TTL on `expiresAt` removes short-lived
+Slack OAuth attempts; permanent settings never carry that attribute.
+`lambda/shared/notification-settings.js` owns user preferences and retention;
+the Slack connection store in `lambda/notification-settings` owns its provider
+configuration and OAuth attempts.
 
-| `pk`            | `sk`       | Holds                                                                                          |
-| --------------- | ---------- | ---------------------------------------------------------------------------------------------- |
-| `platform`      | `settings` | `retentionDays`; `channels`, a map from a channel ID to `{ state }`; `updatedAt`, `updatedBy`. |
-| `user#<userId>` | `settings` | `types`, a map from a type ID to `{ enabled, channels? }`; `updatedAt`.                        |
+| `pk`                       | `sk`       | Holds                                                                                                                   |
+| -------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `platform`                 | `settings` | `retentionDays`; `channels`, a map from a channel ID to its state and provider configuration; `updatedAt`, `updatedBy`. |
+| `user#<userId>`            | `settings` | `types`, a map from a type ID to `{ enabled, channels? }`; `updatedAt`.                                                 |
+| `slack-oauth#<state hash>` | `attempt`  | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                     |
 
-Both items carry `recordVersion` (`1`). An item of a version the code does not
-know counts as not stored and is never overwritten: a write to it fails with a
-version conflict. A further level, such as a space, gets key values of its own.
+The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
+know is never overwritten: a write to it fails with a version conflict.
+Personal settings and retention reads use defaults for unknown versions; Slack
+admin reads report a conflict so the connection cannot be changed using incomplete
+information. A further level, such as a space, gets key values of its own.
 
 **What settings decide.** Settings choose the channels a notification is
 delivered on. They never decide who receives one and they keep no record out of
@@ -1067,8 +1074,8 @@ A channel a person chose is in force only while it is configured.
 | `deleteUserSettings(userId)`                 | one delete                           | deletion of a user   |
 
 - `putPlatformSettings` changes the retention period and nothing else; the
-  states of the channels stay as they are. Nothing writes a channel state yet:
-  each channel brings its own set-up when it is added.
+  states of the channels stay as they are. Slack's admin API changes only
+  `channels.slack`, guarded by its revision.
 - `putUserSettings` replaces every choice of the person. A type or a channel
   that is not registered, and a channel that is not configured, is refused. A
   type that names no `channels` gets the default channels.
@@ -1090,12 +1097,39 @@ A channel a person chose is in force only while it is configured.
 **Notification settings service.** `lambda/notification-settings`, a function of
 its own, serves the settings to the application.
 
-| Route                                 | Caller         | Answer                                                                                       |
-| ------------------------------------- | -------------- | -------------------------------------------------------------------------------------------- |
-| `GET /users/me/notification-settings` | signed-in user | `{ types, channels }`: every registered type with what is in force, every registered channel |
-| `PUT /users/me/notification-settings` | signed-in user | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                 |
-| `GET /admin/notification-settings`    | Platform Admin | `{ retentionDays, retentionLimits, channels }`                                               |
-| `PUT /admin/notification-settings`    | Platform Admin | the same, after `{ retentionDays }` was stored                                               |
+| Route                                               | Caller              | Answer                                                                                       |
+| --------------------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
+| `GET /users/me/notification-settings`               | signed-in user      | `{ types, channels }`: every registered type with what is in force, every registered channel |
+| `PUT /users/me/notification-settings`               | signed-in user      | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                 |
+| `GET /admin/notification-settings`                  | Platform Admin      | `{ retentionDays, retentionLimits, channels }`                                               |
+| `PUT /admin/notification-settings`                  | Platform Admin      | the same, after `{ retentionDays }` was stored                                               |
+| `GET /admin/notification-settings/slack`            | Platform Admin      | Safe app and workspace status, revision and callback URL                                     |
+| `PUT /admin/notification-settings/slack/app`        | Platform Admin      | Save app credentials using the expected revision                                             |
+| `POST /admin/notification-settings/slack/authorize` | Platform Admin      | Slack authorization URL with a ten-minute, single-use state                                  |
+| `POST /admin/notification-settings/slack/callback`  | Same Platform Admin | Exchange the code and publish the workspace connection                                       |
+| `POST /admin/notification-settings/slack/check`     | Platform Admin      | Check the connection, refreshing expiring tokens when needed                                 |
+| `DELETE /admin/notification-settings/slack`         | Platform Admin      | Disconnect; retain app credentials and user choices                                          |
+
+**Slack connection.** `channels.slack` holds its state, admin revision, app
+Client ID, workspace and bot identity, last check and audit fields. App secrets
+and installation tokens live in two dedicated Secrets Manager secrets. DynamoDB
+stores exact version references; readers never implicitly select `AWSCURRENT`.
+The admin response excludes credentials and internal references.
+
+App changes, installation and disconnect advance the admin revision. Check and
+refresh preserve it. All writes guard the revision and, when present, the
+current installation token version. A refresh claims ownership for sixty seconds,
+longer than the Lambda's twenty-five-second runtime, and records the intended
+replacement secret version before calling Slack. After a crash, an expired
+claim can publish that already-written version without consuming the refresh
+token again. If no replacement was durably stored, reconnect is required.
+Disconnect prevents an old worker from publishing or restoring a connection.
+
+OAuth state binds the administrator, expected revision and server-owned callback.
+The callback rechecks current platform-admin authorization and claims the attempt
+before exchange. Code enforces expiry independently of eventual TTL deletion.
+The provider registry exposes Slack to platform setup, while
+`personalDelivery: false` keeps it out of personal choices until personal delivery exists.
 
 - **Person.** The personal routes act on the authenticated identity of the
   request and nothing else; no part of a request names a person.
@@ -1114,9 +1148,13 @@ and `dynamodb:UpdateItem` on the settings table only. The discussions function
 may `dynamodb:GetItem` on it, for the retention period. The user administration
 function and the access cleanup function may `dynamodb:DeleteItem` on it. Each
 receives the table name in `NOTIFICATION_SETTINGS_TABLE`.
+The settings function also has `secretsmanager:GetSecretValue` and
+`secretsmanager:PutSecretValue` on its two Slack secrets, supplied through
+`SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
 
-The table is new and starts empty, so a deployment needs no data migration:
-until something is stored, every answer holds the values above.
+Slack setup needs no data migration. Existing retention and user preferences
+remain unchanged. Deploy the new secrets, routes and Lambda configuration
+before using the Slack card; until Slack is connected, it is `not_configured`.
 
 ### Records of a removed member
 

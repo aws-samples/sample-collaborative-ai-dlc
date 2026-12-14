@@ -7,8 +7,9 @@
 // producer registers every type it writes here and takes the `eventType` of
 // its records from here. lambda/discussions/notifications.js is the first.
 //
-// A channel is a way to reach a person outside the inbox: browser push, Slack
-// or Teams, for example. None is registered yet. The inbox is not a channel:
+// A channel is a way to deliver notifications: browser push, Slack
+// or Teams, for example. Personal delivery is an explicit capability.
+// The inbox is not a channel:
 // every record is in it, whatever the settings say
 // (lambda/shared/notification-settings.js).
 import { validateDeliveryChannel } from './notification-store-inputs.js';
@@ -82,11 +83,18 @@ export const defineNotificationType = (definition) => {
 //   description      how it reaches a person, in one sentence
 //   defaultSelected  whether a person who has not chosen is reached on it once
 //                    the platform has configured it
+//   personalDelivery whether it can be selected for personal notifications
 // Whether a channel is configured is a platform setting, not part of the
 // definition.
 export const defineNotificationChannel = (definition) => {
-  checkedKeys('channel', definition, ['id', 'label', 'description', 'defaultSelected']);
-  const { id, label, description, defaultSelected = false } = definition;
+  checkedKeys('channel', definition, [
+    'id',
+    'label',
+    'description',
+    'defaultSelected',
+    'personalDelivery',
+  ]);
+  const { id, label, description, defaultSelected = false, personalDelivery = true } = definition;
   try {
     validateDeliveryChannel(id);
   } catch (cause) {
@@ -97,7 +105,10 @@ export const defineNotificationChannel = (definition) => {
   if (typeof defaultSelected !== 'boolean') {
     throw new TypeError(`Notification channel ${id}: defaultSelected must be true or false`);
   }
-  return Object.freeze({ id, label, description, defaultSelected });
+  if (typeof personalDelivery !== 'boolean') {
+    throw new TypeError(`Notification channel ${id}: personalDelivery must be true or false`);
+  }
+  return Object.freeze({ id, label, description, defaultSelected, personalDelivery });
 };
 
 const registryOf = (kind, entries) => {
@@ -171,4 +182,11 @@ export const notificationTypes = createNotificationTypeRegistry([
   },
 ]);
 
-export const notificationChannels = createNotificationChannelRegistry([]);
+export const notificationChannels = createNotificationChannelRegistry([
+  {
+    id: 'slack',
+    label: 'Slack',
+    description: 'Slack app used for notifications.',
+    personalDelivery: false,
+  },
+]);

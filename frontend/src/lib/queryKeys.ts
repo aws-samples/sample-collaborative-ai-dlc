@@ -73,6 +73,7 @@ export const qk = {
   // What is in force for the signed-in person, and what the platform has set.
   personalNotificationSettings: () => ['me', 'notification-settings'] as const,
   platformNotificationSettings: () => ['admin', 'notification-settings'] as const,
+  slackNotificationSettings: () => ['admin', 'notification-settings', 'slack'] as const,
   // --- end settings ---
   // --- notifications (bell, panel and page; factories in lib/notificationQueries.ts) ---
   // The count and the list sit under one prefix, which every mark-read refreshes.

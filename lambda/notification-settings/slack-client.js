@@ -1,0 +1,175 @@
+// Slack responses and fetch errors can contain credentials. Only fixed messages
+// and allowlisted codes leave this adapter.
+export class SlackSettingsError extends Error {
+  constructor(status, code, message, { permanent = false, uncertain = false } = {}) {
+    super(message);
+    this.name = 'SlackSettingsError';
+    this.status = status;
+    this.code = code;
+    this.permanent = permanent;
+    this.uncertain = uncertain;
+  }
+}
+
+export const changed = () =>
+  new SlackSettingsError(
+    409,
+    'SLACK_SETTINGS_CHANGED',
+    'Slack settings changed. Reload and try again.',
+  );
+export const invalid = (message = 'Invalid Slack settings.') =>
+  new SlackSettingsError(400, 'SLACK_SETTINGS_INVALID', message);
+export const reconnect = () =>
+  new SlackSettingsError(400, 'SLACK_RECONNECT_REQUIRED', 'Reconnect Slack to continue.', {
+    permanent: true,
+  });
+
+const ERRORS = {
+  invalid_client_id: 'Check the Slack app Client ID.',
+  bad_client_secret: 'Check the Slack app Client Secret.',
+  invalid_code: 'Slack authorization expired or was already used. Try Add to Slack again.',
+  bad_redirect_uri: 'The callback URL must match the URL registered in the Slack app.',
+  access_denied: 'Slack authorization was not approved.',
+  missing_scope: 'The Slack app needs the chat:write bot permission. Reconnect after adding it.',
+  invalid_auth: 'The Slack connection is no longer valid. Reconnect Slack.',
+  token_revoked: 'The Slack token was revoked. Reconnect Slack.',
+  token_expired: 'The Slack token expired. Reconnect Slack.',
+  account_inactive: 'The Slack app or workspace is inactive. Reconnect Slack.',
+  invalid_refresh_token: 'The Slack connection could not be refreshed. Reconnect Slack.',
+};
+const PERMANENT = new Set([
+  'invalid_auth',
+  'token_revoked',
+  'token_expired',
+  'account_inactive',
+  'invalid_refresh_token',
+  'missing_scope',
+]);
+
+export const createSlackClient = ({ fetchImpl = fetch } = {}) => {
+  const request = async (method, { token, credentials, fields = {} }) => {
+    let response;
+    let data;
+    try {
+      response = await fetchImpl(`https://slack.com/api/${method}`, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Authorization: credentials
+            ? `Basic ${Buffer.from(`${credentials.clientId}:${credentials.clientSecret}`).toString('base64')}`
+            : `Bearer ${token}`,
+        },
+        body: new URLSearchParams(fields).toString(),
+      });
+      if (response.status === 429)
+        throw new SlackSettingsError(503, 'SLACK_RATE_LIMITED', 'Slack is busy. Try again later.');
+      if (!response.ok) throw new Error('Slack HTTP failure');
+      data = await response.json();
+    } catch (error) {
+      if (error instanceof SlackSettingsError) throw error;
+      throw new SlackSettingsError(
+        503,
+        'SLACK_UNAVAILABLE',
+        'Slack could not be reached. Try again later.',
+        { uncertain: true },
+      );
+    }
+    if (data?.ok !== true) {
+      const code = data?.error;
+      if (Object.hasOwn(ERRORS, code)) {
+        throw new SlackSettingsError(400, code, ERRORS[code], { permanent: PERMANENT.has(code) });
+      }
+      throw new SlackSettingsError(
+        503,
+        'SLACK_UNAVAILABLE',
+        'Slack could not complete the request. Try again later.',
+        { uncertain: true },
+      );
+    }
+    return { data, scopes: response.headers.get('x-oauth-scopes') };
+  };
+  const tokensOf = (data) => {
+    if (data.token_type !== 'bot' || typeof data.access_token !== 'string' || !data.access_token) {
+      throw invalid('Slack did not return a bot token.');
+    }
+    const rotating = data.refresh_token !== undefined || data.expires_in !== undefined;
+    if (
+      rotating &&
+      (typeof data.refresh_token !== 'string' ||
+        !data.refresh_token ||
+        !Number.isSafeInteger(data.expires_in) ||
+        data.expires_in <= 0)
+    ) {
+      throw invalid('Slack returned incomplete token refresh information.');
+    }
+    if (
+      !String(data.scope ?? '')
+        .split(',')
+        .includes('chat:write')
+    ) {
+      throw new SlackSettingsError(400, 'missing_scope', ERRORS.missing_scope, { permanent: true });
+    }
+    return {
+      accessToken: data.access_token,
+      ...(rotating ? { refreshToken: data.refresh_token, expiresIn: data.expires_in } : {}),
+    };
+  };
+  return {
+    async exchange(credentials, code, redirectUri) {
+      const { data } = await request('oauth.v2.access', {
+        credentials,
+        fields: { code, redirect_uri: redirectUri },
+      });
+      if (data.is_enterprise_install || !data.team?.id) {
+        throw invalid(
+          'Choose a Slack workspace. Organization-wide installations are not supported.',
+        );
+      }
+      if (typeof data.app_id !== 'string' || typeof data.bot_user_id !== 'string') {
+        throw invalid('Slack returned incomplete installation information.');
+      }
+      return {
+        ...tokensOf(data),
+        appId: data.app_id,
+        botUserId: data.bot_user_id,
+        workspace: {
+          id: data.team.id,
+          name: typeof data.team.name === 'string' ? data.team.name : data.team.id,
+        },
+      };
+    },
+    async refresh(credentials, refreshToken) {
+      const { data } = await request('oauth.v2.access', {
+        credentials,
+        fields: { grant_type: 'refresh_token', refresh_token: refreshToken },
+      });
+      try {
+        const tokens = tokensOf(data);
+        if (!tokens.refreshToken) throw reconnect();
+        return tokens;
+      } catch {
+        // Slack accepted the refresh, so the old refresh token is consumed
+        // even if the replacement is incomplete or has lost its permission.
+        throw reconnect();
+      }
+    },
+    async check(token) {
+      const { data, scopes } = await request('auth.test', { token });
+      if (!data.bot_id || !data.user_id || !data.team_id)
+        throw invalid('Slack requires an installed bot app.');
+      if (
+        !String(scopes ?? '')
+          .split(',')
+          .map((scope) => scope.trim())
+          .includes('chat:write')
+      ) {
+        throw new SlackSettingsError(400, 'missing_scope', ERRORS.missing_scope, {
+          permanent: true,
+        });
+      }
+      return { workspaceId: data.team_id, botUserId: data.user_id };
+    },
+  };
+};

@@ -23,7 +23,14 @@ const userKey = (userId) => ({ pk: `user#${userId}`, sk: 'settings' });
 const DEFAULT_PLATFORM = {
   retentionDays: 30,
   retentionLimits: { minDays: 7, maxDays: 90, defaultDays: 30 },
-  channels: [],
+  channels: [
+    {
+      id: 'slack',
+      label: 'Slack',
+      description: 'Slack app used for notifications.',
+      state: 'not_configured',
+    },
+  ],
 };
 
 let tableName;

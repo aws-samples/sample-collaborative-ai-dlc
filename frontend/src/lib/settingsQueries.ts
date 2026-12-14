@@ -5,6 +5,7 @@ import type { AgentCredentialStatus, SpaceAgentCredentialStatus } from '@/servic
 import type {
   PlatformNotificationSettings,
   UserNotificationSettings,
+  SlackNotificationSettings,
 } from '@/services/notificationSettings';
 
 const SETTINGS_STALE_MS = 30_000;
@@ -42,4 +43,10 @@ export const platformNotificationSettingsQuery = () =>
   summary<PlatformNotificationSettings>(
     qk.platformNotificationSettings(),
     '/admin/notification-settings',
+  );
+
+export const slackNotificationSettingsQuery = () =>
+  summary<SlackNotificationSettings>(
+    qk.slackNotificationSettings(),
+    '/admin/notification-settings/slack',
   );

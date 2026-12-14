@@ -94,6 +94,18 @@ run "non_prod_keeps_the_existing_format" {
     condition     = aws_api_gateway_stage.main.access_log_settings[0].format == "{\"caller\":\"$context.identity.caller\",\"httpMethod\":\"$context.httpMethod\",\"ip\":\"$context.identity.sourceIp\",\"protocol\":\"$context.protocol\",\"requestId\":\"$context.requestId\",\"requestTime\":\"$context.requestTime\",\"resourcePath\":\"$context.resourcePath\",\"responseLength\":\"$context.responseLength\",\"status\":\"$context.status\",\"user\":\"$context.identity.user\"}"
     error_message = "Without the identity flag, the access log format must stay byte-for-byte the same."
   }
+  assert {
+    condition = alltrue([
+      for name, method in {
+        slack_get       = "GET", slack_delete = "DELETE", slack_app = "PUT",
+        slack_authorize = "POST", slack_callback = "POST", slack_check = "POST"
+      } :
+      aws_api_gateway_method.notification_settings[name].http_method == method &&
+      aws_api_gateway_method.notification_settings[name].authorization == "COGNITO_USER_POOLS" &&
+      aws_api_gateway_integration.notification_settings[name].uri == var.notification_settings_lambda_invoke_arn
+    ])
+    error_message = "Every Slack action, including the callback exchange, must authenticate before reaching the settings Lambda."
+  }
 }
 
 run "prod_records_the_caller_by_default" {
