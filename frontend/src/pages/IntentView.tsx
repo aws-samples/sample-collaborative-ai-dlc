@@ -424,8 +424,9 @@ export default function IntentView() {
   // Repair stops the run, which would also cancel a sibling lane's resume, so
   // the server refuses it until every resuming lane has restarted.
   const lanesResuming = Object.values(laneWaits).some((wait) => wait.kind === 'resuming');
+  // A native intent has no stage engine to repair a unit lane with.
   const needsLaneRepair =
-    recoveryWaits.length > 0 && ['RUNNING', 'WAITING', 'FAILED'].includes(intent.status);
+    !native && recoveryWaits.length > 0 && ['RUNNING', 'WAITING', 'FAILED'].includes(intent.status);
   const error = actionError ?? loadError;
   const visibleError = error && error !== dismissedError ? errorMessage(error) : null;
   const isDraft = intent.status === 'DRAFT';

@@ -17,6 +17,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { completionExplanation } from '@/lib/completionExplanation';
 import { cn } from '@/lib/utils';
 import { humanizeSlug } from '@/lib/displayNames';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import {
   getStatus,
   isTerminalIntentStatus,
@@ -778,7 +779,8 @@ export function UnitLaneBoard({
         pullRequests={pullRequests}
         laneWaitBySlug={laneWaitBySlug}
         onViewLiveOutput={onViewLiveOutput}
-        onAddressFeedback={setReviewUnit}
+        // A native intent has no stage engine to address review feedback with.
+        onAddressFeedback={isNativeIntent(detail?.intent) ? undefined : setReviewUnit}
       />
       <UnitReviewDrawer unit={reviewUnit} onClose={() => setReviewUnit(null)} />
     </>

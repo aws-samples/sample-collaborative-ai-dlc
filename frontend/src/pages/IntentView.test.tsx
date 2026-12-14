@@ -1424,6 +1424,49 @@ describe('IntentView', () => {
     expect(screen.getByRole('button', { name: 'Repair units' })).toBeDisabled();
   });
 
+  // The repair of stuck units is an action of the stage engine. A native
+  // intent has none, and the API refuses the repair: its page shows no box for
+  // it, whatever its stage rows say. The lanes below are the ones the box is
+  // shown for on a platform intent.
+  describe('the repair of stuck units', () => {
+    const STATUSES = ['RUNNING', 'WAITING', 'FAILED'] as const;
+    const stuck = (status: (typeof STATUSES)[number], native: boolean) => {
+      const detail = laneDetail([{ slug: 'asset-containment' }]);
+      return {
+        ...detail,
+        intent: {
+          ...detail.intent,
+          status,
+          ...(native ? { engine: 'native', workflowId: null, workflowVersion: null } : {}),
+        },
+      };
+    };
+
+    it.each(STATUSES)('is offered for a stuck lane of a %s platform intent', async (status) => {
+      get.mockResolvedValue(stuck(status, false));
+
+      renderAt();
+
+      expect(await screen.findByText('One parallel unit is stuck')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Repair units' })).toBeEnabled();
+    });
+
+    it.each(STATUSES)('is not offered for the same lane of a %s native intent', async (status) => {
+      get.mockResolvedValue(stuck(status, true));
+
+      renderAt();
+
+      // The page is there, with the answered question of the lane.
+      expect(
+        await screen.findByRole('button', { name: /Past questions & corrections/ }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/parallel unit(s)? (is|are) stuck/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Repair units' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(repair).not.toHaveBeenCalled();
+    });
+  });
+
   it('renders a review-verdict gate with its options and answers through the gate endpoint', async () => {
     get.mockResolvedValue({
       ...baseDetail({ status: 'WAITING' }),
