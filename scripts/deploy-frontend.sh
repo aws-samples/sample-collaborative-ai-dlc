@@ -146,8 +146,9 @@ else
     fi
 fi
 
-# Upload to S3
-echo "Uploading to S3 bucket: $BUCKET_NAME"
+# Upload to S3. The bucket name and the invalidation ID stay out of the
+# output, which public CI logs carry: they identify the deployment.
+echo "Uploading the frontend..."
 # Publish hashed chunks before the entry point, and retain previous chunks for
 # already-open tabs. Deleting them during deployment breaks lazy imports in
 # editors that loaded the previous entry point. Chunk names carry a hash of
@@ -161,9 +162,9 @@ echo "Uploaded the entry point and static files."
 
 # Invalidate CloudFront cache if distribution exists
 if [[ -n "$CLOUDFRONT_ID" ]]; then
-    INVALIDATION_ID="$(aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_ID" --paths "/*" \
-        --query Invalidation.Id --output text)"
-    echo "CloudFront invalidation $INVALIDATION_ID requested for /*"
+    aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_ID" --paths "/*" \
+        --query Invalidation.Id --output text >/dev/null
+    echo "CloudFront invalidation requested for /*"
 fi
 
 echo "Frontend deployment complete!"

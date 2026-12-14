@@ -411,8 +411,16 @@ test('a managed install prints the apply without its output list', (t) => {
 test('the frontend deployment prints the CloudFront invalidation as one line', (t) => {
   const result = deploy(deploymentFixture(t));
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /^CloudFront invalidation I2EXAMPLE requested for \/\*$/m);
+  assert.match(result.stdout, /^CloudFront invalidation requested for \/\*$/m);
   assert.doesNotMatch(result.stdout, /InvalidationBatch|"Location"/);
+});
+
+test('the deployment output names neither the frontend bucket nor the invalidation', (t) => {
+  // Public CI logs carry this output, and both identify the deployment.
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^Uploading the frontend\.\.\.$/m);
+  assert.doesNotMatch(result.stdout, /test-frontend|I2EXAMPLE/);
 });
 
 test('a failed CloudFront invalidation fails the frontend deployment', (t) => {
