@@ -223,9 +223,10 @@ describe('notification settings: a person', () => {
     expect(await rawItem(userKey(me))).toEqual({
       ...userKey(me),
       recordVersion: 1,
+      // A choice about each channel that was configured, selected or not.
       types: {
         'test.loud': { enabled: false },
-        'test.quiet': { enabled: true, channels: ['slack'] },
+        'test.quiet': { enabled: true, channels: { push: false, slack: true } },
       },
       updatedAt: T0,
     });
@@ -643,6 +644,80 @@ describe('notification settings: the channels a notification is delivered on', (
     ).toEqual([]);
     expect(client.requests).toEqual([]);
   });
+});
+
+describe('notification settings: a channel that is configured after a person saved', () => {
+  // The registered channels: in-app needs no set-up, browser push needs a key
+  // pair. Each call reads the platform item anew, as another function would.
+  const registered = () => createNotificationSettings({ ddb, tableName, types, clock: () => T0 });
+  const deliveryChannels = (userId) =>
+    registered().getDeliveryChannels({ userId, eventType: 'test.loud' });
+
+  it('reaches a person on it by default: a save from before was no choice about it', async () => {
+    const me = person();
+    // The card sends the choice among the channels it offered: in-app alone.
+    await registered().putUserSettings(me, {
+      types: { 'test.loud': { enabled: true, channels: ['in-app'] } },
+    });
+    expect((await rawItem(userKey(me))).types['test.loud'].channels).toEqual({ 'in-app': true });
+    expect(await deliveryChannels(me)).toEqual(['in-app']);
+
+    await setChannelStates({ 'web-push': 'configured' });
+
+    expect(await deliveryChannels(me)).toEqual(['in-app', 'web-push']);
+    expect((await registered().getUserSettings(me)).types[0].channels).toEqual([
+      'in-app',
+      'web-push',
+    ]);
+  });
+
+  it('keeps a channel off that the person took off before, and stays off once they take the new one off', async () => {
+    const me = person();
+    await registered().putUserSettings(me, {
+      types: { 'test.loud': { enabled: true, channels: [] } },
+    });
+    await setChannelStates({ 'web-push': 'configured' });
+    expect(await deliveryChannels(me)).toEqual(['web-push']);
+
+    // Now both were offered, and the person chose neither.
+    await registered().putUserSettings(me, {
+      types: { 'test.loud': { enabled: true, channels: [] } },
+    });
+
+    expect((await rawItem(userKey(me))).types['test.loud'].channels).toEqual({
+      'in-app': false,
+      'web-push': false,
+    });
+    expect(await deliveryChannels(me)).toEqual([]);
+  });
+
+  it.each([
+    ['names in-app', ['in-app'], ['in-app', 'web-push']],
+    ['names no channel', [], ['web-push']],
+    ['names both', ['in-app', 'web-push'], ['in-app', 'web-push']],
+  ])(
+    'reads an item from before, which holds a list that %s, as no choice about a channel that needs a set-up',
+    async (_case, list, delivered) => {
+      const me = person();
+      await ddb.send(
+        new PutCommand({
+          TableName: tableName,
+          Item: {
+            ...userKey(me),
+            recordVersion: 1,
+            types: { 'test.loud': { enabled: true, channels: list } },
+            updatedAt: T0,
+          },
+        }),
+      );
+      // While browser push is not configured, the list is all there is.
+      expect(await deliveryChannels(me)).toEqual(list.filter((channel) => channel === 'in-app'));
+
+      await setChannelStates({ 'web-push': 'configured' });
+
+      expect(await deliveryChannels(me)).toEqual(delivered);
+    },
+  );
 });
 
 describe('notification settings: the people who get a notification of a type', () => {

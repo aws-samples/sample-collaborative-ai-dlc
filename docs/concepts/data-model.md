@@ -1057,12 +1057,12 @@ Slack OAuth attempts; permanent settings never carry that attribute.
 the Slack connection store in `lambda/notification-settings` owns its provider
 configuration and OAuth attempts.
 
-| `pk`                       | `sk`                | Holds                                                                                                                                 |
-| -------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.    |
-| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`; `updatedAt`.                                                               |
-| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`. |
-| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                   |
+| `pk`                       | `sk`                | Holds                                                                                                                                     |
+| -------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.        |
+| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`. |
+| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.     |
+| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                       |
 
 The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
 know is never overwritten: a write to it fails with a version conflict.
@@ -1084,15 +1084,29 @@ none that was left out.
 
 **What is in force where nothing is stored.**
 
-| Setting            | In force                                                                             |
-| ------------------ | ------------------------------------------------------------------------------------ |
-| Retention period   | 30 days.                                                                             |
-| State of a channel | What the channel says (`defaultState`); so is a stored state the code does not know. |
-| A type of a person | Enabled as the type says (`defaultEnabled`).                                         |
-| Channels of a type | The configured channels that say `defaultSelected`.                                  |
+| Setting             | In force                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------ |
+| Retention period    | 30 days.                                                                             |
+| State of a channel  | What the channel says (`defaultState`); so is a stored state the code does not know. |
+| A type of a person  | Enabled as the type says (`defaultEnabled`).                                         |
+| A channel of a type | Selected as the channel says (`defaultSelected`).                                    |
 
 A stored choice for a type or a channel that is no longer registered is ignored.
 A channel a person chose is in force only while it is configured.
+
+The channels of a type are stored as a choice about each channel that was
+configured when the person saved: `true` for a channel they selected, `false`
+for one they took off. A channel that was not configured then is not in the
+map, because the person was not asked about it. When it is configured later,
+its `defaultSelected` decides until the person saves again. So browser push
+reaches a person who saved their settings before the platform had a key pair.
+
+An item that was written before this map holds a list of the selected channels
+instead. Such a list does not say which channels were configured when it was
+saved. A channel it names is selected. A channel it leaves out counts as taken
+off only when it needs no set-up (`in-app`), because that channel was there to
+choose; for another one (`web-push`) `defaultSelected` decides. The next save
+of the person replaces the list with the map.
 
 **Operations.**
 
@@ -1123,7 +1137,9 @@ A channel a person chose is in force only while it is configured.
   `settings`; the settings of a person never do.
 - `putUserSettings` replaces every choice of the person. A type or a channel
   that is not registered, and a channel that is not configured, is refused. A
-  type that names no `channels` gets the default channels.
+  type that names no `channels` gets the default channels. The `channels` of a
+  request list the channels the person selected among the configured ones; the
+  item stores them as a choice about each configured channel.
 - `retentionDays()` is what the writer passes to the notification store. A
   library instance works with the platform item it read last for five minutes,
   so a new period reaches the records written after that time, and the records
@@ -1649,32 +1665,41 @@ dismissed there.
 
 What a push service answers decides what happens to a device:
 
-| Answer                         | Outcome                                                                   |
-| ------------------------------ | ------------------------------------------------------------------------- |
-| `2xx`                          | Accepted: the message is on its way.                                      |
-| `404`, `410`                   | The browser dropped the subscription: the device is removed, and only it. |
-| `429`, `5xx`, no answer in 5 s | The notification is handed back to the stream, which tries it again.      |
-| anything else                  | Refused: logged and left, as trying again would not help.                 |
+| Answer                              | Outcome                                                                                 |
+| ----------------------------------- | --------------------------------------------------------------------------------------- |
+| `2xx`                               | Accepted: the message is on its way.                                                    |
+| `404`, `410`                        | The browser dropped the subscription: the device is removed, and only it.               |
+| `429`, `5xx`, a request that failed | The device is tried once more after 2 seconds, in the same invocation. That try stands. |
+| no answer in 5 s                    | Left: waiting a second time would hold back the notifications after this one.           |
+| anything else                       | Refused: left, as trying again would not help.                                          |
 
 A push service also answers `410` for the first seconds of a new subscription
 (seen with Chrome: `410` right after the browser subscribed, accepted five
 seconds later). So a device that was registered within the last minute is not
-removed on such an answer: it is tried later.
+removed on such an answer: it is kept and tried once more, like a device that
+asked to be tried later.
 
-The channel is done for a notification when every device of the person was
-accepted, removed or refused. One device that is to be tried later makes the
-notification come again for all devices of the person; a device that already
-got the message shows it once, because a browser replaces a notification of the
-same ID and time. As for the in-app channel, no delivery outcome is recorded.
+A device that was not reached is logged and left: the notification is in the
+inbox. What a push service says never hands the notification back to the
+stream. The stream would deliver it again on every channel and to the devices
+that have the message, and a browser shows a notification again that the person
+dismissed or opened: it replaces a notification of the same ID and time only
+while that one is on the screen. For the same reason nothing fails once a
+message was sent: a device that could not be removed stays and is removed with
+a later notification. With both tries a notification takes 12 seconds at most.
+As for the in-app channel, no delivery outcome is recorded.
 
 The function works with the key pair it read last for five minutes. When the
 halves do not belong together or a device holds another public key, a pair was
 generated meanwhile and both halves are read again. A message is never signed
 with a private key that does not belong to the public key in force: without a
-pair nothing is sent, and with halves that still do not fit the notification is
-tried again. A request follows no redirect. When a device was not accepted, one
-line `NotificationPushOutcome` holds the number of devices per outcome and, for
-each device that was not accepted, the host of the push service and its status.
+pair nothing is sent, and with halves that still do not fit nothing is sent
+either. Each notification then logs `NotificationPushKeyMismatch` until a
+Platform Admin generates a new pair; trying the notification again would not
+bring the key. A request follows no redirect. When a device was not accepted,
+one line `NotificationPushOutcome` holds the number of devices per outcome, the
+number of devices that could not be removed and, for each device that was not
+accepted, the host of the push service and its status or the name of the error.
 
 **Personal channel.** `user:<userId>` is a channel of the application WebSocket
 next to `intent:<intentId>`. It carries what is meant for one person, on
@@ -1708,13 +1733,17 @@ same time, by `occurrenceId`.
 
 **Failures.** The function answers a batch of the stream with the records that
 failed. A record fails when the settings, the notification, the connections,
-the devices or the private key cannot be read, or when a push service is to be
-tried later; a connection that does not take the message fails nothing. The stream is read
-again from the first record that failed, so a notification can be delivered
-more than once, which the application and a browser show once. A record that
-keeps failing would hold back every record after it, and a toast or a push
-notification is of use for a short time only: a record is tried again 3 times at
-most, for 5 minutes at most, and is then left out. Each failure logs
+the devices or the key pair cannot be read. A connection that does not take
+the message fails nothing, and neither does what a push service answers. The
+stream is read again from the first record that failed, and the record is
+delivered again on all of its channels. The application shows a notification
+once, however often it arrives. A browser shows a push notification again that
+was dismissed or opened meanwhile. That is left to one case: the connections
+of the in-app channel cannot be read for a record whose push message was sent.
+A record that keeps failing would hold back every record after it, and a toast
+or a push notification is of use for a short time only: a record is tried
+again 3 times at most, for 5 minutes at most, and is then left out. Each
+failure logs
 `NotificationDeliveryFailed` with the sequence number of the record and the name
 and code of the error. No log line holds the text of a notification, an excerpt,
 a name, an endpoint or a key.

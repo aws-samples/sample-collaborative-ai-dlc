@@ -12,8 +12,9 @@
 //   platform        the retention period of the notification store, and for
 //                   each channel that has a set-up what the platform stored
 //                   for it: its state, and the settings of that channel
-//   user#<userId>   for each notification type: enabled or not, and the
-//                   channels the person chose
+//   user#<userId>   for each notification type: enabled or not, and for each
+//                   channel that was configured when the person saved,
+//                   whether they chose it
 // Further items of a person have sort keys of their own in the partition of
 // that person: the devices of browser push
 // (lambda/shared/notification-push-devices.js). A further level (a space) gets
@@ -28,8 +29,9 @@
 //   retention period  NOTIFICATION_RETENTION_DEFAULT_DAYS
 //   channel           the state its definition says (`defaultState`)
 //   type              enabled as its definition says (`defaultEnabled`)
-//   channels of a type  the configured channels whose definition says
-//                     `defaultSelected`
+//   channel of a type  selected as its definition says (`defaultSelected`),
+//                     also for a person who saved while the channel was not
+//                     configured: they were not asked about it
 // An item of a record version this code does not know counts as not stored,
 // and is never overwritten.
 //
@@ -163,6 +165,25 @@ const retentionOf = (platform) =>
 const stateOf = (stored, channel) =>
   [CONFIGURED, ERROR, NOT_CONFIGURED].includes(stored?.state) ? stored.state : channel.defaultState;
 
+// Whether a person chose a channel for a type. `chosen` is what is stored for
+// the type: a map that says `true` or `false` for each channel that was
+// configured when the person saved. A channel that was not configured then is
+// not in it: the person was not asked, so the definition of the channel
+// decides (`defaultSelected`).
+//
+// An item from before that map holds the list of the selected channels
+// instead. The list does not say which channels were configured when it was
+// saved. So a channel it leaves out counts as taken off only when it needs no
+// set-up, because such a channel was there to choose.
+const selectedIn = (chosen, channel) => {
+  if (Array.isArray(chosen)) {
+    if (chosen.includes(channel.id)) return true;
+    return channel.defaultState === CONFIGURED ? false : channel.defaultSelected;
+  }
+  const choice = isMap(chosen) ? chosen[channel.id] : undefined;
+  return typeof choice === 'boolean' ? choice : channel.defaultSelected;
+};
+
 // `types` and `channels` are the registries the settings are about; the
 // registered ones unless a test supplies its own.
 export const createNotificationSettings = (options = {}) => {
@@ -263,9 +284,7 @@ export const createNotificationSettings = (options = {}) => {
   const userView = (user, platform) => {
     const available = channelViews(platform, true);
     const configured = configuredIn(available);
-    const selectedByDefault = channels.list
-      .filter(({ id, defaultSelected }) => defaultSelected && configured.has(id))
-      .map(({ id }) => id);
+    const reachable = channels.list.filter((channel) => configured.has(channel.id));
     return {
       types: types.list.map(({ id, label, description, defaultEnabled }) => {
         const stored = user?.types?.[id];
@@ -274,9 +293,9 @@ export const createNotificationSettings = (options = {}) => {
           label,
           description,
           enabled: typeof stored?.enabled === 'boolean' ? stored.enabled : defaultEnabled,
-          channels: Array.isArray(stored?.channels)
-            ? stored.channels.filter((channel) => configured.has(channel))
-            : selectedByDefault,
+          channels: reachable
+            .filter((channel) => selectedIn(stored?.channels, channel))
+            .map((channel) => channel.id),
         };
       }),
       channels: available,
@@ -462,7 +481,9 @@ export const createNotificationSettings = (options = {}) => {
 
   // `{ types: { <type ID>: { enabled, channels? } } }`. A type that is not
   // named, and the channels of a type that names none, fall back to what is in
-  // force by default.
+  // force by default. `channels` lists the channels the person chose among the
+  // configured ones. It is stored as a choice about each of those and about no
+  // other: a channel that is configured later was not part of it.
   const validUserTypes = (input, configured) => {
     onlyFields(input, 'settings', ['types']);
     if (!isMap(input.types)) throw invalid('types', missingOr(input.types, 'invalid_type'));
@@ -482,7 +503,9 @@ export const createNotificationSettings = (options = {}) => {
         }
         if (!configured.has(channel)) throw invalid('channels', 'not_configured');
       }
-      valid[id].channels = [...new Set(choice.channels)];
+      valid[id].channels = Object.fromEntries(
+        [...configured].map((channel) => [channel, choice.channels.includes(channel)]),
+      );
     }
     return valid;
   };

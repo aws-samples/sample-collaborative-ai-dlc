@@ -17,19 +17,26 @@
 //                            is removed, and only that one. A push service
 //                            also says gone for the first seconds of a new
 //                            subscription, so a device that was registered
-//                            within the last minute is tried later instead
-//   try later (429, 5xx), no answer
-//                            the notification is handed back to the stream,
-//                            which tries it again within its limits
-//   refused (anything else)  logged and left: trying again would not help
-// The channel is done for a notification when every device of the person has
-// been accepted, removed or refused. One device that asks to try later makes
-// the notification come again for all of them; a device that got the message
-// before shows it once, because the browser replaces a notification that has
-// the same ID and time.
+//                            within the last minute is kept and tried later
+//   try later (429, 5xx), a request that failed
+//                            the device is tried once more after
+//                            PUSH_RETRY_DELAY_MS, and what happens then stands
+//   no answer in PUSH_TIMEOUT_MS
+//                            left: waiting a second time would hold back the
+//                            notifications after this one
+//   refused (anything else)  left: trying again would not help
+// A device that was not reached is logged and left; the notification is in
+// the inbox. What a push service says never hands a notification back to the
+// stream: the stream would deliver it again on every channel and to the
+// devices that have it, and a browser shows a notification again that the
+// person dismissed or opened. For the same reason nothing fails once a message
+// was sent: a device that could not be removed is removed with a later
+// notification.
 //
 // A device that subscribed with the public key of an earlier key pair is not
-// sent to, and it is removed. Without a key pair nothing is sent.
+// sent to, and it is removed. Without a key pair nothing is sent, and neither
+// with a private key that does not belong to the public key: that is logged
+// with every notification until a new pair is generated.
 //
 // A request goes to an HTTPS address of a push service and nowhere else, and
 // it follows no redirect. No log line holds an endpoint, a key or the text of
@@ -45,6 +52,10 @@ import { vapidPublicKeyOf } from '../shared/notification-vapid.js';
 export const PUSH_TTL_SECONDS = 24 * 60 * 60;
 // How long a push service is given to answer.
 export const PUSH_TIMEOUT_MS = 5000;
+// How long a device that is to be tried later waits for its second try. With
+// both tries a notification takes 12 seconds at most, which the timeout of the
+// function is set for (terraform/modules/api/lambda/notification-delivery.tf).
+export const PUSH_RETRY_DELAY_MS = 2000;
 // How long after its registration a device is not removed on the word of a
 // push service. Seen with Chrome: a message sent right after the browser
 // subscribed is answered 410, and one sent five seconds later is accepted.
@@ -85,7 +96,9 @@ const outcomeOf = (status) => {
 // platform stored for the channel (`publicKey` and `contact`), and
 // `privateKey({ fresh })` gives the private key. `fetch` sends a request; the
 // one of the runtime unless a test supplies a stand-in for a push service.
-// The returned function sends one notification to the devices of `userId`.
+// `pause(ms)` waits before a second try. The returned function sends one
+// notification to the devices of `userId`. It rejects only when the devices
+// or the keys cannot be read, which is before any message is sent.
 export const createWebPushSender =
   ({
     devices,
@@ -94,6 +107,7 @@ export const createWebPushSender =
     fetch = globalThis.fetch,
     logger,
     clock = () => Date.now(),
+    pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   }) =>
   async ({ userId, record }) => {
     const registered = await devices.listDevices(userId);
@@ -117,8 +131,13 @@ export const createWebPushSender =
       keys = await keysOf(true);
     }
     if (!keys.publicKey) return;
+    // Trying the notification again would not bring the key: an administrator
+    // has to generate a new pair.
     if (!keys.privateKey) {
-      throw new Error('The private key of browser push does not belong to the public key');
+      logger.error('Browser push not sent: the private key does not belong to the public key', {
+        event: 'NotificationPushKeyMismatch',
+      });
+      return;
     }
 
     const message = JSON.stringify(pushMessageOf(record));
@@ -132,9 +151,10 @@ export const createWebPushSender =
       topic: topicOf(record.notificationId),
     };
 
-    // Resolves to what became of the message for one device, with the answer
-    // of the push service where there was one.
-    const sendTo = async ({ endpoint, p256dh, auth, createdAt }) => {
+    // One request. Resolves to what became of the message for the device, and
+    // to what says so where the message was not accepted: the answer of the
+    // push service, or the name of the error.
+    const sendOnce = async ({ endpoint, p256dh, auth, createdAt }) => {
       if (!isPushServiceEndpoint(endpoint)) return { outcome: 'refused' };
       const { hostname } = new URL(endpoint);
       let request;
@@ -164,8 +184,19 @@ export const createWebPushSender =
           ? { outcome }
           : { outcome, answer: `${hostname} ${response.status}` };
       } catch (error) {
-        return { outcome: 'later', answer: `${hostname} ${error?.name ?? 'Error'}` };
+        // The time ran out, or the request failed before an answer.
+        const outcome = error?.name === 'TimeoutError' ? 'unanswered' : 'later';
+        return { outcome, answer: `${hostname} ${error?.name ?? 'Error'}` };
       }
+    };
+
+    // A device that is to be tried later gets its second try here, and none
+    // after it.
+    const sendTo = async (device) => {
+      const first = await sendOnce(device);
+      if (first.outcome !== 'later') return first;
+      await pause(PUSH_RETRY_DELAY_MS);
+      return sendOnce(device);
     };
 
     const current = registered.filter((device) => device.publicKey === keys.publicKey);
@@ -174,9 +205,10 @@ export const createWebPushSender =
     const count = (outcome) => results.filter((result) => result.outcome === outcome).length;
 
     const gone = current.filter((_, index) => results[index].outcome === 'gone');
-    await Promise.all(
+    const removals = await Promise.allSettled(
       [...gone, ...outdated].map(({ deviceId }) => devices.removeDevice(userId, deviceId)),
     );
+    const notRemoved = removals.filter(({ status }) => status === 'rejected').length;
 
     // The name of a push service and its status say where a problem is and
     // name nobody.
@@ -186,10 +218,11 @@ export const createWebPushSender =
         accepted: count('accepted'),
         gone: count('gone'),
         later: count('later'),
+        unanswered: count('unanswered'),
         refused: count('refused'),
         outdated: outdated.length,
+        notRemoved,
         answers: results.flatMap(({ answer }) => (answer ? [answer] : [])),
       });
     }
-    if (count('later') > 0) throw new Error('A push service asked to try again later');
   };

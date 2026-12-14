@@ -28,9 +28,11 @@
 //             while the application is closed.
 //
 // A batch of the stream is answered record by record: a record that failed is
-// handled again, a limited number of times, on all of its channels. Delivering
-// a notification again is safe for both: the application and the browser show
-// a notification once.
+// handled again, a limited number of times, on all of its channels. The
+// application shows a notification once, however often it arrives. A browser
+// shows a push notification again that the person dismissed or opened, so
+// browser push keeps what a push service answers to itself (web-push.js): a
+// record fails only when something of the platform could not be read.
 //
 // No log line holds the text of a notification, an excerpt or a name.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';

@@ -19,7 +19,7 @@ import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
 import { createNotificationPushDevices } from '../../shared/notification-push-devices.js';
-import { WEB_PUSH_CHANNEL } from '../../shared/notification-registry.js';
+import { IN_APP_CHANNEL, WEB_PUSH_CHANNEL } from '../../shared/notification-registry.js';
 import { createNotificationSettings } from '../../shared/notification-settings.js';
 import {
   buildNotificationItem,
@@ -30,12 +30,14 @@ import { generateVapidKeyPair } from '../../shared/notification-vapid.js';
 import {
   cleanup,
   createNotificationSettingsTable,
+  createNotificationTable,
   ddb,
   requireDynamoDbLocal,
 } from '../../shared/test/helpers/notification-table.js';
 import { createNotificationDeliveryHandler } from '../index.js';
 import {
   PUSH_NEW_DEVICE_MS,
+  PUSH_RETRY_DELAY_MS,
   PUSH_TTL_SECONDS,
   createWebPushSender,
   pushMessageOf,
@@ -48,10 +50,12 @@ const SECRET_TEXT = 'the text nobody may log';
 const ssmMock = mockClient(SSMClient);
 
 let tableName;
+let storeTableName;
 
 beforeAll(async () => {
   requireDynamoDbLocal();
   tableName = await createNotificationSettingsTable();
+  storeTableName = await createNotificationTable();
 });
 afterAll(cleanup);
 beforeEach(() => {
@@ -150,17 +154,19 @@ const signedClaims = (authorization, publicKey) => {
 };
 
 // A push service: it accepts every message unless a test says what it
-// answers for an endpoint, and it keeps the requests it got.
+// answers for an endpoint, and it keeps the requests it got. Of several
+// answers, each request gets the next one, and the last one stays.
 const createPushService = () => {
   const requests = [];
   const answers = new Map();
   return {
     requests,
-    answer: (endpoint, answer) => answers.set(endpoint, answer),
+    answer: (endpoint, ...inOrder) => answers.set(endpoint, inOrder),
     to: ({ endpoint }) => requests.filter((request) => request.url === endpoint),
     fetch: async (url, init) => {
       requests.push({ url, init });
-      const answer = answers.get(url) ?? 201;
+      const inOrder = answers.get(url) ?? [201];
+      const answer = inOrder.length > 1 ? inOrder.shift() : inOrder[0];
       if (answer instanceof Error) throw answer;
       return new Response(null, { status: answer });
     },
@@ -170,9 +176,11 @@ const createPushService = () => {
 // The sender with the real devices, a push service, and the keys of the
 // platform as two sources a test can change, which count how often they are
 // read. Devices are registered at NOW; the sender runs at `time.now`, ten
-// minutes later unless a test sets it.
-const setup = () => {
+// minutes later unless a test sets it. No test waits: `pauses` holds how long
+// the sender would have. `removeDevice` stands in for the removal of a device.
+const setup = ({ removeDevice } = {}) => {
   const time = { now: NOW + 10 * 60_000 };
+  const pauses = [];
   const platform = { ...generateVapidKeyPair(), contact: CONTACT };
   const stored = { privateKey: platform.privateKey };
   const reads = { settings: [], privateKey: [] };
@@ -180,7 +188,7 @@ const setup = () => {
   const logger = { warn: vi.fn(), error: vi.fn() };
   const devices = createNotificationPushDevices({ ddb, tableName, clock: () => NOW });
   const send = createWebPushSender({
-    devices,
+    devices: removeDevice ? { ...devices, removeDevice } : devices,
     channelSettings: async ({ fresh }) => {
       reads.settings.push(fresh);
       return platform.publicKey
@@ -194,6 +202,9 @@ const setup = () => {
     fetch: service.fetch,
     logger,
     clock: () => time.now,
+    pause: async (ms) => {
+      pauses.push(ms);
+    },
   });
   const register = async (userId, browser, publicKey = platform.publicKey) =>
     devices.registerDevice(userId, browser.subscription(publicKey), { publicKey });
@@ -222,7 +233,19 @@ const setup = () => {
   };
   const deviceIds = async (userId) =>
     (await devices.listDevices(userId)).map(({ deviceId }) => deviceId);
-  return { platform, stored, reads, service, logger, send, register, store, deviceIds, time };
+  return {
+    platform,
+    stored,
+    reads,
+    service,
+    logger,
+    send,
+    register,
+    store,
+    deviceIds,
+    time,
+    pauses,
+  };
 };
 
 describe('a notification for a person with registered devices', () => {
@@ -335,29 +358,31 @@ describe('what a push service answers', () => {
           accepted: 1,
           gone: 1,
           later: 0,
+          unanswered: 0,
           refused: 0,
           outdated: 0,
+          notRemoved: 0,
           answers: [`fcm.googleapis.com ${status}`],
         },
       );
     },
   );
 
-  it('keeps a device that was registered a moment ago and tries again: a push service says gone until it knows a new subscription', async () => {
+  it('keeps a device that was registered a moment ago and tries it once more: a push service says gone until it knows a new subscription', async () => {
     const me = person();
-    const { service, send, register, deviceIds, logger, time } = setup();
+    const { service, send, register, deviceIds, logger, time, pauses } = setup();
     const [fresh, fine] = [createBrowser(), createBrowser()];
     await register(me, fresh);
     await register(me, fine);
     service.answer(fresh.endpoint, 410);
     time.now = NOW + 5000;
 
-    await expect(send({ userId: me, record: mention(me) })).rejects.toThrow(
-      'A push service asked to try again later',
-    );
+    await send({ userId: me, record: mention(me) });
 
     expect(await deviceIds(me)).toHaveLength(2);
+    expect(service.to(fresh)).toHaveLength(2);
     expect(service.to(fine)).toHaveLength(1);
+    expect(pauses).toEqual([PUSH_RETRY_DELAY_MS]);
     expect(logger.warn.mock.calls[0][1]).toMatchObject({ accepted: 1, gone: 0, later: 1 });
 
     // A minute after the registration the push service is believed.
@@ -371,33 +396,109 @@ describe('what a push service answers', () => {
     ['too many requests', 429, 'fcm.googleapis.com 429'],
     ['a server error', 503, 'fcm.googleapis.com 503'],
     [
-      'no answer',
-      Object.assign(new Error('timed out'), { name: 'TimeoutError' }),
-      'fcm.googleapis.com TimeoutError',
+      'a request that failed',
+      Object.assign(new TypeError('fetch failed'), { cause: new Error(SECRET_TEXT) }),
+      'fcm.googleapis.com TypeError',
     ],
   ])(
-    'hands the notification back to be tried again on %s, after the other devices got it, and removes nothing',
+    'tries a device once more on %s, and leaves it when that does not help: nothing fails and nothing is removed',
     async (_, answer, logged) => {
       const me = person();
-      const { service, send, register, deviceIds, logger } = setup();
+      const { service, send, register, deviceIds, logger, pauses } = setup();
       const [busy, fine] = [createBrowser(), createBrowser()];
       await register(me, busy);
       await register(me, fine);
       service.answer(busy.endpoint, answer);
 
-      await expect(send({ userId: me, record: mention(me) })).rejects.toThrow(
-        'A push service asked to try again later',
-      );
+      await send({ userId: me, record: mention(me) });
 
+      // The second try is for the device that asked for it, and for no other.
+      expect(service.to(busy)).toHaveLength(2);
       expect(service.to(fine)).toHaveLength(1);
+      expect(pauses).toEqual([PUSH_RETRY_DELAY_MS]);
       expect(await deviceIds(me)).toHaveLength(2);
-      expect(logger.warn.mock.calls[0][1]).toMatchObject({
-        accepted: 1,
-        later: 1,
-        answers: [logged],
-      });
+      expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+        'Browser push not accepted by every device',
+        expect.objectContaining({ accepted: 1, later: 1, unanswered: 0, answers: [logged] }),
+      );
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(SECRET_TEXT);
     },
   );
+
+  it('reaches a device on the second try that asked to be tried later on the first', async () => {
+    const me = person();
+    const { service, send, register, logger, pauses } = setup();
+    const browser = createBrowser();
+    await register(me, browser);
+    service.answer(browser.endpoint, 503, 201);
+    const record = mention(me);
+
+    await send({ userId: me, record });
+
+    const [, second] = service.to(browser);
+    expect(JSON.parse(browser.decrypt(second.init.body)).notificationId).toBe(
+      record.notificationId,
+    );
+    expect(pauses).toEqual([PUSH_RETRY_DELAY_MS]);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('removes a device that is gone on the second try', async () => {
+    const me = person();
+    const { service, send, register, deviceIds } = setup();
+    const browser = createBrowser();
+    await register(me, browser);
+    service.answer(browser.endpoint, 503, 410);
+
+    await send({ userId: me, record: mention(me) });
+
+    expect(await deviceIds(me)).toEqual([]);
+  });
+
+  it('does not wait a second time for a push service that gave no answer in time', async () => {
+    const me = person();
+    const { service, send, register, deviceIds, logger, pauses } = setup();
+    const [silent, fine] = [createBrowser(), createBrowser()];
+    await register(me, silent);
+    await register(me, fine);
+    service.answer(
+      silent.endpoint,
+      Object.assign(new Error('timed out'), { name: 'TimeoutError' }),
+    );
+
+    await send({ userId: me, record: mention(me) });
+
+    expect(service.to(silent)).toHaveLength(1);
+    expect(service.to(fine)).toHaveLength(1);
+    expect(pauses).toEqual([]);
+    expect(await deviceIds(me)).toHaveLength(2);
+    expect(logger.warn.mock.calls[0][1]).toMatchObject({
+      accepted: 1,
+      later: 0,
+      unanswered: 1,
+      answers: ['fcm.googleapis.com TimeoutError'],
+    });
+  });
+
+  it('fails nothing when a device that is gone cannot be removed: the other devices have the message', async () => {
+    const me = person();
+    const { service, send, register, deviceIds, logger } = setup({
+      removeDevice: async () => {
+        throw new Error('unavailable');
+      },
+    });
+    const [gone, fine] = [createBrowser(), createBrowser()];
+    await register(me, gone);
+    await register(me, fine);
+    service.answer(gone.endpoint, 410);
+
+    await send({ userId: me, record: mention(me) });
+
+    expect(service.to(fine)).toHaveLength(1);
+    // The device stays for the next notification to remove.
+    expect(await deviceIds(me)).toHaveLength(2);
+    expect(logger.warn.mock.calls[0][1]).toMatchObject({ accepted: 1, gone: 1, notRemoved: 1 });
+  });
 
   it.each([400, 401, 403, 413, 301])(
     'leaves a device that is refused (%i): nothing is removed and nothing is tried again',
@@ -507,19 +608,40 @@ describe('the key pair of the platform', () => {
     expect(await deviceIds(me)).toHaveLength(1);
   });
 
-  it('sends nothing and removes nothing while the private key does not belong to the public key', async () => {
+  it('sends nothing, removes nothing and fails nothing while the private key does not belong to the public key', async () => {
     const me = person();
-    const { stored, service, send, register, deviceIds, reads } = setup();
+    const { stored, service, send, register, deviceIds, reads, logger } = setup();
     await register(me, createBrowser());
     stored.privateKey = generateVapidKeyPair().privateKey;
 
-    await expect(send({ userId: me, record: mention(me) })).rejects.toThrow(
-      'The private key of browser push does not belong to the public key',
-    );
+    await send({ userId: me, record: mention(me) });
 
     expect(service.requests).toEqual([]);
     expect(await deviceIds(me)).toHaveLength(1);
     expect(reads.privateKey).toEqual([false, true]);
+    expect(logger.error).toHaveBeenCalledExactlyOnceWith(
+      'Browser push not sent: the private key does not belong to the public key',
+      { event: 'NotificationPushKeyMismatch' },
+    );
+  });
+
+  it('fails while the keys cannot be read: nothing was sent yet', async () => {
+    const me = person();
+    const { service, register } = setup();
+    await register(me, createBrowser());
+    const send = createWebPushSender({
+      devices: createNotificationPushDevices({ ddb, tableName }),
+      channelSettings: async () => {
+        throw new Error('unavailable');
+      },
+      privateKey: async () => undefined,
+      fetch: service.fetch,
+      logger: { warn: vi.fn(), error: vi.fn() },
+    });
+
+    await expect(send({ userId: me, record: mention(me) })).rejects.toThrow('unavailable');
+
+    expect(service.requests).toEqual([]);
   });
 });
 
@@ -540,12 +662,46 @@ describe('where a message goes', () => {
 });
 
 describe('the delivery function', () => {
-  it('delivers a new notification as browser push with the settings, the devices and the private key of the deployment', async () => {
+  it('does not hand a notification back to the stream for what a push service says: no channel gets it twice', async () => {
+    const me = person();
+    const { service, send, register } = setup();
+    const [busy, fine] = [createBrowser(), createBrowser()];
+    await register(me, busy);
+    await register(me, fine);
+    service.answer(busy.endpoint, 503);
+    const inApp = vi.fn(async () => {});
+    const logger = { error: vi.fn() };
+    const item = mentionItem(me);
+    const handle = createNotificationDeliveryHandler({
+      channelsOf: async () => [IN_APP_CHANNEL, WEB_PUSH_CHANNEL],
+      storedOf: async () => toNotificationRecord(item),
+      senders: { [IN_APP_CHANNEL]: inApp, [WEB_PUSH_CHANNEL]: send },
+      logger,
+    });
+
+    const answer = await handle({
+      Records: [
+        {
+          eventName: 'INSERT',
+          dynamodb: { SequenceNumber: '1', NewImage: marshall(item) },
+        },
+      ],
+    });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(inApp).toHaveBeenCalledTimes(1);
+    expect(service.to(fine)).toHaveLength(1);
+    expect(service.to(busy)).toHaveLength(2);
+  });
+
+  it('delivers a new notification as browser push with the store, the settings, the devices and the private key of the deployment', async () => {
     const me = person();
     const pair = generateVapidKeyPair();
     const service = createPushService();
     const browser = createBrowser('https://updates.push.services.mozilla.com/wpush/v2/');
     vi.stubGlobal('fetch', service.fetch);
+    vi.stubEnv('NOTIFICATION_STORE_TABLE', storeTableName);
     vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
     vi.stubEnv('NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER', '/aidlc/test/vapid-private-key');
     vi.stubEnv('AWS_ENDPOINT_URL_DYNAMODB', process.env.DYNAMODB_LOCAL_ENDPOINT);
@@ -570,7 +726,10 @@ describe('the delivery function', () => {
     );
     const logger = { error: vi.fn(), warn: vi.fn() };
     const handle = createNotificationDeliveryHandler({ logger });
+    // The function sends the record the store holds, not the image of the
+    // stream, so the notification is stored.
     const item = mentionItem(me);
+    await ddb.send(new PutCommand({ TableName: storeTableName, Item: item }));
 
     const answer = await handle({
       Records: [

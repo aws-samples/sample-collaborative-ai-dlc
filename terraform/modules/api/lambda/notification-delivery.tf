@@ -145,10 +145,12 @@ module "notification_delivery_lambda" {
   description   = "Delivery of notifications: sends each new record of the notification store on the channels of its recipient"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
-  # A push service is given 5 seconds to answer, and a batch is delivered ten
-  # notifications at a time: a batch whose push services all stay silent
-  # still ends within this time.
-  timeout = 60
+  # A push service is given 5 seconds to answer. One that asks to be tried
+  # later is asked once more after 2 seconds, so a notification takes 12
+  # seconds at most (lambda/notification-delivery/web-push.js). A batch is
+  # delivered ten notifications at a time: a batch of 100 ends within 120
+  # seconds, whatever the push services do.
+  timeout = 150
 
   create_package         = false
   local_existing_package = module.notification_delivery_package.filename
