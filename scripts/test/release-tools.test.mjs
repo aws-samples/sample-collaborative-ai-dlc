@@ -538,6 +538,70 @@ test('deployment scripts enforce locked dependencies without install hooks', () 
   assert.match(frontendDeployment, /npm ci --ignore-scripts/);
 });
 
+// Runs destroy.sh from a copy of the scripts with a fake Terraform that
+// records the init arguments and fails the next command, so the run stops
+// right after init. Returns the init arguments.
+const destroyInitArgs = (env) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-destroy-init-'));
+  mkdirSync(join(dir, 'terraform'));
+  mkdirSync(join(dir, 'config/environments'), { recursive: true });
+  mkdirSync(join(dir, 'bin'));
+  cpSync(join(root, 'scripts/lib'), join(dir, 'scripts/lib'), { recursive: true });
+  cpSync(destroyTerraform, join(dir, 'scripts/destroy.sh'));
+  writeFileSync(join(dir, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
+  writeFileSync(join(dir, 'config/environments/dev.s3.tfbackend'), 'bucket = "state"\n');
+  writeFileSync(
+    join(dir, 'bin/terraform'),
+    `#!/usr/bin/env bash\n[[ "$2" == init ]] || exit 1\nprintf '%s\\n' "$*" > "${dir}/init"\n`,
+    { mode: 0o755 },
+  );
+  run('bash', [join(dir, 'scripts/destroy.sh'), 'dev', '--yes'], {
+    env: {
+      PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+      AIDLC_CONFIG_DIR: join(dir, 'config'),
+      AIDLC_MANAGED_INSTALL: '',
+      GITHUB_ACTIONS: '',
+      ...env,
+    },
+  });
+  return readFileSync(join(dir, 'init'), 'utf8').trim().split(' ');
+};
+
+test("a developer's destroy keeps the modules of terraform/tests in its init", () => {
+  assert.equal(destroyInitArgs({}).includes('-test-directory=.terraform/no-tests'), false);
+});
+
+test('a managed destroy skips the modules of terraform/tests in its init', () => {
+  assert.ok(
+    destroyInitArgs({ AIDLC_MANAGED_INSTALL: '1' }).includes('-test-directory=.terraform/no-tests'),
+  );
+});
+
+test('a destroy in GitHub Actions skips the modules of terraform/tests in its init', () => {
+  assert.ok(
+    destroyInitArgs({ GITHUB_ACTIONS: 'true' }).includes('-test-directory=.terraform/no-tests'),
+  );
+});
+
+test('the installer init skips the modules of terraform/tests, whose empty folder stays empty', () => {
+  const read = (name) => readFileSync(join(root, 'scripts', name), 'utf8');
+  // A managed checkout is never a developer's: the installer always skips
+  // them, and runs destroy.sh as a managed install.
+  const installScript = read('install.sh');
+  assert.match(
+    installScript,
+    /mkdir -p "\$checkout\/terraform\/\.terraform\/no-tests"\n\s*terraform -chdir="\$checkout\/terraform" init -reconfigure -test-directory=\.terraform\/no-tests \\\n/,
+  );
+  assert.match(
+    installScript,
+    /AIDLC_MANAGED_INSTALL=1 \\\n\s*AIDLC_YES=1 \\\n\s*bash "\$destroy_script"/,
+  );
+  // Init would load whatever is in the folder, so it stays empty: nothing in
+  // the repository may put a test there.
+  const skipped = join(root, 'terraform', '.terraform', 'no-tests');
+  assert.deepEqual(existsSync(skipped) ? readdirSync(skipped) : [], []);
+});
+
 test('Yjs image ships its shared authorization modules and Cedar policy for its non-root runtime', () => {
   const dockerfile = readFileSync(yjsDockerfile, 'utf8');
   assert.match(
@@ -2086,7 +2150,8 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.equal(readdirSync(backups).length, 1);
   assert.match(readFileSync(join(backups, readdirSync(backups)[0]), 'utf8'), /"version":4/);
   const commands = readFileSync(terraformLog, 'utf8');
-  assert.match(commands, /init -reconfigure/);
+  // A standalone destroy in a developer's checkout keeps the test modules.
+  assert.match(commands, /init -reconfigure -backend-config=/);
   assert.match(commands, /state pull/);
   assert.match(
     commands,

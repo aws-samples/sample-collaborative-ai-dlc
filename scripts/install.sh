@@ -993,7 +993,10 @@ use_terraform_plugin_cache() {
 
 terraform_init() {
     local checkout="$1"
-    terraform -chdir="$checkout/terraform" init -reconfigure \
+    # A managed checkout never runs terraform/tests: skip their modules, as
+    # deploy-terraform.sh does in a managed install (empty folder, see there).
+    mkdir -p "$checkout/terraform/.terraform/no-tests"
+    terraform -chdir="$checkout/terraform" init -reconfigure -test-directory=.terraform/no-tests \
         -backend-config="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
 }
 
@@ -1644,6 +1647,7 @@ destroy_command() {
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
         AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" \
             AIDLC_BACKUP_DIR="$DATA_ROOT/backups" \
+            AIDLC_MANAGED_INSTALL=1 \
             AIDLC_YES=1 \
             bash "$destroy_script" "$ENVIRONMENT" --yes
     fi
