@@ -28,6 +28,10 @@ const setup = (metaOverrides = {}) => {
     appendEvent: vi.fn(async () => {}),
     putStage: vi.fn(async () => {}),
     getStage: vi.fn(async () => null),
+    // What the loop of a native intent reads and writes of its stages, around
+    // a turn. No execution here gets as far as a turn.
+    listStages: vi.fn(async () => []),
+    writeNativeStages: vi.fn(async () => []),
   };
   const deps = {
     store,
@@ -81,6 +85,7 @@ describe('a native execution that reaches the orchestrator', () => {
       expect(world.deps.store.updateExecution).not.toHaveBeenCalled();
       expect(world.deps.store.appendEvent).not.toHaveBeenCalled();
       expect(world.deps.store.putStage).not.toHaveBeenCalled();
+      expect(world.deps.store.writeNativeStages).not.toHaveBeenCalled();
       expect(world.deps.broadcast).not.toHaveBeenCalled();
       expect(world.deps.openPr).not.toHaveBeenCalled();
     },
@@ -115,6 +120,7 @@ describe('a native execution that reaches the orchestrator', () => {
     ]);
     expect(world.deps.loadPlan).not.toHaveBeenCalled();
     expect(world.deps.store.putStage).not.toHaveBeenCalled();
+    expect(world.deps.store.writeNativeStages).not.toHaveBeenCalled();
     expect(world.deps.openPr).not.toHaveBeenCalled();
     expect(world.deps.invokeRuntime.mock.calls.map(([payload]) => payload.command)).toEqual([
       'native-prepare-start',
@@ -197,6 +203,7 @@ describe('a native execution that reaches the orchestrator', () => {
     ]);
     expect(world.deps.loadPlan).not.toHaveBeenCalled();
     expect(world.deps.store.putStage).not.toHaveBeenCalled();
+    expect(world.deps.store.writeNativeStages).not.toHaveBeenCalled();
     expect(world.deps.openPr).not.toHaveBeenCalled();
   });
 
@@ -351,6 +358,7 @@ describe('a native execution that reaches the orchestrator', () => {
         });
         expect(world.deps.loadPlan).not.toHaveBeenCalled();
         expect(world.deps.store.putStage).not.toHaveBeenCalled();
+        expect(world.deps.store.writeNativeStages).not.toHaveBeenCalled();
         expect(world.deps.openPr).not.toHaveBeenCalled();
       },
     );

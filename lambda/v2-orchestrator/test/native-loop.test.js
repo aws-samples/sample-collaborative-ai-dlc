@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { __durableHandler } from '../index.js';
 import { NATIVE_CONTINUE_LIMIT } from '../native.js';
 import { supportsGateAttachments } from '../../shared/intent-attachment-keys.js';
+import { nativeStageInstanceId, shownNativeProgress } from '../../shared/native-progress.js';
 import { stopSession as stopRuntimeSession } from '../../shared/runtime-session.js';
 import {
   FOUND,
@@ -26,6 +27,7 @@ import {
   nativeWorld,
   needsAttention,
   noWords,
+  reporting,
   waiting,
   withFiles,
 } from './fixtures/native-world.js';
@@ -47,9 +49,12 @@ const accepted = (payload) => ({ ok: true, accepted: true, callbackId: payload.c
 describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native intent', () => {
   let store;
   let destroy;
+  // The stage rows in the table itself, for a test that changes them as
+  // nothing of the platform does.
+  let stageTable;
 
   beforeAll(async () => {
-    ({ store, destroy } = await createNativeStore());
+    ({ store, destroy, stageTable } = await createNativeStore());
   }, 60_000);
 
   afterAll(async () => {
@@ -243,6 +248,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
 
   // The operations of a first start whose first turn asks and whose second
   // turn ends the intent, in order: `gateId` is the gate of the question.
+  // Each turn has one for its stages (`native-turn-<n>-stages`), after its
+  // own last one and before what follows the turn.
   const firstStartOperations = (gateId) => [
     'load-meta',
     'native-claim',
@@ -259,6 +266,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
     'native-turn-0-dispatch',
     'native-turn-0-timer-0',
     'native-turn-0-wait-0',
+    'native-turn-0-stages',
     `gate-pre-native-gate-0`,
     `gate-open-native-gate-0`,
     `await-${gateId}`,
@@ -270,6 +278,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
     'native-turn-1-dispatch',
     'native-turn-1-timer-0',
     'native-turn-1-wait-0',
+    'native-turn-1-stages',
     'native-finish',
     'native-finish-event',
   ];
@@ -293,6 +302,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
     'native-turn-0-dispatch',
     'native-turn-0-timer-0',
     'native-turn-0-wait-0',
+    'native-turn-0-stages',
     `gate-pre-native-gate-0`,
     `gate-open-native-gate-0`,
     `await-${gateId}`,
@@ -304,6 +314,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
     'native-turn-1-dispatch',
     'native-turn-1-timer-0',
     'native-turn-1-wait-0',
+    'native-turn-1-stages',
     'native-finish',
     'native-finish-event',
   ];
@@ -2811,6 +2822,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         'native-turn-0-dispatch',
         'native-turn-0-timer-0',
         'native-turn-0-wait-0',
+        'native-turn-0-stages',
         'native-finish',
         'native-finish-event',
       ]);
@@ -3634,6 +3646,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       'native-turn-0-timer-0',
       'native-turn-0-wait-0',
       'retire-grant-native-turn-0',
+      'native-turn-0-stages',
       'native-finish',
       'native-finish-event',
     ];
@@ -6228,8 +6241,1424 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
     });
   });
 
+  // A turn can report how far its methodology is: its phases and their stages,
+  // each in a state. The loop writes that as the stage rows of the intent and
+  // as the plan on its row, in an operation of its own after the turn and
+  // before it acts on how the turn ended, and says of a stage in progress what
+  // only it knows: it runs while a turn runs, waits for a member while the run
+  // waits at a gate, and failed when the turn failed. The rows are for the
+  // pages alone: the loop decides nothing from them.
+  describe('the stages a turn reports', () => {
+    // The phases of a methodology with their stages, in their order.
+    const PHASES = [
+      ['design', 'Design', ['survey', 'legacy', 'review', 'shape']],
+      ['delivery', 'Delivery', ['build', 'check', 'release']],
+    ];
+    // What a turn reports of them when a test says nothing else: one stage in
+    // progress, and one that the run leaves out.
+    const REPORTED = {
+      survey: 'done',
+      legacy: 'excluded',
+      shape: 'running',
+      build: 'pending',
+      check: 'skipped',
+    };
+    // The report of a turn. `states` gives a stage another state, `excluded`
+    // for one that the run leaves out, and nothing for one the report does not
+    // name.
+    const tree = (states = {}) => {
+      const all = { ...REPORTED, ...states };
+      return {
+        scope: 'small',
+        phases: PHASES.map(([id, name, stages]) => ({
+          id,
+          name,
+          stages: stages
+            .filter((stage) => all[stage])
+            .map((stage) =>
+              all[stage] === 'excluded'
+                ? { id: stage, excluded: true }
+                : { id: stage, state: all[stage] },
+            ),
+        })),
+      };
+    };
+    // What `tree()` comes to: its plan, the rows of its stages while a turn
+    // runs, and the stage the intent is at.
+    const PLAN = {
+      scope: 'small',
+      phases: [
+        {
+          id: 'design',
+          name: 'Design',
+          stages: [{ id: 'survey' }, { id: 'legacy', excluded: true }, { id: 'shape' }],
+        },
+        { id: 'delivery', name: 'Delivery', stages: [{ id: 'build' }, { id: 'check' }] },
+      ],
+    };
+    const ROWS = { survey: 'SUCCEEDED', shape: 'RUNNING', build: 'PENDING', check: 'SKIPPED' };
+    const PLACE = { currentPhase: 'design', currentStage: 'shape' };
+    const NOWHERE = { currentPhase: null, currentStage: null };
+    // A later report: the stage that ran is done, and the next one runs.
+    const LATER = tree({ shape: 'done', build: 'running' });
+    const LATER_ROWS = {
+      survey: 'SUCCEEDED',
+      shape: 'SUCCEEDED',
+      build: 'RUNNING',
+      check: 'SKIPPED',
+    };
+    // A report with a stage in each of the five states. The host adds its
+    // knowledge to the one that runs, and writes the others as reported.
+    const EVERY_STATE = tree({ review: 'waiting' });
+    const AS_REPORTED = {
+      survey: 'SUCCEEDED',
+      review: 'WAITING_FOR_HUMAN',
+      build: 'PENDING',
+      check: 'SKIPPED',
+    };
+
+    const UNREAD = {
+      type: 'v2.native.progressUnread',
+      summary: 'The progress of the run could not be read, so its stages are not shown',
+      actor: 'orchestrator',
+    };
+    const unreadEvents = async (world) =>
+      (await world.events()).filter(({ type }) => type === UNREAD.type);
+    const stageEvents = (ctx) => ctx.names.filter((name) => name.endsWith('-stages-event'));
+
+    // The intent as a page reads it: its row, its stage rows, and the state
+    // of each stage.
+    const lookAt = async (world) => ({
+      row: await world.row(),
+      rows: await world.stageRows(),
+      stages: await world.stageStates(),
+    });
+    // A context that looks at the intent before each of the named operations
+    // runs.
+    const looking = (world, ...operations) => {
+      const ctx = directCtx(world);
+      const seen = {};
+      const step = ctx.step;
+      ctx.step = async (name, fn, options) => {
+        if (operations.includes(name)) seen[name] = await lookAt(world);
+        return step(name, fn, options);
+      };
+      return { ctx, seen };
+    };
+    // A job that looks at the intent when it is dispatched, and then reports.
+    const lookingJob = (seen, key, result) => async (payload, w) => {
+      seen[key] = await lookAt(w);
+      setImmediate(() => w.deliver(payload.callbackId, JSON.stringify(result)));
+      return accepted(payload);
+    };
+    // A member who looks at the intent while it waits at a gate, and answers.
+    const lookingAnswer = (seen, key, answer) => async (gate, w) => {
+      seen[key] = await lookAt(w);
+      await w.answer(gate.humanTaskId, answer);
+    };
+    // Every write of stages the loop asks the store for, with the operation
+    // it is in.
+    const stageWritesByOperation = (world, ctx) => {
+      const asked = [];
+      const write = world.deps.store.writeNativeStages;
+      world.deps.store.writeNativeStages = async (input) => {
+        asked.push({ operation: ctx.names.at(-1), input });
+        return write(input);
+      };
+      return asked;
+    };
+    const statesIn = (write) => write.stages.map(({ stageId, state }) => [stageId, state]);
+    const idOf = (world, stageId) => nativeStageInstanceId(world.executionId, stageId);
+    const byStage = (a, b) => a.stageId.localeCompare(b.stageId);
+    const live = (world) =>
+      world.broadcasts.map((payload) =>
+        [payload.action, payload.state ?? payload.status ?? payload.noteType]
+          .filter(Boolean)
+          .join(' '),
+      );
+
+    // What an intent came to, apart from its stages: how its loop ended, the
+    // turns it started, its operations, its timeline, its gates and its row.
+    // The run is taken out of the names of the operations of a gate.
+    const told = async (world, { ctx, result }) => {
+      const outcome = { ...(await result), intentId: null };
+      const row = await world.row();
+      return {
+        outcome,
+        turns: world.turns(),
+        operations: ctx.names
+          .filter((name) => !name.endsWith('-stages-event'))
+          .map((name) => name.replace(row.orchestratorRunId, 'run')),
+        events: (await world.events()).filter(({ type }) => type !== UNREAD.type),
+        gates: await Promise.all(
+          world.gates.map(async (id) => {
+            const { status, prompt, questions, message = null, answer } = await world.gate(id);
+            return { status, prompt, questions, message, answer };
+          }),
+        ),
+        row: {
+          status: row.status,
+          failure: row.failure ?? null,
+          failureReason: row.failureReason ?? null,
+          pendingHumanTaskId: row.pendingHumanTaskId ?? null,
+        },
+        stops: world.stops.length,
+      };
+    };
+
+    describe('after a turn', () => {
+      it('writes a row for each stage that the run does not leave out, without a time of a start, and the plan and the place on the row of the intent', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(carryOn(), tree()), lookingJob(seen, 'next', done())],
+        });
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toEqual({ ok: true, intentId: world.executionId, turns: 2 });
+
+        const runId = seen.next.row.orchestratorRunId;
+        expect(runId).toMatch(/^run-/);
+        const rowOf = (stageId, phase, state) =>
+          expect.objectContaining({
+            stageInstanceId: idOf(world, stageId),
+            stageId,
+            phase,
+            state,
+            startedAt: null,
+          });
+        // No row for the stage that the run leaves out.
+        expect(seen.next.rows.toSorted(byStage)).toEqual([
+          rowOf('build', 'delivery', 'PENDING'),
+          rowOf('check', 'delivery', 'SKIPPED'),
+          rowOf('shape', 'design', 'RUNNING'),
+          rowOf('survey', 'design', 'SUCCEEDED'),
+        ]);
+        // The plan is the tree without its states, with the stage left out in
+        // it; the place is the stage that runs.
+        expect(seen.next.row.nativePlan).toEqual(PLAN);
+        expect(seen.next.row).toMatchObject({ status: 'RUNNING', ...PLACE });
+        // Written in the operation of the stages of that turn.
+        expect(ctx.results.get('native-turn-0-stages')).toEqual({ written: true });
+        expect(ctx.names.indexOf('native-turn-0-stages')).toBe(
+          ctx.names.indexOf('native-turn-0-wait-0') + 1,
+        );
+      });
+
+      it.each([
+        [
+          'the first stage that waits for a member, also behind one that runs',
+          reporting(carryOn(), tree({ build: 'waiting' })),
+          { currentPhase: 'delivery', currentStage: 'build' },
+        ],
+        [
+          'the first stage that runs, where none waits',
+          reporting(carryOn(), tree({ build: 'running' })),
+          PLACE,
+        ],
+        [
+          'the stage that failed with the turn, where none waits or runs',
+          reporting(failedTurn('cli_error'), tree()),
+          PLACE,
+        ],
+        [
+          'no stage, where none is in progress',
+          reporting(carryOn(), tree({ shape: 'done' })),
+          NOWHERE,
+        ],
+      ])('names %s as the stage the intent is at', async (_name, reported, place) => {
+        const world = await nativeWorld(store, { jobs: [PREPARED, reported, done()] });
+        await start(world).result;
+        expect(await world.row()).toMatchObject(place);
+      });
+
+      // The state of the stage in progress follows how the turn ended. The
+      // others are written as they were reported, at every end.
+      it('shows the stage in progress as running when the next turn follows without a member', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(carryOn(), EVERY_STATE), done()],
+        });
+        const { ctx, seen } = looking(world, 'native-begin-1');
+        await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(seen['native-begin-1'].stages).toEqual({ ...AS_REPORTED, shape: 'RUNNING' });
+      });
+
+      it('shows it as waiting for a member before the gate of a turn that asked opens', async () => {
+        const answered = {};
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(waiting('Approve the shape?'), EVERY_STATE), done()],
+          answers: [lookingAnswer(answered, 'atGate', freeText('yes'))],
+        });
+        const { ctx, seen } = looking(world, 'gate-open-native-gate-0');
+        await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+        const before = seen['gate-open-native-gate-0'];
+        expect(before.row).toMatchObject({ status: 'RUNNING' });
+        expect(before.stages).toEqual({ ...AS_REPORTED, shape: 'WAITING_FOR_HUMAN' });
+        // And while the run waits there.
+        expect(answered.atGate.row).toMatchObject({
+          status: 'WAITING',
+          pendingHumanTaskId: world.gates[0],
+        });
+        expect(answered.atGate.stages).toEqual(before.stages);
+      });
+
+      it.each([
+        ['could not be read', reporting(needsAttention('nothing was asked'), EVERY_STATE)],
+        [
+          'ended in a way the loop does not know',
+          reporting({ ok: true, result: 'paused', message: 'Paused.' }, EVERY_STATE),
+        ],
+      ])(
+        'shows it as waiting for a member before the gate of a turn that %s opens',
+        async (_name, reported) => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED, reported, done()],
+            answers: [chooseContinue],
+          });
+          const { ctx, seen } = looking(world, 'gate-open-native-gate-0');
+          await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 2 });
+          expect(seen['gate-open-native-gate-0'].stages).toEqual({
+            ...AS_REPORTED,
+            shape: 'WAITING_FOR_HUMAN',
+          });
+          expect((await world.events()).map(({ type }) => type)).toContain('v2.native.attention');
+        },
+      );
+
+      it('shows it as running for the turns that go on, and as waiting for a member at the turn where the loop asks before it goes on', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            ...Array.from({ length: NATIVE_CONTINUE_LIMIT + 1 }, () =>
+              reporting(carryOn('Still building.'), EVERY_STATE),
+            ),
+            done(),
+          ],
+          answers: [chooseContinue],
+        });
+        // After each of the five turns that went on, and after the sixth.
+        const checks = Array.from(
+          { length: NATIVE_CONTINUE_LIMIT },
+          (_unused, index) => `native-begin-${index + 1}`,
+        );
+        const { ctx, seen } = looking(world, ...checks, 'gate-open-native-gate-0');
+        await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 7 });
+
+        for (const check of checks) {
+          expect(seen[check].stages, check).toEqual({ ...AS_REPORTED, shape: 'RUNNING' });
+        }
+        expect(seen['gate-open-native-gate-0'].stages).toEqual({
+          ...AS_REPORTED,
+          shape: 'WAITING_FOR_HUMAN',
+        });
+        expect(world.gates).toHaveLength(1);
+      });
+
+      it('shows it as failed before the failure of the turn is written on the intent', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(failedTurn('cli_nonzero_exit', 'exit code 1'), EVERY_STATE)],
+        });
+        const { ctx, seen } = looking(world, 'native-fail');
+        await expect(start(world, ctx).result).resolves.toEqual({
+          ok: false,
+          reason: 'cli_nonzero_exit',
+          detail: 'exit code 1',
+        });
+        expect(seen['native-fail'].row).toMatchObject({ status: 'RUNNING' });
+        expect(seen['native-fail'].stages).toEqual({ ...AS_REPORTED, shape: 'FAILED' });
+        expect(await world.stageStates()).toEqual(seen['native-fail'].stages);
+        expect(await world.row()).toMatchObject({
+          status: 'FAILED',
+          failure: { code: 'cli_nonzero_exit', message: 'exit code 1' },
+        });
+      });
+
+      it('shows it as the turn reported it when the turn ended the work, before the end is written on the intent', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(carryOn(), tree()), reporting(done(), EVERY_STATE)],
+        });
+        const { ctx, seen } = looking(world, 'native-finish');
+        await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        // The rows of the last report, and not those of the one before it.
+        expect(seen['native-finish'].row).toMatchObject({ status: 'RUNNING' });
+        expect(seen['native-finish'].stages).toEqual({ ...AS_REPORTED, shape: 'RUNNING' });
+        expect(await world.stageStates()).toEqual(seen['native-finish'].stages);
+        expect(await world.row()).toMatchObject({ status: 'SUCCEEDED' });
+      });
+
+      it('tells an open page that the stages changed once they are written, before it says what follows the turn, and nothing for a turn that changed none', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(waiting('Approve the shape?'), tree()), carryOn(), done()],
+          answers: [freeText('yes')],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 3 });
+        // One hint, for the turn that reported: before the question is
+        // announced. The two turns after it reported nothing and changed no
+        // row, and the check before a turn says that the run goes on.
+        expect(live(world)).toEqual([
+          'agent.workspace INITIALIZING',
+          'agent.execution RUNNING',
+          'agent.workspace INITIALIZED',
+          'agent.note v2.native.installed',
+          'agent.execution RUNNING',
+          'agent.stage',
+          'agent.question',
+          'agent.execution WAITING',
+          'agent.execution RUNNING',
+          'agent.execution RUNNING',
+          'agent.execution SUCCEEDED',
+        ]);
+        expect(world.broadcasts.find(({ action }) => action === 'agent.stage')).toEqual({
+          intentId: world.executionId,
+          projectId: 'p1',
+          action: 'agent.stage',
+        });
+      });
+    });
+
+    describe('a second report', () => {
+      it('writes what differs and nothing else: a changed stage, a new one, and no row for one that the report leaves out or no longer names', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            reporting(carryOn(), tree({ release: 'pending' })),
+            lookingJob(
+              seen,
+              'first',
+              reporting(
+                carryOn(),
+                // `review` is new, `shape` and `build` have moved on, `check`
+                // is left out now, and `release` is not named any more.
+                tree({ review: 'pending', shape: 'done', build: 'running', check: 'excluded' }),
+              ),
+            ),
+            done(),
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 3 });
+
+        expect(seen.first.stages).toEqual({ ...ROWS, release: 'PENDING' });
+        // One write per report: no turn and no check before one wrote more.
+        const [, second, ...more] = world.stageWrites;
+        expect(more).toEqual([]);
+        expect(statesIn(second)).toEqual([
+          ['review', 'PENDING'],
+          ['shape', 'SUCCEEDED'],
+          ['build', 'RUNNING'],
+        ]);
+        expect(second.removed.toSorted()).toEqual(
+          [idOf(world, 'check'), idOf(world, 'release')].toSorted(),
+        );
+
+        expect(await world.stageStates()).toEqual({
+          survey: 'SUCCEEDED',
+          review: 'PENDING',
+          shape: 'SUCCEEDED',
+          build: 'RUNNING',
+        });
+        // The stage that did not change kept its row as it was written first.
+        const kept = (rows) => rows.find(({ stageId }) => stageId === 'survey');
+        expect(kept(await world.stageRows())).toEqual(kept(seen.first.rows));
+        // The stage that is left out now stays in the plan as left out.
+        const row = await world.row();
+        expect(row.nativePlan).toEqual({
+          scope: 'small',
+          phases: [
+            {
+              id: 'design',
+              name: 'Design',
+              stages: [
+                { id: 'survey' },
+                { id: 'legacy', excluded: true },
+                { id: 'review' },
+                { id: 'shape' },
+              ],
+            },
+            {
+              id: 'delivery',
+              name: 'Delivery',
+              stages: [{ id: 'build' }, { id: 'check', excluded: true }],
+            },
+          ],
+        });
+        expect(row).toMatchObject({ currentPhase: 'delivery', currentStage: 'build' });
+      });
+
+      it('writes no row for a report that says what the last one said', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            reporting(carryOn(), tree()),
+            lookingJob(seen, 'first', reporting(carryOn(), tree())),
+            done(),
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 3 });
+
+        const [, second, ...more] = world.stageWrites;
+        expect(more).toEqual([]);
+        expect(second.stages).toEqual([]);
+        expect(second.removed).toEqual([]);
+        // Every row is as the first report wrote it, to the time of its write.
+        expect(await world.stageRows()).toEqual(seen.first.rows);
+        expect((await world.row()).nativePlan).toEqual(PLAN);
+        expect(await world.row()).toMatchObject(PLACE);
+      });
+    });
+
+    describe('before a turn', () => {
+      it('shows the stage that waited as running again when the turn of the answer is dispatched, and leaves the place', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            reporting(waiting('Approve the shape?'), tree()),
+            lookingJob(seen, 'atTurn', done()),
+          ],
+          answers: [lookingAnswer(seen, 'atGate', freeText('yes'))],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+        expect(seen.atGate.stages).toEqual({ ...ROWS, shape: 'WAITING_FOR_HUMAN' });
+        expect(seen.atGate.row).toMatchObject({ status: 'WAITING', ...PLACE });
+        expect(seen.atTurn.stages).toEqual(ROWS);
+        expect(seen.atTurn.row).toMatchObject({ status: 'RUNNING', ...PLACE });
+        expect(seen.atTurn.row.nativePlan).toEqual(PLAN);
+        expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'answer', reply: 'yes' }]);
+      });
+
+      it('shows the stage that failed as failed while a resume prepares the workspace, and as running again when its first turn is dispatched', async () => {
+        const world = await failedIntent({
+          jobs: [PREPARED, reporting(carryOn(), tree()), failedTurn('cli_error')],
+        });
+        const failed = await lookAt(world);
+        expect(failed.stages).toEqual({ ...ROWS, shape: 'FAILED' });
+
+        const seen = {};
+        await world.resume({
+          jobs: [lookingJob(seen, 'atPrepare', FOUND), lookingJob(seen, 'atTurn', done())],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+        // A resume keeps the plan, the place and the rows of the run that
+        // failed.
+        const runId = seen.atPrepare.row.orchestratorRunId;
+        expect(runId).not.toBe(failed.row.orchestratorRunId);
+        expect(seen.atPrepare.rows).toEqual(failed.rows);
+        expect(seen.atPrepare.row.nativePlan).toEqual(PLAN);
+        expect(seen.atPrepare.row).toMatchObject({ status: 'CREATED', ...PLACE });
+        // The check before its first turn: the stage is worked on again.
+        expect(seen.atTurn.stages).toEqual(ROWS);
+        expect(seen.atTurn.row.nativePlan).toEqual(PLAN);
+        expect(seen.atTurn.row).toMatchObject({ status: 'RUNNING', ...PLACE });
+        // That one row was written, under the run of the resume.
+        expect(world.stageWrites).toHaveLength(1);
+        expect(world.stageWrites[0].ifOrchestratorRunId).toBe(runId);
+        expect(statesIn(world.stageWrites[0])).toEqual([['shape', 'RUNNING']]);
+      });
+
+      it('changes no row while native execution is switched off, and opens its gate as before', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            reporting(waiting('Approve the shape?'), tree()),
+            lookingJob(seen, 'atTurn', done()),
+          ],
+          answers: [
+            async (gate, w) => {
+              seen.atQuestion = await lookAt(w);
+              // Switched off between the answer and the turn it starts.
+              w.flag = 'disabled';
+              await w.answer(gate.humanTaskId, freeText('yes'));
+            },
+            async (gate, w) => {
+              seen.whileOff = await lookAt(w);
+              seen.writesWhileOff = w.stageWrites.length;
+              w.flag = 'enabled';
+              await w.answer(gate.humanTaskId, chooseContinue);
+            },
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+        // No turn is about to run: the stage still waits, and nothing was
+        // asked of the store beyond the write of the report.
+        expect(seen.whileOff.rows).toEqual(seen.atQuestion.rows);
+        expect(seen.whileOff.stages).toEqual({ ...ROWS, shape: 'WAITING_FOR_HUMAN' });
+        expect(seen.writesWhileOff).toBe(1);
+        expect(world.gates).toHaveLength(2);
+        expect(questionsOf(await world.gate(world.gates[1]))[0]).toMatchObject({
+          text:
+            'Native execution is switched off for this platform, so the agent was not started again.\n\n' +
+            'Choose Continue once an administrator has switched it on.\n\n' +
+            'A reply or a file that is sent here is not passed on to the agent.',
+          options: [expect.objectContaining({ label: 'Continue' })],
+        });
+        // Switched on, the turn that was due runs, and the stage with it.
+        expect(seen.atTurn.stages).toEqual(ROWS);
+        expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'answer', reply: 'yes' }]);
+      });
+
+      it('asks the store for no write of stages on a first start, whose intent has no rows', async () => {
+        const world = await nativeWorld(store, { jobs: [PREPARED, carryOn(), done()] });
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(world.stageWrites).toEqual([]);
+        expect(await world.stageRows()).toEqual([]);
+        expect(await world.row()).not.toHaveProperty('nativePlan');
+        expect(ctx.results.get('native-turn-0-stages')).toEqual({ written: false });
+        expect(live(world)).not.toContain('agent.stage');
+      });
+    });
+
+    // A runtime from before turns reported any says nothing of the progress,
+    // and so does a turn that left no workflow of the intent.
+    describe('a turn that reports none', () => {
+      it('leaves the plan, the place and the rows of the last report, and says of the stage in progress what the host knows', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            reporting(carryOn(), tree()),
+            waiting('Which database?'),
+            lookingJob(seen, 'atTurn', failedTurn('cli_error', 'exit code 1')),
+          ],
+          answers: [lookingAnswer(seen, 'atGate', freeText('Postgres'))],
+        });
+        const ctx = directCtx(world);
+        const asked = stageWritesByOperation(world, ctx);
+        await expect(start(world, ctx).result).resolves.toEqual({
+          ok: false,
+          reason: 'cli_error',
+          detail: 'exit code 1',
+        });
+
+        // The run waits at the gate of a turn that reported nothing; the turn
+        // of the answer runs; and that turn failed.
+        expect(seen.atGate.stages).toEqual({ ...ROWS, shape: 'WAITING_FOR_HUMAN' });
+        expect(seen.atTurn.stages).toEqual(ROWS);
+        const failed = await lookAt(world);
+        expect(failed.stages).toEqual({ ...ROWS, shape: 'FAILED' });
+        for (const { row } of [seen.atGate, seen.atTurn, failed]) {
+          expect(row.nativePlan).toEqual(PLAN);
+          expect(row).toMatchObject(PLACE);
+        }
+        // Each of those writes held the one row, and nothing of the plan or
+        // of the place.
+        expect(asked.map(({ operation, input }) => [operation, statesIn(input)])).toEqual([
+          ['native-turn-0-stages', Object.entries(ROWS)],
+          ['native-turn-1-stages', [['shape', 'WAITING_FOR_HUMAN']]],
+          ['native-begin-2', [['shape', 'RUNNING']]],
+          ['native-turn-2-stages', [['shape', 'FAILED']]],
+        ]);
+        for (const { input } of asked.slice(1)) {
+          expect(Object.keys(input).toSorted()).toEqual([
+            'executionId',
+            'ifOrchestratorRunId',
+            'removed',
+            'stages',
+          ]);
+          expect(input.removed).toEqual([]);
+        }
+        // Nothing is said of it on the timeline.
+        expect(await unreadEvents(world)).toEqual([]);
+        expect(stageEvents(ctx)).toEqual([]);
+      });
+
+      it('leaves an intent without rows and without a plan when its first turn asks before any workflow is there', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, waiting('Which plan should this run?'), done()],
+          answers: [lookingAnswer(seen, 'atGate', freeText('the small plan'))],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        for (const { row, rows } of [seen.atGate, await lookAt(world)]) {
+          expect(rows).toEqual([]);
+          expect(row).not.toHaveProperty('nativePlan');
+          expect(row).toMatchObject(NOWHERE);
+        }
+        expect(world.stageWrites).toEqual([]);
+        expect(await unreadEvents(world)).toEqual([]);
+      });
+    });
+
+    // `progress: null` is a state the runtime found and could not tell the
+    // stages of. The pages then show the intent without its stages, and not
+    // the stages of an earlier turn as if they were the newest.
+    describe('a turn whose progress cannot be shown', () => {
+      const nothingShown = async (world) => {
+        const { row, rows } = await lookAt(world);
+        expect(rows).toEqual([]);
+        expect(row).not.toHaveProperty('nativePlan');
+        expect(row).toMatchObject(NOWHERE);
+      };
+
+      it('takes the rows, the plan and the place away and says so on the timeline once, until a turn can be shown again', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            reporting(carryOn(), tree()),
+            reporting(carryOn(), null),
+            reporting(carryOn(), null),
+            reporting(carryOn(), LATER),
+            reporting(carryOn(), null),
+            done(),
+          ],
+        });
+        const { ctx, seen } = looking(
+          world,
+          'native-begin-1',
+          'native-begin-2',
+          'native-begin-3',
+          'native-begin-4',
+          'native-begin-5',
+        );
+        await expect(start(world, ctx).result).resolves.toEqual({
+          ok: true,
+          intentId: world.executionId,
+          turns: 6,
+        });
+
+        // After the first turn: its report.
+        expect(seen['native-begin-1'].stages).toEqual(ROWS);
+        expect(seen['native-begin-1'].row.nativePlan).toEqual(PLAN);
+        // After the two that could not be shown: nothing.
+        for (const check of ['native-begin-2', 'native-begin-3']) {
+          expect(seen[check].rows, check).toEqual([]);
+          expect(seen[check].row, check).not.toHaveProperty('nativePlan');
+          expect(seen[check].row, check).toMatchObject(NOWHERE);
+        }
+        // After one that can be shown again: its report, and nothing else.
+        expect(seen['native-begin-4'].stages).toEqual(LATER_ROWS);
+        expect(seen['native-begin-4'].row.nativePlan).toEqual(PLAN);
+        expect(seen['native-begin-4'].row).toMatchObject({
+          currentPhase: 'delivery',
+          currentStage: 'build',
+        });
+        // And after another that cannot, to the end: nothing.
+        expect(seen['native-begin-5'].rows).toEqual([]);
+        await nothingShown(world);
+
+        // Said once for the two turns in a row, and again for the later one:
+        // each in an operation of its own after the stages of its turn, with
+        // a hint for an open page.
+        expect(await unreadEvents(world)).toEqual([UNREAD, UNREAD]);
+        expect(stageEvents(ctx)).toEqual([
+          'native-turn-1-stages-event',
+          'native-turn-4-stages-event',
+        ]);
+        for (const turn of [1, 4]) {
+          expect(ctx.names.indexOf(`native-turn-${turn}-stages-event`)).toBe(
+            ctx.names.indexOf(`native-turn-${turn}-stages`) + 1,
+          );
+        }
+        expect(world.broadcasts.filter(({ noteType }) => noteType === UNREAD.type)).toEqual(
+          [1, 4].map(() => ({
+            intentId: world.executionId,
+            projectId: 'p1',
+            action: 'agent.note',
+            noteType: UNREAD.type,
+            summary: UNREAD.summary,
+          })),
+        );
+        expect(new Set(ctx.names).size).toBe(ctx.names.length);
+      });
+
+      it('says it once when a turn between two that cannot be shown reports nothing', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            reporting(carryOn(), null),
+            carryOn(),
+            reporting(carryOn(), null),
+            done(),
+          ],
+        });
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toMatchObject({ ok: true, turns: 4 });
+        expect(await unreadEvents(world)).toEqual([UNREAD]);
+        expect(stageEvents(ctx)).toEqual(['native-turn-0-stages-event']);
+        await nothingShown(world);
+      });
+
+      // The loop reads the tree itself: a runtime of another version may
+      // have sent it.
+      it.each([
+        ['a state it does not know', tree({ shape: 'blocked' })],
+        [
+          'a stage that is named twice',
+          {
+            phases: [
+              { id: 'design', name: 'Design', stages: [{ id: 'shape', state: 'running' }] },
+              { id: 'delivery', name: 'Delivery', stages: [{ id: 'shape', state: 'pending' }] },
+            ],
+          },
+        ],
+        [
+          'more stages than a report holds',
+          {
+            phases: [
+              {
+                id: 'design',
+                name: 'Design',
+                stages: Array.from({ length: 97 }, (_unused, index) => ({
+                  id: `stage-${index}`,
+                  state: 'pending',
+                })),
+              },
+            ],
+          },
+        ],
+        ['no tree at all', 'half way'],
+      ])('takes a report with %s as one that cannot be shown', async (_name, progress) => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(carryOn(), tree()), reporting(carryOn(), progress), done()],
+        });
+        const { ctx, seen } = looking(world, 'native-begin-1');
+        await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 3 });
+        expect(seen['native-begin-1'].stages).toEqual(ROWS);
+        await nothingShown(world);
+        expect(await unreadEvents(world)).toEqual([UNREAD]);
+        expect(stageEvents(ctx)).toEqual(['native-turn-1-stages-event']);
+      });
+    });
+
+    // Whatever a turn says of the progress, the loop acts on how the turn
+    // ended as it does without: it opens the same gates, starts the same
+    // turns and ends the same way.
+    describe('what a turn says of the progress and how the loop goes on', () => {
+      const REPORTS = [
+        ['a report on every turn', (result) => reporting(result, tree())],
+        ['a progress that cannot be shown on every turn', (result) => reporting(result, null)],
+        [
+          'a tree the host cannot read on every turn',
+          (result) => reporting(result, tree({ shape: 'blocked' })),
+        ],
+      ];
+      const SCRIPTS = [
+        [
+          'a question, a turn that goes on, one that is unclear and the end',
+          (report) => ({
+            jobs: [
+              PREPARED,
+              report(waiting('Which database?')),
+              report(carryOn()),
+              report(needsAttention('nothing was asked')),
+              report(done()),
+            ],
+            answers: [freeText('Postgres'), chooseContinue],
+          }),
+          { ok: true, turns: 4 },
+        ],
+        [
+          'a turn that goes on and one that fails',
+          (report) => ({
+            jobs: [PREPARED, report(carryOn()), report(failedTurn('cli_error', 'exit code 1'))],
+          }),
+          { ok: false, reason: 'cli_error', detail: 'exit code 1' },
+        ],
+      ];
+      const run = async (script) => {
+        const world = await nativeWorld(store, script);
+        return told(world, start(world));
+      };
+
+      describe.each(SCRIPTS)('%s', (_script, script, outcome) => {
+        it.each(REPORTS)('goes the same way with %s as with none', async (_name, report) => {
+          const without = await run(script((result) => result));
+          const withReports = await run(script(report));
+          expect(without.outcome).toMatchObject(outcome);
+          expect(withReports).toEqual(without);
+        });
+      });
+    });
+
+    describe('a turn that fails', () => {
+      const FAILURES = [
+        [
+          'with a result',
+          failedTurn('cli_nonzero_exit', 'exit code 1'),
+          { reason: 'cli_nonzero_exit', detail: 'exit code 1' },
+        ],
+        [
+          'because its callback failed or timed out',
+          (payload, w) => {
+            setImmediate(() =>
+              w.failCallback(payload.callbackId, 'Callback timed out on heartbeat'),
+            );
+            return accepted(payload);
+          },
+          { reason: 'native_turn_callback_failed', detail: 'Callback timed out on heartbeat' },
+        ],
+        [
+          'because the runtime refused its dispatch',
+          () => ({ ok: false, reason: 'native_workspace_busy' }),
+          { reason: 'native_workspace_busy', detail: null },
+        ],
+        [
+          'because its dispatch brought no answer',
+          () => {
+            throw new Error('socket hang up');
+          },
+          { reason: 'native_turn_dispatch_failed', detail: 'socket hang up' },
+        ],
+      ];
+
+      it.each(FAILURES)(
+        'shows the stage that ran as failed and leaves the others, and fails the intent as before, %s',
+        async (_name, failing, failure) => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED, reporting(carryOn(), tree()), failing],
+          });
+          const { ctx, seen } = looking(world, 'native-turn-1-stages', 'native-fail');
+          await expect(start(world, ctx).result).resolves.toEqual({ ok: false, ...failure });
+
+          expect(seen['native-turn-1-stages'].stages).toEqual(ROWS);
+          // Before the failure is written on the intent.
+          expect(seen['native-fail'].row).toMatchObject({ status: 'RUNNING' });
+          expect(seen['native-fail'].stages).toEqual({ ...ROWS, shape: 'FAILED' });
+          const { row, rows, stages } = await lookAt(world);
+          expect(stages).toEqual({ ...ROWS, shape: 'FAILED' });
+          // The rows of the other stages are as the report wrote them.
+          const others = (list) => list.filter(({ stageId }) => stageId !== 'shape');
+          expect(others(rows)).toEqual(others(seen['native-turn-1-stages'].rows));
+          expect(row).toMatchObject({
+            status: 'FAILED',
+            failure: { code: failure.reason, message: failure.detail ?? failure.reason },
+            ...PLACE,
+          });
+          expect(row.nativePlan).toEqual(PLAN);
+        },
+      );
+
+      it('writes no stage row when a resume fails while the workspace is prepared', async () => {
+        const world = await failedIntent({
+          jobs: [PREPARED, reporting(carryOn(), tree()), failedTurn('cli_error')],
+        });
+        const failed = await lookAt(world);
+        expect(failed.stages).toEqual({ ...ROWS, shape: 'FAILED' });
+
+        await world.resume({
+          jobs: [{ ok: false, reason: 'checkout_failed', detail: 'the remote end hung up' }],
+        });
+        await expect(start(world).result).resolves.toEqual({
+          ok: false,
+          reason: 'checkout_failed',
+          detail: 'the remote end hung up',
+        });
+        expect(world.stageWrites).toEqual([]);
+        expect(await world.stageRows()).toEqual(failed.rows);
+        expect((await world.row()).nativePlan).toEqual(PLAN);
+      });
+
+      it('writes no stage row for an error nobody expected, which fails the intent at the end of the loop', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(waiting('Approve the shape?'), tree())],
+        });
+        world.deps.store.createHumanTask = async () => {
+          throw new Error('the table is gone');
+        };
+        const { ctx, seen } = looking(world, 'gate-open-native-gate-0');
+        await expect(start(world, ctx).result).resolves.toEqual({
+          ok: false,
+          reason: 'orchestrator_error',
+          detail: 'the table is gone',
+        });
+        expect(await world.row()).toMatchObject({
+          status: 'FAILED',
+          failure: { code: 'orchestrator_error' },
+        });
+        // The rows are as the turn left them, in the one write of its stages.
+        expect(world.stageWrites).toHaveLength(1);
+        expect(await world.stageRows()).toEqual(seen['gate-open-native-gate-0'].rows);
+      });
+    });
+
+    // Every write of the stages is conditional on the run that owns the
+    // intent, in the store.
+    describe('a run that is no longer the owner', () => {
+      const LATE = [
+        ['another report', reporting(carryOn(), LATER)],
+        ['a question with another report', reporting(waiting('Approve the build?'), LATER)],
+        ['the end with another report', reporting(done(), LATER)],
+        ['a failure without a report', failedTurn('cli_error', 'the CLI ended')],
+        ['a failure with another report', reporting(failedTurn('cli_error'), LATER)],
+      ];
+      // And one whose progress cannot be shown, which would take the rows
+      // away and be said on the timeline.
+      const UNSHOWN = ['a progress that cannot be shown', reporting(carryOn(), null)];
+
+      // An intent whose first turn reported, and whose second turn runs.
+      const inSecondTurn = async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, reporting(carryOn(), tree()), accepted],
+        });
+        const loop = start(world);
+        await eventually(() => loop.ctx.callbacks.get('cb-native-turn-1-cb'));
+        await eventually(() => world.turns().length === 2);
+        const reports = (result) =>
+          loop.ctx.callbacks.get('cb-native-turn-1-cb').resolve(JSON.stringify(result));
+        return { world, loop, reports, runId: (await world.row()).orchestratorRunId };
+      };
+      // What nobody but the owner may change.
+      const left = async (world) => ({
+        ...(await lookAt(world)),
+        events: await world.events(),
+        broadcasts: world.broadcasts.length,
+      });
+      const unchangedSince = async (world, before) => {
+        expect(await world.stageRows()).toEqual(before.rows);
+        expect(await world.row()).toEqual(before.row);
+        expect(await world.events()).toEqual(before.events);
+        expect(world.broadcasts).toHaveLength(before.broadcasts);
+      };
+
+      it.each([...LATE, UNSHOWN])(
+        'writes no row and no plan, and says nothing, for a turn that reports %s after a cancel',
+        async (_name, late) => {
+          const { world, loop, reports, runId } = await inSecondTurn();
+          await world.cancel();
+          const before = await left(world);
+          expect(before.stages).toEqual(ROWS);
+          const asked = world.stageWrites.length;
+          reports(late);
+
+          await expect(loop.result).resolves.toEqual(retiredFrom(world));
+          // It asked for the write under the run that the cancel took off the
+          // row, and the store refused it.
+          const refused = world.stageWrites.slice(asked);
+          expect(refused).toHaveLength(1);
+          expect(refused[0].ifOrchestratorRunId).toBe(runId);
+          await unchangedSince(world, before);
+          expect(before.row.nativePlan).toEqual(PLAN);
+        },
+      );
+
+      // Cancel ends the run on the row and not the execution of its loop. A
+      // member can have started the intent over by the time its turn reports.
+      describe.each([
+        ['before the loop of the start over has claimed the row', false],
+        ['while the loop of the start over prepares the workspace', true],
+      ])('the loop of a cancelled run that wakes up %s', (_when, claimed) => {
+        it.each([...LATE, UNSHOWN])(
+          'writes no row and no plan, and says nothing, when its turn reports %s',
+          async (_name, late) => {
+            const { world, loop, reports, runId } = await inSecondTurn();
+            await world.cancel();
+            await world.leaveRecords();
+            await world.startOver({ jobs: [accepted, done()] });
+            let own;
+            const ownClaims = async () => {
+              own = start(world);
+              await eventually(() => world.commands().length === 1);
+            };
+            if (claimed) await ownClaims();
+            const before = await left(world);
+            expect(before.stages).toEqual(ROWS);
+            reports(late);
+
+            await expect(loop.result).resolves.toEqual(retiredFrom(world));
+            expect(world.stageWrites).toHaveLength(1);
+            expect(world.stageWrites[0].ifOrchestratorRunId).toBe(runId);
+            await unchangedSince(world, before);
+
+            // The loop of the start over goes on, or begins, and ends.
+            if (!claimed) await ownClaims();
+            own.ctx.callbacks.get('cb-native-prepare-cb').resolve(JSON.stringify(PREPARED));
+            await expect(own.result).resolves.toEqual({
+              ok: true,
+              intentId: world.executionId,
+              turns: 1,
+            });
+          },
+        );
+      });
+
+      // An intent can fail while the execution of its loop is suspended: the
+      // watchdog failed it. A member resumes it, and the earlier execution
+      // wakes up once the loop of the resume has claimed the row.
+      it.each([...LATE, UNSHOWN])(
+        'writes no row and no plan, and says nothing, when the loop of a run that a resume has replaced reports %s',
+        async (_name, late) => {
+          const { world, loop, reports, runId } = await inSecondTurn();
+          await failedByWatchdog(world);
+          await world.resume({ jobs: [accepted, done()] });
+          const own = start(world);
+          await eventually(() => world.commands().length === 1);
+          const before = await left(world);
+          expect(before.row.orchestratorRunId).not.toBe(runId);
+          // A resume keeps the rows and the plan of the run before it.
+          expect(before.stages).toEqual(ROWS);
+          expect(before.row.nativePlan).toEqual(PLAN);
+          reports(late);
+
+          await expect(loop.result).resolves.toEqual(retiredFrom(world));
+          expect(world.stageWrites).toHaveLength(1);
+          expect(world.stageWrites[0].ifOrchestratorRunId).toBe(runId);
+          await unchangedSince(world, before);
+
+          own.ctx.callbacks.get('cb-native-prepare-cb').resolve(JSON.stringify(FOUND));
+          await expect(own.result).resolves.toEqual({
+            ok: true,
+            intentId: world.executionId,
+            turns: 1,
+          });
+        },
+      );
+    });
+
+    // The result of a step is recorded after its write. When the invocation
+    // ends in between, the step runs again.
+    describe('a step of the stages that runs twice', () => {
+      // A context that runs `step` twice, and looks at the rows in between.
+      const twice = (world, step, seen) => {
+        const ctx = directCtx(world);
+        const once = ctx.step;
+        ctx.step = async (name, fn) => {
+          if (name === step) {
+            await fn();
+            seen.between = await lookAt(world);
+          }
+          return once(name, fn);
+        };
+        return ctx;
+      };
+      const script = (seen) => ({
+        jobs: [PREPARED, reporting(waiting('Approve the shape?'), tree()), done()],
+        answers: [
+          async (gate, w) => {
+            seen.atGate = await lookAt(w);
+            await w.answer(gate.humanTaskId, freeText('yes'));
+          },
+        ],
+      });
+
+      it('writes the rows of a report once: the second attempt of the operation after the turn writes no row and leaves them', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, script(seen));
+        const ctx = twice(world, 'native-turn-0-stages', seen);
+        await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+        // The two attempts, and then the check before the turn of the answer.
+        const [first, second, flip, ...more] = world.stageWrites;
+        expect(more).toEqual([]);
+        expect(statesIn(first)).toEqual(Object.entries({ ...ROWS, shape: 'WAITING_FOR_HUMAN' }));
+        expect(second.stages).toEqual([]);
+        expect(second.removed).toEqual([]);
+        expect(statesIn(flip)).toEqual([['shape', 'RUNNING']]);
+        expect(seen.between.stages).toEqual({ ...ROWS, shape: 'WAITING_FOR_HUMAN' });
+        expect(seen.atGate.rows).toEqual(seen.between.rows);
+        expect(seen.atGate.row.nativePlan).toEqual(PLAN);
+        expect(ctx.names.filter((name) => name === 'native-turn-0-stages')).toHaveLength(1);
+      });
+
+      it('writes the row of the stage that is worked on again once: the second attempt of the check before the turn asks for no write', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, script(seen));
+        const ctx = twice(world, 'native-begin-1', seen);
+        await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+        // The write of the report, and the one of the first attempt.
+        const [, flip, ...more] = world.stageWrites;
+        expect(more).toEqual([]);
+        expect(statesIn(flip)).toEqual([['shape', 'RUNNING']]);
+        expect(seen.between.stages).toEqual(ROWS);
+        // The turn that follows reported nothing and ended the work: the rows
+        // are those the first attempt left.
+        expect(await world.stageRows()).toEqual(seen.between.rows);
+        expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'answer', reply: 'yes' }]);
+      });
+    });
+
+    // The rows are for the pages alone: a write of them that fails ends
+    // nothing, and the next report brings them up to date.
+    describe('a store that fails while the stages are read or written', () => {
+      const without = async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED, waiting('Approve the shape?'), carryOn(), done()],
+          answers: [freeText('yes')],
+        });
+        return told(world, start(world));
+      };
+
+      it.each(['listStages', 'writeNativeStages'])(
+        'acts on the end of the turn as without when %s throws after it, and has the rows from the next report',
+        async (method) => {
+          const seen = {};
+          const world = await nativeWorld(store, {
+            jobs: [
+              PREPARED,
+              reporting(waiting('Approve the shape?'), tree()),
+              reporting(carryOn(), LATER),
+              done(),
+            ],
+            answers: [lookingAnswer(seen, 'atGate', freeText('yes'))],
+          });
+          const ctx = directCtx(world);
+          world.failStore(method, { when: () => ctx.names.at(-1) === 'native-turn-0-stages' });
+          const loop = start(world, ctx);
+          const came = await told(world, loop);
+
+          // The same gate, the same turns and the same end as an intent whose
+          // turns reported nothing; and no failure on the row.
+          expect(came).toEqual(await without());
+          expect(came.outcome).toEqual({ ok: true, intentId: null, turns: 3 });
+          expect(came.row).toMatchObject({ status: 'SUCCEEDED', failure: null });
+          // Nothing of that report was written, and no page was told.
+          expect(ctx.results.get('native-turn-0-stages')).toEqual({ written: false });
+          expect(seen.atGate.rows).toEqual([]);
+          expect(seen.atGate.row).not.toHaveProperty('nativePlan');
+          // The next report made the rows and the plan anew.
+          expect(ctx.results.get('native-turn-1-stages')).toEqual({ written: true });
+          expect(await world.stageStates()).toEqual(LATER_ROWS);
+          expect((await world.row()).nativePlan).toEqual(PLAN);
+          expect(live(world).filter((hint) => hint === 'agent.stage')).toHaveLength(1);
+        },
+      );
+
+      it.each(['listStages', 'writeNativeStages'])(
+        'starts the turn that is due all the same when %s throws in the check before it, and has the rows from the next report',
+        async (method) => {
+          const seen = {};
+          const world = await nativeWorld(store, {
+            jobs: [
+              PREPARED,
+              reporting(waiting('Approve the shape?'), tree()),
+              lookingJob(seen, 'atTurn', reporting(carryOn(), LATER)),
+              done(),
+            ],
+            answers: [freeText('yes')],
+          });
+          const ctx = directCtx(world);
+          world.failStore(method, { when: () => ctx.names.at(-1) === 'native-begin-1' });
+          const came = await told(world, start(world, ctx));
+
+          expect(came).toEqual(await without());
+          expect(ctx.results.get('native-begin-1')).toEqual({ enabled: true });
+          // The stage still reads as waiting while its turn runs.
+          expect(seen.atTurn.stages).toEqual({ ...ROWS, shape: 'WAITING_FOR_HUMAN' });
+          expect(seen.atTurn.row).toMatchObject({ status: 'RUNNING' });
+          expect(await world.stageStates()).toEqual(LATER_ROWS);
+        },
+      );
+    });
+
+    // The loop decides by how a turn ended and by nothing a stage row holds.
+    describe('stage rows that something else changed between two turns', () => {
+      const script = (seen, change) => ({
+        jobs: [
+          PREPARED,
+          reporting(waiting('Approve the shape?'), tree()),
+          carryOn(),
+          reporting(needsAttention('nothing was asked'), LATER),
+          reporting(done(), tree({ shape: 'done', build: 'done' })),
+        ],
+        answers: [
+          async (gate, w) => {
+            await change(w);
+            seen.changed = await w.stageStates();
+            await w.answer(gate.humanTaskId, freeText('yes'));
+          },
+          lookingAnswer(seen, 'restored', chooseContinue),
+        ],
+      });
+
+      it.each([
+        ['were all deleted', (w) => stageTable.remove(w.executionId), {}],
+        [
+          'were all set to failed',
+          (w) => stageTable.setState(w.executionId, 'FAILED'),
+          { survey: 'FAILED', shape: 'FAILED', build: 'FAILED', check: 'FAILED' },
+        ],
+      ])(
+        'starts the same turns and ends the same way when the rows %s, and has them from the next report',
+        async (_name, change, changed) => {
+          const untouched = {};
+          const plain = await nativeWorld(
+            store,
+            script(untouched, async () => {}),
+          );
+          const expected = await told(plain, start(plain));
+
+          const seen = {};
+          const world = await nativeWorld(store, script(seen, change));
+          const came = await told(world, start(world));
+
+          expect(seen.changed).toEqual(changed);
+          expect(came).toEqual(expected);
+          expect(came.outcome).toEqual({ ok: true, intentId: null, turns: 4 });
+          expect(came.turns).toEqual([
+            { kind: 'start' },
+            { kind: 'answer', reply: 'yes' },
+            { kind: 'continue' },
+            { kind: 'continue' },
+          ]);
+          // The report of the third turn restored the rows, and the last one
+          // brought them to the end, as for the intent nobody touched.
+          expect(seen.restored.stages).toEqual({ ...LATER_ROWS, build: 'WAITING_FOR_HUMAN' });
+          expect(seen.restored.stages).toEqual(untouched.restored.stages);
+          expect(await world.stageStates()).toEqual({
+            survey: 'SUCCEEDED',
+            shape: 'SUCCEEDED',
+            build: 'SUCCEEDED',
+            check: 'SKIPPED',
+          });
+          expect(await world.stageStates()).toEqual(await plain.stageStates());
+        },
+      );
+    });
+
+    // The claim of a start over takes the plan of the attempt before off the
+    // row, with the stage the intent was at (the store). A page shows no
+    // stage without a plan, so the rows of that attempt stay out until the
+    // first report of the new one has replaced them.
+    describe('an intent with stages that a member starts over', () => {
+      const startedOver = async (next) => {
+        const world = await failedIntent({
+          jobs: [
+            PREPARED,
+            reporting({ ...carryOn(), begun: true }, tree()),
+            failedTurn('cli_error'),
+          ],
+        });
+        await world.leaveRecords();
+        const attempt = await lookAt(world);
+        expect(attempt.stages).toEqual({ ...ROWS, shape: 'FAILED' });
+        expect(shownNativeProgress(attempt.row, attempt.rows).stages).toEqual(attempt.rows);
+        await world.startOver(next);
+        return { world, attempt };
+      };
+
+      it('shows no stage from its claim on, and those of the new attempt alone from its first report on', async () => {
+        const seen = {};
+        const { world, attempt } = await startedOver({
+          jobs: [
+            lookingJob(seen, 'atPrepare', PREPARED),
+            // The new attempt names another set of stages: `check` is not
+            // among them, and `review` is.
+            reporting(
+              waiting('Which plan should this run?'),
+              tree({ survey: 'running', review: 'pending', shape: 'pending', check: null }),
+            ),
+            done(),
+          ],
+          answers: [lookingAnswer(seen, 'atGate', freeText('the small plan'))],
+        });
+        // Until a loop has claimed, the row is as the attempt left it.
+        expect((await world.row()).nativePlan).toEqual(PLAN);
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+        // Claimed: no plan and no place on the row. The rows of the attempt
+        // before are still in the table, and a page is given none of them.
+        const runId = seen.atPrepare.row.orchestratorRunId;
+        expect(runId).not.toBe(attempt.row.orchestratorRunId);
+        expect(seen.atPrepare.row).not.toHaveProperty('nativePlan');
+        expect(seen.atPrepare.row).toMatchObject(NOWHERE);
+        expect(seen.atPrepare.rows).toEqual(attempt.rows);
+        expect(shownNativeProgress(seen.atPrepare.row, seen.atPrepare.rows)).toEqual({
+          plan: null,
+          stages: [],
+        });
+
+        // The first report: the rows of its stages, under the run that
+        // started over, and none of a stage it does not name.
+        expect(seen.atGate.stages).toEqual({
+          survey: 'WAITING_FOR_HUMAN',
+          review: 'PENDING',
+          shape: 'PENDING',
+          build: 'PENDING',
+        });
+        expect(world.stageWrites.length).toBeGreaterThan(0);
+        expect(world.stageWrites.map((write) => write.ifOrchestratorRunId)).toEqual(
+          world.stageWrites.map(() => runId),
+        );
+        expect(seen.atGate.row).toMatchObject({ currentPhase: 'design', currentStage: 'survey' });
+        const shown = shownNativeProgress(seen.atGate.row, seen.atGate.rows);
+        expect(shown.plan).not.toBeNull();
+        expect(shown.stages).toEqual(seen.atGate.rows);
+      });
+
+      it('leaves an intent without a plan when the start over fails while the workspace is prepared', async () => {
+        const { world, attempt } = await startedOver({
+          jobs: [{ ok: false, reason: 'native_workspace_not_emptied', detail: 'EACCES' }],
+        });
+        await expect(start(world).result).resolves.toEqual({
+          ok: false,
+          reason: 'native_workspace_not_emptied',
+          detail: 'EACCES',
+        });
+        const { row, rows } = await lookAt(world);
+        expect(row).toMatchObject({ status: 'FAILED', ...NOWHERE });
+        expect(row).not.toHaveProperty('nativePlan');
+        expect(shownNativeProgress(row, rows)).toEqual({ plan: null, stages: [] });
+        // No stage row was written: those of the attempt before are as they
+        // were.
+        expect(world.stageWrites).toEqual([]);
+        expect(rows).toEqual(attempt.rows);
+      });
+    });
+
+    // The name and the order of an operation are what an execution in
+    // progress replays. A turn has one more, and its event one more where it
+    // is said; none of before was renamed or moved.
+    it('are written in one operation more per turn: the others of a first start are those of before, in the same order', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          reporting(waiting('Which plan should this run?'), tree()),
+          reporting(done(), LATER),
+        ],
+        answers: [freeText('the small plan')],
+      });
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+      const [gateId] = world.gates;
+      expect(ctx.names).toEqual(firstStartOperations(gateId));
+      expect(new Set(ctx.names).size).toBe(ctx.names.length);
+      const added = ctx.names.filter((name) => /^native-turn-\d+-stages/.test(name));
+      expect(added).toEqual(['native-turn-0-stages', 'native-turn-1-stages']);
+      // The operations of a first start from before a turn reported its
+      // stages.
+      expect(ctx.names.filter((name) => !added.includes(name))).toEqual([
+        'load-meta',
+        'native-claim',
+        'native-prepare-event',
+        'native-prepare-cb',
+        'native-prepare-dispatch',
+        'native-prepare-timer-0',
+        'native-prepare-wait-0',
+        'native-mark-running',
+        'native-prepared-event',
+        'native-installed-event',
+        'native-begin-0',
+        'native-turn-0-cb',
+        'native-turn-0-dispatch',
+        'native-turn-0-timer-0',
+        'native-turn-0-wait-0',
+        `gate-pre-native-gate-0`,
+        `gate-open-native-gate-0`,
+        `await-${gateId}`,
+        `bind-callback-${gateId}`,
+        `gate-after-native-gate-0`,
+        `gate-unpark-native-gate-0`,
+        'native-begin-1',
+        'native-turn-1-cb',
+        'native-turn-1-dispatch',
+        'native-turn-1-timer-0',
+        'native-turn-1-wait-0',
+        'native-finish',
+        'native-finish-event',
+      ]);
+    });
+  });
+
   it('names no methodology: no file, state, command or message format of one', async () => {
     const source = await readFile(new URL('../native.js', import.meta.url), 'utf8');
     expect(source).not.toMatch(/aidlc|ai-dlc/i);
+    // Nor the file a methodology keeps its progress in: a turn reports it.
+    expect(source).not.toMatch(/state\.md/i);
   });
 });

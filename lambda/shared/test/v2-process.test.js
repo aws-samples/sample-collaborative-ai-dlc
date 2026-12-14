@@ -52,8 +52,10 @@ import {
 } from '../v2-process-keys.js';
 import { createProcessStore } from '../v2-process-store.js';
 import { NATIVE_ENGINE } from '../native-execution.js';
+import { nativeStageInstanceId, shownNativeProgress } from '../native-progress.js';
 import {
   cleanup,
+  client as localDynamoDb,
   createAuthTable,
   ddb as tableClient,
   requireDynamoDbLocal,
@@ -6644,6 +6646,762 @@ describe('createProcessStore — native workspace record', () => {
         orchestratorRunId: 'run-a',
         durableExecutionName: SECOND,
         updatedAt: LATER,
+      });
+    });
+  });
+
+  // ── The stage rows of a native intent ──
+  // The loop of a native intent writes what a turn reported of its progress as
+  // stage rows, and as the plan and the place on the row of the intent. The
+  // rows are a projection for the pages: one writer, the loop, and made anew
+  // from the next report. Only DynamoDB evaluates the conditions of that write
+  // and commits its transactions, so these tests send to DynamoDB Local, with a
+  // client built as the Lambda of the loop builds its own: without options for
+  // the marshalling (v2-orchestrator/index.js).
+  describe('the stage rows of a native intent', () => {
+    const CONDITION_FAILED = { name: 'ConditionalCheckFailedException' };
+    const RUN = 'run-loop';
+    const OTHER_RUN = 'run-other';
+    const LATEST = '2026-12-02T12:00:00.000Z';
+    const loopClient = DynamoDBDocumentClient.from(localDynamoDb);
+    const send = vi.fn((command) => baseSend.call(loopClient, command));
+    let loop;
+
+    beforeAll(() => {
+      loop = createProcessStore({ ddb: { send }, tableName, clock: () => time });
+    });
+    beforeEach(() => {
+      send.mockClear();
+    });
+
+    // The plan of a report, and the plan of a later one.
+    const PLAN = {
+      scope: 'feature',
+      phases: [
+        {
+          id: 'inception',
+          name: 'Inception',
+          stages: [
+            { id: 'intent-capture' },
+            { id: 'reverse-engineering', excluded: true },
+            { id: 'requirements-analysis' },
+          ],
+        },
+        { id: 'construction', name: 'Construction', stages: [{ id: 'code-generation' }] },
+      ],
+    };
+    const NEXT_PLAN = {
+      scope: null,
+      phases: [{ id: 'construction', name: 'Construction', stages: [{ id: 'code-generation' }] }],
+    };
+    const PLACE = { currentPhase: 'inception', currentStage: 'requirements-analysis' };
+
+    const row = (executionId) => loop.getExecution(executionId, { consistentRead: true });
+    const rowsOf = (executionId) => loop.listStages(executionId);
+    const bySk = (a, b) => (a.sk < b.sk ? -1 : 1);
+    const idOf = (stage) => stage.stageInstanceId;
+    const without = (item, fields) =>
+      Object.fromEntries(Object.entries(item).filter(([field]) => !fields.includes(field)));
+    // The writes of every transaction that was sent, one list per transaction.
+    const transactions = () =>
+      send.mock.calls
+        .filter(([command]) => command instanceof TransactWriteCommand)
+        .map(([command]) => command.input.TransactItems);
+
+    // A stage row as the loop asks for it.
+    const stage = (executionId, stageId, state, phase = 'inception') => ({
+      stageInstanceId: nativeStageInstanceId(executionId, stageId),
+      stageId,
+      phase,
+      state,
+    });
+    const many = (executionId, count, { from = 0, state = 'PENDING' } = {}) =>
+      Array.from({ length: count }, (_unused, index) =>
+        stage(executionId, `stage-${from + index}`, state),
+      );
+    // An intent that a loop has claimed: its row names the run of that loop.
+    const ownedBy = async (executionId, run = RUN, make = native) => {
+      await loop.createExecution(make(executionId));
+      await loop.updateExecution({ executionId, orchestratorRunId: run });
+      return row(executionId);
+    };
+    const write = (executionId, input, run = RUN) =>
+      loop.writeNativeStages({ executionId, ifOrchestratorRunId: run, ...input });
+    // What a report left: three stage rows, the plan and the place.
+    const reported = async (executionId, run = RUN) => {
+      await write(
+        executionId,
+        {
+          stages: [
+            stage(executionId, 'intent-capture', 'SUCCEEDED'),
+            stage(executionId, 'requirements-analysis', 'WAITING_FOR_HUMAN'),
+            stage(executionId, 'code-generation', 'PENDING', 'construction'),
+          ],
+          nativePlan: PLAN,
+          ...PLACE,
+        },
+        run,
+      );
+      return { meta: await row(executionId), stages: await rowsOf(executionId) };
+    };
+    // What a cancel writes: it takes the run off the row.
+    const cancel = (executionId) =>
+      store.updateExecution({
+        executionId,
+        projectId: 'p1',
+        status: 'CANCELLED',
+        fromStatus: 'RUNNING',
+        orchestratorRunId: null,
+        completedAt: LATER,
+      });
+
+    it('writes each row as a whole stage row, without a time of a start and without a run', async () => {
+      const executionId = 'e-stages-written';
+      await ownedBy(executionId);
+      const due = [
+        stage(executionId, 'intent-capture', 'SUCCEEDED'),
+        stage(executionId, 'requirements-analysis', 'WAITING_FOR_HUMAN'),
+        stage(executionId, 'functional-design', 'RUNNING', 'construction'),
+        stage(executionId, 'code-generation', 'PENDING', 'construction'),
+        stage(executionId, 'build-and-test', 'SKIPPED', 'construction'),
+        stage(executionId, 'deployment', 'FAILED', 'operations'),
+      ];
+      time = LATER;
+      const written = await write(executionId, { stages: due });
+
+      const held = await rowsOf(executionId);
+      expect(held).toHaveLength(due.length);
+      for (const { stageInstanceId, stageId, phase, state } of due) {
+        const item = held.find((entry) => entry.stageInstanceId === stageInstanceId);
+        expect(item, stageId).toMatchObject({
+          pk: `EXEC#${executionId}`,
+          sk: `STAGE#${stageInstanceId}`,
+          GSI2PK: `EXEC#${executionId}`,
+          GSI2SK: `TYPE#STAGE#STATE#${state}#${stageInstanceId}`,
+          type: 'Stage',
+          executionId,
+          stageInstanceId,
+          stageId,
+          phase,
+          state,
+          attempt: 0,
+          // A report says how far a stage is and not when it began, also of
+          // the stage that runs.
+          startedAt: null,
+          completedAt: null,
+          updatedAt: LATER,
+        });
+        // Whole: every field that a stage row of the engine has, and no other.
+        // It names no run: a row that a later report leaves as it is is not
+        // written again, and would name the run of an attempt before.
+        expect(item, stageId).not.toHaveProperty('orchestratorRunId');
+        expect(Object.keys(item).toSorted(), stageId).toEqual(
+          Object.keys(
+            buildStageRow({ executionId, stageInstanceId, stageId, now: LATER }),
+          ).toSorted(),
+        );
+      }
+      // The rows it answers with are the rows it wrote.
+      expect(written.map(idOf)).toEqual(due.map(idOf));
+      expect(written.toSorted(bySk)).toEqual(held);
+    });
+
+    it('writes rows that the readers of an execution find among its stages', async () => {
+      const executionId = 'e-stages-read';
+      await ownedBy(executionId);
+      const { stages } = await reported(executionId);
+      expect(stages.map((entry) => entry.stageId).toSorted()).toEqual([
+        'code-generation',
+        'intent-capture',
+        'requirements-analysis',
+      ]);
+      const records = await loop.getExecutionRecords(executionId, { consistentRead: true });
+      expect(records.stages).toEqual(stages);
+      expect(records.meta).toMatchObject({ executionId, nativePlan: PLAN, ...PLACE });
+      expect(
+        await loop.getStage(executionId, nativeStageInstanceId(executionId, 'code-generation'), {
+          consistentRead: true,
+        }),
+      ).toMatchObject({ stageId: 'code-generation', phase: 'construction', state: 'PENDING' });
+    });
+
+    it('deletes the rows that are named as removed in the call that puts others, in one transaction', async () => {
+      const executionId = 'e-stages-removed';
+      await ownedBy(executionId);
+      const { stages: before } = await reported(executionId);
+      send.mockClear();
+      time = LATER;
+      await write(executionId, {
+        removed: [
+          nativeStageInstanceId(executionId, 'intent-capture'),
+          nativeStageInstanceId(executionId, 'code-generation'),
+        ],
+        stages: [
+          stage(executionId, 'requirements-analysis', 'SUCCEEDED'),
+          stage(executionId, 'user-stories', 'RUNNING'),
+        ],
+      });
+
+      const held = await rowsOf(executionId);
+      expect(held.map((entry) => [entry.stageId, entry.state]).toSorted()).toEqual([
+        ['requirements-analysis', 'SUCCEEDED'],
+        ['user-stories', 'RUNNING'],
+      ]);
+      expect(held.map(idOf)).not.toContain(before[0].stageInstanceId);
+      // The row of the intent, the two that go and the two that come.
+      expect(transactions().map((writes) => writes.length)).toEqual([5]);
+    });
+
+    it('sets the plan and the place of the intent on its row, and moves the time of the row', async () => {
+      const executionId = 'e-stages-plan';
+      const before = await ownedBy(executionId);
+      expect(before).not.toHaveProperty('nativePlan');
+      time = LATER;
+      await write(executionId, { nativePlan: PLAN, ...PLACE });
+      expect(await row(executionId)).toEqual({
+        ...before,
+        nativePlan: PLAN,
+        ...PLACE,
+        updatedAt: LATER,
+      });
+    });
+
+    it.each([
+      ['a plan', { nativePlan: NEXT_PLAN }],
+      ['null for the plan', { nativePlan: null }],
+      ['a phase', { currentPhase: 'construction' }],
+      ['null for the phase', { currentPhase: null }],
+      ['a stage', { currentStage: 'code-generation' }],
+      ['null for the stage', { currentStage: null }],
+      ['none of the three', {}],
+    ])(
+      'changes what a call gives with %s, leaves the rest of the plan and the place as it is, and moves the time',
+      async (label, given) => {
+        const executionId = `e-stages-given-${label.replace(/\W/g, '-')}`;
+        await ownedBy(executionId);
+        const { meta: before } = await reported(executionId);
+        expect(before).toMatchObject({ nativePlan: PLAN, ...PLACE, updatedAt: PREPARED });
+        time = LATER;
+        await write(executionId, {
+          stages: [stage(executionId, 'intent-capture', 'SUCCEEDED')],
+          ...given,
+        });
+
+        const after = await row(executionId);
+        // Null takes the plan off the row, and is held for the phase and the stage.
+        const expected = { ...before, ...given, updatedAt: LATER };
+        expect(after).toEqual(
+          given.nativePlan === null ? without(expected, ['nativePlan']) : expected,
+        );
+        if (given.nativePlan === null) expect(after).not.toHaveProperty('nativePlan');
+      },
+    );
+
+    it('gives a page no plan and no stage row once a report took the plan off the row', async () => {
+      const executionId = 'e-stages-unread';
+      await ownedBy(executionId);
+      const { meta, stages } = await reported(executionId);
+      expect(shownNativeProgress(meta, stages)).toMatchObject({ stages });
+      // What the loop writes for a report that it cannot show.
+      await write(executionId, {
+        removed: stages.map(idOf),
+        nativePlan: null,
+        currentPhase: null,
+        currentStage: null,
+      });
+      expect(await rowsOf(executionId)).toEqual([]);
+      expect(await row(executionId)).toMatchObject({ currentPhase: null, currentStage: null });
+      expect(shownNativeProgress(await row(executionId), await rowsOf(executionId))).toEqual({
+        plan: null,
+        stages: [],
+      });
+    });
+
+    // A loop that a cancel or a later launch has retired writes nothing, and a
+    // runtime of a platform execution has no such rows.
+    it.each([
+      [
+        'names another run',
+        async (executionId) => {
+          await ownedBy(executionId, OTHER_RUN);
+          await reported(executionId, OTHER_RUN);
+        },
+      ],
+      [
+        'names no run, after a cancel',
+        async (executionId) => {
+          await ownedBy(executionId);
+          await reported(executionId);
+          await cancel(executionId);
+        },
+      ],
+      [
+        'never named a run',
+        async (executionId) => {
+          await loop.createExecution(native(executionId));
+        },
+      ],
+      [
+        'is of a platform execution, and names the run',
+        async (executionId) => {
+          await ownedBy(executionId, RUN, execution);
+          await loop.putStage({
+            executionId,
+            stageInstanceId: 'si-of-the-engine',
+            stageId: 'requirements-analysis',
+            phase: 'inception',
+            state: 'RUNNING',
+          });
+          await loop.putStage({
+            executionId,
+            stageInstanceId: 'si-of-the-engine-2',
+            stageId: 'code-generation',
+            phase: 'construction',
+            state: 'PENDING',
+          });
+        },
+      ],
+    ])(
+      'is refused on a row that %s, and writes nothing at all: no row, no plan, no place',
+      async (label, arrange) => {
+        const executionId = `e-stages-refused-${label.replace(/\W/g, '-')}`;
+        await arrange(executionId);
+        const before = await row(executionId);
+        const held = await rowsOf(executionId);
+        time = LATER;
+
+        await expect(
+          write(executionId, {
+            // One row that goes, the others changed, and one that is new.
+            removed: held.slice(0, 1).map(idOf),
+            stages: [
+              ...held.slice(1).map(({ stageInstanceId, stageId, phase }) => ({
+                stageInstanceId,
+                stageId,
+                phase,
+                state: 'SUCCEEDED',
+              })),
+              stage(executionId, 'user-stories', 'RUNNING'),
+            ],
+            nativePlan: NEXT_PLAN,
+            currentPhase: 'construction',
+            currentStage: 'user-stories',
+          }),
+        ).rejects.toMatchObject(CONDITION_FAILED);
+
+        expect(await row(executionId)).toEqual(before);
+        expect(await rowsOf(executionId)).toEqual(held);
+      },
+    );
+
+    it('is refused for an execution that does not exist, and creates neither its row nor a stage row', async () => {
+      const executionId = 'e-stages-absent';
+      await expect(
+        write(executionId, {
+          stages: [stage(executionId, 'intent-capture', 'RUNNING')],
+          nativePlan: PLAN,
+          ...PLACE,
+        }),
+      ).rejects.toMatchObject(CONDITION_FAILED);
+      expect(await row(executionId)).toBeNull();
+      expect(await rowsOf(executionId)).toEqual([]);
+    });
+
+    it('refuses a missing execution id like every other write', async () => {
+      await expect(
+        write(undefined, { stages: [stage('e-stages-no-id', 'intent-capture', 'RUNNING')] }),
+      ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+      expect(await rowsOf(undefined)).toEqual([]);
+    });
+
+    // A transaction of DynamoDB holds a hundred writes.
+    describe('with more rows than one transaction holds', () => {
+      it('writes all of them, and the plan, in transactions of at most a hundred writes', async () => {
+        const executionId = 'e-stages-many';
+        const before = await ownedBy(executionId);
+        const due = many(executionId, 150);
+        send.mockClear();
+        time = LATER;
+        const written = await write(executionId, { stages: due, nativePlan: PLAN, ...PLACE });
+
+        const held = await rowsOf(executionId);
+        expect(held.map(idOf).toSorted()).toEqual(due.map(idOf).toSorted());
+        expect(held.every((entry) => entry.state === 'PENDING' && entry.updatedAt === LATER)).toBe(
+          true,
+        );
+        expect(written).toHaveLength(150);
+        expect(await row(executionId)).toEqual({
+          ...before,
+          nativePlan: PLAN,
+          ...PLACE,
+          updatedAt: LATER,
+        });
+        const sizes = transactions().map((writes) => writes.length);
+        expect(sizes.length).toBeGreaterThan(1);
+        expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
+      });
+
+      it.each([99, 100, 101])('writes all of %i rows', async (count) => {
+        const executionId = `e-stages-many-${count}`;
+        await ownedBy(executionId);
+        const due = many(executionId, count);
+        await write(executionId, { stages: due });
+        expect((await rowsOf(executionId)).map(idOf).toSorted()).toEqual(due.map(idOf).toSorted());
+      });
+
+      it('removes and puts all of them in one call', async () => {
+        const executionId = 'e-stages-many-mixed';
+        await ownedBy(executionId);
+        const first = many(executionId, 150);
+        await write(executionId, { stages: first });
+        time = LATER;
+        // Sixty rows go, forty change and thirty are new: 130 writes.
+        const changed = many(executionId, 40, { from: 60, state: 'SUCCEEDED' });
+        const added = many(executionId, 30, { from: 150, state: 'RUNNING' });
+        await write(executionId, {
+          removed: first.slice(0, 60).map(idOf),
+          stages: [...changed, ...added],
+        });
+
+        const held = await rowsOf(executionId);
+        const state = (rows) =>
+          Object.fromEntries(rows.map((entry) => [entry.stageInstanceId, entry.state]));
+        expect(state(held)).toEqual(state([...first.slice(100), ...changed, ...added]));
+        expect(held).toHaveLength(120);
+      });
+
+      it('writes none of them, and no plan, under a run that does not own the intent', async () => {
+        const executionId = 'e-stages-many-refused';
+        const before = await ownedBy(executionId, OTHER_RUN);
+        send.mockClear();
+        time = LATER;
+        await expect(
+          write(executionId, { stages: many(executionId, 150), nativePlan: PLAN, ...PLACE }),
+        ).rejects.toMatchObject(CONDITION_FAILED);
+        expect(await rowsOf(executionId)).toEqual([]);
+        expect(await row(executionId)).toEqual(before);
+        // It ends with the first transaction that was refused.
+        expect(transactions()).toHaveLength(1);
+      });
+
+      // The run can lose the intent while its rows are being written: each
+      // transaction asks again for the run.
+      it.each([
+        ['a cancel takes the run off the row', cancel],
+        [
+          'the loop of a later launch claims the intent',
+          (executionId) => store.updateExecution({ executionId, orchestratorRunId: OTHER_RUN }),
+        ],
+      ])('writes no further row once %s between two transactions', async (label, retire) => {
+        const executionId = `e-stages-many-retired-${label.replace(/\W/g, '-')}`;
+        await ownedBy(executionId);
+        const due = many(executionId, 150);
+        send.mockClear();
+        // The first transaction lands, and then the run is retired.
+        send.mockImplementationOnce(async (command) => {
+          const answer = await baseSend.call(loopClient, command);
+          await retire(executionId);
+          return answer;
+        });
+
+        await expect(write(executionId, { stages: due })).rejects.toMatchObject(CONDITION_FAILED);
+
+        const [first, ...later] = transactions();
+        const landed = first.filter((item) => item.Put).map((item) => item.Put.Item);
+        expect(later).toHaveLength(1);
+        expect(landed.length).toBeGreaterThan(0);
+        expect(landed.length).toBeLessThan(due.length);
+        expect((await rowsOf(executionId)).map(idOf)).toEqual(landed.map(idOf).toSorted());
+      });
+    });
+
+    it('leaves the same rows, the same plan and the same place when the same call is made again', async () => {
+      const executionId = 'e-stages-again';
+      await ownedBy(executionId);
+      await reported(executionId);
+      time = LATER;
+      const call = () =>
+        write(executionId, {
+          removed: [nativeStageInstanceId(executionId, 'intent-capture')],
+          stages: [
+            stage(executionId, 'requirements-analysis', 'SUCCEEDED'),
+            stage(executionId, 'code-generation', 'RUNNING', 'construction'),
+          ],
+          nativePlan: NEXT_PLAN,
+          currentPhase: 'construction',
+          currentStage: 'code-generation',
+        });
+
+      const first = await call();
+      const meta = await row(executionId);
+      const held = await rowsOf(executionId);
+      expect(held).toHaveLength(2);
+      await expect(call()).resolves.toEqual(first);
+      expect(await rowsOf(executionId)).toEqual(held);
+      expect(await row(executionId)).toEqual(meta);
+    });
+
+    describe('for a call that is not one of the loop', () => {
+      const NO_RUN = 'The stage rows of a native intent are written by the run that owns it';
+      const NO_PLAN = 'nativePlan must be the plan of a report, or null';
+      const NO_IDS = 'A stage row needs the id of its stage and an id of its own';
+      const executionId = 'e-stages-invalid';
+      const right = stage(executionId, 'intent-capture', 'RUNNING');
+      const twice = {
+        phases: [
+          {
+            id: 'inception',
+            name: 'Inception',
+            stages: [{ id: 'intent-capture' }, { id: 'intent-capture' }],
+          },
+        ],
+      };
+
+      it.each([
+        ['no run', { ifOrchestratorRunId: undefined }, NO_RUN],
+        ['an empty run', { ifOrchestratorRunId: '' }, NO_RUN],
+        ['a run of null', { ifOrchestratorRunId: null }, NO_RUN],
+        ['a run that is no text', { ifOrchestratorRunId: 7 }, NO_RUN],
+        [
+          'the state of a report in the place of the state of a row',
+          { stages: [{ ...right, state: 'running' }] },
+          'running is no state of a stage row',
+        ],
+        [
+          'a state that no stage row has',
+          { stages: [{ ...right, state: 'CANCELLED' }] },
+          'CANCELLED is no state of a stage row',
+        ],
+        [
+          'a row without a state',
+          { stages: [without(right, ['state'])] },
+          'undefined is no state of a stage row',
+        ],
+        [
+          'a row without an id of its own',
+          { stages: [without(right, ['stageInstanceId'])] },
+          NO_IDS,
+        ],
+        [
+          'a row with an empty id of its own',
+          { stages: [{ ...right, stageInstanceId: '' }] },
+          NO_IDS,
+        ],
+        ['a row without the id of its stage', { stages: [without(right, ['stageId'])] }, NO_IDS],
+        [
+          'a row with null for the id of its stage',
+          { stages: [{ ...right, stageId: null }] },
+          NO_IDS,
+        ],
+        [
+          'a row with a number for the id of its stage',
+          { stages: [{ ...right, stageId: 7 }] },
+          NO_IDS,
+        ],
+        [
+          'a row of another form after rows that are right',
+          { stages: [right, { ...right, stageInstanceId: undefined }] },
+          NO_IDS,
+        ],
+        ['a plan without phases', { nativePlan: { scope: 'feature' } }, NO_PLAN],
+        ['an empty plan', { nativePlan: {} }, NO_PLAN],
+        ['a plan without any stage', { nativePlan: { phases: [] } }, NO_PLAN],
+        ['a plan that names a stage twice', { nativePlan: twice }, NO_PLAN],
+        ['a plan that is a text', { nativePlan: JSON.stringify(PLAN) }, NO_PLAN],
+        ['a plan that is a list', { nativePlan: PLAN.phases }, NO_PLAN],
+        ['false for the plan', { nativePlan: false }, NO_PLAN],
+      ])('throws on %s before any write', async (_label, change, message) => {
+        if (!(await row(executionId))) await ownedBy(executionId);
+        const before = await row(executionId);
+        send.mockClear();
+        time = LATER;
+        await expect(
+          loop.writeNativeStages({
+            executionId,
+            ifOrchestratorRunId: RUN,
+            stages: [right],
+            nativePlan: PLAN,
+            ...PLACE,
+            ...change,
+          }),
+        ).rejects.toThrow(new Error(message));
+        expect(send).not.toHaveBeenCalled();
+        expect(await row(executionId)).toEqual(before);
+        expect(await rowsOf(executionId)).toEqual([]);
+      });
+    });
+
+    // The claim of the loop that begins a start over takes what the row says
+    // of the progress of the attempt before off the row, with the mark of the
+    // start over: its plan, and the stage it was at. The stage rows stay, and
+    // a page shows none of them without a plan. No other claim does.
+    describe('when the intent is launched again', () => {
+      const FIRST = 'intent-e-stages-launch-1';
+      const SECOND = 'intent-e-stages-launch-2';
+      // A native intent whose run reported its progress and then failed.
+      const failed = async (executionId) => {
+        await loop.createExecution({
+          ...native(executionId),
+          status: 'CREATED',
+          durableExecutionName: FIRST,
+        });
+        await loop.updateExecution({
+          executionId,
+          orchestratorRunId: RUN,
+          orchestratorStartedAt: PREPARED,
+          fromStatus: 'CREATED',
+          ifDurableExecutionName: FIRST,
+        });
+        await loop.updateExecution({
+          executionId,
+          projectId: 'p1',
+          status: 'RUNNING',
+          ifOrchestratorRunId: RUN,
+        });
+        const { stages } = await reported(executionId);
+        await loop.updateExecution({
+          executionId,
+          projectId: 'p1',
+          status: 'FAILED',
+          ifOrchestratorRunId: RUN,
+          completedAt: PREPARED,
+          failureReason: 'native_turn_failed',
+        });
+        return stages;
+      };
+      // What Start writes: the launch of a resume, and with `nativeRecords`
+      // the launch that starts the intent over.
+      const launch = (executionId, more = {}) =>
+        loop.updateExecution({
+          executionId,
+          projectId: 'p1',
+          status: 'CREATED',
+          fromStatus: 'FAILED',
+          durableExecutionName: SECOND,
+          orchestratorStartedAt: null,
+          failureReason: null,
+          failure: null,
+          ...more,
+        });
+      // What the loop of that launch writes first.
+      const claim = (executionId, more = {}) =>
+        loop.updateExecution({
+          executionId,
+          orchestratorRunId: 'run-new',
+          orchestratorStartedAt: LATER,
+          orchestratorExpiresAt: LATEST,
+          fromStatus: 'CREATED',
+          ifDurableExecutionName: SECOND,
+          ...more,
+        });
+      const CLAIMED = {
+        orchestratorRunId: 'run-new',
+        orchestratorStartedAt: LATER,
+        orchestratorExpiresAt: LATEST,
+        updatedAt: LATER,
+      };
+
+      it('takes the plan and the place off the row with the claim of the loop that begins a start over, and leaves the stage rows', async () => {
+        const executionId = 'e-stages-over';
+        const stages = await failed(executionId);
+        // The launch itself leaves the progress: no loop has begun yet.
+        const launched = await launch(executionId, { nativeRecords: null });
+        expect(launched).toMatchObject({ nativeStartOver: true, nativePlan: PLAN, ...PLACE });
+        time = LATER;
+
+        const claimed = await claim(executionId, { nativeStartOver: null });
+
+        // The plan goes, and the intent is at no stage, as a row says it.
+        expect(claimed).not.toHaveProperty('nativePlan');
+        expect(claimed).toEqual({
+          ...without(launched, ['nativeStartOver', 'nativePlan']),
+          currentPhase: null,
+          currentStage: null,
+          ...CLAIMED,
+        });
+        expect(await row(executionId)).toEqual(claimed);
+        expect(await rowsOf(executionId)).toEqual(stages);
+        // The rows of the attempt before are not shown as the progress of this one.
+        expect(shownNativeProgress(claimed, await rowsOf(executionId))).toEqual({
+          plan: null,
+          stages: [],
+        });
+      });
+
+      it('takes the first report of the new attempt as the plan and the rows, and none of the run before', async () => {
+        const executionId = 'e-stages-over-anew';
+        const stages = await failed(executionId);
+        await launch(executionId, { nativeRecords: null });
+        await claim(executionId, { nativeStartOver: null });
+        time = LATER;
+        // The report of the new attempt names one of the stages of before.
+        const next = {
+          removed: stages.filter((entry) => entry.stageId !== 'code-generation').map(idOf),
+          stages: [stage(executionId, 'code-generation', 'RUNNING', 'construction')],
+          nativePlan: NEXT_PLAN,
+          currentPhase: 'construction',
+          currentStage: 'code-generation',
+        };
+
+        await expect(write(executionId, next, RUN)).rejects.toMatchObject(CONDITION_FAILED);
+        expect(await rowsOf(executionId)).toEqual(stages);
+        expect(await row(executionId)).not.toHaveProperty('nativePlan');
+
+        await write(executionId, next, 'run-new');
+        expect(await row(executionId)).toMatchObject({
+          nativePlan: NEXT_PLAN,
+          currentPhase: 'construction',
+          currentStage: 'code-generation',
+        });
+        expect((await rowsOf(executionId)).map((entry) => [entry.stageId, entry.state])).toEqual([
+          ['code-generation', 'RUNNING'],
+        ]);
+      });
+
+      it.each([
+        [
+          'a resume',
+          async (executionId) => {
+            await failed(executionId);
+            return launch(executionId);
+          },
+        ],
+        [
+          'a first start',
+          async (executionId) => {
+            await loop.createExecution({
+              ...native(executionId),
+              status: 'CREATED',
+              durableExecutionName: SECOND,
+            });
+            return row(executionId);
+          },
+        ],
+      ])(
+        'leaves the plan, the place and the stage rows as they are with the claim of %s, which says nothing of a start over',
+        async (label, arrange) => {
+          const executionId = `e-stages-claim-of-${label.replace(/\W/g, '-')}`;
+          const launched = await arrange(executionId);
+          const stages = await rowsOf(executionId);
+          time = LATER;
+
+          const claimed = await claim(executionId);
+
+          expect(claimed).toEqual({ ...launched, ...CLAIMED });
+          expect(claimed).toHaveProperty('currentPhase', launched.currentPhase);
+          expect(claimed).toHaveProperty('currentStage', launched.currentStage);
+          expect(await row(executionId)).toEqual(claimed);
+          expect(await rowsOf(executionId)).toEqual(stages);
+        },
+      );
+
+      it('keeps the plan and the place of a resume: the row that the claim leaves still holds them', async () => {
+        const executionId = 'e-stages-resumed';
+        const stages = await failed(executionId);
+        await launch(executionId);
+        const claimed = await claim(executionId);
+        expect(claimed).toMatchObject({ nativePlan: PLAN, ...PLACE });
+        expect(shownNativeProgress(claimed, stages).stages).toEqual(stages);
       });
     });
   });

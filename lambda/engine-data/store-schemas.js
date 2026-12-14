@@ -111,6 +111,12 @@ const unlistedCustomRuleRef = ([checkpoint], meta, grant) => {
   return null;
 };
 
+// The stage rows of a native execution are a projection that the loop of its
+// intent writes from what a turn reported (shared/native-progress.js). A
+// runtime writes none of them: a native execution runs on no stage engine,
+// and no job of it has a stage to claim, to put, to park or to resume.
+const stageRowOfNative = (_args, meta) => (isNativeExecution(meta) ? 'scope_mismatch' : null);
+
 // The start commits of a native workspace, under the store's own rules: each
 // repository once, with a full commit id or null.
 const nativeWorkspaceRepos = z
@@ -231,6 +237,7 @@ export const STORE_OPS = Object.freeze({
     ],
     executionId: inputExecution,
     stageIds: (args) => [args[0].stageInstanceId, ...ownedStage(args[0])],
+    checkMeta: stageRowOfNative,
   }),
   getHumanTask: op({ args: [id, id, consistentRead], executionId: first }),
   updateExecution: op({
@@ -378,6 +385,7 @@ export const STORE_OPS = Object.freeze({
       }),
     ],
     executionId: inputExecution,
+    checkMeta: stageRowOfNative,
   }),
   putReceipt: op({
     args: [
@@ -474,6 +482,7 @@ export const STORE_OPS = Object.freeze({
     ],
     executionId: inputExecution,
     stageIds: (args) => [args[0].stageInstanceId, ...ownedStage(args[0])],
+    checkMeta: stageRowOfNative,
   }),
   // The store spreads the checkpoint into the item, so its shape is closed here:
   // exactly what buildWorkflowCheckpoint produces plus the ownership token.
@@ -598,6 +607,7 @@ export const STORE_OPS = Object.freeze({
       }),
     ],
     executionId: inputExecution,
+    checkMeta: stageRowOfNative,
   }),
   appendOutput: op({
     args: [

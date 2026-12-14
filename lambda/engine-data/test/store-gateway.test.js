@@ -1249,6 +1249,84 @@ describe('the native conversation record', () => {
   });
 });
 
+// The stage rows of a native execution are a projection of what a turn of its
+// methodology reported. The loop of the intent writes them, and no runtime
+// does: a native execution runs on no stage engine, so no job of it has a
+// stage to put, to claim, to park or to resume.
+describe('the stage rows of a native execution', () => {
+  const STAGE_WRITES = ['putStage', 'updateStageState', 'resumeStageRow', 'claimStageAttempt'];
+  // A row as the loop of a native intent writes it: it names no callback.
+  const LOOP_ROW = 'si-0123456789abcdef';
+  const rows = (META_ROW) =>
+    items({
+      META: META_ROW,
+      [`STAGE#${LOOP_ROW}`]: {
+        ...STAGE,
+        sk: `STAGE#${LOOP_ROW}`,
+        stageInstanceId: LOOP_ROW,
+        stageCallbackId: null,
+      },
+    });
+  const denied = async (promise, code) => {
+    await expect(promise).rejects.toMatchObject({ name: 'EngineDataAccessDenied', code });
+  };
+  const writes = () =>
+    ddb
+      .calls()
+      .filter((call) => !['GetCommand', 'QueryCommand'].includes(call.args[0].constructor.name));
+
+  it.each(STAGE_WRITES)(
+    '%s is denied under an execution grant, and nothing is written',
+    async (method) => {
+      seed(rows(NATIVE_META));
+      const audit = [];
+      const store = await remoteStore({ audit });
+      await denied(store[method](...CALLS[method]), 'scope_mismatch');
+      expect(writes()).toHaveLength(0);
+      expect(audit.at(-1)).toMatchObject({
+        op: `store.${method}`,
+        decision: 'deny',
+        reason: 'scope_mismatch',
+      });
+    },
+  );
+
+  // The same calls on the same rows, but for the engine of the execution.
+  it.each(STAGE_WRITES)('%s is taken as before for a platform execution', async (method) => {
+    seed(rows(META));
+    const audit = [];
+    const store = await remoteStore({ audit });
+    await store[method](...CALLS[method]);
+    expect(writes().length).toBeGreaterThan(0);
+    expect(audit.at(-1)).toMatchObject({ op: `store.${method}`, decision: 'allow' });
+  });
+
+  it.each([
+    ['a stage row put with the leg of an attempt', 'putStage', { ownership: OWNERSHIP }],
+    ['a state written with the leg of an attempt', 'updateStageState', { ownership: OWNERSHIP }],
+    [
+      'a state written to a row that the loop wrote',
+      'updateStageState',
+      { stageInstanceId: LOOP_ROW, state: 'FAILED' },
+    ],
+    ['a row that the loop wrote resumed', 'resumeStageRow', { stageInstanceId: LOOP_ROW }],
+  ])(
+    'denies %s, which a platform execution is given, and writes nothing',
+    async (_label, method, change) => {
+      const [input] = CALLS[method];
+      const store = await remoteStore();
+
+      seed(rows(META));
+      await store[method]({ ...input, ...change });
+      expect(writes().length).toBeGreaterThan(0);
+
+      seed(rows(NATIVE_META));
+      await denied(store[method]({ ...input, ...change }), 'scope_mismatch');
+      expect(writes()).toHaveLength(0);
+    },
+  );
+});
+
 describe('remote process store shape', () => {
   it('exposes exactly the allowlisted methods as own enumerable functions', async () => {
     const store = await remoteStore();

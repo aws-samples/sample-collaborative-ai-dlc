@@ -31,6 +31,12 @@
 // intent is one to start over, also when it is launched again because no loop
 // came.
 //
+// STAGES — a turn can report how far its methodology is: its phases and their
+// stages, each in a state. The loop writes that as the stage rows of the
+// intent and as the plan on its row, after the turn and before it acts on how
+// the turn ended. They are for the pages alone: the loop decides nothing from
+// them, and the next report makes them anew.
+//
 // This module knows no methodology: no file, state, command or message format
 // of one. It works with what a turn reports (D83).
 //
@@ -62,6 +68,14 @@ import {
   readNativeGateAnswer,
 } from '../shared/native-gate.js';
 import { nativeMethodologyName } from '../shared/native-methodology.js';
+import {
+  NATIVE_TURN,
+  nativeCurrentStage,
+  nativePlanOf,
+  nativeStageChanges,
+  nativeStageRows,
+  readNativeProgress,
+} from '../shared/native-progress.js';
 import { intentSessionIdFor } from '../shared/runtime-session-ids.js';
 import {
   GATEWAY_GRANT_RETIREMENT_FAILURE,
@@ -589,6 +603,8 @@ const launchFollows = (meta) => {
 // What the claim of a run writes beside the run: the mark of a start over
 // goes off the row with the claim of the loop that begins it. From then on
 // the row names a run, and a launch that follows is a resume.
+// With the mark the store takes off the row what the attempt before left of
+// its progress: its plan, and the stage it was at (shared/v2-process-store.js).
 const claimed = (run) => (run.again === STARTED_OVER ? { nativeStartOver: null } : {});
 
 // The command that prepares the workspace. A launch that follows a run can
@@ -652,6 +668,97 @@ const freshSession = async (run) => {
     }
   });
   return null;
+};
+
+// ── THE STAGES ───────────────────────────────────────────────────────────────
+// The stage rows of the intent and the plan on its row, from what a turn
+// reported (shared/native-progress.js). The methodology says how far each of
+// its stages is. The host adds what only it knows: a stage that is in
+// progress runs while a turn runs, waits for a member while the run waits at
+// a gate, and failed when the turn failed.
+
+// What a turn says of the progress, as the host takes it: the tree, null for
+// one that it cannot show, and nothing where the turn said none. A runtime
+// from before this change says none.
+const reportedProgress = (result) =>
+  result.progress === undefined ? undefined : readNativeProgress(result.progress);
+
+// Bring the rows of the intent to what is due at this point of a turn, and
+// the plan to the one of the report. Only what differs is written, so a step
+// that runs twice writes once. A report that cannot be shown takes the rows
+// and the plan away: the pages then show the intent without its stages, and
+// not the stages of an earlier turn as if they were the newest. Returns
+// whether anything was written; false as well for a run that is no longer
+// this loop's, which the write that follows finds. The rows are for the pages
+// alone, so a write that fails ends nothing: the intent goes on, and the next
+// report brings the rows up to date.
+const writeStages = async (run, turn, progress) => {
+  const { executionId, store } = run;
+  try {
+    const rows = await store.listStages(executionId);
+    const due = progress === null ? [] : nativeStageRows({ executionId, progress, rows, turn });
+    const { put, remove } = nativeStageChanges(rows, due);
+    const reported = progress !== undefined;
+    if (!reported && put.length + remove.length === 0) return false;
+    return await owned(() =>
+      store.writeNativeStages({
+        executionId,
+        ifOrchestratorRunId: run.runId,
+        stages: put,
+        removed: remove,
+        // Without a report the plan and the place of the intent stay.
+        ...(reported
+          ? { nativePlan: progress && nativePlanOf(progress), ...nativeCurrentStage(due) }
+          : {}),
+      }),
+    );
+  } catch (error) {
+    logger.error('the stage rows of a native intent could not be written', {
+      code: 'NATIVE_STAGES_NOT_WRITTEN',
+      turn,
+      error: error?.name ?? 'Error',
+    });
+    return false;
+  }
+};
+
+// Whether the next turn follows a turn without a member in between.
+const goesOn = (result, state) =>
+  result.result === RESULT_CONTINUE && state.continues < NATIVE_CONTINUE_LIMIT;
+
+// What the host knows of a turn that ended.
+const endOf = (result, state) => {
+  if (result.ok !== true) return NATIVE_TURN.FAILED;
+  if (result.result === RESULT_DONE) return NATIVE_TURN.DONE;
+  return goesOn(result, state) ? NATIVE_TURN.GOES_ON : NATIVE_TURN.WAITS;
+};
+
+// After turn `index`: its report becomes the rows and the plan, in one step
+// of its own, before the loop acts on how the turn ended. A report that
+// cannot be shown is said on the timeline once, until one can be shown again,
+// and only by the run that took the stages away for it: a run that is no
+// longer the owner of the intent wrote nothing, and says nothing.
+const stagesAfter = async (run, index, result, state) => {
+  const progress = reportedProgress(result);
+  const { written } = await run.ctx.step(`native-turn-${index}-stages`, async () => {
+    const wrote = await writeStages(run, endOf(result, state), progress);
+    if (wrote) await live(run, { action: 'agent.stage' });
+    return { written: wrote };
+  });
+  if (progress === undefined) return;
+  if (progress !== null) {
+    state.unread = false;
+    return;
+  }
+  if (!written || state.unread) return;
+  state.unread = true;
+  await emit(
+    run,
+    `native-turn-${index}-stages-event`,
+    'v2.native.progressUnread',
+    'The progress of the run could not be read, so its stages are not shown',
+    note('v2.native.progressUnread'),
+  );
 };
 
 // ── 1. PREPARE ───────────────────────────────────────────────────────────────
@@ -739,7 +846,12 @@ const mayStartTurn = async (run, state) => {
   const begin = await run.ctx.step(`native-begin-${check}`, async () => {
     if (!(await stillOwned(run, mark ? { nativeBegun: true } : {}))) return { retired: true };
     const enabled = (await run.deps.readNativeExecution?.()) === 'enabled';
-    if (enabled) await live(run, { action: 'agent.execution', status: 'RUNNING' });
+    if (enabled) {
+      // A turn is about to run: the stage that waited for a member, or that
+      // failed with the turn before, is worked on again.
+      await writeStages(run, NATIVE_TURN.BEGINS);
+      await live(run, { action: 'agent.execution', status: 'RUNNING' });
+    }
     return { enabled };
   });
   if (begin.retired) return RETIRED;
@@ -835,7 +947,7 @@ const nextTurn = async (run, result, state) => {
     state.continues = 0;
     return answerTurn(nativeGateReply(answered.read), answered);
   }
-  if (result.result === RESULT_CONTINUE && state.continues < NATIVE_CONTINUE_LIMIT) {
+  if (goesOn(result, state)) {
     state.continues += 1;
     return { kind: 'continue' };
   }
@@ -862,7 +974,8 @@ const runTurns = async (run) => {
   // `begun`: a turn of the intent has ended with work in the records of the
   // methodology, in this run or, by the mark on the row, in an earlier one.
   const begun = run.meta.nativeBegun === true;
-  const state = { continues: 0, begun, marked: begun };
+  // `unread`: the last report of the progress could not be shown.
+  const state = { continues: 0, begun, marked: begun, unread: false };
   // The first turn of a resume carries on once the work has begun. Until
   // then no workflow may hold the request of the member, so the first turn is
   // run again; where a failed turn did leave work, that turn carries it on.
@@ -887,6 +1000,7 @@ const runTurns = async (run) => {
     });
     turn += 1;
     if (result === RETIRED) return retired(run);
+    await stagesAfter(run, turn - 1, result, state);
     if (result.ok !== true) {
       return fail(run, result.reason ?? 'native_turn_failed', result.detail ?? null);
     }

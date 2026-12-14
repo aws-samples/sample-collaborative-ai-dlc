@@ -38,6 +38,7 @@ import {
   failedTurn,
   freeText,
   nativeWorld,
+  reporting,
   waiting,
   withFiles,
 } from './fixtures/native-world.js';
@@ -109,11 +110,14 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       'native-begin-0',
       'native-turn-0-cb',
       'native-turn-0-dispatch',
+      'native-turn-0-stages',
       'gate-open-native-gate-0',
       'native-begin-1',
       'native-turn-1-dispatch',
+      'native-turn-1-stages',
       'native-begin-2',
       'native-turn-2-dispatch',
+      'native-turn-2-stages',
       'native-finish',
     ];
 
@@ -374,6 +378,159 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       ]);
     }, 60_000);
 
+    // A turn can report how far its methodology is, and the loop writes that
+    // as the stage rows of the intent in an operation of its own after the
+    // turn. `shape` and `build` are the states of the two stages that move.
+    const progressAt = (shape, build) => ({
+      scope: 'small',
+      phases: [
+        {
+          id: 'design',
+          name: 'Design',
+          stages: [
+            { id: 'survey', state: 'done' },
+            { id: 'legacy', excluded: true },
+            { id: 'shape', state: shape },
+          ],
+        },
+        { id: 'delivery', name: 'Delivery', stages: [{ id: 'build', state: build }] },
+      ],
+    });
+    const statesIn = (write) => write.stages.map(({ stageId, state }) => [stageId, state]);
+
+    it('writes the stages of each turn once across suspensions and replays, and leaves the rows of its report after each', async () => {
+      const seen = {};
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          reporting(waiting('Approve the shape?'), progressAt('running', 'pending')),
+          // The turn of the answer: it looks at the rows when it is
+          // dispatched, and reports once the execution has suspended.
+          async (payload, w) => {
+            seen.atSecondTurn = await w.stageStates();
+            const result = reporting(done(), progressAt('done', 'running'));
+            setTimeout(() => w.deliver(payload.callbackId, JSON.stringify(result)), PAUSE_MS);
+            return accepted(payload);
+          },
+        ],
+        answers: [
+          async (gate, w) => {
+            seen.atGate = await w.stageStates();
+            await w.answer(gate.humanTaskId, freeText('yes'));
+          },
+        ],
+      });
+      const finished = await startOnRunner(world).execution;
+
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 2 });
+      // The handler was invoked again after the first report: for the answer
+      // of its gate, and for the result of the second turn.
+      expect(finished.getInvocations().length).toBeGreaterThan(2);
+
+      // The rows after each turn are those of its report: the stage in
+      // progress waits at the gate, runs with the turn of the answer, and is
+      // as the last turn reported it at the end.
+      expect(seen.atGate).toEqual({
+        survey: 'SUCCEEDED',
+        shape: 'WAITING_FOR_HUMAN',
+        build: 'PENDING',
+      });
+      expect(seen.atSecondTurn).toEqual({
+        survey: 'SUCCEEDED',
+        shape: 'RUNNING',
+        build: 'PENDING',
+      });
+      expect(await world.stageStates()).toEqual({
+        survey: 'SUCCEEDED',
+        shape: 'SUCCEEDED',
+        build: 'RUNNING',
+      });
+      const row = await world.row();
+      expect(row).toMatchObject({
+        status: 'SUCCEEDED',
+        currentPhase: 'delivery',
+        currentStage: 'build',
+      });
+      expect(row.nativePlan.phases.map(({ id, stages }) => [id, stages])).toEqual([
+        ['design', [{ id: 'survey' }, { id: 'legacy', excluded: true }, { id: 'shape' }]],
+        ['delivery', [{ id: 'build' }]],
+      ]);
+
+      // Each operation of the stages once, and nothing written twice: the
+      // report of the first turn, the stage that is worked on again before
+      // the second, and what the report of the second changed. No replay
+      // asked the store for any of them again.
+      const names = operationNames(finished);
+      for (const once of [
+        'native-turn-0-stages',
+        'native-begin-1',
+        'native-turn-1-stages',
+        'native-finish',
+      ]) {
+        expect(timesOf(names, once)).toBe(1);
+      }
+      expect(names.indexOf('native-turn-0-stages')).toBeLessThan(
+        names.indexOf('gate-open-native-gate-0'),
+      );
+      expect(names.indexOf('native-turn-1-stages')).toBeLessThan(names.indexOf('native-finish'));
+      expect(world.stageWrites.map(statesIn)).toEqual([
+        [
+          ['survey', 'SUCCEEDED'],
+          ['shape', 'WAITING_FOR_HUMAN'],
+          ['build', 'PENDING'],
+        ],
+        [['shape', 'RUNNING']],
+        [
+          ['shape', 'SUCCEEDED'],
+          ['build', 'RUNNING'],
+        ],
+      ]);
+      expect(world.stageWrites.map((write) => write.ifOrchestratorRunId)).toEqual(
+        world.stageWrites.map(() => row.orchestratorRunId),
+      );
+      // An open page was told of each report once.
+      expect(world.broadcasts.filter(({ action }) => action === 'agent.stage')).toHaveLength(2);
+      expect(names.filter((name) => name.endsWith('-stages-event'))).toEqual([]);
+    }, 60_000);
+
+    it('says once across suspensions and replays that the progress of a run could not be read', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          reporting(waiting('Approve the shape?'), progressAt('running', 'pending')),
+          // Two turns in a row whose progress cannot be shown.
+          reporting(carryOn(), null),
+          reporting(done(), null),
+        ],
+        answers: [freeText('yes')],
+      });
+      const finished = await startOnRunner(world).execution;
+
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 3 });
+      expect(finished.getInvocations().length).toBeGreaterThan(2);
+      // The rows and the plan are gone, and the timeline says so once.
+      expect(await world.stageRows()).toEqual([]);
+      expect(await world.row()).not.toHaveProperty('nativePlan');
+      expect((await world.events()).map((event) => event.type)).toEqual([
+        'v2.workspace.initializing',
+        'v2.workspace.initialized',
+        'v2.native.installed',
+        'v2.question.asked',
+        'v2.native.progressUnread',
+        'v2.execution.succeeded',
+      ]);
+      expect(
+        world.broadcasts.filter(({ noteType }) => noteType === 'v2.native.progressUnread'),
+      ).toHaveLength(1);
+      const names = operationNames(finished);
+      expect(names.filter((name) => name.endsWith('-stages-event'))).toEqual([
+        'native-turn-1-stages-event',
+      ]);
+      for (const once of ['native-turn-0-stages', 'native-turn-1-stages', 'native-turn-2-stages']) {
+        expect(timesOf(names, once)).toBe(1);
+      }
+    }, 60_000);
+
     it('gives an answer with files to exactly one turn across suspensions, with the gate it came for', async () => {
       const world = await nativeWorld(store, {
         jobs: [
@@ -502,6 +659,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
           'native-turn-0-dispatch',
           'native-turn-0-timer-0',
           'native-turn-0-wait-0',
+          'native-turn-0-stages',
           'gate-pre-native-gate-0',
           'gate-open-native-gate-0',
           `await-${gateId}`,
@@ -513,11 +671,13 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
           'native-turn-1-dispatch',
           'native-turn-1-timer-0',
           'native-turn-1-wait-0',
+          'native-turn-1-stages',
           'native-begin-2',
           'native-turn-2-cb',
           'native-turn-2-dispatch',
           'native-turn-2-timer-0',
           'native-turn-2-wait-0',
+          'native-turn-2-stages',
           'native-finish',
           'native-finish-event',
         ]);
@@ -905,6 +1065,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
           'native-turn-0-timer-0',
           'native-turn-0-wait-0',
           'retire-grant-native-turn-0',
+          'native-turn-0-stages',
           'gate-pre-native-gate-0',
           'gate-open-native-gate-0',
           `await-${gateId}`,
@@ -918,6 +1079,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
           'native-turn-1-timer-0',
           'native-turn-1-wait-0',
           'retire-grant-native-turn-1',
+          'native-turn-1-stages',
           'native-finish',
           'native-finish-event',
         ]);
