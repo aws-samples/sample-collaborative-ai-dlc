@@ -177,6 +177,12 @@ output changes while it is read. Planning therefore needs Node.js and the root
 `node_modules` (the deployment and destroy scripts run `npm ci` first), and a
 failing build fails the plan.
 
+In GitHub Actions and in a managed install, the Terraform script's `init`
+passes `-test-directory=.no-tests`, a folder that does not exist, so it skips
+the modules that only `terraform/tests` uses: about 670 of the 720 module
+downloads. The deployment never runs those tests; `terraform.yml` runs them
+with its own full `init`.
+
 Current deployment scripts also own Public ECR authentication. For older release
 scripts, the workflow loads only the authentication helper from the immutable
 executing workflow commit (`github.workflow_sha`) and wraps the Terraform script.

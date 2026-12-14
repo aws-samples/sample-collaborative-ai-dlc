@@ -789,6 +789,7 @@ By default, the installer stores these files in your home directory (`~`):
 - **Downloaded releases:** `~/.local/share/collaborative-ai-dlc/releases/`, with a separate folder for each fixed release version.
 - **Terraform settings:** `~/.config/collaborative-ai-dlc/terraform/environments/`, reused across updates.
 - **Terraform providers:** `~/.local/share/collaborative-ai-dlc/terraform-plugin-cache/`, shared by the release folders so an update does not download them again.
+- **Terraform modules:** `terraform/.terraform/modules/` inside each release folder. The installer's `terraform init` skips the modules that only the tests in `terraform/tests` use, because a deployment never runs them. A release folder then holds about 60 MB of modules instead of about 850 MB.
 - **Last frontend build:** `~/.local/share/collaborative-ai-dlc/frontend-build/`, reused by the next update when the frontend has not changed (see below).
 
 The installer keeps a `current` shortcut to the last successfully installed release. It changes that shortcut only after the AWS infrastructure, administrator setup, and frontend deployment all succeed. If an update fails, the shortcut still points to the previous release; AWS changes already applied are not automatically rolled back.
@@ -805,6 +806,8 @@ mkdir -p "$data/terraform-plugin-cache"
 AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
   terraform -chdir="$(readlink "$data/current")/terraform" init
 ```
+
+Because the installer skips the test modules, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
 
 The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), the generated settings, the branding assets, the `VITE_*` environment and the Node.js version are all unchanged; a checkout with local changes always builds. It holds one build, is kept after `destroy`, and is safe to delete. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
 
