@@ -2,6 +2,10 @@
 // adapter. The model is scripted: a stand-in for Claude Code leaves, at the end
 // of each run, the records AI-DLC 2.11.5 had left at that point of a real run
 // (fixtures/aidlc-records), and says what the script gives it.
+//
+// From the turn in which AI-DLC makes its workflow, a turn also says how far
+// that workflow is (`progress`): `progressAt` holds the tree of each directory
+// of the records, as the host passes it on.
 import {
   chmod,
   mkdir,
@@ -19,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { materializeAttachments } from '../attachments.js';
 import { nativeTurn } from '../commands/native-turn.js';
+import { progressAt } from './fixtures/aidlc-records-progress.js';
 import { REPLY_FILES } from './helpers/native-file-wording.js';
 import { scriptedClaude } from './helpers/scripted-claude.js';
 
@@ -149,7 +154,8 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       wait: { kind: 'question' },
     });
     // 2. The reply goes into the same conversation. AI-DLC stops at a gate of
-    //    the workflow it made: from this turn on the work has begun.
+    //    the workflow it made: from this turn on the work has begun, and the
+    //    turn says how far it is.
     expect(await turn({ kind: 'answer', reply: '1' })).toEqual({
       ok: true,
       methodology: 'aidlc',
@@ -157,6 +163,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: 'Intent capture is ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
     // 3. The approval. The CLI stops with work left and nothing asked.
     expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
@@ -165,6 +172,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'continue',
       message: 'Reverse engineering is under way.',
       begun: true,
+      progress: progressAt('in-progress'),
     });
     // 4. A turn without a member carries on, to the end of the workflow.
     expect(await turn({ kind: 'continue' })).toEqual({
@@ -173,6 +181,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'done',
       message: 'The workflow is complete.',
       begun: true,
+      progress: progressAt('completed'),
     });
 
     const runs = await claude.runs();
@@ -269,6 +278,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: 'Intent capture is ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
     // The file is in the workspace, with its bytes, read-only, beside the
     // attachment of the intent; what was not sent is not.
@@ -293,6 +303,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'continue',
       message: 'Reverse engineering is under way.',
       begun: true,
+      progress: progressAt('in-progress'),
     });
     expect(fetched).toEqual(afterAnswer);
 
@@ -429,6 +440,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
         message: 'Intent capture is ready.',
       },
       begun: true,
+      progress: progressAt('gate'),
     });
     // 3. The run stops with work left and says so.
     expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
@@ -437,15 +449,18 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'continue',
       message: 'Reverse engineering is under way.',
       begun: true,
+      progress: progressAt('in-progress'),
     });
     // 4. A run that says the workflow is complete while its records still run
-    //    has work left: only the records say that a workflow is done.
+    //    has work left: only the records say that a workflow is done, and how
+    //    far it is.
     expect(await turn({ kind: 'continue' })).toEqual({
       ok: true,
       methodology: 'aidlc',
       result: 'continue',
       message: 'Everything is done.',
       begun: true,
+      progress: progressAt('in-progress'),
     });
     // 5. Now the records say so as well.
     expect(await turn({ kind: 'continue' })).toEqual({
@@ -454,6 +469,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'done',
       message: 'The workflow is complete.',
       begun: true,
+      progress: progressAt('completed'),
     });
 
     const runs = await claude.runs();
@@ -506,7 +522,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
     ]);
 
     // 1. The finished workflow is not the work of this intent, whose work has
-    //    not begun.
+    //    not begun: the turn says nothing of how far that one is.
     expect(await turn({ kind: 'start' })).toEqual({
       ok: true,
       methodology: 'aidlc',
@@ -533,6 +549,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: 'Intent capture is ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
     // 3. The new workflow is done by its own records.
     expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
@@ -541,6 +558,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'done',
       message: 'The workflow is complete.',
       begun: true,
+      progress: progressAt('completed'),
     });
     expect((await claude.runs()).map((run) => run.prompt)).toEqual([
       '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service in src/server.js, with a test.',
@@ -642,8 +660,10 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       ],
       message: 'Two questions about the health endpoint.',
     },
-    // The questions are those of a stage of the workflow: the work has begun.
+    // The questions are those of a stage of the workflow: the work has begun,
+    // and that stage is in progress.
     begun: true,
+    progress: progressAt('question'),
   };
 
   it('answers for the member how the questions of a stage are answered, and asks them the questions', async () => {
@@ -676,6 +696,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: 'Intent capture is ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
 
     const runs = await claude.runs();
@@ -780,6 +801,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       },
       // The run that asked left the workflow of the intent.
       begun: true,
+      progress: progressAt('question'),
     });
     // The member answers it, in the conversation that asked.
     expect(await turn({ kind: 'answer', reply: 'Guide me' })).toEqual(waitsForTheQuestions);
@@ -827,6 +849,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
         'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
       // The first run ended beside the workflow of the intent.
       begun: true,
+      progress: progressAt('question'),
     });
     // The member lets it go on: AI-DLC carries on from its records, in the
     // same conversation, and asks the questions of the stage.
@@ -917,6 +940,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: 'Intent capture is ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
     // 4. A first turn that finds the workflow in work carries it on, and says
     //    so as well.
@@ -927,6 +951,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: 'Intent capture is still ready. Approve?',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
     // 5. The approval brings the workflow to its end.
     expect(await turn({ kind: 'answer', reply: 'Approve' })).toEqual({
@@ -935,6 +960,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'done',
       message: 'The workflow is complete.',
       begun: true,
+      progress: progressAt('completed'),
     });
     // 6. A resume beside the workflow that is complete is done by its records:
     //    the request is not taken for new work.
@@ -944,6 +970,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'done',
       message: 'Nothing is left to do.',
       begun: true,
+      progress: progressAt('completed'),
     });
 
     const runs = await claude.runs();
@@ -1066,6 +1093,7 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       result: 'done',
       message: 'All done.\n\n**Anything else?**\n1. No — and clear',
       begun: true,
+      progress: progressAt('completed'),
     });
   });
 
@@ -1079,5 +1107,76 @@ describe('a native intent of AI-DLC, with a scripted model', () => {
       message: 'All done! The workflow is complete.',
       found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
     });
+  });
+
+  // How far the workflow is, from the state file AI-DLC left to the answer of
+  // the command: the adapter reads the stages, and the host passes on what the
+  // plan and the stage rows of the intent can show.
+  const STATE = 'aidlc/spaces/default/intents/261203-health-endpoint/aidlc-state.md';
+  const waitsAtTheGate = {
+    ok: true,
+    methodology: 'aidlc',
+    result: 'waiting',
+    message: 'Intent capture is ready. Approve?',
+    wait: { kind: 'approval', subject: 'intent-capture' },
+    begun: true,
+  };
+
+  it('says with the turn that ends at a gate of AI-DLC how far its workflow is, and nothing of it before there is one', async () => {
+    claude = await scriptedClaude([
+      { say: "I'd run the express plan. Go ahead?", write: await recordsOf('plan-question') },
+      { say: 'Intent capture is ready. Approve?', write: await recordsOf('gate') },
+    ]);
+    // The stages of the intent stay as they are: it has none yet.
+    const first = await turn({ kind: 'start' });
+    expect(first).toMatchObject({ ok: true, result: 'waiting', wait: { kind: 'question' } });
+    expect(first).not.toHaveProperty('progress');
+    const atTheGate = await turn({ kind: 'answer', reply: '1' });
+    expect(atTheGate).toEqual({ ...waitsAtTheGate, progress: progressAt('gate') });
+    // The tree of that state file and no key beside it: five phases with 33
+    // stages, of which the one at the gate waits.
+    expect(atTheGate.progress).toStrictEqual(progressAt('gate'));
+    expect(atTheGate.progress.phases.map(({ id, stages }) => [id, stages.length])).toEqual([
+      ['initialization', 3],
+      ['ideation', 7],
+      ['inception', 9],
+      ['construction', 7],
+      ['operation', 7],
+    ]);
+    expect(atTheGate.progress.phases[1].stages[0]).toEqual({
+      id: 'intent-capture',
+      state: 'waiting',
+    });
+  });
+
+  it.each([
+    [
+      'that it has no stages to show, for a state file whose stages cannot be told',
+      (state) => state.replace('- [ ] market-research — SKIP\n', '- [!] market-research — SKIP\n'),
+      null,
+    ],
+    [
+      'that it has no stages to show, for a workflow with more stages than an intent shows',
+      (state) =>
+        state.replace(
+          '\n## Current Status\n',
+          `${Array.from({ length: 70 }, (_unused, index) => `- [ ] plugin-stage-${index + 1} — SKIP`).join('\n')}\n\n## Current Status\n`,
+        ),
+      null,
+    ],
+    [
+      'the stages without a scope, for a state file that names none',
+      (state) => state.replace('- **Scope**: poc\n', ''),
+      { ...progressAt('gate'), scope: null },
+    ],
+  ])('ends the turn at the gate as it ended, and says %s', async (_name, change, progress) => {
+    const gate = await recordsOf('gate');
+    const state = change(gate[STATE]);
+    expect(state).not.toBe(gate[STATE]);
+    claude = await scriptedClaude([
+      { say: 'Intent capture is ready. Approve?', write: { ...gate, [STATE]: state } },
+    ]);
+    // Not failed, and not for a member to look at: the gate is open as before.
+    expect(await turn({ kind: 'start' })).toEqual({ ...waitsAtTheGate, progress });
   });
 });

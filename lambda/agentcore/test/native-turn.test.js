@@ -173,6 +173,24 @@ afterEach(async () => {
 // said.
 const CUT = '\n\n_The message ends here: it was too long to be shown in full._';
 
+// What the runtime writes to its log while `operation` runs.
+const logged = async (operation) => {
+  const lines = [];
+  const keep = (chunk) => {
+    lines.push(String(chunk));
+    return true;
+  };
+  const streams = [
+    vi.spyOn(process.stdout, 'write').mockImplementation(keep),
+    vi.spyOn(process.stderr, 'write').mockImplementation(keep),
+  ];
+  try {
+    return { answer: await operation(), log: lines.join('') };
+  } finally {
+    for (const stream of streams) stream.mockRestore();
+  }
+};
+
 describe('a turn of a native intent', () => {
   it('runs the CLI in the directory the adapter names, with the input on stdin', async () => {
     claude = await scriptedClaude([waits()]);
@@ -1201,23 +1219,6 @@ describe('what a turn waits for, as an adapter found it', () => {
     },
     { text: 'Any deadline?', type: 'single', options: [] },
   ];
-  // What the runtime writes to its log while `operation` runs.
-  const logged = async (operation) => {
-    const lines = [];
-    const keep = (chunk) => {
-      lines.push(String(chunk));
-      return true;
-    };
-    const streams = [
-      vi.spyOn(process.stdout, 'write').mockImplementation(keep),
-      vi.spyOn(process.stderr, 'write').mockImplementation(keep),
-    ];
-    try {
-      return { answer: await operation(), log: lines.join('') };
-    } finally {
-      for (const stream of streams) stream.mockRestore();
-    }
-  };
   const LEFT_OUT = 'the questions of a native turn do not fit a gate and are left out';
 
   it('passes on the questions of a wait that a gate can hold, as the adapter gave them', async () => {
@@ -1493,5 +1494,217 @@ describe('what a turn waits for, as an adapter found it', () => {
       message: MESSAGE,
     });
     expect(answer).not.toHaveProperty('wait');
+  });
+});
+
+// An adapter says how far its methodology is (`progress`): its phases with
+// their stages, each in a state or left out. The host knows no stage of a
+// methodology, and holds the tree to what the plan and the stage rows of an
+// intent can show (shared/native-progress.js): it passes the tree on as it
+// reads it, or says that it has none to show. How the turn ended is the
+// adapter's to say, and is not touched by it.
+describe('how far the methodology is, as an adapter found it', () => {
+  const ending = (found) => ({ adapter: () => async () => found });
+  // What the adapter says of the turn beside it, and the result of that turn.
+  const END = {
+    result: 'waiting',
+    message: 'The design is ready. Approve?',
+    wait: { kind: 'approval', subject: 'design' },
+    begun: true,
+  };
+  const ANSWER = { ok: true, methodology: 'fixture', ...END };
+  // Two phases, with a stage in each of the five states and one left out.
+  const tree = () => ({
+    scope: 'express',
+    phases: [
+      {
+        id: 'discovery',
+        name: 'Discovery',
+        stages: [
+          { id: 'survey', state: 'done' },
+          { id: 'interviews', excluded: true },
+          { id: 'design', state: 'waiting' },
+        ],
+      },
+      {
+        id: 'delivery',
+        name: 'Delivery',
+        stages: [
+          { id: 'build', state: 'pending' },
+          { id: 'review', state: 'skipped' },
+          { id: 'release', state: 'running' },
+        ],
+      },
+    ],
+  });
+  const numbered = (length, entry) => Array.from({ length }, (_unused, index) => entry(index));
+  const CANNOT_SHOW = 'the progress of a native turn cannot be shown and is left out';
+
+  it('passes on the tree of an adapter, beside everything else the turn says', async () => {
+    const { answer, log } = await logged(() => turnWith({}, ending({ ...END, progress: tree() })));
+    expect(answer).toStrictEqual({ ...ANSWER, progress: tree() });
+    expect(log).not.toContain(CANNOT_SHOW);
+    // Whichever way the turn ended.
+    for (const end of [
+      { result: 'continue', message: 'Half way.' },
+      { result: 'done', message: 'All complete.' },
+      { result: 'needs-attention', message: 'Hello!', found: 'the run asked nothing' },
+    ]) {
+      expect(await turnWith({}, ending({ ...end, progress: tree() }))).toStrictEqual({
+        ok: true,
+        methodology: 'fixture',
+        ...end,
+        progress: tree(),
+      });
+    }
+  });
+
+  it('passes on of a tree what it reads of one: no key it does not know, no state of a stage that is left out, and null for a scope that is not named', async () => {
+    const reported = tree();
+    delete reported.scope;
+    reported.revision = 7;
+    reported.phases[0].order = 1;
+    reported.phases[0].stages[0].artifacts = ['survey.md'];
+    reported.phases[0].stages[1].state = 'running';
+    const answer = await turnWith({}, ending({ ...END, progress: reported }));
+    expect(answer).toStrictEqual({ ...ANSWER, progress: { ...tree(), scope: null } });
+  });
+
+  it('takes terminal controls out of the tree before it reads it: out of the names, the ids, the states and the scope', async () => {
+    const reported = tree();
+    reported.scope = '\u001b[1mexpress\u001b[0m';
+    reported.phases[0].id = 'disco\u0007very';
+    reported.phases[0].name = '\u001b[31mDisco\u001b[0mvery';
+    reported.phases[0].stages[0].id = '\u001b[32msurvey\u001b[0m';
+    reported.phases[0].stages[2].state = 'wait\u001b[2Jing';
+    // 80 characters each once the controls are out, which is what counts.
+    reported.phases[1].name = `\u001b[32m${'N'.repeat(80)}\u001b[0m`;
+    reported.phases[1].stages[0].id = `\u001b[32m${'b'.repeat(80)}\u001b[0m`;
+    const shown = tree();
+    shown.phases[1].name = 'N'.repeat(80);
+    shown.phases[1].stages[0].id = 'b'.repeat(80);
+    const { answer, log } = await logged(() =>
+      turnWith({}, ending({ ...END, progress: reported })),
+    );
+    expect(answer).toStrictEqual({ ...ANSWER, progress: shown });
+    expect(log).not.toContain(CANNOT_SHOW);
+  });
+
+  // The bounds of a tree are those of shared/native-progress.js, where each
+  // has its cases. A tree past one of them is not cut to fit, and is not
+  // passed on as the adapter gave it.
+  it.each([
+    [
+      'a stage in a state the host does not know',
+      () => {
+        const reported = tree();
+        reported.phases[1].stages[0].state = 'blocked';
+        return reported;
+      },
+    ],
+    [
+      'one phase more than the host shows',
+      () => ({
+        phases: numbered(25, (index) => ({
+          id: `phase-${index}`,
+          name: `Phase ${index}`,
+          stages: [{ id: `stage-${index}`, state: 'pending' }],
+        })),
+      }),
+    ],
+    [
+      'one stage more than the host shows',
+      () => ({
+        phases: [
+          {
+            id: 'discovery',
+            name: 'Discovery',
+            stages: numbered(97, (index) => ({ id: `stage-${index}`, state: 'pending' })),
+          },
+        ],
+      }),
+    ],
+    [
+      'an id that is longer than the host holds',
+      () => {
+        const reported = tree();
+        reported.phases[0].stages[0].id = 's'.repeat(81);
+        return reported;
+      },
+    ],
+    [
+      'a name that is longer than the host holds',
+      () => {
+        const reported = tree();
+        reported.phases[0].name = 'N'.repeat(81);
+        return reported;
+      },
+    ],
+    [
+      'a name that is nothing but terminal controls',
+      () => {
+        const reported = tree();
+        reported.phases[0].name = '\u001b[2J\u001b[0m';
+        return reported;
+      },
+    ],
+    [
+      'a stage that is named twice',
+      () => {
+        const reported = tree();
+        reported.phases[1].stages[0].id = 'survey';
+        return reported;
+      },
+    ],
+    ['a tree without a stage', () => ({ scope: 'express', phases: [] })],
+    ['a text in the place of the tree', () => 'two of six stages are done'],
+  ])(
+    'says that it has no progress to show for %s, writes that to its log, and ends the turn as it ended',
+    async (_name, reported) => {
+      const { answer, log } = await logged(() =>
+        turnWith({}, ending({ ...END, progress: reported() })),
+      );
+      // The turn did not fail and asks for nobody because of it: its result,
+      // its message and its wait are what the adapter said.
+      expect(answer).toStrictEqual({ ...ANSWER, progress: null });
+      expect(log).toContain(CANNOT_SHOW);
+    },
+  );
+
+  it('says that it has none to show for an adapter that found none it could tell, and writes nothing of it to its log', async () => {
+    const { answer, log } = await logged(() => turnWith({}, ending({ ...END, progress: null })));
+    expect(answer).toStrictEqual({ ...ANSWER, progress: null });
+    expect(log).not.toContain(CANNOT_SHOW);
+  });
+
+  it('says nothing of it for an adapter that said nothing: the result of the turn is the one it was before', async () => {
+    for (const found of [END, { ...END, progress: undefined }]) {
+      const { answer, log } = await logged(() => turnWith({}, ending(found)));
+      // Not that there is none to show either: the result holds no word of it.
+      expect(answer).toStrictEqual(ANSWER);
+      expect(answer).not.toHaveProperty('progress');
+      expect(log).not.toContain(CANNOT_SHOW);
+    }
+  });
+
+  it('says nothing of it in a turn that failed, whatever the adapter would have said', async () => {
+    // The run of the CLI fails before the adapter can answer.
+    claude = await scriptedClaude([{ exit: 2, stderr: 'something broke\n', result: null }]);
+    const reports = async ({ project }, host) => {
+      await host.cli({ directory: project, input: 'go', conversation: 'new' });
+      return { ...END, progress: tree() };
+    };
+    const failed = await turnWith({}, { adapter: () => reports });
+    expect(failed).toStrictEqual({
+      ok: false,
+      result: 'failed',
+      reason: TURN_REASONS.cliExit,
+      detail: 'exit code 2',
+    });
+    expect(failed).not.toHaveProperty('progress');
+    // And an answer that names no way a turn ends is no end of a turn.
+    const refused = await turnWith({}, ending({ result: 'failed', message: '', progress: tree() }));
+    expect(refused).toMatchObject({ ok: false, result: 'failed', reason: TURN_REASONS.turn });
+    expect(refused).not.toHaveProperty('progress');
   });
 });
