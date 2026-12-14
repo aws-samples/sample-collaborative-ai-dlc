@@ -107,13 +107,16 @@ let run = 0;
 // The event bus of the tests. `busDown` fails every send of notification
 // requests; `busRefuses` decides for each message whether the bus reports it
 // as not taken. A message the bus takes is handed to the writer at once, as
-// the rule of the bus does, with the time the bus took it. `busMessages` holds
+// the rule of the bus does, with the time the bus took it. With
+// `busAnswerLost` the bus takes the messages of a send and the send fails all
+// the same, as when its answer does not arrive. `busMessages` holds
 // the messages the bus took
 // within a test, and `writerFailures` what the writer rejected; no test
 // expects one. The integration events of the service go to the same client
 // with another source; the bus takes them and hands them to nobody.
 let busDown = false;
 let busRefuses = () => false;
+let busAnswerLost = false;
 let busMessages = [];
 let writerFailures = [];
 // Fails the marker query of the handler.
@@ -144,6 +147,7 @@ const takeOnBus = async ({ Entries }) => {
       writerFailures.push(error);
     }
   }
+  if (busAnswerLost) throw injectedFailure('InjectedBusFailure');
   return { FailedEntryCount: taken.filter((entry) => entry.ErrorCode).length, Entries: taken };
 };
 
@@ -342,6 +346,7 @@ beforeEach(async () => {
   }
   busDown = false;
   busRefuses = () => false;
+  busAnswerLost = false;
   busMessages = [];
   writerFailures = [];
   failLocksQuery = false;
@@ -1492,7 +1497,7 @@ describe('records of a Quorum answer', () => {
       dropCompletionTime,
     ],
   ])(
-    'keeps a newer reply and a read answer when an answer of a runtime %s is redacted before all of its records are written',
+    'keeps a newer reply and a read answer when an answer of a runtime %s is redacted before its requests are published for the last time',
     async (_, requestId, afterCompletion) => {
       const space = await seedSpace();
       const { author, owner, member, viewer } = space.users;
@@ -1505,13 +1510,13 @@ describe('records of a Quorum answer', () => {
         'An answer to redact',
       );
       await afterCompletion?.(discussionId, placeholder);
-      // The first pass cannot write the record of one member: the marker stays.
-      failStoreWrite = (n, command) =>
-        command.input.Item.recipientKey === personalRecipientKey(viewer);
+      // The bus takes the requests of the first pass, and the pass does not
+      // learn of it: the records are written and the marker stays.
+      busAnswerLost = true;
       await makeMarkersDue();
       await recover();
       expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
-      failStoreWrite = () => false;
+      busAnswerLost = false;
 
       // A member reads the answer and replies; the owner reads that reply.
       await markRead(await replyOf(member));
@@ -1535,9 +1540,10 @@ describe('records of a Quorum answer', () => {
       });
 
       // A redaction changes the last update of the answer, not the time it was
-      // completed: the pass that fills its records must not take it for newer.
+      // completed: the pass that publishes its requests again must not give a
+      // newer time for it.
       expect((await redact(space, discussionId, placeholder.id)).statusCode).toBe(200);
-      await makeMarkersDue();
+      await makeRedactionRepeatDue();
       expect(await recover()).toEqual({ ok: true });
 
       expect(await markers()).toEqual([]);
