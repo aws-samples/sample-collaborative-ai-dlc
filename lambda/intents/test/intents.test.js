@@ -26528,6 +26528,22 @@ describe('native engine', () => {
         expect(JSON.parse(res.body)).toEqual({ error: 'Artifact version not found' });
       });
 
+      // A preflight names nobody. The handler answers it before it asks who
+      // may act, so the list is not asked either: the browser may send the
+      // request, and the request is what is refused.
+      it('answers the preflight of such a route as before, and reaches nothing', async () => {
+        const { projectId, id } = await seeded('WAITING');
+        const before = reached();
+
+        for (const route of ROUTES) {
+          const res = await send({}, projectId, id, route, { httpMethod: 'OPTIONS', body: null });
+          expect(res.statusCode, route[0]).toBe(200);
+          expect(JSON.parse(res.body), route[0]).toEqual({});
+        }
+
+        expect(reached()).toEqual(before);
+      });
+
       it('still sends the recorded answer of a native intent again', async () => {
         const { owner, projectId, id, gateKey } = await waiting();
         // The answer was recorded and its callback never arrived.
