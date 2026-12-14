@@ -10,6 +10,7 @@ import { Switch } from '@/components/ui/switch';
 import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
 import { SettingsCard } from '@/components/settings/SettingsCard';
+import { SlackIcon } from '@/components/icons/slack';
 import { querySessionOpen } from '@/lib/queryClient';
 import { spaceNotificationSettingsQuery } from '@/lib/settingsQueries';
 import {
@@ -243,7 +244,7 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
       {available.map((channel) => (
         <SettingsCard
           key={channel.id}
-          icon={<Send />}
+          icon={channel.id === 'slack' ? <SlackIcon size={24} /> : <Send />}
           title={channel.label}
           description={`Choose where ${channel.label} notifications are sent for this space.`}
         >

@@ -110,6 +110,11 @@ resource "aws_iam_role_policy" "notification_settings" {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"]
         Resource = var.access_table_arn
+        Condition = {
+          "ForAllValues:StringLike" = {
+            "dynamodb:LeadingKeys" = ["SPACE#*"]
+          }
+        }
       },
     ]
   })

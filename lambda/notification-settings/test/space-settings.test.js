@@ -282,6 +282,7 @@ describe('space notification settings', () => {
     // a test rule, not a Teams provider implementation.
     const channels = createNotificationChannelRegistry([
       ...notificationChannels.list,
+      { id: 'email', label: 'Email', description: 'Personal delivery only.' },
       {
         id: 'teams',
         label: 'Teams',
@@ -311,11 +312,20 @@ describe('space notification settings', () => {
             slack: { state: 'configured' },
             teams: { state: 'configured' },
             unknown: { state: 'configured' },
+            email: { state: 'configured' },
           },
         },
       }),
     );
     expect((await call('GET')).body.channels.map(({ id }) => id)).toEqual(['slack', 'teams']);
+    expect((await call('PUT', { channels: { email: { channelId: 'C123' } } })).status).toBe(400);
+    expect(
+      (
+        await call('PUT', {
+          types: { 'gate.pending': { enabled: true, channels: ['email'] } },
+        })
+      ).status,
+    ).toBe(400);
     expect((await call('PUT', { channels: { slack: { channelId: 'C123' } } })).status).toBe(200);
     expect((await call('PUT', { channels: { teams: { channelId: 'test-team-1' } } })).status).toBe(
       200,

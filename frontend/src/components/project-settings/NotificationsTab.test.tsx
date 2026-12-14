@@ -5,14 +5,15 @@ import { act, render as renderWithQuery, screen, waitFor } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
-import type {
-  SpaceNotificationChoices,
-  SpaceNotificationSettings,
-  SpaceNotificationChannel,
+import {
+  slackNotificationSettingsService,
+  type SpaceNotificationChoices,
+  type SpaceNotificationSettings,
+  type SpaceNotificationChannel,
 } from '@/services/notificationSettings';
 import { NotificationsTab } from './NotificationsTab';
 
-const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
+const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn(), delete: vi.fn() }));
 vi.mock('@/services/api', () => ({ api, ApiError: class ApiError extends Error {} }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ user: { userId: 'me' } }),
@@ -64,6 +65,8 @@ let stored: SpaceNotificationSettings;
 
 beforeEach(() => {
   queryClient.clear();
+  api.post.mockReset().mockResolvedValue({});
+  api.delete.mockReset().mockResolvedValue({});
   stored = defaults();
   api.get.mockReset().mockImplementation(async () => structuredClone(stored));
   api.put.mockReset().mockImplementation(async (_path: string, input: SpaceNotificationChoices) => {
@@ -87,6 +90,61 @@ const configure = (channelId = 'C123456789') => {
 };
 
 describe('space notifications', () => {
+  it('follows admin connection, disconnect and reconnect without losing space choices', async () => {
+    stored.types[0].enabled = true;
+    render(<NotificationsTab projectId="one" canEdit />);
+    expect(await ready()).toBeDisabled();
+    configure();
+    await act(() => slackNotificationSettingsService.callback('test-code', 'test-state'));
+    await waitFor(() => expect(channelField()).toHaveValue('C123456789'));
+    expect(await ready()).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Gates: Slack' })).toBeChecked();
+
+    stored.channels = [];
+    await act(() => slackNotificationSettingsService.disconnect(2));
+    await waitFor(() => expect(screen.queryByRole('textbox')).not.toBeInTheDocument());
+    expect(await ready()).toBeDisabled();
+    expect(await ready()).toBeChecked();
+
+    configure();
+    await act(() => slackNotificationSettingsService.callback('new-code', 'new-state'));
+    await waitFor(() => expect(channelField()).toHaveValue('C123456789'));
+    expect(await ready()).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Gates: Slack' })).toBeChecked();
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it('restarts a space read begun during an admin write and ignores its old provider state', async () => {
+    let finishCheck!: (value: object) => void;
+    api.post.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishCheck = resolve;
+        }),
+    );
+    const check = slackNotificationSettingsService.check(2);
+    let finishOldRead!: (value: SpaceNotificationSettings) => void;
+    api.get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOldRead = resolve;
+        }),
+    );
+    render(<NotificationsTab projectId="one" canEdit />);
+    await waitFor(() => expect(api.get).toHaveBeenCalled());
+    configure();
+    await act(async () => {
+      finishCheck({});
+      await check;
+    });
+    await waitFor(() => expect(channelField()).toHaveValue('C123456789'));
+    await act(async () => {
+      finishOldRead(defaults());
+    });
+    expect(await ready()).toBeEnabled();
+    expect(channelField()).toHaveValue('C123456789');
+  });
+
   it('shows all kinds off and disables every control while Slack is not configured', async () => {
     const user = userEvent.setup();
     render(<NotificationsTab projectId="one" canEdit />);

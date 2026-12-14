@@ -17,7 +17,8 @@
 // a kind is delivered on besides the bell. A kind that is switched off is not
 // written for the person at all.
 
-import { afterWrite } from '@/lib/afterWrite';
+import { afterWrite, refreshAfterWrite } from '@/lib/afterWrite';
+import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
 import { api } from './api';
 
@@ -90,7 +91,22 @@ export interface SlackNotificationSettings {
 
 const slackPath = '/admin/notification-settings/slack';
 const refreshSlack = <T>(write: Promise<T>) =>
-  afterWrite(write, qk.platformNotificationSettings(), qk.personalNotificationSettings());
+  write.finally(() => {
+    // Space choices depend on the admin connection too. Include reads that
+    // started during this write, and restart any still returning the old state.
+    const spaceKeys = queryClient
+      .getQueryCache()
+      .findAll({
+        predicate: ({ queryKey }) =>
+          queryKey[0] === 'project' && queryKey[2] === 'notification-settings',
+      })
+      .map(({ queryKey }) => queryKey);
+    refreshAfterWrite(
+      qk.platformNotificationSettings(),
+      qk.personalNotificationSettings(),
+      ...spaceKeys,
+    );
+  });
 
 export const slackNotificationSettingsService = {
   saveApp: (revision: number, clientId: string, clientSecret: string) =>

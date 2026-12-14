@@ -107,18 +107,29 @@ appear as choices and destination cards. The page reads the provider list and
 destination fields from the API. Slack is the first supported provider; its
 channel ID belongs to the space.
 
-Until an administrator configures a provider, all three kinds stay visible with
-their switches and **Save notifications** disabled. No provider option or
-destination card is shown. Slack installation and message delivery are not
-available yet.
+First, a Platform Admin connects a workspace in
+[Platform Admin → Notifications → Slack](platform-settings.md#notifications).
+Saving app credentials alone does not enable space settings: the administrator
+must complete **Add to Slack**. Until a provider is connected, all three kinds
+stay visible with their switches and **Save notifications** disabled. No
+provider option or destination card is shown.
 
 Once Slack is configured, a Space Owner can turn on notification kinds, select
 Slack for each kind and select **Save notifications**. In the separate Slack
 card, they enter the channel ID from its details in Slack and select
 **Save Slack channel**. Delivery needs a saved destination. Each card saves
-independently. Clearing a destination or removing the admin connection stops
-delivery without resetting notification choices. Other members can view the settings.
-Posts are intended to carry a short summary and a link to the platform.
+independently. Invite the Slack app to that channel, including private channels.
+Other members can view the settings; Platform Admin access alone does not grant
+permission to change a space's choices.
+
+Disconnecting Slack or detecting a revoked token hides the Slack choices and
+destination card. Saved choices and channel IDs remain, and return when the
+administrator reconnects Slack. The page refreshes after admin connection
+changes and when you return to it.
+
+These settings prepare shared notifications. Posting messages for gates,
+questions and new members is not implemented yet. Posts are intended to carry
+a short summary and a link to the platform.
 
 ### Members
 

@@ -134,8 +134,10 @@ They cover gates, questions and new space members, and all start off. They do
 not change your personal preferences. As in personal settings, each kind has
 a switch and delivery-channel choices. The space's destinations are saved in
 separate cards. The three kinds stay visible but disabled until an administrator
-configures a provider. That provider then appears as a delivery choice and a
-destination card. A saved space destination is needed for delivery.
+connects a provider. That provider then appears as a delivery choice and a
+destination card. A saved space destination is needed for delivery. Disconnecting
+Slack preserves these choices for reconnection. Shared message delivery is not
+implemented yet.
 
 ## Privacy
 

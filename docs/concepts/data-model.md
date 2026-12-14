@@ -1032,7 +1032,10 @@ not a channel: every record that is written is in it. A channel has:
 | `defaultState`     | The state of the channel while the platform has stored none; `not_configured` when it is left out.        |
 | `personalDelivery` | Whether it appears in personal settings; `true` when it is left out.                                      |
 
-Slack is registered for platform setup with personal delivery disabled.
+`spaceDestination` supplies the label, help text and validation rule for a
+space's destination and makes the channel available to space settings.
+Admin, personal and space settings use this one registry and one platform state.
+Slack supports platform setup and space destinations, with personal delivery disabled.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs

@@ -657,7 +657,7 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
     condition = [
       for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
       { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) }
-      if can(statement.Condition)
+      if can(statement.Condition) && contains(flatten([statement.Resource]), var.notification_settings_table_arn)
     ] == [{ actions = "dynamodb:Query,dynamodb:DeleteItem", partitions = "user#*" }]
     error_message = "The devices of browser push are listed and removed in the partition of a person only: the item of the platform stays out of reach."
   }
@@ -705,6 +705,14 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
       if contains(flatten([statement.Resource]), var.access_table_arn)
     ]))) == "dynamodb:ConditionCheckItem,dynamodb:GetItem"
     error_message = "The settings service may read membership and check Owner access atomically, but must not change it."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
+      statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["SPACE#*"]
+      if contains(flatten([statement.Resource]), var.access_table_arn)
+    ])
+    error_message = "Notification Settings may access only space memberships, never raw user SSO claims."
   }
   assert {
     condition = alltrue([
