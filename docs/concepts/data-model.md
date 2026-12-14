@@ -1200,10 +1200,16 @@ twice:
   written for the member in between. A failure here fails the request with the
   member already removed; what is left is at most what was written in between.
 
-A record that is being written at that moment can stay until it expires: its
-writer read the members before the removal and stores the record after the
-second deletion. The writer reads the members again for every message, so no
-later message gives the person a record.
+A notification request that is on its way at that moment can still give the
+person a record, which stays until it expires: the discussions service read the
+members before the removal, and the writer of the store handles the request
+after the second deletion. That is usually within a second of the removal, and
+within 16 minutes while the writer fails (see
+[Notification ingestion](#notification-ingestion)); a request that was given up
+and is handled from the dead-letter queue later does the same, without the
+excerpt. Such a record is about a message that was posted while the person was
+a member. The discussions service reads the members again for every message, so
+no later message gives the person a record.
 
 Nothing else deletes records. The deletion of a space leaves the records of
 its members to expire, as the deletion of a user does. Without
