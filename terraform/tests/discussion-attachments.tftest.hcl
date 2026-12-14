@@ -738,7 +738,8 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
     condition = (
       local.notification_settings_environment.SLACK_APP_SECRET_ARN == aws_secretsmanager_secret.slack_app.arn &&
       local.notification_settings_environment.SLACK_TOKEN_SECRET_ARN == aws_secretsmanager_secret.slack_tokens.arn &&
-      local.notification_settings_environment.SLACK_REDIRECT_URI == "${var.application_url}/slack/callback"
+      local.notification_settings_environment.SLACK_REDIRECT_URI == "${var.application_url}/slack/callback" &&
+      local.notification_settings_environment.SLACK_ACCOUNT_REDIRECT_URI == "${var.application_url}/slack/account/callback"
     )
     error_message = "Slack must use its dedicated secrets and the canonical platform callback."
   }

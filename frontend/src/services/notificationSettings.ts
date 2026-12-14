@@ -104,6 +104,7 @@ const refreshSlack = <T>(write: Promise<T>) =>
     refreshAfterWrite(
       qk.platformNotificationSettings(),
       qk.personalNotificationSettings(),
+      qk.personalSlackAccount(),
       ...spaceKeys,
     );
   });
@@ -120,6 +121,27 @@ export const slackNotificationSettingsService = {
   check: (revision: number) =>
     refreshSlack(api.post<SlackNotificationSettings>(`${slackPath}/check`, { revision })),
   disconnect: (revision: number) => refreshSlack(api.delete(slackPath, { revision })),
+};
+
+export interface SlackAccountSettings {
+  available: boolean;
+  connected: boolean;
+  workspace: { id: string; name: string } | null;
+  account: { userId: string; displayName: string; workspaceId: string } | null;
+}
+
+const slackAccountPath = '/users/me/notification-settings/slack';
+const refreshSlackAccount = <T>(write: Promise<T>) =>
+  write.finally(() =>
+    refreshAfterWrite(qk.personalSlackAccount(), qk.personalNotificationSettings()),
+  );
+export const slackAccountService = {
+  authorize: () => api.post<{ url: string }>(`${slackAccountPath}/authorize`, {}),
+  callback: (code: string, state: string) =>
+    refreshSlackAccount(
+      api.post<SlackAccountSettings>(`${slackAccountPath}/callback`, { code, state }),
+    ),
+  disconnect: () => refreshSlackAccount(api.delete(slackAccountPath, {})),
 };
 
 export interface SpaceNotificationSettings {

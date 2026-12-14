@@ -1,6 +1,6 @@
 // The notification settings library against DynamoDB Local, on a table with
 // the key of the deployed one. Time is an injected clock; no test waits. No
-// channel is registered yet, so the tests register two of their own, and set
+// real delivery is involved: the tests register two channels of their own, and set
 // the state of a channel the way a channel will: on the platform item.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -47,7 +47,7 @@ const channels = createNotificationChannelRegistry([
     defaultSelected: true,
     showsSettings: true,
   },
-  { id: 'slack', label: 'Slack', description: 'A direct message.' },
+  { id: 'email', label: 'Email', description: 'An email.' },
 ]);
 
 const LIMITS = { minDays: 7, maxDays: 90, defaultDays: 30 };
@@ -122,7 +122,7 @@ describe('notification settings: nothing stored', () => {
     expect(await settings.getPlatformSettings()).toEqual({
       retentionDays: 30,
       retentionLimits: LIMITS,
-      channels: [channelView('push', 'not_configured'), channelView('slack', 'not_configured')],
+      channels: [channelView('push', 'not_configured'), channelView('email', 'not_configured')],
     });
     expect(client.requests).toEqual(['GetCommand']);
   });
@@ -132,7 +132,7 @@ describe('notification settings: nothing stored', () => {
 
     expect(await settings.getUserSettings(person())).toEqual({
       types: [typeView('test.loud', true, []), typeView('test.quiet', false, [])],
-      channels: [channelView('push', 'not_configured'), channelView('slack', 'not_configured')],
+      channels: [channelView('push', 'not_configured'), channelView('email', 'not_configured')],
     });
     expect(client.requests).toEqual(['GetCommand', 'GetCommand']);
   });
@@ -157,18 +157,18 @@ describe('notification settings: platform', () => {
   });
 
   it('keeps what the platform item holds about the channels', async () => {
-    await setChannelStates({ push: 'configured', slack: 'error' });
+    await setChannelStates({ push: 'configured', email: 'error' });
     const { settings } = setup();
 
     const saved = await settings.putPlatformSettings({ retentionDays: 90 }, { actorId: 'admin-1' });
 
     expect(saved.channels).toEqual([
       channelView('push', 'configured'),
-      channelView('slack', 'error'),
+      channelView('email', 'error'),
     ]);
     expect((await rawItem(PLATFORM_KEY)).channels).toEqual({
       push: { state: 'configured' },
-      slack: { state: 'error' },
+      email: { state: 'error' },
     });
   });
 
@@ -202,31 +202,31 @@ describe('notification settings: platform', () => {
 
 describe('notification settings: a person', () => {
   it('stores what the person chose, and a later instance reads it', async () => {
-    await setChannelStates({ push: 'configured', slack: 'configured' });
+    await setChannelStates({ push: 'configured', email: 'configured' });
     const me = person();
     const { settings, client } = setup();
 
     const saved = await settings.putUserSettings(me, {
       types: {
         'test.loud': { enabled: false },
-        'test.quiet': { enabled: true, channels: ['slack', 'slack'] },
+        'test.quiet': { enabled: true, channels: ['email', 'email'] },
       },
     });
 
     const expected = {
       // No channel was named for the first type: the default one stays in force.
-      types: [typeView('test.loud', false, ['push']), typeView('test.quiet', true, ['slack'])],
-      channels: [channelView('push', 'configured'), channelView('slack', 'configured')],
+      types: [typeView('test.loud', false, ['push']), typeView('test.quiet', true, ['email'])],
+      channels: [channelView('push', 'configured'), channelView('email', 'configured')],
     };
     expect(saved).toEqual(expected);
-    expect(client.requests).toEqual(['GetCommand', 'PutCommand']);
+    expect(client.requests).toEqual(['GetCommand', 'GetCommand', 'UpdateCommand']);
     expect(await rawItem(userKey(me))).toEqual({
       ...userKey(me),
       recordVersion: 1,
       // A choice about each channel that was configured, selected or not.
       types: {
         'test.loud': { enabled: false },
-        'test.quiet': { enabled: true, channels: { push: false, slack: true } },
+        'test.quiet': { enabled: true, channels: { push: false, email: true } },
       },
       updatedAt: T0,
     });
@@ -273,7 +273,7 @@ describe('notification settings: a person', () => {
     ],
     [
       'a channel the platform has not configured',
-      { types: { 'test.loud': { enabled: true, channels: ['slack'] } } },
+      { types: { 'test.loud': { enabled: true, channels: ['email'] } } },
       'channels',
       'not_configured',
     ],
@@ -355,7 +355,7 @@ describe('notification settings: what the platform stored for a channel', () => 
     // What the Slack set-up keeps on the item of the platform: internal
     // references that only its own routes may answer with.
     await settings.putChannelSettings(
-      'slack',
+      'email',
       { state: 'configured', revision: 3, connection: { secret: 'version-1' } },
       { actorId: 'admin-1' },
     );
@@ -363,7 +363,7 @@ describe('notification settings: what the platform stored for a channel', () => 
     const platform = await settings.getPlatformSettings();
     expect(platform.channels).toEqual([
       channelView('push', 'not_configured'),
-      channelView('slack', 'configured'),
+      channelView('email', 'configured'),
     ]);
     expect(JSON.stringify(platform)).not.toContain('version-1');
   });
@@ -388,12 +388,12 @@ describe('notification settings: what the platform stored for a channel', () => 
       retentionLimits: LIMITS,
       channels: [
         { ...channelView('push', 'configured'), settings: shown },
-        channelView('slack', 'not_configured'),
+        channelView('email', 'not_configured'),
       ],
     });
     expect((await settings.getUserSettings(person())).channels).toEqual([
       channelView('push', 'configured'),
-      channelView('slack', 'not_configured'),
+      channelView('email', 'not_configured'),
     ]);
     expect(await settings.getChannelSettings('push')).toEqual(PUSH);
   });
@@ -401,7 +401,7 @@ describe('notification settings: what the platform stored for a channel', () => 
   it('replaces one channel and leaves the other channels and the retention period', async () => {
     const { settings } = setup();
     await settings.putPlatformSettings({ retentionDays: 14 }, { actorId: 'admin-1' });
-    await settings.putChannelSettings('slack', { state: 'error' }, { actorId: 'admin-1' });
+    await settings.putChannelSettings('email', { state: 'error' }, { actorId: 'admin-1' });
     await settings.putChannelSettings('push', PUSH, { actorId: 'admin-1' });
 
     const saved = await settings.putChannelSettings(
@@ -413,7 +413,7 @@ describe('notification settings: what the platform stored for a channel', () => 
     expect(saved.retentionDays).toBe(14);
     expect((await rawItem(PLATFORM_KEY)).channels).toEqual({
       push: { state: 'configured', publicKey: 'key-2' },
-      slack: { state: 'error' },
+      email: { state: 'error' },
     });
   });
 
@@ -441,7 +441,7 @@ describe('notification settings: what the platform stored for a channel', () => 
 
   it('changes nothing for a channel that has nothing stored', async () => {
     const { settings } = setup();
-    await settings.putChannelSettings('slack', { state: 'error' }, { actorId: 'admin-1' });
+    await settings.putChannelSettings('email', { state: 'error' }, { actorId: 'admin-1' });
 
     expect(
       await settings.updateChannelSettings('push', { contact: 'x' }, { actorId: 'admin-1' }),
@@ -449,7 +449,7 @@ describe('notification settings: what the platform stored for a channel', () => 
     expect(
       await setup().settings.updateChannelSettings('push', { contact: 'x' }, { actorId: 'a' }),
     ).toBeUndefined();
-    expect((await rawItem(PLATFORM_KEY)).channels).toEqual({ slack: { state: 'error' } });
+    expect((await rawItem(PLATFORM_KEY)).channels).toEqual({ email: { state: 'error' } });
   });
 
   it('gives a caller that asks with every notification the item read last, until it asks for a fresh one', async () => {
@@ -558,7 +558,7 @@ describe('notification settings: a channel that needs no set-up', () => {
 
 describe('notification settings: the channels a notification is delivered on', () => {
   it('reaches a person who never chose on the configured channels that are selected by default', async () => {
-    await setChannelStates({ push: 'configured', slack: 'configured' });
+    await setChannelStates({ push: 'configured', email: 'configured' });
     const me = person();
     const { settings } = setup();
 
@@ -570,40 +570,40 @@ describe('notification settings: the channels a notification is delivered on', (
   });
 
   it('follows a saved choice, as the settings the person sees do', async () => {
-    await setChannelStates({ push: 'configured', slack: 'configured' });
+    await setChannelStates({ push: 'configured', email: 'configured' });
     const me = person();
     const { settings } = setup();
 
     const saved = await settings.putUserSettings(me, {
-      types: { 'test.loud': { enabled: true, channels: ['slack'] } },
+      types: { 'test.loud': { enabled: true, channels: ['email'] } },
     });
 
-    expect(saved.types[0].channels).toEqual(['slack']);
+    expect(saved.types[0].channels).toEqual(['email']);
     expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([
-      'slack',
+      'email',
     ]);
   });
 
   it('delivers nothing for a type the person disabled, and keeps the chosen channels for later', async () => {
-    await setChannelStates({ push: 'configured', slack: 'configured' });
+    await setChannelStates({ push: 'configured', email: 'configured' });
     const me = person();
     const { settings } = setup();
 
     const saved = await settings.putUserSettings(me, {
-      types: { 'test.loud': { enabled: false, channels: ['slack'] } },
+      types: { 'test.loud': { enabled: false, channels: ['email'] } },
     });
 
-    expect(saved.types[0]).toMatchObject({ enabled: false, channels: ['slack'] });
+    expect(saved.types[0]).toMatchObject({ enabled: false, channels: ['email'] });
     expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([]);
   });
 
   it('does not deliver on a channel that is no longer configured, though an older choice names it', async () => {
-    await setChannelStates({ push: 'configured', slack: 'configured' });
+    await setChannelStates({ push: 'configured', email: 'configured' });
     const me = person();
     await setup().settings.putUserSettings(me, {
-      types: { 'test.loud': { enabled: true, channels: ['push', 'slack'] } },
+      types: { 'test.loud': { enabled: true, channels: ['push', 'email'] } },
     });
-    await setChannelStates({ push: 'configured', slack: 'error' });
+    await setChannelStates({ push: 'configured', email: 'error' });
     const { settings } = setup();
 
     expect((await settings.getUserSettings(me)).types[0].channels).toEqual(['push']);
@@ -613,18 +613,18 @@ describe('notification settings: the channels a notification is delivered on', (
   });
 
   it('stops delivering on a channel as soon as it is no longer configured, on a reader in use', async () => {
-    await setChannelStates({ push: 'configured', slack: 'configured' });
+    await setChannelStates({ push: 'configured', email: 'configured' });
     const me = person();
     const { settings, client } = setup();
     const decide = () => settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' });
     await settings.putUserSettings(me, {
-      types: { 'test.loud': { enabled: true, channels: ['push', 'slack'] } },
+      types: { 'test.loud': { enabled: true, channels: ['push', 'email'] } },
     });
     // The reader now keeps the platform item for the retention period.
     await settings.retentionDays();
-    expect(await decide()).toEqual(['push', 'slack']);
+    expect(await decide()).toEqual(['push', 'email']);
 
-    await setChannelStates({ push: 'configured', slack: 'error' });
+    await setChannelStates({ push: 'configured', email: 'error' });
     client.reset();
 
     expect(await decide()).toEqual(['push']);

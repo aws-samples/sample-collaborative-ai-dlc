@@ -108,7 +108,11 @@ describe('notification settings service: a person', () => {
     const answer = await call(service, person(), 'GET', USER);
 
     expect(answer.status).toBe(200);
-    expect(answer.body.channels).toEqual([IN_APP, WEB_PUSH]);
+    expect(answer.body.channels).toEqual([
+      IN_APP,
+      WEB_PUSH,
+      expect.objectContaining({ id: 'slack', state: 'not_configured' }),
+    ]);
     expect(answer.body.types).toEqual([
       expect.objectContaining({
         id: 'discussion.mention',

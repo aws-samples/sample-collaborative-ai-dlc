@@ -1035,7 +1035,9 @@ not a channel: every record that is written is in it. A channel has:
 `spaceDestination` supplies the label, help text and validation rule for a
 space's destination and makes the channel available to space settings.
 Admin, personal and space settings use this one registry and one platform state.
-Slack supports platform setup and space destinations, with personal delivery disabled.
+Slack supports platform setup, personal account linking and space destinations.
+Personal choices require a verified account for the connected app and workspace.
+Sending messages through Slack is separate from these settings.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs
@@ -1061,18 +1063,18 @@ the Slack connection store in `lambda/notification-settings` owns its provider
 configuration and OAuth attempts.
 Space deletion includes its settings deletion in the final membership transaction.
 
-| `pk`                       | `sk`                | Holds                                                                                                                                                 |
-| -------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                    |
-| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`.             |
-| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                 |
-| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                   |
-| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`. |
+| `pk`                       | `sk`                | Holds                                                                                                                                                                                                           |
+| -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                                                                              |
+| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`; optional `slackAccount`, `slackLinkVersion` and `slackAuthorization`. |
+| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                                                                           |
+| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                                                                             |
+| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`.                                                           |
 
 The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
 know is never overwritten: a write to it fails with a version conflict.
 Personal and space settings and retention reads use defaults for unknown versions; Slack
-admin reads report a conflict so the connection cannot be changed using incomplete
+admin and account-link reads report a conflict so the connection cannot be changed using incomplete
 information.
 
 **What settings decide.** Settings decide whether a person gets a type of
@@ -1124,7 +1126,7 @@ of the person replaces the list with the map.
 | `retentionDays()`                                               | none, or one read every five minutes                                                    | writer                              |
 | `enabledRecipients({ userIds, eventType })`                     | one batch read per 100 people                                                           | writer                              |
 | `getUserSettings(userId)`                                       | two reads at the same time                                                              | settings service                    |
-| `putUserSettings(userId, { types })`                            | one read, one conditional write                                                         | settings service                    |
+| `putUserSettings(userId, { types })`                            | two reads at the same time, one conditional update                                      | settings service                    |
 | `getDeliveryChannels({ userId, eventType })`                    | two reads at the same time                                                              | delivery function                   |
 | `getChannelSettings(channelId, { fresh })`                      | one read, or the platform read `retentionDays()` shares                                 | settings service, delivery function |
 | `putChannelSettings(channelId, value)`                          | one or two conditional writes                                                           | settings service                    |
@@ -1146,11 +1148,15 @@ of the person replaces the list with the map.
   only `channels.slack`, guarded by its revision. The settings an
   administrator reads show the record of browser push, without its state, as
   `settings`; the settings of a person never do.
-- `putUserSettings` replaces every choice of the person. A type or a channel
+- `putUserSettings` updates the person's `types` without replacing their Slack
+  account or pending authorization. A type or a channel
   that is not registered, and a channel that is not configured, is refused. A
   type that names no `channels` gets the default channels. The `channels` of a
   request list the channels the person selected among the configured ones; the
   item stores them as a choice about each configured channel.
+  A saved Slack choice is preserved while Slack is unavailable, including when
+  the person saves other choices. Delivery checks the current account link and
+  platform connection again.
 - `retentionDays()` is what the writer passes to the notification store. A
   library instance works with the platform item it read last for five minutes,
   so a new period reaches the records written after that time, and the records
@@ -1206,25 +1212,29 @@ of the person replaces the list with the map.
 **Notification settings service.** `lambda/notification-settings`, a function of
 its own, serves the settings to the application.
 
-| Route                                               | Caller                                 | Answer                                                                                                     |
-| --------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GET /users/me/notification-settings`               | signed-in user                         | `{ types, channels }`: every registered type with what is in force, every registered channel               |
-| `PUT /users/me/notification-settings`               | signed-in user                         | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                               |
-| `GET /users/me/notification-devices`                | signed-in user                         | `{ publicKey?, devices }`: the public key of the platform and the devices of the caller                    |
-| `POST /users/me/notification-devices`               | signed-in user                         | the device, after the push subscription of a browser was registered                                        |
-| `DELETE /users/me/notification-devices/{deviceId}`  | signed-in user                         | `{ removed: true }`                                                                                        |
-| `GET /admin/notification-settings`                  | Platform Admin                         | `{ retentionDays, retentionLimits, channels }`                                                             |
-| `PUT /admin/notification-settings`                  | Platform Admin                         | the same, after `{ retentionDays }` was stored                                                             |
-| `POST /admin/notification-settings/web-push/keys`   | Platform Admin                         | the same, after a key pair was generated for `{ contact }`                                                 |
-| `PUT /admin/notification-settings/web-push`         | Platform Admin                         | the same, after `{ contact }` was stored                                                                   |
-| `GET /admin/notification-settings/slack`            | Platform Admin                         | Safe app and workspace status, revision and callback URL                                                   |
-| `PUT /admin/notification-settings/slack/app`        | Platform Admin                         | Save app credentials using the expected revision                                                           |
-| `POST /admin/notification-settings/slack/authorize` | Platform Admin                         | Slack authorization URL with a ten-minute, single-use state                                                |
-| `POST /admin/notification-settings/slack/callback`  | Same Platform Admin                    | Exchange the code and publish the workspace connection                                                     |
-| `POST /admin/notification-settings/slack/check`     | Platform Admin                         | Check the connection, refreshing expiring tokens when needed                                               |
-| `DELETE /admin/notification-settings/slack`         | Platform Admin                         | Disconnect; retain app credentials and user choices                                                        |
-| `GET /projects/{projectId}/notification-settings`   | Space member (Owner, Member or Viewer) | `{ types, channels }`: every shared kind, and configured providers with destination metadata and saved IDs |
-| `PUT /projects/{projectId}/notification-settings`   | Space Owner                            | `{ saved: true }`, after the supplied `types` and/or `channels` sections were stored; refresh with GET     |
+| Route                                                  | Caller                                 | Answer                                                                                                     |
+| ------------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET /users/me/notification-settings`                  | signed-in user                         | `{ types, channels }`: every registered type with what is in force, every registered channel               |
+| `PUT /users/me/notification-settings`                  | signed-in user                         | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                               |
+| `GET /users/me/notification-devices`                   | signed-in user                         | `{ publicKey?, devices }`: the public key of the platform and the devices of the caller                    |
+| `POST /users/me/notification-devices`                  | signed-in user                         | the device, after the push subscription of a browser was registered                                        |
+| `DELETE /users/me/notification-devices/{deviceId}`     | signed-in user                         | `{ removed: true }`                                                                                        |
+| `GET /admin/notification-settings`                     | Platform Admin                         | `{ retentionDays, retentionLimits, channels }`                                                             |
+| `PUT /admin/notification-settings`                     | Platform Admin                         | the same, after `{ retentionDays }` was stored                                                             |
+| `POST /admin/notification-settings/web-push/keys`      | Platform Admin                         | the same, after a key pair was generated for `{ contact }`                                                 |
+| `PUT /admin/notification-settings/web-push`            | Platform Admin                         | the same, after `{ contact }` was stored                                                                   |
+| `GET /admin/notification-settings/slack`               | Platform Admin                         | Safe app and workspace status, revision and callback URL                                                   |
+| `PUT /admin/notification-settings/slack/app`           | Platform Admin                         | Save app credentials using the expected revision                                                           |
+| `POST /admin/notification-settings/slack/authorize`    | Platform Admin                         | Slack authorization URL with a ten-minute, single-use state                                                |
+| `POST /admin/notification-settings/slack/callback`     | Same Platform Admin                    | Exchange the code and publish the workspace connection                                                     |
+| `POST /admin/notification-settings/slack/check`        | Platform Admin                         | Check the connection, refreshing expiring tokens when needed                                               |
+| `DELETE /admin/notification-settings/slack`            | Platform Admin                         | Disconnect; retain app credentials and user choices                                                        |
+| `GET /projects/{projectId}/notification-settings`      | Space member (Owner, Member or Viewer) | `{ types, channels }`: every shared kind, and configured providers with destination metadata and saved IDs |
+| `PUT /projects/{projectId}/notification-settings`      | Space Owner                            | `{ saved: true }`, after the supplied `types` and/or `channels` sections were stored; refresh with GET     |
+| `GET /users/me/notification-settings/slack`            | signed-in user                         | Workspace availability and the caller's linked account; no credentials                                     |
+| `POST /users/me/notification-settings/slack/authorize` | signed-in user                         | Sign in with Slack URL for a ten-minute, single-use attempt                                                |
+| `POST /users/me/notification-settings/slack/callback`  | same signed-in user                    | Verify the signed identity and link that account                                                           |
+| `DELETE /users/me/notification-settings/slack`         | signed-in user                         | Unlink the account and cancel pending authorization; retain notification choices                           |
 
 The device routes and the two `web-push` routes are described under
 [Browser push](#browser-push).
@@ -1250,8 +1260,31 @@ Disconnect prevents an old worker from publishing or restoring a connection.
 OAuth state binds the administrator, expected revision and server-owned callback.
 The callback rechecks current platform-admin authorization and claims the attempt
 before exchange. Code enforces expiry independently of eventual TTL deletion.
-The provider registry exposes Slack to platform setup, while
-`personalDelivery: false` keeps it out of personal choices until personal delivery exists.
+The provider registry exposes Slack to platform setup and personal choices with
+`personalDelivery: true`. A personal Slack channel is configured only when the
+platform is configured and the caller has a matching verified account.
+
+**Personal Slack accounts.** Sign in with Slack uses the platform's app
+credentials, the separate `/slack/account/callback` URL and `openid profile`
+scopes. The server verifies the ID token's RS256 signature against Slack's
+fixed signing-key endpoint, issuer, audience, expiry, nonce, workspace and
+user ID. It never accepts a Slack user ID from the browser.
+
+The person's settings item holds `slackAccount` with the Slack user ID, display
+name, workspace ID, app ID and link time. No user access token or ID token is
+stored. `slackAuthorization` holds at most one pending attempt, with a hashed
+state, nonce, PKCE verifier, expected app/workspace/client IDs, callback URL,
+expiry and version. The callback atomically claims it before exchanging the
+code. The ten-minute expiry is enforced in code; this nested map has no table
+TTL and is removed on claim, unlink or user deletion, or replaced by the next
+attempt. Permanent user settings must not expire with an authorization.
+
+Every new attempt or unlink changes `slackLinkVersion`. A callback can write
+the link only if that version still matches and the user item still exists.
+Unlinking, starting another attempt or deleting the user therefore prevents a
+late callback from restoring the old link. Account links and notification
+choices survive a platform disconnect; delivery selection requires the same
+app and workspace to be connected again.
 
 - **Person.** The personal routes act on the authenticated identity of the
   request and nothing else; no part of a request names a person.
@@ -1292,6 +1325,7 @@ receives the table name in `NOTIFICATION_SETTINGS_TABLE`.
 The settings function also has `secretsmanager:GetSecretValue` and
 `secretsmanager:PutSecretValue` on its two Slack secrets, supplied through
 `SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
+`SLACK_ACCOUNT_REDIRECT_URI` is the canonical HTTPS account callback URL.
 
 No data migration is needed. Existing retention and user preferences remain
 unchanged; spaces without a settings item start with every shared kind off.

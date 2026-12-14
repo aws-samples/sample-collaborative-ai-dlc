@@ -46,6 +46,9 @@
 //     GET reads connection metadata; DELETE disconnects the workspace.
 //     PUT /app saves app credentials. POST /authorize, /callback and /check
 //     install or check the Slack app. Every route requires a Platform Admin.
+//   /users/me/notification-settings/slack
+//     GET reads the caller's linked account; DELETE unlinks it.
+//     POST /authorize and /callback verify the caller's Slack identity.
 //   GET /projects/{projectId}/notification-settings
 //     { types, channels }, with all shared kinds off by default and only
 //     admin-configured providers in channels. Members only.
@@ -91,9 +94,12 @@ import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import { createSlackClient, SlackSettingsError } from './slack-client.js';
 import { createSlackStore } from './slack-store.js';
 import { createSlackSettings } from './slack.js';
+import { createSlackAccountStore } from './slack-account-store.js';
+import { createSlackAccountSettings } from './slack-account.js';
 import { membershipStore } from '../shared/space-membership.js';
 
 export const NOTIFICATION_PUSH_NOT_CONFIGURED = 'NOTIFICATION_PUSH_NOT_CONFIGURED';
+const SLACK_ACCOUNT_ROUTE = /\/users\/me\/notification-settings\/slack(?:\/(authorize|callback))?$/;
 
 const logger = new Logger({ persistentKeys: { component: 'notification-settings' } });
 
@@ -253,6 +259,25 @@ const defaultPrivateKeys = () => {
 // answer in their own shape, so they are served ahead of the routes above.
 const SLACK_ROUTE = /\/admin\/notification-settings\/slack(?:\/(app|authorize|callback|check))?$/;
 let sharedSlack;
+let sharedSlackAccount;
+const defaultSlackAccount = () => {
+  sharedSlackAccount ??= createSlackAccountSettings({
+    store: createSlackAccountStore({
+      ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+    }),
+    platformStore: createSlackStore({
+      ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      secrets: new SecretsManagerClient({}),
+      tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+      appSecretId: process.env.SLACK_APP_SECRET_ARN,
+      tokenSecretId: process.env.SLACK_TOKEN_SECRET_ARN,
+    }),
+    client: createSlackClient(),
+    redirectUri: process.env.SLACK_ACCOUNT_REDIRECT_URI,
+  });
+  return sharedSlackAccount;
+};
 const defaultSlack = () => {
   if (!process.env.SLACK_APP_SECRET_ARN || !process.env.SLACK_TOKEN_SECRET_ARN) {
     throw new SlackSettingsError(
@@ -305,24 +330,33 @@ export const createNotificationSettingsService =
     devices,
     privateKeys,
     slack,
+    slackAccount,
     logger: log,
     clock = () => Date.now(),
     memberships = membershipStore,
   }) =>
   async (event, response, userId) => {
     if (!userId) return response(401, { error: 'Unauthorized' });
-    const slackRoute = SLACK_ROUTE.exec(event.path || '');
+    const personalSlackRoute = SLACK_ACCOUNT_ROUTE.exec(event.path || '');
+    const slackRoute = personalSlackRoute ?? SLACK_ROUTE.exec(event.path || '');
     if (slackRoute) {
-      const denied = requirePlatformAdmin(event);
+      const denied = !personalSlackRoute && requirePlatformAdmin(event);
       if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
       const operation = SLACK_METHODS[`${event.httpMethod} ${slackRoute[1] ?? ''}`];
       if (!operation) return response(405, { error: 'Method not allowed' });
       try {
         const body = operation === 'get' ? undefined : bodyOf(event);
         if (body === INVALID_BODY) return response(400, { error: 'Invalid JSON body' });
-        const saved = await (slack ?? defaultSlack())[operation](body, userId);
+        const library = personalSlackRoute
+          ? (slackAccount ?? defaultSlackAccount())
+          : (slack ?? defaultSlack());
+        const saved = await library[operation](body, userId);
         if (!['get', 'authorize'].includes(operation))
-          log.info('Slack settings changed', { operation, actorId: userId });
+          log.info('Slack settings changed', {
+            operation,
+            actorId: userId,
+            scope: personalSlackRoute ? 'personal' : 'platform',
+          });
         return response(200, saved);
       } catch (error) {
         if (error instanceof SlackSettingsError)

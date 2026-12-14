@@ -4,22 +4,26 @@ import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 
 const callback = vi.hoisted(() => vi.fn());
+const accountCallback = vi.hoisted(() => vi.fn());
 vi.mock('@/services/notificationSettings', () => ({
   slackNotificationSettingsService: { callback },
+  slackAccountService: { callback: accountCallback },
 }));
 import SlackCallback from './SlackCallback';
 
 function Location() {
   return <output aria-label="location">{useLocation().search}</output>;
 }
-function mount(query: string) {
+function mount(query: string, personal = false) {
+  const path = personal ? '/slack/account/callback' : '/slack/callback';
   render(
     <StrictMode>
-      <MemoryRouter initialEntries={[`/slack/callback${query}`]}>
+      <MemoryRouter initialEntries={[`${path}${query}`]}>
         <Location />
         <Routes>
-          <Route path="/slack/callback" element={<SlackCallback />} />
+          <Route path={path} element={<SlackCallback personal={personal} />} />
           <Route path="/admin" element={<h1>Platform Admin</h1>} />
+          <Route path="/account/settings" element={<h1>Account settings</h1>} />
         </Routes>
       </MemoryRouter>
     </StrictMode>,
@@ -27,10 +31,30 @@ function mount(query: string) {
 }
 beforeEach(() => {
   callback.mockReset().mockResolvedValue({});
+  accountCallback.mockReset().mockResolvedValue({});
 });
 afterEach(cleanup);
 
 describe('Slack OAuth callback', () => {
+  it('links a personal account once and returns to Account settings', async () => {
+    mount('?code=personal-code&state=personal-state', true);
+    expect(await screen.findByRole('heading', { name: 'Slack connected' })).toBeVisible();
+    expect(accountCallback).toHaveBeenCalledExactlyOnceWith('personal-code', 'personal-state');
+    expect(callback).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('location')).toHaveTextContent('');
+    expect(
+      await screen.findByRole('heading', { name: 'Account settings' }, { timeout: 2500 }),
+    ).toBeVisible();
+  });
+  it('returns a cancelled personal link to Account settings without exchanging a code', async () => {
+    mount('?error=access_denied&error_description=untrusted-text', true);
+    expect(await screen.findByRole('link', { name: 'Back to Account settings' })).toHaveAttribute(
+      'href',
+      '/account/settings',
+    );
+    expect(accountCallback).not.toHaveBeenCalled();
+    expect(screen.queryByText('untrusted-text')).not.toBeInTheDocument();
+  });
   it('exchanges once under StrictMode, removes query parameters and returns to admin notifications', async () => {
     mount('?code=one-use-code&state=test-state');
     expect(await screen.findByRole('heading', { name: 'Slack connected' })).toBeVisible();

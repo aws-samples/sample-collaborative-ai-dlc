@@ -324,7 +324,7 @@ export const notificationChannels = createNotificationChannelRegistry([
     id: 'slack',
     label: 'Slack',
     description: 'Slack app used for notifications.',
-    personalDelivery: false,
+    personalDelivery: true,
     defaultSelected: true,
     spaceDestination: {
       label: 'Slack channel ID',

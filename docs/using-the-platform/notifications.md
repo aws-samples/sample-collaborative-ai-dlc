@@ -112,18 +112,29 @@ A change of the period applies to the notifications written after it. An entry t
 **Account settings → Notifications** lists every kind of notification the platform can write, with a short description of what it tells you about.
 
 - **The switch** of a kind says whether you get that kind at all. A kind that is switched off is not written for you: it does not appear behind the bell, is not counted there, and reaches you on no delivery channel. Every kind is switched on until you change it.
-- **The channels** of a kind that is switched on are the delivery channels you want it on besides the bell. Only the channels the platform has set up can be selected.
+- **The channels** of a kind that is switched on are the delivery channels you want it on besides the bell. Only configured channels that are ready for your account can be selected.
 
-There are two channels today, and each is selected for every kind until you change it:
+The platform currently delivers notifications through:
 
 - **In-app**: [toasts](#toasts) in the open application. Clear it for a kind to get that kind without a toast.
 - **Browser push**: [notifications of your browser or device](#browser-push), also while the application is closed. It can be selected once a Platform Admin has set it up, and it reaches the devices you turned it on for.
 
 A kind with no channel selected is behind the bell only.
 
-A Platform Admin can now [connect a Slack workspace](../getting-started/setup.md#configure-slack-notifications).
-This sets up the platform connection. Personal Slack messages and space channel
-delivery are not implemented yet, so Slack does not appear among personal choices.
+A Platform Admin must first [connect a Slack workspace](../getting-started/setup.md#configure-slack-notifications).
+Then, in **Account settings → Slack**, select **Sign in with Slack** and approve
+access with your account in that workspace. Slack verifies your identity; there
+is no username to enter. Once linked, the **Slack** checkbox appears under each
+kind in **Notifications**. Choose which kinds should use Slack and select
+**Save notifications**.
+
+**Unlink** removes your Slack account link and hides the Slack checkboxes.
+Your saved choices remain, so linking again restores them. An administrator
+disconnecting Slack also makes it unavailable without erasing your link or
+choices. If the administrator changes the workspace or app, sign in again.
+
+Account linking and preferences are available now. Sending Slack messages is
+not implemented yet.
 
 A change applies from the next notification on. Switching a kind off leaves the entries you already have in the list until they expire, and switching it on again does not bring back what happened in between. Each message gives you one kind of notification: when a message mentions you while mentions are switched off, you get no entry for it, also not as a reply.
 

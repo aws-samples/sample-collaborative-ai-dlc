@@ -141,7 +141,7 @@ describe('notification channels', () => {
       showsSettings: false,
     });
     expect(notificationChannels.list.at(-1)).toEqual(
-      expect.objectContaining({ id: 'slack', personalDelivery: false, defaultSelected: true }),
+      expect.objectContaining({ id: 'slack', personalDelivery: true, defaultSelected: true }),
     );
     expect(notificationChannels.get(IN_APP_CHANNEL)).toBe(notificationChannels.list[0]);
     expect(notificationChannels.get('push')).toBeUndefined();

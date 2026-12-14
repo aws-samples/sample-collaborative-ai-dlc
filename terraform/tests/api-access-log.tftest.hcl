@@ -97,8 +97,10 @@ run "non_prod_keeps_the_existing_format" {
   assert {
     condition = alltrue([
       for name, method in {
-        slack_get       = "GET", slack_delete = "DELETE", slack_app = "PUT",
-        slack_authorize = "POST", slack_callback = "POST", slack_check = "POST"
+        slack_get               = "GET", slack_delete = "DELETE", slack_app = "PUT",
+        slack_authorize         = "POST", slack_callback = "POST", slack_check = "POST"
+        slack_account_get       = "GET", slack_account_delete = "DELETE",
+        slack_account_authorize = "POST", slack_account_callback = "POST"
       } :
       aws_api_gateway_method.notification_settings[name].http_method == method &&
       aws_api_gateway_method.notification_settings[name].authorization == "COGNITO_USER_POOLS" &&
