@@ -2,11 +2,13 @@
 // and recipient, replace the record of a source event with its latest
 // occurrence, replace the display content of a record, get a notification by
 // its ID, list the notifications of a recipient, count the unread ones, mark
-// one read, and record the outcome of a delivery attempt on a channel. It is a
-// library on the notification store table and writes no log line. The
-// Discussions service is its first caller: it creates mention records, puts
-// the latest reply of a thread and withdraws the text of a redacted message
-// (lambda/discussions/notifications.js).
+// one read, record the outcome of a delivery attempt on a channel, and delete
+// the records of a recipient that belong to one project. It is a library on
+// the notification store table and writes no log line. The Discussions service
+// is its first caller: it creates mention records, puts the latest reply of a
+// thread and withdraws the text of a redacted message
+// (lambda/discussions/notifications.js). The members route deletes the records
+// of a member who is removed from a space (lambda/shared/remove-space-member.js).
 //
 // A notification is one item, keyed by its recipient and its ID. The ID is
 // derived from the recipient and the source event, so a second create of the
@@ -15,7 +17,8 @@
 // record of a recipient by creation time (the listing) and the unread records
 // only (the unread count).
 //
-// Requests per call. Nothing scans, and nothing deletes.
+// Requests per call. Nothing scans, and only the deletion for a project
+// deletes.
 //   create, new      1 conditional write
 //   create, replay   1 refused write + 1 read
 //   put latest       1 conditional write, and 1 read when it was refused
@@ -26,7 +29,15 @@
 //   count unread     1 query on the unread index
 //   mark read        1 conditional write, and 1 read when it was refused
 //   record delivery  1 conditional write
-import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+//   delete project   1 query for every 100 records of the recipient, and
+//                    1 conditional delete for every record of the project
+import {
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import {
   decodeNotificationCursor,
   encodeNotificationCursor,
@@ -38,6 +49,7 @@ import {
   NOTIFICATION_CREATED_AT_INDEX,
   NOTIFICATION_PARTITION_KEY,
   NOTIFICATION_RETENTION_DEFAULT_DAYS,
+  NOTIFICATION_SORT_KEY,
   NOTIFICATION_UNREAD_ATTRIBUTE,
   NOTIFICATION_UNREAD_INDEX,
   buildLatestNotificationItem,
@@ -53,7 +65,12 @@ import {
   validateCreateRequest,
   validateDisplayReplacement,
   validateLatestRequest,
+  validateProjectDeletion,
 } from './notification-store-record.js';
+
+// The records of a recipient that one query of the deletion for a project
+// reads, and so the most deletes that are sent at once.
+const DELETION_PAGE_SIZE = 100;
 
 // True for a stored record that is not expired, false for an expired one and
 // for a key that holds no item: a comparison with an absent attribute is
@@ -414,6 +431,67 @@ export const createNotificationStore = (options = {}) => {
     return written ?? null;
   };
 
+  // Deletes the records of one recipient that belong to one project, read or
+  // not, expired or not (see validateProjectDeletion). The service that takes
+  // the access to a project away from a person calls it: a member who is
+  // removed from a space keeps no notification of that space. The records of
+  // other projects and the records without a project stay.
+  //
+  // It reads the records of the recipient page by page and deletes those of
+  // the project. Each delete is refused when the record is no longer one of
+  // the project. A record that is written after its page was read stays.
+  //
+  // Resolves to the number of records deleted. Safe to repeat: a repeated call
+  // deletes what is left. A failure leaves the records that were not reached.
+  const deleteProjectNotifications = async (deletion) => {
+    const { recipientKey, projectId } = validateProjectDeletion(deletion);
+    const ofProject = {
+      ConditionExpression: '#projectId = :projectId',
+      ExpressionAttributeNames: { '#projectId': 'projectId' },
+      ExpressionAttributeValues: { ':projectId': projectId },
+    };
+    let deleted = 0;
+    let ExclusiveStartKey;
+    do {
+      const page = await send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: '#recipientKey = :recipientKey',
+          FilterExpression: ofProject.ConditionExpression,
+          ProjectionExpression: '#notificationId',
+          ExpressionAttributeNames: {
+            ...ofProject.ExpressionAttributeNames,
+            '#recipientKey': NOTIFICATION_PARTITION_KEY,
+            '#notificationId': NOTIFICATION_SORT_KEY,
+          },
+          ExpressionAttributeValues: {
+            ...ofProject.ExpressionAttributeValues,
+            ':recipientKey': recipientKey,
+          },
+          ConsistentRead: true,
+          Limit: DELETION_PAGE_SIZE,
+          ExclusiveStartKey,
+        }),
+        'deleteProject',
+      );
+      const outcomes = await Promise.all(
+        page.Items.map(({ notificationId }) =>
+          send(
+            new DeleteCommand({
+              TableName: tableName,
+              Key: { recipientKey, notificationId },
+              ...ofProject,
+            }),
+            'deleteProject',
+          ),
+        ),
+      );
+      deleted += outcomes.filter(Boolean).length;
+      ExclusiveStartKey = page.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
+    return deleted;
+  };
+
   return {
     createNotification,
     putLatestNotification,
@@ -423,5 +501,6 @@ export const createNotificationStore = (options = {}) => {
     countUnreadNotifications,
     markNotificationRead,
     recordNotificationDelivery,
+    deleteProjectNotifications,
   };
 };

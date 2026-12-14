@@ -3,6 +3,13 @@ import { randomUUID } from 'node:crypto';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
 import { membershipStore } from '../../shared/space-membership.js';
+import { createNotificationStore } from '../../shared/notification-store.js';
+import { personalRecipientKey } from '../../shared/notification-store-record.js';
+import {
+  cleanup as cleanupNotificationTables,
+  createNotificationTable,
+  ddb as notificationDdb,
+} from '../../shared/test/helpers/notification-table.js';
 import { seedMembership } from '../../../test/seed-membership.js';
 
 const SSO_CONFIG = JSON.stringify({
@@ -44,6 +51,8 @@ beforeAll(async () => {
   const partition = randomUUID();
   vi.stubEnv('GREMLIN_PARTITION', partition);
   vi.stubEnv('AWS_PROFILE', undefined);
+  // The handler's own DynamoDB client reads the notification store.
+  vi.stubEnv('AWS_ENDPOINT_URL_DYNAMODB', process.env.DYNAMODB_LOCAL_ENDPOINT);
   ({ handler } = await import('../index.js'));
   conn = new gremlin.driver.DriverRemoteConnection(
     `ws://${process.env.NEPTUNE_ENDPOINT}:${process.env.GREMLIN_PORT}/gremlin`,
@@ -262,6 +271,87 @@ describe('space member API', () => {
     cleanup.sourceControl.mockRejectedValue(new Error('Unavailable'));
     expect((await request('DELETE', { userId: 'member' })).statusCode).toBe(500);
     expect((await membershipStore.get(projectId, 'member')).membershipRole).toBe('member');
+  });
+
+  describe('notification records of a removed member', () => {
+    let tableName;
+    let notifications;
+    let userId;
+    let recipientKey;
+    beforeAll(async () => {
+      tableName = await createNotificationTable();
+      notifications = createNotificationStore({ ddb: notificationDdb, tableName });
+    });
+    afterAll(cleanupNotificationTables);
+    beforeEach(async () => {
+      vi.stubEnv('NOTIFICATION_STORE_TABLE', tableName);
+      userId = `removed-${randomUUID()}`;
+      recipientKey = personalRecipientKey(userId);
+      await seedMembership(projectId, userId, 'member');
+    });
+    afterEach(() => vi.stubEnv('NOTIFICATION_STORE_TABLE', undefined));
+
+    // The records the discussions service stores for a member: a mention of
+    // one message, and the latest reply of a thread.
+    const mention = (spaceId, messageId, recipient = recipientKey) =>
+      notifications.createNotification({
+        recipientKey: recipient,
+        projectId: spaceId,
+        sourceEventId: `discussion.mention:disc-${spaceId}:${messageId}`,
+        eventType: 'discussion.mention',
+        display: { authorName: 'Ada', excerpt: 'A message of the space' },
+      });
+    const reply = (spaceId, messageId) =>
+      notifications.putLatestNotification({
+        recipientKey,
+        projectId: spaceId,
+        sourceEventId: `discussion.reply:disc-${spaceId}`,
+        eventType: 'discussion.reply',
+        display: { authorName: 'Ada', excerpt: 'A reply in the space' },
+        occurredAt: Date.now(),
+        occurrenceId: messageId,
+      });
+    const recordsOf = async (recipient = recipientKey) =>
+      (await notifications.listNotifications({ recipientKey: recipient, pageSize: 100 }))
+        .notifications;
+
+    it('deletes the records the member has of the space, and keeps those of another space', async () => {
+      const otherSpace = randomUUID();
+      await mention(projectId, 'dm-1');
+      await reply(projectId, 'dm-2');
+      const kept = [await mention(otherSpace, 'dm-1'), await reply(otherSpace, 'dm-2')].map(
+        ({ notification }) => notification,
+      );
+      const ofOwner = (await mention(projectId, 'dm-1', personalRecipientKey('owner')))
+        .notification;
+      // A record that is written while the membership is removed goes as well.
+      const { change } = membershipStore;
+      vi.spyOn(membershipStore, 'change').mockImplementation(async (input) => {
+        await mention(projectId, 'dm-3');
+        return change(input);
+      });
+
+      expect((await request('DELETE', { userId })).statusCode).toBe(204);
+
+      expect(await membershipStore.get(projectId, userId)).toBeNull();
+      expect(await recordsOf()).toEqual(expect.arrayContaining(kept));
+      expect(await recordsOf()).toHaveLength(kept.length);
+      expect(await notifications.getNotification(ofOwner)).toEqual(ofOwner);
+    });
+
+    it('retains membership when the records cannot be deleted, and deletes them when the removal is repeated', async () => {
+      await mention(projectId, 'dm-1');
+      vi.stubEnv('NOTIFICATION_STORE_TABLE', `missing-${randomUUID()}`);
+
+      expect((await request('DELETE', { userId })).statusCode).toBe(500);
+      expect((await membershipStore.get(projectId, userId)).membershipRole).toBe('member');
+      expect(await recordsOf()).toHaveLength(1);
+
+      vi.stubEnv('NOTIFICATION_STORE_TABLE', tableName);
+      expect((await request('DELETE', { userId })).statusCode).toBe(204);
+      expect(await membershipStore.get(projectId, userId)).toBeNull();
+      expect(await recordsOf()).toEqual([]);
+    });
   });
 
   it('denies membership administration to Members and to a nonmember platform admin', async () => {

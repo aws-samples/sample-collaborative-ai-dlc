@@ -48,8 +48,9 @@ const REQUIRED_TEXT_FIELDS = [
   ['sourceEventId', SOURCE_EVENT_ID_MAX_BYTES],
   ['eventType', 128],
 ];
+const PROJECT_ID_MAX_BYTES = 256;
 const OPTIONAL_ID_FIELDS = [
-  ['projectId', 256],
+  ['projectId', PROJECT_ID_MAX_BYTES],
   ['intentId', 256],
 ];
 // Flat maps of text. `target` holds the IDs a client needs to open what the
@@ -226,6 +227,19 @@ export const validateDisplayReplacement = (request) => {
     valid.occurrenceId = checkedText(occurrenceId, 'occurrenceId', OCCURRENCE_ID_MAX_BYTES);
   }
   return valid;
+};
+
+// The request that deletes the records of one recipient that belong to one
+// project: the recipient key and the project ID, as a create request has them.
+export const validateProjectDeletion = (request) => {
+  if (!isMap(request)) throw notificationValidationError('request', 'invalid_type');
+  const { recipientKey, projectId, ...unknown } = request;
+  if (Object.keys(unknown).length > 0)
+    throw notificationValidationError('request', 'unknown_field');
+  return {
+    recipientKey: checkedText(recipientKey, 'recipientKey', RECIPIENT_KEY_MAX_BYTES),
+    projectId: checkedText(projectId, 'projectId', PROJECT_ID_MAX_BYTES),
+  };
 };
 
 const lengthPrefixed = (text) => {

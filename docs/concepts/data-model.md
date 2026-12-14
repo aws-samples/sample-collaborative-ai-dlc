@@ -674,7 +674,7 @@ or user interface reads the store yet. The older `notifications` table
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `notification-store-record.js` | Record model: validation, recipient key, notification ID, expiry, and the key and index names of the table. No storage access. |
 | `notification-store-inputs.js` | Input checks of the listing and of the updates (page size, cursor, channel, delivery outcome). No storage access.              |
-| `notification-store.js`        | The eight operations below.                                                                                                    |
+| `notification-store.js`        | The nine operations below.                                                                                                     |
 
 The store is separate from the outbound event feed of `notification-events.js`:
 neither side imports the other. The store writes no log line; a caller that logs
@@ -701,33 +701,35 @@ out of reach.
 | `unread-by-created-at` | `unreadCreatedAt` | keys and `expiresAt` | the unread records of a recipient only        |
 
 Each operation is built for one caller of the notification architecture:
-producers create, the inbox lists, counts and marks read, and the delivery of
-notifications to channels records its outcomes.
+producers create, the inbox lists, counts and marks read, the delivery of
+notifications to channels records its outcomes, and the removal of a member
+from a space deletes the records that member has of the space.
 
-| Operation                                                                        | Requests                                           | For       |
-| -------------------------------------------------------------------------------- | -------------------------------------------------- | --------- |
-| `createNotification(request)`                                                    | one conditional write; a replay adds one read      | producers |
-| `putLatestNotification(request)`                                                 | one conditional write; a refused one adds one read | producers |
-| `replaceNotificationDisplay(replacement)`                                        | one conditional write                              | producers |
-| `getNotification({ recipientKey, notificationId })`                              | one read                                           | all       |
-| `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                       | inbox     |
-| `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                | inbox     |
-| `markNotificationRead({ recipientKey, notificationId })`                         | one conditional write; a refused one adds one read | inbox     |
-| `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })` | one conditional write                              | delivery  |
+| Operation                                                                        | Requests                                                                                     | For        |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
+| `createNotification(request)`                                                    | one conditional write; a replay adds one read                                                | producers  |
+| `putLatestNotification(request)`                                                 | one conditional write; a refused one adds one read                                           | producers  |
+| `replaceNotificationDisplay(replacement)`                                        | one conditional write                                                                        | producers  |
+| `getNotification({ recipientKey, notificationId })`                              | one read                                                                                     | all        |
+| `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                                                                 | inbox      |
+| `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                                                          | inbox      |
+| `markNotificationRead({ recipientKey, notificationId })`                         | one conditional write; a refused one adds one read                                           | inbox      |
+| `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })` | one conditional write                                                                        | delivery   |
+| `deleteProjectNotifications({ recipientKey, projectId })`                        | one query per 100 records of the recipient; one conditional delete per record of the project | membership |
 
-Nothing scans and nothing deletes. Every read is strongly consistent, so a
-listing or a count that follows a write shows it.
+Nothing scans, and only `deleteProjectNotifications` deletes. Every read is
+strongly consistent, so a listing or a count that follows a write shows it.
 
 The table has a stream that carries the new content of every changed item
 (`NEW_IMAGE`); it has no consumer yet. A consumer that delivers new
 notifications to their channels acts on `INSERT` records only. A read update and
-a delivery update arrive as `MODIFY`, and a deletion by time to live as
-`REMOVE`. A record that `putLatestNotification` replaces also arrives as
-`MODIFY`: its new image has another `occurrenceId` than the old one, no `readAt`
-and an empty `delivery`. A consumer that must deliver each newer occurrence has
-to act on those records as well. A display replacement arrives as `MODIFY` too
-and is no new occurrence: its new image has `displayReplacedAt`, which a record
-that a newer occurrence replaced never has.
+a delivery update arrive as `MODIFY`, and a deletion, by time to live or by
+`deleteProjectNotifications`, as `REMOVE`. A record that `putLatestNotification`
+replaces also arrives as `MODIFY`: its new image has another `occurrenceId` than
+the old one, no `readAt` and an empty `delivery`. A consumer that must deliver
+each newer occurrence has to act on those records as well. A display replacement
+arrives as `MODIFY` too and is no new occurrence: its new image has
+`displayReplacedAt`, which a record that a newer occurrence replaced never has.
 
 | Attribute                        | Meaning                                                                                                                                               |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -928,7 +930,8 @@ updated, also while the item is still stored.
 The store writes `ttl`, and time to live is enabled on the table for the
 attribute `ttl`. DynamoDB deletes an item some time after its `ttl` has passed,
 not at that instant; until then reads hide the expired record. The store itself
-deletes nothing.
+deletes a record in one case only: see
+[Records of a removed member](#records-of-a-removed-member).
 
 ### Records of a deleted user
 
@@ -938,6 +941,37 @@ of a user that is gone from the directory reads or writes the notification
 store table. Such records can hold names and excerpts in their display content.
 They stay under the personal recipient key of that user and remain stored at
 most 90 days after their creation plus the delay of time-to-live deletion.
+
+### Records of a removed member
+
+A member who is removed from a space keeps no notification record of that
+space, and so no excerpt of its messages. The members route
+(`DELETE /projects/{projectId}/members/{userId}`, `lambda/users`) calls
+`deleteProjectNotifications({ recipientKey, projectId })` for the personal
+recipient key of the member: it reads the records of that recipient, 100 per
+query, and deletes those whose `projectId` is the space, read or not, expired
+or not. The records the person has of other spaces, and records without a
+project, stay.
+
+`removeSpaceMember` (`lambda/shared/remove-space-member.js`) deletes the records
+twice:
+
+- before the membership is removed. A failed deletion fails the request and
+  leaves the member in the space, so the removal can be repeated. When the
+  removal of the membership itself is then refused, the member stays and has
+  lost these records.
+- once more after the membership is removed, which takes the records that were
+  written for the member in between. A failure here fails the request with the
+  member already removed; what is left is at most what was written in between.
+
+A record that is being written at that moment can stay until it expires: its
+writer read the members before the removal and stores the record after the
+second deletion. The writer reads the members again for every message, so no
+later message gives the person a record.
+
+Nothing else deletes records. The deletion of a space leaves the records of
+its members to expire, as the deletion of a user does. Without
+`NOTIFICATION_STORE_TABLE` the route deletes nothing.
 
 ### Discussion notification records
 
@@ -985,9 +1019,12 @@ purged. The redact request changes the records right after the message, for at
 most 5 seconds, and answers as before whatever happens to them. It leaves the
 marker: the recovery pass changes the records once more and deletes it. That
 second run reaches a record that was being written during the first one, and
-every record the request could not change. The reply record of a person who was
-not mentioned and has left the space since is not reached; it keeps the excerpt
-until it expires.
+every record the request could not change. A member who was removed from the
+space has no record of it any more (see
+[Records of a removed member](#records-of-a-removed-member)). The redaction
+reaches the mention record of a person who is no longer a member, a deleted
+user for example, and not the reply record of such a person: that one keeps the
+excerpt until it expires.
 
 **Durability.** Before a message is written, the service puts a marker in the
 discussion locks table (`lockId = notify:<discussionId>:<messageId>`, no
@@ -1026,11 +1063,17 @@ service holds message text, an excerpt or a name. Without
 
 ### Permissions
 
-The discussions function is the only Lambda with the table name
-(`NOTIFICATION_STORE_TABLE`) and a permission on the table: `dynamodb:PutItem`
-and `dynamodb:GetItem`, for create and put latest, and `dynamodb:UpdateItem`,
-for the display replacement of a redacted message. It cannot delete, query or
-scan the store. A further caller needs:
+Two Lambdas have the table name (`NOTIFICATION_STORE_TABLE`) and a permission
+on the table:
+
+- The discussions function has `dynamodb:PutItem` and `dynamodb:GetItem`, for
+  create and put latest, and `dynamodb:UpdateItem`, for the display replacement
+  of a redacted message. It cannot delete, query or scan the store.
+- The users function has `dynamodb:Query` and `dynamodb:DeleteItem`, for the
+  records of a removed member. It cannot write a record, and reaches neither
+  the indexes nor the stream.
+
+A further caller needs:
 
 | Operation          | Actions                                                          |
 | ------------------ | ---------------------------------------------------------------- |
@@ -1040,3 +1083,4 @@ scan the store. A further caller needs:
 | list, count unread | `dynamodb:Query` on the indexes of the table (`<table>/index/*`) |
 | mark read          | `dynamodb:UpdateItem`, `dynamodb:GetItem` on the table           |
 | record delivery    | `dynamodb:UpdateItem` on the table                               |
+| delete project     | `dynamodb:Query`, `dynamodb:DeleteItem` on the table             |

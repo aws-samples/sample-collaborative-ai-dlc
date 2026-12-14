@@ -215,3 +215,25 @@ run "discussion_notification_records_and_recovery" {
     error_message = "A recovery pass that stops completing must raise an alarm, also when nothing is logged at all."
   }
 }
+
+run "removed_member_notification_records" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  plan_options { target = [aws_iam_role_policy.users] }
+  assert {
+    condition = join(",", sort(flatten([
+      for statement in jsondecode(aws_iam_role_policy.users.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.notification_store_table_arn)
+    ]))) == "dynamodb:DeleteItem,dynamodb:Query"
+    error_message = "The users function may only read the notification records of a removed member and delete them: no write and no scan of the notification store."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.users.policy).Statement : alltrue([
+        for resource in flatten([statement.Resource]) :
+        resource == var.notification_store_table_arn || !startswith(resource, var.notification_store_table_arn)
+      ])
+    ])
+    error_message = "The users function must not reach the indexes or the stream of the notification store."
+  }
+}

@@ -203,6 +203,15 @@ resource "aws_iam_role_policy" "users" {
         Action   = ["dynamodb:Query", "dynamodb:UpdateItem"]
         Resource = [var.source_control_bindings_table_arn]
       },
+      {
+        # A member who is removed from a space keeps no notification record of
+        # it: the members route reads the records of that member and deletes
+        # those of the space. Nothing else of the notification store is open to
+        # this function.
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:DeleteItem"]
+        Resource = var.notification_store_table_arn
+      },
     ]
   })
 }
@@ -1794,6 +1803,7 @@ locals {
     AUDIT_TABLE                   = var.audit_table_name
     NEPTUNE_ENDPOINT              = var.neptune_endpoint
     SOURCE_CONTROL_BINDINGS_TABLE = var.source_control_bindings_table_name
+    NOTIFICATION_STORE_TABLE      = var.notification_store_table_name
     ENVIRONMENT                   = var.environment
     CORS_ALLOWED_ORIGINS          = var.cors_allowed_origins
     SSO_ROLE_CONFIG               = var.sso_role_config

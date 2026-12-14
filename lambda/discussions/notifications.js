@@ -32,6 +32,10 @@
 // marker: the recovery pass does it once more and clears the marker. The
 // second run reaches a record that was being written during the first one.
 //
+// Removal. The records a member has of a space are deleted when the member is
+// removed from it. The members route does that, not this module
+// (lambda/shared/remove-space-member.js).
+//
 // No log line of this module holds message text, an excerpt or a name.
 
 import { randomUUID } from 'node:crypto';
@@ -214,7 +218,8 @@ const recordMessageNotifications = async (ids, { projectId, discussion, deadline
     kind: mentions.has(userId) ? 'mention' : 'reply',
   }));
   if (redaction) {
-    // A mention record stays with a person who has left the space since.
+    // A mention record can be with a person who is no longer a member of the
+    // space: the records of a deleted user stay until they expire.
     const left = message.mentions.filter(
       (userId) => userId !== authorId && !members.includes(userId),
     );

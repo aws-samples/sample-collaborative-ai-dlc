@@ -1197,7 +1197,8 @@ describe('records of a message that is redacted', () => {
     const before = { mention: (await mentionsOf(member))[0], reply: await replyOf(viewer) };
     expect(before.mention.display.excerpt).toContain(SECRET);
     expect(before.mention.readAt).toBeTypeOf('number');
-    // The mentioned member leaves the space: the mention record stays.
+    // The mentioned member is no longer in the space and still has the mention
+    // record, as a deleted user has.
     await removeMembership(space.projectId, member);
 
     expect((await redact(space, discussionId, 'dm-redacted')).statusCode).toBe(200);
