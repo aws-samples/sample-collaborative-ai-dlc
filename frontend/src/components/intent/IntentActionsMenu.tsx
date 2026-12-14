@@ -248,6 +248,7 @@ export function hasIntentRunActions(props: IntentRunActionItemsProps): boolean {
 export interface IntentActionsMenuProps {
   intent: CancelSubject & Pick<Intent, 'title'>;
   onConfiguration?: () => void;
+  /** Not rendered for a native intent, and neither are `onExport` and `onNewVersion`. */
   onReshape?: () => void;
   /** When set, "Reshape remaining stages" is shown disabled with this reason. */
   reshapeDisabledReason?: string;
@@ -300,24 +301,41 @@ function confirmationCopy(
   };
 }
 
-export function IntentActionsMenu({
+/** The items that act on the stage plan of a platform intent, as the caller passes them. */
+type PlatformOnlyActions = Pick<IntentActionsMenuProps, 'onReshape' | 'onExport' | 'onNewVersion'>;
+
+/**
+ * "Reshape remaining stages", "Download workspace" and "Rerun intent with
+ * another AI-DLC version" need the stage plan and the release of a platform
+ * intent. A native intent has neither, and the API refuses a reshape and an
+ * export of it: its menu leaves the three out, whatever the caller passes.
+ */
+function platformOnlyActions({
   intent,
-  onConfiguration,
   onReshape,
-  reshapeDisabledReason,
   onExport,
-  exportDisabledReason,
-  onAudit,
   onNewVersion,
-  onCancel,
-  onDelete,
-  onStartOver,
-  startOverDisabledReason,
-  metrics,
-  extraItems,
-  align = 'end',
-  className,
-}: IntentActionsMenuProps) {
+}: Pick<IntentActionsMenuProps, 'intent'> & PlatformOnlyActions): PlatformOnlyActions {
+  return isNativeIntent(intent) ? {} : { onReshape, onExport, onNewVersion };
+}
+
+export function IntentActionsMenu(props: IntentActionsMenuProps) {
+  const {
+    intent,
+    onConfiguration,
+    reshapeDisabledReason,
+    exportDisabledReason,
+    onAudit,
+    onCancel,
+    onDelete,
+    onStartOver,
+    startOverDisabledReason,
+    metrics,
+    extraItems,
+    align = 'end',
+    className,
+  } = props;
+  const { onReshape, onExport, onNewVersion } = platformOnlyActions(props);
   const [confirming, setConfirming] = React.useState<Confirmation | null>(null);
   const [busy, setBusy] = React.useState(false);
   const triggerRef = React.useRef<HTMLButtonElement>(null);

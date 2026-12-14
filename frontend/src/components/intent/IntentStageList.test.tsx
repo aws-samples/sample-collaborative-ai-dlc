@@ -244,6 +244,53 @@ describe('IntentStageList', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('service unavailable');
   });
 
+  // A retry of a stage and a restart from it are actions of the stage engine.
+  // A native intent has none, and the API refuses the rewind: a stage row of
+  // it offers neither, also when it counts as planned and has failed.
+  describe('retry and restart of a failed stage', () => {
+    // The statuses of an intent in which a failed stage of a platform intent offers them.
+    const STATUSES = ['FAILED', 'WAITING', 'SUCCEEDED', 'CANCELLED'] as const;
+    const stageButton = () => screen.getByRole('button', { name: /^Build Stage/ });
+
+    it.each(STATUSES)(
+      'are offered for a planned stage that failed, on a %s platform intent',
+      async (status) => {
+        g.intentStageRows = [row('FAILED')];
+        g.intentStageDetail = { intent: { status, currentStage: null }, metrics: [] };
+        render(<IntentStageList />);
+
+        // The failed stage is open by default: its detail holds the two actions.
+        expect(stageButton()).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByRole('button', { name: 'Retry stage' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Restart from this stage' })).toBeInTheDocument();
+
+        await userEvent.click(stageButton());
+        expect(screen.getByRole('button', { name: 'Retry stage Build Stage' })).toBeInTheDocument();
+      },
+    );
+
+    it.each(STATUSES)(
+      'are not offered for the same stage on a %s native intent, open or folded',
+      async (status) => {
+        g.intentStageRows = [row('FAILED')];
+        g.intentStageDetail = {
+          intent: { status, engine: 'native', currentStage: null },
+          metrics: [],
+        };
+        render(<IntentStageList />);
+
+        expect(stageButton()).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.queryByRole('button', { name: /^Retry stage/ })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Restart from this stage' })).toBeNull();
+
+        await userEvent.click(stageButton());
+        expect(stageButton()).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByRole('button', { name: /^Retry stage/ })).toBeNull();
+        expect(mocks.rewindIntent).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('reserves the phase ping for a running stage', () => {
     g.intentStageRows = [row('RUNNING')];
 

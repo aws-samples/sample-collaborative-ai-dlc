@@ -411,8 +411,6 @@ describe('Start over of a native intent', () => {
     await openMenu();
     expect(menuItemNames()).toEqual([
       'Intent configuration',
-      'Reshape remaining stages',
-      'Download workspace',
       'Audit',
       'Start over',
       'Close failed run',
@@ -424,13 +422,13 @@ describe('Start over of a native intent', () => {
   it('is offered for a cancelled native intent, where nothing is left to cancel', async () => {
     renderNative('CANCELLED');
     await openMenu();
-    expect(menuItemNames().slice(3)).toEqual(['Audit', 'Start over', 'Delete intent']);
+    expect(menuItemNames().slice(1)).toEqual(['Audit', 'Start over', 'Delete intent']);
   });
 
   it('is the one item below the line for a member who may neither cancel nor delete', async () => {
     renderNative('CANCELLED', { onCancel: undefined, onDelete: undefined });
     await openMenu();
-    expect(menuItemNames().slice(3)).toEqual(['Audit', 'Start over']);
+    expect(menuItemNames().slice(1)).toEqual(['Audit', 'Start over']);
     expect(screen.getAllByRole('separator')).toHaveLength(1);
   });
 
@@ -454,7 +452,7 @@ describe('Start over of a native intent', () => {
     renderMenu({ intent: native('FAILED') });
     await openMenu();
     expect(screen.queryByRole('menuitem', { name: /Start over/ })).toBeNull();
-    expect(menuItemNames().slice(3)).toEqual(['Audit', 'Close failed run', 'Delete intent']);
+    expect(menuItemNames().slice(1)).toEqual(['Audit', 'Close failed run', 'Delete intent']);
   });
 
   it('asks in a destructive AlertDialog that says what is lost, and "Keep workspace" sends nothing', async () => {
@@ -600,5 +598,119 @@ describe('Start over of a native intent', () => {
     await waitFor(() => expect(handlers.onDelete).toHaveBeenCalledTimes(1));
     expect(handlers.onCancel).not.toHaveBeenCalled();
     expect(onStartOver).not.toHaveBeenCalled();
+  });
+});
+
+// "Reshape remaining stages", "Download workspace" and "Rerun intent with
+// another AI-DLC version" act on the stage plan of a platform intent. The menu
+// leaves them out for a native intent, whatever its caller passes: the cases
+// below pass every handler, and neither reason that would disable an item.
+describe('What only a platform intent has in its menu', () => {
+  const PLATFORM_ONLY = [
+    'Reshape remaining stages',
+    'Download workspace',
+    'Rerun intent with another AI-DLC version',
+  ];
+  // The items that end or discard something, by the status of the intent.
+  const NATIVE_RUN_ITEMS: [IntentStatus, string[]][] = [
+    ['DRAFT', ['Delete intent']],
+    ['CREATED', ['Cancel run', 'Delete intent']],
+    ['RUNNING', ['Cancel run']],
+    ['WAITING', ['Cancel run', 'Delete intent']],
+    ['SUCCEEDED', ['Delete intent']],
+    ['FAILED', ['Start over', 'Close failed run', 'Delete intent']],
+    ['CANCELLED', ['Start over', 'Delete intent']],
+  ];
+  const PLATFORM_RUN_ITEMS: [IntentStatus, string[]][] = [
+    ['DRAFT', ['Delete intent']],
+    ['CREATED', ['Cancel run', 'Delete intent']],
+    ['RUNNING', ['Cancel runThe engine still reports this run as running.']],
+    ['WAITING', ['Cancel run', 'Delete intent']],
+    ['SUCCEEDED', ['Delete intent']],
+    ['FAILED', ['Close failed run', 'Delete intent']],
+    ['CANCELLED', ['Delete intent']],
+  ];
+  const everyHandler = () => ({ onNewVersion: vi.fn(), onStartOver: vi.fn() });
+
+  it.each(NATIVE_RUN_ITEMS)(
+    'leaves the three out for a %s native intent, and keeps every other item in its place',
+    async (status, runItems) => {
+      renderMenu({
+        intent: { status, engine: 'native', title: 'Health endpoint' },
+        ...everyHandler(),
+      });
+      await openMenu();
+      expect(menuItemNames()).toEqual(['Intent configuration', 'Audit', ...runItems]);
+      // One line, between the items that open something and those that end something.
+      expect(screen.getAllByRole('separator')).toHaveLength(1);
+    },
+  );
+
+  it.each(PLATFORM_RUN_ITEMS)(
+    'keeps the three, in their places, for a %s platform intent',
+    async (status, runItems) => {
+      renderMenu({ intent: { status, title: 'Cart quantity stepper' }, ...everyHandler() });
+      await openMenu();
+      expect(menuItemNames()).toEqual([
+        'Intent configuration',
+        'Reshape remaining stages',
+        'Download workspace',
+        'Audit',
+        'Rerun intent with another AI-DLC version',
+        ...runItems,
+      ]);
+      expect(screen.getAllByRole('separator')).toHaveLength(1);
+    },
+  );
+
+  it('leaves them out for a native intent also when the caller would show them disabled', async () => {
+    renderMenu({
+      intent: { status: 'RUNNING', engine: 'native', title: 'Health endpoint' },
+      ...everyHandler(),
+      reshapeDisabledReason: 'Only while the run is waiting or has failed',
+      exportDisabledReason: 'Preparing workspace…',
+    });
+    await openMenu();
+    for (const name of PLATFORM_ONLY) {
+      expect(screen.queryByRole('menuitem', { name: new RegExp(`^${name}`) })).toBeNull();
+    }
+    expect(screen.queryByText('Only while the run is waiting or has failed')).toBeNull();
+    expect(screen.queryByText('Preparing workspace…')).toBeNull();
+  });
+
+  // The line stands between two groups of items. With the three gone, a menu
+  // that holds nothing else above the line has no line.
+  it('draws no line above "Start over" when a native intent is given these three and nothing else above it', async () => {
+    render(
+      <IntentActionsMenu
+        intent={{ status: 'CANCELLED', engine: 'native', title: 'Health endpoint' }}
+        onReshape={vi.fn()}
+        onExport={vi.fn()}
+        onNewVersion={vi.fn()}
+        onStartOver={vi.fn()}
+      />,
+    );
+    await openMenu();
+    expect(menuItemNames()).toEqual(['Start over']);
+    expect(screen.queryByRole('separator')).toBeNull();
+  });
+
+  it('renders no menu for a native intent that is given these three alone, and the menu of a platform intent', async () => {
+    const only = { onReshape: vi.fn(), onExport: vi.fn(), onNewVersion: vi.fn() };
+    const native = render(
+      <IntentActionsMenu
+        intent={{ status: 'SUCCEEDED', engine: 'native', title: 'Health endpoint' }}
+        {...only}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Intent actions' })).toBeNull();
+    native.unmount();
+
+    render(<IntentActionsMenu intent={{ status: 'SUCCEEDED', title: 'Cart' }} {...only} />);
+    await openMenu();
+    expect(menuItemNames()).toEqual(PLATFORM_ONLY);
+    expect(screen.queryByRole('separator')).toBeNull();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Download workspace' }));
+    expect(only.onExport).toHaveBeenCalledTimes(1);
   });
 });
