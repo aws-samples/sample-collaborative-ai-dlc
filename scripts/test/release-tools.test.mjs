@@ -2759,18 +2759,154 @@ for (const command of ['node', 'npm']) {
   });
 }
 
-test('installer rejects Terraform older than 1.4 during preflight', () => {
+test('installer rejects Terraform without S3 native locking during preflight', () => {
   const repository = createReleaseRepository();
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-old-terraform-'));
   const env = mockedCommandEnv(dir, repository);
   const installed = run('bash', [installer, 'install', '--version', '2.0.0'], {
-    env: { ...env, AIDLC_FAKE_TERRAFORM_VERSION: '1.3.9' },
+    env: { ...env, AIDLC_FAKE_TERRAFORM_VERSION: '1.10.5' },
   });
 
   assert.equal(installed.status, 1);
-  assert.match(installed.stderr, /Terraform 1\.4 or later is required; found 1\.3\.9/);
+  assert.match(
+    installed.stderr,
+    /Terraform 1\.11 or later is required \(the S3 state backend uses use_lockfile\); found 1\.10\.5/,
+  );
   assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), false);
 });
+
+test('installer accepts the minimum Terraform version', () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-minimum-terraform-'));
+  const env = mockedCommandEnv(dir, repository);
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], {
+    env: { ...env, AIDLC_FAKE_TERRAFORM_VERSION: '1.11.0' },
+  });
+
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.doesNotMatch(installed.stderr, /or later is required/);
+  assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), true);
+});
+
+test('managed destroy checks the Terraform version before asking for confirmation', () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-destroy-old-terraform-'));
+  const env = mockedCommandEnv(dir, repository);
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+
+  // No --yes and no terminal: without the version check first, the destroy
+  // would stop at the confirmation instead.
+  const destroyed = run('bash', [installer, 'destroy'], {
+    env: { ...env, AIDLC_FAKE_TERRAFORM_VERSION: '1.10.5' },
+  });
+  assert.equal(destroyed.status, 1);
+  assert.match(destroyed.stderr, /Terraform 1\.11 or later is required .*; found 1\.10\.5/);
+  assert.doesNotMatch(destroyed.stderr, /interactive terminal/);
+  assert.doesNotMatch(destroyed.stdout, /WARNING: This permanently destroys/);
+  assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), true);
+});
+
+test('the Terraform minimum version matches the configuration, docs and CI pins', () => {
+  const declared = /^TERRAFORM_MINIMUM_VERSION="(\d+)\.(\d+)\.0"$/m.exec(
+    readFileSync(installer, 'utf8'),
+  );
+  assert.ok(declared, 'install.sh must declare TERRAFORM_MINIMUM_VERSION="<major>.<minor>.0"');
+  const [, major, minor] = declared;
+  const minimum = `${major}.${minor}`;
+  // Every tracked Terraform file that declares required_version, so a new
+  // module or fixture cannot keep an older minimum.
+  const declaring = execFileSync('git', ['ls-files', '-z', '--', '*.tf'], {
+    cwd: root,
+    encoding: 'utf8',
+  })
+    .split('\0')
+    .filter((file) => file && /required_version/.test(readFileSync(join(root, file), 'utf8')));
+  for (const file of [
+    'terraform/main.tf',
+    'terraform/modules/domain/versions.tf',
+    'terraform/modules/security/waf/versions.tf',
+  ]) {
+    assert.ok(declaring.includes(file), `${file} must declare required_version`);
+  }
+  for (const file of declaring) {
+    const constraints = [
+      ...readFileSync(join(root, file), 'utf8').matchAll(/^\s*required_version\s*=\s*(.*)$/gm),
+    ].map((match) => match[1].trim());
+    assert.deepEqual(
+      constraints,
+      constraints.map(() => `">= ${minimum}"`),
+      file,
+    );
+  }
+  assert.match(
+    readFileSync(join(root, 'README.md'), 'utf8'),
+    new RegExp(`\\| Terraform \\| ${major}\\.${minor}\\+ `),
+  );
+  const prerequisites = readFileSync(join(root, 'docs/getting-started/prerequisites.md'), 'utf8');
+  assert.match(
+    prerequisites,
+    new RegExp(`\\| ${major}\\.${minor} or later +\\| Infrastructure provisioning`),
+  );
+  assert.match(prerequisites, new RegExp(`# Expected output: v${major}\\.${minor} or later`));
+
+  // The reader accepts any YAML quoting and reports a pin it cannot read.
+  assert.deepEqual(
+    terraformVersionPins(
+      [
+        'a:',
+        "  - with: { terraform_version: '1.15.0' }",
+        '  - with: { terraform_version: "1.12.1" }',
+        '  - with: { terraform_version: 1.11.0 }',
+        '  - with: { terraform_version: ~1.15 }',
+      ].join('\n'),
+    ),
+    [[1, 15], [1, 12], [1, 11], '~1.15'],
+  );
+
+  const workflows = join(root, '.github/workflows');
+  const pins = readdirSync(workflows)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .flatMap((name) =>
+      terraformVersionPins(readFileSync(join(workflows, name), 'utf8')).map((version) => ({
+        name,
+        version,
+      })),
+    );
+  assert.ok(pins.length > 0, 'expected CI to pin a Terraform version');
+  for (const { name, version } of pins) {
+    assert.ok(
+      Array.isArray(version),
+      `${name} pins Terraform '${version}'; pin an exact <major>.<minor>.<patch> version`,
+    );
+    assert.ok(
+      version[0] > Number(major) || (version[0] === Number(major) && version[1] >= Number(minor)),
+      `${name} pins Terraform ${version.join('.')}, below the minimum ${minimum}`,
+    );
+  }
+});
+
+// Every terraform_version value in a workflow file, as [major, minor], or as
+// the raw value when it is not an exact <major>.<minor>.<patch> version.
+function terraformVersionPins(text) {
+  const pins = [];
+  const visit = (node) => {
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+    } else if (node && typeof node === 'object') {
+      for (const [key, value] of Object.entries(node)) {
+        if (key === 'terraform_version') {
+          const exact = /^(\d+)\.(\d+)\.\d+$/.exec(String(value));
+          pins.push(exact ? [Number(exact[1]), Number(exact[2])] : String(value));
+        } else {
+          visit(value);
+        }
+      }
+    }
+  };
+  visit(yaml.load(text));
+  return pins;
+}
 
 test('installer creates permanent administrators with v1 and v2 roles', () => {
   const repository = createReleaseRepository();
