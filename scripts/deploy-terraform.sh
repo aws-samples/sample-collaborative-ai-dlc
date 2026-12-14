@@ -5,6 +5,11 @@ set -euo pipefail
 # result and return immediately instead of opening it in `less` (which would
 # otherwise wait for the user to press `q`).
 export AWS_PAGER=""
+# Terraform then leaves out the advice it gives a person at a prompt: init's
+# "You may now begin working with Terraform" paragraphs and plan's "run
+# terraform apply" hint, which do not apply inside this script. Warnings and
+# errors are unchanged. CI sets it too.
+export TF_IN_AUTOMATION=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEPLOY_ARGS=("$@")
@@ -436,7 +441,8 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
         mkdir -p .terraform/no-tests
         TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)
     fi
-    terraform init -lockfile=readonly -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE"
+    terraform init -lockfile=readonly -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" |
+        tf_summarize_init
     mask_deployed_outputs_in_ci
 
     mkdir -p "$(dirname "$PLAN_FILE")"

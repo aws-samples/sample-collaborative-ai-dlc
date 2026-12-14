@@ -208,6 +208,60 @@ test('tf_hide_apply_outputs keeps a plain-text apply without an output list', ()
   assert.equal(result.stdout, plain);
 });
 
+// What `terraform init` prints to a pipe, coloured, with the plugin cache.
+const initLines = [
+  `${esc}[0m${esc}[1mInitializing modules...${esc}[0m`,
+  '- api in modules/api',
+  'Downloading registry.terraform.io/terraform-aws-modules/lambda/aws 8.13.4 for api.handler...',
+  '- api.handler in .terraform/modules/api.handler',
+  '- test.tests.lambda-packaging.initial_build in tests/fixtures/lambda-packaging',
+  '',
+  `${esc}[0m${esc}[1mInitializing provider plugins...${esc}[0m`,
+  '- terraform.io/builtin/terraform is built in to Terraform',
+  '- Reusing previous version of hashicorp/aws from the dependency lock file',
+  '- Reusing previous version of hashicorp/null from the dependency lock file',
+  '- Using hashicorp/aws v6.56.0 from the shared cache directory',
+  '- Using hashicorp/null v3.3.0 from the shared cache directory',
+  `${esc}[33m╷${esc}[0m`,
+  `${esc}[33m│${esc}[0m ${esc}[1m${esc}[33mWarning: ${esc}[0m${esc}[1mIncomplete lock file information for providers${esc}[0m`,
+  `${esc}[33m╵${esc}[0m`,
+  `${esc}[0m${esc}[1m${esc}[32mTerraform has been successfully initialized!${esc}[0m`,
+];
+const summarizeInit = (input) =>
+  spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_summarize_init'], {
+    encoding: 'utf8',
+    env: { ...process.env, LIB: lib },
+    input,
+  });
+
+test('tf_summarize_init replaces the module and provider lines with counts', () => {
+  const result = summarizeInit(`${initLines.join('\n')}\n`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    `${[
+      initLines[0],
+      'Installed 3 modules (1 downloaded).',
+      '',
+      initLines[6],
+      initLines[7],
+      'Using 2 providers from the shared cache directory.',
+      ...initLines.slice(12),
+    ].join('\n')}\n`,
+  );
+});
+
+test('tf_summarize_init keeps the provider installs of a run without the cache', () => {
+  // A first run, or CI without the cache, shows each provider it downloads.
+  const input = [
+    '- Finding hashicorp/aws versions matching "~> 6.0"...',
+    '- Installing hashicorp/aws v6.56.0...',
+    '- Installed hashicorp/aws v6.56.0 (signed by HashiCorp)',
+    '',
+  ].join('\n');
+  assert.equal(summarizeInit(input).stdout, input);
+});
+
 // What `terraform plan` prints to a pipe: the refresh lines first, coloured.
 const refreshLines = [
   `${esc}[0m${esc}[1mmodule.api.aws_lambda_function.this[0]: Refreshing state... [id=api-handler]${esc}[0m`,
@@ -275,9 +329,11 @@ test('tf_hide_plan_refresh prints nothing extra for a plan without refresh lines
 // Terraform itself exits. A fake Terraform in the same group ignores the
 // signal, as Terraform does while it shuts down, and prints its last line
 // only after the signal.
-for (const [filterName, signalName] of ['tf_hide_apply_outputs', 'tf_hide_plan_refresh'].flatMap(
-  (name) => ['SIGINT', 'SIGTERM'].map((sig) => [name, sig]),
-)) {
+for (const [filterName, signalName] of [
+  'tf_hide_apply_outputs',
+  'tf_hide_plan_refresh',
+  'tf_summarize_init',
+].flatMap((name) => ['SIGINT', 'SIGTERM'].map((sig) => [name, sig]))) {
   test(`${filterName} outlives a ${signalName} to its process group`, async (t) => {
     const script = [
       'source "$LIB"',

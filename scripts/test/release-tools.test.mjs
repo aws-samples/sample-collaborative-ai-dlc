@@ -2260,6 +2260,7 @@ test('standalone destroy initializes its backend before loading production from 
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
   cpSync(destroyTerraform, fixtureDestroy);
+  cpSync(terraformOutputsLib, join(scripts, 'lib/terraform-outputs.sh'));
   cpSync(join(root, 'terraform/variables.tf'), join(terraformDir, 'variables.tf'));
   writeFileSync(join(terraformDir, 'backend.tf'), 'terraform {\n  backend "local" {}\n}\n');
   writeFileSync(join(terraformDir, 'production.auto.tfvars'), 'environment = "prod"\n');
@@ -2313,6 +2314,7 @@ test('standalone destroy normalizes command-specific Terraform variable inputs',
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
   cpSync(destroyTerraform, fixtureDestroy);
+  cpSync(terraformOutputsLib, join(scripts, 'lib/terraform-outputs.sh'));
   cpSync(inspector, join(scripts, 'inspect-terraform-plan.mjs'));
   writeFileSync(
     fixtureDestroy,

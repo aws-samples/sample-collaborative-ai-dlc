@@ -119,6 +119,36 @@ tf_hide_apply_outputs() (
     '
 )
 
+# terraform init ... | tf_summarize_init
+# init prints one line per module it installs, over 300 on a deployed stack,
+# and one or two per provider it reuses from the lock file and the shared
+# plugin cache. This replaces each run of those lines with one count and
+# passes every other line (backend, warnings, errors, the success line)
+# through as it arrives.
+# It ignores Ctrl-C and SIGTERM for the reason given at tf_hide_apply_outputs.
+tf_summarize_init() (
+    trap '' INT TERM
+    exec awk '
+      BEGIN { esc = sprintf("%c", 27) }
+      function report() {
+        if (modules) printf "Installed %d modules (%d downloaded).\n", modules, downloads
+        if (providers) printf "Using %d providers from the shared cache directory.\n", providers
+        modules = downloads = providers = 0
+      }
+      {
+        line = $0
+        gsub(esc "\\[[0-9;]*m", "", line)
+        sub(/[ \r]+$/, "", line)
+      }
+      line ~ /^- [^ ]+ in [^ ]+$/ { modules++; next }
+      line ~ /^Downloading [^ ]+ [^ ]+ for [^ ]+\.\.\.$/ { downloads++; next }
+      line ~ /^- Reusing previous version of [^ ]+ from the dependency lock file$/ { next }
+      line ~ /^- Using [^ ]+ v[^ ]+ from the shared cache directory$/ { providers++; next }
+      { report(); print; fflush() }
+      END { report() }
+    '
+)
+
 # terraform plan ... | tf_hide_plan_refresh
 # Before the planned changes, Terraform prints one line per resource it
 # refreshes and per data source it reads, with the resource ID: about 2,500
