@@ -554,15 +554,12 @@ the same executable.
 ### Follow publisher releases
 
 A tool family can follow its publisher's releases, so new minor and patch
-releases are drafted and built without adding each version by hand. Turn it on
-for the deployment once:
-
-```hcl
-enable_managed_tool_releases = true
-```
-
-This adds a **Release feed** panel to each tool family and an hourly check.
-Set up a feed in the panel; it takes effect without a deployment.
+releases are drafted and built without adding each version by hand. Set up a
+feed in the family's **Release feed** panel. **Follow releases** is the
+family's on/off switch: while it is on the panel shows **Following** and the
+hourly check reads the feed; turned off, the panel shows **Paused** and the feed
+is kept but not read. It needs no deployment change: every deployment has the
+hourly check, which reads no feed until a family follows one.
 
 | Setting                       | Effect                                                                                                                                                                                                                                                                                                    |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

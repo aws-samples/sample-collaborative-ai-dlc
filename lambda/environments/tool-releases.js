@@ -30,8 +30,6 @@ const MAX_TAG_LENGTH = 128;
 const MAX_FEED_BYTES = 4 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 
-export const releasesEnabled = () => process.env.MANAGED_TOOL_RELEASES_ENABLED === 'true';
-
 const invalid = (issues) =>
   Object.assign(new Error('Invalid release feed'), { statusCode: 400, issues });
 

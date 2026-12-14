@@ -376,8 +376,6 @@ export interface EnvironmentCapabilities {
   amd64CoreImage: boolean;
   default: ComputeSelection;
   combinations: ComputeCapability[];
-  // Whether tool families can follow a publisher release feed.
-  toolReleases?: boolean;
 }
 
 const environmentPath = (environmentId: string) =>

@@ -1689,16 +1689,13 @@ export function ToolsRegistry() {
   // x86_64 tool authoring is offered only when the deployment publishes an
   // amd64 core. Best-effort: a failed probe hides the option (safe default).
   const [x86_64Available, setX86_64Available] = useState(false);
-  const [releaseFeedsAvailable, setReleaseFeedsAvailable] = useState(false);
 
   useEffect(() => {
     let active = true;
     environmentsService
       .capabilities()
       .then((capabilities) => {
-        if (!active) return;
-        setX86_64Available(Boolean(capabilities?.amd64CoreImage));
-        setReleaseFeedsAvailable(capabilities?.toolReleases === true);
+        if (active) setX86_64Available(Boolean(capabilities?.amd64CoreImage));
       })
       .catch(() => undefined);
     return () => {
@@ -2113,13 +2110,11 @@ export function ToolsRegistry() {
                     </Button>
                   </div>
 
-                  {releaseFeedsAvailable && (
-                    <ToolReleaseFeedPanel
-                      tool={selectedTool}
-                      disabled={Boolean(busy)}
-                      onChanged={() => load(selectedTool.toolId)}
-                    />
-                  )}
+                  <ToolReleaseFeedPanel
+                    tool={selectedTool}
+                    disabled={Boolean(busy)}
+                    onChanged={() => load(selectedTool.toolId)}
+                  />
 
                   {selectedTool.versions.length ? (
                     <>

@@ -128,6 +128,17 @@ describe('ToolsRegistry', () => {
     });
   });
 
+  // Release feeds are a runtime setting on each family, not a deployment
+  // option, so the panel does not wait for a capability.
+  it('offers a release feed on a family without asking the deployment', async () => {
+    list.mockResolvedValue([goTool]);
+
+    render(<ToolsRegistry />);
+
+    expect(await screen.findByRole('region', { name: 'Release feed' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Set up feed' })).toBeInTheDocument();
+  });
+
   it('creates and builds a .NET SDK version from the verification preset', async () => {
     const user = userEvent.setup();
     render(<ToolsRegistry />);

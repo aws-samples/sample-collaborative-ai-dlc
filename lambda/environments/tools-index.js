@@ -22,7 +22,6 @@ import {
   normalizeReleaseFeed,
   parseReleaseTags,
   readReleaseTags,
-  releasesEnabled,
   selectRelease,
 } from './tool-releases.js';
 import { amd64CoreImageConfigured } from './compute-model.js';
@@ -518,7 +517,6 @@ export const createToolsHandler = ({
       return { initialized: true };
     }
     if (event?.action === 'check-releases') {
-      if (!releasesEnabled()) return { enabled: false };
       const tools = (await store.listTools()).filter((tool) => tool.releaseFeed?.enabled);
       const settled = await Promise.allSettled(
         tools.map((tool) =>
@@ -539,7 +537,7 @@ export const createToolsHandler = ({
           });
         }
       }
-      return { enabled: true, checked: tools.length };
+      return { checked: tools.length };
     }
     const response = buildResponse(event);
     if (event.httpMethod === 'OPTIONS') return response(200, {});
@@ -600,12 +598,6 @@ export const createToolsHandler = ({
         const data = parseBody(event);
         const patch = toolMetadata(data, { partial: true });
         if (data.releaseFeed !== undefined) {
-          if (!releasesEnabled()) {
-            return response(409, {
-              error: 'Release feeds are not enabled on this deployment',
-              code: 'TOOL_RELEASES_DISABLED',
-            });
-          }
           patch.releaseFeed = normalizeReleaseFeed(data.releaseFeed);
         }
         const updated = await store.updateTool(tool.toolId, patch);
@@ -615,7 +607,7 @@ export const createToolsHandler = ({
       // Check the family's release feed now rather than at the next tick.
       if (event.httpMethod === 'POST' && tail.length === 3 && tail[1] === 'releases') {
         if (action !== 'check') return response(405, { error: 'Method not allowed' });
-        if (!releasesEnabled() || !tool.releaseFeed?.enabled) {
+        if (!tool.releaseFeed?.enabled) {
           return response(409, {
             error: 'This tool has no enabled release feed',
             code: 'TOOL_RELEASES_DISABLED',

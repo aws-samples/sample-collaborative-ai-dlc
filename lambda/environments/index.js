@@ -981,10 +981,7 @@ export const createHandler = ({
       // the selectable combinations instead of surfacing a 409 at draft
       // creation.
       if (event.httpMethod === 'GET' && tail.length === 1 && environmentId === 'capabilities') {
-        return response(200, {
-          ...capabilities(),
-          toolReleases: process.env.MANAGED_TOOL_RELEASES_ENABLED === 'true',
-        });
+        return response(200, capabilities());
       }
 
       // Default environment for new spaces. Unset means Standard. A two-segment

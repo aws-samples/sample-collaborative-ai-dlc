@@ -546,14 +546,7 @@ describe('release feed API', () => {
     ...admin,
   });
 
-  it('refuses a release feed unless the deployment enables them', async () => {
-    vi.stubEnv('MANAGED_TOOL_RELEASES_ENABLED', 'false');
-    const response = await createToolsHandler({ store: store() })(put({ releaseFeed: feed }));
-    expect(response.statusCode).toBe(409);
-  });
-
   it('stores a validated release feed', async () => {
-    vi.stubEnv('MANAGED_TOOL_RELEASES_ENABLED', 'true');
     const registry = store();
     const response = await createToolsHandler({ store: registry })(put({ releaseFeed: feed }));
     expect(response.statusCode).toBe(200);
@@ -568,14 +561,29 @@ describe('release feed API', () => {
     expect(rejected.statusCode).toBe(400);
   });
 
-  it('does nothing on the tick when release feeds are off', async () => {
-    vi.stubEnv('MANAGED_TOOL_RELEASES_ENABLED', '');
+  // A family follows its feed only while its feed is enabled (Following in
+  // the Release feed panel); there is no deployment switch.
+  it('checks only the families whose feed is enabled on the tick', async () => {
     const registry = store();
+    registry.listTools.mockResolvedValue([
+      { ...tool, toolId: 'paused', releaseFeed: { ...feed, enabled: false } },
+      { ...tool, toolId: 'none' },
+    ]);
     await expect(
       createToolsHandler({ store: registry })({ action: 'check-releases' }),
-    ).resolves.toEqual({
-      enabled: false,
+    ).resolves.toEqual({ checked: 0 });
+    expect(registry.listTools).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a check on demand for a family whose feed is paused', async () => {
+    const registry = store();
+    registry.getTool.mockResolvedValue({ ...tool, releaseFeed: { ...feed, enabled: false } });
+    const response = await createToolsHandler({ store: registry })({
+      httpMethod: 'POST',
+      path: '/tools/java/releases/check',
+      ...admin,
     });
-    expect(registry.listTools).not.toHaveBeenCalled();
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body).code).toBe('TOOL_RELEASES_DISABLED');
   });
 });

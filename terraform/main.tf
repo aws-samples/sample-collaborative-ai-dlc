@@ -981,7 +981,6 @@ module "managed_environments" {
   lambda_vpc_security_group_ids = [module.networking.default_security_group_id]
 
   instances_compute_enabled              = var.enable_instances_compute
-  tool_releases_enabled                  = var.enable_managed_tool_releases
   core_image_uri_amd64                   = var.enable_instances_compute ? module.agentcore.ecr_repository_url : ""
   core_image_digest_amd64                = module.agentcore.image_digest_amd64
   instances_allowed_instance_types       = var.instances_allowed_instance_types
