@@ -18612,6 +18612,51 @@ describe('unused intent branch cleanup (opt-in)', () => {
     expect(JSON.parse(after.body).code).not.toBe('branch_cleanup_in_progress');
   });
 
+  it('refuses what changes or deletes a run while its delivery is in progress, and lets a start through', async () => {
+    const { sub, projectId, intent, metaKey } = await waitingIntent();
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      status: 'SUCCEEDED',
+      deliveryLeaseUntil: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const before = structuredClone([...procStore]);
+    const send = (method, suffix, through = projectId) =>
+      handler({
+        httpMethod: method,
+        path: `/projects/${through}/intents/${intent.id}${suffix}`,
+        pathParameters: { projectId: through, intentId: intent.id },
+        body: JSON.stringify({}),
+        ...claims(sub),
+      });
+
+    for (const [method, suffix] of [
+      ['POST', '/rewind'],
+      ['POST', '/recompose'],
+      ['POST', '/cancel'],
+      ['POST', '/repair'],
+      ['DELETE', ''],
+    ]) {
+      const res = await send(method, suffix);
+      expect(res.statusCode, suffix).toBe(409);
+      expect(JSON.parse(res.body).code, suffix).toBe('delivery_in_progress');
+    }
+    expect([...procStore]).toEqual(before);
+
+    // A start is not held by a delivery, and neither is a request that asks for
+    // the intent through another space: both reach the checks of their route.
+    expect(JSON.parse((await send('POST', '/start')).body).code).not.toBe('delivery_in_progress');
+    const otherProject = await seedV2Project(sub);
+    const elsewhere = await send('POST', '/cancel', otherProject);
+    expect(elsewhere.statusCode).toBe(404);
+
+    // Once the lease lapses the request reaches its own checks again.
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      deliveryLeaseUntil: new Date(Date.now() - 1000).toISOString(),
+    });
+    expect(JSON.parse((await send('POST', '/rewind')).body).code).not.toBe('delivery_in_progress');
+  });
+
   it('requests a cleanup when an expired durable run is repaired to FAILED', async () => {
     const { sub, projectId, intent, metaKey } = await waitingIntent();
     const expired = new Error('callback timed out');
