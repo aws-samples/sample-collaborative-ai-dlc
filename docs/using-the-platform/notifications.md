@@ -65,6 +65,10 @@ A change of the period applies to the notifications written after it. An entry t
 
 No delivery channel is available yet, and the card says so. Until there is one, the switches are stored and have no visible effect.
 
+A Platform Admin can now [connect a Slack workspace](../getting-started/setup.md#configure-slack-notifications).
+This sets up the platform connection. Personal Slack messages and space channel
+delivery are not implemented yet, so Slack does not appear among personal choices.
+
 Your settings never keep a notification out of the bell: a kind that is switched off is still written, listed and counted there. They are yours alone and apply to every space. **Save notifications** stores them; a save that fails says so and keeps what you chose on screen.
 
 ## Privacy

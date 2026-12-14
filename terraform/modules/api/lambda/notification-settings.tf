@@ -2,13 +2,20 @@
 # Notification Settings service (lambda/notification-settings): the
 # notification settings of the signed-in person behind
 # /users/me/notification-settings and those of the platform behind
-# /admin/notification-settings. The function reads and writes single items of
-# the notification settings table. Its role holds nothing else: no delete,
-# query or scan of that table, and no permission on the notification store, on
-# another table, on Neptune or on the user pool. It needs no private resource,
-# so it is placed in the VPC only when lambda_vpc_scope is "all", like every
-# other Lambda.
+# /admin/notification-settings, including Slack OAuth. The role can read/write
+# settings and the two Slack secrets, but cannot query/scan/delete settings or
+# access the notification inbox. Slack uses the public-egress network policy.
 # -----------------------------------------------------------------------------
+resource "aws_secretsmanager_secret" "slack_app" {
+  name_prefix = "${var.project_name}-${var.environment}-slack-app-"
+  description = "Slack OAuth app credentials, configured in Platform Admin"
+}
+
+resource "aws_secretsmanager_secret" "slack_tokens" {
+  name_prefix = "${var.project_name}-${var.environment}-slack-tokens-"
+  description = "Slack workspace access and refresh tokens, written by OAuth"
+}
+
 resource "aws_iam_role" "notification_settings" {
   path                 = var.iam_role_path
   permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
@@ -22,7 +29,7 @@ resource "aws_iam_role_policy_attachment" "notification_settings_basic" {
 }
 
 resource "aws_iam_role_policy_attachment" "notification_settings_vpc" {
-  count = local.all_lambdas_in_vpc ? 1 : 0
+  count = local.enable_public_egress ? 1 : 0
 
   role       = aws_iam_role.notification_settings.name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
@@ -42,6 +49,11 @@ resource "aws_iam_role_policy" "notification_settings" {
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
         Resource = var.notification_settings_table_arn
       },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
+        Resource = [aws_secretsmanager_secret.slack_app.arn, aws_secretsmanager_secret.slack_tokens.arn]
+      },
     ]
   })
 }
@@ -56,6 +68,9 @@ locals {
     POWERTOOLS_LOGGER_LOG_EVENT = tostring(var.powertools_log_event)
     CORS_ALLOWED_ORIGINS        = var.cors_allowed_origins
     NOTIFICATION_SETTINGS_TABLE = var.notification_settings_table_name
+    SLACK_APP_SECRET_ARN        = aws_secretsmanager_secret.slack_app.arn
+    SLACK_TOKEN_SECRET_ARN      = aws_secretsmanager_secret.slack_tokens.arn
+    SLACK_REDIRECT_URI          = "${var.application_url}/slack/callback"
   }
 }
 
@@ -80,8 +95,8 @@ module "notification_settings_lambda" {
   create_role = false
   lambda_role = aws_iam_role.notification_settings.arn
 
-  vpc_subnet_ids         = local.all_lambdas_in_vpc ? var.private_subnet_ids : null
-  vpc_security_group_ids = local.all_lambdas_in_vpc ? [aws_security_group.lambda.id] : null
+  vpc_subnet_ids         = local.enable_public_egress ? var.private_subnet_ids : null
+  vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
 
   environment_variables = local.notification_settings_environment
 

@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
 vi.mock('@/services/api', () => ({ api, ApiError: class ApiError extends Error {} }));
+vi.mock('../SlackNotificationsCard', () => ({ SlackNotificationsCard: () => <h2>Slack</h2> }));
 
 import { queryClient } from '@/lib/queryClient';
 import type { PlatformNotificationSettings } from '@/services/notificationSettings';
@@ -141,8 +142,8 @@ describe('NotificationsTab', () => {
       ]);
     expect(states).toEqual([
       ['Browser push', 'Configured'],
-      ['Slack', 'Needs attention'],
       ['Teams', 'Not configured'],
     ]);
+    expect(screen.getByRole('heading', { name: 'Slack' })).toBeVisible();
   });
 });

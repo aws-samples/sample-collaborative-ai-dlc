@@ -1,8 +1,7 @@
 // Platform Admin → Notifications: how long a notification is kept, and the
 // state of the delivery channels the platform has registered
-// (lambda/shared/notification-registry.js). No channel is registered yet, so
-// the retention period is the only setting shown; each channel brings its own
-// set-up with it.
+// (lambda/shared/notification-registry.js). Each channel brings its own
+// setup with it.
 //
 // The card shows the shared read and never puts the answer of a save into the
 // cache itself (services/notificationSettings.ts refreshes the read).
@@ -16,6 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
 import { SettingsCard } from '@/components/settings/SettingsCard';
+import { SlackNotificationsCard } from '../SlackNotificationsCard';
 import { querySessionOpen } from '@/lib/queryClient';
 import { platformNotificationSettingsQuery } from '@/lib/settingsQueries';
 import type { ConfigStatusKey } from '@/lib/statusModel';
@@ -61,7 +61,10 @@ export function NotificationsTab() {
   return (
     <div className="space-y-6">
       <RetentionCard settings={settings.data} />
-      {settings.data.channels.length > 0 && <ChannelsCard channels={settings.data.channels} />}
+      {settings.data.channels.some(({ id }) => id === 'slack') && <SlackNotificationsCard />}
+      {settings.data.channels.some(({ id }) => id !== 'slack') && (
+        <ChannelsCard channels={settings.data.channels.filter(({ id }) => id !== 'slack')} />
+      )}
     </div>
   );
 }

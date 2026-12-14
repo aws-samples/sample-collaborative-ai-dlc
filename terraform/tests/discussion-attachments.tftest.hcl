@@ -306,9 +306,23 @@ run "notification_service_reads_and_marks_read" {
   }
 }
 
-run "notification_settings_service_reads_and_writes_settings_only" {
+run "notification_settings_service_scopes_settings_and_slack_secrets" {
   command = plan
   module { source = "./modules/api/lambda" }
+  override_resource {
+    target          = aws_secretsmanager_secret.slack_app
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-app-test"
+    }
+  }
+  override_resource {
+    target          = aws_secretsmanager_secret.slack_tokens
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test"
+    }
+  }
   override_module {
     target = module.notification_settings_lambda
     outputs = {
@@ -326,15 +340,28 @@ run "notification_settings_service_reads_and_writes_settings_only" {
   assert {
     condition = join(",", sort(flatten([
       for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.notification_settings_table_arn)
     ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:UpdateItem"
     error_message = "The Notification Settings service reads and writes single items: no delete, query or scan."
   }
   assert {
     condition = alltrue([
       for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
-      flatten([statement.Resource]) == [var.notification_settings_table_arn]
+      alltrue([for resource in flatten([statement.Resource]) : contains([
+        var.notification_settings_table_arn,
+        aws_secretsmanager_secret.slack_app.arn,
+        aws_secretsmanager_secret.slack_tokens.arn
+      ], resource)])
     ])
-    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings table."
+    error_message = "Notification Settings may access only its table and the two Slack secrets."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
+      toset(statement.Action) == toset(["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"])
+      if contains(flatten([statement.Resource]), aws_secretsmanager_secret.slack_app.arn)
+    ])
+    error_message = "Slack secrets allow reading and writing versions, not listing or deleting secrets."
   }
   assert {
     condition = alltrue([
@@ -346,5 +373,13 @@ run "notification_settings_service_reads_and_writes_settings_only" {
   assert {
     condition     = local.notification_settings_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name
     error_message = "The function that serves the settings routes must know the notification settings table."
+  }
+  assert {
+    condition = (
+      local.notification_settings_environment.SLACK_APP_SECRET_ARN == aws_secretsmanager_secret.slack_app.arn &&
+      local.notification_settings_environment.SLACK_TOKEN_SECRET_ARN == aws_secretsmanager_secret.slack_tokens.arn &&
+      local.notification_settings_environment.SLACK_REDIRECT_URI == "${var.application_url}/slack/callback"
+    )
+    error_message = "Slack must use its dedicated secrets and the canonical platform callback."
   }
 }

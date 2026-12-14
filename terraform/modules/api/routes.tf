@@ -4526,18 +4526,40 @@ resource "aws_api_gateway_resource" "admin_notification_settings" {
   path_part   = "notification-settings"
 }
 
+resource "aws_api_gateway_resource" "slack_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_notification_settings.id
+  path_part   = "slack"
+}
+
+resource "aws_api_gateway_resource" "slack_notification_action" {
+  for_each    = toset(["app", "authorize", "callback", "check"])
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.slack_notification_settings.id
+  path_part   = each.key
+}
+
 locals {
-  notification_settings_resources = {
+  notification_settings_resources = merge({
     user  = aws_api_gateway_resource.user_notification_settings.id
     admin = aws_api_gateway_resource.admin_notification_settings.id
-  }
-  notification_settings_routes = {
-    for route in setproduct(keys(local.notification_settings_resources), ["GET", "PUT"]) :
+    slack = aws_api_gateway_resource.slack_notification_settings.id
+  }, { for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => resource.id })
+  notification_settings_routes = merge({
+    for route in setproduct(["user", "admin"], ["GET", "PUT"]) :
     "${route[0]}_${lower(route[1])}" => {
       resource = local.notification_settings_resources[route[0]]
       method   = route[1]
     }
-  }
+    }, {
+    slack_get    = { resource = aws_api_gateway_resource.slack_notification_settings.id, method = "GET" }
+    slack_delete = { resource = aws_api_gateway_resource.slack_notification_settings.id, method = "DELETE" }
+    }, {
+    for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => {
+      resource = resource.id
+      method   = action == "app" ? "PUT" : "POST"
+    }
+  })
 }
 
 resource "aws_api_gateway_method" "notification_settings" {

@@ -193,8 +193,8 @@ test('the notification settings table has the key the settings library uses, and
   assert.equal(argument('hash_key'), `"${NOTIFICATION_SETTINGS_PARTITION_KEY}"`);
   assert.equal(argument('range_key'), `"${NOTIFICATION_SETTINGS_SORT_KEY}"`);
   assert.equal(argument('deletion_protection_enabled'), 'var.deletion_protection');
-  // Settings do not expire.
-  assert.doesNotMatch(table.body, /^  ttl \{/m);
+  // Only OAuth attempts carry this attribute. Permanent settings have no TTL.
+  assert.match(table.body, /ttl \{\s*attribute_name\s*=\s*"expiresAt"\s*enabled\s*=\s*true\s*\}/);
 });
 
 test('the discussion locks table has the index the notification recovery pass queries', () => {
