@@ -424,7 +424,10 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
 
     cd "$TF_DIR"
     echo "Initializing Terraform..."
-    terraform init -lockfile=readonly -reconfigure -backend-config="$BACKEND_FILE"
+    # -test-directory names a folder that does not exist, so init skips the
+    # modules of terraform/tests: a deployment never runs them, and they were
+    # over 90% of the module downloads (about 670 of 720, 790 MB).
+    terraform init -lockfile=readonly -reconfigure -test-directory=.no-tests -backend-config="$BACKEND_FILE"
     mask_deployed_outputs_in_ci
 
     mkdir -p "$(dirname "$PLAN_FILE")"

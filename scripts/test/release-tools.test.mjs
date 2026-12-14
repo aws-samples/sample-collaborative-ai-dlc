@@ -542,6 +542,24 @@ test('deployment scripts enforce locked dependencies without install hooks', () 
   assert.match(frontendDeployment, /npm ci --ignore-scripts/);
 });
 
+test('deployment, destroy and installer init skip the modules of terraform/tests', () => {
+  // The frozen v1 path (deploy_v1) keeps its own init, as it always has.
+  const inits = ['deploy-terraform.sh', 'destroy.sh', 'install.sh'].flatMap((name) =>
+    readFileSync(join(root, 'scripts', name), 'utf8')
+      .replace(/\\\n\s*/g, ' ')
+      .split('\n')
+      .filter((line) => /^\s*terraform\b.*\sinit\s/.test(line))
+      .map((line) => [name, line.trim()]),
+  );
+  const v1 = (line) => line.includes('-backend-config="$backend"');
+  assert.equal(inits.filter(([, line]) => !v1(line)).length, 3, JSON.stringify(inits));
+  for (const [name, line] of inits.filter(([, l]) => !v1(l))) {
+    assert.match(line, /\s-test-directory=\.no-tests\s/, `${name}: ${line}`);
+  }
+  // The folder must not exist, or init would load whatever is in it.
+  assert.equal(existsSync(join(root, 'terraform', '.no-tests')), false);
+});
+
 test('Yjs image ships its shared authorization modules and Cedar policy for its non-root runtime', () => {
   const dockerfile = readFileSync(yjsDockerfile, 'utf8');
   assert.match(
@@ -2089,7 +2107,7 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.equal(readdirSync(backups).length, 1);
   assert.match(readFileSync(join(backups, readdirSync(backups)[0]), 'utf8'), /"version":4/);
   const commands = readFileSync(terraformLog, 'utf8');
-  assert.match(commands, /init -reconfigure/);
+  assert.match(commands, /init -reconfigure -test-directory=\.no-tests /);
   assert.match(commands, /state pull/);
   assert.match(
     commands,

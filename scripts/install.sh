@@ -990,7 +990,8 @@ use_terraform_plugin_cache() {
 
 terraform_init() {
     local checkout="$1"
-    terraform -chdir="$checkout/terraform" init -reconfigure \
+    # Skips the modules of terraform/tests, as deploy-terraform.sh does.
+    terraform -chdir="$checkout/terraform" init -reconfigure -test-directory=.no-tests \
         -backend-config="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
 }
 

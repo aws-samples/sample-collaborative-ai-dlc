@@ -151,7 +151,11 @@ assert.equal(process.env.TF_INPUT, 'false');
 const config = JSON.parse(fs.readFileSync(process.env.DOCKER_CONFIG + '/config.json'));
 assert.ok(config.auths['public.ecr.aws'].auth);
 if (process.env.FAIL_PHASE === command) process.exit(42);
-if (command === 'init') assert.ok(args.includes('-backend-config=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.s3.tfbackend'));
+if (command === 'init') {
+  assert.ok(args.includes('-backend-config=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.s3.tfbackend'));
+  // The deployment never runs terraform/tests, so init skips their modules.
+  assert.ok(args.includes('-test-directory=.no-tests'), 'init installs the test modules');
+}
 else if (command === 'plan') {
   assert.ok(args.includes('-var-file=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.tfvars'));
   assert.ok(args.includes('-out=' + process.env.AIDLC_PLAN_FILE));
