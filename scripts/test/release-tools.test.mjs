@@ -542,20 +542,28 @@ test('deployment scripts enforce locked dependencies without install hooks', () 
   assert.match(frontendDeployment, /npm ci --ignore-scripts/);
 });
 
-test('deployment, destroy and installer init skip the modules of terraform/tests', () => {
-  // The frozen v1 path (deploy_v1) keeps its own init, as it always has.
-  const inits = ['deploy-terraform.sh', 'destroy.sh', 'install.sh'].flatMap((name) =>
-    readFileSync(join(root, 'scripts', name), 'utf8')
-      .replace(/\\\n\s*/g, ' ')
+test('managed and CI init skip the modules of terraform/tests, a developer checkout keeps them', () => {
+  const read = (name) => readFileSync(join(root, 'scripts', name), 'utf8');
+  const condition =
+    'if [[ "${AIDLC_MANAGED_INSTALL:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then';
+  for (const name of ['deploy-terraform.sh', 'destroy.sh']) {
+    const lines = read(name)
       .split('\n')
-      .filter((line) => /^\s*terraform\b.*\sinit\s/.test(line))
-      .map((line) => [name, line.trim()]),
-  );
-  const v1 = (line) => line.includes('-backend-config="$backend"');
-  assert.equal(inits.filter(([, line]) => !v1(line)).length, 3, JSON.stringify(inits));
-  for (const [name, line] of inits.filter(([, l]) => !v1(l))) {
-    assert.match(line, /\s-test-directory=\.no-tests\s/, `${name}: ${line}`);
+      .map((line) => line.trim());
+    const at = lines.indexOf(condition);
+    assert.ok(at > 0, `${name}: no managed or CI condition`);
+    assert.equal(lines[at - 1], 'TF_INIT_TEST_ARGS=()', name);
+    assert.equal(lines[at + 1], 'TF_INIT_TEST_ARGS=(-test-directory=.no-tests)', name);
+    assert.match(lines[at + 3], /^terraform .*\binit .*\$\{TF_INIT_TEST_ARGS\[@\]\+/, name);
   }
+  // A managed checkout is never a developer's: the installer always skips
+  // them, and runs destroy.sh as a managed install.
+  const installScript = read('install.sh');
+  assert.match(installScript, /init -reconfigure -test-directory=\.no-tests \\\n/);
+  assert.match(
+    installScript,
+    /AIDLC_MANAGED_INSTALL=1 \\\n\s*AIDLC_YES=1 \\\n\s*bash "\$destroy_script"/,
+  );
   // The folder must not exist, or init would load whatever is in it.
   assert.equal(existsSync(join(root, 'terraform', '.no-tests')), false);
 });
@@ -2107,7 +2115,8 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.equal(readdirSync(backups).length, 1);
   assert.match(readFileSync(join(backups, readdirSync(backups)[0]), 'utf8'), /"version":4/);
   const commands = readFileSync(terraformLog, 'utf8');
-  assert.match(commands, /init -reconfigure -test-directory=\.no-tests /);
+  // A standalone destroy in a developer's checkout keeps the test modules.
+  assert.match(commands, /init -reconfigure -backend-config=/);
   assert.match(commands, /state pull/);
   assert.match(
     commands,

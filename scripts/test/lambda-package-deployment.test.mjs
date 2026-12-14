@@ -153,8 +153,10 @@ assert.ok(config.auths['public.ecr.aws'].auth);
 if (process.env.FAIL_PHASE === command) process.exit(42);
 if (command === 'init') {
   assert.ok(args.includes('-backend-config=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.s3.tfbackend'));
-  // The deployment never runs terraform/tests, so init skips their modules.
-  assert.ok(args.includes('-test-directory=.no-tests'), 'init installs the test modules');
+  // A managed install and CI never run terraform/tests, so init skips their
+  // modules there; a developer's checkout keeps them for terraform validate.
+  const skipsTests = process.env.AIDLC_MANAGED_INSTALL === '1' || process.env.GITHUB_ACTIONS === 'true';
+  assert.equal(args.includes('-test-directory=.no-tests'), skipsTests, 'init test modules: ' + args.join(' '));
 }
 else if (command === 'plan') {
   assert.ok(args.includes('-var-file=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.tfvars'));
