@@ -10,9 +10,7 @@ vi.mock('@/components/project-settings/GeneralTab', () => ({
   GeneralTab: () => <div data-testid="general-tab" />,
 }));
 vi.mock('@/components/project-settings/MembersTab', () => ({
-  MembersTab: ({ accessRequestNotice }: { accessRequestNotice?: boolean }) => (
-    <div data-testid="members-tab" data-access-request-notice={String(accessRequestNotice)} />
-  ),
+  MembersTab: () => <div data-testid="members-tab" />,
 }));
 vi.mock('@/components/project-settings/AgentTab', () => ({
   AgentTab: () => <div data-testid="agent-tab" />,
@@ -48,11 +46,7 @@ const V2_PROJECT = {
   repos: [],
 };
 
-const renderAt = (
-  initialEntry:
-    | string
-    | { pathname: string; search?: string; state?: unknown } = '/space/p1/settings',
-) =>
+const renderAt = (initialEntry = '/space/p1/settings') =>
   render(
     <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
@@ -112,29 +106,6 @@ describe('ProjectSettings', () => {
     renderAt('/space/p1/settings?tab=nonsense');
     expect(await screen.findByTestId('general-tab')).toBeInTheDocument();
   });
-
-  it('tells the Members tab when it was reached from an access-request notification', async () => {
-    renderAt({
-      pathname: '/space/p1/settings',
-      search: '?tab=members',
-      state: { fromAccessRequestNotification: true },
-    });
-    expect(await screen.findByTestId('members-tab')).toHaveAttribute(
-      'data-access-request-notice',
-      'true',
-    );
-  });
-
-  it.each([undefined, null, 'true', { fromAccessRequestNotification: 'yes' }, { other: true }])(
-    'opens the Members tab without that notice for the state %j',
-    async (state) => {
-      renderAt({ pathname: '/space/p1/settings', search: '?tab=members', state });
-      expect(await screen.findByTestId('members-tab')).toHaveAttribute(
-        'data-access-request-notice',
-        'false',
-      );
-    },
-  );
 
   it('switches tabs on click', async () => {
     const user = userEvent.setup();

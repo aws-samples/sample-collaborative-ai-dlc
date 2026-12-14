@@ -53,11 +53,13 @@ describe('NotificationList entries', () => {
   it('announces loading, then shows each entry with its text, excerpt, read state and time', async () => {
     backend.entries = [
       sampleNotification(1, {
-        display: { authorName: 'Ada Lovelace', excerpt: 'Can you look at this?' },
+        text: 'Ada Lovelace mentioned you',
+        excerpt: 'Can you look at this?',
       }),
       sampleNotification(2, {
         eventType: 'discussion.reply',
-        display: { authorName: 'Grace Hopper' },
+        text: 'Grace Hopper replied',
+        excerpt: undefined,
         readAt: NOTIFICATION_READ_AT,
       }),
     ];
@@ -72,7 +74,7 @@ describe('NotificationList entries', () => {
     expect(screen.queryByRole('status', { name: 'Loading notifications' })).not.toBeInTheDocument();
     expect(within(first).getByRole('link', { name: 'Ada Lovelace mentioned you' })).toHaveAttribute(
       'href',
-      '/space/p1/intent/i1',
+      '/space/p1/intent/i1?discussion=d1',
     );
     expect(within(first).getByText('Can you look at this?')).toBeInTheDocument();
     expect(within(first).getByText('Unread')).toBeInTheDocument();
@@ -103,8 +105,14 @@ describe('NotificationList entries', () => {
     expect(backend.calls).toEqual({ list: 1, older: 0, count: 1 });
   });
 
-  it('shows an entry of an unknown kind with its stored text and without a link', async () => {
-    backend.entries = [sampleNotification(1, { eventType: 'something.new' })];
+  it('shows an entry without a link as text, with its excerpt and nothing to open', async () => {
+    backend.entries = [
+      sampleNotification(1, {
+        eventType: 'something.new',
+        text: 'You have a notification',
+        link: undefined,
+      }),
+    ];
     renderList();
 
     const [row] = await rows();
@@ -230,7 +238,8 @@ describe('NotificationList read state', () => {
     const reply = (messageId: string) =>
       sampleNotification(1, {
         eventType: 'discussion.reply',
-        display: { authorName: 'Grace Hopper', excerpt: `Reply ${messageId}` },
+        text: 'Grace Hopper replied',
+        excerpt: `Reply ${messageId}`,
         occurrenceId: messageId,
       });
     backend.entries = [reply('m1')];
@@ -259,15 +268,17 @@ describe('NotificationList read state', () => {
 
   it('opening a reply marks whatever its thread shows by then', async () => {
     const user = userEvent.setup();
-    backend.entries = [
-      sampleNotification(1, { eventType: 'discussion.reply', occurrenceId: 'm1' }),
-    ];
+    const reply = (messageId: string) =>
+      sampleNotification(1, {
+        eventType: 'discussion.reply',
+        text: 'Author 1 replied',
+        occurrenceId: messageId,
+      });
+    backend.entries = [reply('m1')];
     renderList();
 
     const [row] = await rows();
-    backend.entries = [
-      sampleNotification(1, { eventType: 'discussion.reply', occurrenceId: 'm2' }),
-    ];
+    backend.entries = [reply('m2')];
     await user.click(within(row).getByRole('link', { name: 'Author 1 replied' }));
 
     expect(api.post).toHaveBeenCalledWith('/users/me/notifications/n1/read', {});
@@ -344,11 +355,7 @@ describe('NotificationList read state', () => {
     const [, second] = await rows();
     await user.click(within(second).getByRole('link', { name: 'Author 2 mentioned you' }));
 
-    expect(location()).toBe(
-      `/space/p1/intent/i1|${JSON.stringify({
-        notificationThread: { projectId: 'p1', intentId: 'i1', discussionId: 'd2' },
-      })}`,
-    );
+    expect(location()).toBe('/space/p1/intent/i1?discussion=d2|null');
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith('/users/me/notifications/n2/read', {});
@@ -365,7 +372,7 @@ describe('NotificationList read state', () => {
     const [row] = await rows();
     await user.click(within(row).getByRole('link', { name: 'Author 1 mentioned you' }));
 
-    expect(location()).toContain('/space/p1/intent/i1|');
+    expect(location()).toContain('/space/p1/intent/i1?discussion=d1|');
     await waitFor(() => expect(backend.calls).toEqual({ list: 2, older: 0, count: 2 }));
     expect(within(row).getByText('Unread')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -379,7 +386,7 @@ describe('NotificationList read state', () => {
     const [row] = await rows();
     await user.click(within(row).getByRole('link', { name: 'Author 1 mentioned you' }));
 
-    expect(location()).toContain('/space/p1/intent/i1|');
+    expect(location()).toContain('/space/p1/intent/i1?discussion=d1|');
     expect(api.post).not.toHaveBeenCalled();
   });
 
@@ -450,7 +457,7 @@ describe('NotificationList refresh', () => {
     await tick(0);
     expect(backend.calls.list).toBe(1);
 
-    backend.entries.unshift(sampleNotification(0, { display: { authorName: 'Newcomer' } }));
+    backend.entries.unshift(sampleNotification(0, { text: 'Newcomer mentioned you' }));
     await tick(29_999);
     expect(backend.calls.list).toBe(1);
     await tick(1);

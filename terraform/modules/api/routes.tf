@@ -4508,6 +4508,72 @@ resource "aws_lambda_permission" "notifications" {
   source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
 }
 
+# /users/me/notification-settings and /admin/notification-settings — the
+# notification settings of the signed-in person and of the platform
+# (notification-settings lambda): GET reads what is in force, PUT replaces what
+# was chosen. No path part names a person: the Lambda takes the person from the
+# authenticated identity, and it requires a platform administrator on the
+# /admin route.
+resource "aws_api_gateway_resource" "user_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.users_me.id
+  path_part   = "notification-settings"
+}
+
+resource "aws_api_gateway_resource" "admin_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin.id
+  path_part   = "notification-settings"
+}
+
+locals {
+  notification_settings_resources = {
+    user  = aws_api_gateway_resource.user_notification_settings.id
+    admin = aws_api_gateway_resource.admin_notification_settings.id
+  }
+  notification_settings_routes = {
+    for route in setproduct(keys(local.notification_settings_resources), ["GET", "PUT"]) :
+    "${route[0]}_${lower(route[1])}" => {
+      resource = local.notification_settings_resources[route[0]]
+      method   = route[1]
+    }
+  }
+}
+
+resource "aws_api_gateway_method" "notification_settings" {
+  for_each      = local.notification_settings_routes
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = each.value.resource
+  http_method   = each.value.method
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_integration" "notification_settings" {
+  for_each                = local.notification_settings_routes
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = each.value.resource
+  http_method             = aws_api_gateway_method.notification_settings[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.notification_settings_lambda_invoke_arn
+}
+
+module "cors_notification_settings" {
+  for_each    = local.notification_settings_resources
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = each.value
+}
+
+resource "aws_lambda_permission" "notification_settings" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = var.notification_settings_lambda_name
+  principal     = "apigateway.${local.dns_suffix}"
+  source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
+}
+
 resource "aws_lambda_permission" "cognito_users" {
   statement_id  = "AllowAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"

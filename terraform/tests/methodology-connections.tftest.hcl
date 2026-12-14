@@ -49,6 +49,8 @@ variables {
   discussion_locks_table_arn               = "test"
   notification_store_table_name            = "test"
   notification_store_table_arn             = "test"
+  notification_settings_table_name         = "test-notification-settings-name"
+  notification_settings_table_arn          = "test-notification-settings"
   discussion_read_state_table_name         = "test"
   discussion_read_state_table_arn          = "test"
   connections_table_name                   = "test"

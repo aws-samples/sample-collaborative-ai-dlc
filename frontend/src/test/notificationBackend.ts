@@ -31,9 +31,9 @@ export function sampleNotification(
     notificationId: `n${index}`,
     eventType: 'discussion.mention',
     projectId: 'p1',
-    intentId: 'i1',
-    target: { discussionId: `d${index}`, messageId: `m${index}` },
-    display: { authorName: `Author ${index}`, excerpt: `Excerpt ${index}` },
+    text: `Author ${index} mentioned you`,
+    excerpt: `Excerpt ${index}`,
+    link: `/space/p1/intent/i1?discussion=d${index}`,
     createdAt: Date.now() - index * 60_000,
     ...fields,
   };

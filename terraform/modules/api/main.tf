@@ -101,6 +101,7 @@ resource "aws_api_gateway_deployment" "main" {
     aws_api_gateway_integration.user_agent_credentials_get,
     aws_api_gateway_integration.user_agent_credentials_put,
     aws_api_gateway_integration.user_notification,
+    aws_api_gateway_integration.notification_settings,
     aws_api_gateway_integration.admin_tracker_migration_status_get,
     aws_api_gateway_integration.admin_tracker_migration_post,
     module.cors_admin_tracker_migration,
@@ -173,6 +174,7 @@ resource "aws_api_gateway_deployment" "main" {
     module.cors_project_agent_capabilities,
     module.cors_user_agent_credentials,
     module.cors_user_notifications,
+    module.cors_notification_settings,
     module.cors_source_control,
     module.cors_source_control_branches,
     module.cors_source_control_tree,
@@ -579,6 +581,8 @@ resource "aws_api_gateway_deployment" "main" {
       # ids above stay the same when an integration is pointed at another
       # function, and the stage serves the old target until it is deployed again.
       jsonencode({ for k, v in aws_api_gateway_integration.user_notification : k => v.uri }),
+      jsonencode({ for k, v in aws_api_gateway_method.notification_settings : k => v.id }),
+      jsonencode({ for k, v in aws_api_gateway_integration.notification_settings : k => v.id }),
       aws_api_gateway_resource.azure_devops.id,
       aws_api_gateway_resource.azure_devops.parent_id,
       aws_api_gateway_resource.azure_devops_callback.id,

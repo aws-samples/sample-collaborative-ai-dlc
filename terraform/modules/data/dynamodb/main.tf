@@ -139,6 +139,40 @@ resource "aws_dynamodb_table" "notification_store" {
   tags = var.tags
 }
 
+# Notification settings: one item for the platform and one per person. The
+# key names are the ones that lambda/shared/notification-settings.js exports.
+# Settings do not expire, so the table has no time to live.
+resource "aws_dynamodb_table" "notification_settings" {
+  name                        = "${var.project_name}-notification-settings-${var.environment}"
+  billing_mode                = local.billing_mode
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  read_capacity               = local.read_capacity
+  write_capacity              = local.write_capacity
+  deletion_protection_enabled = var.deletion_protection
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  server_side_encryption {
+    enabled     = var.kms_key_arn != ""
+    kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  tags = var.tags
+}
+
 resource "aws_dynamodb_table" "agent_questions" {
   name                        = "${var.project_name}-agent-questions-${var.environment}"
   billing_mode                = local.billing_mode

@@ -2,6 +2,10 @@ import { api } from '@/services/api';
 import { queryOptions, type QueryFunctionContext, type QueryKey } from '@tanstack/react-query';
 import { qk } from './queryKeys';
 import type { AgentCredentialStatus, SpaceAgentCredentialStatus } from '@/services/agents';
+import type {
+  PlatformNotificationSettings,
+  UserNotificationSettings,
+} from '@/services/notificationSettings';
 
 const SETTINGS_STALE_MS = 30_000;
 
@@ -25,3 +29,17 @@ export const projectCredentialsQuery = (projectId: string) =>
 
 export const personalCredentialsQuery = () =>
   summary<AgentCredentialStatus>(qk.personalCredentials(), '/users/me/agent-credentials');
+
+export const personalNotificationSettingsQuery = () =>
+  summary<UserNotificationSettings>(
+    qk.personalNotificationSettings(),
+    '/users/me/notification-settings',
+  );
+
+// ── Platform ──
+
+export const platformNotificationSettingsQuery = () =>
+  summary<PlatformNotificationSettings>(
+    qk.platformNotificationSettings(),
+    '/admin/notification-settings',
+  );

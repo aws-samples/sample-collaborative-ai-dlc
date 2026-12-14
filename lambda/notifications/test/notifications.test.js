@@ -17,14 +17,15 @@ const T0 = 1_800_000_000_123;
 const BASE = '/users/me/notifications';
 const AUTHOR = 'Ada Lovelace';
 const EXCERPT = 'the text of the message that nobody may log';
+const LINK = '/space/space-1/intent/intent-1?discussion=disc-1';
 const ENTRY_FIELDS = [
   'createdAt',
-  'display',
   'eventType',
-  'intentId',
+  'excerpt',
+  'link',
   'notificationId',
   'projectId',
-  'target',
+  'text',
 ];
 
 let tableName;
@@ -89,22 +90,27 @@ const call = async (service, userId, httpMethod, path, extra = {}) => {
   return { status: answer.statusCode, body: JSON.parse(answer.body) };
 };
 
-const entryOf = ({
+// The entry of a seeded mention: what its notification type shows for it.
+const entryOf = ({ notificationId, eventType, projectId, createdAt }) => ({
   notificationId,
   eventType,
   projectId,
-  intentId,
-  target,
-  display,
   createdAt,
-}) => ({
+  text: `${AUTHOR} mentioned you`,
+  excerpt: EXCERPT,
+  link: LINK,
+});
+
+// The entry of a seeded reply record: the reply it shows.
+const replyEntryOf = ({ notificationId, eventType, projectId, createdAt, occurrenceId }) => ({
   notificationId,
   eventType,
   projectId,
-  intentId,
-  target,
-  display,
+  occurrenceId,
   createdAt,
+  text: `${AUTHOR} replied`,
+  excerpt: `text of ${occurrenceId}`,
+  link: LINK,
 });
 
 describe('notification service: list', () => {
@@ -209,13 +215,40 @@ describe('notification service: list', () => {
     const redacted = await call(service, me, 'GET', BASE);
     const marked = await call(service, me, 'POST', `${BASE}/${record.notificationId}/read`);
 
+    const withoutText = entryOf(record);
+    delete withoutText.excerpt;
     expect(written.body.notifications).toEqual([entryOf(record)]);
-    expect(redacted.body.notifications).toEqual([
-      { ...entryOf(record), display: { authorName: AUTHOR } },
-    ]);
-    expect(marked.body.display).toEqual({ authorName: AUTHOR });
+    expect(redacted.body.notifications).toEqual([withoutText]);
+    expect(redacted.body.notifications[0]).not.toHaveProperty('excerpt');
+    expect(marked.body).toEqual({ ...withoutText, readAt: T0 + 10 });
     expect(JSON.stringify([redacted.body, marked.body])).not.toContain(EXCERPT);
-    expect(Object.keys(redacted.body.notifications[0]).toSorted()).toEqual(ENTRY_FIELDS);
+  });
+
+  it('shows a record of a type that is not registered with its stored text and without a link', async () => {
+    const me = person();
+    const { store, service } = setup();
+    await store.createNotification({
+      recipientKey: `user#${me}`,
+      sourceEventId: `future.event:${randomUUID()}`,
+      eventType: 'future.event',
+      projectId: 'space-1',
+      intentId: 'intent-1',
+      target: { discussionId: 'disc-1' },
+      display: { authorName: AUTHOR, excerpt: EXCERPT },
+    });
+
+    const { body } = await call(service, me, 'GET', BASE);
+
+    expect(body.notifications).toEqual([
+      {
+        notificationId: expect.any(String),
+        eventType: 'future.event',
+        projectId: 'space-1',
+        createdAt: T0,
+        text: 'You have a notification',
+        excerpt: EXCERPT,
+      },
+    ]);
   });
 
   it('returns no entry of another person and none that has expired', async () => {
@@ -274,11 +307,8 @@ describe('notification service: unread count and read state', () => {
 
     const late = await call(setup(T0 + 20_000).service, me, 'POST', path, seen(shown.occurrenceId));
 
-    expect(shown).toMatchObject({ occurrenceId: 'dm-a', display: { excerpt: 'text of dm-a' } });
-    expect(late).toEqual({
-      status: 200,
-      body: { ...entryOf(newer), occurrenceId: 'dm-b' },
-    });
+    expect(shown).toMatchObject({ occurrenceId: 'dm-a', excerpt: 'text of dm-a' });
+    expect(late).toEqual({ status: 200, body: replyEntryOf(newer) });
     expect((await call(setup().service, me, 'GET', `${BASE}/unread-count`)).body).toEqual({
       unreadCount: 1,
     });
@@ -299,7 +329,7 @@ describe('notification service: unread count and read state', () => {
 
     const marked = await call(setup(T0 + 20_000).service, me, 'POST', path, { body: '{}' });
 
-    expect(marked.body).toEqual({ ...entryOf(newer), occurrenceId: 'dm-b', readAt: T0 + 20_000 });
+    expect(marked.body).toEqual({ ...replyEntryOf(newer), readAt: T0 + 20_000 });
   });
 
   it('answers 404 for the notification of another person, as for one that does not exist, and changes nothing', async () => {

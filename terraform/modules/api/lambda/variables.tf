@@ -372,6 +372,16 @@ variable "notification_store_table_arn" {
   type        = string
 }
 
+variable "notification_settings_table_name" {
+  description = "DynamoDB table name of the notification settings: the notification-settings Lambda serves them, the discussions Lambda reads the retention period, and the two user deletion paths remove the settings of a deleted person"
+  type        = string
+}
+
+variable "notification_settings_table_arn" {
+  description = "DynamoDB table ARN of the notification settings"
+  type        = string
+}
+
 variable "discussion_read_state_table_name" {
   description = "DynamoDB table name for per-user discussion read cursors"
   type        = string

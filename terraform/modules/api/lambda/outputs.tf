@@ -303,6 +303,16 @@ output "notifications_lambda_name" {
   value       = module.notifications_lambda.lambda_function_name
 }
 
+output "notification_settings_lambda_invoke_arn" {
+  description = "Invoke ARN of the notification-settings Lambda function"
+  value       = module.notification_settings_lambda.lambda_function_invoke_arn
+}
+
+output "notification_settings_lambda_name" {
+  description = "Name of the notification-settings Lambda function"
+  value       = module.notification_settings_lambda.lambda_function_name
+}
+
 output "discussions_lambda_invoke_arn" {
   description = "Invoke ARN of the discussions Lambda"
   value       = module.discussions_lambda.lambda_function_invoke_arn

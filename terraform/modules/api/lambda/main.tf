@@ -93,6 +93,7 @@ module "dynamodb_kms_runtime_access" {
     neptune_tasks          = aws_iam_role.neptune_tasks.name
     neptune_reader         = aws_iam_role.neptune_reader.name
     membership_migration   = aws_iam_role.membership_migration.name
+    notification_settings  = aws_iam_role.notification_settings.name
     notifications          = aws_iam_role.notifications.name
     seed_blocks            = aws_iam_role.seed_blocks.name
     source_control         = aws_iam_role.source_control.name
@@ -2914,6 +2915,13 @@ resource "aws_iam_role_policy" "discussions" {
         Resource = var.notification_store_table_arn
       },
       {
+        # The retention period of the platform decides when a new record
+        # expires. The function reads the settings and never writes them.
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = var.notification_settings_table_arn
+      },
+      {
         # The recovery pass reads the markers that are due.
         Effect   = "Allow"
         Action   = ["dynamodb:Query"]
@@ -3059,6 +3067,7 @@ module "discussions_lambda" {
     LOCKS_TABLE                         = var.discussion_locks_table_name
     READ_STATE_TABLE                    = var.discussion_read_state_table_name
     NOTIFICATION_STORE_TABLE            = var.notification_store_table_name
+    NOTIFICATION_SETTINGS_TABLE         = var.notification_settings_table_name
     ARTIFACTS_BUCKET                    = var.artifacts_bucket_name
     V2_PROCESS_TABLE                    = var.v2_executions_table_name
     CONNECTIONS_TABLE                   = var.connections_table_name
@@ -3204,6 +3213,7 @@ locals {
     SSO_ROLE_CONFIG               = var.sso_role_config
     ACCESS_TABLE                  = var.access_table_name
     AUDIT_TABLE                   = var.audit_table_name
+    NOTIFICATION_SETTINGS_TABLE   = var.notification_settings_table_name
   }
 }
 

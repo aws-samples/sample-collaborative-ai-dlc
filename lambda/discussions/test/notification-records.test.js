@@ -32,6 +32,7 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { createEngineGraphOps } from '../../shared/engine-graph-ops.js';
+import { createNotificationSettings } from '../../shared/notification-settings.js';
 import { createNotificationStore } from '../../shared/notification-store.js';
 import {
   NOTIFICATION_DISPLAY_MAX_BYTES,
@@ -42,6 +43,7 @@ import {
 } from '../../shared/notification-store-record.js';
 import {
   cleanup as cleanupNotificationTables,
+  createNotificationSettingsTable,
   createNotificationTable,
   ddb as tableDdb,
   getRawItem,
@@ -83,6 +85,7 @@ let g;
 let db;
 let store;
 let NOTIFICATION_TABLE;
+let SETTINGS_TABLE;
 let errorLog;
 let warnLog;
 let infoLog;
@@ -92,10 +95,11 @@ let run = 0;
 // for each write to the notification store table whether it fails; `n` counts
 // those writes from 1 within a test. `failStoreUpdate` fails every update of
 // a record, which is how a redaction changes it. `failLocksQuery` fails the
-// marker query.
+// marker query, `failSettingsRead` every read of a notification settings table.
 let failStoreWrite = () => false;
 let failStoreUpdate = false;
 let failLocksQuery = false;
+let failSettingsRead = false;
 let storeWrites = 0;
 
 const injectedFailure = () =>
@@ -112,6 +116,8 @@ beforeAll(async () => {
   vi.stubEnv('READ_STATE_TABLE', READ_STATE_TABLE);
   NOTIFICATION_TABLE = await createNotificationTable();
   vi.stubEnv('NOTIFICATION_STORE_TABLE', NOTIFICATION_TABLE);
+  SETTINGS_TABLE = await createNotificationSettingsTable();
+  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', SETTINGS_TABLE);
   // Quorum assist (the runtime itself is a test double).
   vi.stubEnv('V2_PROCESS_TABLE', PROCESS_TABLE);
   vi.stubEnv('AGENTCORE_RUNTIME_ARN', 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/test');
@@ -137,6 +143,9 @@ beforeAll(async () => {
       return Promise.reject(injectedFailure());
     }
     if (table === LOCKS_TABLE && name === 'QueryCommand' && failLocksQuery) {
+      return Promise.reject(injectedFailure());
+    }
+    if (command.input?.Key?.pk === 'platform' && name === 'GetCommand' && failSettingsRead) {
       return Promise.reject(injectedFailure());
     }
     return realSend(command, ...rest);
@@ -282,6 +291,7 @@ beforeEach(async () => {
   failStoreWrite = () => false;
   failStoreUpdate = false;
   failLocksQuery = false;
+  failSettingsRead = false;
   storeWrites = 0;
   errorLog.mockClear();
   warnLog.mockClear();
@@ -312,6 +322,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.stubEnv('NOTIFICATION_STORE_TABLE', NOTIFICATION_TABLE);
+  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', SETTINGS_TABLE);
   vi.stubEnv('CONNECTIONS_TABLE', undefined);
   vi.stubEnv('WEBSOCKET_ENDPOINT', undefined);
   vi.stubEnv('NOTIFICATION_EVENT_BUS', undefined);
@@ -460,6 +471,15 @@ const markRead = (record) =>
   });
 
 const recover = () => handler({ source: 'discussion-notification-recovery' });
+
+// Points the handler at a settings table of its own, so that it reads the
+// settings anew: it keeps the platform settings it read last for some minutes.
+// Resolves to the settings library on that table.
+const useOwnSettingsTable = async () => {
+  const tableName = await createNotificationSettingsTable();
+  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
+  return createNotificationSettings({ ddb: tableDdb, tableName });
+};
 
 const logged = (log, event) =>
   log.mock.calls.filter(([, extra]) => extra?.event === event).map(([, extra]) => extra);
@@ -1730,6 +1750,13 @@ describe('posting with notification records', () => {
     expect(logged(errorLog, 'DiscussionNotificationRecoveryFailed')).toHaveLength(1);
   });
 
+  it('reports a pass without a notification settings table', async () => {
+    vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', undefined);
+
+    expect(await recover()).toEqual({ ok: false });
+    expect(logged(errorLog, 'DiscussionNotificationRecoveryFailed')).toHaveLength(1);
+  });
+
   it('stores no marker for a discussion of a v1 sprint', async () => {
     const marker = await notifications.markPendingNotification(
       scopes.sprintScope('nr-sprint-1'),
@@ -1738,6 +1765,78 @@ describe('posting with notification records', () => {
     );
 
     expect(marker).toBeNull();
+    expect(await markers()).toEqual([]);
+  });
+});
+
+// ─── Notification settings ───
+
+describe('records and the notification settings', () => {
+  it('keeps a new record for the retention period the platform has set', async () => {
+    const settings = await useOwnSettingsTable();
+    await settings.putPlatformSettings({ retentionDays: 14 }, { actorId: 'admin-1' });
+    const space = await seedSpace();
+    const { owner, member } = space.users;
+    const discussionId = await openThread(space);
+
+    await post(space, discussionId, { id: 'dm-kept-14-days', content: 'Hi', mentions: [member] });
+
+    const [mention] = await mentionsOf(member);
+    const reply = await replyOf(owner);
+    expect(mention.expiresAt - mention.createdAt).toBe(14 * DAY_MS);
+    expect(reply.expiresAt - reply.createdAt).toBe(14 * DAY_MS);
+    expect(await markers()).toEqual([]);
+  });
+
+  it('writes the record of a person who disabled the type: the settings choose channels only', async () => {
+    const settings = await useOwnSettingsTable();
+    const space = await seedSpace();
+    const { owner, member } = space.users;
+    await settings.putUserSettings(member, { types: { 'discussion.mention': { enabled: false } } });
+    await settings.putUserSettings(owner, { types: { 'discussion.reply': { enabled: false } } });
+    const discussionId = await openThread(space);
+
+    await post(space, discussionId, { id: 'dm-disabled-types', content: 'Hi', mentions: [member] });
+
+    expect(await mentionsOf(member)).toHaveLength(1);
+    expect(await repliesOf(owner)).toHaveLength(1);
+  });
+
+  it('leaves the records to the recovery pass while the retention period cannot be read', async () => {
+    await useOwnSettingsTable();
+    const space = await seedSpace();
+    const { owner, member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    failSettingsRead = true;
+
+    const response = await post(space, discussionId, {
+      id: 'dm-no-retention-period',
+      content: 'Hi',
+      mentions: [member],
+    });
+
+    expect(response.statusCode).toBe(201);
+    for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
+    expect(
+      logged(errorLog, 'DiscussionNotificationWriteFailed').map(({ kind, operation }) => [
+        kind,
+        operation,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ['mention', 'readRetention'],
+        ['reply', 'readRetention'],
+      ]),
+    );
+    expect(await markers()).toHaveLength(1);
+
+    failSettingsRead = false;
+    await makeMarkersDue();
+    await recover();
+
+    expect(await mentionsOf(member)).toHaveLength(1);
+    expect(await repliesOf(owner)).toHaveLength(1);
+    expect(await repliesOf(viewer)).toHaveLength(1);
     expect(await markers()).toEqual([]);
   });
 });

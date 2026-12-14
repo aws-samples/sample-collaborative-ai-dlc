@@ -74,6 +74,7 @@ beforeEach(() => {
   vi.stubEnv('COGNITO_USER_POOL_ID', POOL_ID);
   vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://app.example.com');
   vi.stubEnv('SSO_ROLE_CONFIG', '{}');
+  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', 'notification-settings-test');
   cognitoMock.on(ListUsersCommand).resolves({
     Users: [cognitoUser('alice', 'sub-alice', 'alice@x'), cognitoUser('bob', 'sub-bob', 'bob@x')],
   });
@@ -130,6 +131,7 @@ describe('admin user deletion API', () => {
     vi.spyOn(membershipStore, 'beginUserDeletion').mockResolvedValue(true);
     vi.spyOn(membershipStore, 'activateUserDeletion').mockResolvedValue();
     vi.spyOn(membershipStore, 'recordUserDeletion').mockResolvedValue();
+    const tableRequest = vi.spyOn(deletionClients.deletionDdb, 'send').mockResolvedValue({});
     cognitoMock.on(AdminDeleteUserCommand).resolves({});
     const res = await handler(
       makeEvent('DELETE', '/admin/users/bob', {
@@ -139,6 +141,10 @@ describe('admin user deletion API', () => {
       }),
     );
     expect(res.statusCode).toBe(204);
+    // The notification settings of the person go with the account.
+    expect(tableRequest.mock.calls.map(([command]) => command.input)).toEqual([
+      { TableName: 'notification-settings-test', Key: { pk: 'user#sub-bob', sk: 'settings' } },
+    ]);
     expect(cognitoMock.commandCalls(AdminDeleteUserCommand)).toHaveLength(1);
     expect(membershipStore.recordUserDeletion).toHaveBeenCalledWith(
       expect.objectContaining({ actorId: 'caller-sub', userId: 'sub-bob' }),

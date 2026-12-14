@@ -1,0 +1,159 @@
+// The registry of notification types and channels (notification-registry.js).
+// Pure: no table.
+import { describe, expect, it } from 'vitest';
+import {
+  DISCUSSION_MENTION_TYPE,
+  DISCUSSION_REPLY_TYPE,
+  createNotificationChannelRegistry,
+  createNotificationTypeRegistry,
+  notificationChannels,
+  notificationTypes,
+} from '../notification-registry.js';
+
+const record = (fields = {}) => ({
+  eventType: DISCUSSION_MENTION_TYPE,
+  projectId: 'space 1',
+  intentId: 'intent/1',
+  target: { discussionId: 'disc?1', messageId: 'dm-1' },
+  display: { authorName: 'Ada Lovelace', excerpt: 'Can you look at this?' },
+  ...fields,
+});
+
+const type = (fields = {}) => ({
+  id: 'test.event',
+  label: 'Test',
+  description: 'A test event happens.',
+  text: () => 'Something happened',
+  link: () => '/somewhere',
+  ...fields,
+});
+
+describe('registered notification types', () => {
+  it('holds the two discussion types, enabled unless a person chooses otherwise', () => {
+    expect(
+      notificationTypes.list.map(({ id, label, defaultEnabled }) => ({
+        id,
+        label,
+        defaultEnabled,
+      })),
+    ).toEqual([
+      { id: 'discussion.mention', label: 'Mentions', defaultEnabled: true },
+      { id: 'discussion.reply', label: 'Replies', defaultEnabled: true },
+    ]);
+    for (const { description } of notificationTypes.list) expect(description).not.toBe('');
+  });
+
+  it.each([
+    [DISCUSSION_MENTION_TYPE, 'Ada Lovelace mentioned you'],
+    [DISCUSSION_REPLY_TYPE, 'Ada Lovelace replied'],
+  ])(
+    'shows a %s record with its author, its excerpt and the thread it opens',
+    (eventType, text) => {
+      expect(notificationTypes.describe(record({ eventType }))).toEqual({
+        text,
+        excerpt: 'Can you look at this?',
+        link: '/space/space%201/intent/intent%2F1?discussion=disc%3F1',
+      });
+    },
+  );
+
+  it('names nobody and shows no excerpt for a record without stored text', () => {
+    expect(notificationTypes.describe(record({ display: undefined }))).toEqual({
+      text: 'Someone mentioned you',
+      link: '/space/space%201/intent/intent%2F1?discussion=disc%3F1',
+    });
+  });
+
+  it.each([
+    ['the space', { projectId: undefined }],
+    ['the intent', { intentId: undefined }],
+    ['the discussion', { target: { messageId: 'dm-1' } }],
+    ['a target', { target: undefined }],
+  ])('gives no link for a record without %s', (_missing, fields) => {
+    expect(notificationTypes.describe(record(fields)).link).toBeUndefined();
+  });
+
+  it('shows a record of a type that is not registered with its stored text and without a link', () => {
+    const stored = record({ eventType: 'future.event' });
+
+    expect(notificationTypes.describe(stored)).toEqual({
+      text: 'You have a notification',
+      excerpt: stored.display.excerpt,
+    });
+    expect(notificationTypes.describe({ ...stored, display: undefined })).toEqual({
+      text: 'You have a notification',
+    });
+  });
+});
+
+describe('registering a notification type', () => {
+  it('keeps the order of registration and finds a type by its ID', () => {
+    const registry = createNotificationTypeRegistry([
+      type({ id: 'test.second', defaultEnabled: false }),
+      type({ id: 'test.first' }),
+    ]);
+
+    expect(registry.list.map(({ id }) => id)).toEqual(['test.second', 'test.first']);
+    expect(registry.get('test.second').defaultEnabled).toBe(false);
+    expect(registry.get('test.first').defaultEnabled).toBe(true);
+    expect(registry.get('test.third')).toBeUndefined();
+  });
+
+  it.each([
+    ['an ID without a source', { id: 'mention' }],
+    ['an ID with an upper-case letter', { id: 'Discussion.mention' }],
+    ['no label', { label: ' ' }],
+    ['no description', { description: undefined }],
+    ['no link', { link: undefined }],
+    ['no text', { text: 'Something happened' }],
+    ['a default that is not true or false', { defaultEnabled: 'yes' }],
+    ['a field that is not known', { channel: 'mail' }],
+  ])('refuses a type with %s', (_reason, fields) => {
+    expect(() => createNotificationTypeRegistry([type(fields)])).toThrow(TypeError);
+  });
+
+  it('refuses a type that is registered twice', () => {
+    expect(() => createNotificationTypeRegistry([type(), type()])).toThrow(/registered twice/);
+  });
+});
+
+describe('notification channels', () => {
+  const channel = (fields = {}) => ({
+    id: 'push',
+    label: 'Browser push',
+    description: 'A notification of the browser.',
+    ...fields,
+  });
+
+  it('has no channel registered yet', () => {
+    expect(notificationChannels.list).toEqual([]);
+    expect(notificationChannels.get('push')).toBeUndefined();
+  });
+
+  it('registers a channel, which no person is reached on unless its definition says so', () => {
+    const registry = createNotificationChannelRegistry([
+      channel(),
+      channel({ id: 'slack', label: 'Slack', defaultSelected: true }),
+    ]);
+
+    expect(registry.list.map(({ id, defaultSelected }) => [id, defaultSelected])).toEqual([
+      ['push', false],
+      ['slack', true],
+    ]);
+    expect(registry.get('slack').label).toBe('Slack');
+  });
+
+  it.each([
+    ['an ID the notification store does not accept', { id: 'Browser Push' }],
+    ['no label', { label: '' }],
+    ['a field that is not known', { state: 'configured' }],
+  ])('refuses a channel with %s', (_reason, fields) => {
+    expect(() => createNotificationChannelRegistry([channel(fields)])).toThrow(TypeError);
+  });
+
+  it('refuses a channel that is registered twice', () => {
+    expect(() => createNotificationChannelRegistry([channel(), channel()])).toThrow(
+      /registered twice/,
+    );
+  });
+});

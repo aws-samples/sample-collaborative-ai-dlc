@@ -7,7 +7,10 @@
 //   GET  /users/me/notifications?pageSize=&cursor=
 //     The caller's notifications that have not expired, newest first:
 //     { notifications, cursor? }. `pageSize` is 1 to 100 and 20 when it is not
-//     given; `cursor` is the cursor of the page before.
+//     given; `cursor` is the cursor of the page before. An entry holds what the
+//     notification type of the record says about it: the `text` it shows, an
+//     `excerpt` when it has one, and the `link` it opens when it has one
+//     (lambda/shared/notification-registry.js).
 //   GET  /users/me/notifications/unread-count
 //     { unreadCount }
 //   POST /users/me/notifications/{notificationId}/read
@@ -34,6 +37,7 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { notificationTypes } from '../shared/notification-registry.js';
 import { createNotificationStore } from '../shared/notification-store.js';
 import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
@@ -59,30 +63,19 @@ const defaultStore = () => {
   return sharedStore;
 };
 
-// What a client receives of a stored record: what the screen shows, the IDs
-// of what the notification is about, and the occurrence it shows, which a
-// mark-read request hands back. The recipient key, the delivery outcomes, the
-// record version and the expiry stay in the store.
-const toEntry = ({
-  notificationId,
-  eventType,
-  projectId,
-  intentId,
-  target,
-  display,
-  occurrenceId,
-  createdAt,
-  readAt,
-}) => ({
-  notificationId,
-  eventType,
-  projectId,
-  intentId,
-  target,
-  display,
-  occurrenceId,
-  createdAt,
-  readAt,
+// What a client receives of a stored record: its type, its space, its times,
+// the occurrence it shows, which a mark-read request hands back, and what the
+// type shows for it. The recipient key, the IDs and the stored text the type
+// works from, the delivery outcomes, the record version and the expiry stay in
+// the store.
+const toEntry = (record) => ({
+  notificationId: record.notificationId,
+  eventType: record.eventType,
+  projectId: record.projectId,
+  occurrenceId: record.occurrenceId,
+  createdAt: record.createdAt,
+  readAt: record.readAt,
+  ...notificationTypes.describe(record),
 });
 
 // A query parameter is text. Only digits are a whole number: the store checks

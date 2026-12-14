@@ -85,9 +85,9 @@ describe('Notifications page: an entry whose space is gone', () => {
       sampleNotification(1, {
         eventType: 'space.member.added',
         projectId: 'space-gone',
-        intentId: undefined,
-        target: {},
-        display: {},
+        text: 'You were added to a space',
+        excerpt: undefined,
+        link: '/space/space-gone',
       }),
       sampleNotification(2),
     ];
@@ -140,9 +140,9 @@ describe('Notifications page: an entry whose space is gone', () => {
     backend.entries = [
       sampleNotification(1, {
         eventType: 'space.member.added',
-        intentId: undefined,
-        target: {},
-        display: {},
+        text: 'You were added to a space',
+        excerpt: undefined,
+        link: '/space/p1',
         readAt: 1_800_000_000_000,
       }),
     ];

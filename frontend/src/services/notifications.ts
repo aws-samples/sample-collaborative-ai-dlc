@@ -5,6 +5,9 @@
 //   POST /users/me/notifications/{notificationId}/read
 //   POST /users/me/notifications/read-all
 // The person is the authenticated identity: no request names one.
+//
+// What an entry shows and where it leads comes from the registered type of
+// the notification (lambda/shared/notification-registry.js), not from here.
 
 import { afterWrite } from '@/lib/afterWrite';
 import { qk } from '@/lib/queryKeys';
@@ -14,13 +17,15 @@ export const NOTIFICATION_PAGE_SIZE = 20;
 
 export interface NotificationEntry {
   notificationId: string;
+  /** The registered type of the notification, e.g. `discussion.mention`. */
   eventType: string;
   projectId?: string;
-  intentId?: string;
-  /** The IDs of what the notification is about. */
-  target?: Record<string, string>;
-  /** The stored text of the notification. */
-  display?: Record<string, string>;
+  /** What happened, in one line. */
+  text: string;
+  /** A second line, for a type that has one. */
+  excerpt?: string;
+  /** The path in the application the entry opens. Absent when it has none. */
+  link?: string;
   /**
    * The occurrence a reply entry shows: the latest reply of its thread.
    * Absent on an entry that is never replaced.

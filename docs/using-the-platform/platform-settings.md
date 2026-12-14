@@ -2,7 +2,7 @@
 
 The **Admin** page holds all platform-wide settings: users, agents, source control, and issue trackers. It is visible in the sidebar only to members of the Cognito **`platform-admin`** group (see [Setup](../getting-started/setup.md#bootstrap-the-first-platform-administrator) for bootstrapping the first admin); every underlying API is independently gated on the same group.
 
-The page is organized into five tabs.
+The page is organized into tabs.
 
 A read-only **Deployment** strip sits above the tabs, showing the canonical application URL, environment, and region. The hostname it reports is the one the backend puts in its OAuth redirect URIs, so it is what every provider's callback URL must match. If you are browsing a hostname other than the canonical one — a deployment with a custom domain still answers on the CloudFront domain and on every alias — the strip says so, because the callback URLs shown further down deliberately use the canonical hostname rather than the one in the address bar.
 
@@ -113,6 +113,13 @@ Issue-tracker OAuth apps and data migrations:
 - **Tracker Migration** — the one-time bulk migration for installs with pre-#194 data; shows a live count of legacy records and a **Migrate all** action. See [Git integration → Migrating from legacy issue integration](git-integration.md#migrating-from-legacy-issue-integration).
 
 Until a provider shows **Configured** here, its **Connect** buttons across the product stay disabled with a hint pointing back to this page.
+
+## Notifications
+
+Settings of the [notifications](notifications.md) every person finds behind the bell:
+
+- **Retention** — how many days a notification is kept before it expires: a whole number from 7 to 90, and 30 until it is changed. A new period applies to the notifications written after it, within a few minutes; a notification that already exists keeps the expiry it was written with. Each change is logged with the administrator who made it.
+- **Delivery channels** — the channels the platform can deliver a notification on besides the bell, each with its state: **Configured**, **Needs attention** or **Not configured**. People can select a channel in their account settings only while it is configured. No channel is registered yet, so the card is not shown.
 
 ## Related operator surfaces
 
