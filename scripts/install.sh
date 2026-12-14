@@ -1294,7 +1294,9 @@ mask_terraform_outputs_in_ci() {
           // The bare hostname of a URL, which a line can print on its own.
           if (URL.canParse(value) && new URL(value).host) values.add(new URL(value).host);
         }
-        for (const value of values) console.log(`::add-mask::${value}`);
+        // The runner decodes %25 in a command, so a literal % is sent as %25
+        // and the registered mask matches the printed value.
+        for (const value of values) console.log(`::add-mask::${value.replaceAll("%", "%25")}`);
       });
     '
 }

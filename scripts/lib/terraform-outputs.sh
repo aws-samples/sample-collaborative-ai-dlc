@@ -80,7 +80,9 @@ tf_mask_outputs_in_ci() {
           // The bare hostname of a URL, which a line can print on its own.
           if (URL.canParse(value) && new URL(value).host) values.add(new URL(value).host);
         }
-        for (const value of values) console.log(`::add-mask::${value}`);
+        // The runner decodes %25 in a command, so a literal % is sent as %25
+        // and the registered mask matches the printed value.
+        for (const value of values) console.log(`::add-mask::${value.replaceAll("%", "%25")}`);
       });
     '
 }
@@ -103,7 +105,11 @@ tf_hide_apply_outputs() (
         gsub(esc "\\[[0-9;]*m", "", line)
         sub(/[ \r]+$/, "", line)
       }
-      line == "Outputs:" {
+      # Terraform prints the list only after its "Apply complete!" (or
+      # "Destroy complete!") line, so an "Outputs:" line before it (a
+      # provisioner, say) is passed through.
+      line ~ /^(Apply|Destroy) complete!/ { applied = 1 }
+      applied && line == "Outputs:" {
         hidden = 1
         # Terraform resets the colour on the next line, which is dropped.
         if (colored) printf "%s[0m", esc

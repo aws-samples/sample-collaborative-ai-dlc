@@ -155,9 +155,9 @@ echo "Uploading to S3 bucket: $BUCKET_NAME"
 # --only-show-errors keeps the per-file upload lines (over a thousand) out of
 # the deployment output.
 aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --size-only --only-show-errors
-echo "Uploaded hashed assets to s3://$BUCKET_NAME/assets/"
+echo "Uploaded hashed assets."
 aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache" --only-show-errors
-echo "Uploaded the entry point and static files to s3://$BUCKET_NAME/"
+echo "Uploaded the entry point and static files."
 
 # Invalidate CloudFront cache if distribution exists
 if [[ -n "$CLOUDFRONT_ID" ]]; then

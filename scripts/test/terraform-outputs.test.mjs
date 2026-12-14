@@ -151,6 +151,53 @@ test('tf_hide_apply_outputs keeps the apply lines and drops the output list', ()
   assert.equal(result.stdout, `${applyOutput.split('Outputs:')[0]}${esc}[0m`);
 });
 
+test('tf_hide_apply_outputs passes an Outputs: line that comes before Apply complete!', () => {
+  // A provisioner or a future Terraform line must not start the hiding early.
+  const early = [
+    'module.api.null_resource.this (local-exec):',
+    'Outputs:',
+    'module.api.null_resource.this: Creation complete after 1s',
+    'Apply complete! Resources: 1 added, 0 changed, 0 destroyed.',
+    '',
+    'Outputs:',
+    '',
+    'marker_arn = "arn:aws:iam::000000000000:role/marker"',
+    '',
+  ].join('\n');
+  const result = spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_apply_outputs'], {
+    encoding: 'utf8',
+    env: { ...process.env, LIB: lib },
+    input: early,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `${early.split('\n').slice(0, 5).join('\n')}\n`);
+});
+
+for (const summary of [
+  `${esc}[1mApply complete! Resources: 0 added, 1 changed, 0 destroyed.${esc}[0m`,
+  'Destroy complete! Resources: 3 destroyed.',
+]) {
+  test(`tf_hide_apply_outputs drops the output list after ${JSON.stringify(summary.replace(esc, '<ESC>').slice(0, 24))}`, () => {
+    // A colour code on the summary line itself, and the destroy summary.
+    const input = [
+      summary,
+      '',
+      'Outputs:',
+      '',
+      'marker_arn = "arn:aws:iam::000000000000:role/marker"',
+      '',
+    ].join('\n');
+    const result = spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_apply_outputs'], {
+      encoding: 'utf8',
+      env: { ...process.env, LIB: lib },
+      input,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /marker_arn|Outputs:/);
+    assert.match(result.stdout, /complete! Resources:/);
+  });
+}
+
 test('tf_hide_apply_outputs keeps a plain-text apply without an output list', () => {
   const plain = 'Apply complete! Resources: 0 added, 0 changed, 0 destroyed.\n';
   const result = spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_apply_outputs'], {
@@ -313,4 +360,27 @@ test('tf_mask_outputs_in_ci skips missing, empty and multiline values', () => {
   assert.equal(result.stdout, '');
   // A failed load leaves nothing to mask.
   assert.equal(bash('tf_mask_outputs_in_ci', { GITHUB_ACTIONS: 'true' }).stdout, '');
+});
+
+test('the installer masks with the same code as tf_mask_outputs_in_ci', () => {
+  // install.sh runs downloaded on its own and cannot source the library, so
+  // it keeps a copy; every mask test above then covers both.
+  const maskCode = (file, name) => {
+    const text = readFileSync(file, 'utf8');
+    const body = text.slice(text.indexOf(`\n${name}() {`));
+    return body.slice(body.indexOf("node -e '"), body.indexOf("\n    '\n}"));
+  };
+  const library = maskCode(lib, 'tf_mask_outputs_in_ci');
+  assert.match(library, /add-mask/);
+  assert.equal(maskCode(join(root, 'scripts/install.sh'), 'mask_terraform_outputs_in_ci'), library);
+});
+
+test('tf_mask_outputs_in_ci sends a literal % as %25, which the runner decodes', () => {
+  // Unescaped, the runner would decode %0A and mask a different string.
+  const result = bash('TF_OUTPUTS_JSON="$OUTPUTS"\ntf_mask_outputs_in_ci', {
+    OUTPUTS: JSON.stringify({ user_pool_id: { value: 'us-east-1_Ab%0Acd' } }),
+    GITHUB_ACTIONS: 'true',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '::add-mask::us-east-1_Ab%250Acd\n');
 });
