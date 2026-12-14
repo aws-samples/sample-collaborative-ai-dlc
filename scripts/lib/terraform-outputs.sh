@@ -1,0 +1,149 @@
+# shellcheck shell=bash
+# Every `terraform output` call reads the whole state, which takes seconds on a
+# deployed stack. The deployment scripts read all outputs with one call and
+# look the values up locally. The cache is a snapshot of the state when it was
+# loaded, so load it after the apply.
+
+TF_OUTPUTS_JSON=""
+# Terraform's stderr from a failed load, printed again by every lookup.
+TF_OUTPUTS_ERROR=""
+
+# tf_outputs_load [terraform global options, e.g. -chdir=DIR]
+# A failed read does not stop the script here: each lookup then fails with
+# Terraform's error, as each `terraform output -raw` call did before.
+tf_outputs_load() {
+    local stderr_file
+    stderr_file="$(mktemp "${TMPDIR:-/tmp}/aidlc-tf-outputs.XXXXXX")"
+    if TF_OUTPUTS_JSON="$(terraform "$@" output -json 2>"$stderr_file")"; then
+        TF_OUTPUTS_ERROR=""
+    else
+        TF_OUTPUTS_JSON=""
+        TF_OUTPUTS_ERROR="$(cat "$stderr_file")"
+    fi
+    rm -f "$stderr_file"
+}
+
+# tf_output_value NAME [raw|json]
+# raw (the default) prints a string, number or bool like `terraform output -raw
+# NAME`; json prints the value like `terraform output -json NAME`. Both fail
+# with Terraform's message when the output is missing or null, and raw also
+# fails for a list or map.
+tf_output_value() {
+    if [[ -n "$TF_OUTPUTS_ERROR" ]]; then
+        printf '%s\n' "$TF_OUTPUTS_ERROR" >&2
+        return 1
+    fi
+    # The values reach node on stdin, never in argv or the environment.
+    printf '%s' "$TF_OUTPUTS_JSON" | node -e '
+      const [name, format] = process.argv.slice(1);
+      const fail = (summary, detail) => {
+        console.error(`Error: ${summary}\n\n${detail}`);
+        process.exit(1);
+      };
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        if (!input) fail("Terraform outputs not loaded", "Call tf_outputs_load first.");
+        const outputs = JSON.parse(input);
+        if (!Object.hasOwn(outputs, name)) {
+          fail(`Output "${name}" not found`, "The output variable requested could not be found in the state file.");
+        }
+        const { value } = outputs[name];
+        if (format === "json") return process.stdout.write(JSON.stringify(value));
+        if (typeof value === "object") {
+          fail("Unsupported value for raw output", `The -raw option only supports strings, numbers, and boolean values, but output value "${name}" is not one.`);
+        }
+        process.stdout.write(String(value));
+      });
+    ' "$1" "${2:-raw}"
+}
+
+# In GitHub Actions, registers with ::add-mask:: the loaded values that
+# identify the deployment and that the deployment summary prints: the SSO
+# endpoints with the Cognito domain and user pool ID in them, the CloudFront
+# hostname DNS records point at, and the NAT egress addresses. The log then
+# shows *** for them in this step and every later step of the job. Does nothing
+# outside GitHub Actions or when no outputs are loaded.
+tf_mask_outputs_in_ci() {
+    [[ "${GITHUB_ACTIONS:-}" == "true" && -n "$TF_OUTPUTS_JSON" ]] || return 0
+    printf '%s' "$TF_OUTPUTS_JSON" | node -e '
+      const names = ["oidc_idp_callback_url", "saml_acs_url", "saml_entity_id",
+        "cognito_hosted_ui_domain", "user_pool_id", "dns_target", "nat_egress_public_ips"];
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        const outputs = JSON.parse(input);
+        const values = new Set();
+        for (const value of names.flatMap((name) => [outputs[name]?.value ?? []].flat())) {
+          // None of these has whitespace; a line break would start another
+          // workflow command, so such a value is not echoed at all.
+          if (typeof value !== "string" || !value || /\s/.test(value)) continue;
+          values.add(value);
+          // The bare hostname of a URL, which a line can print on its own.
+          if (URL.canParse(value) && new URL(value).host) values.add(new URL(value).host);
+        }
+        // The runner decodes %25 in a command, so a literal % is sent as %25
+        // and the registered mask matches the printed value.
+        for (const value of values) console.log(`::add-mask::${value.replaceAll("%", "%25")}`);
+      });
+    '
+}
+
+# terraform apply PLAN | tf_hide_apply_outputs
+# After an apply, Terraform prints every root output, over 80 on a deployed
+# stack, including internal endpoints and IDs that public CI logs must not
+# carry. This passes every line up to Terraform's "Outputs:" header through as
+# it arrives, and drops the list after it.
+# The filter ignores Ctrl-C and SIGTERM: the terminal signals the whole process
+# group, and a filter that exited first would end Terraform on a broken pipe
+# before it saved the state and released the lock.
+tf_hide_apply_outputs() (
+    trap '' INT TERM
+    exec awk '
+      BEGIN { esc = sprintf("%c", 27) }
+      index($0, esc) { colored = 1 }
+      {
+        line = $0
+        gsub(esc "\\[[0-9;]*m", "", line)
+        sub(/[ \r]+$/, "", line)
+      }
+      # Terraform prints the list only after its "Apply complete!" (or
+      # "Destroy complete!") line, so an "Outputs:" line before it (a
+      # provisioner, say) is passed through.
+      line ~ /^(Apply|Destroy) complete!/ { applied = 1 }
+      applied && line == "Outputs:" {
+        hidden = 1
+        # Terraform resets the colour on the next line, which is dropped.
+        if (colored) printf "%s[0m", esc
+        fflush()
+      }
+      !hidden { print; fflush() }
+    '
+)
+
+# terraform plan ... | tf_hide_plan_refresh
+# Before the planned changes, Terraform prints one line per resource it
+# refreshes and per data source it reads, with the resource ID: about 2,500
+# lines on a deployed stack, which public CI logs must not carry. This drops
+# those lines, prints how many there were in their place, and passes every
+# other line (changes, warnings, the "Plan:" line) through as it arrives.
+# It ignores Ctrl-C and SIGTERM for the reason given at tf_hide_apply_outputs.
+tf_hide_plan_refresh() (
+    trap '' INT TERM
+    exec awk '
+      BEGIN { esc = sprintf("%c", 27) }
+      function report() {
+        if (resources + sources == 0) return
+        printf "Refreshed %d resources and read %d data sources.\n", resources, sources
+        resources = sources = 0
+      }
+      {
+        line = $0
+        gsub(esc "\\[[0-9;]*m", "", line)
+        sub(/[ \r]+$/, "", line)
+      }
+      line ~ /^[^ ].*: Refreshing state\.\.\.( \[id=.*\])?$/ { resources++; next }
+      line ~ /^[^ ].*: Read complete after [0-9hms.]+( \[id=.*\])?$/ { sources++; next }
+      line ~ /^[^ ].*: (Reading\.\.\.|Still reading\.\.\. \[.*\])$/ { next }
+      { report(); print; fflush() }
+      END { report() }
+    '
+)

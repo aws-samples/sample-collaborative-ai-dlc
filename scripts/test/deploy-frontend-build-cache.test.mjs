@@ -38,6 +38,10 @@ const fixture = (t) => {
     0o755,
   );
   write(
+    join(source, 'scripts/lib/terraform-outputs.sh'),
+    readFileSync(join(root, 'scripts/lib/terraform-outputs.sh')),
+  );
+  write(
     join(source, 'scripts/generate-env.sh'),
     '#!/usr/bin/env bash\nprintf \'VITE_API_BASE_URL="%s"\\n\' "$FAKE_API_URL" > "$(dirname "$0")/../frontend/.env"\n',
     0o755,
@@ -67,6 +71,7 @@ const fixture = (t) => {
     join(bin, 'terraform'),
     `#!/usr/bin/env bash
 case "$*" in
+  "output -json") echo '{"environment":{"value":"dev"},"s3_bucket_name":{"value":"frontend-bucket"}}' ;;
   "output -raw environment") echo dev ;;
   "output -raw s3_bucket_name") echo frontend-bucket ;;
   *) exit 1 ;;

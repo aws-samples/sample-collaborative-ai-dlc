@@ -1214,10 +1214,99 @@ EOF
     fi
 }
 
+# Every `terraform output` call reads the whole state, which takes seconds on a
+# deployed stack, so the installer reads all outputs of a checkout with one
+# call and looks them up locally. This file is downloaded on its own and can
+# deploy a checkout without scripts/lib/terraform-outputs.sh, so it keeps its
+# own copy of the lookup. The cache is a snapshot: read it only after the
+# deployment step of the command.
+TERRAFORM_OUTPUTS_CHECKOUT=""
+TERRAFORM_OUTPUTS_JSON=""
+TERRAFORM_OUTPUTS_ERROR=""
+
+# Loads the outputs once per checkout. Call it in the current shell before the
+# lookups: a load inside a command substitution is lost with the subshell.
+load_terraform_outputs() {
+    local checkout="$1" stderr_file
+    [[ "$TERRAFORM_OUTPUTS_CHECKOUT" == "$checkout" ]] && return 0
+    stderr_file="$(mktemp "${TMPDIR:-/tmp}/aidlc-tf-outputs.XXXXXX")"
+    if TERRAFORM_OUTPUTS_JSON="$(terraform -chdir="$checkout/terraform" output -json 2>"$stderr_file")"; then
+        TERRAFORM_OUTPUTS_ERROR=""
+    else
+        TERRAFORM_OUTPUTS_JSON=""
+        TERRAFORM_OUTPUTS_ERROR="$(cat "$stderr_file")"
+    fi
+    rm -f "$stderr_file"
+    TERRAFORM_OUTPUTS_CHECKOUT="$checkout"
+}
+
+# terraform_output CHECKOUT NAME
+# Prints a string, number or bool output like `terraform output -raw NAME`,
+# and fails with Terraform's message when the state cannot be read or has no
+# such output.
+terraform_output() {
+    local checkout="$1" name="$2"
+    load_terraform_outputs "$checkout"
+    if [[ -n "$TERRAFORM_OUTPUTS_ERROR" ]]; then
+        printf '%s\n' "$TERRAFORM_OUTPUTS_ERROR" >&2
+        return 1
+    fi
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
+      const name = process.argv[1];
+      const fail = (summary, detail) => {
+        console.error(`Error: ${summary}\n\n${detail}`);
+        process.exit(1);
+      };
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        const outputs = JSON.parse(input || "{}");
+        if (!Object.hasOwn(outputs, name)) {
+          fail(`Output "${name}" not found`, "The output variable requested could not be found in the state file.");
+        }
+        const { value } = outputs[name];
+        if (typeof value === "object") {
+          fail("Unsupported value for raw output", `The -raw option only supports strings, numbers, and boolean values, but output value "${name}" is not one.`);
+        }
+        process.stdout.write(String(value));
+      });
+    ' "$name"
+}
+
+# In GitHub Actions, registers with ::add-mask:: the values of the summary
+# that identify the deployment: the SSO endpoints with the Cognito domain and
+# user pool ID in them, the CloudFront hostname DNS records point at, and the
+# NAT egress addresses. Same list as tf_mask_outputs_in_ci in
+# scripts/lib/terraform-outputs.sh. Does nothing elsewhere.
+mask_terraform_outputs_in_ci() {
+    [[ "${GITHUB_ACTIONS:-}" == "true" && -n "$TERRAFORM_OUTPUTS_JSON" ]] || return 0
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
+      const names = ["oidc_idp_callback_url", "saml_acs_url", "saml_entity_id",
+        "cognito_hosted_ui_domain", "user_pool_id", "dns_target", "nat_egress_public_ips"];
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        const outputs = JSON.parse(input);
+        const values = new Set();
+        for (const value of names.flatMap((name) => [outputs[name]?.value ?? []].flat())) {
+          // None of these has whitespace; a line break would start another
+          // workflow command, so such a value is not echoed at all.
+          if (typeof value !== "string" || !value || /\s/.test(value)) continue;
+          values.add(value);
+          // The bare hostname of a URL, which a line can print on its own.
+          if (URL.canParse(value) && new URL(value).host) values.add(new URL(value).host);
+        }
+        // The runner decodes %25 in a command, so a literal % is sent as %25
+        // and the registered mask matches the printed value.
+        for (const value of values) console.log(`::add-mask::${value.replaceAll("%", "%25")}`);
+      });
+    '
+}
+
 configure_administrator() {
     local checkout="$1" role="$2" create_user="$3" pool pool_region caller_account profile_label
-    pool="$(terraform -chdir="$checkout/terraform" output -raw user_pool_id)"
-    pool_region="$(terraform -chdir="$checkout/terraform" output -raw aws_region)"
+    load_terraform_outputs "$checkout"
+    mask_terraform_outputs_in_ci
+    pool="$(terraform_output "$checkout" user_pool_id)"
+    pool_region="$(terraform_output "$checkout" aws_region)"
     if ! aws cognito-idp describe-user-pool \
         --user-pool-id "$pool" --region "$pool_region" >/dev/null 2>&1; then
         caller_account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null || printf 'unknown')"
@@ -1275,35 +1364,54 @@ current_version() {
 
 application_url() {
     local checkout="$1" url domain
-    url="$(terraform -chdir="$checkout/terraform" output -raw application_url 2>/dev/null || true)"
+    url="$(terraform_output "$checkout" application_url 2>/dev/null || true)"
     if [[ -z "$url" ]]; then
-        domain="$(terraform -chdir="$checkout/terraform" output -raw cloudfront_domain_name 2>/dev/null || true)"
+        domain="$(terraform_output "$checkout" cloudfront_domain_name 2>/dev/null || true)"
         [[ -n "$domain" ]] && url="https://$domain"
     fi
     printf '%s\n' "$url"
 }
 
+# Prints the NAT egress addresses, comma-separated, when Lambdas reach the
+# internet through the NAT gateways (lambda_vpc_scope public-egress or all):
+# operators add them to external allowlists.
+nat_egress_ips() {
+    local checkout="$1" scope
+    scope="$(terraform_output "$checkout" lambda_vpc_scope 2>/dev/null || true)"
+    [[ "$scope" == "public-egress" || "$scope" == "all" ]] || return 0
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        const ips = JSON.parse(input).nat_egress_public_ips?.value;
+        if (Array.isArray(ips)) process.stdout.write(ips.join(", "));
+      });
+    '
+}
+
 print_managed_summary() {
-    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id=""
+    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips=""
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
+        load_terraform_outputs "$checkout"
+        mask_terraform_outputs_in_ci
         url="$(application_url "$checkout")"
         if [[ "${VERSION%%.*}" -ge 2 ]]; then
-            oidc_callback="$(terraform -chdir="$checkout/terraform" output -raw oidc_idp_callback_url 2>/dev/null || true)"
-            saml_acs="$(terraform -chdir="$checkout/terraform" output -raw saml_acs_url 2>/dev/null || true)"
-            saml_entity_id="$(terraform -chdir="$checkout/terraform" output -raw saml_entity_id 2>/dev/null || true)"
+            oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
+            saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
+            saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
+            nat_ips="$(nat_egress_ips "$checkout")"
         fi
     fi
 
     echo ""
     echo "$operation complete"
-    printf '  Release:         %s\n' "$(target_description)"
-    printf '  Environment:     %s\n' "$ENVIRONMENT"
-    printf '  Region:          %s\n' "$REGION"
     if [[ -n "$url" ]]; then
         printf '  Application URL: %s\n' "$url"
     else
         echo "  Application URL: unavailable; run the status command after Terraform is initialized."
     fi
+    printf '  Release:         %s\n' "$(target_description)"
+    printf '  Environment:     %s\n' "$ENVIRONMENT"
+    printf '  Region:          %s\n' "$REGION"
     if domain_configured; then
         printf '  Custom domain:   %s\n' "$APP_DOMAIN"
         [[ -n "$APP_DOMAIN_ALIASES" ]] && printf '  Also serving:    %s\n' "${APP_DOMAIN_ALIASES//,/, }"
@@ -1321,6 +1429,7 @@ print_managed_summary() {
     [[ -n "$oidc_callback" ]] && printf '  OIDC callback:   %s\n' "$oidc_callback"
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
+    [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
     printf '  Status:          bash %q status\n' "$SCRIPT_DIR/install.sh"
 }
 
@@ -1331,7 +1440,7 @@ print_dns_instructions() {
     local checkout="$1" target host
     [[ -n "$ROUTE53_ZONE_ID" ]] && return 0
     [[ "${AIDLC_TEST_MODE:-0}" == 1 ]] && return 0
-    target="$(terraform -chdir="$checkout/terraform" output -raw dns_target 2>/dev/null || true)"
+    target="$(terraform_output "$checkout" dns_target 2>/dev/null || true)"
     [[ -z "$target" ]] && return 0
 
     echo ""
@@ -1539,7 +1648,7 @@ destroy_command() {
 
 status_command() {
     load_config
-    local checkout version url="" commit oidc_callback="" saml_acs="" saml_entity_id=""
+    local checkout version url="" commit oidc_callback="" saml_acs="" saml_entity_id="" nat_ips=""
     checkout="$(current_checkout)"
     if [[ -z "$checkout" ]]; then
         echo "AI-DLC is not managed on this machine."
@@ -1547,13 +1656,17 @@ status_command() {
     fi
     version="$(current_version)"
     if command -v terraform >/dev/null 2>&1; then
+        load_terraform_outputs "$checkout"
+        mask_terraform_outputs_in_ci
         url="$(application_url "$checkout")"
         if [[ "${version%%.*}" -ge 2 ]]; then
-            oidc_callback="$(terraform -chdir="$checkout/terraform" output -raw oidc_idp_callback_url 2>/dev/null || true)"
-            saml_acs="$(terraform -chdir="$checkout/terraform" output -raw saml_acs_url 2>/dev/null || true)"
-            saml_entity_id="$(terraform -chdir="$checkout/terraform" output -raw saml_entity_id 2>/dev/null || true)"
+            oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
+            saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
+            saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
+            nat_ips="$(nat_egress_ips "$checkout")"
         fi
     fi
+    [[ -n "$url" ]] && echo "URL:         $url"
     echo "Version:     $version"
     echo "Environment: $ENVIRONMENT"
     echo "Region:      $REGION"
@@ -1589,10 +1702,10 @@ status_command() {
     else
         echo "Domain:      CloudFront default (no custom domain)"
     fi
-    [[ -n "$url" ]] && echo "URL:         $url"
     [[ -n "$oidc_callback" ]] && echo "OIDC callback: $oidc_callback"
     [[ -n "$saml_acs" ]] && echo "SAML ACS:      $saml_acs"
     [[ -n "$saml_entity_id" ]] && echo "SAML entity:   $saml_entity_id"
+    [[ -n "$nat_ips" ]] && echo "NAT egress IPs: $nat_ips"
     return 0
 }
 

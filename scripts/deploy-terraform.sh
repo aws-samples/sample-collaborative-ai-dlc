@@ -134,7 +134,9 @@ report_os_packages_epoch() {
     fi
 
     # States from releases without the output have no deployed epoch to keep.
-    deployed="$(tf_output os_packages_epoch)"
+    # This runs before the plan, so it reads the deployed state directly: the
+    # output cache is loaded after the apply.
+    deployed="$(terraform -chdir="$TF_DIR" output -raw os_packages_epoch 2>/dev/null || true)"
     if [[ -z "$value" && -n "$deployed" ]]; then
         echo "WARNING: the deployed images were built with OS package epoch $deployed, but this plan has none." >&2
         echo "WARNING: applying it rebuilds both images under their source-hash tags. Every operator must use the same" >&2
@@ -151,13 +153,26 @@ inspect_plan() {
     rm -f "$plan_json"
 }
 
+# shellcheck source=lib/terraform-outputs.sh
+source "$SCRIPT_DIR/lib/terraform-outputs.sh"
+
+# In GitHub Actions, masks the values of the deployed state before the plan or
+# the apply can print them (resource IDs, changed outputs). The values this
+# apply creates are masked right after it.
+mask_deployed_outputs_in_ci() {
+    [[ "${GITHUB_ACTIONS:-}" == "true" ]] || return 0
+    tf_outputs_load -chdir="$TF_DIR"
+    tf_mask_outputs_in_ci
+}
+
+# Reads the outputs loaded after the apply.
 tf_output() {
-    terraform -chdir="$TF_DIR" output -raw "$1" 2>/dev/null || true
+    tf_output_value "$1" 2>/dev/null || true
 }
 
 # Images deployed from a pinned tag, which the OS package epoch does not rebuild.
 prebuilt_images() {
-    terraform -chdir="$TF_DIR" output -json prebuilt_images 2>/dev/null | node -e '
+    tf_output_value prebuilt_images json 2>/dev/null | node -e '
       let s = "";
       process.stdin.on("data", (d) => (s += d)).on("end", () => {
         try { process.stdout.write(JSON.parse(s).join(", ")); } catch {}
@@ -187,16 +202,16 @@ print_deployment_summary() {
 
     echo ""
     echo "Infrastructure deployment complete"
-    printf '  Environment:     %s\n' "${deployed_environment:-$ENVIRONMENT}"
-    printf '  Region:          %s\n' "${region:-unknown}"
     if [[ -n "$application_url" ]]; then
         printf '  Application URL: %s\n' "$application_url"
     else
         echo "  Application URL: unavailable (run 'terraform -chdir=terraform output -raw application_url')"
     fi
+    printf '  Environment:     %s\n' "${deployed_environment:-$ENVIRONMENT}"
+    printf '  Region:          %s\n' "${region:-unknown}"
     if [[ "$custom_domain" == "true" ]]; then
         printf '  Custom domain:   %s\n' "$(tf_output application_domain)"
-        aliases="$(terraform -chdir="$TF_DIR" output -json application_aliases 2>/dev/null || true)"
+        aliases="$(tf_output_value application_aliases json 2>/dev/null || true)"
         print_dns_instructions "$aliases"
     fi
     printf '  Authentication:  %s\n' "${auth_mode:-local}"
@@ -210,7 +225,7 @@ print_deployment_summary() {
         fi
     fi
     if [[ "$auth_mode" != "local" ]]; then
-        providers="$(terraform -chdir="$TF_DIR" output -json sso_providers 2>/dev/null || printf '[]')"
+        providers="$(tf_output_value sso_providers json 2>/dev/null || printf '[]')"
         printf '  SSO providers:   %s\n' "$(printf '%s' "$providers" | node -e '
           let s = "";
           process.stdin.on("data", (d) => (s += d)).on("end", () => {
@@ -229,7 +244,7 @@ print_deployment_summary() {
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
     if [[ "$lambda_vpc_scope" == "public-egress" || "$lambda_vpc_scope" == "all" ]]; then
-        nat_ips="$(terraform -chdir="$TF_DIR" output -json nat_egress_public_ips 2>/dev/null || true)"
+        nat_ips="$(tf_output_value nat_egress_public_ips json 2>/dev/null || true)"
         [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
     fi
     printf '  Next step:       %s/deploy-frontend.sh %s\n' "$SCRIPT_DIR" "$ENVIRONMENT"
@@ -274,7 +289,7 @@ verify_deployed_code() {
         return 0
     fi
     echo "Checking that AWS runs the code this deployment built..."
-    region="$(terraform output -raw aws_region)"
+    region="$(tf_output_value aws_region)"
     if ! terraform show -json | AWS_REGION="$region" node "$SCRIPT_DIR/verify-deployed-code.mjs"; then
         echo "Error: Terraform applied the plan, but AWS does not run what this deployment built." >&2
         echo "The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run." >&2
@@ -410,6 +425,7 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     cd "$TF_DIR"
     echo "Initializing Terraform..."
     terraform init -lockfile=readonly -reconfigure -backend-config="$BACKEND_FILE"
+    mask_deployed_outputs_in_ci
 
     mkdir -p "$(dirname "$PLAN_FILE")"
     echo "Planning deployment..."
@@ -417,7 +433,9 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     TF_VAR_FILE_ARGS=(-var-file="$TFVARS_FILE")
     [[ -f "$SSO_TFVARS_FILE" ]] && TF_VAR_FILE_ARGS+=(-var-file="$SSO_TFVARS_FILE")
     [[ -f "$GATEWAY_TFVARS_FILE" ]] && TF_VAR_FILE_ARGS+=(-var-file="$GATEWAY_TFVARS_FILE")
-    terraform plan "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE"
+    # pipefail (set above) keeps Terraform's exit code for the pipeline.
+    terraform plan "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE" |
+        tf_hide_plan_refresh
     inspect_plan "$PLAN_FILE"
     if [[ "$PHASE" == "plan" ]]; then
         echo "Terraform plan ready: $PLAN_FILE"
@@ -432,20 +450,25 @@ fi
 
 cd "$TF_DIR"
 if [[ "$PHASE" == "apply" ]]; then
+    mask_deployed_outputs_in_ci
     inspect_plan "$PLAN_FILE"
 fi
 stop_retired_agent_tasks "$TFVARS_FILE"
 
 echo "Applying changes..."
-terraform apply "$PLAN_FILE"
+# pipefail (set above) keeps Terraform's exit code for the pipeline.
+terraform apply "$PLAN_FILE" | tf_hide_apply_outputs
+printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
+tf_outputs_load -chdir="$TF_DIR"
+tf_mask_outputs_in_ci
 verify_deployed_code
 
 # All selection, execution and invocation writers are deployed before this
 # additive backfill. It also writes the readiness marker on fresh installations.
 # Initialization is idempotent and independent of the optional baseline reseed.
 echo "Initializing scoped agent authentication inventory..."
-INVENTORY_REGION="$(terraform output -raw aws_region)"
-INVENTORY_TABLE="$(terraform output -raw v2_executions_table_name)"
+INVENTORY_REGION="$(tf_output_value aws_region)"
+INVENTORY_TABLE="$(tf_output_value v2_executions_table_name)"
 AWS_REGION="$INVENTORY_REGION" V2_PROCESS_TABLE="$INVENTORY_TABLE" \
     node "$SCRIPT_DIR/initialize-agent-auth-inventory.mjs"
 

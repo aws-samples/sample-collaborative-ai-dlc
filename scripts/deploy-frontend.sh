@@ -2,9 +2,9 @@
 
 set -e
 
-# Disable the AWS CLI v2 pager so commands like `cloudfront create-invalidation`
-# print their JSON result and return immediately instead of opening it in `less`
-# (which would otherwise wait for the user to press `q`).
+# Disable the AWS CLI v2 pager so AWS CLI calls return immediately instead of
+# opening their result in `less` (which would otherwise wait for the user to
+# press `q`).
 export AWS_PAGER=""
 
 ENVIRONMENT=${1:-dev}
@@ -32,12 +32,16 @@ echo "Deploying frontend for environment: $ENVIRONMENT"
 "$SCRIPT_DIR/generate-env.sh" "$ENVIRONMENT"
 
 # Get S3 bucket name from Terraform output
+# shellcheck source=lib/terraform-outputs.sh
+source "$SCRIPT_DIR/lib/terraform-outputs.sh"
 cd "$TF_DIR"
+tf_outputs_load
+tf_mask_outputs_in_ci
 
 # Safety: the initialized backend MUST match the requested environment before we
 # read the bucket/distribution — otherwise the `s3 sync --delete` below could
 # wipe the wrong environment's bucket.
-INIT_ENV=$(terraform output -raw environment 2>/dev/null || echo "")
+INIT_ENV=$(tf_output_value environment 2>/dev/null || echo "")
 if [[ -n "$INIT_ENV" && "$INIT_ENV" != "$ENVIRONMENT" ]]; then
     echo "Error: terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
     echo "Re-init the correct backend first:"
@@ -45,8 +49,8 @@ if [[ -n "$INIT_ENV" && "$INIT_ENV" != "$ENVIRONMENT" ]]; then
     exit 1
 fi
 
-BUCKET_NAME=$(terraform output -raw s3_bucket_name 2>/dev/null || echo "")
-CLOUDFRONT_ID=$(terraform output -raw cloudfront_distribution_id 2>/dev/null || echo "")
+BUCKET_NAME=$(tf_output_value s3_bucket_name 2>/dev/null || echo "")
+CLOUDFRONT_ID=$(tf_output_value cloudfront_distribution_id 2>/dev/null || echo "")
 
 if [[ -z "$BUCKET_NAME" ]]; then
     echo "Error: Could not get S3 bucket name from Terraform output"
@@ -148,13 +152,18 @@ echo "Uploading to S3 bucket: $BUCKET_NAME"
 # already-open tabs. Deleting them during deployment breaks lazy imports in
 # editors that loaded the previous entry point. Chunk names carry a hash of
 # their content, so --size-only skips the ones the bucket already has.
-aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --size-only
-aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache"
+# --only-show-errors keeps the per-file upload lines (over a thousand) out of
+# the deployment output.
+aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --size-only --only-show-errors
+echo "Uploaded hashed assets."
+aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache" --only-show-errors
+echo "Uploaded the entry point and static files."
 
 # Invalidate CloudFront cache if distribution exists
 if [[ -n "$CLOUDFRONT_ID" ]]; then
-    echo "Invalidating CloudFront cache: $CLOUDFRONT_ID"
-    aws cloudfront create-invalidation --distribution-id $CLOUDFRONT_ID --paths "/*"
+    INVALIDATION_ID="$(aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_ID" --paths "/*" \
+        --query Invalidation.Id --output text)"
+    echo "CloudFront invalidation $INVALIDATION_ID requested for /*"
 fi
 
 echo "Frontend deployment complete!"
