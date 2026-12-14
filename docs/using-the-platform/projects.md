@@ -94,6 +94,32 @@ The first platform admin is bootstrapped via the CLI during [setup](../getting-s
   - **PR strategy** — **Platform default**, **Intent PR**, or **PR per unit**. Existing spaces remain on explicit Intent PR until changed; new spaces inherit the platform default.
   - **Lane sync** — **Platform default**, **At merge-back only**, or **Before each stage**. With **Before each stage**, the engine merges the intent branch into a unit lane before each fresh stage, so the lane sees work that reached the intent branch after it started. See [Execution → Engine-owned git](../concepts/execution.md).
 
+### Notifications
+
+The **Notifications** tab shows shared-channel settings for **Gates**,
+**Questions** and **New space members**. All three start off. These choices are
+separate from [personal notification settings](notifications.md#notification-settings)
+and do not depend on whether business roles are assigned.
+
+Each kind has an on/off switch and a choice of delivery channels, like personal
+notification settings. Only providers configured by a platform administrator
+appear as choices and destination cards. The page reads the provider list and
+destination fields from the API. Slack is the first supported provider; its
+channel ID belongs to the space.
+
+Until an administrator configures a provider, all three kinds stay visible with
+their switches and **Save notifications** disabled. No provider option or
+destination card is shown. Slack installation and message delivery are not
+available yet.
+
+Once Slack is configured, a Space Owner can turn on notification kinds, select
+Slack for each kind and select **Save notifications**. In the separate Slack
+card, they enter the channel ID from its details in Slack and select
+**Save Slack channel**. Delivery needs a saved destination. Each card saves
+independently. Clearing a destination or removing the admin connection stops
+delivery without resetting notification choices. Other members can view the settings.
+Posts are intended to carry a short summary and a link to the platform.
+
 ### Members
 
 Add or remove members and assign their space access (Owner / Member / Viewer).

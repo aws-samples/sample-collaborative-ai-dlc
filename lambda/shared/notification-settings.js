@@ -1,4 +1,4 @@
-// Notification settings: what the platform and each person have chosen, on the
+// Notification settings: what the platform, each person and each space have chosen, on the
 // notification settings table, and the values in force where nothing is
 // stored. It is a library and writes no log line. The Notification Settings
 // service serves it to the application (lambda/notification-settings), the
@@ -8,22 +8,23 @@
 // (lambda/notification-delivery), and the deletion of a user removes that
 // person's item (lambda/shared/user-deletion.js).
 //
-// Two kinds of item, both with the sort key `settings`:
+// Three kinds of item, all with the sort key `settings`:
 //   platform        the retention period of the notification store, and for
 //                   each channel that has a set-up what the platform stored
 //                   for it: its state, and the settings of that channel
 //   user#<userId>   for each notification type: enabled or not, and for each
 //                   channel that was configured when the person saved,
 //                   whether they chose it
+//   space#<spaceId> shared-channel destinations and opt-in notification types
 // Further items of a person have sort keys of their own in the partition of
 // that person: the devices of browser push
-// (lambda/shared/notification-push-devices.js). A further level (a space) gets
-// partition and sort key values of its own.
+// (lambda/shared/notification-push-devices.js).
 //
 // A type a person has switched off gives that person no notification at all:
 // no record in the inbox and nothing on a channel. A type that is enabled is
 // in the inbox, and on the channels the person chose. Settings never add a
 // recipient: who is to be notified is the decision of the producer.
+// Space settings opt into shared posts, independently of personal choices.
 //
 // What is in force where nothing is stored:
 //   retention period  NOTIFICATION_RETENTION_DEFAULT_DAYS
@@ -49,19 +50,26 @@
 //   set channel settings   2 conditional writes
 //   change channel settings  1 conditional write
 //   delete user settings   1 query, and 1 delete per item of the person
+//   space settings         2 reads at the same time
+//   set space settings     1 read, 1 transaction (Owner check, section update)
+//   space destinations     2 reads at the same time
+// Space deletion adds its settings delete to the final membership transaction.
 import {
   BatchGetCommand,
   DeleteCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
+  TransactWriteCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
   NOTIFICATION_CHANNEL_STATES,
   notificationChannels,
   notificationTypes,
+  spaceNotificationTypes,
 } from './notification-registry.js';
+import { membershipKey } from './space-membership.js';
 import {
   NOTIFICATION_RETENTION_DEFAULT_DAYS,
   NOTIFICATION_RETENTION_MAX_DAYS,
@@ -84,7 +92,9 @@ export const NOTIFICATION_PLATFORM_CACHE_MS = 5 * 60_000;
 
 export const NOTIFICATION_SETTINGS_VALIDATION_ERROR = 'NOTIFICATION_SETTINGS_VALIDATION_ERROR';
 export const NOTIFICATION_SETTINGS_VERSION_CONFLICT = 'NOTIFICATION_SETTINGS_VERSION_CONFLICT';
+export const NOTIFICATION_SETTINGS_WRITE_CONFLICT = 'NOTIFICATION_SETTINGS_WRITE_CONFLICT';
 export const NOTIFICATION_SETTINGS_STORAGE_FAILURE = 'NOTIFICATION_SETTINGS_STORAGE_FAILURE';
+export const NOTIFICATION_SETTINGS_FORBIDDEN = 'NOTIFICATION_SETTINGS_FORBIDDEN';
 
 // The keys of one batch read, and the number of times a batch read asks again
 // for the keys the table did not answer.
@@ -97,7 +107,7 @@ const USER_KEY_PREFIX = 'user#';
 
 const { CONFIGURED, ERROR, NOT_CONFIGURED } = NOTIFICATION_CHANNEL_STATES;
 
-// `code` tells the three kinds of error apart. A message is fixed text plus a
+// `code` tells the kinds of error apart. A message is fixed text plus a
 // known field name and a reason token, or an operation name: it never holds a
 // value the caller supplied, so it is safe to log.
 export class NotificationSettingsError extends Error {
@@ -137,6 +147,13 @@ const versionConflict = (operation) =>
     { operation },
   );
 
+const writeConflict = (operation) =>
+  new NotificationSettingsError(
+    NOTIFICATION_SETTINGS_WRITE_CONFLICT,
+    'Notification settings changed. Try again.',
+    { operation },
+  );
+
 const missingOr = (value, reason) => (value === undefined || value === null ? 'required' : reason);
 
 // The partition that holds everything stored for a person.
@@ -148,6 +165,29 @@ export const notificationUserPartition = (userId) => {
 };
 
 const userKey = (userId) => ({ pk: notificationUserPartition(userId), sk: SETTINGS_SORT_KEY });
+
+const spaceKey = (spaceId) => {
+  if (typeof spaceId !== 'string' || spaceId === '') {
+    throw invalid('spaceId', missingOr(spaceId, 'invalid_type'));
+  }
+  return { pk: `space#${spaceId}`, sk: SETTINGS_SORT_KEY };
+};
+
+// Included in the transaction removing the final space membership. Together
+// with the Owner check on saves, this prevents a late save recreating settings.
+export const spaceNotificationSettingsDelete = (
+  spaceId,
+  tableName = process.env.NOTIFICATION_SETTINGS_TABLE,
+) => {
+  if (!tableName) throw invalid('tableName', 'required');
+  return { Delete: { TableName: tableName, Key: spaceKey(spaceId) } };
+};
+
+// Separate attributes let each provider card update only its destination,
+// including the first save, without replacing another provider's destination.
+const spaceDestinationKey = (id) => `channel#${id}`;
+const validDestination = (channel, value) =>
+  typeof value === 'string' && new RegExp(channel.spaceDestination.pattern).test(value);
 
 const onlyFields = (map, field, known) => {
   if (!isMap(map)) throw invalid(field, missingOr(map, 'invalid_type'));
@@ -190,12 +230,14 @@ export const createNotificationSettings = (options = {}) => {
   const {
     ddb,
     tableName = process.env.NOTIFICATION_SETTINGS_TABLE,
+    accessTable = process.env.ACCESS_TABLE,
     types = notificationTypes,
     channels = notificationChannels,
     clock = () => Date.now(),
   } = options;
   if (!ddb) throw invalid('ddb', 'required');
   if (!tableName) throw invalid('tableName', 'required');
+  const spaceChannels = channels.list.filter(({ spaceDestination }) => spaceDestination);
 
   // Sends one request. Resolves to `undefined` when the condition of a write
   // refused it; a refused write stores nothing.
@@ -204,6 +246,7 @@ export const createNotificationSettings = (options = {}) => {
       return await ddb.send(command);
     } catch (error) {
       if (error?.name === 'ConditionalCheckFailedException') return undefined;
+      if (error?.name === 'TransactionConflictException') throw writeConflict(operation);
       throw storageFailure(operation, error);
     }
   };
@@ -624,6 +667,174 @@ export const createNotificationSettings = (options = {}) => {
     } while (ExclusiveStartKey);
   };
 
+  // ─── A space ───
+
+  const spaceView = (space, platform) => ({
+    types: spaceNotificationTypes.map((type) => ({
+      ...type,
+      enabled: space?.types?.[type.id]?.enabled === true,
+      // Retain selections while a provider is unavailable. Delivery checks
+      // both the current provider state and the space destination below.
+      channels: Array.isArray(space?.types?.[type.id]?.channels)
+        ? space.types[type.id].channels.filter((id) => channels.get(id)?.spaceDestination)
+        : spaceChannels.filter(({ defaultSelected }) => defaultSelected).map(({ id }) => id),
+    })),
+    channels: spaceChannels
+      .filter((channel) => stateOf(platform?.channels?.[channel.id], channel) === CONFIGURED)
+      .map((channel) => ({
+        id: channel.id,
+        label: channel.label,
+        description: channel.description,
+        state: CONFIGURED,
+        destination: channel.spaceDestination,
+        channelId: validDestination(channel, space?.[spaceDestinationKey(channel.id)])
+          ? space[spaceDestinationKey(channel.id)]
+          : '',
+      })),
+  });
+
+  const getSpaceSettings = async (spaceId) => {
+    const [space, platform] = await Promise.all([
+      read(spaceKey(spaceId), 'getSpace'),
+      read(PLATFORM_KEY, 'getSpace'),
+    ]);
+    return spaceView(space, platform);
+  };
+
+  const putSpaceSettings = async (spaceId, input, { actorId }) => {
+    onlyFields(input, 'settings', ['types', 'channels']);
+    if (input.types === undefined && input.channels === undefined) {
+      throw invalid('settings', 'required');
+    }
+    const sections = {};
+    if (input.types !== undefined) {
+      onlyFields(
+        input.types,
+        'types',
+        spaceNotificationTypes.map(({ id }) => id),
+      );
+      sections.types = {};
+      for (const [id, choice] of Object.entries(input.types)) {
+        onlyFields(choice, 'types', ['enabled', 'channels']);
+        if (typeof choice.enabled !== 'boolean') {
+          throw invalid('enabled', missingOr(choice.enabled, 'invalid_type'));
+        }
+        sections.types[id] = { enabled: choice.enabled };
+        if (choice.channels !== undefined) {
+          if (!Array.isArray(choice.channels)) throw invalid('channels', 'invalid_type');
+          if (choice.channels.some((channel) => !channels.get(channel)?.spaceDestination)) {
+            throw invalid('channels', 'unknown_channel');
+          }
+          sections.types[id].channels = [...new Set(choice.channels)];
+        }
+      }
+    }
+    if (input.channels !== undefined) {
+      onlyFields(
+        input.channels,
+        'channels',
+        spaceChannels.map(({ id }) => id),
+      );
+      if (Object.keys(input.channels).length === 0) throw invalid('channels', 'required');
+      for (const [id, destination] of Object.entries(input.channels)) {
+        onlyFields(destination, id, ['channelId']);
+        const { channelId } = destination;
+        if (channelId !== '' && !validDestination(channels.get(id), channelId)) {
+          throw invalid('channelId', 'invalid_channel_id');
+        }
+        sections[spaceDestinationKey(id)] = channelId;
+      }
+    }
+    const platform = await read(PLATFORM_KEY, 'putSpace');
+    // Owners cannot configure an integration, or claim that it is configured,
+    // by saving space preferences.
+    const configured = spaceChannels
+      .filter((channel) => stateOf(platform?.channels?.[channel.id], channel) === CONFIGURED)
+      .map(({ id }) => id);
+    const destinationIds = Object.keys(input.channels ?? {});
+    if (!configured.length || destinationIds.some((id) => !configured.includes(id))) {
+      throw invalid('channels', 'not_configured');
+    }
+    if (!accessTable) throw invalid('accessTable', 'required');
+    if (!actorId) throw invalid('actorId', 'required');
+    // Each card saves its section without overwriting the other card, including
+    // when another Owner changes the destination while preferences are saved.
+    const names = { ...KNOWN_VERSION.names, '#updatedAt': 'updatedAt', '#updatedBy': 'updatedBy' };
+    const values = { ...KNOWN_VERSION.values, ':updatedAt': clock(), ':updatedBy': actorId };
+    const updates = [
+      '#recordVersion = :recordVersion',
+      '#updatedAt = :updatedAt',
+      '#updatedBy = :updatedBy',
+    ];
+    for (const [index, [section, value]] of Object.entries(sections).entries()) {
+      names[`#section${index}`] = section;
+      values[`:section${index}`] = value;
+      updates.push(`#section${index} = :section${index}`);
+    }
+    // Provider state is checked before saving and again at delivery time.
+    // A disconnect racing this save keeps the choices but prevents delivery.
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              ConditionCheck: {
+                TableName: accessTable,
+                Key: membershipKey(spaceId, actorId),
+                ConditionExpression: 'membershipRole = :owner',
+                ExpressionAttributeValues: { ':owner': 'owner' },
+              },
+            },
+            {
+              Update: {
+                TableName: tableName,
+                Key: spaceKey(spaceId),
+                UpdateExpression: `SET ${updates.join(', ')}`,
+                ConditionExpression: KNOWN_VERSION.ConditionExpression,
+                ExpressionAttributeNames: names,
+                ExpressionAttributeValues: values,
+              },
+            },
+          ],
+        }),
+      );
+    } catch (error) {
+      if (error?.name === 'TransactionCanceledException') {
+        if (error.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed') {
+          throw new NotificationSettingsError(
+            NOTIFICATION_SETTINGS_FORBIDDEN,
+            'Only Space Owners can change notification settings',
+          );
+        }
+        if (error.CancellationReasons?.[1]?.Code === 'ConditionalCheckFailed') {
+          throw versionConflict('putSpace');
+        }
+        if (error.CancellationReasons?.some(({ Code }) => Code === 'TransactionConflict')) {
+          throw writeConflict('putSpace');
+        }
+      }
+      throw storageFailure('putSpace', error);
+    }
+    // Read failures after a committed transaction must not report the write
+    // as failed. Callers refresh their view separately after the save.
+    return { saved: true };
+  };
+
+  // Shared posts are independent of people's preferences and assigned roles.
+  // Read the platform on every decision so disconnecting a provider stops delivery.
+  const getSpaceDeliveryDestinations = async ({ spaceId, eventType }) => {
+    if (!spaceNotificationTypes.some(({ id }) => id === eventType)) return [];
+    const settings = await getSpaceSettings(spaceId);
+    const type = settings.types.find(({ id }) => id === eventType);
+    if (!type.enabled) return [];
+    return settings.channels
+      .filter(
+        ({ id, state, channelId }) =>
+          type.channels.includes(id) && state === CONFIGURED && channelId,
+      )
+      .map(({ id, channelId }) => ({ channel: id, channelId }));
+  };
+
   return {
     getPlatformSettings,
     putPlatformSettings,
@@ -636,5 +847,8 @@ export const createNotificationSettings = (options = {}) => {
     getDeliveryChannels,
     enabledRecipients,
     deleteUserSettings,
+    getSpaceSettings,
+    putSpaceSettings,
+    getSpaceDeliveryDestinations,
   };
 };

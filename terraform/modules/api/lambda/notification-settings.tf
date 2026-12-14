@@ -6,13 +6,15 @@
 # person behind /users/me/notification-devices and the key pair of the
 # platform behind /admin/notification-settings/web-push, and the set-up of
 # the Slack app, including Slack OAuth, behind
-# /admin/notification-settings/slack.
+# /admin/notification-settings/slack. Space settings are served behind
+# /projects/{projectId}/notification-settings.
 #
 # The function reads and writes single items of the notification settings
 # table, lists and removes the devices of a person, and writes the private key
 # of browser push. Its role holds nothing else: no scan of that table, no read
-# of the private key, and no permission on the notification store, on another
-# table, on Neptune or on the user pool. It also reads and writes the two
+# of the private key, and no permission on the notification store, Neptune
+# or the user pool. It reads membership and checks Owner access atomically
+# on space saves. It also reads and writes the two
 # Slack secrets. Slack uses the public-egress network policy.
 # -----------------------------------------------------------------------------
 
@@ -104,6 +106,11 @@ resource "aws_iam_role_policy" "notification_settings" {
         Action   = ["ssm:PutParameter"]
         Resource = local.notification_vapid_private_key_arn
       },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:ConditionCheckItem"]
+        Resource = var.access_table_arn
+      },
     ]
   })
 }
@@ -122,6 +129,7 @@ locals {
     SLACK_TOKEN_SECRET_ARN                   = aws_secretsmanager_secret.slack_tokens.arn
     SLACK_REDIRECT_URI                       = "${var.application_url}/slack/callback"
     NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER = local.notification_vapid_private_key_name
+    ACCESS_TABLE                             = var.access_table_name
   }
 }
 
@@ -135,7 +143,7 @@ module "notification_settings_lambda" {
   version = "8.13.4"
 
   function_name = "${var.project_name}-notification-settings-${var.environment}"
-  description   = "Notification settings of the signed-in person and of the platform, and the devices and the key pair of browser push"
+  description   = "Notification settings of people, spaces and the platform, and the devices and the key pair of browser push"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 25
@@ -159,4 +167,23 @@ module "notification_settings_lambda" {
   ]
 
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+# Space deletion removes its settings in the final membership transaction.
+resource "aws_iam_role_policy" "space_notification_settings_cleanup" {
+  name = "space-notification-settings-cleanup"
+  role = aws_iam_role.neptune_artifacts.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["dynamodb:DeleteItem"]
+      Resource = var.notification_settings_table_arn
+      Condition = {
+        "ForAllValues:StringLike" = {
+          "dynamodb:LeadingKeys" = ["space#*"]
+        }
+      }
+    }]
+  })
 }

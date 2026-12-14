@@ -141,7 +141,7 @@ describe('notification channels', () => {
       showsSettings: false,
     });
     expect(notificationChannels.list.at(-1)).toEqual(
-      expect.objectContaining({ id: 'slack', personalDelivery: false, defaultSelected: false }),
+      expect.objectContaining({ id: 'slack', personalDelivery: false, defaultSelected: true }),
     );
     expect(notificationChannels.get(IN_APP_CHANNEL)).toBe(notificationChannels.list[0]);
     expect(notificationChannels.get('push')).toBeUndefined();
@@ -190,5 +190,28 @@ describe('notification channels', () => {
     expect(() => createNotificationChannelRegistry([channel(), channel()])).toThrow(
       /registered twice/,
     );
+  });
+
+  it('keeps provider destination metadata for the space form and rejects invalid definitions', () => {
+    const spaceDestination = {
+      label: 'Channel ID',
+      description: 'Enter a channel ID.',
+      placeholder: 'C123',
+      pattern: '^C[0-9]+$',
+    };
+    const registry = createNotificationChannelRegistry([
+      channel({ id: 'slack', spaceDestination }),
+    ]);
+    expect(registry.get('slack').spaceDestination).toEqual(spaceDestination);
+    expect(Object.isFrozen(registry.get('slack').spaceDestination)).toBe(true);
+    for (const invalid of [
+      { ...spaceDestination, label: '' },
+      { ...spaceDestination, pattern: '[' },
+      { ...spaceDestination, token: 'not-a-supported-field' },
+    ]) {
+      expect(() =>
+        createNotificationChannelRegistry([channel({ id: 'slack', spaceDestination: invalid })]),
+      ).toThrow(TypeError);
+    }
   });
 });

@@ -8,6 +8,8 @@
 //        of browser push; platform administrators
 //   PUT /admin/notification-settings/web-push — sets the contact of browser
 //        push; platform administrators
+//   GET /projects/:id/notification-settings — space members
+//   PUT /projects/:id/notification-settings — space owners
 // The person is the authenticated identity: no request names one. The reads
 // are the query factories in lib/settingsQueries.ts.
 //
@@ -53,13 +55,13 @@ export const webPushSettingsOf = (channel: NotificationChannel): WebPushSettings
 export const isWebPushContact = (contact: string): boolean =>
   /^mailto:[^\s@:]+@[^\s@]+\.[^\s@]+$/.test(contact) || /^https:\/\/[^\s/]+\.[^\s]+$/.test(contact);
 
-/** A registered notification type with what is in force for the person. */
+/** A registered notification type with the person's or space's choices. */
 export interface NotificationTypeSetting {
   id: string;
   label: string;
   description: string;
   enabled: boolean;
-  /** IDs of the configured channels the person is reached on while enabled. */
+  /** Selected delivery channels. Delivery also requires a configured provider. */
   channels: string[];
 }
 
@@ -104,10 +106,41 @@ export const slackNotificationSettingsService = {
   disconnect: (revision: number) => refreshSlack(api.delete(slackPath, { revision })),
 };
 
+export interface SpaceNotificationSettings {
+  types: NotificationTypeSetting[];
+  channels: SpaceNotificationChannel[];
+}
+
+export interface SpaceNotificationChannel extends NotificationChannel {
+  channelId: string;
+  destination: {
+    label: string;
+    description: string;
+    placeholder: string;
+    pattern: string;
+  };
+}
+
+export interface SpaceNotificationChoices {
+  /** Replaces type choices when supplied. Omitted choices stay unchanged. */
+  types?: NotificationTypeChoices;
+  /** Updates only the named provider destinations. */
+  channels?: Record<string, { channelId: string }>;
+}
+
 /** What a person chose. `channels` is left out to keep the default channels. */
 export type NotificationTypeChoices = Record<string, { enabled: boolean; channels?: string[] }>;
 
 export const notificationSettingsService = {
+  saveSpace: (projectId: string, settings: SpaceNotificationChoices) =>
+    afterWrite(
+      api.put<{ saved: true }>(
+        `/projects/${encodeURIComponent(projectId)}/notification-settings`,
+        settings,
+      ),
+      qk.spaceNotificationSettings(projectId),
+    ),
+
   saveMine: (types: NotificationTypeChoices) =>
     afterWrite(
       api.put<UserNotificationSettings>('/users/me/notification-settings', { types }),

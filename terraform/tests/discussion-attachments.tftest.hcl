@@ -642,6 +642,7 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
       aws_iam_role_policy.notification_settings,
       aws_iam_role_policy.notifications,
       aws_ssm_parameter.notification_vapid_private_key,
+      aws_iam_role_policy.space_notification_settings_cleanup,
       module.notification_settings_lambda,
     ]
   }
@@ -672,13 +673,14 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
       for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement : alltrue([
         for resource in flatten([statement.Resource]) : contains([
           var.notification_settings_table_arn,
+          var.access_table_arn,
           local.notification_vapid_private_key_arn,
           aws_secretsmanager_secret.slack_app.arn,
           aws_secretsmanager_secret.slack_tokens.arn,
         ], resource)
       ])
     ])
-    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings table, the private key of browser push and the two Slack secrets."
+    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings and membership tables, the private key of browser push and the two Slack secrets."
   }
   assert {
     condition = alltrue([
@@ -698,6 +700,22 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
     error_message = "The private key of browser push is an encrypted parameter, and the service must know its name."
   }
   assert {
+    condition = join(",", sort(flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.access_table_arn)
+    ]))) == "dynamodb:ConditionCheckItem,dynamodb:GetItem"
+    error_message = "The settings service may read membership and check Owner access atomically, but must not change it."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.space_notification_settings_cleanup.policy).Statement :
+      statement.Action == ["dynamodb:DeleteItem"] &&
+      statement.Resource == var.notification_settings_table_arn &&
+      statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["space#*"]
+    ])
+    error_message = "Space deletion may remove space settings only, never personal or platform settings."
+  }
+  assert {
     condition = alltrue([
       for statement in jsondecode(aws_iam_role_policy.notifications.policy).Statement :
       !contains(flatten([statement.Resource]), var.notification_settings_table_arn)
@@ -715,5 +733,9 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
       local.notification_settings_environment.SLACK_REDIRECT_URI == "${var.application_url}/slack/callback"
     )
     error_message = "Slack must use its dedicated secrets and the canonical platform callback."
+  }
+  assert {
+    condition     = local.notification_settings_environment.ACCESS_TABLE == var.access_table_name
+    error_message = "The settings service needs the membership table for space authorization."
   }
 }

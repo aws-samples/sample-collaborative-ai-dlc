@@ -1053,22 +1053,24 @@ The notification settings are on their own table,
 `<project>-notification-settings-<environment>`, with the partition key `pk` and
 the sort key `sk`. It has no index or stream. TTL on `expiresAt` removes short-lived
 Slack OAuth attempts; permanent settings never carry that attribute.
-`lambda/shared/notification-settings.js` owns user preferences and retention;
+`lambda/shared/notification-settings.js` owns user and space preferences and retention;
 the Slack connection store in `lambda/notification-settings` owns its provider
 configuration and OAuth attempts.
+Space deletion includes its settings deletion in the final membership transaction.
 
-| `pk`                       | `sk`                | Holds                                                                                                                                     |
-| -------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.        |
-| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`. |
-| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.     |
-| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                       |
+| `pk`                       | `sk`                | Holds                                                                                                                                                 |
+| -------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                    |
+| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`.             |
+| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                 |
+| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                   |
+| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`. |
 
 The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
 know is never overwritten: a write to it fails with a version conflict.
-Personal settings and retention reads use defaults for unknown versions; Slack
+Personal and space settings and retention reads use defaults for unknown versions; Slack
 admin reads report a conflict so the connection cannot be changed using incomplete
-information. A further level, such as a space, gets key values of its own.
+information.
 
 **What settings decide.** Settings decide whether a person gets a type of
 notification at all, and the channels it is delivered on besides the inbox. A
@@ -1084,12 +1086,14 @@ none that was left out.
 
 **What is in force where nothing is stored.**
 
-| Setting             | In force                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------ |
-| Retention period    | 30 days.                                                                             |
-| State of a channel  | What the channel says (`defaultState`); so is a stored state the code does not know. |
-| A type of a person  | Enabled as the type says (`defaultEnabled`).                                         |
-| A channel of a type | Selected as the channel says (`defaultSelected`).                                    |
+| Setting                  | In force                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------ |
+| Retention period         | 30 days.                                                                             |
+| State of a channel       | What the channel says (`defaultState`); so is a stored state the code does not know. |
+| A type of a person       | Enabled as the type says (`defaultEnabled`).                                         |
+| A channel of a type      | Selected as the channel says (`defaultSelected`).                                    |
+| A shared type in a space | Disabled.                                                                            |
+| Slack channel of a space | Empty.                                                                               |
 
 A stored choice for a type or a channel that is no longer registered is ignored.
 A channel a person chose is in force only while it is configured.
@@ -1110,19 +1114,23 @@ of the person replaces the list with the map.
 
 **Operations.**
 
-| Operation                                    | Requests                                                | Used by                             |
-| -------------------------------------------- | ------------------------------------------------------- | ----------------------------------- |
-| `getPlatformSettings()`                      | one read                                                | settings service                    |
-| `putPlatformSettings({ retentionDays })`     | one conditional write                                   | settings service                    |
-| `retentionDays()`                            | none, or one read every five minutes                    | writer                              |
-| `enabledRecipients({ userIds, eventType })`  | one batch read per 100 people                           | writer                              |
-| `getUserSettings(userId)`                    | two reads at the same time                              | settings service                    |
-| `putUserSettings(userId, { types })`         | one read, one conditional write                         | settings service                    |
-| `getDeliveryChannels({ userId, eventType })` | two reads at the same time                              | delivery function                   |
-| `getChannelSettings(channelId, { fresh })`   | one read, or the platform read `retentionDays()` shares | settings service, delivery function |
-| `putChannelSettings(channelId, value)`       | one or two conditional writes                           | settings service                    |
-| `updateChannelSettings(channelId, fields)`   | one conditional write                                   | settings service                    |
-| `deleteUserSettings(userId)`                 | one query per page, one delete per item                 | deletion of a user                  |
+| Operation                                                       | Requests                                                                                | Used by                             |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------------------- |
+| `getPlatformSettings()`                                         | one read                                                                                | settings service                    |
+| `putPlatformSettings({ retentionDays })`                        | one conditional write                                                                   | settings service                    |
+| `retentionDays()`                                               | none, or one read every five minutes                                                    | writer                              |
+| `enabledRecipients({ userIds, eventType })`                     | one batch read per 100 people                                                           | writer                              |
+| `getUserSettings(userId)`                                       | two reads at the same time                                                              | settings service                    |
+| `putUserSettings(userId, { types })`                            | one read, one conditional write                                                         | settings service                    |
+| `getDeliveryChannels({ userId, eventType })`                    | two reads at the same time                                                              | delivery function                   |
+| `getChannelSettings(channelId, { fresh })`                      | one read, or the platform read `retentionDays()` shares                                 | settings service, delivery function |
+| `putChannelSettings(channelId, value)`                          | one or two conditional writes                                                           | settings service                    |
+| `updateChannelSettings(channelId, fields)`                      | one conditional write                                                                   | settings service                    |
+| `deleteUserSettings(userId)`                                    | one query per page, one delete per item                                                 | deletion of a user                  |
+| `getSpaceSettings(spaceId)`                                     | two reads at the same time                                                              | settings service                    |
+| `putSpaceSettings(spaceId, { types?, channels? }, { actorId })` | one platform read, one transaction checking Owner access and updating supplied sections | settings service                    |
+| `getSpaceDeliveryDestinations({ spaceId, eventType })`          | two reads at the same time                                                              | future shared-channel delivery      |
+| `spaceNotificationSettingsDelete(spaceId)`                      | builds a delete for the final membership transaction                                    | deletion of a space                 |
 
 - `putPlatformSettings` changes the retention period and nothing else; the
   channels stay as they are.
@@ -1160,27 +1168,60 @@ of the person replaces the list with the map.
 - The deletion of a user and the cleanup of the access of a user that is gone
   from the directory delete every item of that person, the settings and the
   devices, before they record the deletion.
+- Space settings are separate from personal preferences and assigned business
+  roles. The shared kinds are `gate.pending`, `question.pending` and
+  `space.member.added`. The settings describe shared posts; they do not register
+  new personal inbox types or produce notifications.
+- `putSpaceSettings` replaces the supplied `types` section and updates only the
+  named provider destinations in `channels`. Saving one card cannot overwrite
+  another card, including changes made by another Owner. Each destination is a
+  separate item attribute so its first save and later updates are atomic.
+  Within a supplied `types` section, omitted types are off. A type without
+  `channels` uses the registered defaults; an empty array selects no channels.
+  A destination's provider must be configured on the platform before it can be
+  saved. Saving notification choices requires at least one configured provider.
+  Provider state is checked before the write. Owner access is checked in the
+  write transaction. A provider disconnecting during a save keeps the saved
+  choices; the current provider state is checked again before delivery.
+  A nonempty Slack destination must be a shared channel ID (beginning with `C`
+  or `G`). Clearing it stops delivery while retaining notification choices.
+  Names, URLs, direct-message IDs and provider credentials are not accepted.
+- The space API returns only configured providers. Each provider's registration
+  supplies its destination label, help text, placeholder and validation pattern
+  (`spaceDestination`), used by both the API and the generic space form.
+  Registering another provider does not require a new space UI component.
+  Saved channel choices and destinations remain stored while a provider is
+  unconfigured or in error, but that provider is hidden and cannot deliver.
+- `getSpaceDeliveryDestinations` returns no destination for an unknown or
+  disabled type, an unselected delivery channel, a missing channel ID, or a provider that is not configured.
+  It reads the current platform state each time. A disconnected provider keeps
+  the saved choices but prevents delivery.
+- Space deletion removes its settings, including unknown record versions,
+  atomically with the final Owner's membership. A failed transaction keeps that
+  Owner's access for retry; a late save cannot recreate the settings.
 
 **Notification settings service.** `lambda/notification-settings`, a function of
 its own, serves the settings to the application.
 
-| Route                                               | Caller              | Answer                                                                                       |
-| --------------------------------------------------- | ------------------- | -------------------------------------------------------------------------------------------- |
-| `GET /users/me/notification-settings`               | signed-in user      | `{ types, channels }`: every registered type with what is in force, every registered channel |
-| `PUT /users/me/notification-settings`               | signed-in user      | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                 |
-| `GET /users/me/notification-devices`                | signed-in user      | `{ publicKey?, devices }`: the public key of the platform and the devices of the caller      |
-| `POST /users/me/notification-devices`               | signed-in user      | the device, after the push subscription of a browser was registered                          |
-| `DELETE /users/me/notification-devices/{deviceId}`  | signed-in user      | `{ removed: true }`                                                                          |
-| `GET /admin/notification-settings`                  | Platform Admin      | `{ retentionDays, retentionLimits, channels }`                                               |
-| `PUT /admin/notification-settings`                  | Platform Admin      | the same, after `{ retentionDays }` was stored                                               |
-| `POST /admin/notification-settings/web-push/keys`   | Platform Admin      | the same, after a key pair was generated for `{ contact }`                                   |
-| `PUT /admin/notification-settings/web-push`         | Platform Admin      | the same, after `{ contact }` was stored                                                     |
-| `GET /admin/notification-settings/slack`            | Platform Admin      | Safe app and workspace status, revision and callback URL                                     |
-| `PUT /admin/notification-settings/slack/app`        | Platform Admin      | Save app credentials using the expected revision                                             |
-| `POST /admin/notification-settings/slack/authorize` | Platform Admin      | Slack authorization URL with a ten-minute, single-use state                                  |
-| `POST /admin/notification-settings/slack/callback`  | Same Platform Admin | Exchange the code and publish the workspace connection                                       |
-| `POST /admin/notification-settings/slack/check`     | Platform Admin      | Check the connection, refreshing expiring tokens when needed                                 |
-| `DELETE /admin/notification-settings/slack`         | Platform Admin      | Disconnect; retain app credentials and user choices                                          |
+| Route                                               | Caller                                 | Answer                                                                                                     |
+| --------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET /users/me/notification-settings`               | signed-in user                         | `{ types, channels }`: every registered type with what is in force, every registered channel               |
+| `PUT /users/me/notification-settings`               | signed-in user                         | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                               |
+| `GET /users/me/notification-devices`                | signed-in user                         | `{ publicKey?, devices }`: the public key of the platform and the devices of the caller                    |
+| `POST /users/me/notification-devices`               | signed-in user                         | the device, after the push subscription of a browser was registered                                        |
+| `DELETE /users/me/notification-devices/{deviceId}`  | signed-in user                         | `{ removed: true }`                                                                                        |
+| `GET /admin/notification-settings`                  | Platform Admin                         | `{ retentionDays, retentionLimits, channels }`                                                             |
+| `PUT /admin/notification-settings`                  | Platform Admin                         | the same, after `{ retentionDays }` was stored                                                             |
+| `POST /admin/notification-settings/web-push/keys`   | Platform Admin                         | the same, after a key pair was generated for `{ contact }`                                                 |
+| `PUT /admin/notification-settings/web-push`         | Platform Admin                         | the same, after `{ contact }` was stored                                                                   |
+| `GET /admin/notification-settings/slack`            | Platform Admin                         | Safe app and workspace status, revision and callback URL                                                   |
+| `PUT /admin/notification-settings/slack/app`        | Platform Admin                         | Save app credentials using the expected revision                                                           |
+| `POST /admin/notification-settings/slack/authorize` | Platform Admin                         | Slack authorization URL with a ten-minute, single-use state                                                |
+| `POST /admin/notification-settings/slack/callback`  | Same Platform Admin                    | Exchange the code and publish the workspace connection                                                     |
+| `POST /admin/notification-settings/slack/check`     | Platform Admin                         | Check the connection, refreshing expiring tokens when needed                                               |
+| `DELETE /admin/notification-settings/slack`         | Platform Admin                         | Disconnect; retain app credentials and user choices                                                        |
+| `GET /projects/{projectId}/notification-settings`   | Space member (Owner, Member or Viewer) | `{ types, channels }`: every shared kind, and configured providers with destination metadata and saved IDs |
+| `PUT /projects/{projectId}/notification-settings`   | Space Owner                            | `{ saved: true }`, after the supplied `types` and/or `channels` sections were stored; refresh with GET     |
 
 The device routes and the two `web-push` routes are described under
 [Browser push](#browser-push).
@@ -1213,21 +1254,28 @@ The provider registry exposes Slack to platform setup, while
   request and nothing else; no part of a request names a person.
 - **Platform Admin.** The `admin` routes answer `403` to anybody who is not a
   Platform Admin, before any table request.
+- **Space.** Membership is read consistently from the access table. Being a
+  Platform Admin grants no access to space settings. Saves also check Owner
+  membership in the write transaction, so a concurrent removal or demotion
+  cannot leave an unauthorized change. The platform item is read before the
+  save and is not part of the transaction.
 - **Errors.** A value that is not allowed gives `400` with
   `{ error, field, reason }`; an item of an unknown record version gives `409`;
   a device or a contact while the platform has no key pair gives `409` with the
   code `NOTIFICATION_PUSH_NOT_CONFIGURED`; another method gives `405`; a failed
-  storage request gives `500`.
+  storage request gives `500`. A transaction conflict gives `409` with a prompt
+  to try again.
 - **Logs.** A change of the platform settings logs
   `NotificationPlatformSettingsChanged` with the administrator and the new
   period; a new key pair logs `NotificationPushKeysGenerated` and a new contact
   `NotificationPushContactChanged`, each with the administrator. A failure is
   logged with the operation, the error code and the name of its cause. No log
   line holds a key or an endpoint: the body of a device registration is kept
-  out of the event log.
+  out of the event log. Transaction conflicts do not produce an error log.
 
 The function has a role of its own with `dynamodb:GetItem`, `dynamodb:PutItem`
-and `dynamodb:UpdateItem` on the settings table, `dynamodb:Query` and
+and `dynamodb:UpdateItem` on the settings table, `dynamodb:GetItem` and
+`dynamodb:ConditionCheckItem` on the access table, `dynamodb:Query` and
 `dynamodb:DeleteItem` on the items of people in it (partition keys that start
 with `user#`), and `ssm:PutParameter` on the parameter of the private key of
 browser push, which it cannot read. The writer of the notification requests may
@@ -1236,15 +1284,18 @@ period and the types people switched off. The delivery function may
 `dynamodb:GetItem` on it, for the channels of a recipient, and
 `dynamodb:Query` and `dynamodb:DeleteItem` on the items of people, for their
 devices. The user administration function and the access cleanup function may
-`dynamodb:Query` and `dynamodb:DeleteItem` on the items of people. Each
+`dynamodb:Query` and `dynamodb:DeleteItem` on the items of people. The projects function may delete only `space#*` settings items. Each
 receives the table name in `NOTIFICATION_SETTINGS_TABLE`.
 The settings function also has `secretsmanager:GetSecretValue` and
 `secretsmanager:PutSecretValue` on its two Slack secrets, supplied through
 `SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
 
-Slack setup needs no data migration. Existing retention and user preferences
-remain unchanged. Deploy the new secrets, routes and Lambda configuration
-before using the Slack card; until Slack is connected, it is `not_configured`.
+No data migration is needed. Existing retention and user preferences remain
+unchanged; spaces without a settings item start with every shared kind off.
+Deploy the secrets, API routes, Lambda permissions and environment variables
+with the code. Until an administrator connects Slack, the space UI is visible
+but disabled. Message delivery is separate work in
+[#1181](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/1181).
 
 ### Records of a removed member
 

@@ -1723,7 +1723,10 @@ module "projects_package" {
 
 # Projects Lambda
 module "projects_lambda" {
-  depends_on = [aws_lambda_invocation.membership_copy]
+  depends_on = [
+    aws_lambda_invocation.membership_copy,
+    aws_iam_role_policy.space_notification_settings_cleanup,
+  ]
 
   source  = "terraform-aws-modules/lambda/aws"
   version = "8.13.4"
@@ -1758,6 +1761,7 @@ module "projects_lambda" {
 
     AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
     ACCESS_TABLE                   = var.access_table_name
+    NOTIFICATION_SETTINGS_TABLE    = var.notification_settings_table_name
     AUDIT_TABLE                    = var.audit_table_name
     NEPTUNE_ENDPOINT               = var.neptune_endpoint
     ENVIRONMENT                    = var.environment

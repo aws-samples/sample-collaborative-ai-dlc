@@ -240,6 +240,7 @@ export const createMembershipStore = ({
       accessRequest,
     },
     userDeletion = false,
+    finalWrites = [],
   ) => {
     if (role !== null && !validRole(role)) throw new Error('Invalid membership role');
     // Role-list updates change exactly one field and leave membership intact.
@@ -354,7 +355,7 @@ export const createMembershipStore = ({
     }
     if (remainingOwner) writes.push(userNotDeleting(remainingOwner.userId));
     try {
-      await ddb.send(new TransactWriteCommand({ TransactItems: writes }));
+      await ddb.send(new TransactWriteCommand({ TransactItems: [...writes, ...finalWrites] }));
     } catch (error) {
       if (
         error.name === 'TransactionCanceledException' &&
@@ -949,7 +950,7 @@ export const createMembershipStore = ({
   const deleteSpaceMembers = async (
     spaceId,
     actorId,
-    { keepActor = false, beforeRemove = async () => {} } = {},
+    { keepActor = false, beforeRemove = async () => {}, finalWrites = [] } = {},
   ) => {
     await deleteSpaceRequests(spaceId);
     let nextToken;
@@ -973,14 +974,20 @@ export const createMembershipStore = ({
       const before = await get(spaceId, actorId);
       if (before) {
         await beforeRemove(actorId);
-        await change({
-          spaceId,
-          userId: actorId,
-          actorId,
-          role: null,
-          before,
-          action: 'space-deleted',
-        });
+        // Remove space settings atomically with the final Owner's membership:
+        // saves check that membership, and a failed cleanup remains retryable.
+        await change(
+          {
+            spaceId,
+            userId: actorId,
+            actorId,
+            role: null,
+            before,
+            action: 'space-deleted',
+          },
+          false,
+          finalWrites,
+        );
       }
     }
   };
