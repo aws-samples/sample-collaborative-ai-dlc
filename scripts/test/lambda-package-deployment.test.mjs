@@ -164,6 +164,9 @@ if (command === 'init') {
   assert.equal(args.includes('-test-directory=.terraform/no-tests'), skipsTests, 'init test modules: ' + args.join(' '));
   // Terraform warns "Test directory does not exist" for a missing folder.
   if (skipsTests) assert.deepEqual(fs.readdirSync('.terraform/no-tests'), []);
+  fs.writeFileSync(process.env.EVENTS + '.automation', process.env.TF_IN_AUTOMATION ?? '<unset>');
+  // One line per module, which the deployment prints as a count.
+  process.stdout.write('Initializing modules...\\n- api in modules/api\\nDownloading registry.terraform.io/x/lambda/aws 1.0.0 for api.handler...\\n- api.handler in .terraform/modules/api.handler\\n\\nTerraform has been successfully initialized!\\n');
 }
 else if (command === 'plan') {
   assert.ok(args.includes('-var-file=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.tfvars'));
@@ -336,6 +339,24 @@ const assertOutputListHidden = (result) => {
   assert.doesNotMatch(result.stdout, /Refreshing state|marker-function/);
 };
 
+test('the deployment prints the init module list as one count', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /^Initializing modules\.\.\.\nInstalled 2 modules \(1 downloaded\)\.\n\nTerraform has been successfully initialized!$/m,
+  );
+  assert.doesNotMatch(result.stdout, /api\.handler/);
+});
+
+test('the deployment runs Terraform in automation mode even when the caller does not', (t) => {
+  // Terraform then leaves out the "terraform apply" and init advice.
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { TF_IN_AUTOMATION: '' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(`${fixture.env.EVENTS}.automation`, 'utf8'), '1');
+});
+
 test('the workflow prints the apply without its output list', (t) => {
   assertOutputListHidden(deploy(deploymentFixture(t)));
 });
@@ -350,11 +371,12 @@ test('the workflow runs Terraform without the setup-terraform wrapper', () => {
   }
 });
 
-test('the filtered plan asks for no input, so a prompt cannot hide behind the filter', (t) => {
+test('the filtered init and plan ask for no input, so a prompt cannot hide behind the filter', (t) => {
   const fixture = deploymentFixture(t);
   const result = deploy(fixture);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(readFileSync(`${fixture.env.EVENTS}.no-input`, 'utf8').split('\n'), [
+    'init',
     'plan',
     '',
   ]);
