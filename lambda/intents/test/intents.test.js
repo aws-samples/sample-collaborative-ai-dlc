@@ -18235,12 +18235,23 @@ describe('unused intent branch cleanup (opt-in)', () => {
     expect(JSON.parse(after.body).code).not.toBe('branch_cleanup_in_progress');
   });
 
-  it('refuses what changes or deletes a run while its delivery is in progress, and lets a start through', async () => {
+  // The two leases of an execution. A delivery holds every route that changes
+  // or deletes the run, and lets a start through; the cleanup of the branches
+  // of a run that ended holds a start as well.
+  it.each([
+    ['its delivery is in progress', 'deliveryLeaseUntil', 'delivery_in_progress', []],
+    [
+      'the branches of its run are cleaned up',
+      'branchCleanupLeaseUntil',
+      'branch_cleanup_in_progress',
+      [['POST', '/start']],
+    ],
+  ])('refuses what changes or deletes a run while %s', async (_, lease, code, alsoHeld) => {
     const { sub, projectId, intent, metaKey } = await waitingIntent();
     procStore.set(metaKey, {
       ...procStore.get(metaKey),
       status: 'SUCCEEDED',
-      deliveryLeaseUntil: new Date(Date.now() + 60_000).toISOString(),
+      [lease]: new Date(Date.now() + 60_000).toISOString(),
     });
     const before = structuredClone([...procStore]);
     const send = (method, suffix, through = projectId) =>
@@ -18258,26 +18269,28 @@ describe('unused intent branch cleanup (opt-in)', () => {
       ['POST', '/cancel'],
       ['POST', '/repair'],
       ['DELETE', ''],
+      ...alsoHeld,
     ]) {
       const res = await send(method, suffix);
       expect(res.statusCode, suffix).toBe(409);
-      expect(JSON.parse(res.body).code, suffix).toBe('delivery_in_progress');
+      expect(JSON.parse(res.body).code, suffix).toBe(code);
     }
     expect([...procStore]).toEqual(before);
 
-    // A start is not held by a delivery, and neither is a request that asks for
-    // the intent through another space: both reach the checks of their route.
-    expect(JSON.parse((await send('POST', '/start')).body).code).not.toBe('delivery_in_progress');
+    // A start is not held by a delivery, and no lease holds a request that
+    // asks for the intent through another space: both reach their route.
+    if (alsoHeld.length === 0) {
+      expect(JSON.parse((await send('POST', '/start')).body).code).not.toBe(code);
+    }
     const otherProject = await seedV2Project(sub);
-    const elsewhere = await send('POST', '/cancel', otherProject);
-    expect(elsewhere.statusCode).toBe(404);
+    expect((await send('POST', '/cancel', otherProject)).statusCode).toBe(404);
 
     // Once the lease lapses the request reaches its own checks again.
     procStore.set(metaKey, {
       ...procStore.get(metaKey),
-      deliveryLeaseUntil: new Date(Date.now() - 1000).toISOString(),
+      [lease]: new Date(Date.now() - 1000).toISOString(),
     });
-    expect(JSON.parse((await send('POST', '/rewind')).body).code).not.toBe('delivery_in_progress');
+    expect(JSON.parse((await send('POST', '/rewind')).body).code).not.toBe(code);
   });
 
   it('requests a cleanup when an expired durable run is repaired to FAILED', async () => {
@@ -26159,6 +26172,12 @@ describe('native engine', () => {
           ).toEqual(expect.any(String));
 
           const draft = await seeded('DRAFT', createIntent);
+          const rowReads = () =>
+            ddbMock
+              .commandCalls(GetCommand)
+              .map((call) => call.args[0].input.Key)
+              .filter((key) => key?.pk === `EXEC#${draft.id}` && key?.sk === 'META').length;
+          const readsBefore = rowReads();
           const upload = await send(
             admin(draft.owner),
             draft.projectId,
@@ -26166,6 +26185,9 @@ describe('native engine', () => {
             byName('compose-report-upload'),
           );
           expect(upload.statusCode).toBe(200);
+          // What the list costs a platform intent: one read of its row before
+          // the read of the route.
+          expect(rowReads()).toBe(readsBefore + 2);
           expect(JSON.parse(upload.body).key).toContain(draft.id);
 
           const runtimeCalls = agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).length;
@@ -26275,6 +26297,130 @@ describe('native engine', () => {
         }
       });
 
+      // Every route that the API has below an intent is decided for a native
+      // intent: it is refused, or it is named here as kept. The routes are read
+      // from the Terraform that makes them, so a route that is added without
+      // such a decision fails this test: refuse it in PLATFORM_ONLY_ROUTES of
+      // the intents Lambda, or keep it here, and say so in the list of the plan
+      // (docs/development/native-execution-plan.md, PR 14).
+      describe('every route of an intent in the API', () => {
+        const KEPT = [
+          'GET ',
+          'PATCH ',
+          'DELETE ',
+          'GET /graph',
+          'GET /audit',
+          'GET /outputs',
+          'POST /start',
+          'POST /cancel',
+          'POST /resume',
+          'GET /composes',
+          'GET /attachments',
+          'POST /attachments/upload',
+          'GET /attachments/import',
+          'POST /attachments/import',
+          'DELETE /attachments/{attachmentId}',
+          'POST /realtime-token',
+          'POST /gates/{humanTaskId}/answer',
+          'PUT /gates/{humanTaskId}/draft',
+          'GET /artifacts',
+          'GET /artifacts/{artifactId}/impact',
+          'GET /artifacts/{artifactId}/versions',
+          'GET /artifacts/{artifactId}/versions/{versionId}',
+        ];
+        const REFUSED = [
+          'POST /rewind',
+          'POST /repair',
+          'POST /recompose',
+          'POST /compose',
+          'POST /compose-report-upload',
+          'POST /gates/{humanTaskId}/revise',
+          'PUT /artifacts/{artifactId}/content',
+          'POST /artifacts/{artifactId}/verify',
+          'POST /artifacts/{artifactId}/quorum-edit',
+          'POST /quorum-edits/{editId}/decision',
+          'GET /units/{sectionIndex}/{unitSlug}/feedback',
+          'POST /units/{sectionIndex}/{unitSlug}/feedback',
+          'POST /export',
+          'POST /derive',
+          'POST /delivery',
+        ];
+        // The method and the path below the intent of every route that the
+        // intents Lambda serves, as API Gateway is given them.
+        const apiRoutes = () => {
+          const terraform = readFileSync(
+            new URL('../../../terraform/modules/api/routes.tf', import.meta.url),
+            'utf8',
+          );
+          const resources = new Map(
+            [
+              ...terraform.matchAll(
+                /resource "aws_api_gateway_resource" "(\w+)" \{\s*rest_api_id\s*=\s*\S+\s*parent_id\s*=\s*aws_api_gateway_resource\.(\w+)\.id\s*path_part\s*=\s*"([^"]+)"/g,
+              ),
+            ].map(([, name, parent, part]) => [name, { parent, part }]),
+          );
+          // The path of a resource below the intent, or null where it is none.
+          const below = (name) => {
+            const parts = [];
+            for (let at = name; at !== 'intent'; at = resources.get(at).parent) {
+              if (!resources.has(at)) return null;
+              parts.unshift(resources.get(at).part);
+            }
+            return parts.map((part) => `/${part}`).join('');
+          };
+          const table = terraform.slice(terraform.indexOf('intent_routes = {'));
+          return [
+            ...table
+              .slice(0, table.indexOf('\n  }\n'))
+              .matchAll(/resource = aws_api_gateway_resource\.(\w+)\.id, method = "(\w+)"/g),
+          ]
+            .map(([, resource, method]) => ({ method, path: below(resource) }))
+            .filter((route) => route.path !== null)
+            .map((route) => `${route.method} ${route.path}`);
+        };
+
+        it('is refused for a native intent or kept, and none is left undecided', async () => {
+          const routes = apiRoutes();
+          // The API has the routes this test knows, and no other.
+          expect(routes.toSorted()).toEqual([...KEPT, ...REFUSED].toSorted());
+
+          const refused = [];
+          for (const route of routes) {
+            const [method, path] = route.split(' ');
+            const { owner, projectId, id } = await seeded('WAITING');
+            const res = await handler({
+              httpMethod: method,
+              path: `/projects/${projectId}/intents/${id}${path.replaceAll(/\{\w+\}/g, 'x1')}`,
+              pathParameters: {
+                projectId,
+                intentId: id,
+                ...Object.fromEntries(
+                  [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) => [name, 'x1']),
+                ),
+              },
+              queryStringParameters: null,
+              ...(method === 'GET' ? {} : { body: '{}' }),
+              ...admin(owner),
+            });
+            if (JSON.parse(res.body)?.code === 'not_supported_for_native') refused.push(route);
+          }
+          expect(refused.toSorted()).toEqual(REFUSED.toSorted());
+        });
+
+        it('is one of the routes that the tests above send', () => {
+          // Each refused route of the API has its row in ROUTES, and each row
+          // is a route of the API.
+          const sent = ROUTES.map(
+            ([, method, suffix, params]) =>
+              `${method} ${Object.entries(params).reduce(
+                (path, [name, value]) => path.replace(`/${value}`, `/{${name}}`),
+                suffix,
+              )}`,
+          );
+          expect(sent.toSorted()).toEqual(REFUSED.toSorted());
+        });
+      });
+
       // A lease holds an execution while it is delivered or while the branches of
       // its run are cleaned up, and a route that changes the run answers with
       // the lease. For a native intent a route of this list changes nothing: it
@@ -26366,6 +26512,20 @@ describe('native engine', () => {
           expect(res.statusCode, suffix).toBe(200);
           expect(JSON.parse(res.body).intent, suffix).toMatchObject({ id, engine: 'native' });
         }
+      });
+
+      // A route is refused by its whole path below the intent. A kept route
+      // whose last part reads like the end of a refused one is not such a
+      // route: the version of an artifact that is named "feedback".
+      it('leaves a kept route whose path ends like a refused one to its handler', async () => {
+        const { owner, projectId, id } = await seeded('WAITING');
+
+        const res = await request(owner, projectId, id, 'GET', '/artifacts/a1/versions/feedback', {
+          pathParameters: { projectId, intentId: id, artifactId: 'a1', versionId: 'feedback' },
+        });
+
+        expect(res.statusCode).toBe(404);
+        expect(JSON.parse(res.body)).toEqual({ error: 'Artifact version not found' });
       });
 
       it('still sends the recorded answer of a native intent again', async () => {
