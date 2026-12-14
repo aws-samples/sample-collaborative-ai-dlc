@@ -386,6 +386,30 @@ describe('notification settings: the channels a notification is delivered on', (
     ]);
   });
 
+  it('stops delivering on a channel as soon as it is no longer configured, on a reader in use', async () => {
+    await setChannelStates({ push: 'configured', slack: 'configured' });
+    const me = person();
+    const { settings, client } = setup();
+    const decide = () => settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' });
+    await settings.putUserSettings(me, {
+      types: { 'test.loud': { enabled: true, channels: ['push', 'slack'] } },
+    });
+    // The reader now keeps the platform item for the retention period.
+    await settings.retentionDays();
+    expect(await decide()).toEqual(['push', 'slack']);
+
+    await setChannelStates({ push: 'configured', slack: 'error' });
+    client.reset();
+
+    expect(await decide()).toEqual(['push']);
+    expect(client.requests).toEqual(['GetCommand', 'GetCommand']);
+    expect((await settings.getUserSettings(me)).types[0].channels).toEqual(['push']);
+    // The retention period still comes from the item that was kept.
+    client.reset();
+    expect(await settings.retentionDays()).toBe(30);
+    expect(client.requests).toEqual([]);
+  });
+
   it('delivers nothing for a type that is not registered, without a request', async () => {
     const { settings, client } = setup();
 

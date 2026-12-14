@@ -1056,15 +1056,15 @@ A channel a person chose is in force only while it is configured.
 
 **Operations.**
 
-| Operation                                    | Requests                                                 | Used by              |
-| -------------------------------------------- | -------------------------------------------------------- | -------------------- |
-| `getPlatformSettings()`                      | one read                                                 | settings service     |
-| `putPlatformSettings({ retentionDays })`     | one conditional write                                    | settings service     |
-| `retentionDays()`                            | none, or one read every five minutes                     | producers            |
-| `getUserSettings(userId)`                    | two reads at the same time                               | settings service     |
-| `putUserSettings(userId, { types })`         | one read, one conditional write                          | settings service     |
-| `getDeliveryChannels({ userId, eventType })` | one read, and the platform read `retentionDays()` shares | delivery to channels |
-| `deleteUserSettings(userId)`                 | one delete                                               | deletion of a user   |
+| Operation                                    | Requests                             | Used by              |
+| -------------------------------------------- | ------------------------------------ | -------------------- |
+| `getPlatformSettings()`                      | one read                             | settings service     |
+| `putPlatformSettings({ retentionDays })`     | one conditional write                | settings service     |
+| `retentionDays()`                            | none, or one read every five minutes | producers            |
+| `getUserSettings(userId)`                    | two reads at the same time           | settings service     |
+| `putUserSettings(userId, { types })`         | one read, one conditional write      | settings service     |
+| `getDeliveryChannels({ userId, eventType })` | two reads at the same time           | delivery to channels |
+| `deleteUserSettings(userId)`                 | one delete                           | deletion of a user   |
 
 - `putPlatformSettings` changes the retention period and nothing else; the
   states of the channels stay as they are. Nothing writes a channel state yet:
@@ -1079,7 +1079,10 @@ A channel a person chose is in force only while it is configured.
   fails, and the next one reads again.
 - `getDeliveryChannels` gives the channels a notification of one type goes to
   for one person: none for a type that is not registered or that the person
-  switched off, otherwise the configured channels the person chose.
+  switched off, otherwise the configured channels the person chose. It reads
+  the platform item for every decision and does not use the one kept for the
+  retention period, so a channel that is no longer configured gets no further
+  notification, as the settings of a person already show.
 - The deletion of a user and the cleanup of the access of a user that is gone
   from the directory delete the item of that person before they record the
   deletion.

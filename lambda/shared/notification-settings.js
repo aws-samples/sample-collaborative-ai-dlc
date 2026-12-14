@@ -32,7 +32,7 @@
 //   set platform settings  1 conditional write
 //   user settings          2 reads at the same time
 //   set user settings      1 read, 1 conditional write
-//   delivery channels      1 read, and the platform read below
+//   delivery channels      2 reads at the same time
 //   retention period       none while the platform item read last is younger
 //                          than NOTIFICATION_PLATFORM_CACHE_MS, else 1 read
 //   delete user settings   1 delete
@@ -171,8 +171,9 @@ export const createNotificationSettings = (options = {}) => {
   };
 
   // The platform item as it was read at most NOTIFICATION_PLATFORM_CACHE_MS
-  // ago. Callers that start while a read is under way share it. A failed read
-  // is not kept.
+  // ago, for the retention period only: the state of a channel is always read
+  // from the table. Callers that start while a read is under way share it. A
+  // failed read is not kept.
   let cached;
   const recentPlatform = (operation) => {
     const now = clock();
@@ -355,12 +356,15 @@ export const createNotificationSettings = (options = {}) => {
   // The IDs of the channels a notification of this type is delivered on for
   // this person: none while the person has the type disabled, and none for a
   // type that is not registered. The delivery of notifications reads this; the
-  // settings a person sees come from the same rule.
+  // settings a person sees come from the same rule and from the same two
+  // reads. The platform item is read for every decision, not taken from the
+  // one kept for the retention period: a channel that is no longer configured
+  // gets no further notification, as the settings already say.
   const getDeliveryChannels = async ({ userId, eventType }) => {
     if (!types.get(eventType)) return [];
     const [user, platform] = await Promise.all([
       read(userKey(userId), 'getDeliveryChannels'),
-      recentPlatform('getDeliveryChannels'),
+      read(PLATFORM_KEY, 'getDeliveryChannels'),
     ]);
     const type = userView(user, platform).types.find(({ id }) => id === eventType);
     return type.enabled ? type.channels : [];
