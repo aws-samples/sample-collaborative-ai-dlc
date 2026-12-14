@@ -54,6 +54,7 @@ const deploymentFixture = (t) => {
     'scripts/deploy-frontend.sh',
     'scripts/generate-env.sh',
     'scripts/lib/terraform-outputs.sh',
+    'scripts/lib/ui.sh',
     'scripts/inspect-terraform-plan.mjs',
     'scripts/check-active-executions.mjs',
     'scripts/with-public-ecr-auth.mjs',
@@ -333,6 +334,25 @@ const assertOutputListHidden = (result) => {
   assert.match(result.stdout, /^Plan: 0 to add, 1 to change, 0 to destroy\.$/m);
   assert.doesNotMatch(result.stdout, /Refreshing state|marker-function/);
 };
+
+test('run on its own the deployment numbers its phases and names the environment once', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.match(/^\[\d\/\d\] .*$/gm), [
+    '[1/4] Prepare',
+    '[2/4] Plan',
+    '[3/4] Apply',
+    '[4/4] After apply',
+  ]);
+  // The script runs again under the Public ECR wrapper before it prints it.
+  assert.equal(result.stdout.match(/^Deploying environment: prod \(all\)$/gm)?.length, 1);
+});
+
+test('under the installer the deployment prints no phase headers of its own', (t) => {
+  const result = deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1', AIDLC_UI_NESTED: '1' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /^\[\d\/\d\] /m);
+});
 
 test('the deployment prints the init module list as one count', (t) => {
   const result = deploy(deploymentFixture(t));
