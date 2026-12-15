@@ -126,6 +126,18 @@ describe('notification settings service: a person', () => {
         enabled: true,
         channels: ['in-app'],
       }),
+      expect.objectContaining({
+        id: 'gate.question',
+        label: 'Questions',
+        enabled: true,
+        channels: ['in-app'],
+      }),
+      expect.objectContaining({
+        id: 'gate.approval',
+        label: 'Gates',
+        enabled: true,
+        channels: ['in-app'],
+      }),
     ]);
     for (const type of answer.body.types) {
       expect(Object.keys(type).toSorted()).toEqual([
@@ -148,7 +160,12 @@ describe('notification settings service: a person', () => {
     const reloaded = await call(setup().service, me, 'GET', USER);
 
     expect(saved.status).toBe(200);
-    expect(enabledOf(saved)).toEqual({ 'discussion.mention': true, 'discussion.reply': false });
+    expect(enabledOf(saved)).toEqual({
+      'discussion.mention': true,
+      'discussion.reply': false,
+      'gate.question': true,
+      'gate.approval': true,
+    });
     expect(reloaded.body).toEqual(saved.body);
   });
 
@@ -169,6 +186,8 @@ describe('notification settings service: a person', () => {
     ).toEqual({
       'discussion.mention': { enabled: true, channels: ['in-app'] },
       'discussion.reply': { enabled: true, channels: [] },
+      'gate.question': { enabled: true, channels: ['in-app'] },
+      'gate.approval': { enabled: true, channels: ['in-app'] },
     });
   });
 

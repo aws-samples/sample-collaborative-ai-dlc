@@ -7,7 +7,8 @@
 // follows (lambda/shared/notification-ingest.js), and how a stored record of
 // it reads and where it leads, which the inbox shows. A producer registers
 // every type it publishes here and takes the `eventType` of its requests from
-// here. lambda/discussions/notifications.js is the first.
+// here: lambda/discussions/notifications.js and
+// lambda/intents/gate-notifications.js.
 //
 // A channel is a way to reach a person outside the inbox: a message in the
 // open application, browser push, Slack or Teams, for example. Personal
@@ -243,6 +244,41 @@ const discussionThreadLink = ({ projectId, intentId, target }) =>
 const authorOf = ({ display }) => display?.authorName || 'Someone';
 const messageExcerpt = ({ display }) => display?.excerpt;
 
+// ─── Gates (lambda/intents/gate-notifications.js) ───
+
+// An intent waits for a person at a gate. A gate that waits for an answer to
+// a question of an agent is one type, a gate that waits for a review, an
+// approval or another decision is the other, so a person can switch each off.
+export const GATE_QUESTION_TYPE = 'gate.question';
+export const GATE_APPROVAL_TYPE = 'gate.approval';
+
+// A link into the page of the intent; `gatePart` gives what follows the path
+// of the intent for a gate.
+const gateLink =
+  (gatePart) =>
+  ({ projectId, intentId, target }) =>
+    projectId && intentId && target?.humanTaskId
+      ? `/space/${segment(projectId)}/intent/${segment(intentId)}${gatePart(segment(target.humanTaskId))}`
+      : undefined;
+
+// The page of the intent with the question selected: a question is answered
+// there, next to the work it is about.
+const questionLink = gateLink((gate) => `?gate=${gate}`);
+
+// The page of the gate itself: the review of a stage, or the decision the
+// gate waits for. For a gate that is not waiting any more, that page says so,
+// and who answered it.
+const decisionLink = gateLink((gate) => `/review/${gate}`);
+
+const inIntent = ({ display }) => (display?.intentTitle ? ` in “${display.intentTitle}”` : '');
+
+// "Question", or "3 questions" for a gate that asks several: the excerpt is
+// the first of them only.
+const questionsAsked = ({ display }) => {
+  const count = Number(display?.questionCount);
+  return Number.isInteger(count) && count > 1 ? `${count} questions` : 'Question';
+};
+
 // ─── The registered types and channels ───
 
 export const notificationTypes = createNotificationTypeRegistry([
@@ -264,6 +300,24 @@ export const notificationTypes = createNotificationTypeRegistry([
     text: (record) => `${authorOf(record)} replied`,
     excerpt: messageExcerpt,
     link: discussionThreadLink,
+  },
+  {
+    id: GATE_QUESTION_TYPE,
+    label: 'Questions',
+    description:
+      'An agent asks a question in an intent, and you are one of the people who can answer it.',
+    text: (record) => `${questionsAsked(record)}${inIntent(record)}`,
+    excerpt: messageExcerpt,
+    link: questionLink,
+  },
+  {
+    id: GATE_APPROVAL_TYPE,
+    label: 'Gates',
+    description:
+      'An intent waits for a review, an approval or another decision, and you are one of the people who can give it.',
+    text: (record) => `Decision needed${inIntent(record)}`,
+    excerpt: messageExcerpt,
+    link: decisionLink,
   },
 ]);
 
