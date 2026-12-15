@@ -562,22 +562,57 @@ test('the installer keeps the same copy of the scripts/lib/ui.sh functions it us
   );
 });
 
-test('managed and CI init skip the modules of terraform/tests, a developer checkout keeps them', () => {
+// Runs destroy.sh from a copy of the scripts with a fake Terraform that
+// records the init arguments and fails the next command, so the run stops
+// right after init. Returns the init arguments.
+const destroyInitArgs = (env) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-destroy-init-'));
+  mkdirSync(join(dir, 'terraform'));
+  mkdirSync(join(dir, 'config/environments'), { recursive: true });
+  mkdirSync(join(dir, 'bin'));
+  cpSync(join(root, 'scripts/lib'), join(dir, 'scripts/lib'), { recursive: true });
+  cpSync(destroyTerraform, join(dir, 'scripts/destroy.sh'));
+  writeFileSync(join(dir, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
+  writeFileSync(join(dir, 'config/environments/dev.s3.tfbackend'), 'bucket = "state"\n');
+  writeFileSync(
+    join(dir, 'bin/terraform'),
+    `#!/usr/bin/env bash\n[[ "$2" == init ]] || exit 1\nprintf '%s\\n' "$*" > "${dir}/init"\n`,
+    { mode: 0o755 },
+  );
+  run('bash', [join(dir, 'scripts/destroy.sh'), 'dev', '--yes'], {
+    env: {
+      PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+      AIDLC_CONFIG_DIR: join(dir, 'config'),
+      AIDLC_MANAGED_INSTALL: '',
+      GITHUB_ACTIONS: '',
+      ...env,
+    },
+  });
+  return readFileSync(join(dir, 'init'), 'utf8').trim().split(' ');
+};
+
+test("a developer's destroy keeps the modules of terraform/tests in its init", () => {
+  assert.equal(destroyInitArgs({}).includes('-test-directory=.terraform/no-tests'), false);
+});
+
+test('a managed destroy skips the modules of terraform/tests in its init', () => {
+  assert.ok(
+    destroyInitArgs({ AIDLC_MANAGED_INSTALL: '1' }).includes('-test-directory=.terraform/no-tests'),
+  );
+});
+
+test('the filtered destroy init asks for no input, so a prompt cannot hide behind the filter', () => {
+  assert.ok(destroyInitArgs({}).includes('-input=false'));
+});
+
+test('a destroy in GitHub Actions skips the modules of terraform/tests in its init', () => {
+  assert.ok(
+    destroyInitArgs({ GITHUB_ACTIONS: 'true' }).includes('-test-directory=.terraform/no-tests'),
+  );
+});
+
+test('the installer init skips the modules of terraform/tests, whose empty folder stays empty', () => {
   const read = (name) => readFileSync(join(root, 'scripts', name), 'utf8');
-  const condition =
-    'if [[ "${AIDLC_MANAGED_INSTALL:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then';
-  for (const name of ['deploy-terraform.sh', 'destroy.sh']) {
-    const lines = read(name)
-      .split('\n')
-      .map((line) => line.trim());
-    const at = lines.indexOf(condition);
-    assert.ok(at > 0, `${name}: no managed or CI condition`);
-    assert.equal(lines[at - 1], 'TF_INIT_TEST_ARGS=()', name);
-    // An empty folder: Terraform warns about a missing one.
-    assert.match(lines[at + 1], /^mkdir -p "?(\$TF_DIR\/)?\.terraform\/no-tests"?$/, name);
-    assert.equal(lines[at + 2], 'TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)', name);
-    assert.match(lines[at + 4], /^terraform .*\binit .*\$\{TF_INIT_TEST_ARGS\[@\]\+/, name);
-  }
   // A managed checkout is never a developer's: the installer always skips
   // them, and runs destroy.sh as a managed install.
   const installScript = read('install.sh');
@@ -1357,7 +1392,6 @@ ${fakeTerraformOutputs({
   oidc_idp_callback_url: 'https://broker.example.invalid/oauth2/idpresponse',
   saml_acs_url: 'https://broker.example.invalid/saml2/idpresponse',
   saml_entity_id: 'urn:amazon:cognito:sp:eu-west-1_pool',
-  lambda_vpc_scope: { env: 'AIDLC_FAKE_VPC_SCOPE', fallback: 'required' },
   nat_egress_public_ips: { env: 'AIDLC_FAKE_NAT_IPS', fallback: '["192.0.2.20"]', json: true },
   aws_region: 'eu-west-1',
   v2_executions_table_name: 'auth-summary',
@@ -2040,7 +2074,7 @@ test('standalone deployment in GitHub Actions masks the summary values before it
   const { env, terraformLog, planFile } = standaloneDeployEnv(dir, { customDomain: true });
 
   const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
-    env: { ...env, GITHUB_ACTIONS: 'true', AIDLC_FAKE_VPC_SCOPE: 'public-egress' },
+    env: { ...env, GITHUB_ACTIONS: 'true' },
   });
   assert.equal(deployed.status, 0, deployed.stderr);
   assertMaskedBeforeShown(deployed.stdout, [
@@ -2073,6 +2107,27 @@ test('standalone deployment summary stays quiet about DNS when Terraform manages
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.match(deployed.stdout, /Custom domain:\s+aidlc\.example\.com/);
   assert.doesNotMatch(deployed.stdout, /DNS is managed outside/);
+});
+
+test('standalone deployment summary lists the NAT egress addresses for the default VPC scope', () => {
+  // The apply no longer prints its output list, so the summary is where they show.
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-nat-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.match(deployed.stdout, /^ {2}NAT egress IPs: {2}\["192\.0\.2\.20"\]$/m);
+});
+
+test('standalone deployment summary has no NAT line for a deployment without NAT gateways', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-no-nat-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_NAT_IPS: '[]' },
+  });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.doesNotMatch(deployed.stdout, /NAT egress/);
 });
 
 test('standalone destroy supports custom local environments and backs up state', () => {
@@ -3013,7 +3068,6 @@ ${fakeTerraformOutputs({
   s3_bucket_name: 'bucket-1',
   cloudfront_distribution_id: 'distribution-1',
   application_domain: 'example.invalid',
-  lambda_vpc_scope: { env: 'AIDLC_FAKE_VPC_SCOPE', fallback: 'required' },
   nat_egress_public_ips: {
     env: 'AIDLC_FAKE_NAT_IPS',
     fallback: '["192.0.2.10","192.0.2.11"]',
@@ -3361,14 +3415,13 @@ test('installer summary repeats the deployed OS package epoch, with the refresh 
   assert.match(current.stdout, /^  OS packages: +last refreshed 2999-W01$/m);
 });
 
-test('installer summary and status list the NAT egress addresses Lambdas use', () => {
-  const env = {
-    ...mockedCommandEnv(
-      mkdtempSync(join(tmpdir(), 'aidlc-summary-nat-')),
-      createReleaseRepository(),
-    ),
-    AIDLC_FAKE_VPC_SCOPE: 'public-egress',
-  };
+test('installer summary and status list the NAT egress addresses for the default VPC scope', () => {
+  // With lambda_vpc_scope "required", source-control, trackers and the
+  // AgentCore runtime still go out through the NAT gateways.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-summary-nat-')),
+    createReleaseRepository(),
+  );
   const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
   assert.equal(installed.status, 0, installed.stderr);
   assert.match(installed.stdout, /^ {2}NAT egress IPs: {2}192\.0\.2\.10, 192\.0\.2\.11$/m);
@@ -3385,7 +3438,6 @@ test('installer summary and status in GitHub Actions mask the values before they
       mkdtempSync(join(tmpdir(), 'aidlc-summary-masks-')),
       createReleaseRepository(),
     ),
-    AIDLC_FAKE_VPC_SCOPE: 'public-egress',
     GITHUB_ACTIONS: 'true',
   };
   const values = [
@@ -3404,11 +3456,14 @@ test('installer summary and status in GitHub Actions mask the values before they
   assertMaskedBeforeShown(status.stdout, values);
 });
 
-test('installer summary and status leave out NAT addresses when Lambdas do not use them', () => {
-  const env = mockedCommandEnv(
-    mkdtempSync(join(tmpdir(), 'aidlc-summary-no-nat-')),
-    createReleaseRepository(),
-  );
+test('installer summary and status leave out NAT addresses when the deployment has none', () => {
+  const env = {
+    ...mockedCommandEnv(
+      mkdtempSync(join(tmpdir(), 'aidlc-summary-no-nat-')),
+      createReleaseRepository(),
+    ),
+    AIDLC_FAKE_NAT_IPS: '[]',
+  };
   const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
   assert.equal(installed.status, 0, installed.stderr);
   assert.doesNotMatch(installed.stdout, /NAT egress|192\.0\.2\./);

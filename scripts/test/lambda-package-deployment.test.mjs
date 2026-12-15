@@ -58,6 +58,7 @@ const deploymentFixture = (t) => {
     'scripts/deploy-frontend.sh',
     'scripts/generate-env.sh',
     'scripts/lib/terraform-outputs.sh',
+    'scripts/lib/terraform-filters.sh',
     'scripts/lib/ui.sh',
     'scripts/inspect-terraform-plan.mjs',
     'scripts/check-active-executions.mjs',
@@ -127,6 +128,10 @@ const command = args[0];
 // The scripts pass -no-color when colour is off; record it and compare the rest.
 if (args.includes('-no-color')) fs.appendFileSync(process.env.EVENTS + '.no-color', command + '\\n');
 args = args.filter((arg) => arg !== '-no-color');
+// A filter holds back a prompt, which has no line end, so the commands the
+// scripts filter must not ask for input; record it and compare the rest.
+if (args.includes('-input=false')) fs.appendFileSync(process.env.EVENTS + '.no-input', command + '\\n');
+args = args.filter((arg) => arg !== '-input=false');
 assert.equal(process.cwd(), ${JSON.stringify(join(directory, 'terraform'))});
 if (command === 'output') {
   fs.appendFileSync(process.env.EVENTS, args.join(' ') + '\\n');
@@ -359,7 +364,7 @@ test('run on its own the deployment numbers its phases and names the environment
 });
 
 test('under the installer the deployment prints no phase headers of its own', (t) => {
-  const result = deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1', AIDLC_UI_NESTED: '1' });
+  const result = deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1' });
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /^\[\d\/\d\] /m);
 });
@@ -511,6 +516,17 @@ test('the workflow runs Terraform without the setup-terraform wrapper', () => {
   for (const setup of setups) {
     assert.match(setup.split('\n      - ')[0], /^\s+terraform_wrapper: false$/m);
   }
+});
+
+test('the filtered init and plan ask for no input, so a prompt cannot hide behind the filter', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readFileSync(`${fixture.env.EVENTS}.no-input`, 'utf8').split('\n'), [
+    'init',
+    'plan',
+    '',
+  ]);
 });
 
 test('in GitHub Actions each deployment script masks the values it loads', (t) => {

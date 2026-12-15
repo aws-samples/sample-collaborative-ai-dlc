@@ -1277,9 +1277,16 @@ phase_times() {
 
 deploy_v2_phase() {
     local checkout="$1" phase="$2" plan="$3"
-    # AIDLC_UI_NESTED: the installer numbers the phases, so the script prints
-    # its own steps without a second set of headers.
-    AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 AIDLC_UI_NESTED=1 \
+    # The installer from main also deploys older releases, so the variables it
+    # passes to a release's scripts are a contract with every release; keep
+    # their names and meaning:
+    # - AIDLC_MANAGED_INSTALL=1: the installer numbers the phases and prints
+    #   the summary, so the script prints its steps without headers of its own.
+    # - AIDLC_COLOR (1 or 0, exported by ui_color_decide): the scripts follow
+    #   the installer's colour decision, since their stdout may be a pipe.
+    # - AIDLC_HEARTBEAT_SECONDS (from the operator's environment): the
+    #   interval of the "... still" lines, 0 for none.
+    AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 \
         "$checkout/scripts/deploy-terraform.sh" "$ENVIRONMENT" --phase "$phase" --plan-file "$plan"
 }
 
@@ -1347,50 +1354,60 @@ load_terraform_outputs() {
     TERRAFORM_OUTPUTS_CHECKOUT="$checkout"
 }
 
-# terraform_output CHECKOUT NAME
-# Prints a string, number or bool output like `terraform output -raw NAME`,
-# and fails with Terraform's message when the state cannot be read or has no
-# such output.
+# terraform_output CHECKOUT NAME [raw|json]
+# raw (the default) prints a string, number or bool like `terraform output -raw
+# NAME`; json prints the value like `terraform output -json NAME`. Both fail
+# with Terraform's message when the state cannot be read or has no such
+# output, and raw also fails for a list or map. The node program is the one of
+# tf_output_value in scripts/lib/terraform-outputs.sh; a test keeps them equal.
 terraform_output() {
-    local checkout="$1" name="$2"
+    local checkout="$1" name="$2" format="${3:-raw}"
     load_terraform_outputs "$checkout"
     if [[ -n "$TERRAFORM_OUTPUTS_ERROR" ]]; then
         printf '%s\n' "$TERRAFORM_OUTPUTS_ERROR" >&2
         return 1
     fi
     printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
-      const name = process.argv[1];
+      const [name, format] = process.argv.slice(1);
       const fail = (summary, detail) => {
         console.error(`Error: ${summary}\n\n${detail}`);
         process.exit(1);
       };
       let input = "";
       process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
-        const outputs = JSON.parse(input || "{}");
+        if (!input) fail("Terraform outputs not loaded", "Call tf_outputs_load first.");
+        const outputs = JSON.parse(input);
         if (!Object.hasOwn(outputs, name)) {
           fail(`Output "${name}" not found`, "The output variable requested could not be found in the state file.");
         }
         const { value } = outputs[name];
+        if (format === "json") return process.stdout.write(JSON.stringify(value));
         if (typeof value === "object") {
           fail("Unsupported value for raw output", `The -raw option only supports strings, numbers, and boolean values, but output value "${name}" is not one.`);
         }
         process.stdout.write(String(value));
       });
-    ' "$name"
+    ' "$name" "$format"
 }
 
+# printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
 # In GitHub Actions, registers with ::add-mask:: the values of the summary
 # that identify the deployment: the SSO endpoints with the Cognito domain and
 # user pool ID in them, the CloudFront hostname DNS records point at, and the
-# NAT egress addresses. Same list as tf_mask_outputs_in_ci in
-# scripts/lib/terraform-outputs.sh. Does nothing elsewhere.
+# NAT egress addresses. Same code as tf_mask_outputs_in_ci in
+# scripts/lib/terraform-outputs.sh: it reads the outputs on stdin, and
+# elsewhere reads them and masks nothing.
 mask_terraform_outputs_in_ci() {
-    [[ "${GITHUB_ACTIONS:-}" == "true" && -n "$TERRAFORM_OUTPUTS_JSON" ]] || return 0
-    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
+    if [[ "${GITHUB_ACTIONS:-}" != "true" ]]; then
+        cat >/dev/null
+        return 0
+    fi
+    node -e '
       const names = ["oidc_idp_callback_url", "saml_acs_url", "saml_entity_id",
         "cognito_hosted_ui_domain", "user_pool_id", "dns_target", "nat_egress_public_ips"];
       let input = "";
       process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        if (!input) return;
         const outputs = JSON.parse(input);
         const values = new Set();
         for (const value of names.flatMap((name) => [outputs[name]?.value ?? []].flat())) {
@@ -1411,7 +1428,7 @@ mask_terraform_outputs_in_ci() {
 configure_administrator() {
     local checkout="$1" role="$2" create_user="$3" pool pool_region caller_account profile_label
     load_terraform_outputs "$checkout"
-    mask_terraform_outputs_in_ci
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
     pool="$(terraform_output "$checkout" user_pool_id)"
     pool_region="$(terraform_output "$checkout" aws_region)"
     if ! aws cognito-idp describe-user-pool \
@@ -1479,17 +1496,16 @@ application_url() {
     printf '%s\n' "$url"
 }
 
-# Prints the NAT egress addresses, comma-separated, when Lambdas reach the
-# internet through the NAT gateways (lambda_vpc_scope public-egress or all):
-# operators add them to external allowlists.
+# Prints the NAT egress addresses, comma-separated: operators add them to
+# external allowlists. Every lambda_vpc_scope uses them: with "required",
+# source-control, trackers and the AgentCore runtime go out through NAT.
 nat_egress_ips() {
-    local checkout="$1" scope
-    scope="$(terraform_output "$checkout" lambda_vpc_scope 2>/dev/null || true)"
-    [[ "$scope" == "public-egress" || "$scope" == "all" ]] || return 0
-    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
+    local checkout="$1" ips
+    ips="$(terraform_output "$checkout" nat_egress_public_ips json 2>/dev/null)" || return 0
+    printf '%s' "$ips" | node -e '
       let input = "";
       process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
-        const ips = JSON.parse(input).nat_egress_public_ips?.value;
+        const ips = JSON.parse(input);
         if (Array.isArray(ips)) process.stdout.write(ips.join(", "));
       });
     '
@@ -1512,7 +1528,7 @@ print_managed_summary() {
     local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips="" os_packages=""
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
         load_terraform_outputs "$checkout"
-        mask_terraform_outputs_in_ci
+        printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
         url="$(application_url "$checkout")"
         if [[ "${VERSION%%.*}" -ge 2 ]]; then
             oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
@@ -1811,7 +1827,7 @@ status_command() {
     version="$(current_version)"
     if command -v terraform >/dev/null 2>&1; then
         load_terraform_outputs "$checkout"
-        mask_terraform_outputs_in_ci
+        printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
         url="$(application_url "$checkout")"
         if [[ "${version%%.*}" -ge 2 ]]; then
             oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"

@@ -30,7 +30,7 @@ ui_color_decide
 
 cd "$TF_DIR"
 tf_outputs_load
-tf_mask_outputs_in_ci
+printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
 
 # Safety: the initialized backend must match the requested environment. Reading
 # outputs from a backend initialized to a different env would emit the wrong
