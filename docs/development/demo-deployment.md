@@ -140,8 +140,8 @@ shows, nor the line per resource that `terraform plan` prints while it
 refreshes the state (one count line replaces them), so the internal endpoints
 and resource IDs in them stay out of the public log. The plan still prints its
 planned changes, which can name resources. The log keeps the apply progress,
-the deployed code check, one line per frontend upload step, the CloudFront
-invalidation ID and the deployment summary.
+the deployed code check, one line per frontend upload step, a line when the
+CloudFront invalidation is requested, and the deployment summary.
 
 The workflow masks the configured domains, the certificate ARNs and the
 account ID. In GitHub Actions the deployment scripts also register with

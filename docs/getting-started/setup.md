@@ -352,7 +352,7 @@ Because these are inlined at build time, changing the domain always requires a r
 ./scripts/deploy-frontend.sh dev
 ```
 
-This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache. It prints one line per upload step and one with the invalidation ID; upload errors still print.
+This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache. It prints one line per upload step and one when the invalidation is requested; upload errors still print.
 
 #### Branding
 
