@@ -169,23 +169,24 @@ const rowsOfReport = (executionId, progress, turn) =>
       })),
   );
 
+// The states of a row that the host speaks for at a point of a turn. A turn
+// that begins works on the stage that waited or failed. A run that waits does
+// so with the stage that ran, and with the one that failed: a resume that
+// meets an execution that is switched off waits before any turn of it began.
+const SPOKEN_FOR = Object.freeze({
+  [NATIVE_TURN.BEGINS]: ['WAITING_FOR_HUMAN', 'FAILED'],
+  [NATIVE_TURN.WAITS]: ['RUNNING', 'FAILED'],
+});
+
 // The rows there are, as the host sees them at this point of a turn. A turn
-// that begins works on the stage that waited or failed. A turn that ended
-// without a report leaves the rows of the last one, and the host says of the
-// stage in progress what it knows.
+// that ended without a report leaves the rows of the last one, and the host
+// says of the stage in progress what it knows.
 const rowsAsTheyAre = (rows, turn) =>
   rows.map(({ stageInstanceId: id, stageId, phase, state }) => ({
     stageInstanceId: id,
     stageId,
     phase: phase ?? null,
-    state:
-      turn === NATIVE_TURN.BEGINS
-        ? state === 'WAITING_FOR_HUMAN' || state === 'FAILED'
-          ? 'RUNNING'
-          : state
-        : state === 'RUNNING'
-          ? inProgress(turn)
-          : state,
+    state: (SPOKEN_FOR[turn] ?? ['RUNNING']).includes(state) ? inProgress(turn) : state,
   }));
 
 // The stage rows a native intent is to have at this point of a turn:

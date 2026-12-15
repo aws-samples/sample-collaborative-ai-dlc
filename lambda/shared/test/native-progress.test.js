@@ -498,7 +498,9 @@ describe('the state of a stage row at a point of a turn', () => {
       'WAITING_FOR_HUMAN',
       'WAITING_FOR_HUMAN',
     ],
-    ['FAILED', 'RUNNING', 'FAILED', 'FAILED', 'FAILED', 'FAILED'],
+    // A run that waits with a stage that failed is a resume that met an
+    // execution that is switched off: no turn of it began, and it waits.
+    ['FAILED', 'RUNNING', 'FAILED', 'WAITING_FOR_HUMAN', 'FAILED', 'FAILED'],
     ['SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED', 'SUCCEEDED'],
     ['SKIPPED', 'SKIPPED', 'SKIPPED', 'SKIPPED', 'SKIPPED', 'SKIPPED'],
   ];

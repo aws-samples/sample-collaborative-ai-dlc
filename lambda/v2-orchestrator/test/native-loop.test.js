@@ -6376,6 +6376,20 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       };
       return asked;
     };
+    // Every read of the row of the intent that the loop makes while it brings
+    // the stages up to date, with the operation it is in and how it reads.
+    const rowReadsForStages = (world, ctx) => {
+      const asked = [];
+      const read = world.deps.store.getExecution;
+      world.deps.store.getExecution = async (id, options) => {
+        const operation = ctx.names.at(-1);
+        if (/^native-(turn-\d+-stages|begin-\d+)$/.test(operation)) {
+          asked.push([operation, options]);
+        }
+        return read(id, options);
+      };
+      return asked;
+    };
     const statesIn = (write) => write.stages.map(({ stageId, state }) => [stageId, state]);
     const idOf = (world, stageId) => nativeStageInstanceId(world.executionId, stageId);
     const byStage = (a, b) => a.stageId.localeCompare(b.stageId);
@@ -6833,6 +6847,56 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         expect(statesIn(world.stageWrites[0])).toEqual([['shape', 'RUNNING']]);
       });
 
+      it('shows the stage that failed as waiting for a member when a resume meets a switched-off execution, and as running again when its first turn is dispatched', async () => {
+        const world = await failedIntent({
+          jobs: [PREPARED, reporting(carryOn(), tree()), failedTurn('cli_error')],
+        });
+        expect((await lookAt(world)).stages).toEqual({ ...ROWS, shape: 'FAILED' });
+
+        const seen = {};
+        await world.resume({
+          jobs: [
+            // Switched off while the resume prepares the workspace.
+            async (payload, w) => {
+              w.flag = 'disabled';
+              setImmediate(() => w.deliver(payload.callbackId, JSON.stringify(FOUND)));
+              return accepted(payload);
+            },
+            lookingJob(seen, 'atTurn', done()),
+          ],
+          answers: [
+            async (gate, w) => {
+              seen.whileOff = await lookAt(w);
+              w.flag = 'enabled';
+              await w.answer(gate.humanTaskId, chooseContinue);
+            },
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+        // No turn of the resume began: the run waits at the gate that says
+        // so, and the stage that failed with the run before waits with it.
+        const [gateId] = world.gates.slice(-1);
+        expect(questionsOf(await world.gate(gateId))[0]).toMatchObject({
+          text: expect.stringMatching(/^Native execution is switched off for this platform/),
+        });
+        expect(seen.whileOff.row).toMatchObject({
+          status: 'WAITING',
+          pendingHumanTaskId: gateId,
+          ...PLACE,
+        });
+        expect(seen.whileOff.stages).toEqual({ ...ROWS, shape: 'WAITING_FOR_HUMAN' });
+        expect(seen.whileOff.page).toEqual(seen.whileOff.stages);
+        // Switched on and Continue: the first turn of the resume runs, and
+        // the stage with it.
+        expect(seen.atTurn.stages).toEqual(ROWS);
+        expect(seen.atTurn.row).toMatchObject({ status: 'RUNNING', ...PLACE });
+        expect(world.stageWrites.map(statesIn)).toEqual([
+          [['shape', 'WAITING_FOR_HUMAN']],
+          [['shape', 'RUNNING']],
+        ]);
+      });
+
       it('changes no row while native execution is switched off after a turn that asked, whose stage waits already, and opens its gate as before', async () => {
         const seen = {};
         const world = await nativeWorld(store, {
@@ -6987,6 +7051,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         });
         const ctx = directCtx(world);
         const asked = stageWritesByOperation(world, ctx);
+        const reads = rowReadsForStages(world, ctx);
         await expect(start(world, ctx).result).resolves.toEqual({
           ok: false,
           reason: 'cli_error',
@@ -7018,6 +7083,17 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
             'stages',
           ]);
         }
+        // Without a report the plan on the row says which rows the write is
+        // for, so the loop reads the row as it is and not as a replica may
+        // still hold it: once in the check before each turn and once after
+        // each turn that reported nothing. The write of a report reads none.
+        expect(reads).toEqual([
+          ['native-begin-0', { consistentRead: true }],
+          ['native-begin-1', { consistentRead: true }],
+          ['native-turn-1-stages', { consistentRead: true }],
+          ['native-begin-2', { consistentRead: true }],
+          ['native-turn-2-stages', { consistentRead: true }],
+        ]);
         // Nothing is said of it on the timeline.
         expect(await unreadEvents(world)).toEqual([]);
         expect(stageEvents(ctx)).toEqual([]);
