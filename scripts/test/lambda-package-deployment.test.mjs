@@ -20,6 +20,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // The scripts mask deployment values when GITHUB_ACTIONS is true, which CI
 // sets for this process too; each test that wants the masks sets it itself.
 delete process.env.GITHUB_ACTIONS;
+// Colour is decided from these and from the terminal; the tests read plain text.
+for (const name of ['AIDLC_COLOR', 'FORCE_COLOR', 'CLICOLOR_FORCE', 'NO_COLOR', 'TERM']) {
+  delete process.env[name];
+}
 const workflow = readFileSync(join(root, '.github/workflows/deploy-demo.yml'), 'utf8');
 const stepSource = (name) => workflow.split(`      - name: ${name}\n`)[1]?.split('\n      - ')[0];
 const step = (name) => {
@@ -120,6 +124,9 @@ const assert = require('node:assert/strict');
 let args = process.argv.slice(2);
 if (args[0].startsWith('-chdir=')) process.chdir(args.shift().slice(7));
 const command = args[0];
+// The scripts pass -no-color when colour is off; record it and compare the rest.
+if (args.includes('-no-color')) fs.appendFileSync(process.env.EVENTS + '.no-color', command + '\\n');
+args = args.filter((arg) => arg !== '-no-color');
 assert.equal(process.cwd(), ${JSON.stringify(join(directory, 'terraform'))});
 if (command === 'output') {
   fs.appendFileSync(process.env.EVENTS, args.join(' ') + '\\n');
@@ -362,6 +369,52 @@ test('the deployment names the silent steps before it runs them', (t) => {
     result.stdout,
     /^Checking that AWS runs the code this deployment built\.\.\.\n {2}Reading the applied state\.\.\.$/m,
   );
+});
+
+const noColorCommands = ({ env }) =>
+  existsSync(`${env.EVENTS}.no-color`)
+    ? readFileSync(`${env.EVENTS}.no-color`, 'utf8').trim().split('\n')
+    : [];
+
+test('in a pipe the deployment prints no colour and asks Terraform for none', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(noColorCommands(fixture), ['init', 'plan', 'apply']);
+  assert.match(result.stdout, /^\[1\/4\] Prepare$/m);
+});
+
+for (const [name, value] of [
+  ['NO_COLOR', '1'],
+  ['TERM', 'dumb'],
+]) {
+  test(`${name}=${value} keeps colour off even in GitHub Actions`, (t) => {
+    const fixture = deploymentFixture(t);
+    const result = deploy(fixture, { GITHUB_ACTIONS: 'true', [name]: value });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(noColorCommands(fixture), ['init', 'plan', 'apply']);
+    // The fake Terraform colours its own lines; the scripts add none.
+    assert.equal(result.stdout.includes('\u001b[1;36m'), false);
+  });
+}
+
+test('in GitHub Actions the deployment keeps Terraform colours and colours its phase headers', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { GITHUB_ACTIONS: 'true' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(noColorCommands(fixture), []);
+  assert.ok(
+    result.stdout.split('\n').includes('\u001b[1;36m[1/4]\u001b[0m \u001b[1mPrepare\u001b[0m'),
+    result.stdout,
+  );
+});
+
+test('FORCE_COLOR=1 turns colour on in a pipe', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { FORCE_COLOR: '1' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(noColorCommands(fixture), []);
+  assert.ok(result.stdout.includes('\u001b[1;36m[2/4]'), result.stdout);
 });
 
 test('the deployment prints the init module list as one count', (t) => {

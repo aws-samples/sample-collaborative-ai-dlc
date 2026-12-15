@@ -1162,11 +1162,45 @@ deploy_v1() {
     rm -f "$plan"
 }
 
-# Copy of scripts/lib/ui.sh, which a downloaded installer does not have.
+# Copies of scripts/lib/ui.sh, which a downloaded installer does not have.
+# Decides once whether the output uses colour and exports AIDLC_COLOR=1 or 0,
+# so a child script whose stdout is a pipe (a filter, tee) follows the
+# outermost script. A value already set is kept. Colour is on in a terminal
+# and in GitHub Actions, whose log viewer shows it, and off with NO_COLOR or
+# TERM=dumb; FORCE_COLOR=1 or CLICOLOR_FORCE=1 turn it on in a pipe.
+ui_color_decide() {
+    if [[ -z "${AIDLC_COLOR:-}" ]]; then
+        AIDLC_COLOR=0
+        # bash sets TERM=dumb for itself when the environment has no TERM, as
+        # in GitHub Actions, so only an exported TERM counts.
+        if [[ -n "${NO_COLOR:-}" || "$(printenv TERM)" == dumb ]]; then
+            AIDLC_COLOR=0
+        elif [[ "${FORCE_COLOR:-}" == 1 || "${CLICOLOR_FORCE:-}" == 1 || "${GITHUB_ACTIONS:-}" == true ]]; then
+            AIDLC_COLOR=1
+        elif [[ -t 1 ]]; then
+            AIDLC_COLOR=1
+        fi
+    fi
+    export AIDLC_COLOR
+}
+
+# ui_style SGR TEXT
+# Prints TEXT in the style SGR when colour is on, plain otherwise. Only the
+# basic codes, which light and dark terminal themes both map to readable
+# shades: 1 bold, 2 dim, 31 red, 32 green, 33 yellow, 36 cyan (and their
+# combinations, such as 1;36). Style a prefix or one word, not a sentence.
+ui_style() {
+    if [[ "${AIDLC_COLOR:-0}" == 1 ]]; then
+        printf '\033[%sm%s\033[0m' "$1" "$2"
+    else
+        printf '%s' "$2"
+    fi
+}
+
 # ui_phase INDEX TOTAL TITLE
 # Prints the header of a numbered phase, such as "[3/6] Plan".
 ui_phase() {
-    printf '[%s/%s] %s\n' "$1" "$2" "$3"
+    printf '%s %s\n' "$(ui_style '1;36' "[$1/$2]")" "$(ui_style 1 "$3")"
 }
 
 # The phases of this command, set by announce_phases. timed_phase numbers
@@ -1179,7 +1213,7 @@ announce_phases() {
     local list
     PHASES=("$@")
     list="$(printf ', %s' "$@")"
-    printf 'Steps: %s\n' "${list:2}"
+    printf '%s\n' "$(ui_style 2 "Steps: ${list:2}")"
 }
 
 print_phase_header() {
@@ -1437,9 +1471,10 @@ print_managed_summary() {
     fi
 
     echo ""
-    echo "$operation complete"
+    ui_style '1;32' "$operation complete"
+    echo
     if [[ -n "$url" ]]; then
-        printf '  Application URL: %s\n' "$url"
+        printf '  Application URL: %s\n' "$(ui_style 1 "$url")"
     else
         echo "  Application URL: unavailable; run the status command after Terraform is initialized."
     fi
@@ -1504,7 +1539,7 @@ install_command() {
     select_checkout
     checkout="$TARGET_CHECKOUT"
     if [[ -n "$REF" ]]; then
-        echo "Warning: --ref tracks mutable branch '$REF'; this is a non-release test deployment."
+        echo "$(ui_style '1;33' Warning:) --ref tracks mutable branch '$REF'; this is a non-release test deployment."
     fi
     validate_domain_config
     validate_sso_config "$checkout"
@@ -1623,7 +1658,7 @@ update_command() {
         fi
     fi
     if [[ -n "$REF" ]]; then
-        echo "Warning: update is following mutable branch '$REF'."
+        echo "$(ui_style '1;33' Warning:) update is following mutable branch '$REF'."
     fi
     validate_domain_config "$old_checkout"
     if [[ "$REAPPLY" == 1 && "$RESOLVED_COMMIT" == "$old_commit" ]]; then
@@ -1763,6 +1798,10 @@ status_command() {
     [[ -n "$nat_ips" ]] && echo "NAT egress IPs: $nat_ips"
     return 0
 }
+
+# Decided once here; deploy-terraform.sh and the other child scripts follow
+# the exported AIDLC_COLOR.
+ui_color_decide
 
 case "$COMMAND" in
     versions)
