@@ -4553,6 +4553,19 @@ resource "aws_api_gateway_resource" "slack_notification_action" {
   path_part   = each.key
 }
 
+resource "aws_api_gateway_resource" "teams_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_notification_settings.id
+  path_part   = "teams"
+}
+
+resource "aws_api_gateway_resource" "teams_notification_action" {
+  for_each    = toset(["app", "check"])
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.teams_notification_settings.id
+  path_part   = each.key
+}
+
 resource "aws_api_gateway_resource" "admin_notification_web_push" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.admin_notification_settings.id
@@ -4607,7 +4620,9 @@ locals {
     space         = aws_api_gateway_resource.space_notification_settings.id
     slack_account = aws_api_gateway_resource.slack_account_settings.id
     slack         = aws_api_gateway_resource.slack_notification_settings.id
+    teams         = aws_api_gateway_resource.teams_notification_settings.id
     }, { for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => resource.id },
+    { for action, resource in aws_api_gateway_resource.teams_notification_action : "teams_${action}" => resource.id },
   { for action, resource in aws_api_gateway_resource.slack_account_action : "slack_account_${action}" => resource.id })
   notification_settings_methods = {
     user          = ["GET", "PUT"]
@@ -4634,7 +4649,16 @@ locals {
       method   = "POST"
     }
   })
-  notification_settings_routes = merge(local.notification_settings_slack_routes, [
+  notification_settings_teams_routes = merge({
+    teams_get    = { resource = aws_api_gateway_resource.teams_notification_settings.id, method = "GET" }
+    teams_delete = { resource = aws_api_gateway_resource.teams_notification_settings.id, method = "DELETE" }
+    }, {
+    for action, resource in aws_api_gateway_resource.teams_notification_action : "teams_${action}" => {
+      resource = resource.id
+      method   = action == "app" ? "PUT" : "POST"
+    }
+  })
+  notification_settings_routes = merge(local.notification_settings_slack_routes, local.notification_settings_teams_routes, [
     for name, methods in local.notification_settings_methods : {
       for method in methods : "${name}_${lower(method)}" => {
         resource = local.notification_settings_resources[name]
