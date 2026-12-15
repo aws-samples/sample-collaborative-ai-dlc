@@ -59,6 +59,13 @@ UI_HEARTBEAT_PID=""
 ui_heartbeat_start() {
     local label="$1" interval="${AIDLC_HEARTBEAT_SECONDS:-15}" parent="$$"
     ui_heartbeat_stop
+    # A whole number of seconds; anything else ("30s", "1.5") would make the
+    # ticker's arithmetic fail every second, so it gets the default.
+    if [[ "$interval" =~ ^[0-9]+$ ]]; then
+        interval=$((10#$interval))
+    else
+        interval=15
+    fi
     [[ "$interval" != 0 ]] || return 0
     # The EXIT trap stops the ticker when the script exits: at the end, on a
     # failed step, on Ctrl-C or SIGTERM.

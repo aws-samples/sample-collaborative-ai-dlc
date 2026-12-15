@@ -40,6 +40,26 @@ test('AIDLC_HEARTBEAT_SECONDS=0 turns the heartbeat off', () => {
   assert.equal(result.stderr, '');
 });
 
+for (const value of ['30s', '1.5', 'abc', '-1']) {
+  test(`AIDLC_HEARTBEAT_SECONDS=${value} falls back to the default without an error`, () => {
+    const result = bash('ui_heartbeat_start "applying"\nsleep 2.2\nui_heartbeat_stop\necho done', {
+      AIDLC_HEARTBEAT_SECONDS: value,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'done\n');
+    // The default is 15 s, so nothing prints in 2 s.
+    assert.equal(result.stderr, '');
+  });
+}
+
+test('AIDLC_HEARTBEAT_SECONDS with a leading zero is read as decimal', () => {
+  const result = bash('ui_heartbeat_start "applying"\nsleep 1.5\nui_heartbeat_stop', {
+    AIDLC_HEARTBEAT_SECONDS: '01',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '  ... still applying (1s)\n');
+});
+
 test('a failed step stops the heartbeat with the script, without holding its pipes', () => {
   // errexit ends the script; the EXIT trap stops the ticker, so the caller
   // does not wait for the next tick to see the pipes close.
