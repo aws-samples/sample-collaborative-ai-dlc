@@ -49,6 +49,13 @@ ui_error() {
     printf '%s %s\n' "$(ui_style '1;31' Error:)" "$1" >&2
 }
 
+# ui_warning MESSAGE
+# Prints "WARNING: MESSAGE" to stderr, with a bold yellow prefix when colour
+# is on.
+ui_warning() {
+    printf '%s %s\n' "$(ui_style '1;33' WARNING:)" "$1" >&2
+}
+
 UI_HEARTBEAT_PID=""
 
 # ui_heartbeat_start LABEL

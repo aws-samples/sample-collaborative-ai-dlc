@@ -11,6 +11,9 @@ ENVIRONMENT=${1:-dev}
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TF_DIR="$SCRIPT_DIR/../terraform"
 CONFIG_TF_DIR="${AIDLC_CONFIG_DIR:-$TF_DIR}"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
+ui_color_decide
 
 # Discover available environments from terraform/environments/*.tfvars.
 # The *.tfvars glob never matches *.tfvars.example, so no grep -v needed.
@@ -34,8 +37,6 @@ echo "Deploying frontend for environment: $ENVIRONMENT"
 # Get S3 bucket name from Terraform output
 # shellcheck source=lib/terraform-outputs.sh
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
-# shellcheck source=lib/ui.sh
-source "$SCRIPT_DIR/lib/ui.sh"
 cd "$TF_DIR"
 tf_outputs_load
 printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
@@ -45,7 +46,7 @@ printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
 # wipe the wrong environment's bucket.
 INIT_ENV=$(tf_output_value environment 2>/dev/null || echo "")
 if [[ -n "$INIT_ENV" && "$INIT_ENV" != "$ENVIRONMENT" ]]; then
-    echo "Error: terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
+    echo "$(ui_style '1;31' Error:) terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
     echo "Re-init the correct backend first:"
     echo "  terraform init -backend-config=environments/$ENVIRONMENT.s3.tfbackend -reconfigure"
     exit 1
@@ -55,7 +56,7 @@ BUCKET_NAME=$(tf_output_value s3_bucket_name 2>/dev/null || echo "")
 CLOUDFRONT_ID=$(tf_output_value cloudfront_distribution_id 2>/dev/null || echo "")
 
 if [[ -z "$BUCKET_NAME" ]]; then
-    echo "Error: Could not get S3 bucket name from Terraform output"
+    echo "$(ui_style '1;31' Error:) Could not get S3 bucket name from Terraform output"
     echo "Make sure Terraform has been deployed first"
     exit 1
 fi
@@ -68,7 +69,7 @@ cd "$SCRIPT_DIR/../frontend"
 rm -rf public/branding
 if [[ -n "${AIDLC_BRANDING_DIR:-}" ]]; then
     if [[ ! -d "$AIDLC_BRANDING_DIR" ]]; then
-        echo "Error: AIDLC_BRANDING_DIR is not a directory: $AIDLC_BRANDING_DIR"
+        echo "$(ui_style '1;31' Error:) AIDLC_BRANDING_DIR is not a directory: $AIDLC_BRANDING_DIR"
         exit 1
     fi
     echo "Copying branding assets from $AIDLC_BRANDING_DIR"

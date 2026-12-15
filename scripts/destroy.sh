@@ -44,11 +44,11 @@ BACKEND_FILE="${AIDLC_BACKEND_FILE:-$CONFIG_TF_DIR/environments/${ENVIRONMENT}.s
 BACKUP_DIR="${AIDLC_BACKUP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc/backups}"
 
 if [[ ! -f "$TFVARS_FILE" ]]; then
-    echo "Error: Terraform variables file not found: $TFVARS_FILE" >&2
+    ui_error "Terraform variables file not found: $TFVARS_FILE"
     exit 1
 fi
 if [[ ! -f "$BACKEND_FILE" ]]; then
-    echo "Error: Terraform backend file not found: $BACKEND_FILE" >&2
+    ui_error "Terraform backend file not found: $BACKEND_FILE"
     exit 1
 fi
 
@@ -59,7 +59,7 @@ unset TF_CLI_ARGS_console TF_CLI_ARGS_plan TF_CLI_ARGS_destroy
 
 # The state backup is checked with node before anything is destroyed.
 if ! command -v node >/dev/null 2>&1; then
-    echo "Error: node is required to check the state backup; nothing was destroyed." >&2
+    echo "$(ui_style '1;31' Error:) node is required to check the state backup; nothing was destroyed." >&2
     exit 1
 fi
 
@@ -91,12 +91,12 @@ if ! EFFECTIVE_ENVIRONMENT_IS_PROD="$(
             -var="deletion_protection=false" \
             2>"$TEMP_DIR/console.stderr"
 )"; then
-    echo "Error: Terraform could not resolve the effective environment using the teardown inputs." >&2
+    ui_error "Terraform could not resolve the effective environment using the teardown inputs."
     cat "$TEMP_DIR/console.stderr" >&2
     exit 1
 fi
 if [[ "$EFFECTIVE_ENVIRONMENT_IS_PROD" != "true" && "$EFFECTIVE_ENVIRONMENT_IS_PROD" != "false" ]]; then
-    echo "Error: Terraform returned an unexpected result while resolving the effective environment." >&2
+    ui_error "Terraform returned an unexpected result while resolving the effective environment."
     exit 1
 fi
 if [[ "$ENVIRONMENT" == "prod" || "$EFFECTIVE_ENVIRONMENT_IS_PROD" == "true" ]]; then
@@ -110,7 +110,7 @@ if [[ "$ASSUME_YES" != 1 ]]; then
         echo "Destruction requires an interactive terminal or --yes." >&2
         exit 1
     fi
-    echo "WARNING: This permanently destroys all AI-DLC resources and application data"
+    echo "$(ui_style '1;33' WARNING:) This permanently destroys all AI-DLC resources and application data"
     echo "for environment '$ENVIRONMENT'. The Terraform state bucket is retained."
     read -r -p "Type the environment name '$ENVIRONMENT' to continue: " confirmation
     if [[ "$confirmation" != "$ENVIRONMENT" ]]; then
@@ -133,7 +133,7 @@ mkdir -p "$BACKUP_DIR"
 BACKUP_FILE="$BACKUP_DIR/terraform-${ENVIRONMENT}-pre-destroy-$(date -u +%Y%m%dT%H%M%SZ).tfstate"
 if ! terraform -chdir="$TF_DIR" state pull > "$BACKUP_FILE.partial"; then
     rm -f "$BACKUP_FILE.partial"
-    echo "Error: terraform state pull failed; nothing was destroyed." >&2
+    echo "$(ui_style '1;31' Error:) terraform state pull failed; nothing was destroyed." >&2
     exit 1
 fi
 if ! node -e '
@@ -145,7 +145,7 @@ if ! node -e '
   process.exit(valid ? 0 : 1);
 ' "$BACKUP_FILE.partial"; then
     rm -f "$BACKUP_FILE.partial"
-    echo "Error: terraform state pull returned an empty or incomplete state; nothing was destroyed." >&2
+    echo "$(ui_style '1;31' Error:) terraform state pull returned an empty or incomplete state; nothing was destroyed." >&2
     exit 1
 fi
 chmod 600 "$BACKUP_FILE.partial"
