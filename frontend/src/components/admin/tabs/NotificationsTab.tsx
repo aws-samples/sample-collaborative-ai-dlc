@@ -1,7 +1,7 @@
 // Platform Admin → Notifications: how long a notification is kept, the state
 // of the delivery channels the platform has registered
-// (lambda/shared/notification-registry.js), and the set-up of Slack and of
-// browser push. The in-app channel needs no set-up; a channel that does
+// (lambda/shared/notification-registry.js), and the set-up of Slack, of
+// Microsoft Teams and of browser push. The in-app channel needs no set-up; a channel that does
 // brings its own set-up with it.
 //
 // The card shows the shared read and never puts the answer of a save into the
@@ -28,6 +28,7 @@ import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SlackNotificationsCard } from '../SlackNotificationsCard';
+import { TeamsNotificationsCard } from '../TeamsNotificationsCard';
 import { useAuth } from '@/contexts/AuthContext';
 import { querySessionOpen } from '@/lib/queryClient';
 import { platformNotificationSettingsQuery } from '@/lib/settingsQueries';
@@ -41,6 +42,9 @@ import {
   type NotificationChannelState,
   type PlatformNotificationSettings,
 } from '@/services/notificationSettings';
+
+// Chat providers bring a card of their own instead of a line in the list.
+const PROVIDER_CHANNELS = ['slack', 'teams'];
 
 const CHANNEL_STATUS: Record<NotificationChannelState, ConfigStatusKey> = {
   configured: 'configured',
@@ -74,14 +78,16 @@ export function NotificationsTab() {
       </div>
     );
   }
-  const webPush = settings.data.channels.find(({ id }) => id === WEB_PUSH_CHANNEL);
+  const { channels } = settings.data;
+  const webPush = channels.find(({ id }) => id === WEB_PUSH_CHANNEL);
+  const hasChannel = (id: string) => channels.some((channel) => channel.id === id);
+  const listedChannels = channels.filter(({ id }) => !PROVIDER_CHANNELS.includes(id));
   return (
     <div className="space-y-6">
       <RetentionCard settings={settings.data} />
-      {settings.data.channels.some(({ id }) => id === 'slack') && <SlackNotificationsCard />}
-      {settings.data.channels.some(({ id }) => id !== 'slack') && (
-        <ChannelsCard channels={settings.data.channels.filter(({ id }) => id !== 'slack')} />
-      )}
+      {hasChannel('slack') && <SlackNotificationsCard />}
+      {hasChannel('teams') && <TeamsNotificationsCard />}
+      {listedChannels.length > 0 && <ChannelsCard channels={listedChannels} />}
       {webPush && <BrowserPushCard channel={webPush} />}
     </div>
   );
