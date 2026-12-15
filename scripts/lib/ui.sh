@@ -91,8 +91,10 @@ ui_heartbeat_chain_exit_trap() {
         *)
             # trap -p prints: trap -- '<command>' EXIT, the command quoted
             # for the shell, so eval puts it back unchanged after the stop.
+            # The script's trap sees the exit status in $?, so the stop keeps
+            # it; "&& :" gives it back without tripping errexit in the trap.
             existing="${existing#trap -- }"
-            eval "trap -- 'ui_heartbeat_stop; '${existing% EXIT} EXIT"
+            eval "trap -- 'ui_heartbeat_exit_status=\$?; ui_heartbeat_stop; (exit \$ui_heartbeat_exit_status) && :; '${existing% EXIT} EXIT"
             ;;
     esac
 }

@@ -64,6 +64,21 @@ test('a failed script with its own EXIT trap releases its pipes within a second 
   assert.ok(result.seconds < 2.5, `took ${result.seconds}s`);
 });
 
+test("a script's own EXIT trap still sees the failed step's exit status", () => {
+  // A cleanup that reads $? and exits with it must not turn a failure into 0.
+  const result = bash(
+    [
+      'cleanup() { local rc=$?; echo "cleanup sees rc=$rc" >&2; exit "$rc"; }',
+      'trap cleanup EXIT',
+      'ui_heartbeat_start "applying"',
+      'false',
+    ].join('\n'),
+    { AIDLC_HEARTBEAT_SECONDS: '6' },
+  );
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, 'cleanup sees rc=1\n');
+});
+
 // A supervisor that leaves the script unreaped for a while, as some process
 // managers do: the dead script is then a zombie, which still answers kill -0.
 // It sends Ctrl-C to the script's process group and keeps none of the pipes.
