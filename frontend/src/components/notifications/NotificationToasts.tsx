@@ -21,14 +21,23 @@ import { personalRealtimeService } from '@/services/realtime';
 
 export const NOTIFICATION_TOAST_MS = 8000;
 const MAX_TOASTS = 3;
-// Occurrences remembered, so that one delivered twice is shown once.
+// Notifications whose last occurrence is remembered, so that one delivered
+// twice is shown once and an earlier one that arrives late is left out.
 const REMEMBERED = 50;
 
+/** One occurrence of a notification: a newer reply reuses the notification. */
+type Occurrence = Pick<NotificationEntry, 'createdAt' | 'occurrenceId'>;
+
 interface Toast {
-  /** One occurrence of a notification: a newer reply reuses the notification. */
   key: string;
   entry: NotificationEntry;
 }
+
+// The order the store gives the occurrences of a notification: by their time
+// and, at the same time, by their ID.
+const isLater = (entry: Occurrence, seen: Occurrence) =>
+  entry.createdAt > seen.createdAt ||
+  (entry.createdAt === seen.createdAt && (entry.occurrenceId ?? '') > (seen.occurrenceId ?? ''));
 
 const entryOf = (data: unknown): NotificationEntry | null => {
   const entry = (data as { notification?: Partial<NotificationEntry> } | null)?.notification;
@@ -40,7 +49,6 @@ const entryOf = (data: unknown): NotificationEntry | null => {
 export function NotificationToasts() {
   const userId = useAuth().user?.userId;
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const shown = useRef<string[]>([]);
 
   useEffect(() => {
     if (!userId) return;
@@ -50,12 +58,24 @@ export function NotificationToasts() {
     // The service keeps trying to connect; until it does, the bell still
     // reloads on its timer.
     connection.ready.catch(() => {});
+    const latest = new Map<string, Occurrence>();
     const unsubscribe = personalRealtimeService.on('notification', (data) => {
       const entry = entryOf(data);
       if (!entry) return;
-      const key = `${entry.notificationId}:${entry.createdAt}`;
-      if (shown.current.includes(key)) return;
-      shown.current = [...shown.current.slice(1 - REMEMBERED), key];
+      // Deliveries can arrive in another order than the occurrences they show.
+      const seen = latest.get(entry.notificationId);
+      if (seen && !isLater(entry, seen)) return;
+      // Set again at the end, so that the one left longest is dropped first.
+      latest.delete(entry.notificationId);
+      latest.set(entry.notificationId, {
+        createdAt: entry.createdAt,
+        occurrenceId: entry.occurrenceId,
+      });
+      if (latest.size > REMEMBERED) {
+        const [oldest] = latest.keys();
+        latest.delete(oldest);
+      }
+      const key = `${entry.notificationId}:${entry.createdAt}:${entry.occurrenceId ?? ''}`;
       refreshAfterWrite(qk.notifications());
       setToasts((current) => [
         ...current
@@ -67,7 +87,6 @@ export function NotificationToasts() {
     return () => {
       unsubscribe();
       connection.release();
-      shown.current = [];
       setToasts([]);
     };
   }, [userId]);

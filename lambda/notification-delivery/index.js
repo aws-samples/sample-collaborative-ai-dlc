@@ -10,6 +10,13 @@
 // configured. A type the person switched off has no record, so nothing
 // arrives here for it.
 //
+// A record of the stream shows a notification as it was written. Before the
+// function sends it, it reads the record as the store holds it at that time,
+// and sends that: a notification that was deleted in the meantime, or that a
+// newer occurrence replaced, is not sent, and text that was taken out of it
+// (a redacted message) is not in what is sent. A record that is handled again
+// after a failure is read again as well.
+//
 // One channel is delivered today:
 //   in-app  the notification is sent to the personal channel of the person on
 //           the WebSocket of the platform (lambda/shared/ws-fanout.js). The
@@ -28,6 +35,7 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import { notificationEntryOf } from '../shared/notification-entry.js';
 import { IN_APP_CHANNEL } from '../shared/notification-registry.js';
 import { createNotificationSettings } from '../shared/notification-settings.js';
+import { createNotificationStore } from '../shared/notification-store.js';
 import {
   isExpired,
   toNotificationRecord,
@@ -54,12 +62,19 @@ const channelSenders = {
     }),
 };
 
+// The notification settings and the notification store, each on the table the
+// environment names and created when it is first used.
+let sharedDdb;
+const ddb = () => (sharedDdb ??= DynamoDBDocumentClient.from(new DynamoDBClient({})));
 let sharedSettings;
 const defaultChannelsOf = (recipient) => {
-  sharedSettings ??= createNotificationSettings({
-    ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
-  });
+  sharedSettings ??= createNotificationSettings({ ddb: ddb() });
   return sharedSettings.getDeliveryChannels(recipient);
+};
+let sharedStore;
+const defaultStoredOf = (key) => {
+  sharedStore ??= createNotificationStore({ ddb: ddb() });
+  return sharedStore.getNotification(key);
 };
 
 // The value of an attribute of a stream image. A record of the notification
@@ -99,6 +114,14 @@ const newNotificationOf = ({ eventName, dynamodb }) => {
   return record;
 };
 
+// Whether the stored record still shows the notification that was written:
+// the same occurrence of its source event. A newer occurrence takes another
+// time or, at the same time, another ID
+// (lambda/shared/notification-store.js), and has a record of the stream of
+// its own.
+const showsSameOccurrence = (stored, written) =>
+  stored.createdAt === written.createdAt && stored.occurrenceId === written.occurrenceId;
+
 // The error of a library names a field and a reason, or an operation; its
 // cause may hold values of the notification, so only its name is logged.
 const failureFields = (error) => ({
@@ -110,12 +133,15 @@ const failureFields = (error) => ({
 
 // `channelsOf({ userId, eventType })` gives the channels a notification is
 // delivered on; by default the notification settings on the table the
-// environment names, read with the first notification. `senders` holds how
+// environment names. `storedOf({ recipientKey, notificationId })` gives the
+// record as it is stored now, or `null` when there is none; by default the
+// notification store on the table the environment names. `senders` holds how
 // each channel is delivered. The returned function answers one batch of the
 // stream with the records that failed.
 export const createNotificationDeliveryHandler =
   ({
     channelsOf = defaultChannelsOf,
+    storedOf = defaultStoredOf,
     senders = channelSenders,
     logger: log,
     clock = () => Date.now(),
@@ -125,12 +151,16 @@ export const createNotificationDeliveryHandler =
     const batchItemFailures = [];
 
     const deliver = async (streamRecord) => {
-      const record = newNotificationOf(streamRecord);
-      if (!record || isExpired(record, clock())) return;
+      const written = newNotificationOf(streamRecord);
+      if (!written || isExpired(written, clock())) return;
       // Only a person has channels. Another kind of recipient has none yet.
-      const userId = userIdOfPersonalKey(record.recipientKey);
+      const userId = userIdOfPersonalKey(written.recipientKey);
       if (!userId) return;
-      const channels = await channelsOf({ userId, eventType: record.eventType });
+      const channels = await channelsOf({ userId, eventType: written.eventType });
+      if (!channels.some((channel) => senders[channel])) return;
+      // Read last, so that what is sent is what the store holds at that time.
+      const record = await storedOf(written);
+      if (!record || !showsSameOccurrence(record, written)) return;
       await Promise.all(channels.map((channel) => senders[channel]?.({ userId, record })));
     };
 

@@ -2,7 +2,10 @@
 # Notification delivery (lambda/notification-delivery): delivers a new
 # notification on the channels of its recipient. The function runs on the
 # stream of the notification store, so it sees every record the writer has
-# written (notification-ingest.tf), whatever produced it.
+# written (notification-ingest.tf), whatever produced it. Before it sends a
+# notification it reads the record as it is stored at that time, so a
+# notification that was deleted or replaced in the meantime is not sent, and
+# text that was taken out of it is not in what is sent.
 #
 # One channel is delivered today, the in-app channel: the notification is sent
 # to the personal channel of the recipient on the WebSocket API, where the
@@ -12,10 +15,10 @@
 # the inbox either way.
 #
 # The role of the function holds what it needs and nothing else: it reads the
-# stream, the notification settings and the connections of a channel, and it
-# sends to connections. It cannot read or change a notification record. It
-# needs no private resource, so it is placed in the VPC only when
-# lambda_vpc_scope is "all", like every other Lambda.
+# stream, a notification record, the notification settings and the connections
+# of a channel, and it sends to connections. It cannot list or change a
+# notification record. It needs no private resource, so it is placed in the
+# VPC only when lambda_vpc_scope is "all", like every other Lambda.
 # -----------------------------------------------------------------------------
 resource "aws_iam_role" "notification_delivery" {
   path                 = var.iam_role_path
@@ -44,7 +47,7 @@ resource "aws_iam_role_policy" "notification_delivery" {
     Statement = [
       {
         # What the event source mapping needs to read the stream of the
-        # notification store. The table itself and its indexes stay closed.
+        # notification store.
         Effect = "Allow"
         Action = [
           "dynamodb:DescribeStream",
@@ -53,6 +56,14 @@ resource "aws_iam_role_policy" "notification_delivery" {
           "dynamodb:ListStreams",
         ]
         Resource = "${var.notification_store_table_arn}/stream/*"
+      },
+      {
+        # The record of a notification as it is stored when the function is
+        # about to send it. The indexes stay closed, and the function never
+        # changes a record.
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = var.notification_store_table_arn
       },
       {
         # The channels a person chose for a type, and the state of each
@@ -85,6 +96,7 @@ locals {
     POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
     POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
     POWERTOOLS_LOGGER_LOG_EVENT = tostring(var.powertools_log_event)
+    NOTIFICATION_STORE_TABLE    = var.notification_store_table_name
     NOTIFICATION_SETTINGS_TABLE = var.notification_settings_table_name
     CONNECTIONS_TABLE           = var.connections_table_name
     WEBSOCKET_ENDPOINT          = var.websocket_api_endpoint_https

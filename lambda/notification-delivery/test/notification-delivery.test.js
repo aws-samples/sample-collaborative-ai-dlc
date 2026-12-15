@@ -2,12 +2,14 @@
 // store. The stream images are real items of the store, marshalled as
 // DynamoDB does. The notification settings are a stand-in here (they are
 // covered on real tables in lambda/shared/test/notification-settings.test.js);
-// the in-app channel runs against the mocked connections table and WebSocket
-// API, so these tests cover which records are delivered, what the open
-// application receives, and what a failure does.
+// the notification store reads the mocked table, which holds what a test
+// stored, and the in-app channel runs against the mocked connections table
+// and WebSocket API. So these tests cover which records are delivered, what
+// the open application receives, what a notification that changed before it
+// is sent does, and what a failure does.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
-import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import {
   ApiGatewayManagementApiClient,
   PostToConnectionCommand,
@@ -65,9 +67,17 @@ const replyItem = (userId, overrides = {}) => ({
   ...overrides,
 });
 
+// The notification store as it is now, by key. A record of the stream shows an
+// item that is stored at that time; a test stores another one, or deletes it,
+// for a notification that changed before it is sent.
+let stored;
+const keyOf = ({ recipientKey, notificationId }) => `${recipientKey}|${notificationId}`;
+const store = (item) => stored.set(keyOf(item), item);
+
 let sequence = 0;
 const streamRecord = (eventName, item) => {
   sequence += 1;
+  if (item) store(item);
   return {
     eventName,
     dynamodb: {
@@ -105,11 +115,14 @@ const setup = ({ channelsOf = async () => [IN_APP_CHANNEL], senders } = {}) => {
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+  vi.stubEnv('NOTIFICATION_STORE_TABLE', 'notification-store-test');
   vi.stubEnv('CONNECTIONS_TABLE', 'connections-test');
   vi.stubEnv('WEBSOCKET_ENDPOINT', 'https://fake.execute-api.eu-central-1.amazonaws.com/ws');
   connections = [];
+  stored = new Map();
   ddbMock.reset();
   apiMock.reset();
+  ddbMock.on(GetCommand).callsFake(async (input) => ({ Item: stored.get(keyOf(input.Key)) }));
   ddbMock.on(QueryCommand).callsFake(async (input) => ({
     Items: connections.filter(
       (connection) => connection.documentId === input.ExpressionAttributeValues[':docId'],
@@ -134,6 +147,13 @@ describe('a new notification', () => {
 
     expect(answer).toEqual({ batchItemFailures: [] });
     expect(asked).toEqual([{ userId: ADA, eventType: 'discussion.mention' }]);
+    expect(ddbMock.commandCalls(GetCommand).map((call) => call.args[0].input)).toEqual([
+      {
+        TableName: 'notification-store-test',
+        Key: { recipientKey: item.recipientKey, notificationId: item.notificationId },
+        ConsistentRead: true,
+      },
+    ]);
     const frame = {
       action: 'notification',
       notification: {
@@ -199,6 +219,8 @@ describe('a new notification', () => {
 
     expect(framesTo('ada-tab')).toEqual([]);
     expect(framesTo('grace-tab')).toHaveLength(1);
+    // A notification that goes nowhere is not read.
+    expect(ddbMock.commandCalls(GetCommand)).toHaveLength(1);
   });
 
   it('leaves out a channel this function does not deliver', async () => {
@@ -256,6 +278,92 @@ describe('which records of the stream are a new notification', () => {
   });
 });
 
+// A record of the stream shows a notification as it was written. It can be
+// handled later: after a failure the stream hands the same record over again,
+// for up to five minutes.
+describe('a notification that changed before it is sent', () => {
+  // The first attempt cannot read the settings; the next one can.
+  const settingsDownOnce = () => {
+    let failed = false;
+    return async () => {
+      if (failed) return [IN_APP_CHANNEL];
+      failed = true;
+      throw new Error('unavailable');
+    };
+  };
+  const failureOf = (record) => ({
+    batchItemFailures: [{ itemIdentifier: record.dynamodb.SequenceNumber }],
+  });
+
+  it('is sent without the text of a message that was redacted in the meantime', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const { handle } = setup({ channelsOf: settingsDownOnce() });
+    const item = mentionItem(ADA);
+    const delayed = streamRecord('INSERT', item);
+    expect(await handle({ Records: [delayed] })).toEqual(failureOf(delayed));
+
+    store({ ...item, display: { authorName: 'Linus' }, displayReplacedAt: NOW });
+    const answer = await handle({ Records: [delayed] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    const frames = framesTo('ada-tab');
+    expect(frames).toHaveLength(1);
+    expect(frames[0].notification).toMatchObject({
+      notificationId: item.notificationId,
+      text: 'Linus mentioned you',
+    });
+    expect(frames[0].notification).not.toHaveProperty('excerpt');
+    expect(JSON.stringify(frames)).not.toContain(SECRET_TEXT);
+  });
+
+  it('is not sent when it was deleted in the meantime, as for a member who was removed from the space', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const { handle, logger } = setup({ channelsOf: settingsDownOnce() });
+    const item = mentionItem(ADA);
+    const delayed = streamRecord('INSERT', item);
+    expect(await handle({ Records: [delayed] })).toEqual(failureOf(delayed));
+    logger.error.mockClear();
+
+    stored.delete(keyOf(item));
+    const answer = await handle({ Records: [delayed] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(apiMock.commandCalls(PostToConnectionCommand)).toHaveLength(0);
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('is not sent when a newer reply has replaced it: that reply is sent, once', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const { handle } = setup();
+    const earlier = streamRecord('INSERT', replyItem(ADA));
+    // A reply of the same time is ordered by its ID, a later one by its time.
+    const sameTime = streamRecord('MODIFY', replyItem(ADA, { occurrenceId: 'm-3' }));
+    const latest = streamRecord(
+      'MODIFY',
+      replyItem(ADA, {
+        createdAt: NOW - 500,
+        occurrenceId: 'm-4',
+        display: { authorName: 'Grace', excerpt: 'the newest reply' },
+      }),
+    );
+
+    const answer = await handle({ Records: [earlier, sameTime, latest] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(framesTo('ada-tab')).toEqual([
+      {
+        action: 'notification',
+        notification: expect.objectContaining({
+          occurrenceId: 'm-4',
+          createdAt: NOW - 500,
+          text: 'Grace replied',
+          excerpt: 'the newest reply',
+        }),
+      },
+    ]);
+  });
+});
+
 describe('a failure', () => {
   it('returns the record whose settings could not be read to the stream, and delivers the others', async () => {
     connect('grace-tab', `user:${GRACE}`);
@@ -289,6 +397,29 @@ describe('a failure', () => {
       operation: 'getDeliveryChannels',
       causeName: 'ProvisionedThroughputExceeded',
     });
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(SECRET_TEXT);
+  });
+
+  it('returns the record to the stream when the notification cannot be read, and sends nothing', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    ddbMock.on(GetCommand).rejects(new Error(`cannot read ${SECRET_TEXT}`));
+    const { handle, logger } = setup();
+    const failed = streamRecord('INSERT', mentionItem(ADA));
+
+    const answer = await handle({ Records: [failed] });
+
+    expect(answer).toEqual({
+      batchItemFailures: [{ itemIdentifier: failed.dynamodb.SequenceNumber }],
+    });
+    expect(apiMock.commandCalls(PostToConnectionCommand)).toHaveLength(0);
+    expect(logger.error).toHaveBeenCalledWith(
+      'Notification not delivered',
+      expect.objectContaining({
+        errorName: 'NotificationStoreError',
+        errorCode: 'NOTIFICATION_STORE_STORAGE_FAILURE',
+        operation: 'get',
+      }),
+    );
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(SECRET_TEXT);
   });
 

@@ -713,9 +713,9 @@ out of reach.
 
 Each operation is built for one caller of the notification architecture: the
 writer of the notification requests creates, the notification service lists,
-counts and marks read, the delivery of notifications to channels records its
-outcomes, and the removal of a member from a space deletes the records that
-member has of the space.
+counts and marks read, the delivery of notifications to channels reads the
+record it is about to send and records its outcomes, and the removal of a
+member from a space deletes the records that member has of the space.
 
 | Operation                                                                        | Requests                                                                                     | For        |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
@@ -1451,6 +1451,25 @@ function asks the notification settings for the channels of the recipient
 switched off has no record, so nothing reaches the function for it. A channel
 the settings name and the function does not deliver is left out.
 
+**What is sent.** A record of the stream shows a notification as it was
+written, and the function can handle it later: after a failure the stream
+hands the record over again, for up to 5 minutes. So the function does not
+send the image of the stream. Once it knows the channels, it reads the record
+as the store holds it at that time (`getNotification`, one strongly consistent
+read per notification that has a channel) and sends that:
+
+- A record that is gone or expired is not sent: the notifications of a member
+  who was removed from the space are deleted.
+- A record that shows another occurrence (another `createdAt` or
+  `occurrenceId`) is not sent: a newer reply replaced it, and that reply has
+  a record of the stream of its own.
+- A record whose display content was replaced is sent as it is stored, without
+  the text of the redacted message.
+
+A change that is made after that read does not reach a notification that is
+already sent: a toast that is on the screen when its message is redacted stays
+until it passes.
+
 **In-app channel.** The notification is sent to the personal channel of the
 recipient on the application WebSocket. The message holds the entry the inbox
 returns for the same record (`lambda/shared/notification-entry.js`, which the
@@ -1499,12 +1518,15 @@ each delivered entry as a toast for 8 seconds, three at most, and reloads the
 count and the list of the bell at once. **Open** leads to the link of the entry
 and marks the notification read, as opening it in the list does. Dismissing a
 toast, or letting it pass, leaves the notification unread. An occurrence
-(notification ID and `createdAt`) is shown once; a newer reply takes the place
-of the toast of the earlier one.
+(notification ID, `createdAt` and `occurrenceId`) is shown once; a newer reply
+takes the place of the toast of the earlier one. The application keeps the
+last occurrence it received of a notification and leaves out an earlier one
+that arrives after it, in the order of the store: by `createdAt` and, at the
+same time, by `occurrenceId`.
 
 **Failures.** The function answers a batch of the stream with the records that
-failed. A record fails when the settings or the connections cannot be read; a
-connection that does not take the message fails nothing. The stream is read
+failed. A record fails when the settings, the notification or the connections
+cannot be read; a connection that does not take the message fails nothing. The stream is read
 again from the first record that failed, so a notification can be delivered
 more than once, which the application shows once. A record that keeps failing
 would hold back every record after it, and a toast is of use for a short time
@@ -1662,12 +1684,14 @@ on the table:
   the indexes nor the stream.
 
 The delivery function (`lambda/notification-delivery`) reads the stream of the
-table and nothing of the table itself: `dynamodb:DescribeStream`,
-`dynamodb:GetRecords`, `dynamodb:GetShardIterator` and `dynamodb:ListStreams` on
-the streams of the table. It may `dynamodb:GetItem` on the notification settings
-table, `dynamodb:Query` on the index `DocumentIdIndex` of the connections table,
-and `execute-api:ManageConnections` on the application WebSocket API. It holds
-no other permission.
+table (`dynamodb:DescribeStream`, `dynamodb:GetRecords`,
+`dynamodb:GetShardIterator` and `dynamodb:ListStreams` on the streams of the
+table) and the record of a notification it is about to send (`dynamodb:GetItem`
+on the table). It cannot change or delete a record, and does not reach the
+indexes. It may `dynamodb:GetItem` on the notification settings table,
+`dynamodb:Query` on the index `DocumentIdIndex` of the connections table, and
+`execute-api:ManageConnections` on the application WebSocket API. It holds no
+other permission.
 
 A producer needs `events:PutEvents` on the bus and the name of the bus in
 `NOTIFICATION_REQUEST_BUS`, and no permission on the store or on the

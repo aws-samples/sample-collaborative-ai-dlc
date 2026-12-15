@@ -229,6 +229,39 @@ describe('a notification delivered in the app', () => {
     expect(screen.queryByText('Grace replied in a thread')).not.toBeInTheDocument();
   });
 
+  it('leaves out an earlier reply that arrives after a newer one', async () => {
+    render(shell());
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    const newer = arriving({
+      eventType: 'discussion.reply',
+      text: 'Alan replied in a thread',
+      occurrenceId: 'm-2',
+    });
+
+    deliver(newer);
+    await waitFor(() => expect(badge()).toHaveTextContent('4'));
+    // Delivered late: the reply before it, and one of the same time that the
+    // store orders before it by its ID.
+    deliver({
+      ...newer,
+      text: 'Grace replied in a thread',
+      occurrenceId: 'm-9',
+      createdAt: newer.createdAt - 1_000,
+    });
+    deliver({ ...newer, text: 'Linus replied in a thread', occurrenceId: 'm-1' });
+
+    expect(toasts()).toHaveLength(1);
+    expect(screen.getByText('Alan replied in a thread')).toBeInTheDocument();
+    await act(async () => {});
+    expect(backend.calls.count).toBe(2);
+
+    // A reply of the same time with a later ID is the newer one.
+    deliver({ ...newer, text: 'Ada replied in a thread', occurrenceId: 'm-3' });
+
+    expect(toasts()).toHaveLength(1);
+    expect(screen.getByText('Ada replied in a thread')).toBeInTheDocument();
+  });
+
   it('keeps the three most recent toasts', async () => {
     render(shell());
     await waitFor(() => expect(badge()).toHaveTextContent('3'));

@@ -464,16 +464,14 @@ run "notification_delivery_reads_the_stream_and_sends_in_app" {
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
       if contains(flatten([statement.Resource]), "${var.notification_store_table_arn}/stream/*")
     ]))) == "dynamodb:DescribeStream,dynamodb:GetRecords,dynamodb:GetShardIterator,dynamodb:ListStreams"
-    error_message = "The delivery function reads the stream of the notification store, and nothing else of it."
+    error_message = "The delivery function reads the stream of the notification store."
   }
   assert {
-    condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : alltrue([
-        for resource in flatten([statement.Resource]) :
-        resource != var.notification_store_table_arn && !startswith(resource, "${var.notification_store_table_arn}/index/")
-      ])
-    ])
-    error_message = "The delivery function must not read or change a notification record: the table and its indexes stay closed to it."
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.notification_store_table_arn)
+    ])) == "dynamodb:GetItem"
+    error_message = "The delivery function reads a notification record before it sends it and must not change, delete or list one."
   }
   assert {
     condition = join(",", flatten([
@@ -494,13 +492,14 @@ run "notification_delivery_reads_the_stream_and_sends_in_app" {
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : alltrue([
         for resource in flatten([statement.Resource]) : contains([
           "${var.notification_store_table_arn}/stream/*",
+          var.notification_store_table_arn,
           var.notification_settings_table_arn,
           "${var.connections_table_arn}/index/DocumentIdIndex",
           "${var.websocket_execution_arn}/*",
         ], resource)
       ])
     ])
-    error_message = "The role of the delivery function must hold no permission outside the stream, the settings, the channel index of the connections and the WebSocket API."
+    error_message = "The role of the delivery function must hold no permission outside the stream and the table of the notification store, the settings, the channel index of the connections and the WebSocket API."
   }
   assert {
     condition = join(",", flatten([
@@ -529,11 +528,12 @@ run "notification_delivery_reads_the_stream_and_sends_in_app" {
   }
   assert {
     condition = (
+      local.notification_delivery_environment.NOTIFICATION_STORE_TABLE == var.notification_store_table_name &&
       local.notification_delivery_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name &&
       local.notification_delivery_environment.CONNECTIONS_TABLE == var.connections_table_name &&
       local.notification_delivery_environment.WEBSOCKET_ENDPOINT == var.websocket_api_endpoint_https
     )
-    error_message = "The delivery function must know the notification settings table, the connections table and the WebSocket endpoint."
+    error_message = "The delivery function must know the notification store table, the notification settings table, the connections table and the WebSocket endpoint."
   }
 }
 
