@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,6 +9,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -86,7 +88,7 @@ esac
 printf 'npm %s\\n' "$*" >> "$AIDLC_COMMAND_LOG"
 if [[ "$*" == "run build -- --logLevel warn" ]]; then
   mkdir -p dist/assets
-  { cat src/main.js ../package.json .env*; cat public/branding/* 2>/dev/null; env | grep '^VITE_' | sort; } > dist/index.html
+  { cat src/main.js ../package.json .env*; cat public/branding/* 2>/dev/null; env | grep -E '^(VITE_|NODE_ENV=)' | sort; } > dist/index.html
   cp src/main.js dist/assets/main-1.js
 fi
 `,
@@ -171,6 +173,11 @@ test('an unchanged frontend reuses the previous build from a new checkout', (t) 
   assert.ok(
     second.commands.some((command) => /^aws s3 sync dist\/assets\/ .*--size-only/.test(command)),
   );
+  // The entry point keeps the same size across builds, so it is never compared by size.
+  const entryPointSync = second.commands.find((command) =>
+    command.startsWith('aws s3 sync dist/ '),
+  );
+  assert.ok(entryPointSync && !entryPointSync.includes('--size-only'), entryPointSync);
 });
 
 test('every build input invalidates the reused build', async (t) => {
@@ -188,6 +195,7 @@ test('every build input invalidates the reused build', async (t) => {
     }),
     'generated settings': () => ({ FAKE_API_URL: 'https://other.example.invalid' }),
     'VITE_ environment': () => ({ VITE_BRAND_NAME: 'Other' }),
+    NODE_ENV: () => ({ NODE_ENV: 'development' }),
     'branding assets': (_, directory) => {
       const branding = join(directory, 'branding');
       write(join(branding, 'brand.css'), 'body{}\n');
@@ -205,6 +213,83 @@ test('every build input invalidates the reused build', async (t) => {
       // The new build replaces the cached one.
       assert.equal(setup.deploy(env).built, false);
     });
+  }
+});
+
+test('a branding file that is a symlink invalidates the build when its target changes', (t) => {
+  const { cache, deploy } = fixture(t);
+  const target = join(dirname(cache), 'brand-target.css');
+  const branding = join(dirname(cache), 'branding');
+  write(target, 'body{color:red}\n');
+  mkdirSync(branding, { recursive: true });
+  symlinkSync(target, join(branding, 'brand.css'));
+  const env = { AIDLC_BRANDING_DIR: branding };
+  const before = deploy(env);
+  assert.equal(deploy(env).built, false);
+  write(target, 'body{color:blue}\n');
+  const after = deploy(env);
+  assert.equal(after.built, true);
+  assert.notEqual(after.page, before.page);
+});
+
+test('a checkout that is not a Git checkout builds without replacing the cache', (t) => {
+  const { cache, deploy } = fixture(t);
+  deploy();
+  const key = readFileSync(join(cache, 'build/key'), 'utf8');
+  const result = deploy({
+    beforeDeploy: (checkout) => rmSync(join(checkout, '.git'), { recursive: true }),
+  });
+  assert.equal(result.built, true);
+  assert.match(result.stdout, /\(the checkout has local changes or is not a Git checkout\)/);
+  assert.equal(readFileSync(join(cache, 'build/key'), 'utf8'), key);
+});
+
+test('a save replaces the build with its key and removes only old staging folders', (t) => {
+  const { cache, commit, deploy } = fixture(t);
+  deploy();
+  const oldStaging = join(cache, '.staging.old');
+  const newStaging = join(cache, '.staging.new');
+  mkdirSync(oldStaging);
+  mkdirSync(newStaging);
+  const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(oldStaging, twoHoursAgo, twoHoursAgo);
+  commit('frontend/src/main.js', 'export default 4;\n');
+  const result = deploy();
+  assert.equal(result.built, true);
+  assert.ok(!existsSync(oldStaging));
+  assert.ok(existsSync(newStaging));
+  assert.match(readFileSync(join(cache, 'build/dist/index.html'), 'utf8'), /export default 4/);
+  assert.equal(deploy().built, false);
+});
+
+test('a cached build replaced during the copy is not uploaded', (t) => {
+  const { cache, deploy } = fixture(t);
+  deploy();
+  // Another installer run saves its own build while this one copies the cache.
+  write(
+    join(dirname(dirname(cache)), 'bin/cp'),
+    `#!/usr/bin/env bash
+[[ "$2" == "${join(cache, 'build')}" ]] && echo other-key > "$2/key"
+exec /bin/cp "$@"
+`,
+    0o755,
+  );
+  const result = deploy();
+  assert.equal(result.built, true);
+  assert.match(result.stdout, /\(the previous build could not be reused\)/);
+});
+
+test('a cached build that cannot be read builds again', { skip: process.getuid?.() === 0 }, (t) => {
+  const { cache, deploy } = fixture(t);
+  deploy();
+  const dist = join(cache, 'build/dist');
+  chmodSync(dist, 0);
+  try {
+    const result = deploy();
+    assert.equal(result.built, true);
+    assert.match(result.stdout, /\(the previous build could not be reused\)/);
+  } finally {
+    chmodSync(dist, 0o755);
   }
 });
 
