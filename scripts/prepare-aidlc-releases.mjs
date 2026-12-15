@@ -1,7 +1,7 @@
 // Publish and register the official catalogs after the seed Lambda is deployed.
 // Registration does not approve a version or change an existing channel.
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { AIDLC_COMPATIBILITY_PROFILES } from '../lambda/shared/aidlc-compatibility-profiles.js';
 import { AIDLC_RELEASE_IMPORTER_REVISION } from '../lambda/shared/aidlc-release-importer.js';
@@ -90,7 +90,12 @@ async function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Real paths on both sides: Node runs a module by its real path, so a script
+// reached through a symlinked folder would otherwise never run.
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;

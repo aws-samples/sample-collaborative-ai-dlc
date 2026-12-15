@@ -3,7 +3,7 @@
 // writers have been deployed; direct Terraform users run it after apply.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createAgentConnectionRepository } from '../lambda/shared/agent-connection-repository.js';
 
@@ -30,6 +30,11 @@ async function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Real paths on both sides: Node runs a module by its real path, so a script
+// reached through a symlinked folder would otherwise never run.
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   await main();
 }
