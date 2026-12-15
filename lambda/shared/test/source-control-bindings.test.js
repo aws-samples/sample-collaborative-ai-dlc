@@ -10,7 +10,6 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import {
   appCredentialRef,
-  bindingCommitter,
   bindingKeyFor,
   canonicalRepo,
   getBinding,
@@ -385,19 +384,6 @@ describe('GitLab platform identity bindings (#1210)', () => {
     expect(() => prepareBinding({ ...binding, provider: 'github', repo: 'org/repo' })).toThrow(
       'gitlab-platform cannot be used for github',
     );
-  });
-
-  it('commits as the identity, which also authors', () => {
-    expect(bindingCommitter(binding)).toEqual({
-      name: 'Platform Bot',
-      email: binding.actorEmail,
-      asAuthor: true,
-    });
-    expect(bindingCommitter({ ...binding, authType: 'gitlab-oauth' })).toEqual({
-      name: 'Platform Bot',
-      email: binding.actorEmail,
-    });
-    expect(bindingCommitter({ ...binding, actorEmail: undefined })).toBeNull();
   });
 
   it('shows who bound it, and the identity as the actor', () => {

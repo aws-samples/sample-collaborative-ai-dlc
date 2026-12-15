@@ -124,7 +124,7 @@ In **Create New Space**, select **GitLab**, select the instance, then connect an
 
 ### GitLab platform identity
 
-A GitLab platform identity lets spaces deliver to GitLab as one account the operator manages, rather than as the Space Owner who connected GitLab. Commits, branches, merge requests, review replies and GitLab Issues comments then all come from that account, and engine commits name it as both author and committer. Use a [GitLab service account](https://docs.gitlab.com/user/profile/service_accounts/), or a group or project access token.
+A GitLab platform identity lets spaces deliver to GitLab as one account the operator manages, rather than as the Space Owner who connected GitLab. Branches, merge requests, review replies and GitLab Issues comments then come from that account. Engine commits name it as the committer and, as with the GitHub App, the person who started the intent as the author, so GitLab's **Prevent approvals by users who add commits** still applies to them when that email belongs to their GitLab account. Use a [GitLab service account](https://docs.gitlab.com/user/profile/service_accounts/), or a group or project access token.
 
 1. Create the account and give it the Developer role (or higher) on the groups or projects spaces should deliver to. Developer can push branches and open merge requests; protected branches and approval rules still apply.
 2. Create an access token for it with the `api` scope. Store it in a Secrets Manager secret in the deployment account and Region, as the token itself or as JSON with an `accessToken` field.

@@ -2040,25 +2040,6 @@ describe('gitIdentity', () => {
     ]);
   });
 
-  it('names no other author when the committer is a GitLab platform identity (#1210)', () => {
-    const platform = {
-      name: 'Platform Bot',
-      email: '42+bot@users.noreply.gitlab.com',
-      asAuthor: true,
-    };
-    expect(gitIdentity(AUTHOR, platform)).toEqual([
-      '-c',
-      `user.email=${platform.email}`,
-      '-c',
-      `user.name=${platform.name}`,
-    ]);
-    // Without the flag, or without a usable committer, the starter still authors.
-    expect(gitIdentity(AUTHOR, { ...platform, asAuthor: undefined })).toContain(
-      `author.name=${AUTHOR.name}`,
-    );
-    expect(gitIdentity(AUTHOR, { asAuthor: true })).toContain(`author.name=${AUTHOR.name}`);
-  });
-
   it('sanitizes newlines and angle brackets out of the ident fields', () => {
     const dirty = gitIdentity({ name: 'Ev<il>Name', email: 'a@b<x>' });
     expect(dirty).toContain('author.name=Ev il Name');

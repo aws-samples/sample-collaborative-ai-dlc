@@ -13,7 +13,6 @@ import { getProvider } from './git-providers.js';
 import {
   ACTIVE,
   appCredentialRef,
-  bindingCommitter,
   oauthCredentialRef,
   roleCredentialRef,
 } from './source-control-bindings.js';
@@ -232,7 +231,9 @@ const insufficientAccess = (message) =>
 //     person, so binding with it needs the member's own Developer-or-higher
 //     (read access for a methodology repository), checked here, at bind time;
 //   - the platform token is what the engine delivers with, so it must reach
-//     the repository with the same access, and its account is the actor.
+//     the repository with the same access, and its account is the actor: the
+//     committer of engine commits, whose author stays the person who started
+//     the intent, as with the GitHub App.
 // No delegation confirmation: nothing of the member's is stored or used later.
 const verifyGitLabPlatformBinding = async ({
   ddb,
@@ -613,7 +614,10 @@ const resolveBindingCredential = async ({
     token,
     username,
     ...(refresh ? { refresh } : {}),
-    committer: bindingCommitter(binding),
+    committer:
+      binding.actorName && binding.actorEmail
+        ? { name: binding.actorName, email: binding.actorEmail }
+        : null,
     actor: binding.actorLogin || binding.actorName || null,
   };
 };

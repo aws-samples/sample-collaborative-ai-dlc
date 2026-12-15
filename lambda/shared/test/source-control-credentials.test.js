@@ -825,7 +825,7 @@ describe('GitLab platform identity bindings (#1210)', () => {
     ).rejects.toThrow('only valid for GitLab');
   });
 
-  it('resolves the platform token, refreshes it from the secret, and authors as the identity', async () => {
+  it('resolves the platform token, refreshes it from the secret, and commits as the identity', async () => {
     const binding = {
       ...(await verifyBindingCredential({ ...input, secrets })),
       provider: 'gitlab',
@@ -837,7 +837,7 @@ describe('GitLab platform identity bindings (#1210)', () => {
       token: 'platform-token',
       username: 'oauth2',
       actor: 'platform-bot',
-      committer: { name: 'Platform Bot', email: bot.authorEmail, asAuthor: true },
+      committer: { name: 'Platform Bot', email: bot.authorEmail },
     });
     expect(ensureFreshGitToken).toHaveBeenCalledTimes(1); // the member's, at bind time only
     secrets.send.mockResolvedValueOnce({ SecretString: 'rotated-token' });

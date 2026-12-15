@@ -23,7 +23,6 @@ import {
 import {
   ACTIVE,
   METHODOLOGY,
-  bindingCommitter,
   canonicalRepo,
   getBinding,
   invalidateBindingsForError,
@@ -267,7 +266,12 @@ const authorizeCredentialRequest = async (
     });
   }
   if (requiredAccess === 'identity') {
-    return { committer: bindingCommitter(binding) };
+    return {
+      committer:
+        binding.actorName && binding.actorEmail
+          ? { name: binding.actorName, email: binding.actorEmail }
+          : null,
+    };
   }
   try {
     return await resolveBindingCredential({

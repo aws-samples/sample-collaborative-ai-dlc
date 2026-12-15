@@ -522,19 +522,6 @@ const invalidationReasonForError = (error) => {
   return null;
 };
 
-// The committer identity of a binding's engine-made commits. A GitLab platform
-// identity also authors them (#1210): the point of the identity is that the
-// work is not attributed to one person, so the engine drops its "on behalf of"
-// author for these bindings (agentcore/git-engine.js gitIdentity).
-const bindingCommitter = (binding) =>
-  binding?.actorName && binding?.actorEmail
-    ? {
-        name: binding.actorName,
-        email: binding.actorEmail,
-        ...(binding.authType === 'gitlab-platform' ? { asAuthor: true } : {}),
-      }
-    : null;
-
 const sanitizeBinding = (binding, { privileged = false } = {}) => {
   if (!binding) return null;
   const out = {
@@ -601,7 +588,6 @@ export {
   invalidateProjectBindingsByDelegator,
   invalidationReasonForError,
   loggableErrorCode,
-  bindingCommitter,
   sanitizeBinding,
 };
 

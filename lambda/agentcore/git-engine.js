@@ -72,9 +72,6 @@ export const gitIdentity = (author = null, committer = null) => {
   const committerName = sanitizeIdentField(committer?.name) || DEFAULT_COMMITTER.name;
   const committerEmail = sanitizeIdentField(committer?.email) || DEFAULT_COMMITTER.email;
   const identity = ['-c', `user.email=${committerEmail}`, '-c', `user.name=${committerName}`];
-  // A GitLab platform identity authors its commits too (bindingCommitter in
-  // shared/source-control-bindings.js): no person is named as the author.
-  if (committer?.asAuthor === true && committer?.name && committer?.email) return identity;
   const authorName = sanitizeIdentField(author?.name);
   const authorEmail = sanitizeIdentField(author?.email);
   if (!authorName || !authorEmail) return identity;
