@@ -2071,7 +2071,9 @@ function; an invocation that fails (a read, the bus) ends with an error, and
 Lambda invokes the function twice more. A notice that is given up is in the
 dead-letter queue of the intents function
 (`<project>-intents-attachment-events-dlq-<environment>`), which the function
-shares with its attachment events and which has no alarm. Handling a notice
+shares with its attachment events and its scheduled runs; the alarm
+`<project>-intents-dead-letters-<environment>` turns on while it holds a
+message. Handling a notice
 twice is safe: the request names the same source event, and the writer creates
 each record once.
 
