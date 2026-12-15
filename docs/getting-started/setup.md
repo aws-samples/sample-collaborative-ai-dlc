@@ -827,7 +827,7 @@ Find the setting you want in the [configuration reference](#configuration-refere
 bash /tmp/aidlc-install.sh update --reapply
 ```
 
-`--reapply` tells the installer to deploy again even if the selected software version is already installed. This applies your saved settings and rebuilds the web application.
+`--reapply` tells the installer to deploy again even if the selected software version is already installed. This applies your saved settings and deploys the web application again. It rebuilds the web application only when its sources or settings changed; otherwise it reuses the last build (see [Installer files](#installer-files)). To force a rebuild, delete the `frontend-build` folder of the data directory first.
 
 The command still checks for the newest release. To change settings while keeping your current software version, first look up that version with `status`, then include it:
 
