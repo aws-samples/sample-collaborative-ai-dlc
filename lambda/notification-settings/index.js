@@ -317,61 +317,86 @@ const bodyOf = (event) => {
   }
 };
 
-// `settings` and `devices` are the libraries to use; by default the ones on
-// the table named by NOTIFICATION_SETTINGS_TABLE, created with the first
-// request. `privateKeys` is the store of the private key of browser push; by
-// default the parameter named by NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER.
-// `slack` is the Slack set-up; by default the one on the two Slack secrets.
-// The returned function answers one request of `userId`, the authenticated
-// person.
-export const createNotificationSettingsService =
-  ({
-    settings,
-    devices,
-    privateKeys,
-    slack,
-    slackAccount,
-    logger: log,
-    clock = () => Date.now(),
-    memberships = membershipStore,
-  }) =>
-  async (event, response, userId) => {
-    if (!userId) return response(401, { error: 'Unauthorized' });
-    const personalSlackRoute = SLACK_ACCOUNT_ROUTE.exec(event.path || '');
-    const slackRoute = personalSlackRoute ?? SLACK_ROUTE.exec(event.path || '');
-    if (slackRoute) {
-      const denied = !personalSlackRoute && requirePlatformAdmin(event);
+const settingsErrorResponse = (error, response, log) => {
+  switch (error?.code) {
+    case NOTIFICATION_SETTINGS_FORBIDDEN:
+      return response(403, { error: 'Only Space Owners can change notification settings' });
+    case NOTIFICATION_SETTINGS_VALIDATION_ERROR:
+      return response(400, {
+        error: 'Invalid notification settings',
+        field: error.field,
+        reason: error.reason,
+      });
+    case NOTIFICATION_SETTINGS_VERSION_CONFLICT:
+      return response(409, {
+        error: 'These settings were stored by a newer version of the platform',
+        code: error.code,
+      });
+    case NOTIFICATION_SETTINGS_WRITE_CONFLICT:
+      return response(409, {
+        error: 'Notification settings changed. Try again.',
+        code: error.code,
+      });
+    default:
+      // The library names the operation; the cause may hold values of the
+      // request, so only its error name is logged.
+      log.error('Notification settings request failed', {
+        operation: error?.operation,
+        code: error?.code,
+        cause: error?.cause?.name,
+      });
+      return response(500, { error: 'Internal server error' });
+  }
+};
+
+// Settings and devices default to the notification settings table. Private keys
+// default to the browser-push parameter. Slack libraries use the platform secrets.
+// The returned function answers one request of the authenticated user.
+export const createNotificationSettingsService = ({
+  settings,
+  devices,
+  privateKeys,
+  clock = () => Date.now(),
+  slack,
+  slackAccount,
+  logger: log,
+  memberships = membershipStore,
+}) => {
+  const handleSlackRequest = async ({ event, response, userId, scope, action }) => {
+    if (scope === 'platform') {
+      const denied = requirePlatformAdmin(event);
       if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
-      const operation = SLACK_METHODS[`${event.httpMethod} ${slackRoute[1] ?? ''}`];
-      if (!operation) return response(405, { error: 'Method not allowed' });
-      try {
-        const body = operation === 'get' ? undefined : bodyOf(event);
-        if (body === INVALID_BODY) return response(400, { error: 'Invalid JSON body' });
-        const library = personalSlackRoute
-          ? (slackAccount ?? defaultSlackAccount())
-          : (slack ?? defaultSlack());
-        const saved = await library[operation](body, userId);
-        if (!['get', 'authorize'].includes(operation))
-          log.info('Slack settings changed', {
-            operation,
-            actorId: userId,
-            scope: personalSlackRoute ? 'personal' : 'platform',
-          });
-        return response(200, saved);
-      } catch (error) {
-        if (error instanceof SlackSettingsError)
-          return response(error.status, { error: error.message, code: error.code });
-        log.error('Slack settings request failed', { operation, cause: error?.name });
-        return response(500, { error: 'Could not update Slack settings. Try again.' });
-      }
     }
-    let params;
-    const route = ROUTES.find(({ path }) => {
-      const match = path.exec(event.path || '');
-      if (match) params = match.slice(1);
-      return match;
-    });
-    if (!route) return response(404, { error: 'Not found' });
+    const operation = SLACK_METHODS[`${event.httpMethod} ${action ?? ''}`];
+    if (!operation) return response(405, { error: 'Method not allowed' });
+    try {
+      const body = operation === 'get' ? undefined : bodyOf(event);
+      if (body === INVALID_BODY) return response(400, { error: 'Invalid JSON body' });
+      const library =
+        scope === 'personal' ? (slackAccount ?? defaultSlackAccount()) : (slack ?? defaultSlack());
+      const saved = await library[operation](body, userId);
+      if (!['get', 'authorize'].includes(operation))
+        log.info('Slack settings changed', { operation, actorId: userId, scope });
+      return response(200, saved);
+    } catch (error) {
+      if (error instanceof SlackSettingsError)
+        return response(error.status, { error: error.message, code: error.code });
+      log.error('Slack settings request failed', { operation, cause: error?.name });
+      return response(500, { error: 'Could not update Slack settings. Try again.' });
+    }
+  };
+
+  const spaceAccessError = async ({ spaceId, userId, write }) => {
+    if (!spaceId) return;
+    const membership = await memberships.get(spaceId, userId);
+    if (!membership || (write && membership.membershipRole !== 'owner')) {
+      return write
+        ? 'Only Space Owners can change notification settings'
+        : 'Space membership required';
+    }
+  };
+
+  const handleSettingsRequest = async ({ event, response, userId, route, params }) => {
     const handle = route[event.httpMethod];
     if (typeof handle !== 'function') return response(405, { error: 'Method not allowed' });
     if (route.admin) {
@@ -393,16 +418,12 @@ export const createNotificationSettingsService =
     }
 
     try {
-      if (route.space) {
-        const membership = await memberships.get(params[0], userId);
-        if (!membership || (write && membership.membershipRole !== 'owner')) {
-          return response(403, {
-            error: write
-              ? 'Only Space Owners can change notification settings'
-              : 'Space membership required',
-          });
-        }
-      }
+      const denied = await spaceAccessError({
+        spaceId: route.space ? params[0] : undefined,
+        userId,
+        write,
+      });
+      if (denied) return response(403, { error: denied });
       const [status, answer] = await handle({
         settings: settings ?? defaults().settings,
         devices: () => devices ?? defaults().devices,
@@ -415,38 +436,34 @@ export const createNotificationSettingsService =
       });
       return response(status, answer);
     } catch (error) {
-      if (error?.code === NOTIFICATION_SETTINGS_FORBIDDEN) {
-        return response(403, { error: 'Only Space Owners can change notification settings' });
-      }
-      if (error?.code === NOTIFICATION_SETTINGS_VALIDATION_ERROR) {
-        return response(400, {
-          error: 'Invalid notification settings',
-          field: error.field,
-          reason: error.reason,
-        });
-      }
-      if (error?.code === NOTIFICATION_SETTINGS_VERSION_CONFLICT) {
-        return response(409, {
-          error: 'These settings were stored by a newer version of the platform',
-          code: error.code,
-        });
-      }
-      if (error?.code === NOTIFICATION_SETTINGS_WRITE_CONFLICT) {
-        return response(409, {
-          error: 'Notification settings changed. Try again.',
-          code: error.code,
-        });
-      }
-      // The library names the operation; the cause may hold values of the
-      // request, so only its error name is logged.
-      log.error('Notification settings request failed', {
-        operation: error?.operation,
-        code: error?.code,
-        cause: error?.cause?.name,
-      });
-      return response(500, { error: 'Internal server error' });
+      return settingsErrorResponse(error, response, log);
     }
   };
+
+  return async function handleRequest(event, response, userId) {
+    if (!userId) return response(401, { error: 'Unauthorized' });
+    const path = event.path || '';
+    const personalSlackRoute = SLACK_ACCOUNT_ROUTE.exec(path);
+    const slackRoute = personalSlackRoute ?? SLACK_ROUTE.exec(path);
+    if (slackRoute) {
+      return handleSlackRequest({
+        event,
+        response,
+        userId,
+        scope: personalSlackRoute ? 'personal' : 'platform',
+        action: slackRoute[1],
+      });
+    }
+    let params;
+    const route = ROUTES.find(({ path: pattern }) => {
+      const match = pattern.exec(path);
+      if (match) params = match.slice(1);
+      return match;
+    });
+    if (!route) return response(404, { error: 'Not found' });
+    return handleSettingsRequest({ event, response, userId, route, params });
+  };
+};
 
 const service = createNotificationSettingsService({ logger });
 
