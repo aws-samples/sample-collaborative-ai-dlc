@@ -21,7 +21,8 @@
 //      conversation record names the CLI a native execution pinned, once its
 //      methodology is installed);
 //   5. every stage id that addresses a STAGE# row must resolve to a row of that
-//      execution;
+//      execution, and a native execution, which runs on no stage engine, may
+//      name none;
 //   6. a stage grant reads the whole execution (prior stages' rows, receipts,
 //      events) but writes only as its own stage: the writes run-stage makes are
 //      the only ones it may call, every stage, unit, section and leg id they name
@@ -45,7 +46,6 @@ import {
   ENGINE_DATA_STORE_METHODS,
 } from '../shared/engine-data-ops.js';
 import { STAGE_ATTEMPT_METHODS } from '../shared/stage-attempt.js';
-import { isNativeExecution } from '../shared/v2-process-keys.js';
 import { gatewayOnlyMcp, withoutDirectMcpConfig } from '../shared/runtime-mcp-policy.js';
 import { RESERVED_ATTRIBUTES, STORE_OPS } from './store-schemas.js';
 import {
@@ -55,6 +55,7 @@ import {
   denialResponse,
   deny,
   denyReplacedRun,
+  denyStageOfNative,
   grantAudit,
   grantStageInstanceId,
   hasPrototypeKey,
@@ -235,10 +236,7 @@ export const createStoreGateway = ({
       deny('scope_mismatch');
     }
     denyReplacedRun(grant, meta);
-    // A native execution runs on no stage engine. Its stage rows are a
-    // projection that the loop of its intent writes, so no job of it has a
-    // stage to read or to write: a call of it that names one is refused.
-    if (isNativeExecution(meta) && spec.stageIds(args).length > 0) deny('scope_mismatch');
+    denyStageOfNative(meta, spec.stageIds(args));
     const metaDenial = spec.checkMeta(args, meta, grant);
     if (metaDenial) deny(metaDenial);
     for (const stageInstanceId of new Set(spec.stageIds(args))) {

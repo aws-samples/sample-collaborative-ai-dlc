@@ -12,6 +12,7 @@
 //      belong to the grant's project and intent, and every stage, unit lane and
 //      Quorum edit the call names must resolve inside the granted execution; a
 //      stage grant may only read, or write as its own stage instance and lane;
+//      a native execution runs on no stage engine and may name no stage;
 //   4. the operation runs with a writer scope rebuilt from the grant and the
 //      resolved stage row, never from the request.
 // The graph connection is shared across requests of one Lambda environment;
@@ -37,6 +38,7 @@ import {
   denialResponse,
   deny,
   denyReplacedRun,
+  denyStageOfNative,
   grantAudit,
   grantStageInstanceId,
   hasPrototypeKey,
@@ -112,6 +114,7 @@ const checkScope = async (store, authorized) => {
     deny('scope_mismatch');
   }
   denyReplacedRun(grant, meta);
+  denyStageOfNative(meta, [selector.stageInstanceId, ...spec.stageIds(input)]);
   if (grant.mode === 'stage') await bindStageGrant(store, authorized, meta);
 
   let stage = null;

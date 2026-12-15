@@ -320,6 +320,89 @@ describe('realtime gateway — event DTO and grants', () => {
   });
 });
 
+// A native execution runs on no stage engine. The loop of its intent writes
+// its stage rows, so the row of a named stage is there; before those rows a
+// missing row refused these events by accident.
+describe('realtime gateway — a native execution speaks for no stage', () => {
+  const NAMING = SAMPLES.filter((sample) => sample.stageInstanceId);
+  const native = () => {
+    metas['i-1'] = { projectId: 'p-1', intentId: 'i-1', engine: 'native' };
+    stages['i-1/si-1'] = {
+      executionId: 'i-1',
+      stageInstanceId: 'si-1',
+      stageId: 'requirements-analysis',
+      state: 'RUNNING',
+    };
+  };
+
+  it('has an event of every kind that names a stage among the samples', () => {
+    expect(NAMING.map((sample) => `${sample.action} ${sample.stageInstanceId}`)).toEqual([
+      'agent.workspace si-1',
+      'agent.stage si-1',
+      'agent.note si-1',
+      'agent.steering si-1',
+      'agent.question si-1',
+      'agent.metric si-1',
+      'agent.output si-1',
+      'agent.output qedit-e-1',
+    ]);
+  });
+
+  it.each(NAMING.map((sample) => [sample.action, sample.stageInstanceId, sample]))(
+    'denies %s for %s of a native execution, although the row is there',
+    async (_action, _stage, sample) => {
+      native();
+      await expect(call(gatewayWith(), sample)).resolves.toEqual(denial('scope_mismatch'));
+      expect(posted()).toEqual([]);
+    },
+  );
+
+  it.each(NAMING.map((sample) => [sample.action, sample.stageInstanceId, sample]))(
+    'delivers %s for %s of an execution that is not native, with the same rows',
+    async (_action, _stage, sample) => {
+      native();
+      metas['i-1'] = { projectId: 'p-1', intentId: 'i-1', engine: 'platform' };
+      await expect(call(gatewayWith(), sample)).resolves.toMatchObject({ ok: true });
+      expect(posted()).toEqual(['c-a']);
+    },
+  );
+
+  it('delivers what a native job sends: its output under no stage, and events that name none', async () => {
+    native();
+    const handler = gatewayWith();
+    const sent = [
+      // The output of a turn, as native-turn.js publishes it.
+      {
+        action: 'agent.output',
+        ...IDS,
+        stageInstanceId: null,
+        seq: 1,
+        kind: 'stdout',
+        content: 'hi',
+        timestamp: '2026-10-19T12:00:00.000Z',
+      },
+      ...SAMPLES.filter((sample) => !sample.stageInstanceId),
+    ];
+    for (const payload of sent) {
+      await expect(call(handler, payload)).resolves.toMatchObject({ ok: true });
+    }
+    expect(posted()).toHaveLength(sent.length);
+  });
+
+  it('leaves a discussion message of a native intent to the checks of a discussion', async () => {
+    native();
+    const payload = {
+      action: 'discussion.message',
+      intentId: 'i-1',
+      sprintId: 'i-1',
+      discussionId: 'd-1',
+      message: { id: 'm-1', discussionId: 'd-1', sprintId: 'i-1', content: 'hello' },
+    };
+    await expect(call(gatewayWith(), payload, DISCUSSION)).resolves.toMatchObject({ ok: true });
+    expect(posted()).toEqual(['c-a']);
+  });
+});
+
 describe('realtime gateway — stage grants speak only as their own stage', () => {
   const PIN = { workflowId: 'aidlc-v2', workflowVersion: 3 };
   const OWN = planStageInstanceId('aidlc-v2@3', 'build');

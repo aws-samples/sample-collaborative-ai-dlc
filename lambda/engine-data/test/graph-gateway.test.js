@@ -556,6 +556,79 @@ describe('graph authorization', () => {
   });
 });
 
+// A native execution runs on no stage engine. The loop of its intent writes
+// its stage rows, so the row of a named stage is there; before those rows a
+// missing row refused these calls by accident.
+describe('a native execution names no stage', () => {
+  const asNative = async (run, engine = 'native') => {
+    const before = ROWS.meta['e-1'];
+    ROWS.meta['e-1'] = { ...before, engine };
+    try {
+      return await run();
+    } finally {
+      ROWS.meta['e-1'] = before;
+    }
+  };
+  const STAGE = { stageInstanceId: 'si-1' };
+  const NAMING = [
+    ['getIntentGraph, by its selector', 'getIntentGraph', {}, STAGE],
+    ['recordContributionGap', 'recordContributionGap', { agentRef: 'x', reason: 'y' }, STAGE],
+    ['linkSteeringInfluences', 'linkSteeringInfluences', { steerIds: ['st'], ...STAGE }, {}],
+    [
+      'ingestCodeFiles',
+      'ingestCodeFiles',
+      { repository: 'org/api', commitRef: 'abc', files: [], ...STAGE },
+      {},
+    ],
+    [
+      'archiveArtifactsForStages',
+      'archiveArtifactsForStages',
+      { stageInstanceIds: ['si-1'], restartId: 'r', reason: 'x', actor: 'a' },
+      {},
+    ],
+  ];
+
+  it('tries every operation whose input names a stage', () => {
+    const named = { stageInstanceId: 'si-1', stageInstanceIds: ['si-1'] };
+    expect(
+      Object.keys(GRAPH_OPS).filter((name) => GRAPH_OPS[name].stageIds(named).length > 0),
+    ).toEqual(NAMING.slice(2).map(([, op]) => op));
+  });
+
+  it.each(NAMING)(
+    'refuses %s for a stage whose row is there',
+    async (_title, op, input, selector) => {
+      const answer = await asNative(() => call(OWN, op, input, selector));
+      expect(answer.error?.code).toBe('scope_mismatch');
+      expect(audit.at(-1)).toMatchObject({ decision: 'deny' });
+      expect(await g.V().hasLabel('Artifact', 'CodeFile').count().next()).toMatchObject({
+        value: 0,
+      });
+    },
+  );
+
+  it.each(NAMING)(
+    'answers %s for an execution that is not native, with the same rows',
+    async (_title, op, input, selector) => {
+      const answer = await asNative(() => call(OWN, op, input, selector), 'platform');
+      expect(answer.error?.code).not.toBe('scope_mismatch');
+      expect(audit.at(-1)).toMatchObject({ decision: 'allow' });
+    },
+  );
+
+  it('answers a call that names none, and still asks for a stage where the operation needs one', async () => {
+    await asNative(async () => {
+      expect((await call(OWN, 'getIntentGraph')).ok).toBe(true);
+      expect(
+        (await call(OWN, 'linkSteeringInfluences', { steerIds: ['st'] })).error?.code,
+      ).not.toBe('scope_mismatch');
+      expect(
+        (await call(OWN, 'recordContributionGap', { agentRef: 'x', reason: 'y' })).error.code,
+      ).toBe('stage_required');
+    });
+  });
+});
+
 describe('graph connection', () => {
   it('serves alternating grants over one warm connection with fresh scope', async () => {
     await writerFor(OWN).createArtifact({ artifactType: 'req', id: 'own', content: 'A' });

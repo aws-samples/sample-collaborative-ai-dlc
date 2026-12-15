@@ -16,7 +16,8 @@
 //      execution progress, stay open to it);
 //   5. ids the event embeds resolve inside the granted scope: stages (or the
 //      Quorum edit behind a `qedit-` pane) in the execution, the compose row in
-//      the execution, the discussion message in the intent.
+//      the execution, the discussion message in the intent. A native execution
+//      runs on no stage engine: an event of it that names a stage is refused.
 // The channel is always `intent:<grant.intentId>`; connection ids, table and
 // endpoint never cross the wire. Delivery queries every connection page, posts
 // to all of them, tolerates gone recipients and returns counts only. A failed
@@ -38,6 +39,7 @@ import {
   denialResponse,
   deny,
   denyReplacedRun,
+  denyStageOfNative,
   grantAudit,
   grantStageInstanceId,
   hasPrototypeKey,
@@ -172,6 +174,7 @@ export const createRealtimeGateway = ({
       deny('scope_mismatch');
     }
     denyReplacedRun(grant, meta);
+    denyStageOfNative(meta, [payload.stageInstanceId]);
     // Only a draft compose (an execution grant whose execution id is the
     // intent id) or a discussion runs before its intent has execution META.
     if (
