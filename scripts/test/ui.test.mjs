@@ -110,11 +110,15 @@ test('the ticker ends within a second when no trap runs, even with a long interv
 });
 
 test('without a writable temporary folder the heartbeat still ticks and stops', () => {
-  // No FIFO can be made there, so the ticker watches the script alone.
-  const result = bash('ui_heartbeat_start "uploading"\nsleep 2.5\nui_heartbeat_stop\nsleep 1.2', {
-    AIDLC_HEARTBEAT_SECONDS: '1',
-    TMPDIR: '/nonexistent',
-  });
+  // No FIFO can be made, so the ticker watches the script alone. macOS mktemp
+  // ignores a missing TMPDIR, so mkfifo is also made to fail.
+  const result = bash(
+    'mkfifo() { return 1; }\nui_heartbeat_start "uploading"\nsleep 2.5\nui_heartbeat_stop\nsleep 1.2',
+    {
+      AIDLC_HEARTBEAT_SECONDS: '1',
+      TMPDIR: '/nonexistent',
+    },
+  );
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '  ... still uploading (1s)\n  ... still uploading (2s)\n');
 });
