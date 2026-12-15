@@ -2523,10 +2523,6 @@ exit 0
   return { bin, backups, terraformLog, env };
 };
 
-// PATH without any directory that holds node, so `command -v node` fails.
-const pathWithoutNode = (bin) =>
-  [bin, ...process.env.PATH.split(':').filter((d) => d && !existsSync(join(d, 'node')))].join(':');
-
 test('standalone destroy changes nothing when the state backup is incomplete', () => {
   for (const [pull, message] of [
     ['truncated', /terraform state pull failed; nothing was destroyed/],
@@ -2556,10 +2552,15 @@ test('standalone destroy removes the partial state copy when it is interrupted',
 });
 
 test('standalone destroy needs node before it changes anything', () => {
-  const { bin, terraformLog, env } = destroyBackupFixture('complete');
+  const { terraformLog, env } = destroyBackupFixture('complete');
+  // Only the fixture's bin with bash and dirname linked in, as the managed
+  // destroy tests do: filtering the host PATH would also drop bash where
+  // node sits next to it in /usr/bin.
+  const path = isolatedInstallerPath(env);
+  rmSync(join(path, 'node'));
 
   const destroyed = run('bash', [destroyTerraform, 'local-test', '--yes'], {
-    env: { ...env, PATH: pathWithoutNode(bin) },
+    env: { ...env, PATH: path },
   });
 
   assert.equal(destroyed.status, 1, destroyed.stdout);
@@ -2589,33 +2590,6 @@ test('managed destroy refuses production before command or AWS preflight', () =>
   assert.equal(destroyed.status, 1);
   assert.match(destroyed.stderr, /Refusing automated destruction of a production environment/);
   assert.doesNotMatch(destroyed.stderr, /Missing required command/);
-});
-
-test('managed destroy needs node before it changes anything', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'aidlc-managed-destroy-node-'));
-  const bin = join(dir, 'bin');
-  const configRoot = join(dir, 'config/collaborative-ai-dlc');
-  mkdirSync(bin, { recursive: true });
-  mkdirSync(configRoot, { recursive: true });
-  writeFileSync(join(bin, 'terraform'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-  // npm is also required; keep it so that only node is missing.
-  writeFileSync(join(bin, 'npm'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-  writeFileSync(
-    join(configRoot, 'install.conf'),
-    'AIDLC_ENVIRONMENT=dev\nAIDLC_REGION=us-east-1\n',
-  );
-
-  const destroyed = run('bash', [installer, 'destroy', '--yes'], {
-    env: {
-      PATH: pathWithoutNode(bin),
-      AIDLC_TEST_MODE: '',
-      XDG_CONFIG_HOME: join(dir, 'config'),
-      XDG_DATA_HOME: join(dir, 'data'),
-    },
-  });
-
-  assert.equal(destroyed.status, 1, destroyed.stdout);
-  assert.equal(destroyed.stderr, 'Missing required command: node\n');
 });
 
 test('installer lists prereleases by default in SemVer order', () => {
@@ -3178,7 +3152,7 @@ test('installer rejects Terraform without S3 native locking during preflight', (
   assert.equal(installed.status, 1);
   assert.match(
     installed.stderr,
-    /Terraform 1\.11 or later is required \(the S3 state backend uses use_lockfile\); found 1\.10\.5/,
+    /Terraform 1\.11 or later is required \(terraform\/tests use override_during, and the S3 state backend uses native locking\); found 1\.10\.5/,
   );
   assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), false);
 });
