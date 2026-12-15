@@ -4526,6 +4526,8 @@ resource "aws_lambda_permission" "notifications" {
 # No path part names a person: the Lambda takes the person from the
 # authenticated identity, and it requires a platform administrator on the
 # /admin routes.
+# Space settings: /projects/{projectId}/notification-settings.
+# GET requires membership; PUT requires Owner access.
 resource "aws_api_gateway_resource" "user_notification_settings" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.users_me.id
@@ -4575,6 +4577,12 @@ resource "aws_api_gateway_resource" "user_notification_device" {
   path_part   = "{deviceId}"
 }
 
+resource "aws_api_gateway_resource" "space_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.project.id
+  path_part   = "notification-settings"
+}
+
 locals {
   notification_settings_resources = merge({
     user          = aws_api_gateway_resource.user_notification_settings.id
@@ -4583,6 +4591,7 @@ locals {
     web_push_keys = aws_api_gateway_resource.admin_notification_web_push_keys.id
     devices       = aws_api_gateway_resource.user_notification_devices.id
     device        = aws_api_gateway_resource.user_notification_device.id
+    space         = aws_api_gateway_resource.space_notification_settings.id
     slack         = aws_api_gateway_resource.slack_notification_settings.id
   }, { for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => resource.id })
   notification_settings_methods = {
@@ -4592,6 +4601,7 @@ locals {
     web_push_keys = ["POST"]
     devices       = ["GET", "POST"]
     device        = ["DELETE"]
+    space         = ["GET", "PUT"]
   }
   notification_settings_slack_routes = merge({
     slack_get    = { resource = aws_api_gateway_resource.slack_notification_settings.id, method = "GET" }

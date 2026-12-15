@@ -129,6 +129,16 @@ A change applies from the next notification on. Switching a kind off leaves the 
 
 Your settings are yours alone and apply to every space. **Save notifications** stores them; a save that fails says so and keeps what you chose on screen.
 
+Shared-channel choices belong to [Space Settings → Notifications](projects.md#notifications).
+They cover gates, questions and new space members, and all start off. They do
+not change your personal preferences. As in personal settings, each kind has
+a switch and delivery-channel choices. The space's destinations are saved in
+separate cards. The three kinds stay visible but disabled until an administrator
+connects a provider. That provider then appears as a delivery choice and a
+destination card. A saved space destination is needed for delivery. Disconnecting
+Slack preserves these choices for reconnection. Shared message delivery is not
+implemented yet.
+
 ## Privacy
 
 You see your own notifications, your own notification settings and your own devices only. A notification is written for the members of the space at that time. When you are removed from a space, your notifications about that space are removed as well. A push notification is encrypted for your browser: the push service of the browser vendor passes it on and cannot read it.

@@ -1,11 +1,11 @@
 // lambda/notification-settings — the Notification Settings service: the
-// notification settings of the signed-in person and of the platform, on the
+// notification settings of the signed-in person, spaces and the platform, on the
 // notification settings table (lambda/shared/notification-settings.js), the
 // devices of the signed-in person for browser push
 // (lambda/shared/notification-push-devices.js), and the key pair of the
 // platform for browser push (lambda/shared/notification-vapid.js). The
 // Notifications and Browser push cards in the account settings and the
-// Notifications tab of Platform Admin are its clients.
+// Notifications tabs of Platform Admin and Space Settings are its clients.
 //
 // Routes of the signed-in person:
 //   GET /users/me/notification-settings
@@ -45,7 +45,14 @@
 //   /admin/notification-settings/slack
 //     GET reads connection metadata; DELETE disconnects the workspace.
 //     PUT /app saves app credentials. POST /authorize, /callback and /check
-//     install or check the Slack app.
+//     install or check the Slack app. Every route requires a Platform Admin.
+//   GET /projects/{projectId}/notification-settings
+//     { types, channels }, with all shared kinds off by default and only
+//     admin-configured providers in channels. Members only.
+//   PUT /projects/{projectId}/notification-settings
+//     { types?: { <type ID>: { enabled, channels? } }, channels?: { <provider>: { channelId } } }.
+//     Replaces types when supplied, updates only named provider destinations,
+//     and returns { saved: true }. Space Owners only; providers must be configured.
 //
 // The person is the authenticated identity of the request and nothing else:
 // no path part, query parameter or body field names a person, so nobody reads
@@ -69,6 +76,8 @@ import { NOTIFICATION_CHANNEL_STATES, WEB_PUSH_CHANNEL } from '../shared/notific
 import {
   NOTIFICATION_SETTINGS_VALIDATION_ERROR,
   NOTIFICATION_SETTINGS_VERSION_CONFLICT,
+  NOTIFICATION_SETTINGS_WRITE_CONFLICT,
+  NOTIFICATION_SETTINGS_FORBIDDEN,
   createNotificationSettings,
   notificationSettingsInvalid,
 } from '../shared/notification-settings.js';
@@ -82,6 +91,7 @@ import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import { createSlackClient, SlackSettingsError } from './slack-client.js';
 import { createSlackStore } from './slack-store.js';
 import { createSlackSettings } from './slack.js';
+import { membershipStore } from '../shared/space-membership.js';
 
 export const NOTIFICATION_PUSH_NOT_CONFIGURED = 'NOTIFICATION_PUSH_NOT_CONFIGURED';
 
@@ -112,6 +122,13 @@ const getMine = async ({ settings, userId }) => [200, await settings.getUserSett
 const putMine = async ({ settings, userId, body }) => [
   200,
   await settings.putUserSettings(userId, body),
+];
+
+const getSpace = async ({ settings, params }) => [200, await settings.getSpaceSettings(params[0])];
+
+const putSpace = async ({ settings, params, body, userId }) => [
+  200,
+  await settings.putSpaceSettings(params[0], body, { actorId: userId }),
 ];
 
 const getPlatform = async ({ settings }) => [200, await settings.getPlatformSettings()];
@@ -201,6 +218,12 @@ const removeDevice = async ({ devices, userId, params }) => {
 
 // The end of the path decides the route: the API serves it below a stage.
 const ROUTES = [
+  {
+    path: /\/projects\/([^/]+)\/notification-settings$/,
+    space: true,
+    GET: getSpace,
+    PUT: putSpace,
+  },
   { path: /\/users\/me\/notification-settings$/, GET: getMine, PUT: putMine },
   { path: /\/users\/me\/notification-devices$/, GET: listDevices, POST: registerDevice },
   { path: /\/users\/me\/notification-devices\/([^/]+)$/, DELETE: removeDevice },
@@ -277,7 +300,15 @@ const bodyOf = (event) => {
 // The returned function answers one request of `userId`, the authenticated
 // person.
 export const createNotificationSettingsService =
-  ({ settings, devices, privateKeys, slack, logger: log, clock = () => Date.now() }) =>
+  ({
+    settings,
+    devices,
+    privateKeys,
+    slack,
+    logger: log,
+    clock = () => Date.now(),
+    memberships = membershipStore,
+  }) =>
   async (event, response, userId) => {
     if (!userId) return response(401, { error: 'Unauthorized' });
     const slackRoute = SLACK_ROUTE.exec(event.path || '');
@@ -328,6 +359,16 @@ export const createNotificationSettingsService =
     }
 
     try {
+      if (route.space) {
+        const membership = await memberships.get(params[0], userId);
+        if (!membership || (write && membership.membershipRole !== 'owner')) {
+          return response(403, {
+            error: write
+              ? 'Only Space Owners can change notification settings'
+              : 'Space membership required',
+          });
+        }
+      }
       const [status, answer] = await handle({
         settings: settings ?? defaults().settings,
         devices: () => devices ?? defaults().devices,
@@ -340,6 +381,9 @@ export const createNotificationSettingsService =
       });
       return response(status, answer);
     } catch (error) {
+      if (error?.code === NOTIFICATION_SETTINGS_FORBIDDEN) {
+        return response(403, { error: 'Only Space Owners can change notification settings' });
+      }
       if (error?.code === NOTIFICATION_SETTINGS_VALIDATION_ERROR) {
         return response(400, {
           error: 'Invalid notification settings',
@@ -350,6 +394,12 @@ export const createNotificationSettingsService =
       if (error?.code === NOTIFICATION_SETTINGS_VERSION_CONFLICT) {
         return response(409, {
           error: 'These settings were stored by a newer version of the platform',
+          code: error.code,
+        });
+      }
+      if (error?.code === NOTIFICATION_SETTINGS_WRITE_CONFLICT) {
+        return response(409, {
+          error: 'Notification settings changed. Try again.',
           code: error.code,
         });
       }

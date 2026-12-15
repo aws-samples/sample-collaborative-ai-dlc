@@ -39,9 +39,25 @@ client/clock. They cover authorization, single-use OAuth state, failed exchanges
 secret publication, concurrent refresh, recovery and disconnect. They make no
 real Slack calls.
 
-This change tests connection management only. It sends no notification to a
-Slack channel. When space delivery is implemented, create `#aidlc-test`, invite
-the app, select that destination in Space Settings and trigger an enabled event.
+To check space settings with the same connection:
+
+1. Before connecting Slack, open a space's **Settings → Notifications** as an
+   Owner. Gates, Questions and New space members must all be off and disabled.
+   Slack must not appear.
+2. Connect Slack in Platform Admin, then return to the space. The switches must
+   be enabled and the Slack destination card must appear.
+3. Create `#aidlc-test`, invite the app, and save its channel ID in the space.
+   Turn on Gates and select Slack, then save notifications. Reload and verify
+   both cards retain their saved values.
+4. As a Member or Viewer, verify that the settings are visible but cannot be
+   changed. Platform Admin access without space membership must not grant access.
+5. Disconnect Slack and return to the space. Gates must remain checked but
+   disabled; the Slack option and destination card must disappear. Reconnect
+   and confirm that both the channel ID and choices return.
+6. Confirm that personal notification settings still do not offer Slack.
+
+These checks cover connection management and saved space choices. Posting
+messages for space events is not implemented yet.
 
 After testing, disconnect the platform and uninstall the test app. Do not put
 credentials or authorization codes in test reports.

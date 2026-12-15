@@ -3,7 +3,9 @@
 // notification types and channels.
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeleteCommand, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { Logger } from '@aws-lambda-powertools/logger';
+import { seedMembership } from '../../../test/seed-membership.js';
 import { createNotificationSettings } from '../../shared/notification-settings.js';
 import {
   cleanup,
@@ -219,6 +221,34 @@ describe('notification settings service: a person', () => {
   });
 });
 
+it('returns 409 without an error log when a platform update conflicts, then allows a retry', async () => {
+  const { client, logger, service } = setup();
+  const send = client.send;
+  let conflict = true;
+  client.send = async (command) => {
+    if (command instanceof UpdateCommand && conflict) {
+      conflict = false;
+      throw Object.assign(new Error('Transaction conflict'), {
+        name: 'TransactionConflictException',
+      });
+    }
+    return send(command);
+  };
+  const admin = person();
+  const input = { admin: true, body: { retentionDays: 14 } };
+  expect(await call(service, admin, 'PUT', ADMIN, input)).toEqual({
+    status: 409,
+    body: {
+      error: 'Notification settings changed. Try again.',
+      code: 'NOTIFICATION_SETTINGS_WRITE_CONFLICT',
+    },
+  });
+  expect(logger.error).not.toHaveBeenCalled();
+  expect(await rawItem(PLATFORM_KEY)).toBeUndefined();
+  expect((await call(service, admin, 'PUT', ADMIN, input)).status).toBe(200);
+  expect((await rawItem(PLATFORM_KEY)).retentionDays).toBe(14);
+});
+
 describe('notification settings service: the platform', () => {
   it('shows a platform administrator the retention period, its limits and the channels', async () => {
     const { service } = setup();
@@ -369,6 +399,8 @@ describe('notification settings handler', () => {
     ['PUT', USER],
     ['GET', ADMIN],
     ['PUT', ADMIN],
+    ['GET', '/projects/space-id/notification-settings'],
+    ['PUT', '/projects/space-id/notification-settings'],
   ])('refuses %s %s without an authenticated identity with 401', async (httpMethod, path) => {
     vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
 
@@ -413,5 +445,27 @@ describe('notification settings handler', () => {
       'Access-Control-Allow-Origin': 'https://app.example.com',
       'Access-Control-Allow-Methods': 'GET,PUT,POST,DELETE,OPTIONS',
     });
+  });
+
+  it('never passes a rejected destination to the event logger', async () => {
+    const me = person();
+    const spaceId = randomUUID();
+    await seedMembership(spaceId, me);
+    vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
+    const logged = vi.spyOn(Logger.prototype, 'logEventIfEnabled').mockImplementation(() => {});
+    try {
+      const path = `/projects/${spaceId}/notification-settings`;
+      const answer = await handler(
+        event('PUT', path, me, {
+          types: { 'gate.pending': { enabled: true } },
+          channels: { slack: { channelId: 'https://example.test/pasted-webhook-marker' } },
+        }),
+      );
+      expect(answer.statusCode).toBe(400);
+      expect(logged).toHaveBeenCalledWith(expect.objectContaining({ path }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain('pasted-webhook-marker');
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

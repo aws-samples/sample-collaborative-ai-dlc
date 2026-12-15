@@ -129,6 +129,7 @@ export const defineNotificationChannel = (definition) => {
     'defaultState',
     'personalDelivery',
     'showsSettings',
+    'spaceDestination',
   ]);
   const {
     id,
@@ -138,6 +139,7 @@ export const defineNotificationChannel = (definition) => {
     defaultState = NOTIFICATION_CHANNEL_STATES.NOT_CONFIGURED,
     personalDelivery = true,
     showsSettings = false,
+    spaceDestination,
   } = definition;
   try {
     validateDeliveryChannel(id);
@@ -158,6 +160,28 @@ export const defineNotificationChannel = (definition) => {
   if (typeof showsSettings !== 'boolean') {
     throw new TypeError(`Notification channel ${id}: showsSettings must be true or false`);
   }
+  if (spaceDestination !== undefined) {
+    if (
+      !spaceDestination ||
+      typeof spaceDestination !== 'object' ||
+      ['label', 'description', 'placeholder', 'pattern'].some(
+        (key) => !isLabel(spaceDestination[key]),
+      ) ||
+      Object.keys(spaceDestination).some(
+        (key) => !['label', 'description', 'placeholder', 'pattern'].includes(key),
+      )
+    ) {
+      throw new TypeError(`Notification channel ${id}: invalid space destination`);
+    }
+    // Both the API and the generic space form use this provider-owned rule.
+    try {
+      new RegExp(spaceDestination.pattern);
+    } catch (cause) {
+      throw new TypeError(`Notification channel ${id}: invalid space destination pattern`, {
+        cause,
+      });
+    }
+  }
   return Object.freeze({
     id,
     label,
@@ -166,6 +190,7 @@ export const defineNotificationChannel = (definition) => {
     defaultState,
     personalDelivery,
     showsSettings,
+    ...(spaceDestination ? { spaceDestination: Object.freeze({ ...spaceDestination }) } : {}),
   });
 };
 
@@ -254,6 +279,31 @@ export const IN_APP_CHANNEL = 'in-app';
 // registered none gets nothing on this channel.
 export const WEB_PUSH_CHANNEL = 'web-push';
 
+// Shared-channel settings have their own kinds. They do not add entries to
+// anyone's inbox or change the person's preferences. Producers and delivery
+// for these events are added separately.
+export const SPACE_GATE_NOTIFICATION = 'gate.pending';
+export const SPACE_QUESTION_NOTIFICATION = 'question.pending';
+export const SPACE_MEMBER_NOTIFICATION = 'space.member.added';
+
+export const spaceNotificationTypes = Object.freeze([
+  Object.freeze({
+    id: SPACE_GATE_NOTIFICATION,
+    label: 'Gates',
+    description: 'A gate in this space is waiting for review.',
+  }),
+  Object.freeze({
+    id: SPACE_QUESTION_NOTIFICATION,
+    label: 'Questions',
+    description: 'An agent in this space needs answers.',
+  }),
+  Object.freeze({
+    id: SPACE_MEMBER_NOTIFICATION,
+    label: 'New space members',
+    description: 'Someone joins this space.',
+  }),
+]);
+
 export const notificationChannels = createNotificationChannelRegistry([
   {
     id: IN_APP_CHANNEL,
@@ -275,5 +325,13 @@ export const notificationChannels = createNotificationChannelRegistry([
     label: 'Slack',
     description: 'Slack app used for notifications.',
     personalDelivery: false,
+    defaultSelected: true,
+    spaceDestination: {
+      label: 'Slack channel ID',
+      description:
+        'Copy the channel ID from its details in Slack. Use an ID beginning with C or G, not a channel name or URL.',
+      placeholder: 'C0123456789',
+      pattern: '^[CG][A-Z0-9]{1,127}$',
+    },
   },
 ]);

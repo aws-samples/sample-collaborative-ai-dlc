@@ -7,6 +7,7 @@ import type {
   PlatformNotificationSettings,
   UserNotificationSettings,
   SlackNotificationSettings,
+  SpaceNotificationSettings,
 } from '@/services/notificationSettings';
 
 const SETTINGS_STALE_MS = 30_000;
@@ -20,6 +21,12 @@ const summary = <T>(queryKey: QueryKey, path: string, staleTime = SETTINGS_STALE
   queryOptions({ queryKey, gcTime: 5 * 60_000, staleTime, queryFn: get<T>(path) });
 
 // ── Space ──
+
+export const spaceNotificationSettingsQuery = (projectId: string) =>
+  summary<SpaceNotificationSettings>(
+    qk.spaceNotificationSettings(projectId),
+    `/projects/${encodeURIComponent(projectId)}/notification-settings`,
+  );
 
 export const projectCredentialsQuery = (projectId: string) =>
   summary<SpaceAgentCredentialStatus>(
