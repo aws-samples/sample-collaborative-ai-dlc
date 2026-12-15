@@ -43,6 +43,12 @@ ui_phase() {
     printf '%s %s\n' "$(ui_style '1;36' "[$1/$2]")" "$(ui_style 1 "$3")"
 }
 
+# ui_error MESSAGE
+# Prints "Error: MESSAGE" to stderr, with a bold red prefix when colour is on.
+ui_error() {
+    printf '%s %s\n' "$(ui_style '1;31' Error:)" "$1" >&2
+}
+
 UI_HEARTBEAT_PID=""
 
 # ui_heartbeat_start LABEL
