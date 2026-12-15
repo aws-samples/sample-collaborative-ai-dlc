@@ -517,6 +517,7 @@ describe('notification settings: a channel that needs no set-up', () => {
       // Browser push needs a key pair, which nobody generated here.
       expect.objectContaining({ id: 'web-push', state: 'not_configured' }),
       expect.objectContaining({ id: 'slack', state: 'not_configured' }),
+      expect.objectContaining({ id: 'teams', state: 'not_configured' }),
     ]);
     expect((await settings.getUserSettings(me)).types.map((type) => type.channels)).toEqual([
       ['in-app'],
@@ -553,6 +554,60 @@ describe('notification settings: a channel that needs no set-up', () => {
 
     expect((await settings.getPlatformSettings()).channels[0].state).toBe('not_configured');
     expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([]);
+  });
+});
+
+describe('notification settings: Microsoft Teams before account linking and space channels', () => {
+  // Only a platform administrator sets the bot up so far: a configured bot is
+  // offered to no person and no space.
+  const withTeamsConfigured = async () => {
+    await setChannelStates({ teams: 'configured' });
+    return createNotificationSettings({ ddb, tableName, types, clock: () => T0 });
+  };
+
+  it('is not among the channels of a person, nor a channel a notification is delivered on', async () => {
+    const me = person();
+    const settings = await withTeamsConfigured();
+
+    const mine = await settings.getUserSettings(me);
+    const delivered = await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' });
+
+    expect(mine.channels.map(({ id }) => id)).not.toContain('teams');
+    expect(delivered).not.toContain('teams');
+  });
+
+  it('cannot be chosen by a person', async () => {
+    const settings = await withTeamsConfigured();
+
+    const refusal = await rejectionOf(
+      settings.putUserSettings(person(), {
+        types: { 'test.loud': { enabled: true, channels: ['teams'] } },
+      }),
+    );
+
+    expect(refusal).toMatchObject({ field: 'channels', reason: 'unknown_channel' });
+  });
+
+  it('is not among the channels of a space', async () => {
+    const settings = await withTeamsConfigured();
+
+    const space = await settings.getSpaceSettings(randomUUID());
+
+    expect(space.channels.map(({ id }) => id)).not.toContain('teams');
+  });
+
+  it('cannot be chosen for a space', async () => {
+    const settings = await withTeamsConfigured();
+
+    const refusal = await rejectionOf(
+      settings.putSpaceSettings(
+        randomUUID(),
+        { types: { 'gate.pending': { enabled: true, channels: ['teams'] } } },
+        { actorId: 'owner-1' },
+      ),
+    );
+
+    expect(refusal).toMatchObject({ field: 'channels', reason: 'unknown_channel' });
   });
 });
 
