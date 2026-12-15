@@ -24,6 +24,7 @@ const shellTestState = vi.hoisted(() => ({
   useIdleNext: vi.fn(),
   discussionList: vi.fn(),
   discussionGetOrCreate: vi.fn(),
+  notificationToasts: { mounted: 0, unmounted: 0 },
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -216,6 +217,20 @@ vi.mock('@/components/layout/IntentActivityPanel', () => ({
   ),
 }));
 vi.mock('@/components/layout/StatusBar', () => ({ StatusBar: () => null }));
+vi.mock('@/components/notifications/NotificationToasts', async () => {
+  const { useEffect } = await import('react');
+  return {
+    NotificationToasts: () => {
+      useEffect(() => {
+        shellTestState.notificationToasts.mounted++;
+        return () => {
+          shellTestState.notificationToasts.unmounted++;
+        };
+      }, []);
+      return null;
+    },
+  };
+});
 vi.mock('@/components/layout/CommandPalette', () => ({
   CommandPalette: () => null,
 }));
@@ -440,6 +455,25 @@ it('installs the delegated listener once, updates its location, and uninstalls o
   expect(shellTestState.installNavIntent).toHaveBeenCalledTimes(1);
   view.unmount();
   expect(shellTestState.uninstallNavIntent).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the notification toasts, and with them the personal connection, when the space changes', async () => {
+  shellTestState.notificationToasts = { mounted: 0, unmounted: 0 };
+  const view = renderAtRoute('/space/p1/intent/i1');
+  expect(shellTestState.notificationToasts).toEqual({ mounted: 1, unmounted: 0 });
+
+  // Leaving the space remounts what is inside the space permissions.
+  await userEvent.click(screen.getByTestId('navigate-dashboard'));
+  expect(screen.getByText('dashboard')).toBeInTheDocument();
+  expect(shellTestState.notificationToasts).toEqual({ mounted: 1, unmounted: 0 });
+
+  // Entering a space again does too.
+  await userEvent.click(screen.getByTestId('go-back'));
+  expect(await screen.findByTestId('current-location')).toHaveTextContent('/space/p1/intent/i1');
+  expect(shellTestState.notificationToasts).toEqual({ mounted: 1, unmounted: 0 });
+
+  view.unmount();
+  expect(shellTestState.notificationToasts).toEqual({ mounted: 1, unmounted: 1 });
 });
 
 it('runs the idle next-page pass for the signed-in user', () => {

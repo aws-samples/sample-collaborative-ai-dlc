@@ -47,6 +47,12 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { KMSClient, SignCommand } from '@aws-sdk/client-kms';
+import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
+import { GATE_PENDING_DETAIL_TYPE } from '../../shared/gate-pending-notice.js';
+import {
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
+} from '../../shared/notification-publisher.js';
 import { COMPOSE_GRANT_TTL_SECONDS, verifyGatewayGrant } from '../../shared/gateway-grant.js';
 // Used to compute the deterministic stage-instance ids the rewind flow resets/supersedes.
 import { stageInstanceId as planStageInstanceId } from '../../shared/v2-execution-plan.js';
@@ -116,6 +122,8 @@ const agentcoreMock = mockClient(BedrockAgentCoreClient);
 const GATEWAY_GRANT_KEY_ID = 'arn:aws:kms:eu-west-1:111111111111:key/gateway-test';
 const gatewayKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const kmsMock = mockClient(KMSClient);
+// The event bus of the platform: the notification requests of a pending gate.
+const eventBridgeMock = mockClient(EventBridgeClient);
 kmsMock.on(SignCommand).callsFake(({ Message }) => ({
   Signature: cryptoSign('sha256', Buffer.from(Message), gatewayKey.privateKey),
 }));
@@ -616,6 +624,7 @@ beforeAll(async () => {
   vi.stubEnv('YJS_DOCUMENTS_TABLE', 'yjs-test');
   vi.stubEnv('ARTIFACTS_BUCKET', 'artifacts-test');
   vi.stubEnv('GATEWAY_GRANT_KEY_ID', GATEWAY_GRANT_KEY_ID);
+  vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'platform-bus');
   const imported = await import('../index.js');
   handler = imported.handler;
 
@@ -3333,6 +3342,240 @@ describe('POST /projects/{id}/intents/{intentId}/export', () => {
       code: 'export_checkpoint_unavailable',
     });
     expect(createNativeExportSpy).not.toHaveBeenCalled();
+  });
+});
+
+// A run parked on a gate: the orchestrator publishes a notice, and a rule of
+// the bus hands it to this function, which asks for the notifications of the
+// people who may decide on the gate (gate-notifications.js). Memberships,
+// business roles and the stage policies are the stored ones.
+describe('notifications of a pending gate', () => {
+  beforeEach(() => {
+    eventBridgeMock.reset();
+    eventBridgeMock.on(PutEventsCommand).resolves({ FailedEntryCount: 0, Entries: [] });
+  });
+
+  const gateNotice = (projectId, intentId, humanTaskId) =>
+    handler({
+      version: '0',
+      id: randomUUID(),
+      source: NOTIFICATION_REQUEST_SOURCE,
+      'detail-type': GATE_PENDING_DETAIL_TYPE,
+      time: new Date().toISOString(),
+      detail: { version: 1, projectId, intentId, executionId: intentId, humanTaskId },
+    });
+
+  // The notification requests the function published, as the writer gets them.
+  const requests = () =>
+    eventBridgeMock.commandCalls(PutEventsCommand).flatMap((call) =>
+      call.args[0].input.Entries.map((entry) => {
+        expect(entry).toMatchObject({
+          EventBusName: 'platform-bus',
+          Source: NOTIFICATION_REQUEST_SOURCE,
+          DetailType: NOTIFICATION_REQUEST_DETAIL_TYPE,
+        });
+        return JSON.parse(entry.Detail);
+      }),
+    );
+
+  // The people a notice of the gate notifies.
+  const notified = async (projectId, intentId, humanTaskId) => {
+    eventBridgeMock.resetHistory();
+    expect(await gateNotice(projectId, intentId, humanTaskId)).toMatchObject({ ok: true });
+    return requests()
+      .flatMap((request) => request.recipients)
+      .toSorted();
+  };
+
+  // The people whose answer the gate accepts. The process table is put back
+  // after each answer, so the gate waits again for the next person.
+  const accepted = async (projectId, intentId, humanTaskId, people, body) => {
+    const answerers = [];
+    for (const person of people) {
+      const before = [...procStore].map(([key, row]) => [key, structuredClone(row)]);
+      const result = await answerGate(person, projectId, intentId, humanTaskId, body);
+      procStore.clear();
+      for (const [key, row] of before) procStore.set(key, row);
+      if (result.statusCode === 200) answerers.push(person);
+      else expect(result.statusCode).toBe(403);
+    }
+    return answerers.toSorted();
+  };
+
+  const enforceRoles = (enabled) =>
+    procStore.set(keyOf('SETTINGS#STAGE_ROLES', 'CURRENT'), { enabled });
+
+  const localRoles = (projectId, owner, userId, roles) =>
+    membershipStore.changeLocalRoles({
+      spaceId: projectId,
+      userId,
+      actorId: owner,
+      localRoles: roles,
+    });
+
+  // A space with an Owner, a Member and a Viewer, and an intent that waits at
+  // a question of its requirements stage.
+  const parkedOnQuestion = async () => {
+    const owner = randomUUID();
+    const member = randomUUID();
+    const viewer = randomUUID();
+    const projectId = await seedV2Project(owner);
+    await seedMembership(projectId, member, 'member');
+    await seedMembership(projectId, viewer, 'viewer');
+    const intent = JSON.parse(
+      (
+        await createIntent(owner, projectId, {
+          title: 'Customer portal',
+          prompt: 'Build X',
+          scope: 'feature',
+        })
+      ).body,
+    );
+    seedGate(intent.id, 'requirements');
+    procStore.set(keyOf(`EXEC#${intent.id}`, 'STAGE#si-req'), { stageId: 'requirements' });
+    return { owner, member, viewer, projectId, intentId: intent.id };
+  };
+
+  it('asks for a question notification for every Owner and Member while business roles are not enforced', async () => {
+    const { owner, member, viewer, projectId, intentId } = await parkedOnQuestion();
+    // The stage names roles, and nobody but the Owner holds one.
+    await seedStageContributor(projectId, owner, 'requirements');
+    enforceRoles(false);
+
+    expect(await gateNotice(projectId, intentId, 'requirements')).toEqual({
+      ok: true,
+      recipients: 3,
+    });
+
+    const [request, ...others] = requests();
+    expect(others).toEqual([]);
+    expect(request).toMatchObject({
+      version: 1,
+      eventType: 'gate.question',
+      sourceEventId: `gate:${intentId}:requirements`,
+      projectId,
+      intentId,
+      target: { humanTaskId: 'requirements' },
+      display: { intentTitle: 'Customer portal', excerpt: '?' },
+    });
+    // The Owner, the Member and the Contributor the roles were seeded with:
+    // every writer, and not the Viewer.
+    expect(request.recipients).toHaveLength(3);
+    expect(request.recipients).toEqual(expect.arrayContaining([owner, member]));
+    expect(request.recipients).not.toContain(viewer);
+  });
+
+  it('notifies exactly the people whose answer the gate accepts, with and without enforced business roles', async () => {
+    const { owner, member, viewer, projectId, intentId } = await parkedOnQuestion();
+    const contributor = await seedStageContributor(projectId, owner, 'requirements');
+    const people = [owner, member, viewer, contributor];
+    const check = async (expected) => {
+      const recipients = await notified(projectId, intentId, 'requirements');
+      expect(recipients).toEqual(expected.toSorted());
+      expect(recipients).toEqual(await accepted(projectId, intentId, 'requirements', people));
+    };
+
+    // Not enforced: every Owner and Member.
+    enforceRoles(false);
+    await check([owner, member, contributor]);
+
+    // Enforced: the Decision Maker of the stage. The Contributor can edit the
+    // draft and cannot decide, so is not notified.
+    enforceRoles(true);
+    await check([owner]);
+
+    // Nobody holds a Decision Maker role any more: the Contributors decide.
+    await localRoles(projectId, owner, owner, []);
+    await check([contributor]);
+
+    // Neither role is held: the Owners decide.
+    await localRoles(projectId, owner, contributor, []);
+    await check([owner]);
+
+    // The space turns enforcement off for itself.
+    procStore.set(keyOf(`SPACE#${projectId}`, 'SETTINGS#STAGE_ROLES'), { enabled: false });
+    await check([owner, member, contributor]);
+  });
+
+  it('notifies the Owners and the Members who may decide every affected stage about a gate of a section', async () => {
+    const { owner, member, viewer, projectId, intentId } = await parkedOnQuestion();
+    seedGate(intentId, 'section', { stageInstanceId: null });
+    Object.assign(procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#section')), {
+      kind: 'approval',
+      prompt: 'Choose how the units are reviewed',
+      questions: undefined,
+      sectionIndex: 1,
+      options: ['autonomous', 'gated'],
+    });
+    const stages = ['product-owner', 'business-analyst'].map((role) => ({
+      stageId: role,
+      parallelSection: 1,
+      permissions: { decisionMakerRoles: [role], contributorRoles: [] },
+    }));
+    planSpy.loadExecutionPlan.mockResolvedValue({ valid: true, plan: { stages } });
+    seedStagePolicies(stages);
+    enforceRoles(true);
+    const people = [owner, member, viewer];
+    const gated = { answer: { mode: 'gated' } };
+
+    // The Member decides one of the two stages only.
+    await localRoles(projectId, owner, member, ['product-owner']);
+    expect(await notified(projectId, intentId, 'section')).toEqual([owner]);
+    expect(await accepted(projectId, intentId, 'section', people, gated)).toEqual([owner]);
+    expect(requests()[0]).toMatchObject({
+      eventType: 'gate.approval',
+      sourceEventId: `gate:${intentId}:section`,
+      display: { excerpt: 'Choose how the units are reviewed' },
+    });
+
+    await localRoles(projectId, owner, member, ['product-owner', 'business-analyst']);
+    expect(await notified(projectId, intentId, 'section')).toEqual([owner, member].toSorted());
+    expect(await accepted(projectId, intentId, 'section', people, gated)).toEqual(
+      [owner, member].toSorted(),
+    );
+  });
+
+  it('asks for a gate notification for a checkpoint of an agent', async () => {
+    const { projectId, intentId } = await parkedOnQuestion();
+    enforceRoles(false);
+    Object.assign(procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#requirements')), {
+      detail: { checkpoint: 'plan-approval' },
+    });
+
+    await gateNotice(projectId, intentId, 'requirements');
+
+    expect(requests().map(({ eventType }) => eventType)).toEqual(['gate.approval']);
+  });
+
+  it('asks for nothing once the gate was answered, and for a notice that names another space', async () => {
+    const { member, projectId, intentId } = await parkedOnQuestion();
+    enforceRoles(false);
+
+    expect(await gateNotice(randomUUID(), intentId, 'requirements')).toEqual({
+      ok: true,
+      recipients: 0,
+    });
+    expect((await answerGate(member, projectId, intentId, 'requirements')).statusCode).toBe(200);
+    expect(await gateNotice(projectId, intentId, 'requirements')).toEqual({
+      ok: true,
+      recipients: 0,
+    });
+    expect(await gateNotice(projectId, intentId, 'no-such-gate')).toEqual({
+      ok: true,
+      recipients: 0,
+    });
+
+    expect(requests()).toEqual([]);
+  });
+
+  it('fails when the bus does not take the request, so that the notice is handed over again', async () => {
+    const { projectId, intentId } = await parkedOnQuestion();
+    enforceRoles(false);
+    eventBridgeMock.on(PutEventsCommand).resolves({ FailedEntryCount: 1, Entries: [{}] });
+
+    await expect(gateNotice(projectId, intentId, 'requirements')).rejects.toThrow(
+      /^Gate notifications not requested$/,
+    );
   });
 });
 

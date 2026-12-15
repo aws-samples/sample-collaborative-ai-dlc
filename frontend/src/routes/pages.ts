@@ -15,6 +15,7 @@ export const SprintLayout = lazyWithPreload(() =>
   import('@/components/layout/SprintLayout').then((m) => ({ default: m.SprintLayout })),
 );
 export const MyWork = lazyWithPreload(() => import('@/pages/MyWork'));
+export const Notifications = lazyWithPreload(() => import('@/pages/Notifications'));
 export const Spaces = lazyWithPreload(() => import('@/pages/Spaces'));
 export const NewSpacePage = lazyWithPreload(() => import('@/pages/NewSpacePage'));
 export const BrowseSpaces = lazyWithPreload(() => import('@/pages/BrowseSpaces'));
@@ -30,6 +31,7 @@ export const GitOAuthCallback = lazyWithPreload(() =>
   import('@/pages/GitOAuthCallback').then((m) => ({ default: m.GitOAuthCallback })),
 );
 export const JiraCallback = lazyWithPreload(() => import('@/pages/JiraCallback'));
+export const SlackCallback = lazyWithPreload(() => import('@/pages/SlackCallback'));
 export const PlatformAdmin = lazyWithPreload(() => import('@/pages/PlatformAdmin'));
 export const ObservabilityLayout = lazyWithPreload(() => import('@/pages/ObservabilityLayout'));
 export const BlockLibrary = lazyWithPreload(() => import('@/pages/BlockLibrary'));

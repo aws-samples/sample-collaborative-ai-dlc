@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@/test/query';
+import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -38,9 +38,13 @@ const projectState = vi.hoisted(() => ({ project: null as unknown }));
 const cachedSummary = vi.hoisted(() => vi.fn((): unknown => undefined));
 vi.mock('@/hooks/useProjectsCache', () => ({
   useProjectCache: () => projectState,
+  useProjectsCache: () => ({ projects: [] }),
   useProjectSprintsCache: () => ({ sprints: [] }),
   getCachedIntentSummary: (...args: unknown[]) => cachedSummary(...(args as [])),
 }));
+
+const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock('@/services/api', () => ({ api, ApiError: class ApiError extends Error {} }));
 
 const routePrefetch = vi.hoisted(() => ({
   prefetchHref: vi.fn(),
@@ -53,6 +57,7 @@ vi.mock('@/components/domain/PresenceAvatars', () => ({
 }));
 vi.mock('@/components/theme/ThemeToggle', () => ({ ThemeToggle: () => null }));
 
+import { notificationBackend, sampleNotifications } from '@/test/notificationBackend';
 import { AppHeader } from './AppHeader';
 
 function renderHeader(path: string) {
@@ -86,6 +91,39 @@ beforeEach(() => {
   cachedSummary.mockReset().mockReturnValue(undefined);
   routePrefetch.prefetchHref.mockReset();
   routePrefetch.preloadHref.mockReset();
+  notificationBackend(api);
+});
+
+describe('AppHeader notification bell', () => {
+  it.each([
+    '/dashboard',
+    '/my-work',
+    '/notifications',
+    '/space/p1',
+    '/space/p1/intent/i1',
+    '/observability',
+    '/admin',
+  ])('shows the bell with its count right before the user menu on %s', async (path) => {
+    notificationBackend(api, sampleNotifications(3));
+    renderHeader(path);
+
+    const bell = await screen.findByRole('button', { name: 'Notifications, 3 unread' });
+    const buttons = screen.getAllByRole('button');
+    expect(buttons[buttons.indexOf(bell) + 1]).toBe(
+      screen.getByRole('button', { name: 'User menu' }),
+    );
+    expect(screen.getAllByTestId('notification-bell')).toHaveLength(1);
+  });
+
+  it('asks for the unread count, and nothing else, when the header is shown', async () => {
+    renderHeader('/dashboard');
+
+    expect(screen.getByRole('button', { name: 'Notifications' })).toBeInTheDocument();
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+    expect(api.get).toHaveBeenCalledWith('/users/me/notifications/unread-count', {
+      signal: expect.any(AbortSignal),
+    });
+  });
 });
 
 describe('AppHeader outside an IntentProvider', () => {
@@ -231,6 +269,7 @@ describe('AppHeader breadcrumb', () => {
     ['/dashboard', 'Spaces'],
     ['/spaces', 'Spaces'],
     ['/my-work', 'My work'],
+    ['/notifications', 'Notifications'],
   ])('shows the page name alone when there is no parent: %s', (path, label) => {
     renderHeader(path);
 

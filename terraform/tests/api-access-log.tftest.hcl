@@ -60,6 +60,10 @@ variables {
   runtime_compatibility_version            = "runtime-compatibility-version"
   cognito_users_lambda_invoke_arn          = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:cognito_users_lambda/invocations"
   cognito_users_lambda_name                = "cognito-users-lambda-name"
+  notifications_lambda_invoke_arn          = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:notifications_lambda/invocations"
+  notifications_lambda_name                = "notifications-lambda-name"
+  notification_settings_lambda_invoke_arn  = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:notification_settings_lambda/invocations"
+  notification_settings_lambda_name        = "notification-settings-lambda-name"
   api_gateway_account_id                   = "123456789012"
   v2_executions_table_name                 = "v2-executions-table-name"
   access_table_name                        = "access-table-name"
@@ -89,6 +93,20 @@ run "non_prod_keeps_the_existing_format" {
   assert {
     condition     = aws_api_gateway_stage.main.access_log_settings[0].format == "{\"caller\":\"$context.identity.caller\",\"httpMethod\":\"$context.httpMethod\",\"ip\":\"$context.identity.sourceIp\",\"protocol\":\"$context.protocol\",\"requestId\":\"$context.requestId\",\"requestTime\":\"$context.requestTime\",\"resourcePath\":\"$context.resourcePath\",\"responseLength\":\"$context.responseLength\",\"status\":\"$context.status\",\"user\":\"$context.identity.user\"}"
     error_message = "Without the identity flag, the access log format must stay byte-for-byte the same."
+  }
+  assert {
+    condition = alltrue([
+      for name, method in {
+        slack_get               = "GET", slack_delete = "DELETE", slack_app = "PUT",
+        slack_authorize         = "POST", slack_callback = "POST", slack_check = "POST"
+        slack_account_get       = "GET", slack_account_delete = "DELETE",
+        slack_account_authorize = "POST", slack_account_callback = "POST"
+      } :
+      aws_api_gateway_method.notification_settings[name].http_method == method &&
+      aws_api_gateway_method.notification_settings[name].authorization == "COGNITO_USER_POOLS" &&
+      aws_api_gateway_integration.notification_settings[name].uri == var.notification_settings_lambda_invoke_arn
+    ])
+    error_message = "Every Slack action, including the callback exchange, must authenticate before reaching the settings Lambda."
   }
 }
 

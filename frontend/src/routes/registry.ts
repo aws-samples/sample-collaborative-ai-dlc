@@ -94,6 +94,12 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     idleNext: () => idleCandidates('page').slice(0, 2),
   },
   {
+    // No data is warmed: the list is first requested when the page or the
+    // panel under the bell is opened.
+    path: '/notifications',
+    page: pages.Notifications,
+  },
+  {
     path: '/browse-spaces',
     page: pages.BrowseSpaces,
   },
