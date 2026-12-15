@@ -313,7 +313,8 @@ test('an argument error of the deployment script gets the red prefix with colour
   const run = (env) =>
     spawnSync('/bin/bash', [join(root, 'scripts/deploy-terraform.sh'), 'dev', '--phase', 'bogus'], {
       encoding: 'utf8',
-      env: { ...process.env, AIDLC_COLOR: '', NO_COLOR: '', ...env },
+      // CI sets GITHUB_ACTIONS, which turns colour on by itself.
+      env: { ...process.env, AIDLC_COLOR: '', NO_COLOR: '', GITHUB_ACTIONS: '', ...env },
     });
   const coloured = run({ FORCE_COLOR: '1' });
   assert.equal(coloured.status, 2);
