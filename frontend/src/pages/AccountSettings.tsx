@@ -2,6 +2,7 @@ import { AgentCredentialScopeCard } from '@/components/settings/AgentCredentialS
 import { BrowserPushCard } from '@/components/settings/BrowserPushCard';
 import { ChangePasswordCard } from '@/components/settings/ChangePasswordCard';
 import { NotificationSettingsCard } from '@/components/settings/NotificationSettingsCard';
+import { SlackAccountCard } from '@/components/settings/SlackAccountCard';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/contexts/AuthContext';
 import type { User } from '@/services/auth';
@@ -44,6 +45,7 @@ export default function AccountSettings() {
         {/* Keyed by the person: what one person chose and did not save is not shown to the next. */}
         <NotificationSettingsCard key={user?.userId} />
         {user && <BrowserPushCard key={`push-${user.userId}`} userId={user.userId} />}
+        <SlackAccountCard key={`slack:${user?.userId}`} />
       </div>
     </div>
   );

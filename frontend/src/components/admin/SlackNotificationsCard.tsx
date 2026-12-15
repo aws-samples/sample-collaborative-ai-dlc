@@ -308,7 +308,8 @@ export function SlackNotificationsCard() {
               </li>
               <li>
                 Under OAuth &amp; Permissions, add the bot scope <code>chat:write</code> and the
-                callback URL below.
+                callback URLs below. Personal account linking requests <code>openid</code> and{' '}
+                <code>profile</code> separately when each person signs in with Slack.
               </li>
               <li>
                 Copy the Client ID and Client Secret from Basic Information, then save them above.
@@ -319,6 +320,10 @@ export function SlackNotificationsCard() {
               <p className="font-medium text-foreground">Authorization callback URL</p>
               <code className="block break-all rounded-md border bg-background px-2 py-1.5 font-mono text-[11px]">
                 {data.redirectUri}
+              </code>
+              <p className="font-medium text-foreground">Account linking callback URL</p>
+              <code className="block break-all rounded-md border bg-background px-2 py-1.5 font-mono text-[11px]">
+                {data.redirectUri.replace('/slack/callback', '/slack/account/callback')}
               </code>
             </div>
           </SetupGuideToggle>

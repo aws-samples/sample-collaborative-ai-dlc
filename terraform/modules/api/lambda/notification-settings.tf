@@ -135,6 +135,7 @@ locals {
     SLACK_REDIRECT_URI                       = "${var.application_url}/slack/callback"
     NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER = local.notification_vapid_private_key_name
     ACCESS_TABLE                             = var.access_table_name
+    SLACK_ACCOUNT_REDIRECT_URI               = "${var.application_url}/slack/account/callback"
   }
 }
 

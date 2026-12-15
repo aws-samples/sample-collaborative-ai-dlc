@@ -194,6 +194,7 @@ describe('Slack platform connection', () => {
     ).toEqual([
       { id: 'in-app', state: 'configured' },
       { id: 'web-push', state: 'not_configured' },
+      { id: 'slack', state: 'not_configured' },
     ]);
     const destinations = () =>
       settings.getSpaceDeliveryDestinations({
@@ -249,12 +250,12 @@ describe('Slack platform connection', () => {
     expect(JSON.stringify(await raw())).not.toContain('test-access');
     expect(JSON.stringify(connected)).not.toMatch(/secretVersion|test-client-secret|test-access/);
     const mine = await createNotificationSettings({ ddb, tableName }).getUserSettings('person');
-    expect(mine.channels.map(({ id }) => id)).toEqual(['in-app', 'web-push']);
+    expect(mine.channels.map(({ id }) => id)).toEqual(['in-app', 'web-push', 'slack']);
     await expect(
       createNotificationSettings({ ddb, tableName }).putUserSettings('person', {
         types: { 'discussion.mention': { enabled: true, channels: ['slack'] } },
       }),
-    ).rejects.toMatchObject({ reason: 'unknown_channel' });
+    ).rejects.toMatchObject({ reason: 'not_configured' });
   });
 
   it('uses only bot scopes and the server callback in the authorization URL', async () => {
