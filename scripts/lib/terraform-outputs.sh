@@ -124,7 +124,8 @@ tf_hide_apply_outputs() (
 # and one or two per provider it reuses from the lock file and the shared
 # plugin cache. This replaces each run of those lines with one count and
 # passes every other line (backend, warnings, errors, the success line)
-# through as it arrives.
+# through as it arrives. A count still pending when the stream ends is not
+# printed: init stopped there, and its error, on stderr, is the last line.
 # It ignores Ctrl-C and SIGTERM for the reason given at tf_hide_apply_outputs.
 tf_summarize_init() (
     trap '' INT TERM
@@ -145,7 +146,6 @@ tf_summarize_init() (
       line ~ /^- Reusing previous version of [^ ]+ from the dependency lock file$/ { next }
       line ~ /^- Using [^ ]+ v[^ ]+ from the shared cache directory$/ { providers++; next }
       { report(); print; fflush() }
-      END { report() }
     '
 )
 
@@ -167,7 +167,9 @@ tf_hide_plan_refresh() (
     local in_place="${AIDLC_UI_TTY:-}"
     if [[ -z "$in_place" ]]; then
         in_place=0
-        [[ -t 1 ]] && in_place=1
+        # \r and the erase code mean nothing on a dumb terminal. bash sets
+        # TERM=dumb for itself when TERM is missing, so read the exported one.
+        [[ -t 1 && "$(printenv TERM)" != dumb ]] && in_place=1
     fi
     exec awk -v in_place="$in_place" '
       BEGIN { esc = sprintf("%c", 27); every = (in_place == 1) ? 10 : 250 }

@@ -262,6 +262,13 @@ test('tf_summarize_init keeps the provider installs of a run without the cache',
   assert.equal(summarizeInit(input).stdout, input);
 });
 
+test('tf_summarize_init prints no pending count after init stops on an error', () => {
+  // Terraform's error goes to stderr right away; a count printed when the
+  // stream ends would come after it.
+  const result = summarizeInit(`${initLines.slice(0, 4).join('\n')}\n`);
+  assert.equal(result.stdout, `${initLines[0]}\n`);
+});
+
 // What `terraform plan` prints to a pipe: the refresh lines first, coloured.
 const refreshLines = [
   `${esc}[0m${esc}[1mmodule.api.aws_lambda_function.this[0]: Refreshing state... [id=api-handler]${esc}[0m`,
@@ -388,6 +395,44 @@ test('tf_hide_plan_refresh rewrites the count in place on a terminal', () => {
 test('tf_hide_plan_refresh prints nothing extra for a plan without refresh lines', () => {
   const input = `${planLines.join('\n')}\n`;
   assert.equal(hidePlanRefresh(input).stdout, input);
+});
+
+// Runs the refresh filter with a terminal on stdout, as a person's shell has.
+const onTerminal = (input, term) => {
+  const program = `
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", 'source "$LIB"; tf_hide_plan_refresh < "$INPUT"'])
+out = b""
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode())
+`;
+  const directory = mkdtempSync(join(tmpdir(), 'aidlc-tty-'));
+  try {
+    writeFileSync(join(directory, 'input'), input);
+    const env = { ...process.env, LIB: lib, INPUT: join(directory, 'input'), TERM: term };
+    delete env.AIDLC_UI_TTY;
+    return spawnSync('python3', ['-c', program], { encoding: 'utf8', env }).stdout;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+test('tf_hide_plan_refresh rewrites in place on a terminal, but not on a dumb one', () => {
+  const input = `${refreshing(25).join('\n')}\n`;
+  assert.ok(onTerminal(input, 'xterm-256color').includes('\r  Refreshed 20 so far'));
+  const dumb = onTerminal(input, 'dumb');
+  assert.ok(!dumb.includes('\r  Refreshed') && !dumb.includes(`${esc}[K`), JSON.stringify(dumb));
+  assert.match(dumb, /Refreshed 25 resources and read 0 data sources\./);
 });
 
 // Ctrl-C (SIGINT) and a CI cancel (SIGTERM) signal the whole process group.
