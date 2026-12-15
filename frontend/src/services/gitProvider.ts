@@ -1,7 +1,8 @@
 import { api, type ApiGetOptions } from './api';
-import { afterWrite } from '@/lib/afterWrite';
+import { afterWrite, refreshAfterWrite } from '@/lib/afterWrite';
 import { qk } from '@/lib/queryKeys';
-import { queryClient } from '@/lib/queryClient';
+import { queryClient, type FetchMode, type QueryKey } from '@/lib/queryClient';
+import { githubAdminConfigQuery } from '@/lib/settingsQueries';
 
 // =============================================================================
 // Shared types — provider-agnostic shapes returned by every git provider.
@@ -182,11 +183,29 @@ export interface GitHubAdminConfigUpdate {
   privateKey?: string;
 }
 
+// A code-host config PUT returns the full fresh config, which becomes the
+// cached value.
+export async function afterGitAdminConfigWrite<T>(key: QueryKey, write: Promise<T>): Promise<T> {
+  try {
+    const fresh = await write;
+    void queryClient.cancelQueries({ queryKey: key, exact: true });
+    queryClient.setQueryData(key, fresh);
+    return fresh;
+  } catch (error) {
+    // A failed write may still have been applied; rereading is always safe.
+    refreshAfterWrite(key);
+    throw error;
+  }
+}
+
 export const githubAdminService = {
-  getConfig: () => api.get<GitHubAdminConfig>('/github/admin/config'),
+  getConfig: (mode?: FetchMode) => queryClient.fetchQuery({ ...githubAdminConfigQuery(), ...mode }),
   updateConfig: (update: GitHubAdminConfigUpdate) =>
     afterWrite(
-      api.put<GitHubAdminConfig>('/github/admin/config', update),
+      afterGitAdminConfigWrite(
+        qk.gitAdminConfig('github'),
+        api.put<GitHubAdminConfig>('/github/admin/config', update),
+      ),
       qk.gitRepositories('github', undefined, 'github-app'),
     ),
 };

@@ -78,6 +78,7 @@ Saves go through `afterWrite(write, ...prefixes)` in `lib/afterWrite.ts`. When t
 
 - Workflow saves refresh the workflow's keys (including its compiled views) and the workflow list.
 - Agent settings and credential saves refresh the settings and credential views they change. They also drop the cached capability answers with `dropAfterWrite`, which removes the data instead of marking it out of date: use it only where showing the answer from before the save, while the next read runs, would be wrong.
+- A GitHub or CodeCommit admin config save stores the config it returns; a failed save rereads it. An OAuth app save refreshes the tracker providers, and the GitHub OAuth app save also refreshes the GitHub admin config, which reports whether that app is set. The tracker providers and both configs stay fresh for 60 seconds.
 - Successful intent changes (create, cancel, delete, and so on) refresh the space's intent lists, including the lists filtered by status. The spaces view behind the sidebar, the dashboard, and the command palette shows those lists without reloading them on its own, so it re-reads a list it shows as soon as that list is marked out of date.
 - Deleting an intent removes all of that intent's data from the cache.
 

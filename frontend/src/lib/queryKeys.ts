@@ -78,6 +78,8 @@ export const qk = {
   platformNotificationSettings: () => ['admin', 'notification-settings'] as const,
   slackNotificationSettings: () => ['admin', 'notification-settings', 'slack'] as const,
   notificationDevices: () => ['me', 'notification-devices'] as const,
+  gitAdminConfig: (provider: 'github' | 'codecommit') => ['admin', 'git', provider] as const,
+  trackerProviders: () => ['trackers', 'providers'] as const,
   // --- end settings ---
   // --- notifications (bell, panel and page; factories in lib/notificationQueries.ts) ---
   // The count and the list sit under one prefix, which every mark-read refreshes.

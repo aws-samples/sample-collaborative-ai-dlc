@@ -1,4 +1,8 @@
 import { api } from './api';
+import { queryClient, type FetchMode } from '../lib/queryClient';
+import { afterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
+import { trackerProvidersQuery } from '../lib/settingsQueries';
 import type { TrackerBinding } from './projects';
 import { collectListPages } from './pagination';
 
@@ -195,13 +199,19 @@ export const trackersService = {
     api.get<ExternalProject[]>(`/trackers/external-projects/${provider}/${instance}`),
 
   // Operator OAuth-app config (Admin → Tracker OAuth Apps).
-  listProviders: () => api.get<TrackerProviderStatus[]>('/trackers/providers'),
+  listProviders: (mode?: FetchMode) =>
+    queryClient.fetchQuery({ ...trackerProvidersQuery(), ...mode }),
   setOAuthConfig: (providerId: string, clientId: string, clientSecret: string, tenant?: string) =>
-    api.put<{ success: true }>(`/trackers/providers/${providerId}/oauth-config`, {
-      clientId,
-      clientSecret,
-      ...(tenant && { tenant }),
-    }),
+    afterWrite(
+      api.put<{ success: true }>(`/trackers/providers/${providerId}/oauth-config`, {
+        clientId,
+        clientSecret,
+        ...(tenant && { tenant }),
+      }),
+      qk.trackerProviders(),
+      // The GitHub admin config reports whether the GitHub OAuth app is set.
+      ...(providerId === 'github-issues' ? [qk.gitAdminConfig('github')] : []),
+    ),
 
   // Project-binding lifecycle
   listForProject: (projectId: string) =>
