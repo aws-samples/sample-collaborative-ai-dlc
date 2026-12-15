@@ -14,6 +14,9 @@ vi.mock('@/components/settings/AgentCredentialScopeCard', () => ({
 vi.mock('@/components/settings/NotificationSettingsCard', () => ({
   NotificationSettingsCard: () => <div>notification settings</div>,
 }));
+vi.mock('@/components/settings/SlackAccountCard', () => ({
+  SlackAccountCard: () => <div>Slack account</div>,
+}));
 
 import AccountSettings from './AccountSettings';
 
@@ -36,6 +39,7 @@ describe('AccountSettings', () => {
     expect(password).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByText('agent credentials')).toBeInTheDocument();
     expect(screen.getByText('notification settings')).toBeInTheDocument();
+    expect(screen.getByText('Slack account')).toBeInTheDocument();
     expect(
       screen.getByText('Password, personal agent keys and notifications.'),
     ).toBeInTheDocument();

@@ -44,11 +44,17 @@ resource "aws_iam_role_policy" "user_deletion" {
         Resource = [var.source_control_bindings_table_arn]
       },
       {
-        # The notification settings of a deleted person are removed with
-        # their access. Neither path reads or writes settings.
+        # What the notification settings table holds for a deleted person,
+        # their settings and their devices of browser push, is removed with
+        # their access: the items of that person are found and deleted.
+        # Neither path reads their content or writes a setting, and the item
+        # of the platform is out of reach.
         Effect   = "Allow"
-        Action   = ["dynamodb:DeleteItem"]
+        Action   = ["dynamodb:Query", "dynamodb:DeleteItem"]
         Resource = [var.notification_settings_table_arn]
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["user#*"] }
+        }
       },
       {
         Effect   = "Allow"

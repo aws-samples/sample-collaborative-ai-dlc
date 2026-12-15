@@ -4,9 +4,11 @@ import { qk } from './queryKeys';
 
 export const NOTIFICATION_REFRESH_MS = 30_000;
 
-// No realtime channel reaches the bell. Its queries reload on a timer while
-// the tab is visible and when the tab returns to the foreground, which the
-// shared client leaves off for everything else.
+// A notification delivered in the app brings the bell up to date at once
+// (components/notifications/NotificationToasts.tsx). That delivery is best
+// effort, so the queries of the bell also reload on a timer while the tab is
+// visible and when the tab returns to the foreground, which the shared client
+// leaves off for everything else.
 const refresh = {
   refetchInterval: NOTIFICATION_REFRESH_MS,
   refetchIntervalInBackground: false,

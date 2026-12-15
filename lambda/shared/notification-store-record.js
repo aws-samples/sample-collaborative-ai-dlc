@@ -149,6 +149,14 @@ export const personalRecipientKey = (userId) => {
   return recipientKey;
 };
 
+// The user ID of a personal key, or `undefined` for a key of another kind.
+export const userIdOfPersonalKey = (recipientKey) =>
+  isText(recipientKey) &&
+  recipientKey.startsWith(PERSONAL_KEY_PREFIX) &&
+  recipientKey.length > PERSONAL_KEY_PREFIX.length
+    ? recipientKey.slice(PERSONAL_KEY_PREFIX.length)
+    : undefined;
+
 export const isNotificationRetentionDays = (value) =>
   Number.isInteger(value) &&
   value >= NOTIFICATION_RETENTION_MIN_DAYS &&

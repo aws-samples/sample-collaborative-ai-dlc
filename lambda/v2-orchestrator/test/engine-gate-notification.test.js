@@ -1,5 +1,8 @@
-// Engine gates publish gate.pending from inside the existing gate-open step.
+// Engine gates publish gate.pending, and the notice that notifies the people
+// who may answer, from inside the existing gate-open step.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GATE_PENDING_DETAIL_TYPE } from '../../shared/gate-pending-notice.js';
+import { NOTIFICATION_REQUEST_SOURCE } from '../../shared/notification-publisher.js';
 import { awaitEngineGate, engineGateLabel } from '../section.js';
 
 const send = vi.hoisted(() => vi.fn(async () => ({ FailedEntryCount: 0 })));
@@ -19,6 +22,18 @@ const published = () =>
   send.mock.calls.map(([command]) => {
     const [entry] = command.input.Entries;
     return [entry.DetailType, JSON.parse(entry.Detail)];
+  });
+
+// The published events with the bus and the source each one went to.
+const entries = () =>
+  send.mock.calls.map(([command]) => {
+    const [entry] = command.input.Entries;
+    return {
+      bus: entry.EventBusName,
+      source: entry.Source,
+      type: entry.DetailType,
+      detail: JSON.parse(entry.Detail),
+    };
   });
 
 const fixture = () => {
@@ -146,5 +161,87 @@ describe('engine gate notification event', () => {
     [undefined, 'Review'],
   ])('labels %s as %s', (name, label) => {
     expect(engineGateLabel(name)).toBe(label);
+  });
+});
+
+describe('engine gate notice for the people who may answer', () => {
+  beforeEach(() => {
+    send.mockClear();
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'platform-bus');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('publishes one notice to the bus of the platform, which names the gate and holds nothing of it', async () => {
+    const f = fixture();
+    await awaitEngineGate(f.ctx, f.toolkit, {
+      name: 'skeleton-s1',
+      prompt: 'Review the walking skeleton',
+      sectionIndex: 1,
+    });
+
+    expect(entries()).toEqual([
+      {
+        bus: 'platform-bus',
+        source: NOTIFICATION_REQUEST_SOURCE,
+        type: GATE_PENDING_DETAIL_TYPE,
+        detail: {
+          version: 1,
+          projectId: 'p1',
+          intentId: 'i1',
+          executionId: 'i1',
+          humanTaskId: 'eg-skeleton-s1-run1',
+        },
+      },
+    ]);
+  });
+
+  it('publishes it for a gate of one lane as well', async () => {
+    const f = fixture();
+    await awaitEngineGate(f.ctx, f.toolkit, {
+      name: 'halt-s1-r0',
+      prompt: 'Retry the unit?',
+      unitSlug: 'billing',
+      sectionIndex: 1,
+      laneGate: true,
+    });
+
+    expect(entries().map(({ type, detail }) => [type, detail.humanTaskId])).toEqual([
+      [GATE_PENDING_DETAIL_TYPE, 'eg-halt-s1-r0-run1'],
+    ]);
+  });
+
+  it('does not publish when the run was replaced', async () => {
+    const f = fixture();
+    f.store.createHumanTask.mockRejectedValueOnce(
+      Object.assign(new Error('exists'), { name: 'ConditionalCheckFailedException' }),
+    );
+    f.store.updateExecution.mockRejectedValueOnce(
+      Object.assign(new Error('owner'), { name: 'ConditionalCheckFailedException' }),
+    );
+    await expect(
+      awaitEngineGate(f.ctx, f.toolkit, { name: 'ladder-s1', prompt: 'Choose' }),
+    ).resolves.toEqual({ superseded: true });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the step sequence, and publishes nothing, without a bus', async () => {
+    const withBus = fixture();
+    await awaitEngineGate(withBus.ctx, withBus.toolkit, { name: 'batch-s1-w0', prompt: 'P' });
+    send.mockClear();
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', '');
+    const noBus = fixture();
+    await awaitEngineGate(noBus.ctx, noBus.toolkit, { name: 'batch-s1-w0', prompt: 'P' });
+    expect(send).not.toHaveBeenCalled();
+    expect(noBus.steps).toEqual(withBus.steps);
+  });
+
+  it('opens the gate when the bus does not take the notice', async () => {
+    send.mockRejectedValueOnce(new Error('bus down'));
+    const f = fixture();
+
+    const outcome = await awaitEngineGate(f.ctx, f.toolkit, { name: 'batch-s1-w0', prompt: 'P' });
+
+    expect(outcome.gate).toMatchObject({ status: 'approved' });
+    expect(f.store.createHumanTask).toHaveBeenCalledTimes(1);
   });
 });

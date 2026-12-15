@@ -6,6 +6,7 @@ import { createSlackStore } from '../slack-store.js';
 import { createSlackClient, SlackSettingsError } from '../slack-client.js';
 import { createNotificationSettingsService } from '../index.js';
 import { createNotificationSettings } from '../../shared/notification-settings.js';
+import { createMembershipStore, membershipKey } from '../../shared/space-membership.js';
 import {
   cleanup,
   createNotificationSettingsTable,
@@ -16,10 +17,13 @@ import {
 const KEY = { pk: 'platform', sk: 'settings' };
 const REDIRECT = 'https://platform.example.com/slack/callback';
 const actor = 'admin-1';
-let tableName;
+let tableName, accessTable;
 beforeAll(async () => {
   requireDynamoDbLocal();
-  tableName = await createNotificationSettingsTable();
+  [tableName, accessTable] = await Promise.all([
+    createNotificationSettingsTable(),
+    createNotificationSettingsTable(),
+  ]);
 });
 afterAll(cleanup);
 beforeEach(async () => {
@@ -110,6 +114,111 @@ function setup() {
 }
 
 describe('Slack platform connection', () => {
+  it('makes Slack available to spaces after installation and restores their choices after reconnecting', async () => {
+    const s = setup();
+    const spaceId = randomUUID();
+    const owner = 'space-owner';
+    await ddb.send(
+      new PutCommand({
+        TableName: accessTable,
+        Item: { ...membershipKey(spaceId, owner), userId: owner, membershipRole: 'owner' },
+      }),
+    );
+    const settings = createNotificationSettings({ ddb, tableName, accessTable });
+    const service = createNotificationSettingsService({
+      settings,
+      slack: s.settings,
+      memberships: createMembershipStore({ ddb, accessTable }),
+      logger: { info: vi.fn(), error: vi.fn() },
+    });
+    const call = (method, path, body, userId = actor) =>
+      service(
+        {
+          httpMethod: method,
+          path,
+          body: JSON.stringify(body),
+          requestContext: {
+            authorizer: {
+              claims: {
+                sub: userId,
+                'cognito:groups': userId === actor ? 'platform-admin' : '',
+              },
+            },
+          },
+        },
+        (status, result) => ({ status, body: result }),
+        userId,
+      );
+    const spacePath = `/projects/${spaceId}/notification-settings`;
+    const slackPath = '/admin/notification-settings/slack';
+    const readSpace = async () => (await call('GET', spacePath, undefined, owner)).body;
+    const connect = async (revision) => {
+      const auth = await call('POST', `${slackPath}/authorize`, { revision });
+      expect(auth.status).toBe(200);
+      const state = new URL(auth.body.url).searchParams.get('state');
+      const installed = await call('POST', `${slackPath}/callback`, { state, code: 'test-code' });
+      expect(installed.status).toBe(200);
+      return installed.body;
+    };
+    expect((await readSpace()).channels).toEqual([]);
+    expect(
+      (
+        await call('PUT', `${slackPath}/app`, {
+          revision: 0,
+          clientId: '123.456',
+          clientSecret: 'test-client-secret',
+        })
+      ).status,
+    ).toBe(200);
+    expect((await readSpace()).channels).toEqual([]);
+    const installed = await connect(1);
+    expect((await readSpace()).channels).toEqual([
+      expect.objectContaining({
+        id: 'slack',
+        state: 'configured',
+        channelId: '',
+      }),
+    ]);
+    const choices = {
+      types: { 'gate.pending': { enabled: true, channels: ['slack'] } },
+      channels: { slack: { channelId: 'C123' } },
+    };
+    // Admin access alone does not grant permission to save space settings.
+    expect((await call('PUT', spacePath, choices)).status).toBe(403);
+    expect((await call('PUT', spacePath, choices, owner)).status).toBe(200);
+    const saved = await readSpace();
+    expect(
+      (await call('GET', '/users/me/notification-settings', undefined, owner)).body.channels.map(
+        ({ id, state }) => ({ id, state }),
+      ),
+    ).toEqual([
+      { id: 'in-app', state: 'configured' },
+      { id: 'web-push', state: 'not_configured' },
+      { id: 'slack', state: 'not_configured' },
+    ]);
+    const destinations = () =>
+      settings.getSpaceDeliveryDestinations({
+        spaceId,
+        eventType: 'gate.pending',
+      });
+    expect(await destinations()).toEqual([{ channel: 'slack', channelId: 'C123' }]);
+
+    s.client.check.mockRejectedValueOnce(
+      new SlackSettingsError(400, 'token_revoked', 'Reconnect.', { permanent: true }),
+    );
+    const checked = await call('POST', `${slackPath}/check`, { revision: installed.revision });
+    expect(checked.body.state).toBe('error');
+    expect((await readSpace()).channels).toEqual([]);
+    expect(await destinations()).toEqual([]);
+    const disconnected = await call('DELETE', slackPath, { revision: installed.revision });
+    expect(disconnected.status).toBe(200);
+    expect((await readSpace()).types).toEqual(saved.types);
+    expect((await call('PUT', spacePath, choices, owner)).status).toBe(400);
+    await connect(disconnected.body.revision);
+    expect(await readSpace()).toEqual(saved);
+    expect(await destinations()).toEqual([{ channel: 'slack', channelId: 'C123' }]);
+  });
+
   it('keeps app setup separate from installation and never returns credentials', async () => {
     const s = setup();
     expect(await s.settings.get()).toMatchObject({
@@ -141,12 +250,12 @@ describe('Slack platform connection', () => {
     expect(JSON.stringify(await raw())).not.toContain('test-access');
     expect(JSON.stringify(connected)).not.toMatch(/secretVersion|test-client-secret|test-access/);
     const mine = await createNotificationSettings({ ddb, tableName }).getUserSettings('person');
-    expect(mine.channels).toEqual([]);
+    expect(mine.channels.map(({ id }) => id)).toEqual(['in-app', 'web-push', 'slack']);
     await expect(
       createNotificationSettings({ ddb, tableName }).putUserSettings('person', {
         types: { 'discussion.mention': { enabled: true, channels: ['slack'] } },
       }),
-    ).rejects.toMatchObject({ reason: 'unknown_channel' });
+    ).rejects.toMatchObject({ reason: 'not_configured' });
   });
 
   it('uses only bot scopes and the server callback in the authorization URL', async () => {

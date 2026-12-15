@@ -42,6 +42,7 @@ const SprintPipelineBar = lazyWithPreload(() =>
 );
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
+import { NotificationToasts } from '@/components/notifications/NotificationToasts';
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { IntentProvider, useIntentOptional } from '@/contexts/IntentContext';
 import { isAgentRunning } from '@/lib/nativeIntent';
@@ -260,6 +261,18 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export function AppShell() {
+  return (
+    <>
+      {/* Next to the layout, not inside it: the layout remounts everything
+      below its space permissions when the space changes, which would drop the
+      toasts on screen and reopen the personal connection. */}
+      <NotificationToasts />
+      <AppShellLayout />
+    </>
+  );
+}
+
+function AppShellLayout() {
   const { sprintId, projectId, intentId } = useParams<{
     sprintId: string;
     projectId: string;
@@ -544,8 +557,8 @@ export function AppShell() {
       <CreateSpaceContext.Provider value={openCreateSpace}>
         <TooltipProvider delayDuration={200}>
           {/* DiscussionProvider sits above BOTH the routed pages and the
-          ActivityPanel so the Discussions tab, the entry-point buttons, the
-          panel-hosted thread and the mention toasts share one state.
+          ActivityPanel so the Discussions tab, the entry-point buttons and the
+          panel-hosted thread share one state.
           IntentProvider is likewise always mounted (inert off intent routes)
           so the routed IntentView and the AppShell-hosted IntentActivityPanel
           share one fetch/realtime/output-buffer state. */}

@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { PutCommand, GetCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
-import { signRealtimeToken } from '../shared/realtime-token.js';
+import { personalChannel, signRealtimeToken } from '../shared/realtime-token.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import { credentialProviderForCli } from '../shared/agent-credentials.js';
 import { createProcessStore } from '../shared/v2-process-store.js';
@@ -27,7 +27,6 @@ import {
   SEARCH_MIN_QUERY,
   SEARCH_MAX_LIMIT,
   REDACTION_PLACEHOLDER,
-  MENTION_EXCERPT_LENGTH,
   CREATION_GUARD_SECONDS,
   MESSAGE_GUARD_PENDING_SECONDS,
   MESSAGE_GUARD_COMPLETE_SECONDS,
@@ -66,13 +65,7 @@ import {
   fetchProjectMemberIds,
   completeGuard,
 } from './data-access.js';
-import {
-  authorizeScope,
-  broadcastToScope,
-  broadcastToUser,
-  getSecret,
-  invokeDiscussionAssist,
-} from './services.js';
+import { authorizeScope, broadcastToScope, getSecret, invokeDiscussionAssist } from './services.js';
 import { resolveScope } from './scope.js';
 import { gatewayGrantIssuerFromEnv } from '../shared/gateway-grant-issuer.js';
 import { DISCUSSION_GRANT_TTL_SECONDS } from '../shared/gateway-grant.js';
@@ -93,7 +86,7 @@ import { publishNotificationEvent } from '../shared/notification-events.js';
 import {
   markPendingNotification,
   markPendingRedaction,
-  recordPostedMessageNotifications,
+  publishPostedMessageNotifications,
   withdrawRedactedMessageText,
 } from './notifications.js';
 
@@ -133,9 +126,21 @@ const pendingAssistContent = (command) => {
   return 'Quorum is brainstorming options...';
 };
 
+// The route of the token for the personal channel of the caller.
+const PERSONAL_REALTIME_TOKEN_ROUTE = '/users/me/realtime-token';
+
 export const issueRealtimeToken = async (event, res) => {
   const { sub } = getCaller(event);
   if (!sub) return res(401, { error: 'Unauthorized' });
+
+  // The personal channel carries the notifications of one person to their
+  // open applications. Its scope names the caller: no request can name
+  // another person, and there is no membership to check.
+  if ((event.resource || event.path || '').endsWith(PERSONAL_REALTIME_TOKEN_ROUTE)) {
+    const scopes = [personalChannel(sub)];
+    const { token, exp } = signRealtimeToken({ sub, scopes }, await getSecret());
+    return res(200, { token, exp, scopes });
+  }
 
   const { sprintId, intentId, projectId: pathProjectId } = event.pathParameters || {};
 
@@ -512,31 +517,10 @@ const publishPostedMessage = async (scope, discussion, projectId, message) => {
     message,
   });
 
-  // Per-user mention notifications (online, in-app only; self-mention
-  // makes no sense to notify).
-  const previewContent = content || attachments.map((attachment) => attachment.filename).join(', ');
-  const excerpt =
-    previewContent.length > MENTION_EXCERPT_LENGTH
-      ? `${previewContent.slice(0, MENTION_EXCERPT_LENGTH)}…`
-      : previewContent;
-  await Promise.all(
-    mentions
-      .filter((userId) => userId !== authorId)
-      .map((userId) =>
-        broadcastToUser(userId, {
-          action: 'notification',
-          type: 'discussion.mention',
-          sprintId: scope.rootId,
-          discussionId,
-          messageId,
-          byName: authorName,
-          excerpt,
-        }),
-      ),
-  );
-
   // Notification event for integrations (best-effort, never throws).
   if (scope.kind === 'intent') {
+    const previewContent =
+      content || attachments.map((attachment) => attachment.filename).join(', ');
     await publishNotificationEvent('discussion.message', {
       // The intent's own project, checked by authorizeScope, not the URL's.
       projectId,
@@ -621,7 +605,7 @@ const persistPostedMessage = async (
   };
 
   // The marker precedes the message: a message that is saved always has the
-  // marker that makes the recovery pass write its notification records.
+  // marker that makes the recovery pass publish its notifications.
   const notificationMarker = await markPendingNotification(scope, discussionId, messageId);
   await retainMessageFiles(storageScope, messageId, caller.sub, payloadHash, attachments);
   await query((g) => createMessageVertex(g, { discussionId, scope, message }));
@@ -631,7 +615,7 @@ const persistPostedMessage = async (
   await completeGuard(guardKey, ownerToken);
 
   await publishPostedMessage(scope, discussion, projectId, message);
-  await recordPostedMessageNotifications(notificationMarker, { projectId, discussion });
+  await publishPostedMessageNotifications(notificationMarker, { projectId, discussion });
 
   return res(201, message);
 };
@@ -1101,7 +1085,7 @@ export const assistDiscussion = async (event, res) => {
   };
 
   // The answer is completed outside this service. The marker makes the
-  // recovery pass write its notification records once it is complete.
+  // recovery pass publish its notifications once it is complete.
   await markPendingNotification(scope, discussionId, messageId);
   await query((g) => createMessageVertex(g, { discussionId, scope, message }));
 

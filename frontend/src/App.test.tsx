@@ -15,6 +15,9 @@ vi.mock('./components/ProtectedRoute', () => ({
   ProtectedRoute: ({ children }: { children: ReactNode }) => children,
 }));
 vi.mock('./components/layout/AppShell', () => ({ AppShell: () => <Outlet /> }));
+vi.mock('./components/notifications/PushNotifications', () => ({
+  PushNotifications: () => <span data-testid="browser-push" />,
+}));
 vi.mock('./pages/Login', () => ({ default: () => null }));
 vi.mock('./pages/AuthCallback', () => ({ default: () => null }));
 vi.mock('./pages/Spaces', () => {
@@ -141,6 +144,17 @@ describe('App', () => {
     render(<App />);
     const layout = await screen.findByRole('region', { name: 'Sprint layout' });
     expect(layout).toHaveTextContent('Construction page');
+  });
+
+  // A push notification that is selected after the session ran out reaches
+  // the sign-in page, which the shell is not part of.
+  it.each(['/login', '/spaces'])('listens for browser push on %s', async (path) => {
+    act(() => {
+      window.history.pushState({}, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    render(<App />);
+    expect(screen.getByTestId('browser-push')).toBeInTheDocument();
   });
 
   it('preloadRoute ignores unmapped paths', () => {

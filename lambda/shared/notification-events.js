@@ -110,22 +110,32 @@ const TITLE_CHARS = 200;
 const clip = (text, limit) =>
   typeof text === 'string' && text.trim() ? text.trim().slice(0, limit) : null;
 
-// A gate's question text. Engine gates carry `prompt`; agent questions and
-// checkpoint confirmations carry a `questions` JSON array instead.
-export const gatePromptText = (gate) => {
-  const prompt = clip(gate?.prompt, PROMPT_CHARS);
-  if (prompt) return prompt;
+// The questions of a gate as a list: the row holds them as a JSON array.
+// Empty for a gate without one, and for a value that cannot be read.
+const gateQuestions = (gate) => {
   let questions = gate?.questions;
   if (typeof questions === 'string') {
     try {
       questions = JSON.parse(questions);
     } catch {
-      return null;
+      return [];
     }
   }
-  const first = Array.isArray(questions) ? questions[0] : null;
+  return Array.isArray(questions) ? questions : [];
+};
+
+// A gate's question text. Engine gates carry `prompt`; agent questions and
+// checkpoint confirmations carry a `questions` JSON array instead.
+export const gatePromptText = (gate) => {
+  const prompt = clip(gate?.prompt, PROMPT_CHARS);
+  if (prompt) return prompt;
+  const [first] = gateQuestions(gate);
   return clip(typeof first === 'string' ? first : (first?.text ?? first?.question), PROMPT_CHARS);
 };
+
+// How many questions a gate asks: 0 for a gate without a list of questions,
+// and for a list that cannot be read.
+export const gateQuestionCount = (gate) => gateQuestions(gate).length;
 
 // What a gate needs from a human, or null when the gate couldn't be read. A
 // checkpoint confirmation is a `question` row asking to approve a plan or

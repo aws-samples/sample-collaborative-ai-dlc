@@ -99,6 +99,7 @@ import {
 } from '../shared/construction-autonomy.js';
 import { broadcastToIntentChannel } from '../shared/ws-fanout.js';
 import { notifyGatePending } from '../shared/notification-events.js';
+import { publishGatePendingNotice } from '../shared/gate-pending-notice.js';
 import { resolveRuntimeTarget } from '../shared/runtime-target.js';
 import {
   skeletonProblem,
@@ -1476,19 +1477,24 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
               consistentRead: true,
             });
             const answered = isHumanTaskAnswerStatus(gate?.status) || gate?.status === 'superseded';
-            // Notification event: a human is needed. Inside this step, so the
-            // step sequence is unchanged and a replayed history doesn't publish.
-            // Never throws; does nothing without a bus.
+            // A human is needed: the notification event of the outbound feed,
+            // and the notice that gives the people who may answer their
+            // notification. Inside this step, so the step sequence is unchanged
+            // and a replayed history doesn't publish. Neither throws; each does
+            // nothing without its bus.
             if (!answered) {
-              await notifyGatePending(store, {
-                projectId,
-                intentId,
-                executionId,
-                humanTaskId,
-                stage: label,
-                gate,
-                meta: fresh ?? undefined,
-              });
+              await Promise.all([
+                notifyGatePending(store, {
+                  projectId,
+                  intentId,
+                  executionId,
+                  humanTaskId,
+                  stage: label,
+                  gate,
+                  meta: fresh ?? undefined,
+                }),
+                publishGatePendingNotice({ projectId, intentId, executionId, humanTaskId }),
+              ]);
             }
             return answered;
           });

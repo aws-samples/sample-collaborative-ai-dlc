@@ -16,7 +16,12 @@ import {
   DeleteCommand,
   TransactWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { DynamoDBClient, GetItemCommand, PutItemCommand } from '@aws-sdk/client-dynamodb';
+import {
+  cleanup as cleanupNotificationTables,
+  createNotificationSettingsTable,
+  client as notificationClient,
+} from '../../shared/test/helpers/notification-table.js';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
 import {
@@ -141,6 +146,7 @@ beforeAll(async () => {
   vi.stubEnv('ARTIFACTS_BUCKET', 'test-artifacts-bucket');
   vi.stubEnv('MCP_SECRETS_SSM_PREFIX', '/collab/dev');
   vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', '/collab/dev');
+  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', await createNotificationSettingsTable());
   ({ handler } = await import('../index.js'));
   // Direct gremlin connection for seeding non-owner member edges. Uses the
   // same partition so writes are visible to the handler under test.
@@ -158,6 +164,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await cleanupNotificationTables();
   vi.unstubAllEnvs();
   await conn?.close();
 });
@@ -1444,12 +1451,30 @@ describe('DELETE /projects/:id', () => {
   it('returns 204 for the owner and removes the project', async () => {
     const sub = `u-${randomUUID()}`;
     const { id } = await createProject(sub);
+    const notificationKey = { pk: { S: `space#${id}` }, sk: { S: 'settings' } };
+    await notificationClient.send(
+      new PutItemCommand({
+        TableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+        Item: { ...notificationKey, recordVersion: { N: '1' } },
+      }),
+    );
     const res = await handler({
       httpMethod: 'DELETE',
       pathParameters: { projectId: id },
       ...claims(sub),
     });
     expect(res.statusCode).toBe(204);
+    expect(
+      (
+        await notificationClient.send(
+          new GetItemCommand({
+            TableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+            Key: notificationKey,
+            ConsistentRead: true,
+          }),
+        )
+      ).Item,
+    ).toBeUndefined();
 
     const fetched = await handler({
       httpMethod: 'GET',

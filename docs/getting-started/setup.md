@@ -73,7 +73,7 @@ The installer selects the newest available release, which may be a preview relea
 
 ### 3. Set your password and sign in
 
-Follow the installer's prompts. When it asks for your administrator password, type it and press **Enter**. The characters do not appear as you type, and the installer does not save the password.
+Follow the installer's prompts. When it asks for your administrator password, type it and press **Enter**. The characters do not appear as you type, and the installer does not save the password. It passes the password to the AWS CLI on standard input, so it does not appear in the process list. For unattended runs, set `AIDLC_ADMIN_PASSWORD` instead. The installer stops exporting it at startup, so the commands it runs (Terraform, npm and the frontend build) do not inherit it. The installer's own starting environment still holds the variable while it runs, so on a shared host prefer the prompt. Set the variable from a secret store, a masked CI secret or `read -rs AIDLC_ADMIN_PASSWORD && export AIDLC_ADMIN_PASSWORD`, not inline on the command line, where it lands in your shell history. The installer cannot clear it from the shell or CI step that called it, so unset it there when the installer finishes. If you turned on AWS CLI command history (`cli_history = enabled`), the AWS CLI also records the password in its history database.
 
 When installation finishes, open the **Application URL** printed in the terminal. Sign in with the administrator email and password you supplied.
 
@@ -141,9 +141,9 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`mcp_gateway_custom_targets`](#mcp_gateway_custom_targets)                                   | Customer MCP endpoints, credentials, and space/stage/tool allow rules.                     |
 | [`neptune_apply_immediately`](#neptune_apply_immediately)                                     | Apply a Neptune resize now or at the maintenance window.                                   |
 | [`neptune_instance_class`](#neptune_instance_class)                                           | Capacity of the single Neptune database instance.                                          |
-| [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the notification event bus to create.                                              |
+| [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the platform's event bus.                                                          |
 | [`notification_event_source`](#notification_event_source)                                     | Event source string that notification consumers match.                                     |
-| [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to a new EventBridge bus.                                        |
+| [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to the platform's EventBridge bus.                               |
 | [`os_packages_epoch`](#os_packages_epoch)                                                     | Refresh OS packages in locally built AgentCore and Yjs images.                             |
 | [`powertools_log_event`](#powertools_log_event)                                               | Enable sanitized incoming API-event logging.                                               |
 | [`powertools_log_level`](#powertools_log_level)                                               | Minimum severity for Powertools structured logs.                                           |
@@ -461,16 +461,22 @@ Codes are sent with Cognito's default email sender (`email_sending_account = "CO
 ## Configure Slack notifications
 
 A Platform Admin can connect one Slack workspace in **Platform Admin → Notifications → Slack**.
-This configures the app connection; sending personal and space notifications is separate work.
+Members can then link their Slack accounts and choose Slack in their notification
+settings. Sending personal and space notifications is separate work.
 
 1. Open [Slack app management](https://api.slack.com/apps), select **Create New App**,
    then **Pick features** under **From scratch**. Name it **AI-DLC** and select
    your workspace. This app serves the workspace; each person does not need
    their own app. No Marketplace publication or AI agent template is needed.
 2. Under **OAuth & Permissions**, add the bot scope `chat:write`.
-3. Add the **Authorization callback URL** shown in the platform's Slack Setup guide
-   to the Slack app's **Redirect URLs**. It is `https://<your-platform-host>/slack/callback`.
-   Use the exact HTTPS URL shown, including the deployment's canonical hostname.
+3. Register the callback URLs shown in the platform's Slack Setup guide under
+   the Slack app's **Redirect URLs**:
+   - `https://<your-platform-host>/slack/callback` connects the workspace.
+   - `https://<your-platform-host>/slack/account/callback` is also needed if
+     members will link their personal Slack accounts.
+
+   Use the exact HTTPS URLs shown, including the deployment's canonical hostname.
+
 4. From Slack's **Basic Information → App Credentials**, copy the **Client ID**
    and **Client Secret** into the platform's Slack card and select **Save credentials**.
 5. Select **Add to Slack**, choose the workspace and approve access. The platform
@@ -478,6 +484,20 @@ This configures the app connection; sending personal and space notifications is 
    name once connected.
 6. Select **Check connection**. This verifies the credential and permission
    without sending a message or checking access to a particular channel.
+
+Members use **Account settings → Slack → Sign in with Slack** with this same app.
+This requests the OpenID Connect scopes `openid profile` separately from the bot
+installation. Do not add them to the bot scopes. The platform verifies the
+person's Slack identity and requires the connected workspace. It does not ask
+members to enter a username or token, or keep their Slack access token.
+For an existing app, adding the account callback URL is enough; no additional
+bot permissions or reinstall are needed for account linking.
+
+**Check connection** does not verify the personal callback URL. Slack checks it
+when a member uses **Sign in with Slack**. If you omit it, the button still
+appears, but Slack rejects the attempt and shows an error before returning to
+the platform. Register the URL and select **Save URLs** in Slack to allow
+account linking. Removing the URL does not unlink existing accounts.
 
 App credentials and workspace tokens are stored in Secrets Manager, never in
 Terraform variables or frontend configuration. If token rotation is enabled in
@@ -2161,7 +2181,7 @@ Only stage sessions can call these targets; discussion and conflict sessions can
 
 **Type:** bool. **Default:** `false`.
 
-`false` creates no notification bus and publishes no notification feed. `true` creates an EventBridge bus and enables best-effort events for `discussion.message`, `discussion.resolved`, `gate.pending`, and `space.created`. It does not create rules, targets, or a chat integration; configure consumers separately.
+`false` publishes no notification feed. `true` enables best-effort events for `discussion.message`, `discussion.resolved`, `gate.pending`, and `space.created` on the platform's EventBridge bus. It does not create rules, targets, or a chat integration; configure consumers separately. Every deployment creates the bus whatever this is set to, because the platform's own notifications travel on it.
 
 Example: `notification_events_enabled = true`. Events may be missed or duplicated, so consumers must deduplicate and reconcile if completeness matters. See [notification events](../using-the-platform/notification-events.md).
 
@@ -2169,15 +2189,15 @@ Example: `notification_events_enabled = true`. Events may be missed or duplicate
 
 **Type:** string. **Default:** `""`.
 
-When notifications are enabled, `""` creates `<project_name>-<environment>-events`. Otherwise supply 1–256 letters, digits, dots, underscores, or hyphens for the bus to create. This names a Terraform-managed bus; it does not automatically adopt an existing bus. Ignored while notifications are disabled.
+The name of the platform's EventBridge bus, which every deployment creates: `""` creates `<project_name>-<environment>-events`. Otherwise supply 1–256 letters, digits, dots, underscores, or hyphens for the bus to create. This names a Terraform-managed bus; it does not automatically adopt an existing bus.
 
-Example: `notification_event_bus_name = "team-aidlc-events"`. Changing it requires consumers to use the new bus.
+Example: `notification_event_bus_name = "team-aidlc-events"`. Changing it replaces the bus: consumers must use the new one and put their rules on it again.
 
 #### `notification_event_source`
 
 **Type:** string. **Default:** `"collaborative-ai-dlc"`.
 
-The `source` value on notification events, used in EventBridge rule patterns. Allowed: 1–256 letters, digits, dots, underscores, or hyphens, without the reserved `aws.` prefix. It affects published events only when notifications are enabled.
+The `source` value on notification events, used in EventBridge rule patterns. Allowed: 1–256 letters, digits, dots, underscores, or hyphens, without the reserved `aws.` prefix and other than `collaborative-ai-dlc.internal`, the source of the platform's own events on the bus. It affects published events only when notifications are enabled.
 
 Example: `notification_event_source = "com.example.aidlc"`. Match the same string in your rules; changing it without updating consumers stops those rules matching new events.
 

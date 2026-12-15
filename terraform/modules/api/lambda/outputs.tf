@@ -364,7 +364,7 @@ output "notification_event_bus_name" {
 
 output "notification_event_bus_arn" {
   description = "Notification event bus ARN, or empty when notification events are disabled"
-  value       = one(aws_cloudwatch_event_bus.notifications[*].arn) == null ? "" : one(aws_cloudwatch_event_bus.notifications[*].arn)
+  value       = var.notification_events_enabled ? aws_cloudwatch_event_bus.notifications.arn : ""
 }
 
 output "membership_access_table_name" {

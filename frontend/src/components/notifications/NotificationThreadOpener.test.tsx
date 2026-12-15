@@ -16,7 +16,6 @@ vi.mock('@/services/discussions', () => ({
   discussionsService: { list: (...args: unknown[]) => listDiscussions(...args) },
 }));
 vi.mock('@/services/realtime', () => ({ realtimeService: { on: () => () => {} } }));
-vi.mock('@/components/discussion/MentionToasts', () => ({ MentionToasts: () => null }));
 
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { NotificationThreadOpener } from './NotificationThreadOpener';
