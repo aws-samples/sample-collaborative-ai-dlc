@@ -3752,35 +3752,46 @@ describe('how far the workflow is, as a turn of AI-DLC reports it', () => {
   // repository. Reading it must not take longer than its length, whatever a
   // line of it holds: the job of the turn reports that it is alive from the
   // same thread, and a turn whose job says nothing for too long is failed.
+  // Each line here is one that a pattern which tries every split of a run of
+  // space takes more than ten seconds for, and not hours: such a reader fails
+  // the bound below, and the suite goes on.
+  const SLOW = 5000;
   it.each([
     [
       'after the marks of a heading',
       (text) =>
-        text.replace('### OPERATION PHASE\n', `###${' '.repeat(100_000)}\n### OPERATION PHASE\n`),
+        text.replace('### OPERATION PHASE\n', `###${' '.repeat(5000)}\n### OPERATION PHASE\n`),
+      (progress) => progress,
     ],
     [
-      'inside the heading of a phase',
-      (text) => text.replace('### OPERATION PHASE\n', `### OPERATION${' '.repeat(100_000)}PHASE\n`),
+      'after the first word of a heading',
+      (text) =>
+        text.replace('### OPERATION PHASE\n', `### A${' '.repeat(200_000)}\n### OPERATION PHASE\n`),
+      (progress) => progress,
     ],
     [
-      'before the scope',
-      (text) => text.replace('- **Scope**: poc\n', `- **Scope**:${' '.repeat(100_000)}poc\n`),
+      // The host takes no scope that is longer than a name, and the stages.
+      'inside the scope',
+      (text) => text.replace('- **Scope**: poc\n', `- **Scope**: p${' '.repeat(100_000)}oc\n`),
+      ({ phases }) => ({ phases }),
     ],
-    [
-      'around the status',
+    // The gate is told by the line of its stage, whatever these two say.
+    ...['Status', 'Current Stage'].map((field) => [
+      `inside the field "${field}"`,
       (text) =>
         text.replace(
-          /^- \*\*Status\*\*: (\w+)$/m,
-          `- **Status**:${' '.repeat(100_000)}$1${'\t'.repeat(100_000)}`,
+          new RegExp(`^- \\*\\*${field}\\*\\*: (\\w)`, 'm'),
+          `- **${field}**: $1${' '.repeat(100_000)}`,
         ),
-    ],
+      (progress) => progress,
+    ]),
   ])(
     'reads a state file with a long run of space %s in the time of its length',
-    async (_name, change) => {
+    async (_name, change, reported) => {
       const started = performance.now();
       const found = await turnThatLeaves('gate', change);
-      expect(performance.now() - started).toBeLessThan(5000);
-      expect(found).toEqual({ ...atTheGate, progress: progressAt('gate') });
+      expect(performance.now() - started).toBeLessThan(SLOW);
+      expect(found).toEqual({ ...atTheGate, progress: reported(progressAt('gate')) });
     },
   );
 
