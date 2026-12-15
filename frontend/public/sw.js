@@ -82,7 +82,9 @@ self.addEventListener('notificationclick', (event) => {
         windows.find((client) => client.visibilityState === 'visible') ??
         windows[0];
       // An open application goes there itself and keeps what it holds
-      // (src/components/notifications/PushNotifications.tsx).
+      // (src/components/notifications/PushNotifications.tsx). It listens on
+      // every page: one nobody is signed in to, the sign-in page after the
+      // session ran out, takes the notification with it through sign-in.
       if (open) {
         await open.focus().catch(() => {});
         const message = {

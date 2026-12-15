@@ -43,7 +43,6 @@ const SprintPipelineBar = lazyWithPreload(() =>
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
 import { NotificationToasts } from '@/components/notifications/NotificationToasts';
-import { PushNotifications } from '@/components/notifications/PushNotifications';
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { IntentProvider, useIntentOptional } from '@/contexts/IntentContext';
 import { isAgentRunning } from '@/lib/nativeIntent';
@@ -268,7 +267,6 @@ export function AppShell() {
       below its space permissions when the space changes, which would drop the
       toasts on screen and reopen the personal connection. */}
       <NotificationToasts />
-      <PushNotifications />
       <AppShellLayout />
     </>
   );

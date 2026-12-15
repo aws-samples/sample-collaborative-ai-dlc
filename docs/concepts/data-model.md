@@ -1359,14 +1359,21 @@ when a person turns push on.
   storage). Signing out unsubscribes the browser and removes the device; a
   subscription that another person of the browser made is ended when the
   application starts. A session that ran out leaves push on.
-- When the application starts, `PushNotifications`, mounted in the shell,
-  subscribes again a browser whose subscription is gone or was made with an
-  earlier key, and unsubscribes one whose device the person removed elsewhere.
+- When the application starts with a person signed in, `PushNotifications`,
+  mounted next to the routes on every page, subscribes again a browser whose
+  subscription is gone or was made with an earlier key, and unsubscribes one
+  whose device the person removed elsewhere.
 - The service worker shows a message as a notification of the browser. Selecting
   it opens the link of the notification in the application and marks it read:
   an open application is told to go there, and a window that had to be opened
   carries the notification in its address (`?notification=<ID>`). Only a path of
   the application is opened, whatever a message says.
+- An open application nobody is signed in to, the sign-in page after the
+  session ran out, is told as well. It cannot open or mark anything yet, so it
+  goes to the link with the notification in its address. The route guard sends
+  that address to the sign-in page, which returns to it after sign-in, local or
+  enterprise: the person arrives at the link, and the notification is marked
+  read then.
 - On an iPhone or iPad, push exists only for the application on the Home
   Screen, which needs the web application manifest.
 

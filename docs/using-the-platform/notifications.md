@@ -55,7 +55,7 @@ Until a Platform Admin has set browser push up, the card says so and offers noth
 
 It shows what the toast shows: what happened and, for a mention or a reply, the start of the message. The browser or the device shows it, so it can appear on a lock screen, depending on the notification settings of the device.
 
-Selecting it opens the application at what the notification is about and marks it read. A newer reply in a thread takes the place of the push notification of the earlier reply of that thread.
+Selecting it opens the application at what the notification is about and marks it read. When your session has ended in the meantime, the application asks you to sign in first and then opens it. A newer reply in a thread takes the place of the push notification of the earlier reply of that thread.
 
 While you have the application open, you get the toast and the push notification.
 
