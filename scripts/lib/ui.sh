@@ -92,6 +92,9 @@ ui_heartbeat_start() {
             watcher=$!
         fi
         elapsed=0
+        # sleep reads nothing, but it would inherit the FIFO as stdin and keep
+        # it open; </dev/null is deliberate.
+        # shellcheck disable=SC2217
         while sleep 1 </dev/null >/dev/null 2>&1; do
             kill -0 "$parent" 2>/dev/null || exit 0
             [[ -z "$watcher" ]] || kill -0 "$watcher" 2>/dev/null || exit 0
