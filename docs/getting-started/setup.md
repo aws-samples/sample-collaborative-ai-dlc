@@ -731,7 +731,7 @@ bash /tmp/aidlc-install.sh update
 
 The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources. After the apply, it [checks that AWS runs the code it built](#check-the-deployed-code).
 
-The update first lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt.
+The update first lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt, and the time of each one. When the deployment has an OS package epoch, the summary also shows it (`OS packages: last refreshed 2026-W49`), with the refresh command when the epoch is older than the current week. Terraform's list of outputs is not printed and the summary does not point to it: run the installer's `status` command to see the summary values again.
 
 In a terminal, and in GitHub Actions, the phase headers, warnings and the summary title are in colour. When the output goes to a file or a pipe, or `NO_COLOR` is set, or `TERM=dumb`, the installer and the deployment scripts print plain text and run Terraform with `-no-color`. To keep the colour while you save the output with `tee`, set `FORCE_COLOR=1`.
 
@@ -877,7 +877,8 @@ so later deployments, including a direct `terraform plan`, keep that value. A
 new value gives both images a new tag and reruns only their last layer, which
 upgrades the OS packages; the tool and dependency layers stay cached. A plain
 `update` never changes the value. Every deployment prints
-`OS package epoch: <value> (<source>)` and notes when the value is older than
+`OS package epoch: <value> (<source>)`, where the source is the name of the
+`.tfvars` file, `--var`, `TF_VAR_os_packages_epoch` or `default`, and notes when the value is older than
 the current week.
 
 A second refresh in the same week writes the same value and rebuilds nothing.

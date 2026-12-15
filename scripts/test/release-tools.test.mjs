@@ -2133,7 +2133,7 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.equal(destroyed.status, 0, destroyed.stderr);
   // The destroy plan builds the Lambda packages, which need the root dependencies.
   const installed = readFileSync(terraformLog, 'utf8').indexOf(
-    `npm ci --ignore-scripts in ${root}\n`,
+    `npm ci --ignore-scripts --no-fund in ${root}\n`,
   );
   assert.notEqual(installed, -1);
   assert.ok(installed < readFileSync(terraformLog, 'utf8').indexOf('plan '));
@@ -3045,6 +3045,7 @@ ${fakeTerraformOutputs({
     fallback: '["192.0.2.10","192.0.2.11"]',
     json: true,
   },
+  os_packages_epoch: { env: 'AIDLC_FAKE_OS_EPOCH', fallback: '' },
 })}
 esac
 `,
@@ -3335,6 +3336,28 @@ test('installer summary starts with the application URL', () => {
   const status = run('bash', [installer, 'status'], { env });
   assert.equal(status.status, 0, status.stderr);
   assert.equal(status.stdout.split('\n')[0], 'URL:         https://example.invalid');
+});
+
+test('installer summary repeats the deployed OS package epoch, with the refresh command when it is old', () => {
+  // deploy-terraform.sh notes an old epoch before the plan, where it scrolls away.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-summary-os-')),
+    createReleaseRepository(),
+  );
+  const old = run('bash', [installer, 'install', '--version', '2.0.0'], {
+    env: { ...env, AIDLC_FAKE_OS_EPOCH: '2026-W01' },
+  });
+  assert.equal(old.status, 0, old.stderr);
+  assert.match(
+    old.stdout,
+    /^  OS packages: +last refreshed 2026-W01; refresh with update --refresh-os-packages$/m,
+  );
+
+  const current = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], {
+    env: { ...env, AIDLC_FAKE_OS_EPOCH: '2999-W01' },
+  });
+  assert.equal(current.status, 0, current.stderr);
+  assert.match(current.stdout, /^  OS packages: +last refreshed 2999-W01$/m);
 });
 
 test('installer summary and status list the NAT egress addresses Lambdas use', () => {
@@ -4163,6 +4186,12 @@ test('installer deploys an unchanged release again only with --reapply', () => {
     '[6/6] Frontend',
   ]);
   assert.match(reapplied.stdout, /^  Duration: +\d+m\d{2}s \(the phases above, /m);
+  assert.match(
+    reapplied.stdout,
+    /^  Phase times: +checkout \d+s, state backup \d+s, plan \d+s, apply \d+s, administrator \d+s, frontend \d+s$/m,
+  );
+  // No deployed epoch, no OS packages line.
+  assert.doesNotMatch(reapplied.stdout, /OS packages:/);
   assert.equal(reapplied.stdout.includes('\u001b['), false);
 
   // FORCE_COLOR keeps colour in a pipe (tee): the header prefix, the summary

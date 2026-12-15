@@ -130,21 +130,22 @@ if [[ -n "$BUILD_CACHE" ]]; then
     if [[ -z "$BUILD_KEY" ]]; then
         BUILD_REASON="the checkout has local changes or is not a Git checkout"
     elif [[ ! -f "$BUILD_CACHE/build/key" || ! -d "$BUILD_CACHE/build/dist" ]]; then
-        BUILD_REASON="no previous build in $BUILD_CACHE"
+        BUILD_REASON="no previous build"
     elif [[ "$(cat "$BUILD_CACHE/build/key")" != "$BUILD_KEY" ]]; then
         BUILD_REASON="the frontend sources or settings changed"
     fi
 fi
 if [[ -n "$BUILD_KEY" && -z "$BUILD_REASON" ]]; then
-    echo "Frontend sources and settings unchanged; reusing the build in $BUILD_CACHE"
+    # The cache path is long and names the home folder; setup.md says where it is.
+    echo "Frontend sources and settings unchanged; reusing the previous build"
     rm -rf dist
     cp -R "$BUILD_CACHE/build/dist" dist
 else
     echo "Building frontend${BUILD_REASON:+ ($BUILD_REASON)}..."
-    npm ci --ignore-scripts
+    npm ci --ignore-scripts --no-fund
     npm run build
     if [[ -n "$BUILD_KEY" ]] && ! save_frontend_build "$BUILD_CACHE" "$BUILD_KEY"; then
-        echo "Warning: could not save the frontend build in $BUILD_CACHE; the next deployment builds again"
+        echo "Warning: could not save the frontend build; the next deployment builds again"
     fi
 fi
 

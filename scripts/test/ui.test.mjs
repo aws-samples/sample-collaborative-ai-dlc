@@ -51,6 +51,19 @@ test('a failed step stops the heartbeat with the script, without holding its pip
   assert.ok(result.seconds < 3, `took ${result.seconds}s`);
 });
 
+test('a failed script with its own EXIT trap releases its pipes within a second or two', () => {
+  // The heartbeat installs no trap of its own then; the ticker must notice
+  // on its own that the script is gone, not at its next print.
+  const result = bash(
+    'trap "echo cleaned up" EXIT\nui_heartbeat_start "applying"\nfalse\necho not reached',
+    { AIDLC_HEARTBEAT_SECONDS: '6' },
+  );
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, 'cleaned up\n');
+  assert.equal(result.stderr, '');
+  assert.ok(result.seconds < 2.5, `took ${result.seconds}s`);
+});
+
 // ui_color_decide in a pipe (spawnSync), with only the given variables set.
 const decided = (env) => {
   const clean = { ...process.env };

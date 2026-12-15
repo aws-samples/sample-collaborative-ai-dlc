@@ -55,17 +55,20 @@ ui_heartbeat_start() {
     ui_heartbeat_stop
     [[ "$interval" != 0 ]] || return 0
     # A script that exits on a failed step stops the ticker in its EXIT
-    # trap. A script with its own EXIT trap keeps it: the ticker then ends
-    # at its next tick, once it sees the script is gone.
+    # trap. A script with its own EXIT trap keeps it, and a SIGTERM to the
+    # script alone runs no EXIT trap: the ticker then sees within a second
+    # that the script is gone, so it holds a tee'd stderr open no longer.
     [[ -n "$(trap -p EXIT)" ]] || trap ui_heartbeat_stop EXIT
     # Only the printf keeps stderr: a sleep left behind by the kill in
     # ui_heartbeat_stop must not hold the caller's pipes open.
     (
         elapsed=0
-        while sleep "$interval" </dev/null >/dev/null 2>&1; do
+        while sleep 1 </dev/null >/dev/null 2>&1; do
             kill -0 "$parent" 2>/dev/null || exit 0
-            elapsed=$((elapsed + interval))
-            printf '  ... still %s (%ds)\n' "$label" "$elapsed" >&2
+            elapsed=$((elapsed + 1))
+            if ((elapsed % interval == 0)); then
+                printf '  ... still %s (%ds)\n' "$label" "$elapsed" >&2
+            fi
         done
     ) </dev/null >/dev/null &
     UI_HEARTBEAT_PID=$!

@@ -1208,6 +1208,7 @@ ui_phase() {
 PHASES=()
 PHASE_INDEX=0
 PHASE_SECONDS=""
+PHASE_TIMES=()
 
 announce_phases() {
     local list
@@ -1233,7 +1234,24 @@ timed_phase() {
     "$@"
     elapsed=$((SECONDS - start))
     PHASE_SECONDS=$((${PHASE_SECONDS:-0} + elapsed))
+    PHASE_TIMES+=("$name $(short_duration "$elapsed")")
     printf 'Phase %s took %dm%02ds.\n' "$name" $((elapsed / 60)) $((elapsed % 60))
+}
+
+# 42 -> 42s, 238 -> 3m58s.
+short_duration() {
+    if [[ "$1" -lt 60 ]]; then
+        printf '%ds' "$1"
+    else
+        printf '%dm%02ds' $(($1 / 60)) $(($1 % 60))
+    fi
+}
+
+# The time of each finished phase, for the summary: "checkout 3s, plan 3m58s".
+phase_times() {
+    local list
+    list="$(printf ', %s' "${PHASE_TIMES[@]}")"
+    printf '%s' "${list:2}"
 }
 
 deploy_v2_phase() {
@@ -1456,8 +1474,21 @@ nat_egress_ips() {
     '
 }
 
+# The deployed OS package epoch, with the refresh command when it is older
+# than this week. deploy-terraform.sh notes it before the plan, where it
+# scrolls away; the summary repeats it.
+os_packages_summary() {
+    local checkout="$1" epoch
+    epoch="$(terraform_output "$checkout" os_packages_epoch 2>/dev/null || true)"
+    [[ -n "$epoch" ]] || return 0
+    printf 'last refreshed %s' "$epoch"
+    if [[ "$epoch" =~ ^[0-9]{4}-W[0-9]{2}$ && "$epoch" < "$(date -u +%G-W%V)" ]]; then
+        printf '; refresh with update --refresh-os-packages'
+    fi
+}
+
 print_managed_summary() {
-    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips=""
+    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips="" os_packages=""
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
         load_terraform_outputs "$checkout"
         mask_terraform_outputs_in_ci
@@ -1467,6 +1498,7 @@ print_managed_summary() {
             saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
             saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
             nat_ips="$(nat_egress_ips "$checkout")"
+            os_packages="$(os_packages_summary "$checkout")"
         fi
     fi
 
@@ -1499,9 +1531,11 @@ print_managed_summary() {
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
     [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
+    [[ -n "$os_packages" ]] && printf '  OS packages:     %s\n' "$os_packages"
     if [[ -n "$PHASE_SECONDS" ]]; then
         printf '  Duration:        %dm%02ds (the phases above, without the confirmation prompt)\n' \
             $((PHASE_SECONDS / 60)) $((PHASE_SECONDS % 60))
+        printf '  Phase times:     %s\n' "$(ui_style 2 "$(phase_times)")"
     fi
     printf '  Status:          bash %q status\n' "$SCRIPT_DIR/install.sh"
 }

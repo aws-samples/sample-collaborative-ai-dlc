@@ -131,7 +131,9 @@ report_os_packages_epoch() {
         value="$TF_VAR_os_packages_epoch"
         source="TF_VAR_os_packages_epoch"
     fi
-    echo "OS package epoch: ${value:-none} ($source)"
+    # The file name is enough to tell the sources apart; the full path is long
+    # and names the operator's home folder.
+    echo "OS package epoch: ${value:-none} (${source##*/})"
 
     current_week="$(date -u +%G-W%V)"
     if [[ "$source" != "--var" && "$value" =~ ^[0-9]{4}-W[0-9]{2}$ && "$value" < "$current_week" ]]; then
@@ -453,7 +455,7 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
 
     if [[ "${AIDLC_SKIP_NPM_CI:-0}" != "1" ]]; then
         echo "Installing root npm dependencies..."
-        (cd "$SCRIPT_DIR/.." && npm ci --ignore-scripts)
+        (cd "$SCRIPT_DIR/.." && npm ci --ignore-scripts --no-fund)
     fi
 
     cd "$TF_DIR"
@@ -511,7 +513,11 @@ echo "Applying changes..."
 ui_heartbeat_start "applying"
 terraform apply ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} "$PLAN_FILE" | tf_hide_apply_outputs
 ui_heartbeat_stop
-printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
+# A managed install prints its own summary and has the status command; its
+# checkout path changes with every update, so the hint would mislead there.
+if [[ "${AIDLC_MANAGED_INSTALL:-0}" != "1" ]]; then
+    printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
+fi
 tf_outputs_load -chdir="$TF_DIR"
 tf_mask_outputs_in_ci
 deploy_phase "After apply"
