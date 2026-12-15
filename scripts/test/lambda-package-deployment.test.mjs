@@ -354,6 +354,16 @@ test('under the installer the deployment prints no phase headers of its own', (t
   assert.doesNotMatch(result.stdout, /^\[\d\/\d\] /m);
 });
 
+test('the deployment names the silent steps before it runs them', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^Checking the plan for deletions and active executions\.\.\.$/m);
+  assert.match(
+    result.stdout,
+    /^Checking that AWS runs the code this deployment built\.\.\.\n {2}Reading the applied state\.\.\.$/m,
+  );
+});
+
 test('the deployment prints the init module list as one count', (t) => {
   const result = deploy(deploymentFixture(t));
   assert.equal(result.status, 0, result.stderr);

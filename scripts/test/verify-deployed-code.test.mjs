@@ -251,6 +251,23 @@ test('deployment check passes when AWS runs exactly what this run built', (t) =>
   assert.deepEqual(operations(), readOnlyOperations);
 });
 
+test('deployment check reports its progress on stderr and keeps stdout to the result', (t) => {
+  const { verify } = deployment(t);
+
+  const result = verify(appliedState(), matchingAws());
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stderr.trim().split('\n'), [
+    'Checking 2 Lambda functions, 1 aliases, 2 pushed images, the AgentCore runtime and the Yjs service...',
+    '  Lambda functions: 2 of 2 checked',
+    '  Lambda aliases: 1 of 1 checked',
+    '  Pushed images: 2 of 2 checked',
+    '  AgentCore runtime: checked',
+    '  Yjs ECS service: checked',
+  ]);
+  assert.equal(result.stdout.trim().split('\n').length, 1);
+});
+
 test('deployment check fails when AWS runs other code than Terraform deployed', (t) => {
   const { verify } = deployment(t);
   const responses = matchingAws();

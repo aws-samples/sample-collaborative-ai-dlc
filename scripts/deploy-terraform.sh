@@ -152,7 +152,11 @@ report_os_packages_epoch() {
 inspect_plan() {
     local plan_file="$1"
     local plan_json="${plan_file}.json"
+    echo "Checking the plan for deletions and active executions..."
+    # Reading a plan of 2,000 resources takes several seconds.
+    ui_heartbeat_start "checking the plan"
     terraform show -json "$plan_file" > "$plan_json"
+    ui_heartbeat_stop
     node "$SCRIPT_DIR/inspect-terraform-plan.mjs" "$plan_json"
     node "$SCRIPT_DIR/check-active-executions.mjs" "$plan_json"
     rm -f "$plan_json"
@@ -312,6 +316,8 @@ verify_deployed_code() {
     fi
     echo "Checking that AWS runs the code this deployment built..."
     region="$(tf_output_value aws_region)"
+    # terraform show reads the whole state first and prints nothing.
+    echo "  Reading the applied state..."
     if ! terraform show -json | AWS_REGION="$region" node "$SCRIPT_DIR/verify-deployed-code.mjs"; then
         echo "Error: Terraform applied the plan, but AWS does not run what this deployment built." >&2
         echo "The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run." >&2
@@ -495,7 +501,11 @@ stop_retired_agent_tasks "$TFVARS_FILE"
 
 echo "Applying changes..."
 # pipefail (set above) keeps Terraform's exit code for the pipeline.
+# An apply without changes prints nothing until it ends; with changes,
+# Terraform's own "Still creating..." lines come in between.
+ui_heartbeat_start "applying"
 terraform apply "$PLAN_FILE" | tf_hide_apply_outputs
+ui_heartbeat_stop
 printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
 tf_outputs_load -chdir="$TF_DIR"
 tf_mask_outputs_in_ci
@@ -526,6 +536,7 @@ else
     # back to the profile default. Disable AWS CLI retries because Lambda Invoke
     # is not idempotent, and let the Lambda's 300-second timeout bound the job.
     SEED_RESULT_FILE="$(mktemp "${TMPDIR:-/tmp}/aidlc-seed.XXXXXX")"
+    ui_heartbeat_start "applying the default workflow and building blocks"
     SEED_FUNCTION_ERROR="$(
         AWS_MAX_ATTEMPTS=1 aws lambda invoke \
             --function-name "$(tf_output seed_blocks_lambda_name)" \
@@ -537,6 +548,7 @@ else
             --query FunctionError \
             --output text
     )"
+    ui_heartbeat_stop
     if [[ -n "$SEED_FUNCTION_ERROR" && "$SEED_FUNCTION_ERROR" != "None" ]]; then
         echo "Error: baseline seed Lambda failed ($SEED_FUNCTION_ERROR):" >&2
         cat "$SEED_RESULT_FILE" >&2

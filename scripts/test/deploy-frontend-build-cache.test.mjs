@@ -41,6 +41,7 @@ const fixture = (t) => {
     join(source, 'scripts/lib/terraform-outputs.sh'),
     readFileSync(join(root, 'scripts/lib/terraform-outputs.sh')),
   );
+  write(join(source, 'scripts/lib/ui.sh'), readFileSync(join(root, 'scripts/lib/ui.sh')));
   write(
     join(source, 'scripts/generate-env.sh'),
     '#!/usr/bin/env bash\nprintf \'VITE_API_BASE_URL="%s"\\n\' "$FAKE_API_URL" > "$(dirname "$0")/../frontend/.env"\n',

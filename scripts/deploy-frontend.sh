@@ -34,6 +34,8 @@ echo "Deploying frontend for environment: $ENVIRONMENT"
 # Get S3 bucket name from Terraform output
 # shellcheck source=lib/terraform-outputs.sh
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
 cd "$TF_DIR"
 tf_outputs_load
 tf_mask_outputs_in_ci
@@ -149,6 +151,8 @@ fi
 # Upload to S3. The bucket name and the invalidation ID stay out of the
 # output, which public CI logs carry: they identify the deployment.
 echo "Uploading the frontend..."
+# --only-show-errors leaves the sync silent, for a minute on a first upload.
+ui_heartbeat_start "uploading"
 # Publish hashed chunks before the entry point, and retain previous chunks for
 # already-open tabs. Deleting them during deployment breaks lazy imports in
 # editors that loaded the previous entry point. Chunk names carry a hash of
@@ -158,6 +162,7 @@ echo "Uploading the frontend..."
 aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --size-only --only-show-errors
 echo "Uploaded hashed assets."
 aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache" --only-show-errors
+ui_heartbeat_stop
 echo "Uploaded the entry point and static files."
 
 # Invalidate CloudFront cache if distribution exists
