@@ -176,7 +176,7 @@ export const defineNotificationChannel = (definition) => {
     }
     // Both the API and the generic space form use this provider-owned rule.
     try {
-      new RegExp(spaceDestination.pattern);
+      void new RegExp(spaceDestination.pattern);
     } catch (cause) {
       throw new TypeError(`Notification channel ${id}: invalid space destination pattern`, {
         cause,
