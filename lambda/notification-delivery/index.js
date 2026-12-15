@@ -59,7 +59,6 @@ import { createVapidPrivateKeyStore } from '../shared/notification-vapid.js';
 import { sendToPersonalChannel } from '../shared/ws-fanout.js';
 import { createWebPushSender } from './web-push.js';
 import { createSlackSender } from './slack.js';
-import { createSlackAttempts } from './slack-attempts.js';
 import { createSlackStore } from '../shared/slack/store.js';
 import { createSlackClient } from '../shared/slack/client.js';
 import { membershipStore } from '../shared/space-membership.js';
@@ -96,10 +95,8 @@ const defaultChannelsOf = (recipient) => settings().getDeliveryChannels(recipien
 const defaultSpaceChannelsOf = async (recipient) =>
   (await settings().getSpaceDeliveryDestinations(recipient)).map(({ channel }) => channel);
 let sharedStore;
-const defaultStoredOf = (key) => {
-  sharedStore ??= createNotificationStore({ ddb: ddb() });
-  return sharedStore.getNotification(key);
-};
+const notifications = () => (sharedStore ??= createNotificationStore({ ddb: ddb() }));
+const defaultStoredOf = (key) => notifications().getNotification(key);
 let sharedWebPush;
 const sendWebPush = (notification) => {
   sharedWebPush ??= createWebPushSender({
@@ -125,7 +122,7 @@ const sendSlack = (notification) => {
       tokenSecretId: process.env.SLACK_TOKEN_SECRET_ARN,
     }),
     client: createSlackClient(),
-    attempts: createSlackAttempts({ ddb: ddb(), tableName: process.env.NOTIFICATION_STORE_TABLE }),
+    notifications: notifications(),
     platformUrl: process.env.PLATFORM_URL,
     logger,
   });

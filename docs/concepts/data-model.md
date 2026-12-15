@@ -717,18 +717,19 @@ counts and marks read, the delivery of notifications to channels reads the
 record it is about to send and records its outcomes, and the removal of a
 member from a space deletes the records that member has of the space.
 
-| Operation                                                                        | Requests                                                                                     | For        |
-| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
-| `createNotification(request)`                                                    | one conditional write; a replay adds one read                                                | writer     |
-| `putLatestNotification(request)`                                                 | one conditional write; a refused one adds one read                                           | writer     |
-| `replaceNotificationDisplay(replacement)`                                        | one conditional write                                                                        | writer     |
-| `getNotification({ recipientKey, notificationId })`                              | one read                                                                                     | all        |
-| `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                                                                 | service    |
-| `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                                                          | service    |
-| `markNotificationRead({ recipientKey, notificationId, occurrenceId })`           | one conditional write; a refused one adds one read                                           | service    |
-| `markAllNotificationsRead({ recipientKey })`                                     | one query on `unread-by-created-at` per page, one conditional write per unread one           | service    |
-| `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })` | one conditional write                                                                        | delivery   |
-| `deleteProjectNotifications({ recipientKey, projectId })`                        | one query per 100 records of the recipient; one conditional delete per record of the project | membership |
+| Operation                                                                                            | Requests                                                                                     | For        |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
+| `createNotification(request)`                                                                        | one conditional write; a replay adds one read                                                | writer     |
+| `putLatestNotification(request)`                                                                     | one conditional write; a refused one adds one read                                           | writer     |
+| `replaceNotificationDisplay(replacement)`                                                            | one conditional write                                                                        | writer     |
+| `getNotification({ recipientKey, notificationId })`                                                  | one read                                                                                     | all        |
+| `listNotifications({ recipientKey, pageSize, cursor })`                                              | one query on `by-created-at`                                                                 | service    |
+| `countUnreadNotifications({ recipientKey })`                                                         | one query on `unread-by-created-at`                                                          | service    |
+| `markNotificationRead({ recipientKey, notificationId, occurrenceId })`                               | one conditional write; a refused one adds one read                                           | service    |
+| `markAllNotificationsRead({ recipientKey })`                                                         | one query on `unread-by-created-at` per page, one conditional write per unread one           | service    |
+| `claimNotificationDelivery({ recipientKey, notificationId, channel, expectedOccurrence })`           | one conditional write                                                                        | delivery   |
+| `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome, expectedOccurrence })` | one conditional write                                                                        | delivery   |
+| `deleteProjectNotifications({ recipientKey, projectId })`                                            | one query per 100 records of the recipient; one conditional delete per record of the project | membership |
 
 Nothing scans, and only `deleteProjectNotifications` deletes. Every read is
 strongly consistent, so a listing or a count that follows a write shows it.
@@ -940,6 +941,16 @@ delivery = {
 - A repeated delivery update of one channel keeps the last outcome only; the
   entries of other channels and `readAt` are kept. A failed attempt leaves the
   notification stored, retrievable, listed and unread.
+- Optional `expectedOccurrence` holds the `createdAt` and `occurrenceId` the
+  sender read. The write returns `null` if that occurrence has been replaced,
+  deleted or expired.
+
+`claimNotificationDelivery({ recipientKey, notificationId, channel, expectedOccurrence })`
+requires that occurrence and reserves its first attempt on the channel by
+writing `failed`. It returns the current record, or `null` if already attempted
+or no longer current. A confirmed send uses `recordNotificationDelivery` with
+the same occurrence and `sent`; an uncertain send stays failed to prevent a
+duplicate post.
 
 ### Recipient keys
 

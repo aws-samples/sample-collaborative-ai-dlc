@@ -15,7 +15,6 @@ import {
 import { createSlackStore } from '../../shared/slack/store.js';
 import { createSlackClient, changed } from '../../shared/slack/client.js';
 import { createSlackSender } from '../slack.js';
-import { createSlackAttempts } from '../slack-attempts.js';
 import { createNotificationDeliveryHandler } from '../index.js';
 import {
   cleanup,
@@ -114,7 +113,6 @@ beforeEach(async () => {
   );
   const logger = { warn: vi.fn(), error: vi.fn() };
   const pause = vi.fn(async () => {});
-  const attempts = createSlackAttempts({ ddb, tableName, clock });
   const sender = createSlackSender({
     ddb,
     settingsTableName,
@@ -122,7 +120,7 @@ beforeEach(async () => {
     memberships,
     store,
     client: createSlackClient({ fetchImpl }),
-    attempts,
+    notifications,
     platformUrl: 'https://platform.example.com',
     logger,
     clock,
@@ -203,7 +201,6 @@ beforeEach(async () => {
     sender,
     record,
     dispatch,
-    attempts,
     pause,
     ingest,
   };
@@ -336,15 +333,18 @@ describe('Slack delivery through the notification pipeline', () => {
 
   it('uses a redaction committed between loading the record and reserving the post', async () => {
     const item = await world.record();
-    const claim = world.attempts.claim;
-    vi.spyOn(world.attempts, 'claim').mockImplementationOnce(async (record) => {
-      await world.notifications.replaceNotificationDisplay({
-        recipientKey: record.recipientKey,
-        sourceEventId: record.sourceEventId,
-        display: { authorName: 'Ada' },
-      });
-      return claim(record);
-    });
+    const claim = world.notifications.claimNotificationDelivery;
+    vi.spyOn(world.notifications, 'claimNotificationDelivery').mockImplementationOnce(
+      async (delivery) => {
+        const record = delivery.expectedOccurrence;
+        await world.notifications.replaceNotificationDisplay({
+          recipientKey: record.recipientKey,
+          sourceEventId: record.sourceEventId,
+          display: { authorName: 'Ada' },
+        });
+        return claim(delivery);
+      },
+    );
     await world.dispatch(item);
     expect(posted()[0].get('text')).not.toContain('do not ping');
   });
@@ -560,7 +560,8 @@ describe('Slack delivery through the notification pipeline', () => {
 
   it('fences outcomes and claims against a newer reply occurrence', async () => {
     const first = await world.record('discussion.reply');
-    expect(await world.attempts.claim(first)).not.toBeNull();
+    const delivery = { ...first, channel: 'slack', expectedOccurrence: first };
+    expect(await world.notifications.claimNotificationDelivery(delivery)).not.toBeNull();
     const second = await world.notifications.putLatestNotification({
       recipientKey: first.recipientKey,
       sourceEventId: first.sourceEventId,
@@ -571,11 +572,21 @@ describe('Slack delivery through the notification pipeline', () => {
       occurredAt: NOW + 1,
       occurrenceId: 'reply2',
     });
-    expect(await world.attempts.sent(first)).toBeNull();
-    expect(await world.attempts.claim(first)).toBeNull();
+    expect(
+      await world.notifications.recordNotificationDelivery({
+        ...delivery,
+        outcome: { status: 'sent' },
+      }),
+    ).toBeNull();
+    expect(await world.notifications.claimNotificationDelivery(delivery)).toBeNull();
     const current = await world.notifications.getNotification(first);
     expect(current.occurrenceId).toBe('reply2');
-    expect(await world.attempts.claim(current)).not.toBeNull();
+    expect(
+      await world.notifications.claimNotificationDelivery({
+        ...delivery,
+        expectedOccurrence: current,
+      }),
+    ).not.toBeNull();
     expect(second).toBeTruthy();
   });
 });

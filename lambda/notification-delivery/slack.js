@@ -25,7 +25,7 @@ export const createSlackSender = ({
   memberships,
   store,
   client,
-  attempts,
+  notifications,
   platformUrl,
   logger,
   clock = Date.now,
@@ -171,7 +171,13 @@ export const createSlackSender = ({
         );
       };
       describe(record);
-      const claimed = await attempts.claim(record);
+      const delivery = {
+        recipientKey: record.recipientKey,
+        notificationId: record.notificationId,
+        channel: 'slack',
+        expectedOccurrence: record,
+      };
+      const claimed = await notifications.claimNotificationDelivery(delivery);
       if (!claimed) return;
       try {
         const message = { channel: destination, ...describe(claimed) };
@@ -183,7 +189,10 @@ export const createSlackSender = ({
           await pause(error.retryAfterMs);
           await client.postMessage(resolved.token, message);
         }
-        await attempts.sent(claimed);
+        await notifications.recordNotificationDelivery({
+          ...delivery,
+          outcome: { status: 'sent' },
+        });
       } catch (error) {
         // No notification text, destination, token, or Slack response is logged.
         logger.warn('Slack notification was not confirmed', {
