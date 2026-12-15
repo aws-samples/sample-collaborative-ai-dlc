@@ -519,6 +519,35 @@ describe('EnvironmentsTab', () => {
     expect(screen.getByText('1200 / 2048 MiB')).toBeInTheDocument();
   });
 
+  it('lets another published version replace an automatically included dependency', async () => {
+    const user = userEvent.setup();
+    const java25 = {
+      ...javaVersion,
+      versionId: 'tv-java-25',
+      definition: { ...javaVersion.definition, version: '25.0.1' },
+    };
+    listTools.mockResolvedValue([{ ...javaTool, versions: [javaVersion, java25] }, mavenTool]);
+
+    render(<EnvironmentsTab />);
+    await screen.findByText('Environment details');
+    await user.click(screen.getByRole('button', { name: 'New environment' }));
+    await user.click(screen.getByRole('button', { name: 'Add Apache Maven' }));
+
+    // Java 21 is the recommended version Maven brings along; 25 is selectable.
+    await user.click(await screen.findByRole('combobox', { name: 'Java JDK version' }));
+    await user.click(await screen.findByRole('option', { name: /25\.0\.1/ }));
+    await user.type(screen.getByLabelText('Name'), 'Java 25 with Maven');
+    await user.click(screen.getByRole('button', { name: 'Create draft' }));
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        recipe: expect.objectContaining({
+          toolVersionIds: [mavenVersion.versionId, java25.versionId],
+        }),
+      }),
+    );
+  });
+
   it.each([
     [0, ''],
     [null, ''],

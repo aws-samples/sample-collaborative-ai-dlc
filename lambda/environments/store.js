@@ -553,7 +553,17 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     return changed;
   };
 
-  const markToolUpdatesAvailable = async (toolId, recommendedVersionId, architecture = 'arm64') => {
+  // A recommendation replaces the family's previous one. The environments on
+  // the replaced version are told to move, and a notice that is still open for
+  // the tool follows the recommendation. An environment that selected another
+  // published version, such as a second major line, is not behind and gets no
+  // notice.
+  const markToolUpdatesAvailable = async ({
+    toolId,
+    replacedVersionId = null,
+    recommendedVersionId,
+    architecture = 'arm64',
+  }) => {
     const environments = await listEnvironments();
     const changed = [];
     for (const environment of environments) {
@@ -568,6 +578,8 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       // A recommendation only applies to environments of the same
       // architecture; the other architecture has its own slot.
       if ((selected.architecture === 'x86_64' ? 'x86_64' : 'arm64') !== architecture) continue;
+      const noticeOpen = (environment.toolUpdates ?? []).some((update) => update.toolId === toolId);
+      if (selected.versionId !== replacedVersionId && !noticeOpen) continue;
       const toolUpdates = [
         ...(environment.toolUpdates ?? []).filter((update) => update.toolId !== toolId),
         {

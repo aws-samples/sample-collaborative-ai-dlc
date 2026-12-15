@@ -1,7 +1,8 @@
 // markToolUpdatesAvailable against the REAL store on DynamoDB Local. A tool
-// recommendation is per architecture: an arm64 recommendation must flag only
-// arm64 environments and an x86_64 recommendation only x86_64 environments,
-// even when both resolve the same tool family.
+// recommendation replaces the family's previous one for one architecture: it
+// flags the environments on the replaced version, moves a notice that is
+// still open, and leaves every other environment alone, including one of the
+// other architecture and one that selected another version of the family.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   CreateTableCommand,
@@ -89,10 +90,10 @@ const publishedEnvironment = async ({ environmentId, architecture, versionId }) 
   });
 };
 
-const flags = async () =>
+const flags = async (ids = ['arm-java', 'x86-java']) =>
   Object.fromEntries(
     await Promise.all(
-      ['arm-java', 'x86-java'].map(async (id) => {
+      ids.map(async (id) => {
         const environment = await store.getEnvironment(id);
         return [
           id,
@@ -161,7 +162,12 @@ beforeEach(async () => {
 
 describe('markToolUpdatesAvailable per architecture (real store)', () => {
   it('an x86_64 recommendation flags only the x86_64 environment', async () => {
-    const changed = await store.markToolUpdatesAvailable('java', 'tv-java-x86-new', 'x86_64');
+    const changed = await store.markToolUpdatesAvailable({
+      toolId: 'java',
+      replacedVersionId: 'tv-java-x86-old',
+      recommendedVersionId: 'tv-java-x86-new',
+      architecture: 'x86_64',
+    });
 
     expect(changed.map((environment) => environment.environmentId)).toEqual(['x86-java']);
     expect(await flags()).toEqual({
@@ -181,7 +187,12 @@ describe('markToolUpdatesAvailable per architecture (real store)', () => {
   });
 
   it('an arm64 recommendation flags only the arm64 environment', async () => {
-    const changed = await store.markToolUpdatesAvailable('java', 'tv-java-arm-new', 'arm64');
+    const changed = await store.markToolUpdatesAvailable({
+      toolId: 'java',
+      replacedVersionId: 'tv-java-arm-old',
+      recommendedVersionId: 'tv-java-arm-new',
+      architecture: 'arm64',
+    });
 
     expect(changed.map((environment) => environment.environmentId)).toEqual(['arm-java']);
     expect(await flags()).toEqual({
@@ -200,11 +211,75 @@ describe('markToolUpdatesAvailable per architecture (real store)', () => {
     });
   });
 
-  it('the two-argument call behaves as arm64', async () => {
-    const changed = await store.markToolUpdatesAvailable('java', 'tv-java-arm-new');
+  it('a call without an architecture behaves as arm64', async () => {
+    const changed = await store.markToolUpdatesAvailable({
+      toolId: 'java',
+      replacedVersionId: 'tv-java-arm-old',
+      recommendedVersionId: 'tv-java-arm-new',
+    });
 
     expect(changed.map((environment) => environment.environmentId)).toEqual(['arm-java']);
     expect((await flags())['x86-java']).toEqual(UNCHANGED);
     expect((await flags())['arm-java'].updateAvailable).toBe(true);
+  });
+});
+
+describe('markToolUpdatesAvailable follows the replaced version (real store)', () => {
+  it('leaves an environment that selected another version of the family alone', async () => {
+    await publishedEnvironment({
+      environmentId: 'arm-java-25',
+      architecture: 'arm64',
+      versionId: 'tv-java-arm-25',
+    });
+
+    const changed = await store.markToolUpdatesAvailable({
+      toolId: 'java',
+      replacedVersionId: 'tv-java-arm-old',
+      recommendedVersionId: 'tv-java-arm-new',
+      architecture: 'arm64',
+    });
+
+    expect(changed.map((environment) => environment.environmentId)).toEqual(['arm-java']);
+    expect(await flags(['arm-java-25'])).toEqual({ 'arm-java-25': UNCHANGED });
+  });
+
+  it('moves an open notice to the next recommendation of its architecture', async () => {
+    await store.markToolUpdatesAvailable({
+      toolId: 'java',
+      replacedVersionId: 'tv-java-x86-old',
+      recommendedVersionId: 'tv-java-x86-new',
+      architecture: 'x86_64',
+    });
+    await store.markToolUpdatesAvailable({
+      toolId: 'java',
+      replacedVersionId: 'tv-java-arm-old',
+      recommendedVersionId: 'tv-java-arm-new',
+      architecture: 'arm64',
+    });
+
+    // Both environments still run the old version; only x86_64 moves on.
+    const changed = await store.markToolUpdatesAvailable({
+      toolId: 'java',
+      replacedVersionId: 'tv-java-x86-new',
+      recommendedVersionId: 'tv-java-x86-newer',
+      architecture: 'x86_64',
+    });
+
+    expect(changed.map((environment) => environment.environmentId)).toEqual(['x86-java']);
+    const { 'arm-java': arm, 'x86-java': x86 } = await flags();
+    expect(arm.toolUpdates).toEqual([
+      {
+        toolId: 'java',
+        currentVersionId: 'tv-java-arm-old',
+        recommendedVersionId: 'tv-java-arm-new',
+      },
+    ]);
+    expect(x86.toolUpdates).toEqual([
+      {
+        toolId: 'java',
+        currentVersionId: 'tv-java-x86-old',
+        recommendedVersionId: 'tv-java-x86-newer',
+      },
+    ]);
   });
 });
