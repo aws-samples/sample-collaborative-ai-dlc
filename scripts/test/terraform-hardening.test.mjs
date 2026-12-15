@@ -554,11 +554,11 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
     /enable_public_egress\s+= contains\(\["public-egress", "all"\], var\.lambda_vpc_scope\)/,
   );
 
+  // The deployment summary prints the NAT addresses for every scope: with
+  // "required", source-control, trackers and the AgentCore runtime use them.
   const deploy = read('scripts/deploy-terraform.sh');
-  assert.match(
-    deploy,
-    /"\$lambda_vpc_scope" == "public-egress" \|\| "\$lambda_vpc_scope" == "all"/,
-  );
+  assert.match(deploy, /nat_ips="\$\(tf_output_value nat_egress_public_ips json /);
+  assert.doesNotMatch(deploy, /"\$lambda_vpc_scope" == "public-egress"/);
 });
 
 test('every Lambda module log group expires its events', () => {

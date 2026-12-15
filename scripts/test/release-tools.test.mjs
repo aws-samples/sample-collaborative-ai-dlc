@@ -45,6 +45,7 @@ const run = (file, args, options = {}) =>
 
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 const terraformOutputsLib = join(root, 'scripts/lib/terraform-outputs.sh');
+const terraformFiltersLib = join(root, 'scripts/lib/terraform-filters.sh');
 
 // The case arm of a fake terraform that answers every `terraform output`
 // form as Terraform does: `-json` alone prints all outputs, each value under
@@ -672,6 +673,7 @@ test('frontend env generation requires a domain and uses application_url', () =>
   mkdirSync(join(config, 'environments'), { recursive: true });
   cpSync(generateEnv, script);
   cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
+  cpSync(terraformFiltersLib, join(fixture, 'scripts/lib/terraform-filters.sh'));
   writeFileSync(join(config, 'environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -733,6 +735,7 @@ test('frontend env generation stops as before when Terraform cannot read the sta
   }
   cpSync(generateEnv, join(fixture, 'scripts/generate-env.sh'));
   cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
+  cpSync(terraformFiltersLib, join(fixture, 'scripts/lib/terraform-filters.sh'));
   writeFileSync(join(fixture, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -760,6 +763,7 @@ test('frontend deployment refuses outputs from another environment before upload
   }
   cpSync(deployFrontend, join(fixture, 'scripts/deploy-frontend.sh'));
   cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
+  cpSync(terraformFiltersLib, join(fixture, 'scripts/lib/terraform-filters.sh'));
   writeFileSync(join(fixture, 'scripts/generate-env.sh'), '#!/usr/bin/env bash\nexit 0\n', {
     mode: 0o755,
   });
@@ -1263,6 +1267,15 @@ const standaloneDeployEnv = (dir, { customDomain = false } = {}) => {
     `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$AIDLC_TERRAFORM_LOG"
 case "$*" in
+  "apply "*)
+    # Progress, a warning and Terraform's coloured output list, as a real apply prints them.
+    printf 'module.api.aws_lambda_function.this: Modifications complete after 2s\\n'
+    printf 'Warning: Argument is deprecated\\n'
+    [[ -z "\${AIDLC_FAKE_APPLY_EXIT:-}" ]] || exit "$AIDLC_FAKE_APPLY_EXIT"
+    printf '\\033[0m\\033[1m\\033[32m\\nApply complete! Resources: 0 added, 1 changed, 0 destroyed.\\033[0m\\n'
+    printf '\\033[0m\\033[1m\\033[32m\\nOutputs:\\n\\n'
+    printf '\\033[0mmarker_arn = "arn:aws:iam::000000000000:role/marker"\\n'
+    ;;
   *"plan "*)
     for arg in "$@"; do
       [[ "$arg" == -out=* ]] && : > "\${arg#-out=}"
@@ -1281,6 +1294,7 @@ ${fakeTerraformOutputs({
   oidc_idp_callback_url: 'https://broker.example.invalid/oauth2/idpresponse',
   saml_acs_url: 'https://broker.example.invalid/saml2/idpresponse',
   saml_entity_id: 'urn:amazon:cognito:sp:eu-west-1_pool',
+  nat_egress_public_ips: { env: 'AIDLC_FAKE_NAT_IPS', fallback: '["192.0.2.20"]', json: true },
   aws_region: 'eu-west-1',
   v2_executions_table_name: 'auth-summary',
   environment: 'summary',
@@ -1401,6 +1415,37 @@ test('standalone deployment reads every output with one call after the apply', (
   assert.ok(commands.includes('initialize-inventory eu-west-1 auth-summary'));
   assert.ok(commands.includes('prepare-releases eu-west-1 seed-summary'));
   assert.match(deployed.stdout, /Application URL:\s+https:\/\/app\.example\.invalid/);
+});
+
+test('standalone deployment hides the output list Terraform prints after the apply', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-hidden-outputs-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.match(deployed.stdout, /^Apply complete! Resources: 0 added, 1 changed, 0 destroyed\./m);
+  assert.match(deployed.stdout, /^module\.api\.aws_lambda_function\.this: Modifications complete/m);
+  assert.match(deployed.stdout, /^Warning: Argument is deprecated$/m);
+  assert.doesNotMatch(deployed.stdout, /marker_arn|000000000000|^Outputs:/m);
+  // The filter resets the colour Terraform leaves open before the hint.
+  assert.match(
+    deployed.stdout.replaceAll('\u001b[0m', ''),
+    /^Terraform outputs are not printed; list them with: terraform -chdir=\S+\/terraform output$/m,
+  );
+  assert.match(deployed.stdout, /Infrastructure deployment complete/);
+});
+
+test('standalone deployment keeps the exit code of a failed apply behind the output filter', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-apply-fails-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_APPLY_EXIT: '1' },
+  });
+  assert.equal(deployed.status, 1);
+  assert.match(deployed.stdout, /Modifications complete/);
+  assert.doesNotMatch(deployed.stdout, /Terraform outputs are not printed|deployment complete/);
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /output -json|initialize-inventory/);
 });
 
 // Replaces the fake's answer to every `terraform output` form.
@@ -1780,6 +1825,7 @@ test('frontend environment generation preserves enterprise provider labels', () 
   cpSync(generateEnv, join(scripts, 'generate-env.sh'));
   mkdirSync(join(scripts, 'lib'));
   cpSync(terraformOutputsLib, join(scripts, 'lib/terraform-outputs.sh'));
+  cpSync(terraformFiltersLib, join(scripts, 'lib/terraform-filters.sh'));
   writeFileSync(join(config, 'summary.tfvars'), 'environment = "summary"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -1855,6 +1901,27 @@ test('standalone deployment summary stays quiet about DNS when Terraform manages
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.match(deployed.stdout, /Custom domain:\s+aidlc\.example\.com/);
   assert.doesNotMatch(deployed.stdout, /DNS is managed outside/);
+});
+
+test('standalone deployment summary lists the NAT egress addresses for the default VPC scope', () => {
+  // The apply no longer prints its output list, so the summary is where they show.
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-nat-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.match(deployed.stdout, /^ {2}NAT egress IPs: {2}\["192\.0\.2\.20"\]$/m);
+});
+
+test('standalone deployment summary has no NAT line for a deployment without NAT gateways', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-no-nat-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_NAT_IPS: '[]' },
+  });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.doesNotMatch(deployed.stdout, /NAT egress/);
 });
 
 test('standalone destroy supports custom local environments and backs up state', () => {

@@ -51,6 +51,7 @@ const deploymentFixture = (t) => {
     'scripts/deploy-frontend.sh',
     'scripts/generate-env.sh',
     'scripts/lib/terraform-outputs.sh',
+    'scripts/lib/terraform-filters.sh',
     'scripts/inspect-terraform-plan.mjs',
     'scripts/check-active-executions.mjs',
     'scripts/with-public-ecr-auth.mjs',
@@ -166,6 +167,8 @@ else if (command === 'plan') {
   assert.deepEqual(args.slice(1), [process.env.AIDLC_PLAN_FILE]);
   assert.equal(fs.readFileSync(args[1], 'utf8'), 'saved plan');
   fs.writeFileSync(${JSON.stringify(join(directory, 'applied'))}, 'applied');
+  // Terraform's coloured output list, which the deployment must not print.
+  process.stdout.write('\\x1b[0m\\x1b[1m\\x1b[32m\\nApply complete!\\x1b[0m\\n\\x1b[0m\\x1b[1m\\x1b[32m\\nOutputs:\\n\\n\\x1b[0mmarker_arn = "arn:aws:iam::000000000000:role/marker"\\n');
 } else process.exit(98);
 `,
   );
@@ -289,6 +292,25 @@ test('a managed install reads the outputs once per script', (t) => {
     events(fixture).filter((event) => event.startsWith('output ')),
     ['output -raw os_packages_epoch', 'output -json', 'output -json', 'output -json'],
   );
+});
+
+const assertOutputListHidden = (result) => {
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Apply complete!/);
+  // The filter resets the colour Terraform leaves open before the hint.
+  assert.match(
+    result.stdout.replaceAll('\u001b[0m', ''),
+    /^Terraform outputs are not printed; list them with: /m,
+  );
+  assert.doesNotMatch(result.stdout, /marker_arn|000000000000/);
+};
+
+test('the workflow prints the apply without its output list', (t) => {
+  assertOutputListHidden(deploy(deploymentFixture(t)));
+});
+
+test('a managed install prints the apply without its output list', (t) => {
+  assertOutputListHidden(deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1' }));
 });
 
 const tfvarsPath = (fixture) => join(fixture.directory, 'config/environments/prod.tfvars');

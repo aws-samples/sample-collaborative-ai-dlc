@@ -154,6 +154,8 @@ inspect_plan() {
 
 # shellcheck source=lib/terraform-outputs.sh
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
+# shellcheck source=lib/terraform-filters.sh
+source "$SCRIPT_DIR/lib/terraform-filters.sh"
 
 # Reads the outputs loaded after the apply.
 tf_output() {
@@ -181,14 +183,13 @@ warn_pinned_images() {
 }
 
 print_deployment_summary() {
-    local application_url region deployed_environment custom_domain aliases auth_mode providers lambda_vpc_scope nat_ips os_packages_epoch prebuilt
+    local application_url region deployed_environment custom_domain aliases auth_mode providers nat_ips os_packages_epoch prebuilt
     local oidc_callback saml_acs saml_entity_id
     application_url="$(tf_output application_url)"
     region="$(tf_output aws_region)"
     deployed_environment="$(tf_output environment)"
     custom_domain="$(tf_output custom_domain_enabled)"
     auth_mode="$(tf_output auth_mode)"
-    lambda_vpc_scope="$(tf_output lambda_vpc_scope)"
 
     echo ""
     echo "Infrastructure deployment complete"
@@ -233,10 +234,11 @@ print_deployment_summary() {
     [[ -n "$oidc_callback" ]] && printf '  OIDC callback:   %s\n' "$oidc_callback"
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
-    if [[ "$lambda_vpc_scope" == "public-egress" || "$lambda_vpc_scope" == "all" ]]; then
-        nat_ips="$(tf_output_value nat_egress_public_ips json 2>/dev/null || true)"
-        [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
-    fi
+    # The apply no longer prints the output list, so this is where operators
+    # find the addresses to allowlist, for every lambda_vpc_scope: with
+    # "required", source-control, trackers and the AgentCore runtime use them.
+    nat_ips="$(tf_output_value nat_egress_public_ips json 2>/dev/null || true)"
+    [[ -n "$nat_ips" && "$nat_ips" != "[]" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
     printf '  Next step:       %s/deploy-frontend.sh %s\n' "$SCRIPT_DIR" "$ENVIRONMENT"
 }
 
@@ -441,7 +443,9 @@ fi
 stop_retired_agent_tasks "$TFVARS_FILE"
 
 echo "Applying changes..."
-terraform apply "$PLAN_FILE"
+# pipefail (set above) keeps Terraform's exit code for the pipeline.
+terraform apply "$PLAN_FILE" | tf_hide_apply_outputs
+printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
 tf_outputs_load -chdir="$TF_DIR"
 verify_deployed_code
 
