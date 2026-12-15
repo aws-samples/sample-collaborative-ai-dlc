@@ -6,10 +6,16 @@
 // stored, and the in-app channel runs against the mocked connections table
 // and WebSocket API. So these tests cover which records are delivered, what
 // the open application receives, what a notification that changed before it
-// is sent does, and what a failure does.
+// is sent does, what a failure does, and that a record that is handed over
+// again is not sent twice on a channel.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  QueryCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import {
   ApiGatewayManagementApiClient,
   PostToConnectionCommand,
@@ -21,6 +27,7 @@ import {
   buildNotificationItem,
   personalRecipientKey,
 } from '../../shared/notification-store-record.js';
+import { sendToPersonalChannel } from '../../shared/ws-fanout.js';
 import { createNotificationDeliveryHandler } from '../index.js';
 
 const ddbMock = mockClient(DynamoDBDocumentClient);
@@ -74,6 +81,21 @@ let stored;
 const keyOf = ({ recipientKey, notificationId }) => `${recipientKey}|${notificationId}`;
 const store = (item) => stored.set(keyOf(item), item);
 
+// A delivery update as the store writes it: the outcome of one channel, on a
+// record that still shows the occurrence that was sent.
+const recordDelivery = async (input) => {
+  const item = stored.get(keyOf(input.Key));
+  const occurrenceId = input.ExpressionAttributeValues[':sent'];
+  if (!item || (occurrenceId !== undefined && item.occurrenceId !== occurrenceId)) {
+    throw Object.assign(new Error('refused'), { name: 'ConditionalCheckFailedException' });
+  }
+  const channel = input.ExpressionAttributeNames['#channel'];
+  const entry = input.ExpressionAttributeValues[':entry'];
+  const updated = { ...item, delivery: { ...item.delivery, [channel]: entry } };
+  store(updated);
+  return { Attributes: updated };
+};
+
 let sequence = 0;
 const streamRecord = (eventName, item) => {
   sequence += 1;
@@ -99,7 +121,7 @@ const framesTo = (connectionId) =>
     .map((call) => JSON.parse(call.args[0].input.Data));
 
 const setup = ({ channelsOf = async () => [IN_APP_CHANNEL], senders } = {}) => {
-  const logger = { error: vi.fn() };
+  const logger = { error: vi.fn(), warn: vi.fn() };
   const asked = [];
   const handle = createNotificationDeliveryHandler({
     channelsOf: async (recipient) => {
@@ -123,6 +145,7 @@ beforeEach(() => {
   ddbMock.reset();
   apiMock.reset();
   ddbMock.on(GetCommand).callsFake(async (input) => ({ Item: stored.get(keyOf(input.Key)) }));
+  ddbMock.on(UpdateCommand).callsFake(recordDelivery);
   ddbMock.on(QueryCommand).callsFake(async (input) => ({
     Items: connections.filter(
       (connection) => connection.documentId === input.ExpressionAttributeValues[':docId'],
@@ -361,6 +384,150 @@ describe('a notification that changed before it is sent', () => {
         }),
       },
     ]);
+  });
+});
+
+describe('a notification that is handed over again', () => {
+  // The first attempt cannot read the settings of Ada; the next one can.
+  const adaDownOnce = () => {
+    let failed = false;
+    return async ({ userId }) => {
+      if (userId === ADA && !failed) {
+        failed = true;
+        throw new Error('unavailable');
+      }
+      return [IN_APP_CHANNEL];
+    };
+  };
+
+  it('is not sent again when it was delivered after a record of the batch that failed', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    connect('grace-tab', `user:${GRACE}`);
+    const { handle } = setup({ channelsOf: adaDownOnce() });
+    const failed = streamRecord('INSERT', mentionItem(ADA));
+    const delivered = streamRecord('INSERT', mentionItem(GRACE));
+    await handle({ Records: [failed, delivered] });
+
+    // The stream is read again from the record that failed.
+    const answer = await handle({ Records: [failed, delivered] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(framesTo('ada-tab')).toHaveLength(1);
+    expect(framesTo('grace-tab')).toHaveLength(1);
+  });
+
+  it('is sent again only on the channel that failed', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    let pushAttempts = 0;
+    const { handle } = setup({
+      channelsOf: async () => [IN_APP_CHANNEL, 'push'],
+      senders: {
+        [IN_APP_CHANNEL]: ({ userId, record }) =>
+          sendToPersonalChannel(userId, { action: 'notification', notification: record }),
+        push: async () => {
+          pushAttempts += 1;
+          if (pushAttempts === 1) throw new Error('unavailable');
+        },
+      },
+    });
+    const record = streamRecord('INSERT', mentionItem(ADA));
+    await handle({ Records: [record] });
+
+    const answer = await handle({ Records: [record] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(framesTo('ada-tab')).toHaveLength(1);
+    expect(pushAttempts).toBe(2);
+  });
+
+  it('records no channel this function does not deliver', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const item = mentionItem(ADA);
+    const { handle } = setup({ channelsOf: async () => [IN_APP_CHANNEL, 'later'] });
+
+    const answer = await handle({ Records: [streamRecord('INSERT', item)] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(framesTo('ada-tab')).toHaveLength(1);
+    expect(Object.keys(stored.get(keyOf(item)).delivery)).toEqual([IN_APP_CHANNEL]);
+  });
+
+  it('is sent again on a channel whose last outcome is not sent', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const failed = { status: 'failed', updatedAt: NOW - 500 };
+    const { handle } = setup();
+
+    await handle({
+      Records: [
+        streamRecord('INSERT', mentionItem(ADA, { delivery: { [IN_APP_CHANNEL]: failed } })),
+      ],
+    });
+
+    expect(framesTo('ada-tab')).toHaveLength(1);
+  });
+
+  it('delivers a newer reply that replaced the record while the earlier one was being sent', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const newer = replyItem(ADA, { createdAt: NOW - 500, occurrenceId: 'm-3' });
+    let newerRecord;
+    const { handle } = setup({
+      senders: {
+        [IN_APP_CHANNEL]: async ({ userId, record }) => {
+          if (!newerRecord) newerRecord = streamRecord('MODIFY', newer);
+          await sendToPersonalChannel(userId, { action: 'notification', notification: record });
+        },
+      },
+    });
+    await handle({ Records: [streamRecord('INSERT', replyItem(ADA))] });
+
+    const answer = await handle({ Records: [newerRecord] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(framesTo('ada-tab').map((frame) => frame.notification.occurrenceId)).toEqual([
+      'm-2',
+      'm-3',
+    ]);
+  });
+
+  // The role of the function may write these attributes and no other
+  // (terraform/modules/api/lambda/notification-delivery.tf): a write that names
+  // another one is denied, and the notification would be sent again.
+  it('names only the attributes its role may write when it records a delivery', async () => {
+    const { handle } = setup();
+
+    await handle({ Records: [streamRecord('INSERT', replyItem(ADA))] });
+
+    const [{ args }] = ddbMock.commandCalls(UpdateCommand);
+    const { Key, ExpressionAttributeNames } = args[0].input;
+    expect(Object.keys(Key).toSorted()).toEqual(['notificationId', 'recipientKey']);
+    expect(ExpressionAttributeNames).toEqual({
+      '#expiresAt': 'expiresAt',
+      '#delivery': 'delivery',
+      '#channel': IN_APP_CHANNEL,
+      '#occurrenceId': 'occurrenceId',
+    });
+  });
+
+  it('counts as delivered when the delivery cannot be recorded, and logs no text', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    ddbMock.on(UpdateCommand).rejects(new Error(`cannot write ${SECRET_TEXT}`));
+    const { handle, logger } = setup();
+    const record = streamRecord('INSERT', mentionItem(ADA));
+
+    const answer = await handle({ Records: [record] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(framesTo('ada-tab')).toHaveLength(1);
+    expect(logger.warn).toHaveBeenCalledWith('Notification delivery not recorded', {
+      event: 'NotificationDeliveryNotRecorded',
+      sequenceNumber: record.dynamodb.SequenceNumber,
+      channel: IN_APP_CHANNEL,
+      errorName: 'NotificationStoreError',
+      errorCode: 'NOTIFICATION_STORE_STORAGE_FAILURE',
+      operation: 'recordDelivery',
+      causeName: 'Error',
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(SECRET_TEXT);
   });
 });
 
