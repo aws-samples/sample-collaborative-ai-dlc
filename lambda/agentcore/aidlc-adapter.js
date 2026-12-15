@@ -293,8 +293,15 @@ const STAGE_ROW = /^- \[(.)\] ([a-z0-9][a-z0-9-]*)[ \t]*—[ \t]*(EXECUTE|SKIP)\
 const STAGE_LINE = new RegExp(STAGE_ROW.source);
 // The section of `aidlc-state.md` that lists the stages, to the next section.
 const STAGE_PROGRESS = /^## Stage Progress[ \t]*$([\s\S]*?)(?=^## |(?![\s\S]))/m;
-// The heading of a phase above its stages: `### INCEPTION PHASE`.
-const PHASE_HEADING = /^###[ \t]+(.+?)[ \t]+PHASE[ \t]*$/;
+// The words of the heading of a phase above its stages, `### INCEPTION PHASE`:
+// what stands between the marks and the last word. Null for a line that is no
+// such heading. Read from the trimmed line and not by one pattern, so that a
+// long run of space costs no more than its length.
+const phaseHeading = (line) => {
+  if (!/^###[ \t]/.test(line)) return null;
+  const words = line.slice(3).trim();
+  return /[ \t]PHASE$/.test(words) ? words.slice(0, -'PHASE'.length).trim() : null;
+};
 // A line that begins as the line of a stage does.
 const STAGE_LIKE = /^- \[/;
 // The name of a scope, as AI-DLC takes one: a word. The host shows it as a
@@ -312,7 +319,12 @@ const STAGE_STATES = new Map([
   ['x', 'done'],
   ['S', 'skipped'],
 ]);
-const STATE_FIELD = (name) => new RegExp(`^- \\*\\*${name}\\*\\*:[ \\t]*(.*?)[ \\t]*$`, 'm');
+// A field of the state file, `- **Status**: Running`: its value without the
+// space around it, or null where the file has no such line. The line is taken
+// whole and then trimmed, so that a long run of space costs no more than its
+// length.
+const stateField = (text, name) =>
+  new RegExp(`^- \\*\\*${name}\\*\\*:(.*)$`, 'm').exec(text)?.[1].trim() ?? null;
 const STAGE_NAME = /^[a-z0-9][a-z0-9-]*$/;
 // An answer slot of a questions file that nobody filled, as AI-DLC's own Stop
 // hook reads it.
@@ -391,8 +403,8 @@ const workflowInFlight = async (project, host) => {
 const readState = async (record, host) => {
   const text = await host.read(join(record, 'aidlc-state.md'), { maxBytes: STATE_BYTES });
   if (text === null) return null;
-  const status = STATE_FIELD('Status').exec(text)?.[1] ?? null;
-  const current = STATE_FIELD('Current Stage').exec(text)?.[1] ?? null;
+  const status = stateField(text, 'Status');
+  const current = stateField(text, 'Current Stage');
   const stages = new Map();
   // A stage that is listed twice counts as it stands first, as it does for
   // AI-DLC, which changes the first line of a stage and no other.
@@ -448,10 +460,12 @@ const progressOf = (text) => {
   if (section === undefined) return null;
   const phases = [];
   const seen = new Set();
-  for (const line of section.split(/\r?\n/)) {
-    const heading = PHASE_HEADING.exec(line);
-    if (heading) {
-      const phase = phaseOf(heading[1]);
+  // A line can end as a line of Windows does: the heading is trimmed, and the
+  // pattern of a stage ends before that.
+  for (const line of section.split('\n')) {
+    const heading = phaseHeading(line);
+    if (heading !== null) {
+      const phase = phaseOf(heading);
       if (!phase.id) return null;
       phases.push(phase);
       continue;
@@ -466,7 +480,7 @@ const progressOf = (text) => {
   }
   const held = phases.filter((phase) => phase.stages.length > 0);
   if (held.length === 0) return null;
-  const scope = STATE_FIELD('Scope').exec(text)?.[1].trim() ?? '';
+  const scope = stateField(text, 'Scope') ?? '';
   return { ...(isScopeName(scope) ? { scope } : {}), phases: held };
 };
 

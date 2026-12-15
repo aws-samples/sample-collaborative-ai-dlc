@@ -3740,6 +3740,68 @@ describe('how far the workflow is, as a turn of AI-DLC reports it', () => {
     });
   });
 
+  it('reads the end of the turn from a state file with the line endings of Windows as well', async () => {
+    // The status ends its line. The end of that line is no part of it: the
+    // workflow is running, and the turn goes on.
+    const found = await turnThatLeaves('in-progress', (text) => text.replaceAll('\n', '\r\n'));
+    expect(found).toMatchObject({ result: 'continue', begun: true });
+    expect(found.progress).toStrictEqual(progressAt('in-progress'));
+  });
+
+  // The state file is written by the run of the intent, or comes with the
+  // repository. Reading it must not take longer than its length, whatever a
+  // line of it holds: the job of the turn reports that it is alive from the
+  // same thread, and a turn whose job says nothing for too long is failed.
+  it.each([
+    [
+      'after the marks of a heading',
+      (text) =>
+        text.replace('### OPERATION PHASE\n', `###${' '.repeat(100_000)}\n### OPERATION PHASE\n`),
+    ],
+    [
+      'inside the heading of a phase',
+      (text) => text.replace('### OPERATION PHASE\n', `### OPERATION${' '.repeat(100_000)}PHASE\n`),
+    ],
+    [
+      'before the scope',
+      (text) => text.replace('- **Scope**: poc\n', `- **Scope**:${' '.repeat(100_000)}poc\n`),
+    ],
+    [
+      'around the status',
+      (text) =>
+        text.replace(
+          /^- \*\*Status\*\*: (\w+)$/m,
+          `- **Status**:${' '.repeat(100_000)}$1${'\t'.repeat(100_000)}`,
+        ),
+    ],
+  ])(
+    'reads a state file with a long run of space %s in the time of its length',
+    async (_name, change) => {
+      const started = performance.now();
+      const found = await turnThatLeaves('gate', change);
+      expect(performance.now() - started).toBeLessThan(5000);
+      expect(found).toEqual({ ...atTheGate, progress: progressAt('gate') });
+    },
+  );
+
+  it.each([
+    ['no word before the last one', '### PHASE'],
+    ['its marks and nothing else', '###'],
+    ['no space after its marks', '###REVIEW PHASE'],
+    ['another last word', '### REVIEW STAGES'],
+    ['four marks', '#### REVIEW PHASE'],
+  ])('passes over a line with %s as no heading of a phase', async (_name, line) => {
+    // Among the stages of a phase: as a heading it would take the stages
+    // below it into a phase of its own.
+    const found = await turnThatLeaves('gate', (text) =>
+      text.replace(
+        '- [ ] deployment-pipeline — SKIP\n',
+        `- [ ] deployment-pipeline — SKIP\n${line}\n`,
+      ),
+    );
+    expect(found).toEqual({ ...atTheGate, progress: progressAt('gate') });
+  });
+
   it('counts a stage that is listed twice as it stands first, and once', async () => {
     const found = await turnThatLeaves('gate', (text) =>
       text.replace('### OPERATION PHASE\n', '### OPERATION PHASE\n- [x] market-research — SKIP\n'),
@@ -3903,6 +3965,14 @@ describe('how far the workflow is, as a turn of AI-DLC reports it', () => {
       ).toEqual({ ...atTheGate, progress: { ...progressAt('gate'), scope } });
     },
   );
+
+  it('reports the scope without the space and the tabs around it', async () => {
+    expect(
+      await turnThatLeaves('gate', (text) =>
+        text.replace('- **Scope**: poc\n', '- **Scope**:\t poc \t\n'),
+      ),
+    ).toEqual({ ...atTheGate, progress: progressAt('gate') });
+  });
 
   it.each([
     ['is empty', (text) => text.replace('- **Scope**: poc\n', '- **Scope**:\n')],
