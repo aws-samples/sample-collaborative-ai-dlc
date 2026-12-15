@@ -83,7 +83,8 @@ sha256() {
 
 # Everything the build reads: the committed frontend tree and root package.json
 # (vite.config.ts takes the app version from it), the Node version, the
-# generated .env files, the branding assets and the VITE_* environment.
+# generated .env files, the branding assets (symlinks followed, as the build
+# reads them) and the VITE_* and NODE_ENV environment.
 # Prints nothing outside a Git checkout or with local changes, so the
 # deployment builds.
 frontend_build_key() {
@@ -93,14 +94,14 @@ frontend_build_key() {
     {
         printf '%s\n' "$sources"
         node -e 'const env = process.env;
-for (const name of Object.keys(env).filter((key) => key.startsWith("VITE_")).sort())
+for (const name of Object.keys(env).filter((key) => key.startsWith("VITE_") || key === "NODE_ENV").sort())
   console.log(JSON.stringify([name, env[name]]));
 console.log(process.version);'
         for file in .env*; do
             [[ -f "$file" ]] && printf '%s %s\n' "$file" "$(sha256 < "$file")"
         done
         if [[ -d public/branding ]]; then
-            find public/branding -type f | LC_ALL=C sort | while IFS= read -r file; do
+            find -L public/branding -type f | LC_ALL=C sort | while IFS= read -r file; do
                 printf '%s %s\n' "$file" "$(sha256 < "$file")"
             done
         fi
@@ -120,6 +121,18 @@ save_frontend_build() {
         mv "$staging" "$cache/build"
 }
 
+# The key is copied with the build and checked again, because another
+# installer run may replace the cache after the check below.
+reuse_frontend_build() {
+    local status=0
+    rm -rf dist .cached-build
+    cp -R "$BUILD_CACHE/build" .cached-build &&
+        [[ "$(cat .cached-build/key)" == "$BUILD_KEY" ]] &&
+        mv .cached-build/dist dist || status=$?
+    rm -rf .cached-build
+    return "$status"
+}
+
 # AIDLC_FRONTEND_BUILD_CACHE (set by scripts/install.sh) keeps the last build
 # across checkouts. A reused build is copied with new file times, so the entry
 # point and static files below are always uploaded again.
@@ -134,13 +147,13 @@ if [[ -n "$BUILD_CACHE" ]]; then
         BUILD_REASON="no previous build"
     elif [[ "$(cat "$BUILD_CACHE/build/key")" != "$BUILD_KEY" ]]; then
         BUILD_REASON="the frontend sources or settings changed"
+    elif ! reuse_frontend_build 2>/dev/null; then
+        BUILD_REASON="the previous build could not be reused"
     fi
 fi
 if [[ -n "$BUILD_KEY" && -z "$BUILD_REASON" ]]; then
     # The cache path is long and names the home folder; setup.md says where it is.
     echo "Frontend sources and settings unchanged; reusing the previous build"
-    rm -rf dist
-    cp -R "$BUILD_CACHE/build/dist" dist
 else
     echo "Building frontend${BUILD_REASON:+ ($BUILD_REASON)}..."
     npm ci --ignore-scripts --no-fund
