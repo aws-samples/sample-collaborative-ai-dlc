@@ -22,6 +22,9 @@ import yaml from 'js-yaml';
 import { stubPublicEcr } from './helpers/public-ecr.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+// The scripts mask deployment values when GITHUB_ACTIONS is true, which CI
+// sets for this process too; each test that wants the masks sets it itself.
+delete process.env.GITHUB_ACTIONS;
 const installer = join(root, 'scripts/install.sh');
 const inspector = join(root, 'scripts/inspect-terraform-plan.mjs');
 const deployFrontend = join(root, 'scripts/deploy-frontend.sh');
@@ -1923,6 +1926,19 @@ esac
   );
 });
 
+// Each value has its ::add-mask:: line before the first other line that shows it.
+const assertMaskedBeforeShown = (stdout, values) => {
+  const lines = stdout.split('\n');
+  for (const value of values) {
+    const masked = lines.indexOf(`::add-mask::${value}`);
+    const shown = lines.findIndex(
+      (line) => !line.startsWith('::add-mask::') && line.includes(value),
+    );
+    assert.ok(masked >= 0, `${value} is not masked`);
+    assert.ok(shown > masked, `${value} is shown at line ${shown}, masked at line ${masked}`);
+  }
+};
+
 test('standalone deployment summary reports the custom domain and external DNS records', () => {
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-domain-'));
   const { env, planFile } = standaloneDeployEnv(dir, { customDomain: true });
@@ -1938,6 +1954,36 @@ test('standalone deployment summary reports the custom domain and external DNS r
     deployed.stdout,
     /www\.aidlc\.example\.com\s+A\s+-> d111111abcdef8\.cloudfront\.net/,
   );
+  // Outside GitHub Actions nothing is masked.
+  assert.doesNotMatch(deployed.stdout, /::add-mask::/);
+});
+
+test('standalone deployment in GitHub Actions masks the summary values before it prints them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-masks-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir, { customDomain: true });
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, GITHUB_ACTIONS: 'true' },
+  });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assertMaskedBeforeShown(deployed.stdout, [
+    'https://broker.example.invalid/oauth2/idpresponse',
+    'https://broker.example.invalid/saml2/idpresponse',
+    'urn:amazon:cognito:sp:eu-west-1_pool',
+    'd111111abcdef8.cloudfront.net',
+    '192.0.2.20',
+  ]);
+  // The deployed values are masked before the plan can print them.
+  const lines = deployed.stdout.split('\n');
+  assert.ok(
+    lines.indexOf('::add-mask::d111111abcdef8.cloudfront.net') <
+      lines.indexOf('Planning deployment...'),
+  );
+  assert.deepEqual(outputCalls(terraformLog), [
+    'output -json',
+    'output -raw os_packages_epoch',
+    'output -json',
+  ]);
 });
 
 test('standalone deployment summary stays quiet about DNS when Terraform manages it', () => {
@@ -3210,10 +3256,35 @@ test('installer summary and status list the NAT egress addresses for the default
   const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
   assert.equal(installed.status, 0, installed.stderr);
   assert.match(installed.stdout, /^ {2}NAT egress IPs: {2}192\.0\.2\.10, 192\.0\.2\.11$/m);
+  assert.doesNotMatch(installed.stdout, /::add-mask::/);
 
   const status = run('bash', [installer, 'status'], { env });
   assert.equal(status.status, 0, status.stderr);
   assert.match(status.stdout, /^NAT egress IPs: 192\.0\.2\.10, 192\.0\.2\.11$/m);
+});
+
+test('installer summary and status in GitHub Actions mask the values before they print them', () => {
+  const env = {
+    ...mockedCommandEnv(
+      mkdtempSync(join(tmpdir(), 'aidlc-summary-masks-')),
+      createReleaseRepository(),
+    ),
+    GITHUB_ACTIONS: 'true',
+  };
+  const values = [
+    'https://broker.example.invalid/oauth2/idpresponse',
+    'https://broker.example.invalid/saml2/idpresponse',
+    'urn:amazon:cognito:sp:eu-central-1_pool-1',
+    '192.0.2.10',
+    '192.0.2.11',
+  ];
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assertMaskedBeforeShown(installed.stdout, values);
+
+  const status = run('bash', [installer, 'status'], { env });
+  assert.equal(status.status, 0, status.stderr);
+  assertMaskedBeforeShown(status.stdout, values);
 });
 
 test('installer summary and status leave out NAT addresses when the deployment has none', () => {
@@ -4434,4 +4505,35 @@ test('installer prints external DNS records when Route53 is not managed', () => 
     installed.stdout,
     /www\.aidlc\.example\.com\s+A\s+-> d111111abcdef8\.cloudfront\.net/,
   );
+});
+
+test('installer in GitHub Actions masks the DNS target before the external DNS records', () => {
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-domain-dns-masks-')),
+    createReleaseRepository(),
+  );
+
+  const installed = run(
+    'bash',
+    [
+      installer,
+      'install',
+      '--version',
+      '2.0.0',
+      '--domain',
+      'aidlc.example.com',
+      '--certificate-arn',
+      'arn:aws:acm:us-east-1:111122223333:certificate/abc-123',
+    ],
+    {
+      env: {
+        ...env,
+        AIDLC_FAKE_CERT_DOMAIN: '*.example.com',
+        GITHUB_ACTIONS: 'true',
+      },
+    },
+  );
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.match(installed.stdout, /DNS is managed outside this deployment/);
+  assertMaskedBeforeShown(installed.stdout, ['d111111abcdef8.cloudfront.net']);
 });

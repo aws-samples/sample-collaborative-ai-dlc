@@ -27,6 +27,7 @@ source "$SCRIPT_DIR/lib/terraform-outputs.sh"
 
 cd "$TF_DIR"
 tf_outputs_load
+printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
 
 # Safety: the initialized backend must match the requested environment. Reading
 # outputs from a backend initialized to a different env would emit the wrong

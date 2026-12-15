@@ -34,6 +34,53 @@ test('tf_hide_apply_outputs keeps the apply lines and drops the output list', ()
   assert.equal(result.stdout, `${applyOutput.split('Outputs:')[0]}${esc}[0m`);
 });
 
+test('tf_hide_apply_outputs passes an Outputs: line that comes before Apply complete!', () => {
+  // A provisioner or a future Terraform line must not start the hiding early.
+  const early = [
+    'module.api.null_resource.this (local-exec):',
+    'Outputs:',
+    'module.api.null_resource.this: Creation complete after 1s',
+    'Apply complete! Resources: 1 added, 0 changed, 0 destroyed.',
+    '',
+    'Outputs:',
+    '',
+    'marker_arn = "arn:aws:iam::000000000000:role/marker"',
+    '',
+  ].join('\n');
+  const result = spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_apply_outputs'], {
+    encoding: 'utf8',
+    env: { ...process.env, LIB: lib },
+    input: early,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `${early.split('\n').slice(0, 5).join('\n')}\n`);
+});
+
+for (const summary of [
+  `${esc}[1mApply complete! Resources: 0 added, 1 changed, 0 destroyed.${esc}[0m`,
+  'Destroy complete! Resources: 3 destroyed.',
+]) {
+  test(`tf_hide_apply_outputs drops the output list after ${JSON.stringify(summary.replace(esc, '<ESC>').slice(0, 24))}`, () => {
+    // A colour code on the summary line itself, and the destroy summary.
+    const input = [
+      summary,
+      '',
+      'Outputs:',
+      '',
+      'marker_arn = "arn:aws:iam::000000000000:role/marker"',
+      '',
+    ].join('\n');
+    const result = spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_apply_outputs'], {
+      encoding: 'utf8',
+      env: { ...process.env, LIB: lib },
+      input,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /marker_arn|Outputs:/);
+    assert.match(result.stdout, /complete! Resources:/);
+  });
+}
+
 test('tf_hide_apply_outputs keeps a plain-text apply without an output list', () => {
   const plain = 'Apply complete! Resources: 0 added, 0 changed, 0 destroyed.\n';
   const result = spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_apply_outputs'], {

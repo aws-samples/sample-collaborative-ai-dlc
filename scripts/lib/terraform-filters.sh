@@ -23,7 +23,11 @@ tf_hide_apply_outputs() (
         gsub(esc "\\[[0-9;]*m", "", line)
         sub(/[ \r]+$/, "", line)
       }
-      line == "Outputs:" {
+      # Terraform prints the list only after its "Apply complete!" (or
+      # "Destroy complete!") line, so an "Outputs:" line before it (a
+      # provisioner, say) is passed through.
+      line ~ /^(Apply|Destroy) complete!/ { applied = 1 }
+      applied && line == "Outputs:" {
         hidden = 1
         # Terraform resets the colour on the next line, which is dropped.
         if (colored) printf "%s[0m", esc

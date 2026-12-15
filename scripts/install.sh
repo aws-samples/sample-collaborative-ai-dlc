@@ -1278,9 +1278,45 @@ terraform_output() {
     ' "$name" "$format"
 }
 
+# printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
+# In GitHub Actions, registers with ::add-mask:: the values of the summary
+# that identify the deployment: the SSO endpoints with the Cognito domain and
+# user pool ID in them, the CloudFront hostname DNS records point at, and the
+# NAT egress addresses. Same code as tf_mask_outputs_in_ci in
+# scripts/lib/terraform-outputs.sh: it reads the outputs on stdin, and
+# elsewhere reads them and masks nothing.
+mask_terraform_outputs_in_ci() {
+    if [[ "${GITHUB_ACTIONS:-}" != "true" ]]; then
+        cat >/dev/null
+        return 0
+    fi
+    node -e '
+      const names = ["oidc_idp_callback_url", "saml_acs_url", "saml_entity_id",
+        "cognito_hosted_ui_domain", "user_pool_id", "dns_target", "nat_egress_public_ips"];
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        if (!input) return;
+        const outputs = JSON.parse(input);
+        const values = new Set();
+        for (const value of names.flatMap((name) => [outputs[name]?.value ?? []].flat())) {
+          // None of these has whitespace; a line break would start another
+          // workflow command, so such a value is not echoed at all.
+          if (typeof value !== "string" || !value || /\s/.test(value)) continue;
+          values.add(value);
+          // The bare hostname of a URL, which a line can print on its own.
+          if (URL.canParse(value) && new URL(value).host) values.add(new URL(value).host);
+        }
+        // The runner decodes %25 in a command, so a literal % is sent as %25
+        // and the registered mask matches the printed value.
+        for (const value of values) console.log(`::add-mask::${value.replaceAll("%", "%25")}`);
+      });
+    '
+}
+
 configure_administrator() {
     local checkout="$1" role="$2" create_user="$3" pool pool_region caller_account profile_label
     load_terraform_outputs "$checkout"
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
     pool="$(terraform_output "$checkout" user_pool_id)"
     pool_region="$(terraform_output "$checkout" aws_region)"
     if ! aws cognito-idp describe-user-pool \
@@ -1367,6 +1403,7 @@ print_managed_summary() {
     local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips=""
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
         load_terraform_outputs "$checkout"
+        printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
         url="$(application_url "$checkout")"
         if [[ "${VERSION%%.*}" -ge 2 ]]; then
             oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
@@ -1631,6 +1668,7 @@ status_command() {
     version="$(current_version)"
     if command -v terraform >/dev/null 2>&1; then
         load_terraform_outputs "$checkout"
+        printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
         url="$(application_url "$checkout")"
         if [[ "${version%%.*}" -ge 2 ]]; then
             oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"

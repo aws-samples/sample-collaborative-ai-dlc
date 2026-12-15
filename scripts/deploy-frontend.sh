@@ -36,6 +36,7 @@ echo "Deploying frontend for environment: $ENVIRONMENT"
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
 cd "$TF_DIR"
 tf_outputs_load
+printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
 
 # Safety: the initialized backend MUST match the requested environment before we
 # read the bucket/distribution — otherwise the `s3 sync --delete` below could
@@ -85,9 +86,9 @@ echo "Uploading to S3 bucket: $BUCKET_NAME"
 # editors that loaded the previous entry point. --only-show-errors keeps the
 # per-file upload lines (over a thousand) out of the deployment output.
 aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --only-show-errors
-echo "Uploaded hashed assets to s3://$BUCKET_NAME/assets/"
+echo "Uploaded hashed assets."
 aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache" --only-show-errors
-echo "Uploaded the entry point and static files to s3://$BUCKET_NAME/"
+echo "Uploaded the entry point and static files."
 
 # Invalidate CloudFront cache if distribution exists
 if [[ -n "$CLOUDFRONT_ID" ]]; then
