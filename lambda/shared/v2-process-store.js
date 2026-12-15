@@ -19,6 +19,7 @@ import {
   TransactWriteCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
+import { readNativePlan } from './native-progress.js';
 import { LOOP_BACK_LIMIT } from './stage-loopback.js';
 import {
   META,
@@ -79,6 +80,7 @@ import {
   CONSTRUCTION_AUTONOMY_MODES,
   ACTIVE_EXECUTION_STATUSES,
   EXECUTION_STATUS,
+  STAGE_STATE,
 } from './v2-process-keys.js';
 
 const bySk = (a, b) => a.sk.localeCompare(b.sk);
@@ -368,6 +370,13 @@ const isRelaunchOrItsRollback = (status, fromStatus) =>
 // one until a loop has begun it.
 const NATIVE_RECORDS = ['nativeWorkspace', 'nativeInstall', 'nativeConversation', 'nativeBegun'];
 const START_OVER_MARK = 'nativeStartOver';
+// The plan of a native intent on its row: the phases and stages its
+// methodology reported. The loop of the intent writes it from the report of a
+// turn, with the stage the intent is at (writeNativeStages).
+const NATIVE_PLAN = 'nativePlan';
+// How many stage rows go with the row of their intent: a transaction holds a
+// hundred writes, and that row is one of them.
+const NATIVE_STAGE_WRITES = 99;
 const STARTED_OVER_FROM = ['FAILED', 'CANCELLED'];
 
 // The launch that starts a native intent over.
@@ -448,7 +457,7 @@ const writeNativeRecords = (input, expr) => {
 // other write and any other value, before anything is sent.
 const clearStartOverMark = (
   { nativeStartOver, status, fromStatus, orchestratorRunId },
-  { removes },
+  { sets, values, removes },
 ) => {
   if (
     nativeStartOver !== null ||
@@ -459,7 +468,13 @@ const clearStartOverMark = (
   ) {
     throw new Error('The mark of a start over is taken off the row by the claim of its loop');
   }
-  removes.push(START_OVER_MARK);
+  // The progress of the attempt before goes with the mark: its plan, and the
+  // stage the intent was at. This loop empties the workspace it was read from.
+  // A page shows no stage rows without a plan, and the first report of the new
+  // attempt writes the plan and the rows anew.
+  removes.push(START_OVER_MARK, NATIVE_PLAN);
+  sets.push('currentPhase = :noStage', 'currentStage = :noStage');
+  values[':noStage'] = null;
 };
 
 // The part of an execution update that writes `nativeMethodology`, added to
@@ -3906,6 +3921,82 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return rows;
   };
 
+  // ── The stage rows of a native intent ──
+  // A native intent runs on no stage engine. Its stage rows, and the plan on
+  // its row that a page joins them against, are a projection of what the last
+  // turn reported of its methodology (shared/native-progress.js): for display
+  // only, written by the loop of the intent and by nothing else, and made anew
+  // from the next report.
+  //
+  // `stages` are the rows that are new or changed, `{ stageInstanceId,
+  // stageId, phase, state }` each. A row is put whole. It holds what the
+  // report says and nothing of the run: no time of a start or an end, since a
+  // report says how far a stage is and not when it began, and no run, since a
+  // row that does not change is not written again. No row is deleted: the
+  // plan says which rows are the stages of the intent. `nativePlan` is the
+  // plan of the report, and null takes it off the row; `currentPhase` and
+  // `currentStage` say where the intent is. Each of the three stays as it is
+  // when it is not given.
+  //
+  // The rows and the row of the intent are one transaction, which is
+  // conditional on the run that owns the intent: a loop that a cancel or a
+  // later launch has retired writes nothing of it. A report holds fewer
+  // stages than a transaction holds writes, and more are refused. Refused with
+  // ConditionalCheckFailedException when the execution is missing, is not
+  // native or names another run.
+  const writeNativeStages = async ({
+    executionId,
+    ifOrchestratorRunId,
+    stages = [],
+    nativePlan,
+    currentPhase,
+    currentStage,
+  }) => {
+    if (typeof ifOrchestratorRunId !== 'string' || !ifOrchestratorRunId) {
+      throw new Error('The stage rows of a native intent are written by the run that owns it');
+    }
+    if (stages.length > NATIVE_STAGE_WRITES) {
+      throw new Error(`At most ${NATIVE_STAGE_WRITES} stage rows are written at once`);
+    }
+    // The plan as it is read, so that the row holds nothing a report has not.
+    const given = nativePlan !== undefined && nativePlan !== null;
+    const plan = given ? readNativePlan(nativePlan) : nativePlan;
+    if (given && !plan) throw new Error('nativePlan must be the plan of a report, or null');
+    const ts = now();
+    const rows = stages.map(({ stageInstanceId, stageId, phase = null, state }) => {
+      if (![stageInstanceId, stageId].every((id) => typeof id === 'string' && id)) {
+        throw new Error('A stage row needs the id of its stage and an id of its own');
+      }
+      if (!STAGE_STATE.includes(state)) throw new Error(`${state} is no state of a stage row`);
+      return {
+        ...buildStageRow({ executionId, stageInstanceId, stageId, phase, state, now: ts }),
+        startedAt: null,
+      };
+    });
+    const sets = ['updatedAt = :ts'];
+    const values = { ':ts': ts, ':run': ifOrchestratorRunId, ':native': NATIVE_ENGINE };
+    const fields = { [NATIVE_PLAN]: plan, currentPhase, currentStage };
+    for (const [field, value] of Object.entries(fields)) {
+      if (value === undefined || (field === NATIVE_PLAN && value === null)) continue;
+      sets.push(`${field} = :${field}`);
+      values[`:${field}`] = value;
+    }
+    await transact([
+      {
+        Update: {
+          TableName: table(),
+          Key: executionMetaKey(executionId),
+          UpdateExpression: `SET ${sets.join(', ')}${plan === null ? ` REMOVE ${NATIVE_PLAN}` : ''}`,
+          ConditionExpression: 'orchestratorRunId = :run AND #engine = :native',
+          ExpressionAttributeNames: { '#engine': 'engine' },
+          ExpressionAttributeValues: values,
+        },
+      },
+      ...rows.map((Item) => ({ Put: { TableName: table(), Item } })),
+    ]);
+    return rows;
+  };
+
   // ── Unit-of-work promotion (docs/v2-parallel.md WP3) ──
   // UNITPLAN is the frozen scheduling snapshot. A plain put: promotion after a
   // rewind of units-generation legitimately replaces the snapshot (UNIT rows
@@ -5100,6 +5191,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     recordNativeWorkspace,
     recordNativeInstall,
     recordNativeConversation,
+    writeNativeStages,
     putUnitPlan,
     getUnitPlan,
     getUnit,

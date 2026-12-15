@@ -344,6 +344,20 @@ function ExternalLinkButton({ href, children }: { href: string; children: React.
 const restartFromStageOf = (intent: Pick<Intent, 'engine'>, actions: IntentOutcomeActions) =>
   isNativeIntent(intent) ? undefined : actions.restartFromStage;
 
+// The words of the line that differ for a native intent. It has no workflow
+// with a first stage: before its run reported a stage, no wording may place
+// it at one. And no stage engine parks its run: a stage of it waits.
+const PLATFORM_WORDS = {
+  beforeItRan: 'the first stage',
+  failedEarly: 'Failed before the first stage',
+  parkedAt: 'Parked at',
+};
+const NATIVE_WORDS = {
+  beforeItRan: 'the run started',
+  failedEarly: 'Failed',
+  parkedAt: 'Waiting at',
+};
+
 export function IntentOutcomeCallout({
   detail,
   now = Date.now(),
@@ -374,10 +388,10 @@ export function IntentOutcomeCallout({
 
   const currentStageId =
     intent.currentStage ?? stages.find((s) => s.state === 'RUNNING')?.stageId ?? null;
-  // A native intent has no stage rows yet, so no wording may place it at one.
+  // A native intent is placed at a stage as a platform intent is, once its
+  // run reported one. The words that differ for it are chosen here, once.
   const native = isNativeIntent(intent);
-  const beforeItRan = native ? 'the run started' : 'the first stage';
-  const failedEarly = native ? 'Failed' : 'Failed before the first stage';
+  const words = native ? NATIVE_WORDS : PLATFORM_WORDS;
 
   // Every attempt's metrics: the intent's spend so far, not one run's.
   const costSentence = costSoFarSentence(detail.metrics);
@@ -509,7 +523,7 @@ export function IntentOutcomeCallout({
             ? `Stalled${currentStageId ? ` at ${stageName(currentStageId)}` : ''} — no activity for ${age}`
             : intent.orchestratorStartedAt
               ? `Stalled while preparing the workspace — no activity for ${age}`
-              : `Stalled before ${beforeItRan} — never picked up, no activity for ${age}`;
+              : `Stalled before ${words.beforeItRan} — never picked up, no activity for ${age}`;
         action = restartAction();
       } else if (intent.status === 'CREATED') {
         kind = 'created';
@@ -524,7 +538,7 @@ export function IntentOutcomeCallout({
       } else if (open[0]?.kind === 'stage') {
         kind = 'waiting';
         const parked = open[0].stage;
-        title = `Parked at ${parked.stageId ? stageName(parked.stageId) : 'a stage'} — nothing to answer`;
+        title = `${words.parkedAt} ${parked.stageId ? stageName(parked.stageId) : 'a stage'} — nothing to answer`;
         action = links.details ? <LinkButton to={links.details}>View activity</LinkButton> : null;
       } else {
         kind = 'waiting_engine';
@@ -548,7 +562,7 @@ export function IntentOutcomeCallout({
         null;
       title = failedStageId
         ? `Failed at ${stageName(failedStageId)} — ${failure.sentence}`
-        : `${failedEarly} — ${failure.sentence}`;
+        : `${words.failedEarly} — ${failure.sentence}`;
       action =
         restartAction() ?? (links.logs ? <LinkButton to={links.logs}>Open logs</LinkButton> : null);
       break;

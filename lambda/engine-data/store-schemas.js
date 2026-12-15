@@ -111,6 +111,13 @@ const unlistedCustomRuleRef = ([checkpoint], meta, grant) => {
   return null;
 };
 
+// The stage rows of a native execution are a projection that the loop of its
+// intent writes from what a turn reported (shared/native-progress.js). A
+// native execution runs on no stage engine, so no job of it has a stage: the
+// gateway refuses every call of it that names one (store-gateway.js), and
+// this refuses the two calls that make a stage row and so name none yet.
+const stageRowOfNative = (_args, meta) => (isNativeExecution(meta) ? 'scope_mismatch' : null);
+
 // The start commits of a native workspace, under the store's own rules: each
 // repository once, with a full commit id or null.
 const nativeWorkspaceRepos = z
@@ -378,6 +385,7 @@ export const STORE_OPS = Object.freeze({
       }),
     ],
     executionId: inputExecution,
+    checkMeta: stageRowOfNative,
   }),
   putReceipt: op({
     args: [
@@ -598,6 +606,7 @@ export const STORE_OPS = Object.freeze({
       }),
     ],
     executionId: inputExecution,
+    checkMeta: stageRowOfNative,
   }),
   appendOutput: op({
     args: [

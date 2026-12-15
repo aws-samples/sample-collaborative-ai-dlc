@@ -45,6 +45,7 @@ import { inspectMcpSecretRefs } from '../shared/mcp-secret-policy.js';
 import { toMcpServerMap, validateMcpServers } from '../shared/mcp-validator.js';
 import { readNativeQuestions } from '../shared/native-gate.js';
 import { AIDLC_METHODOLOGY } from '../shared/native-methodology.js';
+import { readNativeProgress } from '../shared/native-progress.js';
 import {
   gatewayOnlyMcp,
   hasDirectMcpServers,
@@ -153,6 +154,22 @@ const shownWait = (wait) => {
   }
   const said = shownMessage(beside).trim();
   return { wait: { ...rest, questions, ...(said ? { message: said } : {}) } };
+};
+
+// How far the methodology is, as an adapter found it: its phases and their
+// stages, each in a state. The tree is the adapter's to report; its bounds
+// are the host's, which are those of the plan and the stage rows that show
+// it. A tree the host cannot show is passed on as none that can be shown,
+// which the loop says on the timeline; the turn ends as it ended. An adapter
+// that says nothing of the progress leaves the stages of the intent as they
+// are.
+const shownProgress = (reported) => {
+  if (reported === undefined) return {};
+  const progress = readNativeProgress(withoutControls(reported));
+  if (!progress && reported !== null) {
+    logger.warn('the progress of a native turn cannot be shown and is left out');
+  }
+  return { progress };
 };
 
 const isInside = (directory, target) => {
@@ -657,13 +674,14 @@ export const runTurn = async (
       throw new TypeError('An adapter answers with how the turn ended and a message');
     }
     // The message is the adapter's to put together; its bounds are the host's.
-    const { wait, ...ended } = found;
+    const { wait, progress, ...ended } = found;
     return {
       ok: true,
       methodology,
       ...ended,
       message: shownMessage(found.message),
       ...shownWait(wait),
+      ...shownProgress(progress),
     };
   } catch (error) {
     if (error.turnReason) return failed(error.turnReason, error.message);

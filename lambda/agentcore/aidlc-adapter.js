@@ -29,6 +29,7 @@ import { lstat, mkdir, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { aidlcSourceRepositories } from '../shared/aidlc-source.js';
 import { readNativeQuestions } from '../shared/native-gate.js';
+import { NATIVE_PROGRESS_NAME_CHARACTERS } from '../shared/native-progress.js';
 
 // The coding CLI a package is made for. AI-DLC calls it a harness.
 const HARNESS = 'claude';
@@ -284,9 +285,46 @@ const isRecordName = (name) =>
   typeof name === 'string' && RECORD_NAME.test(name) && !name.includes('..');
 // A line of the stage progress in `aidlc-state.md`: `- [x] <stage> — EXECUTE`.
 // The marker says how far the stage is: ` ` not started, `-` in progress, `?`
-// awaiting approval, `R` revising, `x` completed, `S` skipped.
-const STAGE_ROW = /^- \[(.)\] ([a-z0-9][a-z0-9-]*) — (EXECUTE|SKIP)\b/gm;
-const STATE_FIELD = (name) => new RegExp(`^- \\*\\*${name}\\*\\*:[ \\t]*(.*?)[ \\t]*$`, 'm');
+// awaiting approval, `R` revising, `x` completed, `S` skipped. The word after
+// the dash says whether the plan of the workflow runs the stage or leaves it
+// out; AI-DLC changes it when the plan changes, and leaves the marker.
+const STAGE_ROW = /^- \[(.)\] ([a-z0-9][a-z0-9-]*)[ \t]*—[ \t]*(EXECUTE|SKIP)\b/gm;
+// The same line, for a text that is read line by line.
+const STAGE_LINE = new RegExp(STAGE_ROW.source);
+// The section of `aidlc-state.md` that lists the stages, to the next section.
+const STAGE_PROGRESS = /^## Stage Progress[ \t]*$([\s\S]*?)(?=^## |(?![\s\S]))/m;
+// The words of the heading of a phase above its stages, `### INCEPTION PHASE`:
+// what stands between the marks and the last word. Null for a line that is no
+// such heading. Read from the trimmed line and not by one pattern, so that a
+// long run of space costs no more than its length.
+const phaseHeading = (line) => {
+  if (!/^###[ \t]/.test(line)) return null;
+  const words = line.slice(3).trim();
+  return /[ \t]PHASE$/.test(words) ? words.slice(0, -'PHASE'.length).trim() : null;
+};
+// A line that begins as the line of a stage does.
+const STAGE_LIKE = /^- \[/;
+// The name of a scope, as AI-DLC takes one: a word. The host shows it as a
+// name, so one that is longer than a name may be is not reported, and the
+// stages are.
+const SCOPE_NAME = /^[A-Za-z0-9][A-Za-z0-9._+@-]*$/;
+const isScopeName = (scope) =>
+  scope.length <= NATIVE_PROGRESS_NAME_CHARACTERS && SCOPE_NAME.test(scope);
+// How far a stage is, in the words of the host, by its marker.
+const STAGE_STATES = new Map([
+  [' ', 'pending'],
+  ['-', 'running'],
+  ['R', 'running'],
+  ['?', 'waiting'],
+  ['x', 'done'],
+  ['S', 'skipped'],
+]);
+// A field of the state file, `- **Status**: Running`: its value without the
+// space around it, or null where the file has no such line. The line is taken
+// whole and then trimmed, so that a long run of space costs no more than its
+// length.
+const stateField = (text, name) =>
+  new RegExp(`^- \\*\\*${name}\\*\\*:(.*)$`, 'm').exec(text)?.[1].trim() ?? null;
 const STAGE_NAME = /^[a-z0-9][a-z0-9-]*$/;
 // An answer slot of a questions file that nobody filled, as AI-DLC's own Stop
 // hook reads it.
@@ -365,15 +403,85 @@ const workflowInFlight = async (project, host) => {
 const readState = async (record, host) => {
   const text = await host.read(join(record, 'aidlc-state.md'), { maxBytes: STATE_BYTES });
   if (text === null) return null;
-  const status = STATE_FIELD('Status').exec(text)?.[1] ?? null;
-  const current = STATE_FIELD('Current Stage').exec(text)?.[1] ?? null;
+  const status = stateField(text, 'Status');
+  const current = stateField(text, 'Current Stage');
   const stages = new Map();
+  // A stage that is listed twice counts as it stands first, as it does for
+  // AI-DLC, which changes the first line of a stage and no other.
+  const listed = new Set();
   for (const [, marker, stage, plan] of text.matchAll(STAGE_ROW)) {
-    if (plan === 'EXECUTE') stages.set(stage, marker);
+    if (plan === 'EXECUTE' && !listed.has(stage)) stages.set(stage, marker);
+    listed.add(stage);
   }
   return status && stages.size > 0
     ? { status, stages, current: STAGE_NAME.test(current ?? '') ? current : null }
     : null;
+};
+
+// A phase as the host shows it, from the words of its heading: an id in lower
+// case with hyphens, and a name with a capital for every word.
+const phaseOf = (heading) => {
+  const words = heading
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return {
+    id: words.join('-'),
+    name: words.map((word) => word[0].toUpperCase() + word.slice(1)).join(' '),
+    stages: [],
+  };
+};
+
+// A stage as the host shows it. One that the plan leaves out and that was
+// never touched is no part of this run. A stage that the plan leaves out now
+// and that has a marker of its own was worked on before the plan changed, and
+// keeps what it came to.
+const stageOf = (marker, id, plan) =>
+  plan === 'SKIP' && marker === ' '
+    ? { id, excluded: true }
+    : { id, state: STAGE_STATES.get(marker) };
+
+// How far the workflow is, as the host takes the progress of a turn: the
+// phases in the order of the file, each with its stages, and the scope the
+// workflow runs in. AI-DLC writes the same lines since 2.1.1, in State Version
+// 7, 8 and 9: a heading for each of its phases, and below it one line for
+// each stage. A file can hold other lines among them, which are passed over,
+// and the line endings of Windows. A stage that is listed twice counts as it
+// stands first, as it does for AI-DLC.
+//
+// Null for a file whose stages cannot be told: no such section, a heading
+// that names no phase the host could show, a line of a stage above every
+// phase, a line that begins as one and is none, a marker AI-DLC does not
+// write today, or no stage at all. No stage is guessed and none is left out:
+// the host then shows the intent without its stages, and the turn ends as it
+// ended.
+const progressOf = (text) => {
+  const section = STAGE_PROGRESS.exec(text)?.[1];
+  if (section === undefined) return null;
+  const phases = [];
+  const seen = new Set();
+  // A line can end as a line of Windows does: the heading is trimmed, and the
+  // pattern of a stage ends before that.
+  for (const line of section.split('\n')) {
+    const heading = phaseHeading(line);
+    if (heading !== null) {
+      const phase = phaseOf(heading);
+      if (!phase.id) return null;
+      phases.push(phase);
+      continue;
+    }
+    if (!STAGE_LIKE.test(line)) continue;
+    // A line that is no line of a stage has no marker either.
+    const [, marker, id, plan] = STAGE_LINE.exec(line) ?? [];
+    if (phases.length === 0 || !STAGE_STATES.has(marker)) return null;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    phases.at(-1).stages.push(stageOf(marker, id, plan));
+  }
+  const held = phases.filter((phase) => phase.stages.length > 0);
+  if (held.length === 0) return null;
+  const scope = stateField(text, 'Scope') ?? '';
+  return { ...(isScopeName(scope) ? { scope } : {}), phases: held };
 };
 
 // Complete by its own records: the status, and no stage left open.
@@ -521,16 +629,22 @@ const answerModeAsked = async (project, host) => {
 const openQuestion = async (record, state, host) =>
   (await blankAnswer(record, state, host)) ?? askedInAudit(record, state, host);
 
+// Where AI-DLC keeps the files of a session, below its records: beside the
+// spaces up to 2.11, and in a directory of the engine since 2.12.
+const SESSION_DIRECTORIES = ['.aidlc-sessions', join('.aidlc-engine', 'sessions')];
+
 // Before AI-DLC has made a workflow it proposes a plan for the request and
 // asks which one to run. That question is in no record of a workflow yet; the
 // engine keeps it with the files of its session, and keeps the file after the
 // workflow is made. So it counts while no workflow is in flight. This is the
 // second source for that question: the first is the report of the run.
 const planQuestionOpen = async (project, host) => {
-  const entries = (await host.list(join(project, RECORDS, '.aidlc-sessions'))) ?? [];
-  const asked = entries.some(
-    (entry) => entry.type === 'file' && entry.name.endsWith('.plan-question'),
+  const listed = await Promise.all(
+    SESSION_DIRECTORIES.map((directory) => host.list(join(project, RECORDS, directory))),
   );
+  const asked = listed
+    .flatMap((entries) => entries ?? [])
+    .some((entry) => entry.type === 'file' && entry.name.endsWith('.plan-question'));
   return asked && !(await workflowInFlight(project, host));
 };
 
@@ -893,7 +1007,7 @@ const afterAnswerMode = async ({ said, end }, { cli, read, open }) => {
   return answered.lost ? end : withEarlier(earlier, await read(answered));
 };
 
-export const turnAidlc = async ({ kind, title, prompt, reply, project, references }, host) => {
+const endOfTurn = async ({ kind, title, prompt, reply, project, references }, before, host) => {
   const instructions = instructionsFor(references ?? [], project);
   const cli = (input, { conversation, attended }) =>
     host.cli({
@@ -907,7 +1021,6 @@ export const turnAidlc = async ({ kind, title, prompt, reply, project, reference
   // AI-DLC picks up its workflow from its records, and shows what it waits for.
   const carryOn = (conversation) => cli(SKILL, { conversation, attended: false });
 
-  const before = await workflowBefore(kind, project, host);
   // A first turn for a workflow that is in work carries it on: the request
   // would otherwise start a second workflow beside it.
   const begun = kind === 'start' && before.inWork;
@@ -940,4 +1053,24 @@ export const turnAidlc = async ({ kind, title, prompt, reply, project, reference
   const open = () => answerModeAsked(project, host);
   const asked = end.result === 'waiting' && (await open());
   return asked ? afterAnswerMode({ said, end }, { cli, read, open }) : end;
+};
+
+// How far the workflow of the intent is after a turn, for the stages the
+// host shows: `{ progress }` with the tree, or with null where the state of
+// the workflow is there and its stages cannot be told. Nothing where the turn
+// left no workflow of the intent, by the rule the end of the turn is read by:
+// before its first workflow exists, and for the finished work of an earlier
+// time. The host then leaves the stages of the intent as they are.
+const progressAfter = async (project, host, finishedBefore) => {
+  const workflow = await workflowOfTurn(project, host, finishedBefore);
+  if (!workflow) return {};
+  const file = await host.read(join(workflow.record, 'aidlc-state.md'), { maxBytes: STATE_BYTES });
+  return file === null ? {} : { progress: progressOf(file) };
+};
+
+// A turn of AI-DLC: how it ended, and how far the workflow is by then.
+export const turnAidlc = async (turn, host) => {
+  const before = await workflowBefore(turn.kind, turn.project, host);
+  const end = await endOfTurn(turn, before, host);
+  return { ...end, ...(await progressAfter(turn.project, host, before.finished)) };
 };

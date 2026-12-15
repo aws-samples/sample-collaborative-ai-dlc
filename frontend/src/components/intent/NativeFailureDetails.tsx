@@ -4,11 +4,11 @@ import { isNativeIntent } from '@/lib/nativeIntent';
 import type { Intent } from '@/services/intents';
 
 /**
- * A failed stage keeps the recorded reason in its detail. A native intent has
- * no stage, so the reason goes below the line that reports the failure, on Work
- * and on Overview: the code, and what was recorded beside it when that says
- * more than the code and the sentence of the line. The recorded text keeps its
- * lines, which can be the last ones a failing script printed.
+ * A failed stage keeps the recorded reason in its detail. A stage of a native
+ * intent records none, so the reason goes below the line that reports the
+ * failure, on Work and on Overview: the code, and what was recorded beside it
+ * when that says more than the code and the sentence of the line. The recorded
+ * text keeps its lines, which can be the last ones a failing script printed.
  */
 export function NativeFailureDetails({
   intent,

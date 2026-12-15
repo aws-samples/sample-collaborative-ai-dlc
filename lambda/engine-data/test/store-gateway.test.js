@@ -19,6 +19,7 @@ import { createRemoteProcessStore } from '../../agentcore/engine-data-client.js'
 import { scopeStageAttempt } from '../../shared/stage-attempt.js';
 import { stageInstanceId as planStageInstanceId } from '../../shared/v2-execution-plan.js';
 import { createStoreGateway } from '../store-gateway.js';
+import { STORE_OPS } from '../store-schemas.js';
 
 const NOW = Date.parse('2026-10-18T12:00:00.000Z');
 const KID = 'kid-1';
@@ -1246,6 +1247,143 @@ describe('the native conversation record', () => {
     await expect(store.recordNativeConversation(NATIVE_TURN)).resolves.toMatchObject([
       { metricId: `${NATIVE_TURN.requestId}-0` },
     ]);
+  });
+});
+
+// The stage rows of a native execution are a projection of what a turn of its
+// methodology reported. The loop of the intent writes them, and no runtime
+// does: a native execution runs on no stage engine, so no job of it has a
+// stage to put, to claim, to park or to resume.
+describe('the stage rows of a native execution', () => {
+  const STAGE_WRITES = ['putStage', 'updateStageState', 'resumeStageRow', 'claimStageAttempt'];
+  // A row as the loop of a native intent writes it: it names no callback.
+  const LOOP_ROW = 'si-0123456789abcdef';
+  const rows = (META_ROW) =>
+    items({
+      META: META_ROW,
+      [`STAGE#${LOOP_ROW}`]: {
+        ...STAGE,
+        sk: `STAGE#${LOOP_ROW}`,
+        stageInstanceId: LOOP_ROW,
+        stageCallbackId: null,
+      },
+    });
+  const denied = async (promise, code) => {
+    await expect(promise).rejects.toMatchObject({ name: 'EngineDataAccessDenied', code });
+  };
+  const writes = () =>
+    ddb
+      .calls()
+      .filter((call) => !['GetCommand', 'QueryCommand'].includes(call.args[0].constructor.name));
+
+  it.each(STAGE_WRITES)(
+    '%s is denied under an execution grant, and nothing is written',
+    async (method) => {
+      seed(rows(NATIVE_META));
+      const audit = [];
+      const store = await remoteStore({ audit });
+      await denied(store[method](...CALLS[method]), 'scope_mismatch');
+      expect(writes()).toHaveLength(0);
+      expect(audit.at(-1)).toMatchObject({
+        op: `store.${method}`,
+        decision: 'deny',
+        reason: 'scope_mismatch',
+      });
+    },
+  );
+
+  // The same calls on the same rows, but for the engine of the execution.
+  it.each(STAGE_WRITES)('%s is taken as before for a platform execution', async (method) => {
+    seed(rows(META));
+    const audit = [];
+    const store = await remoteStore({ audit });
+    await store[method](...CALLS[method]);
+    expect(writes().length).toBeGreaterThan(0);
+    expect(audit.at(-1)).toMatchObject({ op: `store.${method}`, decision: 'allow' });
+  });
+
+  it.each([
+    ['a stage row put with the leg of an attempt', 'putStage', { ownership: OWNERSHIP }],
+    ['a state written with the leg of an attempt', 'updateStageState', { ownership: OWNERSHIP }],
+    [
+      'a state written to a row that the loop wrote',
+      'updateStageState',
+      { stageInstanceId: LOOP_ROW, state: 'FAILED' },
+    ],
+    ['a row that the loop wrote resumed', 'resumeStageRow', { stageInstanceId: LOOP_ROW }],
+  ])(
+    'denies %s, which a platform execution is given, and writes nothing',
+    async (_label, method, change) => {
+      const [input] = CALLS[method];
+      const store = await remoteStore();
+
+      seed(rows(META));
+      await store[method]({ ...input, ...change });
+      expect(writes().length).toBeGreaterThan(0);
+
+      seed(rows(NATIVE_META));
+      await denied(store[method]({ ...input, ...change }), 'scope_mismatch');
+      expect(writes()).toHaveLength(0);
+    },
+  );
+
+  // A native execution runs on no stage engine, so no job of it has a stage.
+  // Every call that names one is refused, whatever it would do to the row:
+  // the row is there since the loop of the intent writes it.
+  const NAMES_A_STAGE = Object.keys(CALLS).filter(
+    (method) => STORE_OPS[method].stageIds(CALLS[method]).length > 0,
+  );
+
+  it('knows the calls that name a stage: the ones that write to its row among them', () => {
+    expect(NAMES_A_STAGE).toEqual(
+      expect.arrayContaining([
+        'updateStageState',
+        'resumeStageRow',
+        'recordStageUsage',
+        'raiseStageCounter',
+        'markLoopBackArchived',
+        'setLoopBackRecommendation',
+        'recordCommitDescriptionUse',
+      ]),
+    );
+  });
+
+  it.each(NAMES_A_STAGE)(
+    '%s, which names a stage, is denied for a native execution and reaches no row',
+    async (method) => {
+      // The stage that the call names is there, as the loop wrote it.
+      seed(items({ META: NATIVE_META }));
+      const audit = [];
+      const store = await remoteStore({ audit });
+      await denied(store[method](...CALLS[method]), 'scope_mismatch');
+      expect(writes()).toHaveLength(0);
+      expect(audit.at(-1)).toMatchObject({
+        op: `store.${method}`,
+        decision: 'deny',
+        reason: 'scope_mismatch',
+      });
+    },
+  );
+
+  it.each(NAMES_A_STAGE)(
+    '%s is not denied for naming a stage of a platform execution',
+    async (method) => {
+      seed(items({ META }));
+      const audit = [];
+      const store = await remoteStore({ audit });
+      await store[method](...CALLS[method]).catch(() => {});
+      expect(audit.at(-1)).not.toMatchObject({ reason: 'scope_mismatch' });
+    },
+  );
+
+  // What a native job does call names no stage and is taken as before.
+  it.each([
+    'getExecution',
+    'recordNativeWorkspace',
+    'recordNativeInstall',
+    'recordNativeConversation',
+  ])('%s, which names no stage, is not refused by this rule', (method) => {
+    expect(STORE_OPS[method].stageIds(CALLS[method])).toEqual([]);
   });
 });
 

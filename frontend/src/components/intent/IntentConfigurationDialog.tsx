@@ -10,7 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useIntent } from '@/contexts/IntentContext';
-import { isNativeIntent } from '@/lib/nativeIntent';
+import { isNativeIntent, showsStageViews } from '@/lib/nativeIntent';
 import { releaseVersionLabel } from '@/services/aidlcReleases';
 import { AGENT_CLI_METADATA, AGENT_CREDENTIAL_SOURCE_LABELS } from '@/lib/agentCli';
 import { formatBytes } from '@/lib/format';
@@ -31,20 +31,26 @@ import {
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 
-// What a workflow adds to the configuration of an intent: its scope, and how
-// many of its stages are selected. A native intent has neither.
-function WorkflowSelection({
+// The scope of an intent, and how many of the stages of its plan are selected.
+// A platform intent has both from its workflow. A native intent has them from
+// the plan its run reported: "Default" is the projection of a workflow, so a
+// run that named no scope has none, and reshaping picks from the stages of a
+// workflow, so a native intent is never offered it.
+function StageSelection({
   scope,
   selection,
   onReshape,
+  native,
 }: {
   scope: string | null;
   selection: { selected: unknown[]; available: unknown[] } | null;
   onReshape?: () => void;
+  native: boolean;
 }) {
+  const noScope = native ? 'None' : 'Default';
   return (
     <>
-      <Definition label="Scope" value={scope ?? 'Default'} />
+      <Definition label="Scope" value={scope ?? noScope} />
       <div className="min-w-0 space-y-1">
         <dt className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
           Selected stages
@@ -55,7 +61,7 @@ function WorkflowSelection({
               ? `${selection.selected.length} of ${selection.available.length}`
               : 'Unavailable'}
           </span>
-          {onReshape && (
+          {!native && onReshape && (
             <Button
               type="button"
               variant="outline"
@@ -126,8 +132,10 @@ export function IntentConfigurationDialog({
 
   const intent = detail.intent;
   const release = intent.methodologyRelease;
-  // A native intent has no workflow, scope or stage selection to report.
+  // A native intent has no workflow. Its scope and its stage selection are
+  // those of the plan its run reported, and are left out until it has one.
   const native = isNativeIntent(intent);
+  const stageViews = showsStageViews(detail);
   const workflowLabel = native ? 'Native' : intent.workflowId;
   const executionLabel = release
     ? `AI-DLC ${releaseVersionLabel({ ...release, upstreamVersion: release.upstreamVersion ?? null })}`
@@ -260,15 +268,17 @@ export function IntentConfigurationDialog({
               </Badge>
             </div>
             <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-              {native ? (
+              {native && (
                 <Definition
                   label="Primary repository"
                   value={intent.primaryRepo ?? 'Not recorded'}
                 />
-              ) : (
-                <WorkflowSelection
+              )}
+              {stageViews && (
+                <StageSelection
                   scope={intent.scope}
                   selection={selection}
+                  native={native}
                   onReshape={
                     onOpenReshape &&
                     (() => {

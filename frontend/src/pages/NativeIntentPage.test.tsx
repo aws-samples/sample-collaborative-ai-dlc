@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router';
@@ -6,10 +6,12 @@ import { Array as YArray, type Doc as YDoc } from 'yjs';
 
 // A native intent on its page: Work, Overview, Graph and the activity panel,
 // in every state, through the real IntentProvider. A native intent has no
-// workflow and, until its stages are synced, no stage rows. The details below
-// have the shape the real handlers answer with for such an intent; the tests
-// that say "platform" put the same state on an intent with a workflow, to
-// show that only the native intent is treated differently.
+// workflow. Its plan and its stage rows are what its run reported, and it has
+// neither before a turn reported them: most details below are of such an
+// intent, and the last part of the file gives it a plan and rows. The details
+// have the shape the real handlers answer with; the tests that say "platform"
+// put the same state on an intent with a workflow, to show that only the
+// native intent is treated differently.
 
 const yjsDocs = vi.hoisted(() => new Map<string, unknown>());
 const space = vi.hoisted(() => ({
@@ -207,7 +209,8 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 type Status = 'DRAFT' | 'CREATED' | 'RUNNING' | 'WAITING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
 const TERMINAL: Status[] = ['SUCCEEDED', 'FAILED', 'CANCELLED'];
 
-// What the intents Lambda answers for a native intent past its draft.
+// What the intents Lambda answers for a native intent past its draft, while
+// it has no plan: `plan` is null, and it has no stage rows.
 function nativeDetail(
   status: Status,
   detailOver: Record<string, unknown> = {},
@@ -251,6 +254,7 @@ function nativeDetail(
       completedAt: TERMINAL.includes(status) ? ago(MINUTE) : null,
       orchestratorStartedAt: status === 'DRAFT' ? null : ago(20 * MINUTE),
     },
+    plan: null,
     stages: [],
     events: [
       {
@@ -298,9 +302,10 @@ function nativeDetail(
   };
 }
 
-// The same state on a platform intent whose workflow has not answered yet.
+// The same state on a platform intent whose workflow has not answered yet. Its
+// detail has no `plan`: its plan is its compiled workflow.
 function platformDetail(status: Status, detailOver: Record<string, unknown> = {}) {
-  const native = nativeDetail(status, detailOver);
+  const { plan: _plan, ...native } = nativeDetail(status, detailOver);
   const { engine: _engine, primaryRepo: _primaryRepo, ...intent } = native.intent;
   return { ...native, intent: { ...intent, workflowId: 'aidlc-v2', workflowVersion: 1 } };
 }
@@ -3611,6 +3616,34 @@ describe('the timeline of a native intent', () => {
     expect(panel.getByText('The run needs attention')).toBeInTheDocument();
   });
 
+  it('says that the progress of a run could not be read, which is why its pages show no stages', async () => {
+    const UNREAD = 'The progress of the run could not be read, so its stages are not shown';
+    get.mockResolvedValue(
+      nativeDetail('RUNNING', {
+        events: [
+          runEvent('w2', 'v2.workspace.initialized', 'Workspace prepared', 3),
+          runEvent('u1', 'v2.native.progressUnread', UNREAD, 1),
+        ],
+      }),
+    );
+    renderSection('Work');
+    const panel = within(await screen.findByTestId('activity-panel'));
+
+    // The words of the backend are the line, said once, with the dot of a notice.
+    const unread = await panel.findByText(UNREAD);
+    expect(panel.getAllByText(UNREAD)).toHaveLength(1);
+    expect(dotOf(unread)).toHaveClass(WAITING_DOT);
+    expect(panel.queryByText(/^Native: /)).toBeNull();
+    // The run goes on: it is no error of it, and nothing a member answers.
+    await userEvent.click(panel.getByRole('radio', { name: 'Errors' }));
+    expect(panel.queryByText(UNREAD)).toBeNull();
+    await userEvent.click(panel.getByRole('radio', { name: 'Questions' }));
+    expect(panel.queryByText(UNREAD)).toBeNull();
+    // An intent whose progress cannot be read has no plan.
+    expect(screen.queryByTestId('intent-phase-breadcrumb')).toBeNull();
+    expect(screen.queryByTestId('intent-phase-breadcrumb-placeholder')).toBeNull();
+  });
+
   it('shows who resumed a run as the line of its entry, with the colour of work that goes on', async () => {
     get.mockResolvedValue(
       nativeDetail('RUNNING', {
@@ -4016,4 +4049,1204 @@ describe('the actions of the stage engine on the pages of a native intent', () =
       expect(screen.getByRole('button', { name: 'Address feedback' })).toBeInTheDocument();
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// A native intent with a plan and stage rows. At the end of a turn the backend
+// writes what the run reported: the plan onto the intent, and one row for
+// every stage the plan runs. The pages then show the stages in the views that
+// show the stages of a platform intent, and keep the controls of the stage
+// engine away. The plan below is what a run with the scope "poc" reports: it
+// runs 8 of 33 stages. The pages take the names of phases and stages from it.
+// ---------------------------------------------------------------------------
+
+type RowState = 'PENDING' | 'RUNNING' | 'WAITING_FOR_HUMAN' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED';
+
+const PLAN_PHASES = [
+  ['initialization', 'Initialization'],
+  ['ideation', 'Ideation'],
+  ['inception', 'Inception'],
+  ['construction', 'Construction'],
+  ['operation', 'Operation'],
+].map(([phaseId, name], index) => ({
+  phaseId,
+  name,
+  kind: 'phase',
+  path: `0${index + 1}`,
+  parentPath: null,
+  order: index + 1,
+}));
+
+// Every stage of the plan in its order: the path of its phase, its id, and
+// whether the scope "poc" runs it.
+const PLAN_STAGES: [phasePath: string, stageId: string, runs: boolean][] = [
+  ['01', 'workspace-scaffold', true],
+  ['01', 'workspace-detection', true],
+  ['01', 'state-init', true],
+  ['02', 'intent-capture', true],
+  ['02', 'market-research', false],
+  ['02', 'feasibility', false],
+  ['02', 'scope-definition', false],
+  ['02', 'team-formation', false],
+  ['02', 'rough-mockups', false],
+  ['02', 'approval-handoff', false],
+  ['03', 'reverse-engineering', true],
+  ['03', 'practices-discovery', false],
+  ['03', 'requirements-analysis', true],
+  ['03', 'user-stories', false],
+  ['03', 'refined-mockups', false],
+  ['03', 'domain-design', false],
+  ['03', 'units-generation', false],
+  ['03', 'contract-design', false],
+  ['03', 'delivery-planning', false],
+  ['04', 'functional-design', false],
+  ['04', 'nfr-requirements', false],
+  ['04', 'nfr-design', false],
+  ['04', 'infrastructure-design', false],
+  ['04', 'code-generation', true],
+  ['04', 'build-and-test', true],
+  ['04', 'ci-pipeline', false],
+  ['05', 'deployment-pipeline', false],
+  ['05', 'environment-provisioning', false],
+  ['05', 'deployment-execution', false],
+  ['05', 'observability-setup', false],
+  ['05', 'incident-response', false],
+  ['05', 'performance-validation', false],
+  ['05', 'feedback-optimization', false],
+];
+const RUN_STAGES = PLAN_STAGES.filter(([, , runs]) => runs).map(([, stageId]) => stageId);
+
+const planNodes = () =>
+  PLAN_STAGES.map(([phasePath, stageId], index) => ({ stageId, phasePath, order: index + 1 }));
+const planGrid = () => ({
+  poc: Object.fromEntries(
+    PLAN_STAGES.map(([, stageId, runs]) => [stageId, runs ? 'EXECUTE' : 'SKIP']),
+  ),
+});
+
+// The plan on the detail of a native intent.
+const nativePlan = () => ({
+  phases: PLAN_PHASES,
+  scopeGrid: planGrid(),
+  graph: { nodes: planNodes(), edges: [] },
+});
+
+// The row the backend writes for a stage: its state, and nothing else of it.
+const stageRow = (stageId: string, state: RowState) => {
+  const index = PLAN_STAGES.findIndex(([, id]) => id === stageId);
+  const phasePath = PLAN_STAGES[index][0];
+  return {
+    stageInstanceId: `si-${(index + 1).toString(16).padStart(16, '0')}`,
+    stageId,
+    phase: PLAN_PHASES.find((phase) => phase.path === phasePath)!.phaseId,
+    state,
+    attempt: 0,
+    cli: null,
+    resolvedModel: null,
+    runtimeError: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: ago(2 * MINUTE),
+    waitMs: 0,
+    parkedAt: null,
+    pendingHumanTaskId: null,
+    unitSlug: null,
+    sectionIndex: null,
+  };
+};
+
+// The rows of a run that is at one stage: every stage before it is done, the
+// ones after it have not started. `others` puts single stages in another state.
+const rowsAt = (stageId: string, state: RowState, others: Record<string, RowState> = {}) => {
+  const at = RUN_STAGES.indexOf(stageId);
+  return RUN_STAGES.map((id, index) =>
+    stageRow(id, others[id] ?? (index < at ? 'SUCCEEDED' : index === at ? state : 'PENDING')),
+  );
+};
+
+// A detail whose run is at that stage: the stage the intent names as current,
+// with the rows that go with it.
+type AnyDetail = { intent: Record<string, unknown>; [key: string]: unknown };
+function atStage(
+  detail: AnyDetail,
+  stageId: string,
+  state: RowState,
+  others: Record<string, RowState> = {},
+) {
+  const row = stageRow(stageId, state);
+  return {
+    ...detail,
+    intent: { ...detail.intent, scope: 'poc', currentPhase: row.phase, currentStage: stageId },
+    stages: rowsAt(stageId, state, others),
+  };
+}
+
+// A native intent with that plan, at that stage.
+const planned = (
+  status: Status,
+  stageId: string,
+  state: RowState,
+  detailOver: Record<string, unknown> = {},
+  others: Record<string, RowState> = {},
+  pendingHumanTaskId: string | null = null,
+) => ({
+  ...atStage(nativeDetail(status, detailOver, pendingHumanTaskId), stageId, state, others),
+  plan: nativePlan(),
+});
+
+// The same question, and the stage that waits for its answer.
+const plannedWaiting = (stageId = 'requirements-analysis', others: Record<string, RowState> = {}) =>
+  planned(
+    'WAITING',
+    stageId,
+    'WAITING_FOR_HUMAN',
+    { gates: [nativeGate()] },
+    others,
+    'native-question',
+  );
+
+// What the workflow of a platform intent compiles to, with the same stages.
+const compiledPlan = (scopeGrid: Record<string, unknown> = planGrid()) => ({
+  scopeGrid,
+  autonomy: { perStage: {}, rollup: { selfHalting: 0, mixed: 0, humanGated: 0, total: 0 } },
+  graph: {
+    nodes: planNodes(),
+    edges: [],
+    cycles: [],
+    danglingConsumes: [],
+    orphanProduces: [],
+    unknownArtifacts: [],
+    acyclic: true,
+  },
+  rules: { universal: [], phaseRules: {}, pairings: [], perStage: {}, unresolved: [] },
+});
+
+// The same stages on a platform intent: its workflow answers with that plan,
+// and its rows are those of the stage engine.
+const platformPlanned = (
+  status: Status,
+  stageId: string,
+  state: RowState,
+  detailOver: Record<string, unknown> = {},
+  others: Record<string, RowState> = {},
+) => {
+  compiled.mockResolvedValue(compiledPlan());
+  workflowGet.mockResolvedValue({ id: 'aidlc-v2', phases: PLAN_PHASES });
+  return atStage(platformDetail(status, detailOver), stageId, state, others);
+};
+
+// The phases of the bar as a member reads them: the name, and what is done.
+const barPhases = () =>
+  within(screen.getByTestId('intent-phase-breadcrumb'))
+    .getAllByRole('button')
+    .map((phase) => phase.textContent);
+// The popover of one phase of the bar.
+const openBarPhase = async (name: string) => {
+  const bar = within(await screen.findByTestId('intent-phase-breadcrumb'));
+  await userEvent.click(bar.getByRole('button', { name: new RegExp(`^${name}`) }));
+  return within(await screen.findByRole('dialog'));
+};
+// What the popover says of one stage: its name, and where it stands.
+const barStage = (popover: ReturnType<typeof within>, name: string) =>
+  popover.getByText(name).closest('div') as HTMLElement;
+
+// The stage list of Overview. A phase that holds nothing to act on is folded.
+const stageList = async () => {
+  const heading = await screen.findByText('Execution progress');
+  return within(heading.closest('[class*="rounded"]')!.parentElement as HTMLElement);
+};
+const stageButton = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}`) });
+// The name of a phase follows the mark of what its stages need, where it has one.
+const openPhase = async (name: string) => {
+  const phase = screen.getByRole('button', { name: new RegExp(`${name}$`) });
+  if (phase.getAttribute('aria-expanded') !== 'true') await userEvent.click(phase);
+};
+
+// A stage of the list with what it shows below its row once it is open.
+const stageOf = (name: string) =>
+  within(stageButton(name).parentElement!.parentElement as HTMLElement);
+const openStage = async (name: string) => {
+  if (stageButton(name).getAttribute('aria-expanded') !== 'true') {
+    await userEvent.click(stageButton(name));
+  }
+  return stageOf(name);
+};
+
+const NOT_FOR_EACH_STAGE =
+  'Output and usage of this run are kept for the run as a whole, not for each stage.';
+const noWorkflowIsRead = () => {
+  expect(compiled).not.toHaveBeenCalled();
+  expect(workflowGet).not.toHaveBeenCalled();
+};
+
+describe('the stages of a native intent that has a plan', () => {
+  const usage = {
+    stageInstanceId: null,
+    tokensInput: 1200,
+    tokensOutput: 300,
+    costUsd: 0.25,
+    cli: 'claude',
+    model: 'model-x',
+    timestamp: ago(2 * MINUTE),
+  };
+  const running = (detailOver: Record<string, unknown> = {}) =>
+    planned('RUNNING', 'requirements-analysis', 'RUNNING', detailOver);
+
+  it('shows the phases of its plan on Work, with what is done in each, and waits for nothing', async () => {
+    get.mockResolvedValue(running());
+
+    const { container } = renderSection('Work');
+
+    await screen.findByTestId('intent-phase-breadcrumb');
+    // The phase of the workspace is left out, and so is the phase the scope
+    // runs no stage of. Each phase reads its name, then its count.
+    expect(barPhases()).toEqual([
+      'Ideation1 of 1 stage done',
+      'Inception1 of 2 stages done',
+      'Construction0 of 2 stages done',
+    ]);
+    expect(screen.getByLabelText('Scope: POC')).toBeInTheDocument();
+    expect(skeletons(container)).toHaveLength(0);
+    expect(screen.queryByTestId('intent-phase-breadcrumb-placeholder')).toBeNull();
+    expect(screen.queryByText(/Setting up workspace/)).toBeNull();
+
+    const popover = await openBarPhase('Inception');
+    expect(popover.getByRole('heading', { name: 'Inception' })).toBeInTheDocument();
+    expect(popover.getByText('1 resolved · 1 running · 0 pending')).toBeInTheDocument();
+    expect(barStage(popover, 'Reverse Engineering')).toHaveTextContent(/done$/);
+    expect(barStage(popover, 'Requirements Analysis')).toHaveTextContent(/running$/);
+    // The stages the scope leaves out are counted, and not listed.
+    expect(popover.getByText('7 stages are outside this selection.')).toBeInTheDocument();
+    expect(popover.queryByText('User Stories')).toBeNull();
+    noWorkflowIsRead();
+  });
+
+  it('lists its stages on Overview in their states, with the ones its scope leaves out folded', async () => {
+    get.mockResolvedValue(running({ metrics: [usage] }));
+
+    const { container } = renderSection('Overview');
+
+    await stageList();
+    expect(skeletons(container)).toHaveLength(0);
+    expect(screen.queryByText('No stages resolved yet.')).toBeNull();
+    // The phase the run is in is open. The others open on a click.
+    expect(stageButton('Reverse Engineering')).toHaveTextContent('Completed');
+    expect(stageButton('Requirements Analysis')).toHaveTextContent('Running');
+    await openPhase('Initialization');
+    for (const name of ['Workspace Scaffold', 'Workspace Detection', 'State Init']) {
+      expect(stageButton(name)).toHaveTextContent('Completed');
+    }
+    await openPhase('Ideation');
+    expect(stageButton('Intent Capture')).toHaveTextContent('Completed');
+    await openPhase('Construction');
+    expect(stageButton('Code Generation')).toHaveTextContent('Not started');
+    expect(stageButton('Build and Test')).toHaveTextContent('Not started');
+    // No phase for the one the scope runs nothing of.
+    expect(screen.queryByRole('button', { name: /^Operation/ })).toBeNull();
+
+    const fold = screen.getByRole('button', { name: /25 stages not selected/ });
+    expect(screen.getByText('Left out by the POC scope')).toBeInTheDocument();
+    expect(screen.queryByText('Market Research')).toBeNull();
+    await userEvent.click(fold);
+    expect(screen.getByText('Market Research')).toBeInTheDocument();
+    expect(screen.getByText('Feedback Optimization')).toBeInTheDocument();
+
+    // The stages of the workspace are not counted, as for a platform intent.
+    const stagesRun = screen.getByText('Stages run').parentElement as HTMLElement;
+    expect(stagesRun).toHaveTextContent('2 of 5');
+    noWorkflowIsRead();
+  });
+
+  it('opens its stages by phase from the stage list, and calls them no dependencies', async () => {
+    get.mockResolvedValue(running());
+    renderSection('Overview');
+    await stageList();
+
+    expect(screen.queryByRole('button', { name: 'View stage dependencies' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'View stages by phase' }));
+
+    const sheet = within(await screen.findByRole('dialog', { name: 'Stages by phase' }));
+    expect(sheet.getByText('2 of 5 stages completed · 25 stages not selected')).toBeInTheDocument();
+    expect(sheet.queryByText(/dependenc/i)).toBeNull();
+    // The phases of the plan are the columns: none of a workflow stands in.
+    expect(await sheet.findByText('Requirements Analysis')).toBeInTheDocument();
+    for (const column of ['Ideation', 'Inception', 'Construction']) {
+      expect(sheet.getByText(column)).toBeInTheDocument();
+    }
+    for (const absent of ['Initialization', 'Operation', '1 · Init', '5 · Operation']) {
+      expect(sheet.queryByText(absent)).toBeNull();
+    }
+    expect(sheet.queryByText('Workspace Scaffold')).toBeNull();
+  });
+
+  const openConfiguration = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Intent configuration' }));
+    return within(await screen.findByRole('dialog', { name: 'Intent configuration' }));
+  };
+  // The value that stands under a label of the dialog.
+  const valueOf = (dialog: ReturnType<typeof within>, label: string) =>
+    dialog.getByText(label).parentElement as HTMLElement;
+
+  it.each(['Work', 'Overview'] as const)(
+    'describes its scope and its selection of stages in the configuration on %s, without a way to reshape',
+    async (section) => {
+      get.mockResolvedValue(plannedWaiting());
+      renderSection(section);
+
+      const dialog = await openConfiguration();
+
+      expect(dialog.getByText('(Native)')).toBeInTheDocument();
+      expect(valueOf(dialog, 'Primary repository')).toHaveTextContent('acme/shop');
+      expect(valueOf(dialog, 'Scope')).toHaveTextContent('poc');
+      expect(valueOf(dialog, 'Selected stages')).toHaveTextContent('5 of 30');
+      expect(dialog.queryByRole('button', { name: 'Reshape' })).toBeNull();
+      noWorkflowIsRead();
+    },
+  );
+
+  it('still offers a waiting platform intent with the same stages to reshape them', async () => {
+    get.mockResolvedValue(platformPlanned('WAITING', 'requirements-analysis', 'WAITING_FOR_HUMAN'));
+    renderSection('Work');
+    await screen.findByTestId('intent-phase-breadcrumb');
+
+    const dialog = await openConfiguration();
+
+    expect(valueOf(dialog, 'Scope')).toHaveTextContent('poc');
+    expect(valueOf(dialog, 'Selected stages')).toHaveTextContent('5 of 30');
+    expect(dialog.getByRole('button', { name: 'Reshape' })).toBeInTheDocument();
+    expect(dialog.queryByText('Primary repository')).toBeNull();
+  });
+
+  // A run whose methodology names no scope: the grid of its plan is empty, and
+  // the run takes every stage.
+  const withoutScope = () => {
+    const detail = nativeDetail('RUNNING');
+    return {
+      ...detail,
+      intent: {
+        ...detail.intent,
+        currentPhase: 'inception',
+        currentStage: 'requirements-analysis',
+      },
+      plan: { ...nativePlan(), scopeGrid: {} },
+      stages: PLAN_STAGES.map(([, stageId], index) =>
+        stageRow(stageId, index < 12 ? 'SUCCEEDED' : index === 12 ? 'RUNNING' : 'PENDING'),
+      ),
+    };
+  };
+
+  it('shows every stage of a plan that names no scope, and speaks of no workflow', async () => {
+    get.mockResolvedValue(withoutScope());
+    const work = renderSection('Work');
+
+    await screen.findByTestId('intent-phase-breadcrumb');
+    expect(barPhases()).toEqual([
+      'Ideation7 of 7 stages done',
+      'Inception2 of 9 stages done',
+      'Construction0 of 7 stages done',
+      'Operation0 of 7 stages done',
+    ]);
+    expect(screen.queryByLabelText(/^Scope:/)).toBeNull();
+    const popover = await openBarPhase('Operation');
+    expect(popover.getByText('All stages of this phase are selected.')).toBeInTheDocument();
+    expect(popover.queryByText(/workflow/i)).toBeNull();
+    await userEvent.keyboard('{Escape}');
+
+    const dialog = await openConfiguration();
+    expect(valueOf(dialog, 'Scope')).toHaveTextContent('None');
+    expect(valueOf(dialog, 'Selected stages')).toHaveTextContent('30 of 30');
+    work.unmount();
+
+    clearIntentCache();
+    renderSection('Overview');
+    await stageList();
+    expect(screen.queryByRole('button', { name: /not selected/ })).toBeNull();
+    noWorkflowIsRead();
+  });
+
+  it('still says of a platform intent that all workflow stages of a phase are selected', async () => {
+    const platform = platformPlanned('RUNNING', 'requirements-analysis', 'RUNNING');
+    compiled.mockResolvedValue(compiledPlan({}));
+    get.mockResolvedValue({
+      ...platform,
+      intent: { ...platform.intent, scope: null },
+      stages: withoutScope().stages,
+    });
+    renderSection('Work');
+
+    const popover = await openBarPhase('Operation');
+
+    expect(
+      popover.getByText('All workflow stages in this phase are selected.'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows the stages again when a turn that ends reports them, without a reload of the page', async () => {
+    get.mockResolvedValue(nativeDetail('RUNNING'));
+    renderSection('Overview');
+    expect(await screen.findByText(/^Working · last activity/)).toBeInTheDocument();
+    expect(screen.queryByText('Execution progress')).toBeNull();
+
+    // The backend wrote the plan and the rows, and says so on the channel.
+    get.mockResolvedValue(running());
+    act(() => channel.deliver?.({ action: 'agent.stage', intentId: 'i1' }));
+
+    expect(await screen.findByText('Execution progress')).toBeInTheDocument();
+    expect(await screen.findByText(/^Working on Requirements Analysis/)).toBeInTheDocument();
+    expect(stageButton('Requirements Analysis')).toHaveTextContent('Running');
+    noWorkflowIsRead();
+  });
+
+  it('takes the stage views away again when the intent is started over and has no plan', async () => {
+    get.mockResolvedValue(running());
+    renderSection('Overview');
+    await stageList();
+
+    get.mockResolvedValue(nativeDetail('CREATED', { events: [] }));
+    act(() => channel.deliver?.({ action: 'agent.stage', intentId: 'i1' }));
+
+    await waitFor(() => expect(screen.queryByText('Execution progress')).toBeNull());
+    expect(screen.queryByText('No stages resolved yet.')).toBeNull();
+    expect(screen.queryByRole('button', { name: /not selected/ })).toBeNull();
+  });
+});
+
+describe('a stage row of a native intent in every state', () => {
+  // The state of the stage "Requirements Analysis", the intent it is found on,
+  // and what a member reads: the pill of its row in the stage list, its word in
+  // the popover of the bar, and the line of its phase in the bar.
+  const CASES: [RowState, () => ReturnType<typeof planned>, string, string, string][] = [
+    [
+      'PENDING',
+      () => planned('RUNNING', 'reverse-engineering', 'RUNNING'),
+      'Not started',
+      'pending',
+      'Inception0 of 2 stages done',
+    ],
+    [
+      'RUNNING',
+      () => planned('RUNNING', 'requirements-analysis', 'RUNNING'),
+      'Running',
+      'running',
+      'Inception1 of 2 stages done',
+    ],
+    [
+      'WAITING_FOR_HUMAN',
+      () => plannedWaiting(),
+      'Waiting for input',
+      'running',
+      'Inception1 of 2 stages done',
+    ],
+    [
+      'SUCCEEDED',
+      () => planned('RUNNING', 'code-generation', 'RUNNING'),
+      'Completed',
+      'done',
+      'Inception2 of 2 stages done',
+    ],
+    [
+      'SKIPPED',
+      () =>
+        planned(
+          'RUNNING',
+          'code-generation',
+          'RUNNING',
+          {},
+          { 'requirements-analysis': 'SKIPPED' },
+        ),
+      'Skipped',
+      'done',
+      'Inception2 of 2 stages done',
+    ],
+    [
+      'FAILED',
+      () => planned('FAILED', 'requirements-analysis', 'FAILED'),
+      'Failed',
+      'failed',
+      'InceptionFailed at Requirements Analysis',
+    ],
+  ];
+
+  it.each(CASES)(
+    '%s: the bar and the stage list say so',
+    async (_state, detail, pill, word, phase) => {
+      get.mockResolvedValue(detail());
+      const work = renderSection('Work');
+      await screen.findByTestId('intent-phase-breadcrumb');
+      expect(barPhases()).toContain(phase);
+      const popover = await openBarPhase('Inception');
+      expect(barStage(popover, 'Requirements Analysis')).toHaveTextContent(new RegExp(`${word}$`));
+      work.unmount();
+
+      clearIntentCache();
+      renderSection('Overview');
+      await stageList();
+      await openPhase('Inception');
+      expect(stageButton('Requirements Analysis')).toHaveTextContent(pill);
+      noWorkflowIsRead();
+    },
+  );
+
+  // A cancel, or a watchdog that ends the intent, writes no row: a stage that
+  // ran or waited then stays as it was. A platform intent has the same rows
+  // left over, and both are shown alike.
+  describe.each([
+    ['RUNNING', 'Running'],
+    ['WAITING_FOR_HUMAN', 'Waiting for input'],
+  ] as [RowState, string][])('a row left %s by a cancelled intent', (state, pill) => {
+    it.each([
+      ['a native intent', () => planned('CANCELLED', 'requirements-analysis', state)],
+      ['a platform intent', () => platformPlanned('CANCELLED', 'requirements-analysis', state)],
+    ])('reads as stopped in the bar and keeps its state in the list, for %s', async (_, detail) => {
+      get.mockResolvedValue(detail());
+      const work = renderSection('Work');
+      await screen.findByTestId('intent-phase-breadcrumb');
+      expect(barPhases()).toContain('Inception1 of 2 stages · stopped');
+      const popover = await openBarPhase('Inception');
+      expect(barStage(popover, 'Requirements Analysis')).toHaveTextContent(/stopped$/);
+      work.unmount();
+
+      clearIntentCache();
+      renderSection('Overview');
+      await stageList();
+      await openPhase('Inception');
+      expect(stageButton('Requirements Analysis')).toHaveTextContent(pill);
+    });
+  });
+});
+
+describe('a stage of a native intent that waits', () => {
+  const answerable = () => plannedWaiting();
+  // A gate of a platform intent names the stage instance it belongs to.
+  const platformWaiting = () => {
+    const row = stageRow('requirements-analysis', 'WAITING_FOR_HUMAN');
+    return platformPlanned('WAITING', 'requirements-analysis', 'WAITING_FOR_HUMAN', {
+      gates: [{ ...nativeGate(), stageInstanceId: row.stageInstanceId }],
+    });
+  };
+
+  it('is open in the stage list and links to the open question of the intent', async () => {
+    space.role = 'member';
+    get.mockResolvedValue(answerable());
+    renderSection('Overview');
+    await stageList();
+
+    expect(stageButton('Requirements Analysis')).toHaveAttribute('aria-expanded', 'true');
+    const stage = stageOf('Requirements Analysis');
+    expect(stage.getByText('1 question waiting for you')).toBeInTheDocument();
+    expect(stage.getByRole('link', { name: 'Answer' })).toHaveAttribute('href', SECTIONS.Review);
+    // The line is what the stage has to show: nothing else stands below it.
+    expect(stage.queryByText(NOT_FOR_EACH_STAGE)).toBeNull();
+    // The header counts the wait from the question, not from the row.
+    expect(screen.getByText('Waiting for input · 5 min')).toBeInTheDocument();
+  });
+
+  it('shows a viewer that a question waits, with a link to read it', async () => {
+    space.role = 'viewer';
+    get.mockResolvedValue(answerable());
+    renderSection('Overview');
+    await stageList();
+
+    const stage = stageOf('Requirements Analysis');
+    expect(stage.getByText('1 question waiting for an answer')).toBeInTheDocument();
+    expect(stage.getByRole('link', { name: 'View' })).toHaveAttribute('href', SECTIONS.Review);
+    expect(stage.queryByRole('link', { name: 'Answer' })).toBeNull();
+  });
+
+  it('links every stage that waits to that one question', async () => {
+    get.mockResolvedValue(
+      plannedWaiting('requirements-analysis', { 'reverse-engineering': 'WAITING_FOR_HUMAN' }),
+    );
+    renderSection('Overview');
+    await stageList();
+
+    // The first one is open, as the first waiting stage of a platform intent is.
+    expect(stageButton('Reverse Engineering')).toHaveAttribute('aria-expanded', 'true');
+    expect(stageOf('Reverse Engineering').getByRole('link', { name: 'Answer' })).toHaveAttribute(
+      'href',
+      SECTIONS.Review,
+    );
+    const second = await openStage('Requirements Analysis');
+    expect(second.getByText('1 question waiting for you')).toBeInTheDocument();
+    expect(second.getByRole('link', { name: 'Answer' })).toHaveAttribute('href', SECTIONS.Review);
+  });
+
+  it('opens the question from the link, on the page of the one question', async () => {
+    space.role = 'member';
+    get.mockResolvedValue(answerable());
+    renderSection('Review');
+
+    expect(await screen.findByRole('heading', { name: 'Question' })).toBeInTheDocument();
+    expect(screen.getByText('Which plan should this run?')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit answer' })).toBeInTheDocument();
+  });
+
+  it('shows no line for a stage that was left waiting by a cancel, whose question is closed', async () => {
+    get.mockResolvedValue(
+      planned('CANCELLED', 'requirements-analysis', 'WAITING_FOR_HUMAN', {
+        gates: [{ ...nativeGate(), status: 'superseded' }],
+      }),
+    );
+    renderSection('Overview');
+    await stageList();
+    await openPhase('Inception');
+
+    // Nothing of the stage is worth reading without a click.
+    expect(stageButton('Requirements Analysis')).toHaveAttribute('aria-expanded', 'false');
+    const stage = await openStage('Requirements Analysis');
+    expect(stage.getByText(NOT_FOR_EACH_STAGE)).toBeInTheDocument();
+    expect(stage.queryByText(/waiting for/)).toBeNull();
+    expect(stage.queryByRole('link')).toBeNull();
+  });
+
+  it('says that a stage waits with nothing to answer once its question is answered, and offers no repair', async () => {
+    const answered = planned('WAITING', 'requirements-analysis', 'WAITING_FOR_HUMAN', {
+      gates: [{ ...nativeGate(), status: 'answered', answeredAt: ago(MINUTE) }],
+    });
+    get.mockResolvedValue(answered);
+    const overview = renderSection('Overview');
+
+    expect(
+      await screen.findByText('Waiting at Requirements Analysis — nothing to answer'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/^Parked at/)).toBeNull();
+    await stageList();
+    expect(stageButton('Requirements Analysis')).toHaveAttribute('aria-expanded', 'false');
+    // Without a question the wait is counted from the row, which has no time
+    // of a start: from when it was last written.
+    expect(screen.getByText('Waiting for input · 2 min')).toBeInTheDocument();
+    overview.unmount();
+
+    clearIntentCache();
+    renderSection('Work');
+    // The card of the agent says that the run goes on.
+    expect(await screen.findByText('Resuming')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Repair units' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Restart/ })).toBeNull();
+  });
+
+  it('still parks a platform intent at such a stage, in the words of the stage engine', async () => {
+    get.mockResolvedValue(
+      platformPlanned('WAITING', 'requirements-analysis', 'WAITING_FOR_HUMAN', {
+        gates: [{ ...nativeGate(), status: 'answered', answeredAt: ago(MINUTE) }],
+      }),
+    );
+    renderSection('Overview');
+
+    expect(
+      await screen.findByText('Parked at Requirements Analysis — nothing to answer'),
+    ).toBeInTheDocument();
+  });
+
+  it('still links a waiting stage of a platform intent to the question of that stage', async () => {
+    space.role = 'member';
+    get.mockResolvedValue(platformWaiting());
+    renderSection('Overview');
+    await stageList();
+
+    expect(stageButton('Requirements Analysis')).toHaveAttribute('aria-expanded', 'true');
+    const stage = stageOf('Requirements Analysis');
+    expect(stage.getByText('1 question waiting for you')).toBeInTheDocument();
+    expect(stage.getByRole('link', { name: 'Answer' })).toHaveAttribute('href', SECTIONS.Review);
+  });
+
+  it('shows no line on a platform stage for a question that names no stage', async () => {
+    get.mockResolvedValue(
+      platformPlanned('WAITING', 'requirements-analysis', 'WAITING_FOR_HUMAN', {
+        gates: [nativeGate()],
+      }),
+    );
+    renderSection('Overview');
+    await stageList();
+
+    const stage = await openStage('Requirements Analysis');
+    expect(stage.queryByText(/waiting for you/)).toBeNull();
+    expect(stage.queryByRole('link', { name: 'Answer' })).toBeNull();
+  });
+});
+
+describe('the detail of a stage of a native intent', () => {
+  it.each([
+    ['done', () => planned('RUNNING', 'code-generation', 'RUNNING'), 'Requirements Analysis'],
+    ['running', () => planned('RUNNING', 'code-generation', 'RUNNING'), 'Code Generation'],
+    ['not started', () => planned('RUNNING', 'code-generation', 'RUNNING'), 'Build and Test'],
+    ['failed', () => planned('FAILED', 'code-generation', 'FAILED'), 'Code Generation'],
+  ] as const)(
+    'a stage that is %s stays folded, and says on a click where its output and usage are',
+    async (_state, detail, name) => {
+      get.mockResolvedValue(detail());
+      renderSection('Overview');
+      await stageList();
+      await openPhase(name === 'Requirements Analysis' ? 'Inception' : 'Construction');
+
+      expect(stageButton(name)).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByText(NOT_FOR_EACH_STAGE)).toBeNull();
+
+      const stage = await openStage(name);
+      expect(stage.getByText(NOT_FOR_EACH_STAGE)).toBeInTheDocument();
+      // The plan is that of the run: nothing was compiled for it.
+      expect(stage.queryByText(/compiled plan/)).toBeNull();
+      expect(stage.queryByText(/not in the plan/)).toBeNull();
+      // Nothing is recorded for the stage alone, and nothing restarts it.
+      expect(stage.queryByRole('button', { name: 'Details' })).toBeNull();
+      expect(stage.queryByRole('button', { name: 'View output' })).toBeNull();
+      expect(stage.queryByRole('button', { name: /Retry|Restart/ })).toBeNull();
+    },
+  );
+
+  it('still opens the running stage of a platform intent, which has no such sentence', async () => {
+    get.mockResolvedValue(platformPlanned('RUNNING', 'code-generation', 'RUNNING'));
+    renderSection('Overview');
+    await stageList();
+
+    expect(stageButton('Code Generation')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.queryByText(NOT_FOR_EACH_STAGE)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The controls of the stage engine, now that a native intent has stage rows.
+// Each case gives the native intent the row that makes a control render for a
+// platform intent, through the page, and the platform intent beside it has
+// the same stages in the same states and shows the control.
+// ---------------------------------------------------------------------------
+describe('the controls of the stage engine on a native intent with stage rows', () => {
+  const PAGES = ['Work', 'Overview'] as const;
+  const FAILED_AT = /^Failed at Code Generation — /;
+  const openMenu = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: 'Intent actions' }));
+    await screen.findByRole('menuitem', { name: 'Intent configuration' });
+  };
+
+  describe('a stage that failed', () => {
+    const native = () => planned('FAILED', 'code-generation', 'FAILED');
+    const platform = () => platformPlanned('FAILED', 'code-generation', 'FAILED');
+
+    it.each(PAGES)(
+      'is resumed from the failure line on %s, and not restarted from',
+      async (section) => {
+        get.mockResolvedValue(native());
+        renderSection(section);
+
+        expect(await screen.findByText(FAILED_AT)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Resume' })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: /^Restart from/ })).toBeNull();
+        expect(screen.queryByRole('button', { name: /Restart workflow/ })).toBeNull();
+      },
+    );
+
+    it.each(PAGES)('is still restarted from on %s of a platform intent', async (section) => {
+      get.mockResolvedValue(platform());
+      renderSection(section);
+
+      expect(await screen.findByText(FAILED_AT)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Restart from Code Generation' })).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    });
+
+    it('offers no retry and no restart in the stage list, folded or open', async () => {
+      get.mockResolvedValue(native());
+      renderSection('Overview');
+      await stageList();
+
+      expect(stageButton('Code Generation')).toHaveTextContent('Failed');
+      expect(screen.queryByRole('button', { name: /^Retry stage/ })).toBeNull();
+      const stage = await openStage('Code Generation');
+      expect(stage.queryByRole('button', { name: /^Retry stage/ })).toBeNull();
+      expect(stage.queryByRole('button', { name: 'Restart from this stage' })).toBeNull();
+    });
+
+    it('still offers both in the stage list of a platform intent, folded and open', async () => {
+      get.mockResolvedValue(platform());
+      renderSection('Overview');
+      await stageList();
+
+      // The failed stage is open: its detail holds the two actions.
+      const stage = stageOf('Code Generation');
+      expect(stage.getByRole('button', { name: 'Retry stage' })).toBeInTheDocument();
+      expect(stage.getByRole('button', { name: 'Restart from this stage' })).toBeInTheDocument();
+      await userEvent.click(stageButton('Code Generation'));
+      expect(
+        screen.getByRole('button', { name: 'Retry stage Code Generation' }),
+      ).toBeInTheDocument();
+    });
+  });
+
+  describe('a stage that waits', () => {
+    const native = () => plannedWaiting();
+    const platform = () => {
+      const row = stageRow('requirements-analysis', 'WAITING_FOR_HUMAN');
+      return platformPlanned('WAITING', 'requirements-analysis', 'WAITING_FOR_HUMAN', {
+        gates: [{ ...nativeGate(), stageInstanceId: row.stageInstanceId }],
+      });
+    };
+
+    it('has no way to the scope definition, in the bar or in the menu, on Work', async () => {
+      get.mockResolvedValue(native());
+      renderSection('Work');
+      await screen.findByText('Which plan should this run?');
+
+      const popover = await openBarPhase('Inception');
+      expect(popover.getByText('7 stages are outside this selection.')).toBeInTheDocument();
+      expect(popover.queryByRole('button', { name: 'Scope definition' })).toBeNull();
+      await userEvent.keyboard('{Escape}');
+
+      await openMenu();
+      expect(screen.queryByRole('menuitem', { name: /Reshape remaining stages/ })).toBeNull();
+      noWorkflowIsRead();
+    });
+
+    it('still opens the scope definition of a platform intent from the bar and the menu', async () => {
+      get.mockResolvedValue(platform());
+      renderSection('Work');
+      await screen.findByText('Which plan should this run?');
+
+      const popover = await openBarPhase('Inception');
+      expect(popover.getByRole('button', { name: 'Scope definition' })).toBeInTheDocument();
+      await userEvent.keyboard('{Escape}');
+
+      await openMenu();
+      expect(screen.getByRole('menuitem', { name: /Reshape remaining stages/ })).toBeEnabled();
+    });
+
+    it('names who can act on its question without a table of stages', async () => {
+      get.mockResolvedValue(native());
+      renderSection('Work');
+      await screen.findByText('Which plan should this run?');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Who can act?' }));
+
+      expect(
+        await screen.findByText(
+          'No roles are configured. Space Owners and Members can edit and decide.',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Stage responsibilities')).toBeNull();
+    });
+
+    it('still offers the table of stage responsibilities on a platform intent', async () => {
+      get.mockResolvedValue(platform());
+      renderSection('Work');
+      await screen.findByText('Which plan should this run?');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Who can act?' }));
+
+      expect(await screen.findByText('Stage responsibilities')).toBeInTheDocument();
+    });
+
+    it('is not restarted from in the stage list, and neither is a stage that is done', async () => {
+      get.mockResolvedValue(native());
+      renderSection('Overview');
+      await stageList();
+
+      expect(
+        stageOf('Requirements Analysis').queryByRole('button', { name: /Restart/ }),
+      ).toBeNull();
+      const done = await openStage('Reverse Engineering');
+      expect(done.queryByRole('button', { name: /Restart/ })).toBeNull();
+    });
+
+    it('is still restarted from in the stage list of a platform intent, as a stage that is done is', async () => {
+      get.mockResolvedValue(platform());
+      renderSection('Overview');
+      await stageList();
+
+      expect(
+        stageOf('Requirements Analysis').getByRole('button', { name: 'Restart from this stage' }),
+      ).toBeInTheDocument();
+      const done = await openStage('Reverse Engineering');
+      expect(done.getByRole('button', { name: 'Restart from this stage' })).toBeInTheDocument();
+    });
+  });
+
+  describe('a stage that runs', () => {
+    it.each(PAGES)('shows nothing that restarts or retries it on %s', async (section) => {
+      get.mockResolvedValue(planned('RUNNING', 'requirements-analysis', 'RUNNING'));
+      renderSection(section);
+      await screen.findByRole('heading', { name: 'Health endpoint' });
+      await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
+
+      expect(screen.queryByRole('button', { name: /Restart|Retry|Repair/ })).toBeNull();
+    });
+
+    // A cancel leaves the row as it was. The stage engine restarts a platform
+    // intent from such a stage; a native intent is started over as a whole.
+    it('is not restarted from once its intent was cancelled, and the intent is started over', async () => {
+      get.mockResolvedValue(planned('CANCELLED', 'requirements-analysis', 'RUNNING'));
+      renderSection('Overview');
+      await stageList();
+      await openPhase('Inception');
+
+      const stage = await openStage('Requirements Analysis');
+      expect(stage.queryByRole('button', { name: /Restart/ })).toBeNull();
+      await openMenu();
+      expect(screen.getByRole('menuitem', { name: 'Start over' })).toBeEnabled();
+    });
+
+    it('is still restarted from once a platform intent was cancelled', async () => {
+      get.mockResolvedValue(platformPlanned('CANCELLED', 'requirements-analysis', 'RUNNING'));
+      renderSection('Overview');
+      await stageList();
+
+      // The stage that was left running is open.
+      expect(
+        stageOf('Requirements Analysis').getByRole('button', { name: 'Restart from this stage' }),
+      ).toBeInTheDocument();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The output of a native intent stays in one pane. A stage row of it has an
+// id of its own, and nothing is printed, counted or stored for it.
+// ---------------------------------------------------------------------------
+describe('the output of a native intent that has stage rows', () => {
+  const running = () => planned('RUNNING', 'requirements-analysis', 'RUNNING');
+  const liveDot = () =>
+    within(screen.getByTestId('activity-panel'))
+      .getByRole('tab', { name: /Agent/ })
+      .querySelector('.animate-ping');
+  const openAgentTab = async () => {
+    const panel = within(await screen.findByTestId('activity-panel'));
+    await userEvent.click(panel.getByRole('tab', { name: /Agent/ }));
+    return panel;
+  };
+  // The list of the selector opens with two methods a browser has and the
+  // test DOM lacks. They are lent to the tests of this block only.
+  const lent = ['hasPointerCapture', 'scrollIntoView'] as const;
+  const own = lent.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+  beforeEach(() => {
+    for (const name of lent) {
+      Object.defineProperty(HTMLElement.prototype, name, {
+        configurable: true,
+        writable: true,
+        value: () => false,
+      });
+    }
+  });
+  afterEach(() => {
+    lent.forEach((name, index) => {
+      const descriptor = own[index];
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else Reflect.deleteProperty(HTMLElement.prototype, name);
+    });
+  });
+  // The panes the Agent tab offers, as the list of its selector reads. How
+  // the panel writes a name in capitals is its own rule, and not held here.
+  const offeredPanes = async (panel: ReturnType<typeof within>) => {
+    await userEvent.click(panel.getByRole('combobox'));
+    return (await screen.findAllByRole('option')).map((option) =>
+      option.textContent?.toLowerCase(),
+    );
+  };
+  const ONE_PANE = ['follow run — agent output', 'agent output'];
+  // Every pane the page asked the output of.
+  const panesRead = () =>
+    outputs.mock.calls.map(
+      ([, , selection]) => (selection as { stageInstanceId: string }).stageInstanceId,
+    );
+
+  it('shows the running agent with the stage it is at, and its last line from the pane of the run', async () => {
+    get.mockResolvedValue(running());
+    outputs.mockResolvedValue({
+      outputs: [outputRow(1, 'Reading the repository\n'), outputRow(2, 'Drafting the plan\n')],
+    });
+
+    renderSection('Work');
+
+    expect(await screen.findByText('Drafting the plan')).toBeInTheDocument();
+    // The pill of the header says it, and so does the card, which names the
+    // stage and its phase as the card of a platform intent does.
+    expect(screen.getAllByText('Running')).toHaveLength(2);
+    const card = within(
+      screen.getByRole('button', { name: 'View live output' }).parentElement as HTMLElement,
+    );
+    expect(card.getByText('Requirements Analysis')).toBeInTheDocument();
+    expect(card.getByText('Inception')).toBeInTheDocument();
+    expect(liveDot()).not.toBeNull();
+    expect(panesRead()).toEqual(['intent']);
+  });
+
+  it('opens the one pane from the running card, and offers no pane for a stage', async () => {
+    get.mockResolvedValue(running());
+    outputs.mockResolvedValue({ outputs: [outputRow(1, 'Drafting the plan\n')] });
+    renderSection('Work');
+
+    await userEvent.click(await screen.findByRole('button', { name: 'View live output' }));
+
+    const panel = within(screen.getByTestId('activity-panel'));
+    expect(await panel.findByText('Drafting the plan')).toBeInTheDocument();
+    expect(panel.getByRole('combobox')).toHaveTextContent(PANE);
+    expect(await offeredPanes(panel)).toEqual(ONE_PANE);
+    expect(panesRead()).toEqual(['intent']);
+  });
+
+  it('follows the run in that pane when the tab is opened', async () => {
+    get.mockResolvedValue(running());
+    outputs.mockResolvedValue({ outputs: [outputRow(1, 'Drafting the plan\n')] });
+    renderSection('Work');
+    await screen.findByText('Drafting the plan');
+
+    const panel = await openAgentTab();
+
+    expect(panel.getByRole('combobox')).toHaveTextContent(FOLLOWED_PANE);
+    expect(await offeredPanes(panel)).toEqual(ONE_PANE);
+  });
+
+  it('still gives the running stage of a platform intent a pane of its own', async () => {
+    const row = stageRow('requirements-analysis', 'RUNNING');
+    get.mockResolvedValue(platformPlanned('RUNNING', 'requirements-analysis', 'RUNNING'));
+    renderSection('Work');
+    await screen.findByRole('button', { name: 'View live output' });
+
+    const panel = await openAgentTab();
+
+    expect(panel.getByRole('combobox')).toHaveTextContent(/^Follow run — Requirements Analysis$/i);
+    await waitFor(() => expect(panesRead()).toContain(row.stageInstanceId));
+  });
+
+  // A cancel writes no row, so the stage that ran stays "running".
+  it('shows no running agent for a cancelled intent whose stage was left running', async () => {
+    get.mockResolvedValue(planned('CANCELLED', 'requirements-analysis', 'RUNNING'));
+    outputs.mockResolvedValue({ outputs: [outputRow(1, 'Wrote the health endpoint\n')] });
+    renderSection('Work');
+    await screen.findByTestId('intent-phase-breadcrumb');
+
+    expect(liveDot()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'View live output' })).toBeNull();
+    const panel = await openAgentTab();
+    expect(await panel.findByText('Wrote the health endpoint')).toBeInTheDocument();
+    expect(panel.getByRole('combobox')).toHaveTextContent(FOLLOWED_PANE);
+    expect(panesRead()).toEqual(['intent']);
+  });
+
+  it('still marks the tab of a cancelled platform intent whose stage was left running', async () => {
+    get.mockResolvedValue(platformPlanned('CANCELLED', 'requirements-analysis', 'RUNNING'));
+    renderSection('Work');
+    await screen.findByTestId('intent-phase-breadcrumb');
+
+    expect(liveDot()).not.toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The lines that say where the run stands name the stage of a native intent
+// as they name the stage of a platform intent, once it has one.
+// ---------------------------------------------------------------------------
+describe('where a native intent with stage rows stands', () => {
+  const PAGES = ['Work', 'Overview'] as const;
+
+  it('says on Overview which stage the agent works on', async () => {
+    get.mockResolvedValue(planned('RUNNING', 'requirements-analysis', 'RUNNING'));
+    renderSection('Overview');
+    expect(
+      await screen.findByText(/^Working on Requirements Analysis · last activity/),
+    ).toBeInTheDocument();
+  });
+
+  it.each(PAGES)('says on %s at which stage the run failed, and why', async (section) => {
+    get.mockResolvedValue(planned('FAILED', 'code-generation', 'FAILED'));
+    renderSection(section);
+    expect(
+      await screen.findByText(
+        'Failed at Code Generation — The agent did not finish its work within the time allowed.',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  // The rows of a native intent carry the time they were written, and no time
+  // of a start or an end. The run below wrote nothing else for forty minutes.
+  const quiet = (rowsWrittenMinutesAgo: number) => {
+    const detail = planned('RUNNING', 'requirements-analysis', 'RUNNING', { events: [] });
+    return {
+      ...detail,
+      intent: {
+        ...detail.intent,
+        createdAt: ago(120 * MINUTE),
+        orchestratorStartedAt: ago(119 * MINUTE),
+        updatedAt: ago(40 * MINUTE),
+      },
+      stages: detail.stages.map((row) => ({
+        ...row,
+        updatedAt: ago(rowsWrittenMinutesAgo * MINUTE),
+      })),
+    };
+  };
+
+  it('says at which stage a run stalled, in the line and in the stage list', async () => {
+    get.mockResolvedValue(quiet(45));
+    renderSection('Overview');
+
+    expect(
+      await screen.findByText('Stalled at Requirements Analysis — no activity for 40 min'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Stalled · no activity for 40 min')).toBeInTheDocument();
+    await stageList();
+    expect(stageButton('Requirements Analysis')).toHaveTextContent(/Stalled since/);
+    // The stage has nothing of its own to read, so it stays folded.
+    expect(stageButton('Requirements Analysis')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('counts rows that were written five minutes ago as activity of the run', async () => {
+    get.mockResolvedValue(quiet(5));
+    renderSection('Overview');
+
+    expect(
+      await screen.findByText(/^Working on Requirements Analysis · last activity 5 min ago/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Stalled/)).toBeNull();
+  });
+});
+
+describe('Cancel of a native intent that has active stage rows', () => {
+  const PAGES = ['Work', 'Overview'] as const;
+  // The access route answers a native intent without a stage: the rights of
+  // the space decide, for the stage that runs and for the one that waits.
+  const ACTIVE: [string, () => ReturnType<typeof planned>][] = [
+    ['runs', () => planned('RUNNING', 'requirements-analysis', 'RUNNING')],
+    ['waits', () => plannedWaiting()],
+  ];
+  const cases = ACTIVE.flatMap(([what, detail]) =>
+    PAGES.map((section) => [what, section, detail] as const),
+  );
+  const openActions = async () => {
+    await screen.findByRole('heading', { name: 'Health endpoint' });
+    await waitFor(() => expect(getResponsibilities).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole('button', { name: 'Intent actions' }));
+    await screen.findByRole('menuitem', { name: 'Intent configuration' });
+  };
+
+  it.each(
+    cases.flatMap((c) => (['owner', 'member'] as const).map((role) => [role, ...c] as const)),
+  )(
+    'is offered to the %s of the space while a stage %s, on %s',
+    async (role, _what, section, detail) => {
+      space.role = role;
+      get.mockResolvedValue(detail());
+      renderSection(section);
+
+      await openActions();
+
+      const item = await screen.findByRole('menuitem', { name: /Cancel run/ });
+      expect(item).not.toHaveAttribute('aria-disabled');
+      await userEvent.click(item);
+      const dialog = within(await screen.findByRole('alertdialog'));
+      await userEvent.click(dialog.getByRole('button', { name: 'Cancel run' }));
+      await waitFor(() => expect(cancel).toHaveBeenCalledWith('p1', 'i1'));
+    },
+  );
+
+  it.each(cases)(
+    'is not offered to a viewer while a stage %s, on %s',
+    async (_what, section, detail) => {
+      space.role = 'viewer';
+      get.mockResolvedValue(detail());
+      renderSection(section);
+
+      await openActions();
+
+      expect(screen.queryByRole('menuitem', { name: /Cancel run/ })).toBeNull();
+    },
+  );
 });

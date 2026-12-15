@@ -459,8 +459,10 @@ describe('the update of an execution row', () => {
   });
 
   // The claim of the loop that begins a start over: the one write beside the
-  // rollback that takes the mark off the row.
-  it('takes the mark of a start over off the row in the claim of its loop, under the conditions of that claim', async () => {
+  // rollback that takes the mark off the row. What the row says of the
+  // progress of the attempt before goes with the mark: its plan, and the
+  // stage the intent was at.
+  it('takes the mark of a start over off the row in the claim of its loop, with the plan and the place of the attempt before, under the conditions of that claim', async () => {
     const claim = {
       executionId: 'e1',
       orchestratorRunId: 'run-3',
@@ -471,16 +473,22 @@ describe('the update of an execution row', () => {
     };
     await store.updateExecution({ ...claim, nativeStartOver: null });
 
+    const run = [
+      'updatedAt = :ts',
+      'orchestratorRunId = :orid',
+      'orchestratorStartedAt = :osa',
+      'orchestratorExpiresAt = :oea',
+    ];
+    // The place is set to null, as every row holds it, and the plan goes.
+    const place = ['currentPhase = :noStage', 'currentStage = :noStage'];
     const claimed = {
       TableName: 'v2-proc',
       Key: { pk: 'EXEC#e1', sk: 'META' },
       ReturnValues: 'ALL_NEW',
-      UpdateExpression: `SET ${clauses([
-        'updatedAt = :ts',
-        'orchestratorRunId = :orid',
-        'orchestratorStartedAt = :osa',
-        'orchestratorExpiresAt = :oea',
-      ])} REMOVE nativeStartOver`,
+      UpdateExpression: `SET ${clauses([run[0], ...place, ...run.slice(1)])} REMOVE ${clauses([
+        'nativeStartOver',
+        'nativePlan',
+      ])}`,
       ConditionExpression: [
         '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
         '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
@@ -496,18 +504,23 @@ describe('the update of an execution row', () => {
         ':deliveryNow': 'T',
         ':fromStatus': 'CREATED',
         ':ifDen': 'name-3',
+        ':noStage': null,
       },
     };
     expect(sent()).toEqual(claimed);
 
     // The claim of a first start and of a resume says nothing of the mark, and
-    // is the write it was.
+    // is the write it was: it takes nothing off the row, so a plan and the
+    // place of the intent stay.
     await store.updateExecution(claim);
+    const { ':noStage': _noStage, ...values } = claimed.ExpressionAttributeValues;
     expect(sent()).toEqual({
       ...claimed,
-      UpdateExpression: claimed.UpdateExpression.replace(' REMOVE nativeStartOver', ''),
+      UpdateExpression: `SET ${clauses(run)}`,
+      ExpressionAttributeValues: values,
     });
-    expect(sent().UpdateExpression).not.toContain('nativeStartOver');
+    expect(sent().UpdateExpression).not.toContain('REMOVE');
+    expect(sent().UpdateExpression).not.toContain('currentStage');
   });
 
   it('writes the configuration of a draft on the revision the caller read', async () => {

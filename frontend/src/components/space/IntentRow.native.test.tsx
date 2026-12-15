@@ -93,4 +93,65 @@ describe('IntentRow for a native intent', () => {
     expect(row('n1').getByTestId('intent-row-meta')).toHaveTextContent(/Stalled/);
     expect(row('n1').queryByText('Running')).toBeNull();
   });
+
+  // Once its run reported a stage, a native intent names it as the row of a
+  // platform intent does; without one its row reads as it did.
+  describe('with the stage its run is at', () => {
+    const meta = (id: string) => row(id).getByTestId('intent-row-meta');
+    const TIMED_OUT = {
+      failureReason: 'native_turn_timeout',
+      failure: { code: 'native_turn_timeout', message: 'native_turn_timeout' },
+    };
+
+    it.each([
+      [
+        'waits for an answer',
+        'WAITING',
+        { currentStage: 'requirements-analysis', pendingHumanTaskId: 'q-1' },
+        /Requirements Analysis/,
+      ],
+      [
+        'runs',
+        'RUNNING',
+        { currentStage: 'code-generation', updatedAt: minutesAgo(5) },
+        /Code Generation · Updated 5 min ago$/,
+      ],
+      [
+        'failed',
+        'FAILED',
+        { currentStage: 'code-generation', ...TIMED_OUT },
+        /Failed at Code Generation · 2 h ago$/,
+      ],
+    ] as const)(
+      'names the stage of a native intent that %s, as for a platform intent',
+      (_what, status, extra, text) => {
+        renderRows(native('n1', status, extra), intent('p1', status, extra));
+
+        expect(meta('n1')).toHaveTextContent(text);
+        // The two rows read alike, but for the mark.
+        expect(meta('n1').textContent).toBe(`Native${meta('p1').textContent}`);
+      },
+    );
+
+    it('says at which stage a native intent stalled', () => {
+      const stalled = { currentStage: 'code-generation', updatedAt: minutesAgo(40) };
+      renderRows(native('n1', 'RUNNING', stalled), intent('p1', 'RUNNING', stalled));
+
+      expect(meta('n1')).toHaveTextContent(/Stalled at Code Generation/);
+      expect(meta('n1').textContent).toBe(`Native${meta('p1').textContent}`);
+    });
+
+    it.each([
+      ['failed', 'FAILED', TIMED_OUT, /^Native\s*Failed 2 h ago$/],
+      ['stalled', 'RUNNING', { updatedAt: minutesAgo(40) }, /^Native\s*Stalled/],
+    ] as const)(
+      'names no stage for a native intent that %s before its run reported one',
+      (_what, status, extra, text) => {
+        renderRows(native('n1', status, extra));
+
+        expect(meta('n1')).toHaveTextContent(text);
+        expect(meta('n1')).not.toHaveTextContent(/ at /);
+      },
+    );
+  });
 });

@@ -269,10 +269,32 @@ describe('IntentStageList', () => {
       },
     );
 
+    // A failed stage of a native intent records no reason of its own, so it
+    // is not opened for the reader as the failed stage of a platform intent is.
     it.each(STATUSES)(
-      'are not offered for the same stage on a %s native intent, open or folded',
+      'are not offered for the same stage on a %s native intent, folded or open',
       async (status) => {
         g.intentStageRows = [row('FAILED')];
+        g.intentStageDetail = {
+          intent: { status, engine: 'native', currentStage: null },
+          metrics: [],
+        };
+        render(<IntentStageList />);
+
+        expect(stageButton()).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.queryByRole('button', { name: /^Retry stage/ })).toBeNull();
+
+        await userEvent.click(stageButton());
+        expect(mocks.setSelectedStageId).toHaveBeenCalledWith('build-stage-instance');
+        expect(mocks.rewindIntent).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(STATUSES)(
+      'are not offered in the detail of that stage once a reader opened it, on a %s native intent',
+      (status) => {
+        g.intentStageRows = [row('FAILED')];
+        g.intentSelectedStageId = 'build-stage-instance';
         g.intentStageDetail = {
           intent: { status, engine: 'native', currentStage: null },
           metrics: [],
@@ -282,13 +304,104 @@ describe('IntentStageList', () => {
         expect(stageButton()).toHaveAttribute('aria-expanded', 'true');
         expect(screen.queryByRole('button', { name: /^Retry stage/ })).toBeNull();
         expect(screen.queryByRole('button', { name: 'Restart from this stage' })).toBeNull();
-
-        await userEvent.click(stageButton());
-        expect(stageButton()).toHaveAttribute('aria-expanded', 'false');
-        expect(screen.queryByRole('button', { name: /^Retry stage/ })).toBeNull();
-        expect(mocks.rewindIntent).not.toHaveBeenCalled();
       },
     );
+  });
+
+  // Which stage is open without a click. A stage of a native intent records
+  // nothing of its own: only the one that links to the open question of the
+  // intent has something to read.
+  describe('the stage that is open for a native intent', () => {
+    const nativeDetail = (status: string) => ({
+      intent: { status, engine: 'native', currentStage: 'build-stage' },
+      metrics: [],
+    });
+    const openGate = {
+      humanTaskId: 'q-1',
+      stageInstanceId: null,
+      status: 'pending',
+      kind: 'question',
+    };
+    const stageButton = (name = 'Build Stage') =>
+      screen.getByRole('button', { name: new RegExp(`^${name}`) });
+    const renderList = () =>
+      render(
+        <MemoryRouter>
+          <IntentStageList />
+        </MemoryRouter>,
+      );
+
+    it('is the stage that waits, while the question of the intent is open', () => {
+      g.intentStageRows = [row('WAITING_FOR_HUMAN')];
+      g.intentStageDetail = nativeDetail('WAITING');
+      g.intentGates = [openGate];
+      renderList();
+
+      expect(stageButton()).toHaveAttribute('aria-expanded', 'true');
+      expect(screen.getByText('1 question waiting for you')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Answer' })).toHaveAttribute(
+        'href',
+        expect.stringMatching(/\/review\/q-1$/),
+      );
+    });
+
+    it.each([
+      ['a stage that waits without an open question', 'WAITING_FOR_HUMAN', 'CANCELLED'],
+      ['a stage that failed', 'FAILED', 'FAILED'],
+      ['a stage that runs', 'RUNNING', 'RUNNING'],
+    ] as const)('is none for %s', (_name, state, status) => {
+      g.intentStageRows = [row(state)];
+      g.intentStageDetail = nativeDetail(status);
+      g.intentGates = [{ ...openGate, status: 'superseded' }];
+      renderList();
+
+      expect(stageButton()).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it('is none for the stage a stalled run is at', () => {
+      const old = new Date(Date.now() - 3 * 3_600_000).toISOString();
+      g.intentStageRows = [row('PENDING', { stageInstanceId: null })];
+      g.intentStageDetail = {
+        intent: {
+          status: 'RUNNING',
+          engine: 'native',
+          currentStage: 'build-stage',
+          updatedAt: old,
+          createdAt: old,
+        },
+        metrics: [],
+      };
+      g.intentLastActivityAt = old;
+      renderList();
+
+      expect(stageButton()).toHaveTextContent(/Stalled since/);
+      expect(stageButton()).toHaveAttribute('aria-expanded', 'false');
+    });
+
+    it.each([
+      ['that waits without an open question', 'WAITING_FOR_HUMAN', 'WAITING'],
+      ['that failed', 'FAILED', 'FAILED'],
+      ['that runs', 'RUNNING', 'RUNNING'],
+    ] as const)('stays the stage %s for a platform intent', (_name, state, status) => {
+      g.intentStageRows = [row(state)];
+      g.intentStageDetail = { intent: { status, currentStage: 'build-stage' }, metrics: [] };
+      renderList();
+
+      expect(stageButton()).toHaveAttribute('aria-expanded', 'true');
+    });
+
+    it('prefers the platform stage with an open question of its own over one that only waits', () => {
+      g.intentStageRows = [
+        row('WAITING_FOR_HUMAN', { stageId: 'first-stage', stageInstanceId: 'si-first' }),
+        row('WAITING_FOR_HUMAN', { order: 2 }),
+      ];
+      g.intentStageDetail = { intent: { status: 'WAITING', currentStage: null }, metrics: [] };
+      g.intentGates = [{ ...openGate, stageInstanceId: 'build-stage-instance' }];
+      renderList();
+
+      expect(stageButton('Build Stage')).toHaveAttribute('aria-expanded', 'true');
+      expect(stageButton('First Stage')).toHaveAttribute('aria-expanded', 'false');
+    });
   });
 
   it('reserves the phase ping for a running stage', () => {

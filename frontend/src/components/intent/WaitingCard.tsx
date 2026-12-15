@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/dialog';
 import { RotateCcw } from 'lucide-react';
 import { useReturnFocus } from '@/components/intent/useReturnFocus';
+import { isNativeIntent } from '@/lib/nativeIntent';
 
 // ---------------------------------------------------------------------------
 // WaitingCard — rich "parked, waiting on human" state with context + actions.
@@ -51,6 +52,9 @@ export function WaitingCard({
   const [guidance, setGuidance] = useState('');
   const [rewinding, setRewinding] = useState(false);
   const [rewindError, setRewindError] = useState<string | null>(null);
+  // Both restarts rewind the stage engine, which a native intent has not: its
+  // card says what waits and offers neither, whatever stage rows it has.
+  const native = isNativeIntent(intent);
 
   const activeGate =
     gates.find((g) => g.humanTaskId === intent.pendingHumanTaskId) ??
@@ -131,34 +135,36 @@ export function WaitingCard({
         </div>
       </div>
 
-      <div className="mt-3 flex items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-7 gap-1.5 text-xs"
-          disabled={rewinding || !stageId || !mayControlStage(stageId)}
-          onClick={() => {
-            setRewindError(null);
-            setConfirmRestart(true);
-          }}
-        >
-          <RotateCcw className="h-3 w-3" />
-          Restart stage
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-7 gap-1.5 text-xs"
-          disabled={rewinding || !stageId || !mayControlStage(stageId)}
-          onClick={() => {
-            setRewindError(null);
-            setGuidanceOpen(true);
-          }}
-        >
-          <RotateCcw className="h-3 w-3" />
-          Restart with guidance
-        </Button>
-      </div>
+      {!native && (
+        <div className="mt-3 flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 text-xs"
+            disabled={rewinding || !stageId || !mayControlStage(stageId)}
+            onClick={() => {
+              setRewindError(null);
+              setConfirmRestart(true);
+            }}
+          >
+            <RotateCcw className="h-3 w-3" />
+            Restart stage
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 text-xs"
+            disabled={rewinding || !stageId || !mayControlStage(stageId)}
+            onClick={() => {
+              setRewindError(null);
+              setGuidanceOpen(true);
+            }}
+          >
+            <RotateCcw className="h-3 w-3" />
+            Restart with guidance
+          </Button>
+        </div>
+      )}
 
       {/* Confirm restart */}
       <AlertDialog

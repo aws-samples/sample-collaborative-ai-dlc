@@ -27,6 +27,7 @@ vi.mock('@/App', () => ({ preloadRoute: vi.fn() }));
 import MyWork from './MyWork';
 import { queryClient } from '@/lib/queryClient';
 import { setProjectSort } from '@/hooks/useProjectSort';
+import { qk } from '@/lib/queryKeys';
 
 const NOW = new Date('2026-12-04T12:00:00Z');
 const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
@@ -103,5 +104,45 @@ describe('My work with a native intent', () => {
     expect(rowOf('Intent platform-1').getByTestId('inbox-row-meta')).not.toHaveTextContent(
       'Native',
     );
+  });
+
+  // The inbox reads the stage of a row from the list of the space, which the
+  // shell has loaded. A native intent has one once its run reported a stage,
+  // and its row then reads as the row of a platform intent does.
+  it('names the stage a native intent waits at, as for a platform intent, and none before it has one', () => {
+    fixtures.projects = [
+      space([
+        summary('native-1', { engine: 'native' }),
+        summary('platform-1'),
+        summary('native-2', { engine: 'native' }),
+      ]),
+    ];
+    queryClient.setQueryData(qk.projectIntents('shop'), [
+      { id: 'native-1', currentStage: 'requirements-analysis', failureReason: null },
+      { id: 'platform-1', currentStage: 'requirements-analysis', failureReason: null },
+      { id: 'native-2', currentStage: null, failureReason: null },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <MyWork />
+      </MemoryRouter>,
+    );
+
+    const inbox = screen.getByRole('region', { name: /needs your attention/i });
+    const metaOf = (title: string) => {
+      const found = within(inbox)
+        .getAllByRole('listitem')
+        .find((li) => within(li).queryByRole('link', { name: title }));
+      expect(found).toBeDefined();
+      return within(found as HTMLElement).getByTestId('inbox-row-meta');
+    };
+
+    expect(metaOf('Intent native-1')).toHaveTextContent(/^Native.*Requirements Analysis.*Shop$/);
+    expect(metaOf('Intent native-1').textContent).toBe(
+      `Native${metaOf('Intent platform-1').textContent}`,
+    );
+    expect(metaOf('Intent native-2')).not.toHaveTextContent('Requirements Analysis');
+    expect(metaOf('Intent native-2')).toHaveTextContent(/^Native.*Shop$/);
   });
 });

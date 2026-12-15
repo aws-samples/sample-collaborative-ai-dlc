@@ -43,7 +43,7 @@ import { useQuery } from '@tanstack/react-query';
 import { latestActivityAt } from '@/lib/statusModel';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
 import { intentCompiledQuery, intentDetailQuery } from '@/lib/intentEntry';
-import { isNativeIntent } from '@/lib/nativeIntent';
+import { isNativeIntent, nativePlanAsCompiled } from '@/lib/nativeIntent';
 import { workflowDetailQuery } from '@/lib/authoringQueries';
 import {
   applyArtifactContents,
@@ -573,7 +573,13 @@ export function IntentProvider({
     ...intentCompiledQuery(remoteDetail.data),
     enabled: (query) => query.state.status !== 'error',
   });
-  const compiled = compiledQuery.data ?? null;
+  // A native intent has no workflow to compile, so the query above stays idle:
+  // its plan arrives with its detail, beside the stage rows it is joined with.
+  // Only its detail carries one.
+  const native = isNativeIntent(detail?.intent);
+  const plan = detail?.plan;
+  const nativeCompiled = useMemo(() => (plan ? nativePlanAsCompiled(plan) : null), [plan]);
+  const compiled = native ? nativeCompiled : (compiledQuery.data ?? null);
 
   // Single flight: a reload requested while one runs waits for it, then at
   // most one trailing reload runs (something changed after the first began).
@@ -1222,8 +1228,9 @@ export function IntentProvider({
   // would silently drop all but the last lane), and every instance becomes its
   // own IntentStageRow carrying its unitSlug. Instances of one plan stage sort
   // by unitSlug for a stable render order.
-  // Pinned intents take their phases from the pinned compile; unpinned ones
-  // follow the workflow's live draft (workflow writes invalidate ['workflow', id]).
+  // Pinned intents take their phases from the pinned compile and native ones
+  // from their plan; unpinned ones follow the workflow's live draft (workflow
+  // writes invalidate ['workflow', id]).
   const unpinnedWorkflowId =
     detail && !detail.intent.methodologyRelease ? detail.intent.workflowId || null : null;
   const unpinnedPhases = useQuery({
@@ -1231,9 +1238,10 @@ export function IntentProvider({
     select: (workflow) => workflow.phases,
     enabled: Boolean(unpinnedWorkflowId),
   });
+  const phasesWithPlan = native || Boolean(detail?.intent.methodologyRelease);
   const workflowPhases = unpinnedWorkflowId
     ? (unpinnedPhases.data ?? null)
-    : detail?.intent.methodologyRelease && compiled
+    : phasesWithPlan && compiled
       ? (compiled.phases ?? [])
       : null;
 
@@ -1469,7 +1477,7 @@ export function IntentProvider({
   const stageNameOf = useCallback(
     (key: string) => {
       // Output without a stage is the workspace setup of a platform intent. A
-      // native intent has no stage for its output, so everything its agent
+      // native intent records no stage for its output, so everything its agent
       // prints is in this one pane.
       if (key === INTENT_OUTPUT_KEY) {
         return isNativeIntent(detail?.intent) ? 'Agent output' : 'Workspace setup';

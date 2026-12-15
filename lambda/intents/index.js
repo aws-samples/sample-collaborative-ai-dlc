@@ -138,6 +138,7 @@ import {
   readNativeExecution,
 } from '../shared/native-execution.js';
 import { nativeGateAnswerIssue, storedNativeGateAnswer } from '../shared/native-gate.js';
+import { shownNativePlace, shownNativeProgress } from '../shared/native-progress.js';
 import {
   DEFAULT_NATIVE_METHODOLOGY,
   parseStoredNativeMethodology,
@@ -1652,6 +1653,19 @@ const mapExecutionFailure = (meta) => {
   };
 };
 
+// Where an intent is: its scope, and the phase and the stage it is at. A
+// platform intent has them on its row. A native intent is given no scope and
+// runs on no stage engine: the three are what its methodology reported with
+// its plan, and it has none of them without a plan (shared/native-progress.js).
+const placeOfIntent = (meta) =>
+  isNativeExecution(meta)
+    ? shownNativePlace(meta)
+    : {
+        scope: meta.scope ?? null,
+        currentPhase: meta.currentPhase ?? null,
+        currentStage: meta.currentStage ?? null,
+      };
+
 // Map a process-store META row to the wire shape the frontend consumes.
 const mapIntent = (meta) => ({
   id: meta.intentId,
@@ -1687,9 +1701,7 @@ const mapIntent = (meta) => ({
         upstreamVersion: profileFor(meta.methodologyRelease.sourceSha)?.upstreamVersion ?? null,
       }
     : null,
-  scope: meta.scope ?? null,
-  currentPhase: meta.currentPhase ?? null,
-  currentStage: meta.currentStage ?? null,
+  ...placeOfIntent(meta),
   pendingHumanTaskId: meta.pendingHumanTaskId ?? null,
   failureReason: meta.failureReason ?? null,
   failure: mapExecutionFailure(meta),
@@ -8039,6 +8051,15 @@ const handleIntentGraph = async ({ projectId, intentId, g, response }) => {
   return response(200, await fetchKnowledgeGraph(g, { projectId, intentId, store }));
 };
 
+// The stage rows of an intent as its page gets them, and for a native intent
+// the plan it joins them against. A platform intent has all its rows, and its
+// page compiles the plan from its workflow. A native intent has no workflow:
+// its plan is what its methodology reported, and it has rows while it has one.
+const stagesOfIntent = (records) =>
+  isNativeExecution(records.meta)
+    ? shownNativeProgress(records.meta, records.stages)
+    : { stages: records.stages };
+
 // GET /projects/{projectId}/intents/{intentId}/audit — aggregated process
 // and graph-read evidence for improving future runs.
 const handleIntentAudit = async ({ projectId, intentId, response }) => {
@@ -8047,7 +8068,8 @@ const handleIntentAudit = async ({ projectId, intentId, response }) => {
     return response(404, { error: 'Intent not found' });
   }
   return response(200, {
-    ...buildIntentAudit({ records }),
+    // The stages of the audit are those the page of the intent shows.
+    ...buildIntentAudit({ records: { ...records, stages: stagesOfIntent(records).stages } }),
     completion: ['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(records.meta.status)
       ? await assessExecutionCompletion({ records, loadPlan: intentMethodology.loadPlan })
       : null,
@@ -8293,12 +8315,15 @@ const handleGetIntent = async ({ event, projectId, intentId, g, response }) => {
   }));
   const answerEvents = await buildGateAnswerEvents(g, gates);
   const priceFor = await getPriceResolver();
+  const shown = stagesOfIntent(records);
   const dto = {
     intent: mapIntent({
       ...records.meta,
       answerAttachments: currentAnswerAttachments(records.meta, records),
     }),
-    stages: records.stages.map((stage) => ({
+    // Only a native intent carries `plan`. OMITTED for a platform intent.
+    ...('plan' in shown ? { plan: shown.plan } : {}),
+    stages: shown.stages.map((stage) => ({
       ...mapStage(stage),
       // Judged here, on the server's clock, with the rule /repair uses.
       laneResuming: isLaneResumeInFlight({

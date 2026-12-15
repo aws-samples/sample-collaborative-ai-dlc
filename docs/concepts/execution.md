@@ -32,6 +32,26 @@ external work without scanning every run. In particular, construction lanes are
 scheduled from DynamoDB; their `UnitOfWork` vertices in Neptune are a
 traceability projection.
 
+The stage records of a **native intent** are a projection, not scheduling
+state. A native intent runs its methodology's own tooling in turns of a coding
+CLI, on an orchestrator loop of its own, and no stage engine schedules it. At
+the end of each turn the runtime reports how far the methodology is, as phases
+and stages with a state each. The loop writes that report as `STAGE#…` records
+and as the plan on `META` (`nativePlan`, with `currentPhase` and
+`currentStage`), in one durable step. Only that loop writes them, every write
+is conditional on the run that owns the intent, and the next report makes them
+anew: they can be deleted and come back with the next turn. Nothing schedules,
+recovers or ends a native intent from its stage records, and a failed write of
+them does not fail a turn. The state of such a record combines what the
+methodology reported with what the loop knows of the turn: a stage in progress
+is `RUNNING` while a turn runs, `WAITING_FOR_HUMAN` while the run waits at a
+gate, and `FAILED` after a turn failed. The plan says which records are the
+stages of the intent. The loop deletes none: a record of a stage that the plan
+no longer runs stays in the table, and the API returns only the records of the
+stages that the plan runs. A report that cannot be read takes the plan off
+`META`, so the API returns no stage, and the timeline says so. A native stage
+record holds no start or end time.
+
 The execution table does not store the development knowledge agents produce.
 Artifacts and their relationships go to Neptune, linked back to the process
 state through identifiers such as `intentId`, `executionId`,

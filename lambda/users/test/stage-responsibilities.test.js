@@ -254,6 +254,169 @@ describe('native intents', () => {
     await expect(loadAs('member')).rejects.toThrow('Workflow version is unavailable');
     expect(workflowReads()).not.toEqual([]);
   });
+
+  // Once a turn has reported its progress a native intent has a plan on its
+  // row and a stage row for every stage that the plan runs. They are for its
+  // pages: no stage of them carries roles.
+  describe('with stage rows', () => {
+    const STAGES = [
+      ['si-0000000000000001', 'outline', 'SUCCEEDED'],
+      ['si-0000000000000002', 'sketch', 'WAITING_FOR_HUMAN'],
+      ['si-0000000000000003', 'build', 'PENDING'],
+    ];
+    const withRows = {
+      ...nativeMeta,
+      orchestratorRunId: 'run-7',
+      pendingHumanTaskId: 'native-question',
+      currentPhase: 'shaping',
+      currentStage: 'sketch',
+      nativePlan: {
+        scope: 'poc',
+        phases: [
+          { id: 'shaping', name: 'Shaping', stages: [{ id: 'outline' }, { id: 'sketch' }] },
+          { id: 'making', name: 'Making', stages: [{ id: 'build' }] },
+        ],
+      },
+    };
+    const rows = STAGES.map(([rowId, stageId, state]) => ({
+      pk: 'EXEC#intent',
+      sk: `STAGE#${rowId}`,
+      type: 'Stage',
+      executionId: 'intent',
+      stageInstanceId: rowId,
+      stageId,
+      unitSlug: null,
+      sectionIndex: null,
+      phase: stageId === 'build' ? 'making' : 'shaping',
+      state,
+      attempt: 0,
+      pendingHumanTaskId: null,
+      startedAt: null,
+      orchestratorRunId: 'run-7',
+    }));
+    // The question of a turn names no stage.
+    const gate = {
+      pk: 'EXEC#intent',
+      sk: 'HUMAN#native-question',
+      humanTaskId: 'native-question',
+      stageInstanceId: null,
+      kind: 'question',
+      status: 'pending',
+    };
+    // The table as it is for such an intent. `settings` holds what the
+    // platform and the space say of stage roles, by the partition of each.
+    const seeded = (meta = withRows, settings = {}) =>
+      ddb.send.mockImplementation(async ({ input }) => {
+        if (input.Key) {
+          if (input.Key.sk === 'META') return { Item: meta };
+          return { Item: settings[input.Key.pk] };
+        }
+        const prefix = input.ExpressionAttributeValues?.[':prefix'];
+        if (prefix === 'STAGE#') return { Items: rows };
+        if (prefix === 'HUMAN#') return { Items: [gate] };
+        return { Items: [] };
+      });
+    const ENFORCED = [
+      ['the platform, which set nothing', {}],
+      ['the platform, which says so', { 'SETTINGS#STAGE_ROLES': { enabled: true } }],
+      [
+        'the space alone',
+        { 'SETTINGS#STAGE_ROLES': { enabled: false }, 'SPACE#space': { enabled: true } },
+      ],
+    ];
+
+    it.each(
+      ENFORCED.flatMap(([by, settings]) =>
+        [
+          ['owner', true],
+          ['member', true],
+          ['viewer', false],
+        ].map(([actorRole, write]) => [actorRole, by, settings, write]),
+      ),
+    )(
+      'still gives the %s the rights of the space and lists no stage, with stage roles enforced by %s',
+      async (actorRole, _by, settings, write) => {
+        seeded(withRows, settings);
+
+        expect(await loadAs(actorRole)).toEqual({
+          workflowId: null,
+          workflowVersion: null,
+          previewOnly: true,
+          enforceStageRoles: true,
+          roles: expect.any(Array),
+          stages: [],
+          unattributedAccess: { edit: write, decide: write },
+        });
+        // No workflow is looked up for the stages of its rows, no plan is
+        // loaded, and no member is resolved.
+        expect(workflowReads()).toEqual([]);
+        expect(loadPlan).not.toHaveBeenCalled();
+        expect(store.listMembers).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(STAGES)(
+      'answers the same for a page that asks about the stage row %s (%s, %s)',
+      async (rowId) => {
+        seeded();
+
+        const one = await loadAs('member', {
+          ...request,
+          queryStringParameters: { ...request.queryStringParameters, stageInstanceId: rowId },
+        });
+
+        // A platform intent is asked whether it selects the stage; a native
+        // intent has none to select.
+        expect(one).toMatchObject({
+          previewOnly: true,
+          stages: [],
+          unattributedAccess: { edit: true, decide: true },
+        });
+        expect(workflowReads()).toEqual([]);
+      },
+    );
+
+    it('answers the same in every status of the intent', async () => {
+      for (const status of ['CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED', 'FAILED', 'CANCELLED']) {
+        seeded({ ...withRows, status });
+        expect(await loadAs('viewer'), status).toMatchObject({
+          stages: [],
+          unattributedAccess: { edit: false, decide: false },
+        });
+        expect(await loadAs('member'), status).toMatchObject({
+          stages: [],
+          unattributedAccess: { edit: true, decide: true },
+        });
+      }
+      expect(workflowReads()).toEqual([]);
+      expect(loadPlan).not.toHaveBeenCalled();
+    });
+
+    it('lists no stage in the preview either, and reports no access there', async () => {
+      seeded();
+
+      const preview = await loadAs('member', {
+        ...request,
+        queryStringParameters: { intentId: 'intent' },
+      });
+
+      expect(preview).toMatchObject({ previewOnly: true, stages: [] });
+      expect(preview).not.toHaveProperty('unattributedAccess');
+      expect(workflowReads()).toEqual([]);
+    });
+
+    it('still refuses such an intent of another space', async () => {
+      seeded({ ...withRows, projectId: 'another-space' });
+      await expect(loadAs('owner')).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    // The same rows under a platform intent are joined with its workflow.
+    it('keeps reading the workflow of a platform intent that has the same rows', async () => {
+      seeded({ projectId: 'space', status: 'WAITING', workflowId: 'flow', workflowVersion: 3 });
+      await expect(loadAs('member')).rejects.toThrow('Workflow version is unavailable');
+      expect(workflowReads()).not.toEqual([]);
+    });
+  });
 });
 
 describe('release-pinned intents', () => {

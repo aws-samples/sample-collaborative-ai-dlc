@@ -124,9 +124,10 @@ function GateReviewIntro({
 }
 
 // When Work shows the card of the running agent. A platform intent gets it
-// with its first stage row. A native intent has no stage row to wait for: the
-// card shows from the start of the run, also while its workspace is prepared,
-// which takes a minute or two and has nothing else on the page.
+// with its first stage row. A native intent gets its stage rows at the end of
+// a turn, so its card does not wait for one: it shows from the start of the
+// run, also while its workspace is prepared, which takes a minute or two and
+// has nothing else on the page.
 function showsAgentProgress(intent: IntentDetail['intent'], hasStageRows: boolean): boolean {
   if (isNativeIntent(intent)) return ['CREATED', 'RUNNING', 'WAITING'].includes(intent.status);
   return hasStageRows && (intent.status === 'RUNNING' || intent.status === 'WAITING');
@@ -414,8 +415,9 @@ export default function IntentView() {
   }
 
   const intent = detail.intent;
-  // A native intent has no workflow and, until its stages are synced, no stage
-  // rows. What needs either is left out for it, and nothing waits for a plan.
+  // A native intent has no workflow: its plan and its stage rows are what its
+  // run reported. What needs a workflow or the stage engine is left out for
+  // it, and nothing waits for a plan.
   const native = isNativeIntent(intent);
   const completion = detail.unitCompletion;
   const terminalCompletion = intent.status === 'SUCCEEDED' ? completion?.state : null;

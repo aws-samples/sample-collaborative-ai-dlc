@@ -135,6 +135,46 @@ describe('nativeTurn', () => {
     );
   });
 
+  // A turn says more than how it ended: what it waits for, whether the work
+  // of the intent has begun, and how far its methodology is. The command adds
+  // nothing to it and takes nothing away.
+  it.each([
+    [
+      'the stages a turn reports',
+      {
+        progress: {
+          scope: 'poc',
+          phases: [
+            {
+              id: 'ideation',
+              name: 'Ideation',
+              stages: [
+                { id: 'intent-capture', state: 'waiting' },
+                { id: 'market-research', excluded: true },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    ['that a turn has no stages to show', { progress: null }],
+    ['no word of the stages for a turn that said none', {}],
+  ])('answers what the turn answered, with %s', async (_name, says) => {
+    const answered = {
+      ok: true,
+      methodology: 'aidlc',
+      result: 'waiting',
+      message: 'Intent capture is ready. Approve?',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
+      ...says,
+    };
+    const deps = depsFor(nativeMeta(), { runTurn: vi.fn(async () => structuredClone(answered)) });
+    const answer = await nativeTurn({ ...ids, turn: start }, deps);
+    expect(answer).toStrictEqual(answered);
+    expect('progress' in answer).toBe('progress' in says);
+  });
+
   it('runs in the primary repository, which is the first one where none is named', async () => {
     await mkdir(join(workspace, 'acme', 'web', '.git'), { recursive: true });
     const named = depsFor(nativeMeta({ repos: ['acme/app', 'acme/web'], primaryRepo: 'acme/web' }));
@@ -784,6 +824,49 @@ describe('native-turn-start', () => {
     await turnStart(payload);
     await flush();
     expect(sent).toEqual([{ callbackId: 'cb-turn', result: answered }]);
+  });
+
+  // The loop brings the stage rows of the intent to what a turn reports: the
+  // tree, null for one that cannot be shown, and no word for a turn that
+  // leaves them as they are. The three are not the same to it.
+  it.each([
+    [
+      'the stages a turn reports',
+      {
+        progress: {
+          scope: null,
+          phases: [
+            {
+              id: 'construction',
+              name: 'Construction',
+              stages: [
+                { id: 'code-generation', state: 'running' },
+                { id: 'build-and-test', state: 'pending' },
+                { id: 'ci-pipeline', excluded: true },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    ['that a turn has no stages to show', { progress: null }],
+    ['no word of the stages for a turn that said none', {}],
+  ])('sends through the callback, as the turn gave it, %s', async (_name, says) => {
+    const answered = {
+      ok: true,
+      methodology: 'aidlc',
+      result: 'continue',
+      message: 'Code generation is under way.',
+      begun: true,
+      ...says,
+    };
+    const { sent, start: turnStart } = startWith({
+      nativeTurn: vi.fn(async () => structuredClone(answered)),
+    });
+    await turnStart(payload);
+    await flush();
+    expect(sent).toStrictEqual([{ callbackId: 'cb-turn', result: answered }]);
+    expect('progress' in sent[0].result).toBe('progress' in says);
   });
 
   it('answers 400 unknown command on an image without the handler', async () => {

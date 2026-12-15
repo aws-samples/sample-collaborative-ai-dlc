@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@/test/query';
+import userEvent from '@testing-library/user-event';
 
 const mocks = vi.hoisted(() => ({
   focusOutput: vi.fn(),
@@ -8,6 +9,10 @@ const mocks = vi.hoisted(() => ({
   rawNames: false,
   events: [] as { type: string; stageInstanceId: string | null; summary: string }[],
   outputs: true,
+  // What the intent is beside running: `{ engine: 'native' }` for a native one.
+  intent: {} as Record<string, unknown>,
+  // What the agent of the run printed without a stage.
+  runOutput: [] as Record<string, unknown>[],
 }));
 
 vi.mock('@/contexts/IntentContext', () => ({
@@ -15,7 +20,7 @@ vi.mock('@/contexts/IntentContext', () => ({
   useVisibleOutputPanes: mocks.useVisibleOutputPanes,
   useIntent: () => ({
     detail: {
-      intent: { id: 'i1', status: 'RUNNING', pendingHumanTaskId: null },
+      intent: { id: 'i1', status: 'RUNNING', pendingHumanTaskId: null, ...mocks.intent },
       events: mocks.events,
     },
     stageRows: [
@@ -31,9 +36,10 @@ vi.mock('@/contexts/IntentContext', () => ({
       key === 'si-1' ? (mocks.rawNames ? 'requirements-analysis' : 'Requirements Analysis') : key,
     phaseNameOf: (phase: string) => phase,
     gates: [],
-    outputRows: new Map(
+    outputRows: new Map<string, Record<string, unknown>[]>(
       mocks.outputs
         ? [
+            ['intent', mocks.runOutput],
             [
               'si-1',
               [
@@ -79,6 +85,15 @@ vi.mock('@/components/intent/WaitingCard', () => ({ WaitingCard: () => <div /> }
 
 import { AgentProgressCard } from './AgentProgressCard';
 
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.rawNames = false;
+  mocks.events = [];
+  mocks.outputs = true;
+  mocks.intent = {};
+  mocks.runOutput = [];
+});
+
 describe('AgentProgressCard', () => {
   it('shows the latest readable progress line, never raw tool JSON', () => {
     render(<AgentProgressCard />);
@@ -105,5 +120,55 @@ describe('AgentProgressCard', () => {
     expect(screen.getByText('Requirements Analysis')).toBeInTheDocument();
     expect(screen.getByText('Stage Requirements Analysis running')).toBeInTheDocument();
     expect(screen.queryByText(/requirements-analysis/)).not.toBeInTheDocument();
+  });
+
+  it('opens the pane of the running stage of a platform intent', async () => {
+    render(<AgentProgressCard />);
+    await userEvent.click(screen.getByRole('button', { name: 'View live output' }));
+    expect(mocks.focusOutput).toHaveBeenCalledWith('si-1');
+  });
+
+  // A stage row of a native intent holds no output: its agent prints into the
+  // one pane of the run, whatever stage runs.
+  describe('for a native intent with a stage that runs', () => {
+    const printed = {
+      seq: 1,
+      stageInstanceId: null,
+      kind: 'stdout',
+      content: 'Reading the repository\n',
+      timestamp: '2026-07-18T10:00:01Z',
+      display: { type: 'note', title: 'Reading the repository' },
+    };
+
+    it('names the stage and quotes the last line of the run, not of a pane of the stage', () => {
+      mocks.intent = { engine: 'native' };
+      mocks.runOutput = [printed];
+      render(<AgentProgressCard />);
+
+      expect(screen.getByText('Running')).toBeInTheDocument();
+      expect(screen.getByText('Requirements Analysis')).toBeInTheDocument();
+      expect(screen.getByText('Reading the repository')).toBeInTheDocument();
+      // What stands in the pane of the stage instance is not its output.
+      expect(screen.queryByText('Drafting the requirements document now.')).toBeNull();
+      expect(mocks.useVisibleOutputPanes).toHaveBeenCalledWith(['intent']);
+    });
+
+    it('says that the agent starts while the run has printed nothing', () => {
+      mocks.intent = { engine: 'native' };
+      render(<AgentProgressCard />);
+
+      expect(screen.getByText('Starting the agent…')).toBeInTheDocument();
+      expect(screen.queryByText('Drafting the requirements document now.')).toBeNull();
+    });
+
+    it('opens the pane of the run', async () => {
+      mocks.intent = { engine: 'native' };
+      render(<AgentProgressCard />);
+
+      await userEvent.click(screen.getByRole('button', { name: 'View live output' }));
+
+      expect(mocks.focusOutput).toHaveBeenCalledWith(null);
+      expect(mocks.focusOutput).not.toHaveBeenCalledWith('si-1');
+    });
   });
 });

@@ -7,7 +7,15 @@ vi.mock('@/services/api', async (importOriginal) => ({
   api: { get: api.get },
 }));
 
-import { isAgentRunning, isNativeIntent, nativeChoiceText } from './nativeIntent';
+import {
+  isAgentRunning,
+  isNativeIntent,
+  nativeChoiceText,
+  nativePlanAsCompiled,
+  showsStageViews,
+  stageGatesOf,
+} from './nativeIntent';
+import { getIntentStageSelection } from './intentStageSelection';
 import {
   costSoFarSentence,
   nativeResumeAvailable,
@@ -18,7 +26,7 @@ import {
 } from './intentActions';
 import { intentCompiledQuery } from './intentEntry';
 import { qk } from './queryKeys';
-import type { Intent, IntentDetail } from '@/services/intents';
+import type { Intent, IntentDetail, IntentGate, IntentPlan } from '@/services/intents';
 
 // What an intent without a workflow means for the helpers the pages share.
 
@@ -65,10 +73,167 @@ describe('isAgentRunning', () => {
     expect(isAgentRunning([{ state: 'SUCCEEDED' }], { status: 'RUNNING' })).toBe(false);
   });
 
-  it('follows the status of a native intent, which has no stage rows', () => {
+  it('follows the status of a native intent that has no stage rows', () => {
     expect(isAgentRunning([], { engine: 'native', status: 'RUNNING' })).toBe(true);
     expect(isAgentRunning([], { engine: 'native', status: 'WAITING' })).toBe(false);
     expect(isAgentRunning([], null)).toBe(false);
+  });
+
+  // A cancel, or a watchdog that ends the intent, writes no row: the stage
+  // that ran then stays "running" on an intent whose agent has stopped.
+  it.each(['CANCELLED', 'FAILED', 'WAITING', 'SUCCEEDED'] as const)(
+    'follows the status of a %s native intent alone, whatever its stage rows say',
+    (status) => {
+      const rows = [{ state: 'SUCCEEDED' as const }, { state: 'RUNNING' as const }];
+      expect(isAgentRunning(rows, { engine: 'native', status })).toBe(false);
+      // The same rows light the tab of a platform intent, as before.
+      expect(isAgentRunning(rows, { status })).toBe(true);
+    },
+  );
+
+  it('says that a native intent runs before a row of it does', () => {
+    expect(isAgentRunning([{ state: 'PENDING' }], { engine: 'native', status: 'RUNNING' })).toBe(
+      true,
+    );
+  });
+});
+
+// The plan a run reported, in the shape the backend answers with.
+const PLAN: IntentPlan = {
+  phases: [
+    {
+      phaseId: 'initialization',
+      name: 'Initialization',
+      kind: 'phase',
+      path: '01',
+      parentPath: null,
+      order: 1,
+    },
+    {
+      phaseId: 'inception',
+      name: 'Inception',
+      kind: 'phase',
+      path: '02',
+      parentPath: null,
+      order: 2,
+    },
+  ],
+  scopeGrid: {
+    Express: {
+      'state-init': 'EXECUTE',
+      'requirements-analysis': 'EXECUTE',
+      'user-stories': 'SKIP',
+    },
+  },
+  graph: {
+    nodes: [
+      { stageId: 'state-init', phasePath: '01', order: 1 },
+      { stageId: 'requirements-analysis', phasePath: '02', order: 2 },
+      { stageId: 'user-stories', phasePath: '02', order: 3 },
+    ],
+    edges: [],
+  },
+};
+
+describe('nativePlanAsCompiled', () => {
+  it('keeps the phases, the stages in their order and the grid of the scope', () => {
+    const compiled = nativePlanAsCompiled(PLAN);
+    expect(compiled.phases).toEqual(PLAN.phases);
+    expect(compiled.scopeGrid).toEqual(PLAN.scopeGrid);
+    expect(compiled.graph.nodes).toEqual(PLAN.graph.nodes);
+  });
+
+  it('leaves empty what only a workflow has, in a shape its readers take', () => {
+    const { graph, autonomy, rules } = nativePlanAsCompiled(PLAN);
+    expect(graph.edges).toEqual([]);
+    expect(graph.cycles).toEqual([]);
+    expect(graph.acyclic).toBe(true);
+    expect(autonomy.rollup.total).toBe(0);
+    expect(rules.universal).toEqual([]);
+    expect(rules.perStage).toEqual({});
+  });
+
+  // The readers of a compiled workflow pick the stages of the run by the scope
+  // of the intent, which is the key of the grid, in the case it was reported.
+  it('is read by the selection of stages as a compiled workflow is', () => {
+    const intent = { scope: 'Express', composedGrid: null, skipStageIds: null } as Intent;
+    const selection = getIntentStageSelection(intent, nativePlanAsCompiled(PLAN), new Set(['01']));
+    expect(selection.available.map((node) => node.stageId)).toEqual([
+      'requirements-analysis',
+      'user-stories',
+    ]);
+    expect(selection.selected.map((node) => node.stageId)).toEqual(['requirements-analysis']);
+  });
+
+  it('selects every stage of a plan whose run named no scope', () => {
+    const intent = { scope: null, composedGrid: null, skipStageIds: null } as Intent;
+    const compiled = nativePlanAsCompiled({ ...PLAN, scopeGrid: {} });
+    const selection = getIntentStageSelection(intent, compiled, new Set(['01']));
+    expect(selection.selected).toEqual(selection.available);
+    expect(selection.selected).toHaveLength(2);
+  });
+});
+
+describe('showsStageViews', () => {
+  const native = { engine: 'native' } as Intent;
+
+  it('shows them for a native intent once it has a plan', () => {
+    expect(showsStageViews({ intent: native, plan: PLAN })).toBe(true);
+  });
+
+  it.each([
+    ['null', { plan: null }],
+    ['absent', {}],
+  ])('leaves them out for a native intent whose plan is %s', (_name, over) => {
+    expect(showsStageViews({ intent: native, ...over })).toBe(false);
+  });
+
+  it('always shows them for a platform intent, whose detail has no plan', () => {
+    expect(showsStageViews({ intent: {} as Intent })).toBe(true);
+    // Before the detail arrives nothing says the intent is native.
+    expect(showsStageViews(null)).toBe(true);
+  });
+});
+
+describe('stageGatesOf', () => {
+  const gate = (over: Partial<IntentGate>) =>
+    ({ humanTaskId: 'q-1', stageInstanceId: null, status: 'pending', ...over }) as IntentGate;
+  const native = { engine: 'native' } as const;
+  const row = (state: 'WAITING_FOR_HUMAN' | 'RUNNING' | 'FAILED' | 'SUCCEEDED') => ({
+    state,
+    stageInstanceId: 'si-1',
+  });
+
+  it('gives a native stage that waits the open gate of the intent, which names no stage', () => {
+    const open = gate({});
+    const closed = gate({ humanTaskId: 'q-0', status: 'answered' });
+    expect(stageGatesOf(row('WAITING_FOR_HUMAN'), native, [closed, open])).toEqual([open]);
+  });
+
+  it.each(['RUNNING', 'FAILED', 'SUCCEEDED'] as const)(
+    'gives a native stage that is %s no gate',
+    (state) => {
+      expect(stageGatesOf(row(state), native, [gate({})])).toEqual([]);
+    },
+  );
+
+  it('gives a native stage that was left waiting no gate once the gate is closed', () => {
+    expect(
+      stageGatesOf(row('WAITING_FOR_HUMAN'), native, [gate({ status: 'superseded' })]),
+    ).toEqual([]);
+  });
+
+  it('gives a platform stage the gates of its instance, open and closed, and no other', () => {
+    const own = gate({ stageInstanceId: 'si-1' });
+    const answered = gate({ humanTaskId: 'q-0', stageInstanceId: 'si-1', status: 'answered' });
+    const other = gate({ humanTaskId: 'q-2', stageInstanceId: 'si-2' });
+    const unnamed = gate({ humanTaskId: 'q-3' });
+    expect(stageGatesOf(row('WAITING_FOR_HUMAN'), {}, [own, answered, other, unnamed])).toEqual([
+      own,
+      answered,
+    ]);
+    // A planned stage without an instance has no gate, also not one that names none.
+    expect(stageGatesOf({ state: 'PENDING', stageInstanceId: null }, {}, [unnamed])).toEqual([]);
   });
 });
 

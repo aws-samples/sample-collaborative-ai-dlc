@@ -3,11 +3,16 @@
 // run with Claude Code in the runtime image on 2026-12-03, at the end of the
 // turn each directory of fixtures/aidlc-records is named after; of each audit
 // file the last entries are kept.
+//
+// A turn that ends beside a workflow of the intent also says how far that
+// workflow is (`progress`). `progressAt` holds the tree of each directory, so
+// every comparison of a whole answer names the records the turn left.
 import {
   cp,
   mkdir,
   mkdtemp,
   readFile,
+  rename,
   rm,
   symlink,
   truncate,
@@ -20,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { turnAidlc } from '../aidlc-adapter.js';
 import { listWorkspaceDirectory, readWorkspaceFile } from '../native-workspace.js';
+import { progressAt } from './fixtures/aidlc-records-progress.js';
 import {
   ANSWER_FILES,
   ANSWER_FILES_READ,
@@ -713,6 +719,7 @@ describe('how the end of a turn of AI-DLC is read', () => {
       message: 'what the CLI said last',
       wait: { kind: 'question', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('question'),
     });
   });
 
@@ -731,6 +738,7 @@ describe('how the end of a turn of AI-DLC is read', () => {
       message: 'what the CLI said last',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
   });
 
@@ -740,6 +748,7 @@ describe('how the end of a turn of AI-DLC is read', () => {
       result: 'continue',
       message: 'what the CLI said last',
       begun: true,
+      progress: progressAt('in-progress'),
     });
   });
 
@@ -751,6 +760,7 @@ describe('how the end of a turn of AI-DLC is read', () => {
       result: 'done',
       message: 'what the CLI said last',
       begun: true,
+      progress: progressAt('completed'),
     });
   });
 
@@ -878,17 +888,22 @@ describe('how the end of a turn of AI-DLC is read', () => {
     },
   );
 
+  // How far the workflow is goes by the lines of its stages alone. A file that
+  // was not read says nothing of them; one that was read says so with or
+  // without a status, and says null where its stages cannot be told.
   it.each([
-    ['is not there', async () => unlink(inProject(RECORD, 'aidlc-state.md'))],
+    ['is not there', async () => unlink(inProject(RECORD, 'aidlc-state.md')), {}],
     [
       'holds no stage',
       async () =>
         rewrite(`${RECORD}/aidlc-state.md`, (text) => text.replaceAll(' — EXECUTE', ' - EXECUTE')),
+      { progress: null },
     ],
     [
       'names no status',
       async () =>
         rewrite(`${RECORD}/aidlc-state.md`, (text) => text.replace(/^- \*\*Status\*\*:.*$/m, '')),
+      { progress: progressAt('gate') },
     ],
     [
       'is a link to another file',
@@ -898,16 +913,21 @@ describe('how the end of a turn of AI-DLC is read', () => {
         await unlink(state);
         await symlink(join(workspace, 'state-of-another-intent.md'), state);
       },
+      {},
     ],
-  ])('cannot tell what happened when the state of the workflow %s', async (_name, arrange) => {
-    await withRecords('gate');
-    await arrange();
-    expect(await endOf()).toEqual({
-      result: 'needs-attention',
-      message: 'what the CLI said last',
-      found: 'the state of the AI-DLC workflow could not be read',
-    });
-  });
+  ])(
+    'cannot tell what happened when the state of the workflow %s',
+    async (_name, arrange, says) => {
+      await withRecords('gate');
+      await arrange();
+      expect(await endOf()).toEqual({
+        result: 'needs-attention',
+        message: 'what the CLI said last',
+        found: 'the state of the AI-DLC workflow could not be read',
+        ...says,
+      });
+    },
+  );
 
   it('cannot tell what happened for a status it does not know', async () => {
     await withRecords('in-progress');
@@ -1212,7 +1232,12 @@ describe('what a run of AI-DLC reports of its end', () => {
       ].join('\n'),
     ],
   ])('%s, in the one text of a turn that is done', async (_name, report, message) => {
-    expect(await endOfLastRun(report)).toEqual({ result: 'done', message, begun: true });
+    expect(await endOfLastRun(report)).toEqual({
+      result: 'done',
+      message,
+      begun: true,
+      progress: progressAt('completed'),
+    });
   });
 
   it('keeps the questions of a run in the one text of a turn that needs attention', async () => {
@@ -1232,6 +1257,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       ].join('\n'),
       found: 'the AI-DLC workflow says it is complete while a stage is still open',
       begun: true,
+      progress: progressAt('gate'),
     });
   });
 
@@ -1252,6 +1278,7 @@ describe('what a run of AI-DLC reports of its end', () => {
         result: 'continue',
         message: 'the last chat message',
         begun: true,
+        progress: progressAt('in-progress'),
       });
     }
   });
@@ -1276,6 +1303,7 @@ describe('what a run of AI-DLC reports of its end', () => {
         message: 'Intent capture is ready.',
       },
       begun: true,
+      progress: progressAt('gate'),
     });
   });
 
@@ -1293,6 +1321,7 @@ describe('what a run of AI-DLC reports of its end', () => {
         message: 'One question.',
       },
       begun: true,
+      progress: progressAt('in-progress'),
     });
   });
 
@@ -1301,7 +1330,8 @@ describe('what a run of AI-DLC reports of its end', () => {
       'the state of the workflow cannot be read',
       async () => unlink(inProject(RECORD, 'aidlc-state.md')),
       { kind: 'question' },
-      // No state was read, so the end does not say that the work has begun.
+      // No state was read, so the end does not say that the work has begun,
+      // and nothing of how far it is.
       {},
     ],
     [
@@ -1313,7 +1343,7 @@ describe('what a run of AI-DLC reports of its end', () => {
         await symlink(join(workspace, 'questions-of-another-intent.md'), file);
       },
       { kind: 'question', subject: 'intent-capture' },
-      { begun: true },
+      { begun: true, progress: progressAt('question') },
     ],
   ])('still asks the member what a run reports when %s', async (_name, arrange, wait, says) => {
     await withStageQuestions();
@@ -1343,6 +1373,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       message: report?.message ?? 'the last chat message',
       wait: { kind: 'question', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('question'),
     });
   });
 
@@ -1352,6 +1383,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'continue',
       message: 'Half way.',
       begun: true,
+      progress: progressAt('in-progress'),
     });
   });
 
@@ -1363,6 +1395,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'continue',
       message: 'The workflow is complete.',
       begun: true,
+      progress: progressAt('in-progress'),
     });
     // Nor before a workflow exists: the run asked nothing, and that is all.
     await rm(inProject('aidlc'), { recursive: true });
@@ -1385,6 +1418,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'done',
       message: report.message,
       begun: true,
+      progress: progressAt('completed'),
     });
   });
 
@@ -1397,6 +1431,8 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'continue',
       message: 'Closing the workflow.',
       begun: true,
+      // The status is not a line of a stage: every stage is as it was.
+      progress: progressAt('completed'),
     });
   });
 
@@ -1411,6 +1447,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       message: 'the last chat message',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
   });
 
@@ -1432,6 +1469,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'continue',
       message: 'the last chat message',
       begun: true,
+      progress: progressAt('in-progress'),
     });
   });
 
@@ -1465,7 +1503,12 @@ describe('what a run of AI-DLC reports of its end', () => {
     });
     // The one text of an end that is no wait lists the same ones.
     await rm(inProject('aidlc'), { recursive: true, force: true });
-    expect(await endOfLastRun(report)).toEqual({ result: 'done', message, begun: true });
+    expect(await endOfLastRun(report)).toEqual({
+      result: 'done',
+      message,
+      begun: true,
+      progress: progressAt('completed'),
+    });
   });
 
   it('keeps a question, a label and a description that are longer than a gate holds in the message, and shows none on its own', async () => {
@@ -1638,6 +1681,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       // What the records say of the wait stays.
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('gate'),
     });
   });
 
@@ -1711,7 +1755,12 @@ describe('what a run of AI-DLC reports of its end', () => {
       },
     });
     // Nor does the one text of an end that is no wait hold them.
-    expect(await endOfLastRun(report)).toEqual({ result: 'done', message, begun: true });
+    expect(await endOfLastRun(report)).toEqual({
+      result: 'done',
+      message,
+      begun: true,
+      progress: progressAt('completed'),
+    });
   });
 
   it('counts neither an entry without a text among the 32 questions of a gate, nor a choice without a label among its 16', async () => {
@@ -1815,6 +1864,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       result: 'continue',
       message: 'I noted two things.',
       begun: true,
+      progress: progressAt('in-progress'),
     });
     // Where the records hold a question open, the wait is theirs alone.
     await rm(inProject('aidlc'), { recursive: true });
@@ -1824,6 +1874,7 @@ describe('what a run of AI-DLC reports of its end', () => {
       message: 'I noted two things.',
       wait: { kind: 'question', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('question'),
     });
   });
 });
@@ -1897,6 +1948,30 @@ describe('how a turn is read beside a workflow that was complete before its run'
     });
   });
 
+  // AI-DLC 2.12 keeps the files of a session in a directory of its engine,
+  // where 2.11 kept them beside the spaces.
+  it('waits for the plan question where AI-DLC 2.12 keeps it, for a run that reports nothing', async () => {
+    await withRecords('completed');
+    await mkdir(inProject('aidlc/.aidlc-engine'), { recursive: true });
+    await rename(inProject('aidlc/.aidlc-sessions'), inProject('aidlc/.aidlc-engine/sessions'));
+    expect(await turnAidlc(turn(), hostWith())).toEqual({
+      result: 'waiting',
+      message: 'what the CLI said last',
+      wait: { kind: 'question' },
+    });
+  });
+
+  it('takes no plan question from a file of that name in another directory of the engine', async () => {
+    await withRecords('completed');
+    await mkdir(inProject('aidlc/.aidlc-engine'), { recursive: true });
+    await rename(inProject('aidlc/.aidlc-sessions'), inProject('aidlc/.aidlc-engine/kept'));
+    expect(await turnAidlc(turn(), hostWith())).toEqual({
+      result: 'needs-attention',
+      message: 'what the CLI said last',
+      found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+    });
+  });
+
   it.each([
     ['says it is working', { state: 'working', message: 'I am on it.' }],
     ['says the workflow is complete', { state: 'complete', message: 'All done.' }],
@@ -1926,6 +2001,8 @@ describe('how a turn is read beside a workflow that was complete before its run'
       message: 'what the CLI said last',
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      // How far the new workflow is, and not the finished one beside it.
+      progress: progressAt('gate'),
     });
     // A run that makes a workflow and brings it to its end in one go.
     await rm(inProject(SECOND), { recursive: true });
@@ -1934,6 +2011,7 @@ describe('how a turn is read beside a workflow that was complete before its run'
       result: 'done',
       message: 'what the CLI said last',
       begun: true,
+      progress: progressAt('completed'),
     });
   });
 
@@ -1947,6 +2025,8 @@ describe('how a turn is read beside a workflow that was complete before its run'
       result: 'continue',
       message: 'what the CLI said last',
       begun: true,
+      // The run changed the status alone: every stage is as it was.
+      progress: progressAt('completed'),
     });
   });
 
@@ -1961,6 +2041,7 @@ describe('how a turn is read beside a workflow that was complete before its run'
       result: 'done',
       message: 'what the CLI said last',
       begun: true,
+      progress: progressAt('completed'),
     });
   });
 
@@ -1971,6 +2052,8 @@ describe('how a turn is read beside a workflow that was complete before its run'
       result: 'done',
       message: 'what the CLI said last',
       begun: true,
+      // A resume is told of no finished workflow, so it says how far this is.
+      progress: progressAt('completed'),
     });
     expect(host.runs.map(({ input, conversation }) => [input, conversation])).toEqual([
       ['/aidlc', 'new'],
@@ -2012,19 +2095,27 @@ describe('what the records of AI-DLC say of a question, for a run that reported 
     );
   };
   // Every turn here ends beside a workflow in work whose state can be read, so
-  // every end says that the work of the intent has begun.
+  // every end says that the work of the intent has begun, and how far it is:
+  // no case changes the stages of `in-progress` but the one that says so.
   const waitingAt = (stage) => ({
     result: 'waiting',
     message: 'what the CLI said last',
     wait: { kind: 'question', subject: stage },
     begun: true,
+    progress: progressAt('in-progress'),
   });
-  const workLeft = { result: 'continue', message: 'what the CLI said last', begun: true };
+  const workLeft = {
+    result: 'continue',
+    message: 'what the CLI said last',
+    begun: true,
+    progress: progressAt('in-progress'),
+  };
   const unread = {
     result: 'needs-attention',
     message: 'what the CLI said last',
     found: 'a record of the AI-DLC workflow could not be read',
     begun: true,
+    progress: progressAt('in-progress'),
   };
 
   beforeEach(() => withRecords('in-progress'));
@@ -2099,14 +2190,20 @@ describe('what the records of AI-DLC say of a question, for a run that reported 
     await questionsOf('inception', 'requirements-analysis', '[Answer]:');
     expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
     // AI-DLC has completed the stage and has not moved on to the next one yet.
-    for (const marker of ['x', 'S']) {
+    for (const [marker, state] of [
+      ['x', 'done'],
+      ['S', 'skipped'],
+    ]) {
       await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
         text.replace(
           /^- \[.\] requirements-analysis — EXECUTE/m,
           `- [${marker}] requirements-analysis — EXECUTE`,
         ),
       );
-      expect(await endOf()).toEqual(workLeft);
+      expect(await endOf()).toEqual({
+        ...workLeft,
+        progress: progressAt('in-progress', { 'requirements-analysis': state }),
+      });
     }
   });
 
@@ -2223,7 +2320,9 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     '3. Chat — We talk it through',
   ];
   // This end and that of the run after the reply are read from the state of
-  // the workflow that asked: both say that the work of the intent has begun.
+  // the workflow that asked: both say that the work of the intent has begun,
+  // and how far it is. The reply moves no stage: the stages are those of
+  // `question` after either run.
   const waitsAtTheMode = {
     result: 'waiting',
     message: [
@@ -2239,6 +2338,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       message: 'I wrote three questions for intent capture.',
     },
     begun: true,
+    progress: progressAt('question'),
   };
   // The run after the reply, which asks the questions of the stage.
   const asksTheStage = {
@@ -2297,6 +2397,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       message: 'Two questions about the health endpoint.',
     },
     begun: true,
+    progress: progressAt('question'),
   };
   // A turn of two runs says what both said: what the first run did and found
   // before it asked how to answer stays above what the run after the reply
@@ -2668,9 +2769,10 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       ]),
     );
     const host = hostWith([asksTheMode, asksTheStage]);
-    expect(await turnAidlc(turn({ kind: 'answer', reply: 'Looks correct' }), host)).toEqual(
-      afterTheReply(waitsAtTheStage),
-    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'Looks correct' }), host)).toEqual({
+      ...afterTheReply(waitsAtTheStage),
+      progress: progressAt('summary-confirmation'),
+    });
     expect(given(host)).toEqual([
       ['Looks correct', 'continue', {}],
       ['Guide me', 'continue', {}],
@@ -2703,6 +2805,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         message: `${EARLIER}\n\nPlease choose one of the three.`,
       },
       begun: true,
+      progress: progressAt('question'),
     });
     expect(given(host)).toEqual([
       ['poc', 'continue', {}],
@@ -2726,6 +2829,8 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       message: `${EARLIER}\n\nIntent capture is ready. Approve?`,
       wait: { kind: 'approval', subject: 'intent-capture' },
       begun: true,
+      // How far the run after the reply brought the workflow.
+      progress: progressAt('gate'),
     });
     // And one that leaves work without a member is no wait.
     await rm(inProject('aidlc'), { recursive: true });
@@ -2743,6 +2848,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       result: 'continue',
       message: `${EARLIER}\n\nHalf way.`,
       begun: true,
+      progress: progressAt('in-progress'),
     });
     expect(given(working)).toEqual([
       ['poc', 'continue', {}],
@@ -2822,6 +2928,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       // The first run ended beside the workflow of the intent, and this end
       // says so in its place.
       begun: true,
+      progress: progressAt('question'),
     });
     // The reply is not given a second time, and no run follows it.
     expect(given(host)).toEqual([
@@ -2899,7 +3006,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
       'the question is answered: QUESTION_ANSWERED is logged after it',
       () => log(logged('QUESTION_ANSWERED', '17:27:02', ['**Details**: Guide me'])),
       { kind: 'question', subject: 'intent-capture' },
-      { begun: true },
+      { begun: true, progress: progressAt('question') },
     ],
     [
       'a later question of the stage is open instead, which has no kind',
@@ -2912,7 +3019,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
           ]),
         ),
       { kind: 'question', subject: 'intent-capture' },
-      { begun: true },
+      { begun: true, progress: progressAt('question') },
     ],
     [
       'a later question of another kind is open instead',
@@ -2925,7 +3032,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
           ]),
         ),
       { kind: 'question', subject: 'intent-capture' },
-      { begun: true },
+      { begun: true, progress: progressAt('question') },
     ],
     [
       'a file of the audit log is a link',
@@ -2937,20 +3044,21 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         );
       },
       { kind: 'question', subject: 'intent-capture' },
-      { begun: true },
+      { begun: true, progress: progressAt('question') },
     ],
     [
       'a file of the audit log is larger than 16 MiB',
       // The file is extended with a hole: nothing is written.
       () => truncate(inProject(AUDIT), 16 * 1024 * 1024 + 1),
       { kind: 'question', subject: 'intent-capture' },
-      { begun: true },
+      { begun: true, progress: progressAt('question') },
     ],
     [
       'the pointers of AI-DLC name no workflow',
       () => unlink(inProject('aidlc/spaces/default/intents/active-intent')),
       { kind: 'question' },
-      // No workflow was read, so the end does not say that the work has begun.
+      // No workflow was read, so the end does not say that the work has begun,
+      // and nothing of how far it is.
       {},
     ],
   ])('gives no reply of its own when %s', async (_name, arrange, wait, says) => {
@@ -3103,6 +3211,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
     expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
       ...waitsForSomething({ kind: 'question', subject: 'intent-capture' }),
       begun: true,
+      progress: progressAt('summary-confirmation'),
     });
     expect(given(host)).toEqual([['poc', 'continue', {}]]);
   });
@@ -3131,6 +3240,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         message: 'what the CLI said last',
         found: 'a record of the AI-DLC workflow could not be read',
         begun: true,
+        progress: progressAt('question'),
       },
     ],
     [
@@ -3144,6 +3254,7 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
         message: 'what the CLI said last',
         found: 'the AI-DLC workflow says it is complete while a stage is still open',
         begun: true,
+        progress: progressAt('question'),
       },
     ],
     [
@@ -3154,7 +3265,13 @@ describe('the question of AI-DLC how its questions are to be answered', () => {
             .replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Completed')
             .replaceAll(/^- \[.\] (.*) — EXECUTE/gm, '- [x] $1 — EXECUTE'),
         ),
-      { result: 'done', message: 'what the CLI said last', begun: true },
+      {
+        result: 'done',
+        message: 'what the CLI said last',
+        begun: true,
+        // Every stage the scope runs is done, as in the records of `completed`.
+        progress: progressAt('completed'),
+      },
     ],
   ])('gives no reply of its own in a turn that %s', async (_name, arrange, end) => {
     await withRecords('question');
@@ -3178,12 +3295,18 @@ describe('which end of a turn of AI-DLC says that the work of the intent has beg
   const ASKED = 'Which port does it listen on?';
   const asks = { message: 'the last chat message', report: { state: 'waiting', message: ASKED } };
 
-  // Every result the adapter reads from the state of a workflow.
+  // Every result the adapter reads from the state of a workflow. Such a turn
+  // also says how far that workflow is.
   it.each([
     [
       'waits for an approval at an open gate',
       () => withRecords('gate'),
-      { result: 'waiting', message: LAST, wait: { kind: 'approval', subject: 'intent-capture' } },
+      {
+        result: 'waiting',
+        message: LAST,
+        wait: { kind: 'approval', subject: 'intent-capture' },
+        progress: progressAt('gate'),
+      },
     ],
     [
       'waits for a question the run asked while a stage is in progress',
@@ -3192,13 +3315,19 @@ describe('which end of a turn of AI-DLC says that the work of the intent has beg
         result: 'waiting',
         message: ASKED,
         wait: { kind: 'question', subject: 'requirements-analysis' },
+        progress: progressAt('in-progress'),
       },
       { says: [asks] },
     ],
     [
       'waits for a question only the questions file of the stage holds open',
       withStageQuestions,
-      { result: 'waiting', message: LAST, wait: { kind: 'question', subject: 'intent-capture' } },
+      {
+        result: 'waiting',
+        message: LAST,
+        wait: { kind: 'question', subject: 'intent-capture' },
+        progress: progressAt('question'),
+      },
     ],
     [
       'waits for a question only the audit log holds open',
@@ -3225,13 +3354,18 @@ describe('which end of a turn of AI-DLC says that the work of the intent has beg
         result: 'waiting',
         message: LAST,
         wait: { kind: 'question', subject: 'requirements-analysis' },
+        progress: progressAt('in-progress'),
       },
     ],
-    ['has work left', () => withRecords('in-progress'), { result: 'continue', message: LAST }],
+    [
+      'has work left',
+      () => withRecords('in-progress'),
+      { result: 'continue', message: LAST, progress: progressAt('in-progress') },
+    ],
     [
       'is done',
       () => withRecords('in-progress'),
-      { result: 'done', message: LAST },
+      { result: 'done', message: LAST, progress: progressAt('completed') },
       // The run finishes the workflow that was in work before it.
       { leaves: () => withRecords('completed') },
     ],
@@ -3245,6 +3379,7 @@ describe('which end of a turn of AI-DLC says that the work of the intent has beg
         result: 'needs-attention',
         message: LAST,
         found: 'the AI-DLC workflow says it is complete while a stage is still open',
+        progress: progressAt('gate'),
       },
     ],
     [
@@ -3261,6 +3396,7 @@ describe('which end of a turn of AI-DLC says that the work of the intent has beg
         result: 'needs-attention',
         message: LAST,
         found: 'a record of the AI-DLC workflow could not be read',
+        progress: progressAt('in-progress'),
       },
     ],
     [
@@ -3273,6 +3409,7 @@ describe('which end of a turn of AI-DLC says that the work of the intent has beg
         result: 'needs-attention',
         message: LAST,
         found: 'the AI-DLC workflow is neither running nor complete: its status is "Archived"',
+        progress: progressAt('in-progress'),
       },
     ],
   ])('says it of a turn that %s', async (_name, arrange, end, run) => {
@@ -3361,6 +3498,7 @@ describe('which end of a turn of AI-DLC says that the work of the intent has beg
         message: LAST,
         wait: { kind: 'approval', subject: 'intent-capture' },
         begun: true,
+        progress: progressAt('gate'),
       });
     },
   );
@@ -3390,7 +3528,737 @@ describe('which end of a turn of AI-DLC says that the work of the intent has beg
       message: 'I wrote three questions for intent capture.\n\nHere is the first question.',
       wait: { kind: 'question', subject: 'intent-capture' },
       begun: true,
+      progress: progressAt('question'),
     });
     expect(host.runs.map(({ input }) => input)).toEqual(['1', 'Guide me']);
+  });
+});
+
+// A turn that ends beside a workflow of the intent says how far that workflow
+// is (`progress`), for the plan and the stages the host shows: the phases of
+// the section "Stage Progress" of `aidlc-state.md` in their order, each with
+// its stages, and the scope of the workflow. It says null where the file is
+// there and its stages cannot be told, and nothing where the turn left no
+// workflow of the intent.
+describe('how far the workflow is, as a turn of AI-DLC reports it', () => {
+  const STATE = `${RECORD}/aidlc-state.md`;
+  const LAST = 'what the CLI said last';
+  // A first turn whose run makes the workflow, and leaves the records of a
+  // fixture with the state file as `write` says.
+  const turnThatWrites = async (name, write, answers) => {
+    await rm(inProject('aidlc'), { recursive: true, force: true });
+    return turnAidlc(
+      turn(),
+      hostWith(answers, async () => {
+        await withRecords(name);
+        await rewrite(STATE, write);
+      }),
+    );
+  };
+  // The same with a state file that `change` rewrote. A pattern that matched
+  // nothing would leave the file as it was, and the case would hold for no
+  // reason: the rewrite has to change it.
+  const turnThatLeaves = (name, change = null, answers = undefined) =>
+    turnThatWrites(
+      name,
+      (text) => {
+        if (!change) return text;
+        const changed = change(text);
+        expect(changed).not.toBe(text);
+        return changed;
+      },
+      answers,
+    );
+  // The same with `line` in the place of the line of the stage `id`.
+  const turnWithLine = async (name, id, line) => {
+    const found = await turnThatWrites(name, (text) =>
+      text.replace(new RegExp(`^- \\[.\\] ${id} — .*$`, 'm'), line),
+    );
+    expect((await readFile(inProject(STATE), 'utf8')).split('\n')).toContain(line);
+    return found;
+  };
+  // How a turn ends beside the records of `gate`. The cases below rewrite
+  // what the end of a turn does not go by, so each of them ends like this.
+  const atTheGate = {
+    result: 'waiting',
+    message: LAST,
+    wait: { kind: 'approval', subject: 'intent-capture' },
+    begun: true,
+  };
+  const stagesOf = (progress) => progress.phases.flatMap(({ stages }) => stages);
+  const stageOf = (progress, id) => stagesOf(progress).find((stage) => stage.id === id);
+
+  it('reports the phases of the state file in their order, each with its stages in theirs, and the scope', async () => {
+    const { progress } = await turnThatLeaves('gate');
+    expect(progress.scope).toBe('poc');
+    // The id of a phase is its heading in lower case, and its name has a capital.
+    expect(progress.phases.map(({ id, name }) => [id, name])).toEqual([
+      ['initialization', 'Initialization'],
+      ['ideation', 'Ideation'],
+      ['inception', 'Inception'],
+      ['construction', 'Construction'],
+      ['operation', 'Operation'],
+    ]);
+    // Every line of a stage: the 8 the scope runs, and the 25 it leaves out.
+    expect(stagesOf(progress)).toHaveLength(33);
+    expect(stagesOf(progress).filter((stage) => stage.excluded)).toHaveLength(25);
+    // A phase whose stages are all left out is a phase of the plan all the same.
+    expect(progress.phases.at(-1).stages.every((stage) => stage.excluded)).toBe(true);
+    // The whole tree and no key beside it: a stage has a state, or is left out.
+    expect(progress).toStrictEqual(progressAt('gate'));
+  });
+
+  it.each(['question', 'summary-confirmation', 'in-progress', 'completed'])(
+    'reports the stages as the state file of a real run holds them: %s',
+    async (name) => {
+      expect((await turnThatLeaves(name)).progress).toStrictEqual(progressAt(name));
+    },
+  );
+
+  // How far a stage is, by the marker of its line: one case for every marker
+  // AI-DLC writes, on a stage that the plan of the workflow runs.
+  it.each([
+    [' ', 'not started', 'pending'],
+    ['-', 'in progress', 'running'],
+    ['R', 'revised after a member rejected its gate', 'running'],
+    ['?', 'awaiting approval', 'waiting'],
+    ['x', 'completed', 'done'],
+    ['S', 'skipped by a jump', 'skipped'],
+  ])(
+    'says of a stage the plan runs that is marked [%s], %s, that it is %s',
+    async (marker, _meaning, state) => {
+      const { progress } = await turnWithLine(
+        'in-progress',
+        'code-generation',
+        `- [${marker}] code-generation — EXECUTE`,
+      );
+      expect(stageOf(progress, 'code-generation')).toStrictEqual({ id: 'code-generation', state });
+      // No other stage is touched by it.
+      expect(progress).toEqual(progressAt('in-progress', { 'code-generation': state }));
+    },
+  );
+
+  it('leaves a stage out that the plan leaves out and that was never touched: it has no state', async () => {
+    const { progress } = await turnWithLine(
+      'in-progress',
+      'user-stories',
+      '- [ ] user-stories — SKIP',
+    );
+    expect(stageOf(progress, 'user-stories')).toStrictEqual({ id: 'user-stories', excluded: true });
+  });
+
+  // AI-DLC changes the word after the dash when the plan of a workflow
+  // changes, and leaves the marker: such a stage was worked on.
+  it.each([
+    ['x', 'done'],
+    ['S', 'skipped'],
+    ['-', 'running'],
+    ['R', 'running'],
+    ['?', 'waiting'],
+  ])(
+    'keeps what a stage came to that the plan leaves out now: marked [%s], it is %s',
+    async (marker, state) => {
+      const found = await turnWithLine(
+        'in-progress',
+        'user-stories',
+        `- [${marker}] user-stories — SKIP`,
+      );
+      expect(stageOf(found.progress, 'user-stories')).toStrictEqual({ id: 'user-stories', state });
+      // The end of the turn goes by the stages the plan runs, and stays.
+      expect(found).toEqual({
+        result: 'continue',
+        message: LAST,
+        begun: true,
+        progress: progressAt('in-progress', { 'user-stories': state }),
+      });
+    },
+  );
+
+  it.each([
+    [
+      'a line "Per unit: [TBD]" below the heading of a phase, as AI-DLC 2.11.0 and older wrote it',
+      (text) =>
+        text.replace('### CONSTRUCTION PHASE\n', '### CONSTRUCTION PHASE\nPer unit: [TBD]\n'),
+    ],
+    [
+      'more blank lines and comments among its stages',
+      (text) => text.replaceAll(' — SKIP\n', ' — SKIP\n\n<!-- a note of a plugin -->\n'),
+    ],
+    [
+      'no comment and no blank line at all',
+      (text) => text.replaceAll(/\n{2,}/g, '\n').replace(/^<!-- Checkbox states.*\n/m, ''),
+    ],
+    ['the line endings of Windows', (text) => text.replaceAll('\n', '\r\n')],
+    ['no white space around the dash', (text) => text.replaceAll(/^(- \[.\] [a-z-]+) — /gm, '$1—')],
+    [
+      'more white space around the dash, with tabs',
+      (text) => text.replaceAll(/^(- \[.\] [a-z-]+) — /gm, '$1 \t —\t  '),
+    ],
+    [
+      'a reason after the word that leaves a stage out',
+      (text) => text.replaceAll(' — SKIP\n', ' — SKIP: not in the scope poc\n'),
+    ],
+    [
+      'a section of its units with a table, after the stages',
+      (text) =>
+        text.replace(
+          '## Current Status\n',
+          [
+            '## Unit Progress',
+            '',
+            '| Unit | Stage | Status |',
+            '| --- | --- | --- |',
+            '| api | code-generation | [x] |',
+            '| web | code-generation | [-] |',
+            '',
+            '## Current Status',
+            '',
+          ].join('\n'),
+        ),
+    ],
+    [
+      'a phase without a stage, which is no phase of the plan',
+      (text) => text.replace('### OPERATION PHASE\n', '### REVIEW PHASE\n\n### OPERATION PHASE\n'),
+    ],
+    // Only the section of the stages is read for them.
+    [
+      'the heading of a phase and the line of a stage in a section before the stages',
+      (text) =>
+        text.replace(
+          '## Stage Progress\n',
+          '### PREPARATION PHASE\n- [x] warm-up — SKIP\n\n## Stage Progress\n',
+        ),
+    ],
+    [
+      'the heading of a phase and the line of a stage in a section after the stages',
+      (text) => `${text}\n## Earlier Work\n### ARCHIVE PHASE\n- [x] clean-up — SKIP\n`,
+    ],
+  ])('reads the same stages from a state file that holds %s', async (_name, change) => {
+    expect(await turnThatLeaves('gate', change)).toEqual({
+      ...atTheGate,
+      progress: progressAt('gate'),
+    });
+  });
+
+  it('reads the end of the turn from a state file with the line endings of Windows as well', async () => {
+    // The status ends its line. The end of that line is no part of it: the
+    // workflow is running, and the turn goes on.
+    const found = await turnThatLeaves('in-progress', (text) => text.replaceAll('\n', '\r\n'));
+    expect(found).toMatchObject({ result: 'continue', begun: true });
+    expect(found.progress).toStrictEqual(progressAt('in-progress'));
+  });
+
+  // The state file is written by the run of the intent, or comes with the
+  // repository. Reading it must not take longer than its length, whatever a
+  // line of it holds: the job of the turn reports that it is alive from the
+  // same thread, and a turn whose job says nothing for too long is failed.
+  // Each line here is one that a pattern which tries every split of a run of
+  // space takes more than ten seconds for, and not hours: such a reader fails
+  // the bound below, and the suite goes on.
+  const SLOW = 5000;
+  it.each([
+    [
+      'after the marks of a heading',
+      (text) =>
+        text.replace('### OPERATION PHASE\n', `###${' '.repeat(5000)}\n### OPERATION PHASE\n`),
+      (progress) => progress,
+    ],
+    [
+      'after the first word of a heading',
+      (text) =>
+        text.replace('### OPERATION PHASE\n', `### A${' '.repeat(200_000)}\n### OPERATION PHASE\n`),
+      (progress) => progress,
+    ],
+    [
+      // The host takes no scope that is longer than a name, and the stages.
+      'inside the scope',
+      (text) => text.replace('- **Scope**: poc\n', `- **Scope**: p${' '.repeat(100_000)}oc\n`),
+      ({ phases }) => ({ phases }),
+    ],
+    // The gate is told by the line of its stage, whatever these two say.
+    ...['Status', 'Current Stage'].map((field) => [
+      `inside the field "${field}"`,
+      (text) =>
+        text.replace(
+          new RegExp(`^- \\*\\*${field}\\*\\*: (\\w)`, 'm'),
+          `- **${field}**: $1${' '.repeat(100_000)}`,
+        ),
+      (progress) => progress,
+    ]),
+  ])(
+    'reads a state file with a long run of space %s in the time of its length',
+    async (_name, change, reported) => {
+      const started = performance.now();
+      const found = await turnThatLeaves('gate', change);
+      expect(performance.now() - started).toBeLessThan(SLOW);
+      expect(found).toEqual({ ...atTheGate, progress: reported(progressAt('gate')) });
+    },
+  );
+
+  it.each([
+    ['no word before the last one', '### PHASE'],
+    ['its marks and nothing else', '###'],
+    ['no space after its marks', '###REVIEW PHASE'],
+    ['another last word', '### REVIEW STAGES'],
+    ['four marks', '#### REVIEW PHASE'],
+  ])('passes over a line with %s as no heading of a phase', async (_name, line) => {
+    // Among the stages of a phase: as a heading it would take the stages
+    // below it into a phase of its own.
+    const found = await turnThatLeaves('gate', (text) =>
+      text.replace(
+        '- [ ] deployment-pipeline — SKIP\n',
+        `- [ ] deployment-pipeline — SKIP\n${line}\n`,
+      ),
+    );
+    expect(found).toEqual({ ...atTheGate, progress: progressAt('gate') });
+  });
+
+  it('counts a stage that is listed twice as it stands first, and once', async () => {
+    const found = await turnThatLeaves('gate', (text) =>
+      text.replace('### OPERATION PHASE\n', '### OPERATION PHASE\n- [x] market-research — SKIP\n'),
+    );
+    // Left out, in its own phase. The second line would say that it is done.
+    expect(stagesOf(found.progress).filter(({ id }) => id === 'market-research')).toStrictEqual([
+      { id: 'market-research', excluded: true },
+    ]);
+    expect(found).toEqual({ ...atTheGate, progress: progressAt('gate') });
+  });
+
+  it('reads the end of the turn from a stage that is listed twice as it stands first as well', async () => {
+    // The gate of the stage is open on its first line. A second line that
+    // says it is completed would end the turn without the gate, while the
+    // progress says that the stage waits.
+    const found = await turnThatLeaves('gate', (text) =>
+      text.replace(
+        '### OPERATION PHASE\n',
+        '### OPERATION PHASE\n- [x] intent-capture — EXECUTE\n',
+      ),
+    );
+    expect(found).toEqual({ ...atTheGate, progress: progressAt('gate') });
+  });
+
+  it('reports no stages below a heading that names no phase the host could show, and leaves none of them out', async () => {
+    // The stages of the phase would go with it, and the page would show the
+    // others as if they were all.
+    const found = await turnThatLeaves('gate', (text) =>
+      text.replace('### OPERATION PHASE\n', '### 构思 PHASE\n'),
+    );
+    expect(found).toEqual({ ...atTheGate, progress: null });
+  });
+
+  it('reports a stage and a phase the platform has never heard of, as a plugin of AI-DLC brings them', async () => {
+    const found = await turnThatLeaves('gate', (text) =>
+      text
+        .replace(
+          '- [ ] build-and-test — EXECUTE\n',
+          '- [ ] build-and-test — EXECUTE\n- [ ] threat-modelling — EXECUTE\n',
+        )
+        .replace(
+          '## Current Status\n',
+          '### SECURITY REVIEW PHASE\n- [ ] penetration-test — EXECUTE\n- [ ] soc2-evidence — SKIP\n\n## Current Status\n',
+        ),
+    );
+    const expected = progressAt('gate');
+    // Where the file lists it: after build-and-test, before ci-pipeline.
+    expected.phases[3].stages.splice(6, 0, { id: 'threat-modelling', state: 'pending' });
+    // The words of a heading are joined by hyphens in the id, and each has a
+    // capital in the name.
+    expected.phases.push({
+      id: 'security-review',
+      name: 'Security Review',
+      stages: [
+        { id: 'penetration-test', state: 'pending' },
+        { id: 'soc2-evidence', excluded: true },
+      ],
+    });
+    expect(found).toEqual({ ...atTheGate, progress: expected });
+  });
+
+  it('reports as many stages as the file lists: fewer than the 33 of AI-DLC, and more', async () => {
+    // Two phases with ten stages: everything from the third phase on is gone.
+    const fewer = await turnThatLeaves('gate', (text) =>
+      text.replace(/### INCEPTION PHASE\n[\s\S]*?(?=## Current Status\n)/, ''),
+    );
+    expect(fewer).toEqual({
+      ...atTheGate,
+      progress: { scope: 'poc', phases: progressAt('gate').phases.slice(0, 2) },
+    });
+    expect(stagesOf(fewer.progress)).toHaveLength(10);
+    // And 70 stages of plugins at the end of the last phase: none is cut.
+    const added = Array.from({ length: 70 }, (_unused, index) => `plugin-stage-${index + 1}`);
+    const more = await turnThatLeaves('gate', (text) =>
+      text.replace(
+        '\n## Current Status\n',
+        `${added.map((id) => `- [ ] ${id} — SKIP`).join('\n')}\n\n## Current Status\n`,
+      ),
+    );
+    const expected = progressAt('gate');
+    expected.phases[4].stages.push(...added.map((id) => ({ id, excluded: true })));
+    expect(more).toEqual({ ...atTheGate, progress: expected });
+    expect(stagesOf(more.progress)).toHaveLength(103);
+  });
+
+  // Null says that the state file is there and its stages cannot be told. No
+  // stage is guessed and none is left out: the host then shows the intent
+  // without its stages. The turn ends as it ended.
+  it.each([
+    ['has no section of the stages', (text) => text.replace('## Stage Progress\n', '## Stages\n')],
+    ['lists a stage above every phase', (text) => text.replace('### INITIALIZATION PHASE\n', '')],
+  ])(
+    'reports null for a state file that %s, and ends the turn as it ended',
+    async (_name, change) => {
+      expect(await turnThatLeaves('gate', change)).toEqual({ ...atTheGate, progress: null });
+    },
+  );
+
+  it.each([
+    ['the headings of its phases alone', (text) => text.replaceAll(/^- \[.\] .*\n/gm, '')],
+    [
+      'nothing at all',
+      (text) =>
+        text.replace(/## Stage Progress\n[\s\S]*?(?=## Current Status\n)/, '## Stage Progress\n\n'),
+    ],
+  ])('reports null for a section of the stages that holds %s', async (_name, change) => {
+    // Without a stage the end of a turn cannot be read either, as before.
+    expect(await turnThatLeaves('gate', change)).toEqual({
+      result: 'needs-attention',
+      message: LAST,
+      found: 'the state of the AI-DLC workflow could not be read',
+      progress: null,
+    });
+  });
+
+  it.each([
+    ['another word after the dash', '- [ ] market-research — DEFER'],
+    ['a word that only begins as one', '- [ ] market-research — SKIPPED'],
+    ['no word after the dash', '- [ ] market-research —'],
+    ['a hyphen in the place of the dash', '- [ ] market-research - SKIP'],
+    ['an id in capitals', '- [ ] Market-Research — SKIP'],
+    ['an id of two words', '- [ ] market research — SKIP'],
+    ['a marker of two characters', '- [xx] market-research — SKIP'],
+    ['no marker between the brackets', '- [] market-research — SKIP'],
+    ['a link, as an item of a list', '- [market research](market-research.md)'],
+  ])(
+    'reports null for a line that begins as the line of a stage and is none: %s',
+    async (_name, line) => {
+      expect(await turnWithLine('gate', 'market-research', line)).toEqual({
+        ...atTheGate,
+        progress: null,
+      });
+    },
+  );
+
+  it.each(['!', 'X', 's', 'r', '~', '✓'])(
+    'reports null for a marker AI-DLC does not write today: [%s]',
+    async (marker) => {
+      // On a stage the plan leaves out, and on one it runs.
+      for (const [id, plan] of [
+        ['market-research', 'SKIP'],
+        ['reverse-engineering', 'EXECUTE'],
+      ]) {
+        expect(await turnWithLine('gate', id, `- [${marker}] ${id} — ${plan}`)).toEqual({
+          ...atTheGate,
+          progress: null,
+        });
+      }
+    },
+  );
+
+  // The scope is a word, as AI-DLC takes one. Whether the tree names one
+  // decides nothing else: the stages are reported in either case.
+  it.each(['MVP', 'feature-2.1', 'team_a+b@v2', '3', 's'.repeat(80)])(
+    'reports the scope of the workflow as the state file names it: %s',
+    async (scope) => {
+      expect(
+        await turnThatLeaves('gate', (text) =>
+          text.replace('- **Scope**: poc\n', `- **Scope**: ${scope}\n`),
+        ),
+      ).toEqual({ ...atTheGate, progress: { ...progressAt('gate'), scope } });
+    },
+  );
+
+  it('reports the scope without the space and the tabs around it', async () => {
+    expect(
+      await turnThatLeaves('gate', (text) =>
+        text.replace('- **Scope**: poc\n', '- **Scope**:\t poc \t\n'),
+      ),
+    ).toEqual({ ...atTheGate, progress: progressAt('gate') });
+  });
+
+  it.each([
+    ['is empty', (text) => text.replace('- **Scope**: poc\n', '- **Scope**:\n')],
+    ['is nothing but space', (text) => text.replace('- **Scope**: poc\n', '- **Scope**:   \n')],
+    [
+      'is more than one word',
+      (text) => text.replace('- **Scope**: poc\n', '- **Scope**: proof of concept\n'),
+    ],
+    ['is a path', (text) => text.replace('- **Scope**: poc\n', '- **Scope**: scopes/poc\n')],
+    ['is not there', (text) => text.replace('- **Scope**: poc\n', '')],
+    [
+      // The host shows a scope as a name, and takes no tree with a longer one.
+      'is a word longer than a name the host shows',
+      (text) => text.replace('- **Scope**: poc\n', `- **Scope**: ${'s'.repeat(81)}\n`),
+    ],
+  ])(
+    'names no scope where that of the state file %s, and reports the stages all the same',
+    async (_name, change) => {
+      const found = await turnThatLeaves('gate', change);
+      expect(found).toEqual({ ...atTheGate, progress: { phases: progressAt('gate').phases } });
+      expect(found.progress).not.toHaveProperty('scope');
+    },
+  );
+
+  // AI-DLC writes these lines since 2.1.1. Nothing is decided by the version a
+  // state file says it is: the records of the fixtures say 8.
+  it.each([
+    ['7', (text) => text.replace('- **State Version**: 8\n', '- **State Version**: 7\n')],
+    ['9', (text) => text.replace('- **State Version**: 8\n', '- **State Version**: 9\n')],
+    ['12', (text) => text.replace('- **State Version**: 8\n', '- **State Version**: 12\n')],
+    ['none', (text) => text.replace('- **State Version**: 8\n', '')],
+  ])(
+    'reads the same stages whatever version the state file says it is: %s',
+    async (_name, change) => {
+      expect(await turnThatLeaves('gate', change)).toEqual({
+        ...atTheGate,
+        progress: progressAt('gate'),
+      });
+    },
+  );
+
+  // Which turns say it at all. The rule is the one the end of a turn is read
+  // by: the workflow the pointers of AI-DLC name after the run, unless it was
+  // complete before the run and is left as it was.
+  it('says nothing of it before AI-DLC has made a workflow', async () => {
+    await withRecords('plan-question');
+    const found = await turnAidlc(turn(), hostWith());
+    expect(found).toEqual({ result: 'waiting', message: LAST, wait: { kind: 'question' } });
+    expect(found).not.toHaveProperty('progress');
+  });
+
+  it.each([
+    ['a first turn', { kind: 'start' }],
+    ['an answer', { kind: 'answer', reply: 'Put it in the default space.' }],
+    ['a continuation', { kind: 'continue' }],
+  ])(
+    'says nothing of it in %s beside the finished work of an earlier time, whether the run asked something or not',
+    async (_name, over) => {
+      await withRecords('completed');
+      const asks = {
+        message: 'the last chat message',
+        report: { state: 'waiting', message: 'Which plan should I run?' },
+      };
+      const asked = await turnAidlc(turn(over), hostWith([asks]));
+      expect(asked).toEqual({
+        result: 'waiting',
+        message: 'Which plan should I run?',
+        wait: { kind: 'question' },
+      });
+      // The stages of the intent stay as they are: those of the finished
+      // workflow are not its own.
+      expect(asked).not.toHaveProperty('progress');
+      // A run that reports nothing waits for the plan question AI-DLC keeps.
+      const silent = await turnAidlc(turn(over), hostWith());
+      expect(silent).toEqual({ result: 'waiting', message: LAST, wait: { kind: 'question' } });
+      expect(silent).not.toHaveProperty('progress');
+    },
+  );
+
+  it.each([
+    [
+      'a resume beside a workflow that is complete, which is told of no finished one: every stage is done',
+      'completed',
+      { kind: 'resume' },
+      { result: 'done', message: LAST, begun: true },
+      ['/aidlc', 'new'],
+    ],
+    [
+      'a first turn that finds a workflow in work and carries it on',
+      'gate',
+      { kind: 'start' },
+      atTheGate,
+      ['/aidlc', 'new'],
+    ],
+    [
+      'a continuation beside a workflow in work',
+      'in-progress',
+      { kind: 'continue' },
+      { result: 'continue', message: LAST, begun: true },
+      ['/aidlc', 'continue'],
+    ],
+    ['an answer at a gate', 'gate', { kind: 'answer', reply: 'x' }, atTheGate, ['x', 'continue']],
+  ])('says how far the workflow is in %s', async (_name, left, over, end, run) => {
+    await withRecords(left);
+    const host = hostWith();
+    expect(await turnAidlc(turn(over), host)).toEqual({ ...end, progress: progressAt(left) });
+    expect(host.runs.map(({ input, conversation }) => [input, conversation])).toEqual([run]);
+  });
+
+  // The state file of the workflow the pointers name. A file that is not
+  // there says nothing, so the stages of the intent stay as they are. One
+  // that is there says how far the workflow is by the lines of its stages
+  // alone, also where the end of the turn cannot be read from it.
+  const asksThePort = {
+    message: 'the last chat message',
+    report: { state: 'waiting', message: 'Which port does it listen on?' },
+  };
+  const unread = {
+    result: 'needs-attention',
+    message: LAST,
+    found: 'the state of the AI-DLC workflow could not be read',
+  };
+  const waitsForThePort = {
+    result: 'waiting',
+    message: 'Which port does it listen on?',
+    wait: { kind: 'question' },
+  };
+  const withoutStatus = (text) => text.replace(/^- \*\*Status\*\*:.*\n/m, '');
+  const withoutPhases = (text) => withoutStatus(text).replaceAll(/^### .* PHASE\n/gm, '');
+  it.each([
+    [
+      'says nothing of it where the state file is missing, in a turn that needs attention',
+      () => unlink(inProject(STATE)),
+      undefined,
+      unread,
+    ],
+    [
+      'says nothing of it where the state file is missing, in a turn that waits',
+      () => unlink(inProject(STATE)),
+      [asksThePort],
+      waitsForThePort,
+    ],
+    [
+      'says how far the workflow is where the state file has no status, in a turn that needs attention',
+      () => rewrite(STATE, withoutStatus),
+      undefined,
+      { ...unread, progress: progressAt('gate') },
+    ],
+    [
+      'says how far the workflow is where the state file has no status, in a turn that waits',
+      () => rewrite(STATE, withoutStatus),
+      [asksThePort],
+      { ...waitsForThePort, progress: progressAt('gate') },
+    ],
+    [
+      'says null where the state file has no status and its stages cannot be told, in a turn that needs attention',
+      () => rewrite(STATE, withoutPhases),
+      undefined,
+      { ...unread, progress: null },
+    ],
+    [
+      'says null where the state file has no status and its stages cannot be told, in a turn that waits',
+      () => rewrite(STATE, withoutPhases),
+      [asksThePort],
+      { ...waitsForThePort, progress: null },
+    ],
+  ])('%s', async (_name, arrange, answers, end) => {
+    await withRecords('gate');
+    await arrange();
+    const found = await turnAidlc(turn({ kind: 'answer', reply: 'x' }), hostWith(answers));
+    expect(found).toEqual(end);
+    expect('progress' in found).toBe('progress' in end);
+  });
+
+  it('says what the second run left in a turn of two runs: the stages are read after the reply of the adapter', async () => {
+    await withRecords('question');
+    // The first run asks how the questions are to be answered, with the stage
+    // in progress. The adapter replies, and the run of the reply brings the
+    // stage to its gate.
+    const host = hostWith(
+      [
+        { message: 'The questions are in the file.' },
+        { message: 'Intent capture is ready. Approve?' },
+      ],
+      async () => {
+        if (host.runs.at(-1).input === 'Guide me') await withRecords('gate');
+      },
+    );
+    const found = await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host);
+    expect(host.runs.map(({ input }) => input)).toEqual(['poc', 'Guide me']);
+    expect(found).toEqual({
+      result: 'waiting',
+      message: 'The questions are in the file.\n\nIntent capture is ready. Approve?',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+      begun: true,
+      progress: progressAt('gate'),
+    });
+    // Not as the first run left it, where the stage was in progress.
+    expect(stageOf(found.progress, 'intent-capture')).toEqual({
+      id: 'intent-capture',
+      state: 'waiting',
+    });
+    expect(stageOf(progressAt('question'), 'intent-capture').state).toBe('running');
+  });
+
+  it('reports nothing of a turn that fails: it rejects as before, and reads no record after the failure', async () => {
+    await withRecords('gate');
+    const host = hostWith();
+    const reads = [];
+    const { read } = host;
+    host.read = (file, options) => {
+      reads.push(file);
+      return read(file, options);
+    };
+    // The host fails a run with the reason of the turn.
+    let readBefore = null;
+    host.cli = async () => {
+      readBefore = reads.length;
+      throw Object.assign(new Error('exit code 1'), { turnReason: 'cli_nonzero_exit' });
+    };
+    await expect(turnAidlc(turn({ kind: 'continue' }), host)).rejects.toMatchObject({
+      message: 'exit code 1',
+      turnReason: 'cli_nonzero_exit',
+    });
+    expect(readBefore).toBeGreaterThan(0);
+    expect(reads).toHaveLength(readBefore);
+    // And so a turn the adapter fails itself: no conversation can be had.
+    const lost = hostWith([{ lost: true }, { lost: true }]);
+    await expect(turnAidlc(turn({ kind: 'continue' }), lost)).rejects.toMatchObject({
+      failedByAdapter: true,
+    });
+  });
+
+  // The adapter reads the workspace through the host, which follows no link
+  // and reads no more than it is asked for (native-workspace.js).
+  it('reads the state file through the host alone: it reports what the host gives it, and not the file at that path', async () => {
+    await withRecords('gate');
+    const later = await readFile(join(records, 'in-progress', STATE), 'utf8');
+    const host = hostWith();
+    const { read } = host;
+    // The host answers for the state file with that of a later turn.
+    host.read = (file, options) => (file === join(PROJECT, STATE) ? later : read(file, options));
+    expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual({
+      result: 'continue',
+      message: LAST,
+      begun: true,
+      progress: progressAt('in-progress'),
+    });
+  });
+
+  it('reports no stage of a state file that is a link, and does not fail the turn for it', async () => {
+    await withRecords('gate');
+    // The state of another intent, which a run put in the place of its own.
+    const other = join(workspace, 'state-of-another-intent.md');
+    await cp(join(records, 'in-progress', STATE), other);
+    await unlink(inProject(STATE));
+    await symlink(other, inProject(STATE));
+    const found = await turnAidlc(turn({ kind: 'continue' }), hostWith([asksThePort]));
+    expect(found).toEqual(waitsForThePort);
+    expect(found).not.toHaveProperty('progress');
+  });
+
+  it('reports no stage of a state file that is larger than a turn reads one: 512 KiB', async () => {
+    await withRecords('gate');
+    // The file is extended with a hole, after its last section: every line
+    // of a stage is still there.
+    await truncate(inProject(STATE), 512 * 1024 + 1);
+    const found = await turnAidlc(turn({ kind: 'continue' }), hostWith());
+    expect(found).toEqual(unread);
+    expect(found).not.toHaveProperty('progress');
+    // A file of exactly that size is read, with its stages.
+    await truncate(inProject(STATE), 512 * 1024);
+    expect(await turnAidlc(turn({ kind: 'continue' }), hostWith())).toEqual({
+      ...atTheGate,
+      progress: progressAt('gate'),
+    });
   });
 });

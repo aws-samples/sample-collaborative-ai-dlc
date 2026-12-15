@@ -5,6 +5,7 @@ import { isTransactionConflict } from '../shared/v2-process-store.js';
 import { ENGINE_DATA_DENIED_ERROR } from '../shared/engine-data-ops.js';
 import { isGatewayGrantRunReplaced } from '../shared/gateway-grant.js';
 import { stageInstanceId } from '../shared/v2-execution-plan.js';
+import { isNativeExecution } from '../shared/v2-process-keys.js';
 
 const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -83,6 +84,15 @@ export const grantStageInstanceId = (grant, meta) => {
 // namespace refuses a stage grant of a replaced run.
 export const denyReplacedRun = (grant, meta) => {
   if (isGatewayGrantRunReplaced(grant, meta)) deny('run_retired');
+};
+
+// A native execution runs on no stage engine. Its stage rows are a projection
+// that the loop of its intent writes, so no job of it has a stage to act on or
+// to speak for: every namespace refuses a call of it that addresses one,
+// whether or not a row of that stage exists. Reading the rows is reading the
+// execution, which a job of it may: `getStage` of the store addresses none.
+export const denyStageOfNative = (meta, stageIds) => {
+  if (isNativeExecution(meta) && stageIds.some(Boolean)) deny('scope_mismatch');
 };
 
 // A scope field the request supplies must equal the grant's signed value (null

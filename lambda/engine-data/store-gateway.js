@@ -21,7 +21,8 @@
 //      conversation record names the CLI a native execution pinned, once its
 //      methodology is installed);
 //   5. every stage id that addresses a STAGE# row must resolve to a row of that
-//      execution;
+//      execution, and a native execution, which runs on no stage engine, may
+//      name none;
 //   6. a stage grant reads the whole execution (prior stages' rows, receipts,
 //      events) but writes only as its own stage: the writes run-stage makes are
 //      the only ones it may call, every stage, unit, section and leg id they name
@@ -54,6 +55,7 @@ import {
   denialResponse,
   deny,
   denyReplacedRun,
+  denyStageOfNative,
   grantAudit,
   grantStageInstanceId,
   hasPrototypeKey,
@@ -234,6 +236,7 @@ export const createStoreGateway = ({
       deny('scope_mismatch');
     }
     denyReplacedRun(grant, meta);
+    denyStageOfNative(meta, spec.stageIds(args));
     const metaDenial = spec.checkMeta(args, meta, grant);
     if (metaDenial) deny(metaDenial);
     for (const stageInstanceId of new Set(spec.stageIds(args))) {

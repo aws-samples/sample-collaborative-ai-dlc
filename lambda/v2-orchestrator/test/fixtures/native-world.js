@@ -11,12 +11,13 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, DynamoDBDocumentClient, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import {
   attachmentCommittedKey,
   currentAnswerAttachments,
   supportsGateAttachments,
 } from '../../../shared/intent-attachment-keys.js';
+import { shownNativeProgress } from '../../../shared/native-progress.js';
 import { createProcessStore } from '../../../shared/v2-process-store.js';
 import { intentSessionIdFor } from '../../../shared/runtime-session-ids.js';
 
@@ -42,7 +43,10 @@ const tickingClock = () => {
   };
 };
 
-// The process table and its store. Call `destroy` in afterAll.
+// The process table and its store. Call `destroy` in afterAll. `stageTable`
+// changes the stage rows of an execution in the table itself, as nothing of
+// the platform does: for a test that holds that the loop reads none of them
+// to decide what runs.
 export const createNativeStore = async () => {
   const table = `v2-proc-native-${randomUUID()}`;
   const raw = new DynamoDBClient({
@@ -64,12 +68,31 @@ export const createNativeStore = async () => {
       ],
     }),
   );
+  const ddb = DynamoDBDocumentClient.from(raw);
+  const store = createProcessStore({ ddb, tableName: table, clock: tickingClock() });
+  const keyOf = ({ pk, sk }) => ({ pk, sk });
   return {
-    store: createProcessStore({
-      ddb: DynamoDBDocumentClient.from(raw),
-      tableName: table,
-      clock: tickingClock(),
-    }),
+    store,
+    stageTable: {
+      remove: async (executionId) => {
+        for (const row of await store.listStages(executionId)) {
+          await ddb.send(new DeleteCommand({ TableName: table, Key: keyOf(row) }));
+        }
+      },
+      setState: async (executionId, state) => {
+        for (const row of await store.listStages(executionId)) {
+          await ddb.send(
+            new UpdateCommand({
+              TableName: table,
+              Key: keyOf(row),
+              UpdateExpression: 'SET #state = :state',
+              ExpressionAttributeNames: { '#state': 'state' },
+              ExpressionAttributeValues: { ':state': state },
+            }),
+          );
+        }
+      },
+    },
     destroy: async () => {
       await raw.send(new DeleteTableCommand({ TableName: table })).catch(() => {});
       raw.destroy();
@@ -150,6 +173,12 @@ export const failedTurn = (reason, detail) => ({
   ...(detail ? { detail } : {}),
 });
 
+// A result of a turn that also says how far its methodology is: `progress` is
+// the tree of its phases and stages, or null for a state the runtime found
+// and could not tell the stages of. A result without it is the one of a turn
+// that left no workflow, and of a runtime from before turns reported any.
+export const reporting = (result, progress) => ({ ...result, progress });
+
 export const freeText = (text) => ({ answers: [{ selectedOptions: [], freeText: text }] });
 export const chooseContinue = Object.freeze({ answers: [{ selectedOptions: [0] }] });
 // The answer to one question that is its files and nothing else, as the gate
@@ -181,6 +210,21 @@ export const withFiles = (answer, files) => (gate, world) =>
 //   world.writes     what the loop asked the store to write on the row, in
 //                    order: the input of every `updateExecution`. The write
 //                    itself is the store's
+//   world.stageWrites  what the loop asked the store to write of the stages
+//                    of the intent, in order: the input of every
+//                    `writeNativeStages`. The write itself is the store's
+//   world.stageRows  the stage rows of the intent as the table holds them,
+//                    and world.stageStates the state of each by its stage. The
+//                    loop deletes none, so they include the rows of stages
+//                    that the plan of the intent does not run any more
+//   world.shown      what a page is given of the progress of the intent: its
+//                    plan, and the rows of the stages that the plan runs. None
+//                    of either for an intent without a plan, and for one that
+//                    is marked for a start over. world.shownStates is the
+//                    state of each of those rows by its stage
+//   world.failStore  makes one call of the loop to the store throw: the next
+//                    one of `method` for which `when(input)` holds, or the
+//                    next one at all. The call does not reach the table
 //   world.reached    what reached the runtime, in order: `stop` for a stop of
 //                    the session, and the command of a job
 //   world.resume     what Start does when a member starts again an intent
@@ -248,6 +292,7 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     gates: [],
     released: [],
     writes: [],
+    stageWrites: [],
     reached: [],
     // What each execution before the current one left, oldest first.
     earlier: [],
@@ -285,6 +330,17 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
   world.newEvents = async () => (await world.events()).slice(world.earlier.at(-1)?.events ?? 0);
   world.gate = (humanTaskId) =>
     store.getHumanTask(executionId, humanTaskId, { consistentRead: true });
+  // The stage rows of the intent, read from the table and not through the
+  // store the loop is given.
+  world.stageRows = () => store.listStages(executionId);
+  world.stageStates = async () =>
+    Object.fromEntries((await world.stageRows()).map((row) => [row.stageId, row.state]));
+  // What a page is given of them, read as the API of the intent reads it:
+  // from the row and the stage rows, through the one function that says which
+  // rows are the stages of the intent.
+  world.shown = async () => shownNativeProgress(await world.row(), await world.stageRows());
+  world.shownStates = async () =>
+    Object.fromEntries((await world.shown()).stages.map((row) => [row.stageId, row.state]));
   world.commands = () => world.invokes.map(({ payload }) => payload.command);
   world.turns = () =>
     world.invokes
@@ -527,6 +583,7 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
       gates: world.gates.splice(0),
       released: world.released.splice(0),
       writes: world.writes.splice(0),
+      stageWrites: world.stageWrites.splice(0),
       reached: world.reached.splice(0),
     });
     world.jobs = [...nextJobs];
@@ -586,6 +643,24 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
     return { ok: true, accepted: true, callbackId: payload.callbackId };
   };
 
+  // The calls of the loop to the store that a test lets fail, each once.
+  const failures = [];
+  world.failStore = (
+    method,
+    {
+      when = () => true,
+      error = Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' }),
+    } = {},
+  ) => {
+    failures.push({ method, when, error });
+  };
+  const failing = (method, input) => {
+    const index = failures.findIndex((entry) => entry.method === method && entry.when(input));
+    if (index < 0) return;
+    const [{ error }] = failures.splice(index, 1);
+    throw error;
+  };
+
   world.deps = {
     // A gate is answered once its callback is bound, as a member would after
     // the gate shows on the page.
@@ -594,6 +669,15 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
       updateExecution: async (input) => {
         world.writes.push(input);
         return store.updateExecution(input);
+      },
+      listStages: async (id) => {
+        failing('listStages', id);
+        return store.listStages(id);
+      },
+      writeNativeStages: async (input) => {
+        world.stageWrites.push(input);
+        failing('writeNativeStages', input);
+        return store.writeNativeStages(input);
       },
       setGateCallbackId: async (input) => {
         const bound = await store.setGateCallbackId(input);
