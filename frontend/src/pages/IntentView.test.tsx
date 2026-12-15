@@ -3299,7 +3299,9 @@ describe('IntentView — /review deep link truth', () => {
     get.mockResolvedValue(withGate(questionGate('answered'), 'RUNNING'));
     renderAt('/space/p1/intent/i1/review/q-e8d7011b');
 
-    expect(await screen.findByText('This review is no longer pending')).toBeInTheDocument();
+    const notice = await screen.findByText('This review is no longer pending');
+    // Somebody else answering is no failure: the notice is a warning.
+    expect(notice.closest('[data-tone]')).toHaveAttribute('data-tone', 'warning');
     expect(screen.getByText(/It was answered by Ada\./)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
     expect(screen.queryByTestId('question-editor')).not.toBeInTheDocument();

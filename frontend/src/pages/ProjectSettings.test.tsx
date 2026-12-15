@@ -24,6 +24,9 @@ vi.mock('@/components/project-settings/RepositoriesTab', () => ({
 vi.mock('@/components/project-settings/TrackersTab', () => ({
   TrackersTab: () => <div data-testid="trackers-tab" />,
 }));
+vi.mock('@/components/project-settings/NotificationsTab', () => ({
+  NotificationsTab: () => <div data-testid="notifications-tab" />,
+}));
 
 const getProject = vi.fn();
 vi.mock('@/services/projects', () => ({
@@ -63,7 +66,7 @@ beforeEach(() => {
 });
 
 describe('ProjectSettings', () => {
-  it('renders the project name, role badge and all six tabs', async () => {
+  it('renders the project name, role badge and all tabs', async () => {
     renderAt();
     expect(await screen.findByRole('heading', { name: 'My Project' })).toBeInTheDocument();
     expect(screen.getByText('Owner')).toBeInTheDocument();
@@ -74,6 +77,7 @@ describe('ProjectSettings', () => {
       'Environment',
       'Source Control',
       'Trackers',
+      'Notifications',
     ]) {
       expect(screen.getByRole('tab', { name })).toBeInTheDocument();
     }
@@ -100,6 +104,11 @@ describe('ProjectSettings', () => {
   it('opens the environment tab from the query parameter', async () => {
     renderAt('/space/p1/settings?tab=environment');
     expect(await screen.findByTestId('environment-tab')).toBeInTheDocument();
+  });
+
+  it('opens the notifications tab from the query parameter', async () => {
+    renderAt('/space/p1/settings?tab=notifications');
+    expect(await screen.findByTestId('notifications-tab')).toBeInTheDocument();
   });
 
   it('falls back to General for an unknown ?tab= value', async () => {

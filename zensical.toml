@@ -39,6 +39,7 @@ nav = [
     "using-the-platform/bedrock-gateway.md",
     "using-the-platform/agent-sandboxing.md",
     "using-the-platform/discussions.md",
+    "using-the-platform/notifications.md",
     "using-the-platform/notification-events.md",
     "using-the-platform/real-time-collaboration.md",
     "using-the-platform/git-integration.md",

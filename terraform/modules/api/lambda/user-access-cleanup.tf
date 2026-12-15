@@ -44,6 +44,19 @@ resource "aws_iam_role_policy" "user_deletion" {
         Resource = [var.source_control_bindings_table_arn]
       },
       {
+        # What the notification settings table holds for a deleted person,
+        # their settings and their devices of browser push, is removed with
+        # their access: the items of that person are found and deleted.
+        # Neither path reads their content or writes a setting, and the item
+        # of the platform is out of reach.
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:DeleteItem"]
+        Resource = [var.notification_settings_table_arn]
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["user#*"] }
+        }
+      },
+      {
         Effect   = "Allow"
         Action   = ["cognito-idp:ListUsers"]
         Resource = var.cognito_user_pool_arn
@@ -81,6 +94,7 @@ module "user_access_cleanup_lambda" {
     ACCESS_TABLE                  = var.access_table_name
     AUDIT_TABLE                   = var.audit_table_name
     SOURCE_CONTROL_BINDINGS_TABLE = var.source_control_bindings_table_name
+    NOTIFICATION_SETTINGS_TABLE   = var.notification_settings_table_name
     COGNITO_USER_POOL_ID          = var.cognito_user_pool_id
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME       = local.powertools_service_name

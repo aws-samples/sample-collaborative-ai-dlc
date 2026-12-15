@@ -2,7 +2,7 @@
 
 The **Admin** page holds all platform-wide settings: users, agents, source control, and issue trackers. It is visible in the sidebar only to members of the Cognito **`platform-admin`** group (see [Setup](../getting-started/setup.md#bootstrap-the-first-platform-administrator) for bootstrapping the first admin); every underlying API is independently gated on the same group.
 
-The page is organized into five tabs.
+The page is organized into tabs.
 
 A read-only **Deployment** strip sits above the tabs, showing the canonical application URL, environment, and region. The hostname it reports is the one the backend puts in its OAuth redirect URIs, so it is what every provider's callback URL must match. If you are browsing a hostname other than the canonical one — a deployment with a custom domain still answers on the CloudFront domain and on every alias — the strip says so, because the callback URLs shown further down deliberately use the canonical hostname rather than the one in the address bar.
 
@@ -113,6 +113,34 @@ Issue-tracker OAuth apps and data migrations:
 - **Tracker Migration** — the one-time bulk migration for installs with pre-#194 data; shows a live count of legacy records and a **Migrate all** action. See [Git integration → Migrating from legacy issue integration](git-integration.md#migrating-from-legacy-issue-integration).
 
 Until a provider shows **Configured** here, its **Connect** buttons across the product stay disabled with a hint pointing back to this page.
+
+## Notifications
+
+Settings of the [notifications](notifications.md) every person finds behind the bell:
+
+- **Retention** — how many days a notification is kept before it expires: a whole number from 7 to 90, and 30 until it is changed. A new period applies to the notifications written after it, within a few minutes; a notification that already exists keeps the expiry it was written with. Each change is logged with the administrator who made it.
+- **Slack** — configure the app's Client ID and Client Secret, then select **Add to Slack** to connect a workspace. Saving app credentials alone does not connect the workspace. The card shows **Configured**, **Needs attention** or **Not configured**. **Check connection** verifies the saved token without sending a message. **Rotate** replaces app credentials; **Reconnect** repeats Slack authorization; **Disconnect** stops using the connection while keeping app credentials and notification choices. See [Slack setup](../getting-started/setup.md#configure-slack-notifications).
+- **Delivery channels** — the channels the platform can deliver a notification on besides the bell, each with its state: **Configured**, **Needs attention** or **Not configured**. People can select a channel in their account settings only while it is configured and delivers to a person. **In-app**, the toasts in the open application, needs no set-up and is always **Configured**. **Browser push** is **Not configured** until its key pair exists. After Slack is connected, members can verify their Slack account in **Account settings → Slack**. This makes Slack available in their personal notification choices. Sending Slack messages is separate work.
+
+### Browser push
+
+Browser push delivers a notification to the browsers and devices of a person, also while the application is closed (see [Browser push](notifications.md#browser-push) in the guide for users). To send a push message, the platform needs a key pair that identifies it to the push services of the browser vendors (a VAPID key pair). The platform generates the pair itself: no other website, tool or account is involved.
+
+To set it up:
+
+1. Open **Platform Admin → Notifications → Browser push**.
+2. Check the **Contact**. It is an address that starts with `mailto:` or `https://`. Every push message gives it to the push service, which can use it to reach the operator of this platform when something is wrong. Your own address is offered; a shared mailbox or a page is the better choice.
+3. Select **Generate key pair**.
+
+The channel then shows **Configured**, and every person can turn push on under **Account settings → Browser push**. Nobody is subscribed by the set-up itself.
+
+- **Where the keys are.** The public key is a platform setting and is given to every browser that subscribes. The private key is stored encrypted as a `SecureString` parameter of AWS Systems Manager Parameter Store, `/<project_name>/<environment>/notifications/web-push/vapid-private-key`. It is never sent to a browser, shown or logged. The function behind this page can write the parameter and cannot read it; the function that sends push messages can read it and cannot write it.
+- **Changing the contact.** Change it and select **Save contact**. The key pair and the devices stay as they are.
+- **Generating a new key pair.** Do this when the private key may have become known to somebody. The page asks first, because every device that has push turned on stops receiving it: a device works only with the key pair it subscribed with. Each browser subscribes again by itself the next time its person opens the application; until then that person gets no push notification there. Notifications still arrive behind the bell.
+- **Without a key pair** nobody can turn push on and nothing is sent.
+- **What a message holds.** What the toast shows: the line of the notification, the start of the message for a mention or a reply, and the path it opens. A message is encrypted for the browser it goes to, so a push service passes it on and cannot read it.
+- **Network.** The platform sends each message over HTTPS to the push service of the vendor of the browser: `fcm.googleapis.com` (Chrome and the browsers built on it), `updates.push.services.mozilla.com` (Firefox), `*.push.apple.com` (Safari, and the application on the Home Screen of an iPhone or iPad) and `*.notify.windows.com` (Edge on Windows). An address of any other host is refused when a browser registers and when a message is sent. With [`lambda_vpc_scope`](../getting-started/setup.md#lambda_vpc_scope) set to `all` in a network of your own, the private subnets must have a way out to these hosts.
+- **Logs.** Generating a key pair and changing the contact are logged with the administrator who did it, without the keys.
 
 ## Related operator surfaces
 

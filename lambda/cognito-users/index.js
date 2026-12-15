@@ -33,6 +33,7 @@ import { requirePlatformAdmin, PLATFORM_ADMIN_GROUP } from '../shared/authz.js';
 import { evaluateSsoRoles, parseRoleConfig } from '../shared/sso-roles.js';
 import { BUSINESS_ROLES, businessRoleMappingView } from '../shared/business-roles.js';
 import { membershipStore } from '../shared/space-membership.js';
+import { createNotificationSettings } from '../shared/notification-settings.js';
 import { createUserDeletionService } from '../shared/user-deletion.js';
 import { deletionDdb, openUserDeletionGraph } from '../shared/user-deletion-clients.js';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -132,6 +133,7 @@ const deleteUser = async (event, response, userPoolId, requestingUserId) => {
       userPoolId,
       g: graph.g,
       ddb: deletionDdb,
+      notificationSettings: createNotificationSettings({ ddb: deletionDdb }),
       logger,
     }).deleteUser({
       username: decodeURIComponent(event.pathParameters.username),

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
   CognitoIdentityProviderClient,
@@ -7,11 +7,21 @@ import {
   ListUsersCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { ScanCommand } from '@aws-sdk/lib-dynamodb';
+import { createNotificationSettings } from '../notification-settings.js';
+import { personalRecipientKey } from '../notification-store-record.js';
+import { createNotificationStore } from '../notification-store.js';
 import { createMembershipStore } from '../space-membership.js';
 import { createTestMembershipStore } from '../../../test/membership-store.js';
 import { createUserDeletionService, readUserDirectory, CLEANUP_ACTOR } from '../user-deletion.js';
 import { resolveSpaceMemberRoles } from '../member-role-resolver.js';
 import { generateStagePolicies, previewStageResponsibilities } from '../stage-responsibilities.js';
+import {
+  cleanup as cleanupNotificationTables,
+  createNotificationSettingsTable,
+  createNotificationTable,
+  ddb as notificationDdb,
+  getRawItem,
+} from './helpers/notification-table.js';
 
 const invalidation = vi.hoisted(() => ({ trackers: vi.fn(), sourceControl: vi.fn() }));
 vi.mock('../tracker-binding-delegation.js', () => ({
@@ -31,6 +41,23 @@ const user = (sub = 'target', username = 'Entra_target') => ({
 let fixture;
 let store;
 let service;
+// The notification settings are the real library on a table of its own.
+let notificationSettings;
+const repliesEnabledFor = async (userId) =>
+  (await notificationSettings.getUserSettings(userId)).types.find(
+    ({ id }) => id === 'discussion.reply',
+  ).enabled;
+const disableReplies = (userId) =>
+  notificationSettings.putUserSettings(userId, {
+    types: { 'discussion.reply': { enabled: false } },
+  });
+
+beforeAll(async () => {
+  notificationSettings = createNotificationSettings({
+    ddb: notificationDdb,
+    tableName: await createNotificationSettingsTable(),
+  });
+});
 const add = (spaceId, userId, role = 'owner') =>
   store.change({ spaceId, userId, actorId: userId, role, action: 'space-created' });
 const deleteUser = () =>
@@ -65,6 +92,7 @@ beforeEach(async () => {
     userPoolId: 'pool',
     g: { V: () => traversal },
     ddb: fixture.ddb,
+    notificationSettings,
     logger,
     wait: async () => {},
   });
@@ -73,6 +101,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await fixture.cleanup();
 });
+afterAll(cleanupNotificationTables);
 
 describe('user space preview', () => {
   it('lists every membership role without changing access, claims or deletion state', async () => {
@@ -220,8 +249,13 @@ describe('admin account deletion', () => {
       providerName: 'Entra',
       claimValues: ['Developers'],
     });
+    await disableReplies('target');
+    await disableReplies('other');
     mock.on(AdminDeleteUserCommand).callsFake(async () => {
       expect(await store.scanUserAccess('target', { includeRequests: true })).toEqual([]);
+      // The notification settings of the person are gone, those of others stay.
+      expect(await repliesEnabledFor('target')).toBe(true);
+      expect(await repliesEnabledFor('other')).toBe(false);
       expect(invalidation.trackers).toHaveBeenCalledTimes(2);
       expect(invalidation.sourceControl).toHaveBeenCalledTimes(2);
       return {};
@@ -511,7 +545,9 @@ describe('directory cleanup', () => {
     expect(await store.getUserDeletion('target')).toBeNull();
     expect(invalidation.trackers).not.toHaveBeenCalled();
     await expect(add('b', 'target', 'member')).resolves.toBeDefined();
+    await disableReplies('target');
     expect(await cleanup(1)).toMatchObject({ usersRemoved: 1, membershipsRemoved: 2 });
+    expect(await repliesEnabledFor('target')).toBe(true);
     expect(await store.getSsoClaims('target')).toBeNull();
     expect(await store.scanUserAccess(undefined, { includeCleanupChecks: true })).toEqual([]);
   });
@@ -687,5 +723,55 @@ describe('directory cleanup', () => {
     await deleteUser();
     expect(mock.commandCalls(AdminDeleteUserCommand)).toHaveLength(1);
     expect(await store.scanUserAccess(undefined, { includeCleanupChecks: true })).toEqual([]);
+  });
+});
+
+// The notification store is the real library on a table of its own, with an
+// injected clock. Removing an account leaves what the store holds for the
+// person as it is: a record expires as any other does.
+describe('notification records of a deleted user', () => {
+  it.each([
+    ['an admin deletes the account', () => deleteUser()],
+    [
+      'cleanup removes the access of an account that is gone from the directory',
+      async () => {
+        await cleanup(0);
+        await cleanup(1);
+      },
+    ],
+  ])('are left as they are stored, to expire, when %s', async (_, removeAccount) => {
+    const time = { now: Date.UTC(2026, 10, 29) };
+    const tableName = await createNotificationTable();
+    const notifications = createNotificationStore({
+      ddb: notificationDdb,
+      tableName,
+      clock: () => time.now,
+    });
+    const recipientKey = personalRecipientKey('target');
+    const { notification } = await notifications.createNotification({
+      recipientKey,
+      sourceEventId: 'discussion.mention#m-1',
+      eventType: 'discussion.mention',
+      display: { title: 'Ada mentioned you', excerpt: 'Can we check this today?' },
+    });
+    const stored = await getRawItem(tableName, notification);
+    const served = async () => ({
+      got: await notifications.getNotification(notification),
+      listed: (await notifications.listNotifications({ recipientKey, pageSize: 10 })).notifications,
+      unread: await notifications.countUnreadNotifications({ recipientKey }),
+    });
+    await add('a', 'target', 'member');
+
+    await removeAccount();
+
+    expect(await store.get('a', 'target')).toBeNull();
+    expect(await getRawItem(tableName, notification)).toEqual(stored);
+    time.now = notification.expiresAt - 1;
+    expect(await served()).toEqual({ got: notification, listed: [notification], unread: 1 });
+
+    time.now = notification.expiresAt;
+    expect(await served()).toEqual({ got: null, listed: [], unread: 0 });
+    // Hidden by its expiry, not removed: time to live deletes the item later.
+    expect(await getRawItem(tableName, notification)).toEqual(stored);
   });
 });

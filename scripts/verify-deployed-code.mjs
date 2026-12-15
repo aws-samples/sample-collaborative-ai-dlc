@@ -79,6 +79,20 @@ function hasLocalPackage(lambda) {
   return Boolean(lambda.values.filename) && existsSync(lambda.values.filename);
 }
 
+// A package named after the files it ships has a manifest record next to its
+// zip (builds/<content>.manifest.json). Only for such a package does a zip
+// with other bytes mean other code: a package named after its inputs can be
+// rebuilt with new file times under the same name for identical code, as on
+// every new checkout.
+function isContentNamed(filename) {
+  return existsSync(filename.replace(/\.zip$/, '.manifest.json'));
+}
+
+// Functions whose local package has other bytes than the deployed one, but
+// whose name does not follow its content, so a rebuild cannot be told apart
+// from a missed deployment.
+const rebuiltUnderInputName = [];
+
 async function deployedCodeSha256(functionName, qualifier) {
   const args = ['lambda', 'get-function-configuration', '--function-name', functionName];
   if (qualifier) args.push('--qualifier', qualifier);
@@ -96,7 +110,9 @@ async function checkFunction(lambda) {
   }
   if (hasLocalPackage(lambda)) {
     const built = fileCodeSha256(values.filename);
-    if (built !== values.source_code_hash) {
+    if (built !== values.source_code_hash && !isContentNamed(values.filename)) {
+      rebuiltUnderInputName.push(address);
+    } else if (built !== values.source_code_hash) {
       problems.push(
         `${address}: the package this run built (${values.filename}) was not deployed: expected ${built}, actual ${values.source_code_hash}`,
       );
@@ -326,14 +342,22 @@ async function verify(state) {
     ...(await checkOne('Yjs ECS service', () => checkYjsService(state))),
   ];
   const withoutPackage = lambdas.filter((lambda) => !hasLocalPackage(lambda)).length;
-  return { problems, scope, withoutPackage };
+  return { problems, scope, withoutPackage, rebuilt: rebuiltUnderInputName.length };
 }
 
 async function main() {
-  const { problems, scope, withoutPackage } = await verify(readState());
+  const { problems, scope, withoutPackage, rebuilt } = await verify(readState());
   if (withoutPackage > 0) {
     console.log(
       `${withoutPackage} Lambda functions have no local package here; compared AWS with the Terraform state only.`,
+    );
+  }
+  if (rebuilt > 0) {
+    console.log(
+      `Warning: ${rebuilt} Lambda packages were rebuilt here with other bytes than the deployed ones, ` +
+        'under names that do not follow their content; compared AWS with the Terraform state only for them. ' +
+        'A rebuild of identical code (a new checkout) cannot be told apart from a missed deployment ' +
+        'until packages are named by their content.',
     );
   }
   if (problems.length === 0) {

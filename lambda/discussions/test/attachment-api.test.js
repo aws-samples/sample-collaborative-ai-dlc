@@ -23,6 +23,8 @@ vi.mock('../clients.js', () => ({
   __: {},
   locksTable: () => 'locks',
   readStateTable: () => 'read-state',
+  // No event bus: a redaction puts no marker and publishes no request.
+  notificationRequestBus: () => undefined,
 }));
 vi.mock('../services.js', () => ({
   authorizeScope: vi.fn(),

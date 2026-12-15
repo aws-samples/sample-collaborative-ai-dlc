@@ -1,5 +1,6 @@
 import { CognitoIdentityProviderClient } from '@aws-sdk/client-cognito-identity-provider';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { createNotificationSettings } from '../shared/notification-settings.js';
 import { membershipStore } from '../shared/space-membership.js';
 import { createUserDeletionService, requireScheduledTime } from '../shared/user-deletion.js';
 import { deletionDdb, openUserDeletionGraph } from '../shared/user-deletion-clients.js';
@@ -19,6 +20,7 @@ export const handler = async (event, context) => {
       userPoolId: process.env.COGNITO_USER_POOL_ID,
       g: graph.g,
       ddb: deletionDdb,
+      notificationSettings: createNotificationSettings({ ddb: deletionDdb }),
       logger,
     }).cleanup({ scheduledTime: event?.scheduledTime });
     logger.info('User access cleanup finished', result);

@@ -14,6 +14,7 @@ import {
   getRealtimeToken,
   invalidateRealtimeToken,
   msUntilRefresh,
+  personalChannel,
 } from './realtimeToken';
 
 const UUID = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -26,6 +27,13 @@ describe('scope extractors (client mirror of the backend)', () => {
     // intent: channels can't yield projectId from the string alone → null here.
     expect(scopeTargetForChannel(`intent:${UUID}`)).toBeNull();
     expect(scopeTargetForChannel('garbage')).toBeNull();
+  });
+
+  it('maps the personal channel of a person, and nothing else that starts with user:', () => {
+    expect(personalChannel(UUID.toUpperCase())).toBe(`user:${UUID}`);
+    expect(scopeTargetForChannel(personalChannel(UUID))).toEqual({ userId: UUID });
+    expect(scopeTargetForChannel('user:me')).toBeNull();
+    expect(scopeTargetForChannel(`user:${UUID}:other`)).toBeNull();
   });
 
   it('maps sprint yjs docs; intent docs are caller-supplied (null)', () => {
@@ -64,6 +72,20 @@ describe('getRealtimeToken builds the right token path per scope', () => {
     expect(post).toHaveBeenCalledWith(`/projects/${PID}/realtime-token`, {});
     invalidateRealtimeToken({ sprintId: UUID });
     invalidateRealtimeToken({ projectId: PID });
+  });
+
+  it('the personal channel asks for the token of the caller and names no one', async () => {
+    await getRealtimeToken({ userId: UUID });
+    expect(post).toHaveBeenCalledWith('/users/me/realtime-token', {});
+
+    // Cached for the person: a second connect asks for nothing.
+    await getRealtimeToken({ userId: UUID });
+    expect(post).toHaveBeenCalledTimes(1);
+    // A project with the same id is another target with a token of its own.
+    await getRealtimeToken({ projectId: UUID });
+    expect(post).toHaveBeenLastCalledWith(`/projects/${UUID}/realtime-token`, {});
+    invalidateRealtimeToken({ userId: UUID });
+    invalidateRealtimeToken({ projectId: UUID });
   });
 });
 
