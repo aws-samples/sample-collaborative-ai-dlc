@@ -4430,6 +4430,266 @@ module "cors_admin_sso_mappings_provider" {
   resource_id = aws_api_gateway_resource.admin_sso_mappings_provider.id
 }
 
+# /users/me/notifications — the notifications of the signed-in person
+# (notifications lambda): GET lists a page, GET /unread-count counts the unread
+# ones, POST /{notificationId}/read marks one read and POST /read-all marks all
+# read. No path part names a person: the Lambda takes the person from the
+# authenticated identity.
+resource "aws_api_gateway_resource" "user_notifications" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.users_me.id
+  path_part   = "notifications"
+}
+
+resource "aws_api_gateway_resource" "user_notifications_unread_count" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notifications.id
+  path_part   = "unread-count"
+}
+
+resource "aws_api_gateway_resource" "user_notifications_read_all" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notifications.id
+  path_part   = "read-all"
+}
+
+resource "aws_api_gateway_resource" "user_notification" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notifications.id
+  path_part   = "{notificationId}"
+}
+
+resource "aws_api_gateway_resource" "user_notification_read" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notification.id
+  path_part   = "read"
+}
+
+locals {
+  user_notification_routes = {
+    list_get         = { resource = aws_api_gateway_resource.user_notifications.id, method = "GET" }
+    unread_count_get = { resource = aws_api_gateway_resource.user_notifications_unread_count.id, method = "GET" }
+    read_all_post    = { resource = aws_api_gateway_resource.user_notifications_read_all.id, method = "POST" }
+    read_post        = { resource = aws_api_gateway_resource.user_notification_read.id, method = "POST" }
+  }
+}
+
+resource "aws_api_gateway_method" "user_notification" {
+  for_each      = local.user_notification_routes
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = each.value.resource
+  http_method   = each.value.method
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_integration" "user_notification" {
+  for_each                = local.user_notification_routes
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = each.value.resource
+  http_method             = aws_api_gateway_method.user_notification[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.notifications_lambda_invoke_arn
+}
+
+module "cors_user_notifications" {
+  for_each    = local.user_notification_routes
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = each.value.resource
+}
+
+resource "aws_lambda_permission" "notifications" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = var.notifications_lambda_name
+  principal     = "apigateway.${local.dns_suffix}"
+  source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
+}
+
+# The routes of the notification-settings lambda:
+#   /users/me/notification-settings   the notification settings of the
+#                                     signed-in person: GET reads what is in
+#                                     force, PUT replaces what was chosen
+#   /admin/notification-settings      the same for the platform
+#   /admin/notification-settings/web-push
+#                                     PUT sets the contact of browser push
+#   /admin/notification-settings/web-push/keys
+#                                     POST generates the key pair of browser
+#                                     push
+#   /users/me/notification-devices    the devices of the signed-in person for
+#                                     browser push: GET lists them with the
+#                                     public key, POST registers one
+#   /users/me/notification-devices/{deviceId}
+#                                     DELETE removes one
+# No path part names a person: the Lambda takes the person from the
+# authenticated identity, and it requires a platform administrator on the
+# /admin routes.
+# Space settings: /projects/{projectId}/notification-settings.
+# GET requires membership; PUT requires Owner access.
+resource "aws_api_gateway_resource" "user_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.users_me.id
+  path_part   = "notification-settings"
+}
+
+resource "aws_api_gateway_resource" "admin_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin.id
+  path_part   = "notification-settings"
+}
+
+resource "aws_api_gateway_resource" "slack_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_notification_settings.id
+  path_part   = "slack"
+}
+
+resource "aws_api_gateway_resource" "slack_notification_action" {
+  for_each    = toset(["app", "authorize", "callback", "check"])
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.slack_notification_settings.id
+  path_part   = each.key
+}
+
+resource "aws_api_gateway_resource" "admin_notification_web_push" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_notification_settings.id
+  path_part   = "web-push"
+}
+
+resource "aws_api_gateway_resource" "admin_notification_web_push_keys" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.admin_notification_web_push.id
+  path_part   = "keys"
+}
+
+resource "aws_api_gateway_resource" "user_notification_devices" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.users_me.id
+  path_part   = "notification-devices"
+}
+
+resource "aws_api_gateway_resource" "user_notification_device" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notification_devices.id
+  path_part   = "{deviceId}"
+}
+
+resource "aws_api_gateway_resource" "space_notification_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.project.id
+  path_part   = "notification-settings"
+}
+
+locals {
+  notification_settings_resources = merge({
+    user          = aws_api_gateway_resource.user_notification_settings.id
+    admin         = aws_api_gateway_resource.admin_notification_settings.id
+    web_push      = aws_api_gateway_resource.admin_notification_web_push.id
+    web_push_keys = aws_api_gateway_resource.admin_notification_web_push_keys.id
+    devices       = aws_api_gateway_resource.user_notification_devices.id
+    device        = aws_api_gateway_resource.user_notification_device.id
+    space         = aws_api_gateway_resource.space_notification_settings.id
+    slack         = aws_api_gateway_resource.slack_notification_settings.id
+  }, { for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => resource.id })
+  notification_settings_methods = {
+    user          = ["GET", "PUT"]
+    admin         = ["GET", "PUT"]
+    web_push      = ["PUT"]
+    web_push_keys = ["POST"]
+    devices       = ["GET", "POST"]
+    device        = ["DELETE"]
+    space         = ["GET", "PUT"]
+  }
+  notification_settings_slack_routes = merge({
+    slack_get    = { resource = aws_api_gateway_resource.slack_notification_settings.id, method = "GET" }
+    slack_delete = { resource = aws_api_gateway_resource.slack_notification_settings.id, method = "DELETE" }
+    }, {
+    for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => {
+      resource = resource.id
+      method   = action == "app" ? "PUT" : "POST"
+    }
+  })
+  notification_settings_routes = merge(local.notification_settings_slack_routes, [
+    for name, methods in local.notification_settings_methods : {
+      for method in methods : "${name}_${lower(method)}" => {
+        resource = local.notification_settings_resources[name]
+        method   = method
+      }
+    }
+  ]...)
+}
+
+resource "aws_api_gateway_method" "notification_settings" {
+  for_each      = local.notification_settings_routes
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = each.value.resource
+  http_method   = each.value.method
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_integration" "notification_settings" {
+  for_each                = local.notification_settings_routes
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = each.value.resource
+  http_method             = aws_api_gateway_method.notification_settings[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.notification_settings_lambda_invoke_arn
+}
+
+module "cors_notification_settings" {
+  for_each    = local.notification_settings_resources
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = each.value
+}
+
+resource "aws_lambda_permission" "notification_settings" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = var.notification_settings_lambda_name
+  principal     = "apigateway.${local.dns_suffix}"
+  source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
+}
+
+# /users/me/realtime-token — the scope token for the personal channel of the
+# signed-in person on the WebSocket API: the channel on which notifications
+# reach the open application (the in-app channel). It is served by the
+# discussions lambda, which issues every realtime token. No path part names a
+# person: the token is signed for the authenticated identity.
+resource "aws_api_gateway_resource" "user_realtime_token" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.users_me.id
+  path_part   = "realtime-token"
+}
+
+resource "aws_api_gateway_method" "user_realtime_token_post" {
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = aws_api_gateway_resource.user_realtime_token.id
+  http_method   = "POST"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+resource "aws_api_gateway_integration" "user_realtime_token_post" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.user_realtime_token.id
+  http_method             = aws_api_gateway_method.user_realtime_token_post.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.discussions_lambda_invoke_arn
+}
+
+module "cors_user_realtime_token" {
+  source      = "./cors"
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  resource_id = aws_api_gateway_resource.user_realtime_token.id
+}
+
 resource "aws_lambda_permission" "cognito_users" {
   statement_id  = "AllowAPIGatewayInvoke"
   action        = "lambda:InvokeFunction"

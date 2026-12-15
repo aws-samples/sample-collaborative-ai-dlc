@@ -292,6 +292,27 @@ output "cognito_users_lambda_name" {
   description = "Name of the cognito-users Lambda function"
   value       = module.cognito_users_lambda.lambda_function_name
 }
+
+output "notifications_lambda_invoke_arn" {
+  description = "Invoke ARN of the notifications Lambda function"
+  value       = module.notifications_lambda.lambda_function_invoke_arn
+}
+
+output "notifications_lambda_name" {
+  description = "Name of the notifications Lambda function"
+  value       = module.notifications_lambda.lambda_function_name
+}
+
+output "notification_settings_lambda_invoke_arn" {
+  description = "Invoke ARN of the notification-settings Lambda function"
+  value       = module.notification_settings_lambda.lambda_function_invoke_arn
+}
+
+output "notification_settings_lambda_name" {
+  description = "Name of the notification-settings Lambda function"
+  value       = module.notification_settings_lambda.lambda_function_name
+}
+
 output "discussions_lambda_invoke_arn" {
   description = "Invoke ARN of the discussions Lambda"
   value       = module.discussions_lambda.lambda_function_invoke_arn
@@ -343,7 +364,7 @@ output "notification_event_bus_name" {
 
 output "notification_event_bus_arn" {
   description = "Notification event bus ARN, or empty when notification events are disabled"
-  value       = one(aws_cloudwatch_event_bus.notifications[*].arn) == null ? "" : one(aws_cloudwatch_event_bus.notifications[*].arn)
+  value       = var.notification_events_enabled ? aws_cloudwatch_event_bus.notifications.arn : ""
 }
 
 output "membership_access_table_name" {

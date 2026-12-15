@@ -18,7 +18,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { crc32, inflateRawSync } from 'node:zlib';
 import test from 'node:test';
 
@@ -37,12 +37,16 @@ const write = (path, content, mode = 0o644) => {
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 // Runs the packager as Terraform's data "external" does: a JSON query on stdin.
+// A fixed Node snippet sets the umask and loads the packager, so no shell
+// command is built from paths or values.
+const setUmaskAndRun =
+  'process.umask(Number.parseInt(process.argv[1], 8)); await import(process.argv[2]);';
 const packagerArgs = (umask) => [
-  '-c',
-  `umask ${umask} && exec "$@"`,
-  'sh',
-  process.execPath,
-  packager,
+  '--input-type=module',
+  '--eval',
+  setUmaskAndRun,
+  umask,
+  pathToFileURL(packager).href,
 ];
 const query = (project, sourceDir) =>
   JSON.stringify({
@@ -51,7 +55,7 @@ const query = (project, sourceDir) =>
     artifacts_dir: join(project, 'builds'),
   });
 const runPackager = (project, { sourceDir = 'fn', umask = '022', env } = {}) =>
-  spawnSync('/bin/sh', packagerArgs(umask), {
+  spawnSync(process.execPath, packagerArgs(umask), {
     cwd: project,
     encoding: 'utf8',
     env: { ...process.env, ...env },
@@ -63,7 +67,7 @@ const runPackager = (project, { sourceDir = 'fn', umask = '022', env } = {}) =>
 // The same, without waiting: resolves with { status, stdout, stderr }.
 const startPackager = (project, sourceDir = 'fn') =>
   new Promise((done, failed) => {
-    const child = spawn('/bin/sh', packagerArgs('022'), { cwd: project });
+    const child = spawn(process.execPath, packagerArgs('022'), { cwd: project });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk) => (stdout += chunk));

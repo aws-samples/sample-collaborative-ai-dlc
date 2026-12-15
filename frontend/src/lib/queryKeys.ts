@@ -67,8 +67,21 @@ export const qk = {
   // --- settings (admin, space and account settings; factories in lib/settingsQueries.ts) ---
   // Space-scoped views stay under ['project', id] so deleting a space reaches them.
   projectCredentials: (projectId: string) => ['project', projectId, 'agent-credentials'] as const,
+  spaceNotificationSettings: (projectId: string) =>
+    ['project', projectId, 'notification-settings'] as const,
   // CLI availability and model lists of a space (hooks/useProjectCapabilities.ts).
   projectCapabilities: (projectId: string) => ['project', projectId, 'agent-capabilities'] as const,
   personalCredentials: () => ['me', 'agent-credentials'] as const,
+  // What is in force for the signed-in person, and what the platform has set.
+  personalNotificationSettings: () => ['me', 'notification-settings'] as const,
+  platformNotificationSettings: () => ['admin', 'notification-settings'] as const,
+  slackNotificationSettings: () => ['admin', 'notification-settings', 'slack'] as const,
+  notificationDevices: () => ['me', 'notification-devices'] as const,
   // --- end settings ---
+  // --- notifications (bell, panel and page; factories in lib/notificationQueries.ts) ---
+  // The count and the list sit under one prefix, which every mark-read refreshes.
+  notifications: () => ['me', 'notifications'] as const,
+  notificationUnreadCount: () => ['me', 'notifications', 'unread-count'] as const,
+  notificationList: () => ['me', 'notifications', 'list'] as const,
+  // --- end notifications ---
 } satisfies Record<string, (...args: never[]) => QueryKey>;

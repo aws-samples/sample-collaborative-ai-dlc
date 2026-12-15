@@ -12,6 +12,7 @@ import {
   CommandSeparator,
 } from '@/components/ui/command';
 import {
+  Bell,
   Blocks,
   Bot,
   Compass,
@@ -65,6 +66,12 @@ const PAGES: PageEntry[] = [
     path: '/my-work',
     icon: Inbox,
     keywords: ['inbox', 'attention', 'questions'],
+  },
+  {
+    label: 'Notifications',
+    path: '/notifications',
+    icon: Bell,
+    keywords: ['bell', 'unread', 'mentions', 'replies'],
   },
   {
     label: 'Browse spaces',

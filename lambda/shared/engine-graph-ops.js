@@ -528,11 +528,18 @@ export const createEngineGraphOps = ({
       if (message.authorType !== 'agent' || message.requestId !== requestId) {
         throw new EngineGraphScopeError('message_not_assist_request');
       }
-      await at()
+      const now = clock();
+      let write = at()
         .property(cardinality.single, 'content', content)
         .property(cardinality.single, 'assist_status', status)
-        .property(cardinality.single, 'updated_at', clock())
-        .next();
+        .property(cardinality.single, 'updated_at', now);
+      // The time the answer was completed is kept apart from its last update,
+      // which a redaction changes. The notification records of the answer are
+      // ordered by it (lambda/discussions/notifications.js).
+      if (status === 'completed') {
+        write = write.property(cardinality.single, 'assist_completed_at', now);
+      }
+      await write.next();
       const r = await at().valueMap().next();
       return r.done ? null : discussionMessageDto(r.value);
     },

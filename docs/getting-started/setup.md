@@ -145,9 +145,9 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`mcp_gateway_custom_targets`](#mcp_gateway_custom_targets)                                   | Customer MCP servers or Lambda functions, and space/stage/tool allow rules.                |
 | [`neptune_apply_immediately`](#neptune_apply_immediately)                                     | Apply a Neptune resize now or at the maintenance window.                                   |
 | [`neptune_instance_class`](#neptune_instance_class)                                           | Capacity of the single Neptune database instance.                                          |
-| [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the notification event bus to create.                                              |
+| [`notification_event_bus_name`](#notification_event_bus_name)                                 | Name of the platform's event bus.                                                          |
 | [`notification_event_source`](#notification_event_source)                                     | Event source string that notification consumers match.                                     |
-| [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to a new EventBridge bus.                                        |
+| [`notification_events_enabled`](#notification_events_enabled)                                 | Publish platform activity to the platform's EventBridge bus.                               |
 | [`os_packages_epoch`](#os_packages_epoch)                                                     | Refresh OS packages in locally built AgentCore and Yjs images.                             |
 | [`powertools_log_event`](#powertools_log_event)                                               | Enable sanitized incoming API-event logging.                                               |
 | [`powertools_log_level`](#powertools_log_level)                                               | Minimum severity for Powertools structured logs.                                           |
@@ -466,6 +466,41 @@ A reset needs a verified email address. The installer creates the first administ
 
 Codes are sent with Cognito's default email sender (`email_sending_account = "COGNITO_DEFAULT"`), which Amazon Cognito limits to 50 messages a day per account, invitations included. The auth module does not configure Amazon SES for the user pool, so that limit applies to every reset; once it is reached, reset requests fail until the quota resets.
 
+## Configure Slack notifications
+
+A Platform Admin can connect one Slack workspace in **Platform Admin → Notifications → Slack**.
+This configures the app connection; sending personal and space notifications is separate work.
+
+1. Open [Slack app management](https://api.slack.com/apps), select **Create New App**,
+   then **Pick features** under **From scratch**. Name it **AI-DLC** and select
+   your workspace. This app serves the workspace; each person does not need
+   their own app. No Marketplace publication or AI agent template is needed.
+2. Under **OAuth & Permissions**, add the bot scope `chat:write`.
+3. Add the **Authorization callback URL** shown in the platform's Slack Setup guide
+   to the Slack app's **Redirect URLs**. It is `https://<your-platform-host>/slack/callback`.
+   Use the exact HTTPS URL shown, including the deployment's canonical hostname.
+4. From Slack's **Basic Information → App Credentials**, copy the **Client ID**
+   and **Client Secret** into the platform's Slack card and select **Save credentials**.
+5. Select **Add to Slack**, choose the workspace and approve access. The platform
+   stores the resulting bot token automatically. The card shows the workspace
+   name once connected.
+6. Select **Check connection**. This verifies the credential and permission
+   without sending a message or checking access to a particular channel.
+
+App credentials and workspace tokens are stored in Secrets Manager, never in
+Terraform variables or frontend configuration. If token rotation is enabled in
+Slack, the platform refreshes expiring tokens when they are next needed.
+
+Use **Rotate** to replace the app's client credentials, **Reconnect** to repeat
+Slack authorization, and **Disconnect** to stop using the workspace connection.
+Disconnect keeps the app credentials and notification choices; it does not
+uninstall the Slack app. Disconnect before changing the app or workspace.
+Only workspace installations are supported; organization-wide installations
+are rejected.
+
+For a separate free workspace and a repeatable test procedure, see
+[Slack connection testing](../development/testing.md#slack-connection).
+
 ## Configure provider OAuth apps
 
 The platform integrates with external providers as code hosts (GitHub, GitLab, Bitbucket, Azure Repos, AWS CodeCommit) and issue trackers (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud) so an intent can be started from a tracker issue or work item. For each OAuth provider you want to enable, register an OAuth app and paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, Azure Repos, GitHub App) in the deployed app. CodeCommit needs no OAuth app and no secret: a platform admin sets one shared connection to an IAM role in the repository account, and every space uses it (see [CodeCommit](#codecommit-code-host) below).
@@ -731,10 +766,6 @@ bash /tmp/aidlc-install.sh update
 
 The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources. After the apply, it [checks that AWS runs the code it built](#check-the-deployed-code).
 
-The update first says what it fetches (`Fetching AI-DLC v<version>...`, or the branch); a download error shows under that line. Once the checkout shows that the update runs, it lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt, and the time of each one. When the deployment has an OS package epoch, the summary also shows it (`OS packages: last refreshed 2026-W49`), with the refresh command when the epoch is older than the current week. Terraform's list of outputs is not printed and the summary does not point to it: run the installer's `status` command to see the summary values again.
-
-In a terminal, and in GitHub Actions, the phase headers, the `Warning:` and `Error:` prefixes and the summary title are in colour. When the output goes to a file or a pipe, or `NO_COLOR` is set, or `TERM=dumb`, the installer and the deployment scripts print plain text and run Terraform with `-no-color`. To keep the colour while you save the output with `tee`, set `FORCE_COLOR=1`.
-
 If that release is already installed, it prints `Already on AI-DLC v<version>.` and stops. To apply configuration changes without waiting for a new release, follow [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
 ### Choose a release version
@@ -841,15 +872,15 @@ It compares:
 
 While it runs, it prints one progress line per batch of checks. On success it prints one line with what it checked, then how long the check took (`Deployed code check took 0m12s.`). Otherwise it prints one line per difference, with the resource address, the expected value and the actual one, and the deployment fails. Account IDs in these lines show as `<account>`. Terraform has already applied the plan at that point. The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run, and the managed installer does not record the new version, so the next `install` or `update` deploys it again.
 
-| Message                                                             | Meaning                                                                                                                                                                                       | What to do                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `the package this run built (...) was not deployed`                 | The apply kept the function's previous code although this run built a different package. This happens on a fresh checkout when the package did not exist yet when Terraform planned.          | Run the same deployment again from the same checkout: the new plan reads the package. On a managed installation, run the same `update` again; it reuses the checkout of that version. A CI runner starts from a fresh checkout on every run, so running the workflow again fails the same way: deploy once from a checkout you keep, or change the function's sources so its package gets a new name. |
-| `AWS runs other code than Terraform deployed`                       | The function's code was changed outside Terraform, for example in the console. Terraform does not compare the code in AWS, so its plans show no change and a new deployment does not undo it. | Find out what changed it. To restore this build from the checkout that has the package, upload it with `aws lambda update-function-code --function-name <name> --zip-file fileb://terraform/<package>`. Unlike the check, this command changes AWS.                                                                                                                                                   |
-| `alias <name> points to version <n>, which runs other code`         | The alias does not point to the code this deployment published, for example after an interrupted apply or a change by hand.                                                                   | Deploy again. If the message stays, compare the alias with the function's versions in the Lambda console.                                                                                                                                                                                                                                                                                             |
-| `ECR tag ... no longer holds the pushed image`                      | Another image was pushed to the same tag after this deployment last pushed or read it. The repositories allow tags to be overwritten.                                                         | Find out what pushed it before you deploy again.                                                                                                                                                                                                                                                                                                                                                      |
-| `runs another image than ...` or `a running task has another image` | The AgentCore runtime or the Yjs service does not run the image this deployment built, for example after a change by hand.                                                                    | Find out what changed it, then deploy again.                                                                                                                                                                                                                                                                                                                                                          |
-| `could not be checked: ...`                                         | AWS refused a read, the resource or the ECR tag does not exist, or AWS kept throttling the reads after the AWS CLI's retries. The message ends with the AWS error.                            | For access denied, give the deployment identity the [read permissions of the check](prerequisites.md#read-permissions-for-the-deployed-code-check). Then deploy again.                                                                                                                                                                                                                                |
-| `the deployed code check needs AWS CLI 2.27.53 or later`            | The AWS CLI on this computer has no `bedrock-agentcore-control` commands. The script stopped before the plan, so nothing changed.                                                             | [Upgrade the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), then deploy again.                                                                                                                                                                                                                                                                              |
+| Message                                                             | Meaning                                                                                                                                                                                                                            | What to do                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `the package this run built (...) was not deployed`                 | The apply kept the function's previous code although this run built a different package. This happens on a fresh checkout when the package did not exist yet when Terraform planned, for a package named after the files it ships. | Run the same deployment again from the same checkout: the new plan reads the package. On a managed installation, run the same `update` again; it reuses the checkout of that version.                                                               |
+| `AWS runs other code than Terraform deployed`                       | The function's code was changed outside Terraform, for example in the console. Terraform does not compare the code in AWS, so its plans show no change and a new deployment does not undo it.                                      | Find out what changed it. To restore this build from the checkout that has the package, upload it with `aws lambda update-function-code --function-name <name> --zip-file fileb://terraform/<package>`. Unlike the check, this command changes AWS. |
+| `alias <name> points to version <n>, which runs other code`         | The alias does not point to the code this deployment published, for example after an interrupted apply or a change by hand.                                                                                                        | Deploy again. If the message stays, compare the alias with the function's versions in the Lambda console.                                                                                                                                           |
+| `ECR tag ... no longer holds the pushed image`                      | Another image was pushed to the same tag after this deployment last pushed or read it. The repositories allow tags to be overwritten.                                                                                              | Find out what pushed it before you deploy again.                                                                                                                                                                                                    |
+| `runs another image than ...` or `a running task has another image` | The AgentCore runtime or the Yjs service does not run the image this deployment built, for example after a change by hand.                                                                                                         | Find out what changed it, then deploy again.                                                                                                                                                                                                        |
+| `could not be checked: ...`                                         | AWS refused a read, the resource or the ECR tag does not exist, or AWS kept throttling the reads after the AWS CLI's retries. The message ends with the AWS error.                                                                 | For access denied, give the deployment identity the [read permissions of the check](prerequisites.md#read-permissions-for-the-deployed-code-check). Then deploy again.                                                                              |
+| `the deployed code check needs AWS CLI 2.27.53 or later`            | The AWS CLI on this computer has no `bedrock-agentcore-control` commands. The script stopped before the plan, so nothing changed.                                                                                                  | [Upgrade the AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html), then deploy again.                                                                                                                            |
 
 `AIDLC_SKIP_DEPLOY_VERIFY=1` skips the check and prints a warning on every run. Use it only to finish a deployment while you investigate a difference you understand, or while the deployment identity cannot get the read permissions yet. Unset it afterwards: with it, an apply that leaves old code running is not reported.
 
@@ -1118,11 +1149,11 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 
 **Type:** string. **Default:** `"required"`.
 
-| Value             | Behavior                                                                                                                               |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `"required"`      | Only Lambdas needing private resources join the VPC; source-control, trackers, and the VPC AgentCore runtime already use NAT egress.   |
-| `"public-egress"` | Also routes OAuth connectors, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
-| `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                |
+| Value             | Behavior                                                                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"required"`      | Only Lambdas needing private resources join the VPC; source-control, trackers, and the VPC AgentCore runtime already use NAT egress.                                |
+| `"public-egress"` | Also routes OAuth connectors, Slack notification settings, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
+| `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                                             |
 
 Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment (the `NAT egress IPs` line of the summary and of `install.sh status`): one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
 
@@ -2175,7 +2206,7 @@ Only stage sessions can call these targets; discussion and conflict sessions can
 
 **Type:** bool. **Default:** `false`.
 
-`false` creates no notification bus and publishes no notification feed. `true` creates an EventBridge bus and enables best-effort events for `discussion.message`, `discussion.resolved`, `gate.pending`, and `space.created`. It does not create rules, targets, or a chat integration; configure consumers separately.
+`false` publishes no notification feed. `true` enables best-effort events for `discussion.message`, `discussion.resolved`, `gate.pending`, and `space.created` on the platform's EventBridge bus. It does not create rules, targets, or a chat integration; configure consumers separately. Every deployment creates the bus whatever this is set to, because the platform's own notifications travel on it.
 
 Example: `notification_events_enabled = true`. Events may be missed or duplicated, so consumers must deduplicate and reconcile if completeness matters. See [notification events](../using-the-platform/notification-events.md).
 
@@ -2183,15 +2214,15 @@ Example: `notification_events_enabled = true`. Events may be missed or duplicate
 
 **Type:** string. **Default:** `""`.
 
-When notifications are enabled, `""` creates `<project_name>-<environment>-events`. Otherwise supply 1–256 letters, digits, dots, underscores, or hyphens for the bus to create. This names a Terraform-managed bus; it does not automatically adopt an existing bus. Ignored while notifications are disabled.
+The name of the platform's EventBridge bus, which every deployment creates: `""` creates `<project_name>-<environment>-events`. Otherwise supply 1–256 letters, digits, dots, underscores, or hyphens for the bus to create. This names a Terraform-managed bus; it does not automatically adopt an existing bus.
 
-Example: `notification_event_bus_name = "team-aidlc-events"`. Changing it requires consumers to use the new bus.
+Example: `notification_event_bus_name = "team-aidlc-events"`. Changing it replaces the bus: consumers must use the new one and put their rules on it again.
 
 #### `notification_event_source`
 
 **Type:** string. **Default:** `"collaborative-ai-dlc"`.
 
-The `source` value on notification events, used in EventBridge rule patterns. Allowed: 1–256 letters, digits, dots, underscores, or hyphens, without the reserved `aws.` prefix. It affects published events only when notifications are enabled.
+The `source` value on notification events, used in EventBridge rule patterns. Allowed: 1–256 letters, digits, dots, underscores, or hyphens, without the reserved `aws.` prefix and other than `collaborative-ai-dlc.internal`, the source of the platform's own events on the bus. It affects published events only when notifications are enabled.
 
 Example: `notification_event_source = "com.example.aidlc"`. Match the same string in your rules; changing it without updating consumers stops those rules matching new events.
 

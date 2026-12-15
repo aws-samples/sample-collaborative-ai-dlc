@@ -12,11 +12,12 @@ import {
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './components/theme/ThemeProvider';
 import { ProtectedRoute } from './components/ProtectedRoute';
+import { PushNotifications } from './components/notifications/PushNotifications';
 import { TRACKER_PROVIDERS } from './lib/trackerProviders';
 import { UnsavedChangesGuard } from './components/UnsavedChangesGuard';
 import { RouteFallback } from './components/RouteFallback';
 import { APP_ROUTES, type RouteEntry } from './routes/registry';
-import { AppShell, GitOAuthCallback, JiraCallback, NotFound } from './routes/pages';
+import { AppShell, GitOAuthCallback, JiraCallback, SlackCallback, NotFound } from './routes/pages';
 // Side effect: starts the bounded prefetch scheduler.
 import './lib/prefetch';
 
@@ -70,6 +71,14 @@ function AppRouteTree() {
             ),
           )}
           <Route
+            path="/slack/callback"
+            element={
+              <ProtectedRoute requirePlatformAdmin>
+                <SlackCallback />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path={TRACKER_PROVIDERS['jira-cloud'].callbackPath}
             element={
               <ProtectedRoute>
@@ -117,7 +126,21 @@ function AppRouteTree() {
 // A data router enables useBlocker so authoring pages can protect SPA links,
 // sidebar actions, and browser Back with the same in-product discard dialog.
 // The nested Routes tree preserves the existing path table and lazy page split.
-const router = createBrowserRouter([{ path: '*', element: <AppRouteTree /> }]);
+//
+// Browser push listens next to the route tree, on every page and not only in
+// the shell: a push notification that is selected on the sign-in page (the
+// session ran out) still has to find the application listening.
+const router = createBrowserRouter([
+  {
+    path: '*',
+    element: (
+      <>
+        <PushNotifications />
+        <AppRouteTree />
+      </>
+    ),
+  },
+]);
 
 function App() {
   return (

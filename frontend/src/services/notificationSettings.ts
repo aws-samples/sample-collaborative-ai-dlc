@@ -1,0 +1,189 @@
+// The notification settings of the signed-in person and of the platform.
+// Backed by the notification-settings Lambda:
+//   GET /users/me/notification-settings  — what is in force for the caller
+//   PUT /users/me/notification-settings  — replaces what the caller chose
+//   GET /admin/notification-settings     — platform administrators
+//   PUT /admin/notification-settings     — platform administrators
+//   POST /admin/notification-settings/web-push/keys — generates the key pair
+//        of browser push; platform administrators
+//   PUT /admin/notification-settings/web-push — sets the contact of browser
+//        push; platform administrators
+//   GET /projects/:id/notification-settings — space members
+//   PUT /projects/:id/notification-settings — space owners
+// The person is the authenticated identity: no request names one. The reads
+// are the query factories in lib/settingsQueries.ts.
+//
+// Settings choose which kinds of notification a person gets, and the channels
+// a kind is delivered on besides the bell. A kind that is switched off is not
+// written for the person at all.
+
+import { afterWrite, refreshAfterWrite } from '@/lib/afterWrite';
+import { queryClient } from '@/lib/queryClient';
+import { qk } from '@/lib/queryKeys';
+import { api } from './api';
+
+export type NotificationChannelState = 'configured' | 'error' | 'not_configured';
+
+/** A registered delivery channel and whether the platform has set it up. */
+export interface NotificationChannel {
+  id: string;
+  label: string;
+  description: string;
+  state: NotificationChannelState;
+  /** What the platform stored for the channel. Platform administrators only. */
+  settings?: Record<string, unknown>;
+}
+
+/** The channel of browser push (`WEB_PUSH_CHANNEL` of the notification registry). */
+export const WEB_PUSH_CHANNEL = 'web-push';
+
+/** The settings of browser push, once a key pair was generated. */
+export interface WebPushSettings {
+  /** The public key of the platform. The private key is never returned. */
+  publicKey: string;
+  /** A `mailto:` or `https:` address the push services are given. */
+  contact: string;
+  /** Epoch milliseconds. */
+  generatedAt: number;
+}
+
+export const webPushSettingsOf = (channel: NotificationChannel): WebPushSettings | undefined =>
+  typeof channel.settings?.publicKey === 'string'
+    ? (channel.settings as unknown as WebPushSettings)
+    : undefined;
+
+/** What the platform accepts as the contact of browser push. */
+export const isWebPushContact = (contact: string): boolean =>
+  /^mailto:[^\s@:]+@[^\s@]+\.[^\s@]+$/.test(contact) || /^https:\/\/[^\s/]+\.[^\s]+$/.test(contact);
+
+/** A registered notification type with the person's or space's choices. */
+export interface NotificationTypeSetting {
+  id: string;
+  label: string;
+  description: string;
+  enabled: boolean;
+  /** Selected delivery channels. Delivery also requires a configured provider. */
+  channels: string[];
+}
+
+export interface UserNotificationSettings {
+  types: NotificationTypeSetting[];
+  channels: NotificationChannel[];
+}
+
+export interface PlatformNotificationSettings {
+  /** How long a new notification is kept, in days. */
+  retentionDays: number;
+  retentionLimits: { minDays: number; maxDays: number; defaultDays: number };
+  channels: NotificationChannel[];
+}
+
+export interface SlackNotificationSettings {
+  revision: number;
+  state: NotificationChannelState;
+  appConfigured: boolean;
+  clientId: string | null;
+  workspace: { id: string; name: string } | null;
+  checkedAt: number | null;
+  issue: { code: string; message: string } | null;
+  redirectUri: string;
+}
+
+const slackPath = '/admin/notification-settings/slack';
+const refreshSlack = <T>(write: Promise<T>) =>
+  write.finally(() => {
+    // Space choices depend on the admin connection too. Include reads that
+    // started during this write, and restart any still returning the old state.
+    const spaceKeys = queryClient
+      .getQueryCache()
+      .findAll({
+        predicate: ({ queryKey }) =>
+          queryKey[0] === 'project' && queryKey[2] === 'notification-settings',
+      })
+      .map(({ queryKey }) => queryKey);
+    refreshAfterWrite(
+      qk.platformNotificationSettings(),
+      qk.personalNotificationSettings(),
+      ...spaceKeys,
+    );
+  });
+
+export const slackNotificationSettingsService = {
+  saveApp: (revision: number, clientId: string, clientSecret: string) =>
+    refreshSlack(
+      api.put<SlackNotificationSettings>(`${slackPath}/app`, { revision, clientId, clientSecret }),
+    ),
+  authorize: (revision: number) =>
+    api.post<{ url: string }>(`${slackPath}/authorize`, { revision }),
+  callback: (code: string, state: string) =>
+    refreshSlack(api.post<SlackNotificationSettings>(`${slackPath}/callback`, { code, state })),
+  check: (revision: number) =>
+    refreshSlack(api.post<SlackNotificationSettings>(`${slackPath}/check`, { revision })),
+  disconnect: (revision: number) => refreshSlack(api.delete(slackPath, { revision })),
+};
+
+export interface SpaceNotificationSettings {
+  types: NotificationTypeSetting[];
+  channels: SpaceNotificationChannel[];
+}
+
+export interface SpaceNotificationChannel extends NotificationChannel {
+  channelId: string;
+  destination: {
+    label: string;
+    description: string;
+    placeholder: string;
+    pattern: string;
+  };
+}
+
+export interface SpaceNotificationChoices {
+  /** Replaces type choices when supplied. Omitted choices stay unchanged. */
+  types?: NotificationTypeChoices;
+  /** Updates only the named provider destinations. */
+  channels?: Record<string, { channelId: string }>;
+}
+
+/** What a person chose. `channels` is left out to keep the default channels. */
+export type NotificationTypeChoices = Record<string, { enabled: boolean; channels?: string[] }>;
+
+export const notificationSettingsService = {
+  saveSpace: (projectId: string, settings: SpaceNotificationChoices) =>
+    afterWrite(
+      api.put<{ saved: true }>(
+        `/projects/${encodeURIComponent(projectId)}/notification-settings`,
+        settings,
+      ),
+      qk.spaceNotificationSettings(projectId),
+    ),
+
+  saveMine: (types: NotificationTypeChoices) =>
+    afterWrite(
+      api.put<UserNotificationSettings>('/users/me/notification-settings', { types }),
+      qk.personalNotificationSettings(),
+    ),
+
+  savePlatform: (retentionDays: number) =>
+    afterWrite(
+      api.put<PlatformNotificationSettings>('/admin/notification-settings', { retentionDays }),
+      qk.platformNotificationSettings(),
+    ),
+
+  // A key pair changes what every person can choose and which devices count,
+  // so those reads are refreshed too.
+  generatePushKeys: (contact: string) =>
+    afterWrite(
+      api.post<PlatformNotificationSettings>('/admin/notification-settings/web-push/keys', {
+        contact,
+      }),
+      qk.platformNotificationSettings(),
+      qk.personalNotificationSettings(),
+      qk.notificationDevices(),
+    ),
+
+  savePushContact: (contact: string) =>
+    afterWrite(
+      api.put<PlatformNotificationSettings>('/admin/notification-settings/web-push', { contact }),
+      qk.platformNotificationSettings(),
+    ),
+};

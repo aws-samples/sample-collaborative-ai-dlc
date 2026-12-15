@@ -25,6 +25,9 @@ vi.mock('@/components/admin/DefaultModelsCard', () => ({
 vi.mock('@/components/admin/tabs/EnvironmentsTab', () => ({
   EnvironmentsTab: () => <div data-testid="environments-tab" />,
 }));
+vi.mock('@/components/admin/tabs/NotificationsTab', () => ({
+  NotificationsTab: () => <div data-testid="notifications-tab" />,
+}));
 vi.mock('@/components/admin/GitHubSourceControlCard', () => ({
   GitHubSourceControlCard: ({ oauthConfigured }: { oauthConfigured: boolean }) => (
     <div data-testid="github-card" data-oauth-configured={String(oauthConfigured)} />
@@ -93,6 +96,23 @@ describe('PlatformAdmin', () => {
   it('opens managed environments from the query parameter', async () => {
     renderAt('/admin?tab=environments');
     expect(await screen.findByTestId('environments-tab')).toBeInTheDocument();
+  });
+
+  it('offers the notification settings as a tab of their own', async () => {
+    const user = userEvent.setup();
+    renderAt();
+    await screen.findByTestId('user-management-card');
+    expect(screen.queryByTestId('notifications-tab')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Notifications' }));
+
+    expect(await screen.findByTestId('notifications-tab')).toBeInTheDocument();
+    expect(screen.queryByTestId('user-management-card')).not.toBeInTheDocument();
+  });
+
+  it('opens the notification settings from the query parameter', async () => {
+    renderAt('/admin?tab=notifications');
+    expect(await screen.findByTestId('notifications-tab')).toBeInTheDocument();
   });
 
   it('keeps sandbox edits when switching between General and Sandboxing', async () => {

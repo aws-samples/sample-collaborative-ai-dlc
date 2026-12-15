@@ -11,6 +11,9 @@ vi.mock('@/contexts/AuthContext', () => ({
 vi.mock('@/components/settings/AgentCredentialScopeCard', () => ({
   AgentCredentialScopeCard: () => <div>agent credentials</div>,
 }));
+vi.mock('@/components/settings/NotificationSettingsCard', () => ({
+  NotificationSettingsCard: () => <div>notification settings</div>,
+}));
 
 import AccountSettings from './AccountSettings';
 
@@ -32,7 +35,10 @@ describe('AccountSettings', () => {
     const password = screen.getByRole('button', { name: 'Sign-in password' });
     expect(password).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByText('agent credentials')).toBeInTheDocument();
-    expect(screen.getByText('Password and personal agent keys.')).toBeInTheDocument();
+    expect(screen.getByText('notification settings')).toBeInTheDocument();
+    expect(
+      screen.getByText('Password, personal agent keys and notifications.'),
+    ).toBeInTheDocument();
 
     await actor.click(password);
     expect(screen.getByLabelText('Current password')).toBeVisible();
@@ -43,7 +49,10 @@ describe('AccountSettings', () => {
     render(<AccountSettings />);
     expect(screen.queryByText('Sign-in password')).not.toBeInTheDocument();
     expect(screen.getByText('agent credentials')).toBeInTheDocument();
-    expect(screen.getByText(/through CorporateOIDC/)).toBeInTheDocument();
+    expect(screen.getByText('notification settings')).toBeInTheDocument();
+    expect(screen.getByText(/through CorporateOIDC/)).toHaveTextContent(
+      'Personal agent keys and notifications.',
+    );
   });
 
   it('introduces the account by name and email, with the identifier in the title', () => {

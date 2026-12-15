@@ -2,6 +2,13 @@ import { api } from '@/services/api';
 import { queryOptions, type QueryFunctionContext, type QueryKey } from '@tanstack/react-query';
 import { qk } from './queryKeys';
 import type { AgentCredentialStatus, SpaceAgentCredentialStatus } from '@/services/agents';
+import type { NotificationDevices } from '@/services/notificationDevices';
+import type {
+  PlatformNotificationSettings,
+  UserNotificationSettings,
+  SlackNotificationSettings,
+  SpaceNotificationSettings,
+} from '@/services/notificationSettings';
 
 const SETTINGS_STALE_MS = 30_000;
 
@@ -15,6 +22,12 @@ const summary = <T>(queryKey: QueryKey, path: string, staleTime = SETTINGS_STALE
 
 // ── Space ──
 
+export const spaceNotificationSettingsQuery = (projectId: string) =>
+  summary<SpaceNotificationSettings>(
+    qk.spaceNotificationSettings(projectId),
+    `/projects/${encodeURIComponent(projectId)}/notification-settings`,
+  );
+
 export const projectCredentialsQuery = (projectId: string) =>
   summary<SpaceAgentCredentialStatus>(
     qk.projectCredentials(projectId),
@@ -25,3 +38,26 @@ export const projectCredentialsQuery = (projectId: string) =>
 
 export const personalCredentialsQuery = () =>
   summary<AgentCredentialStatus>(qk.personalCredentials(), '/users/me/agent-credentials');
+
+export const personalNotificationSettingsQuery = () =>
+  summary<UserNotificationSettings>(
+    qk.personalNotificationSettings(),
+    '/users/me/notification-settings',
+  );
+
+export const notificationDevicesQuery = () =>
+  summary<NotificationDevices>(qk.notificationDevices(), '/users/me/notification-devices');
+
+// ── Platform ──
+
+export const platformNotificationSettingsQuery = () =>
+  summary<PlatformNotificationSettings>(
+    qk.platformNotificationSettings(),
+    '/admin/notification-settings',
+  );
+
+export const slackNotificationSettingsQuery = () =>
+  summary<SlackNotificationSettings>(
+    qk.slackNotificationSettings(),
+    '/admin/notification-settings/slack',
+  );

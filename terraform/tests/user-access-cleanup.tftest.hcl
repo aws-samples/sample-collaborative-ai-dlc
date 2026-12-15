@@ -40,6 +40,11 @@ variables {
   agent_credential_grant_secret_param_name = "test"
   discussion_locks_table_name              = "test"
   discussion_locks_table_arn               = "test"
+  notification_store_table_name            = "test"
+  notification_store_table_arn             = "test"
+  notification_store_stream_arn            = "test"
+  notification_settings_table_name         = "test-notification-settings-name"
+  notification_settings_table_arn          = "test-notification-settings"
   discussion_read_state_table_name         = "test"
   discussion_read_state_table_arn          = "test"
   connections_table_name                   = "test"
@@ -108,6 +113,23 @@ run "hourly_cleanup_permissions_and_alarms" {
       ])
     ])
     error_message = "Both paths need base-table scans, audited removals, deletion fences and delegated binding invalidation."
+  }
+  assert {
+    condition = alltrue([for policy in aws_iam_role_policy.user_deletion :
+      join(",", flatten([
+        for s in jsondecode(policy.policy).Statement : s.Action
+        if contains(flatten([s.Resource]), var.notification_settings_table_arn)
+      ])) == "dynamodb:Query,dynamodb:DeleteItem"
+    ])
+    error_message = "Both paths find and remove what the notification settings table holds for a deleted person, and neither reads or writes settings."
+  }
+  assert {
+    condition = alltrue([for policy in aws_iam_role_policy.user_deletion : alltrue([
+      for s in jsondecode(policy.policy).Statement :
+      s.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["user#*"]
+      if contains(flatten([s.Resource]), var.notification_settings_table_arn)
+    ])])
+    error_message = "The deletion of a person reaches the partitions of people only: the notification settings of the platform stay out of reach."
   }
   assert {
     condition = (

@@ -6,7 +6,7 @@ Everything in a space is live: intent progress, agent output, gates, and discuss
 
 Two real-time fabrics work together:
 
-- The **application WebSocket channel** delivers agent progress, stage events, gate notifications, and discussion messages on a per-intent channel — this is what makes the workbench and observability views live.
+- The **application WebSocket channel** delivers agent progress, stage events, gate notifications, and discussion messages on a per-intent channel — this is what makes the workbench and observability views live. A second, personal channel delivers your [notifications](notifications.md#toasts) on every page.
 - **Yjs**, a conflict-free replicated data type (CRDT) library, powers collaborative document editing: every user has a local copy, changes merge automatically without conflicts, and concurrent edits to the same line are both preserved.
 
 ## Presence
@@ -83,7 +83,8 @@ Yjs collaboration fabric and the application event channel) requires a
 short-lived, HMAC-signed scope token that is only issued to members of the
 space. The token is bound to your signed-in identity, covers exactly the
 intent/space you requested, and expires after ten minutes — connections are
-transparently refreshed while you remain a member.
+transparently refreshed while you remain a member. The token of your personal
+notification channel covers your own identity only: nobody else can join it.
 
 | Space role | Can read | Can post in discussions | Can redact discussion messages |
 | ---------- | -------- | ----------------------- | ------------------------------ |

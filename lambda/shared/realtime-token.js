@@ -143,6 +143,8 @@ const verifyRealtimeAccess = ({ token, secret, requiredScope, sub, now = Date.no
 // App-WS documentId formats:
 //   sprint:{sprintId}   useSprintEvents.ts / useObservabilityEvents.ts
 //   {projectId}         legacy server-side emitters (v1 engine, removed)
+//   user:{sub}          the personal channel of a signed-in person
+//                       (notifications that are delivered in the application)
 // -----------------------------------------------------------------------------
 
 const UUID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
@@ -162,6 +164,15 @@ const SPACE_INTENT_DOC_RE = new RegExp(
   `^intent-(?:discussion|presence|draft)-(${UUID_PATTERN})(?:-.+)?$`,
 );
 const INTENT_CHANNEL_RE = new RegExp(`^intent:(${UUID_PATTERN})$`);
+// The personal channel of a person. Its scope names that person, and the token
+// issuer signs it for the caller only, so it can be joined by nobody else.
+const USER_CHANNEL_RE = new RegExp(`^user:(${UUID_PATTERN})$`);
+
+/**
+ * The app-WS documentId of the personal channel of a person, which is also the
+ * scope a token needs to join it. `sub` is the Cognito sub.
+ */
+const personalChannel = (sub) => `user:${String(sub).toLowerCase()}`;
 
 const parseStageDocument = (docName) => {
   const match = typeof docName === 'string' && STAGE_DOC_RE.exec(docName);
@@ -198,6 +209,8 @@ const requiredScopeForChannel = (documentId) => {
   const sprint = SPRINT_CHANNEL_RE.exec(documentId);
   if (sprint) return `sprint:${sprint[1].toLowerCase()}`;
   if (PROJECT_CHANNEL_RE.test(documentId)) return `project:${documentId.toLowerCase()}`;
+  const user = USER_CHANNEL_RE.exec(documentId);
+  if (user) return personalChannel(user[1]);
   return null;
 };
 
@@ -220,6 +233,7 @@ const isTokenLive = (tokenExp, now = Date.now()) => {
 
 export {
   parseStageDocument,
+  personalChannel,
   TOKEN_TTL_SECONDS,
   signRealtimeToken,
   verifyRealtimeToken,
@@ -230,6 +244,7 @@ export {
 };
 export default {
   parseStageDocument,
+  personalChannel,
   TOKEN_TTL_SECONDS,
   signRealtimeToken,
   verifyRealtimeToken,

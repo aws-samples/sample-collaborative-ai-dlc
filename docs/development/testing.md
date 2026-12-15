@@ -6,6 +6,62 @@ separate from the managed installation documentation.
 For collaboration transport, DynamoDB ownership transactions, and deployed
 workload measurements, see [Yjs operations](yjs-operations.md#reproducible-validation).
 
+## Slack connection
+
+Use a separate workspace to test the admin connection without changing your
+team's app. A [free Slack workspace](https://slack.com/get-started#/createnew)
+supports this test; the free plan allows ten custom or third-party apps. Its
+creator becomes the Workspace Primary Owner.
+
+1. Create the workspace and a Slack app for it, then follow
+   [Slack setup](../getting-started/setup.md#configure-slack-notifications).
+   No Marketplace publication is needed for the app's own workspace.
+2. Use the development platform's HTTPS URL for the callback. A local frontend
+   needs an HTTPS development endpoint with the platform origin, sign-in
+   callbacks and API CORS configured consistently. Plain `http://localhost`
+   is not a valid Slack callback.
+3. Save the Client ID and Client Secret. Confirm the app credentials are stored
+   but the workspace is still **Not configured**.
+4. Select **Add to Slack**, approve the test workspace, and confirm its name
+   appears with **Configured**. Reload, then select **Check connection**.
+5. Select **Reconnect** and cancel in Slack. The existing connection must remain.
+   Test that a signed-in non-admin cannot configure or authorize Slack.
+6. Disconnect, then reconnect. App credentials must remain, while the workspace
+   disappears until the new authorization succeeds.
+7. Uninstall the app in Slack, then check the connection. The platform must
+   show the credential failure and offer reconnection.
+8. To test rotating tokens, enable token rotation on the disposable app before
+   installation. After the access token's twelve-hour expiry, check again and
+   verify automatic refresh. An immediate successful check does not test refresh.
+
+Automated tests use DynamoDB Local, mocked Secrets Manager and an injected Slack
+client/clock. They cover authorization, single-use OAuth state, failed exchanges,
+secret publication, concurrent refresh, recovery and disconnect. They make no
+real Slack calls.
+
+To check space settings with the same connection:
+
+1. Before connecting Slack, open a space's **Settings → Notifications** as an
+   Owner. Gates, Questions and New space members must all be off and disabled.
+   Slack must not appear.
+2. Connect Slack in Platform Admin, then return to the space. The switches must
+   be enabled and the Slack destination card must appear.
+3. Create `#aidlc-test`, invite the app, and save its channel ID in the space.
+   Turn on Gates and select Slack, then save notifications. Reload and verify
+   both cards retain their saved values.
+4. As a Member or Viewer, verify that the settings are visible but cannot be
+   changed. Platform Admin access without space membership must not grant access.
+5. Disconnect Slack and return to the space. Gates must remain checked but
+   disabled; the Slack option and destination card must disappear. Reconnect
+   and confirm that both the channel ID and choices return.
+6. Confirm that personal notification settings still do not offer Slack.
+
+These checks cover connection management and saved space choices. Posting
+messages for space events is not implemented yet.
+
+After testing, disconnect the platform and uninstall the test app. Do not put
+credentials or authorization codes in test reports.
+
 ## Local Git tests
 
 Run `npm run test:git` for verbose Git tests (requires Docker), or

@@ -4,6 +4,31 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import {
+  MESSAGE_GUARD_PENDING_SECONDS,
+  NOTIFICATION_REDACTION_REPEAT_SECONDS,
+  PENDING_NOTIFICATION_ATTRIBUTE,
+  PENDING_NOTIFICATION_DUE_ATTRIBUTE,
+  PENDING_NOTIFICATIONS_INDEX,
+} from '../../lambda/discussions/constants.js';
+import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
+import {
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
+} from '../../lambda/shared/notification-publisher.js';
+import {
+  NOTIFICATION_CREATED_AT_INDEX,
+  NOTIFICATION_PARTITION_KEY,
+  NOTIFICATION_SORT_KEY,
+  NOTIFICATION_TTL_ATTRIBUTE,
+  NOTIFICATION_UNREAD_ATTRIBUTE,
+  NOTIFICATION_UNREAD_INDEX,
+} from '../../lambda/shared/notification-store-record.js';
+import {
+  NOTIFICATION_SETTINGS_PARTITION_KEY,
+  NOTIFICATION_SETTINGS_SORT_KEY,
+} from '../../lambda/shared/notification-settings.js';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const count = (text, pattern) => text.match(pattern)?.length ?? 0;
@@ -106,10 +131,10 @@ const kmsAuthorizedRoles = (text) =>
 
 test('all DynamoDB tables support CMK encryption and durable tables are recoverable', () => {
   const applicationTables = read('terraform/modules/data/dynamodb/main.tf');
-  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 12);
-  assert.equal(count(applicationTables, /server_side_encryption \{/g), 12);
-  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 10);
-  assert.equal(count(applicationTables, /point_in_time_recovery/g), 10);
+  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 14);
+  assert.equal(count(applicationTables, /server_side_encryption \{/g), 14);
+  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 12);
+  assert.equal(count(applicationTables, /point_in_time_recovery/g), 12);
 
   const integrationTables = read('terraform/modules/git/main.tf');
   assert.equal(count(integrationTables, /resource "aws_dynamodb_table"/g), 4);
@@ -121,6 +146,149 @@ test('all DynamoDB tables support CMK encryption and durable tables are recovera
   assert.match(
     agentcore,
     /resource "aws_dynamodb_table" "v2_executions"[\s\S]*?deletion_protection_enabled = var\.deletion_protection[\s\S]*?server_side_encryption \{[\s\S]*?point_in_time_recovery/,
+  );
+});
+
+test('the notification store table has the key, indexes, time to live and stream the store uses', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'notification_store');
+  assert.ok(table, 'missing the notification store table');
+
+  // Arguments of the table itself are indented by two spaces, those of its
+  // blocks by four.
+  const argument = (name) => table.body.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+  const blocks = (type) =>
+    [...table.body.matchAll(new RegExp(`^  ${type} \\{([^}]*)\\}`, 'gm'))].map(([, body]) =>
+      Object.fromEntries(
+        [...body.matchAll(/^\s*(\w+)\s*=\s*(.+)$/gm)].map(([, name, value]) => [name, value]),
+      ),
+    );
+
+  assert.equal(argument('hash_key'), `"${NOTIFICATION_PARTITION_KEY}"`);
+  assert.equal(argument('range_key'), `"${NOTIFICATION_SORT_KEY}"`);
+  assert.deepEqual(blocks('local_secondary_index'), [
+    {
+      name: `"${NOTIFICATION_CREATED_AT_INDEX}"`,
+      range_key: '"createdAt"',
+      projection_type: '"ALL"',
+    },
+    {
+      name: `"${NOTIFICATION_UNREAD_INDEX}"`,
+      range_key: `"${NOTIFICATION_UNREAD_ATTRIBUTE}"`,
+      projection_type: '"INCLUDE"',
+      non_key_attributes: '["expiresAt"]',
+    },
+  ]);
+  assert.deepEqual(blocks('ttl'), [
+    { attribute_name: `"${NOTIFICATION_TTL_ATTRIBUTE}"`, enabled: 'true' },
+  ]);
+  // The delivery of new notifications reads the new content of a record.
+  assert.equal(argument('stream_enabled'), 'true');
+  assert.equal(argument('stream_view_type'), '"NEW_IMAGE"');
+});
+
+test('the notification settings table has the key the settings library uses, and keeps its items', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'notification_settings');
+  assert.ok(table, 'missing the notification settings table');
+
+  const argument = (name) => table.body.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+  assert.equal(argument('hash_key'), `"${NOTIFICATION_SETTINGS_PARTITION_KEY}"`);
+  assert.equal(argument('range_key'), `"${NOTIFICATION_SETTINGS_SORT_KEY}"`);
+  assert.equal(argument('deletion_protection_enabled'), 'var.deletion_protection');
+  // Only OAuth attempts carry this attribute. Permanent settings have no TTL.
+  assert.match(table.body, /ttl \{\s*attribute_name\s*=\s*"expiresAt"\s*enabled\s*=\s*true\s*\}/);
+});
+
+test('the discussion locks table has the index the notification recovery pass queries', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'discussion_locks');
+  assert.ok(table, 'missing the discussion locks table');
+
+  const attributes = Object.fromEntries(
+    [
+      ...table.body.matchAll(
+        /^  attribute \{\s*name\s*=\s*"([^"]+)"\s*type\s*=\s*"([^"]+)"\s*\}/gm,
+      ),
+    ].map(([, name, type]) => [name, type]),
+  );
+  assert.deepEqual(attributes, {
+    lockId: 'S',
+    [PENDING_NOTIFICATION_ATTRIBUTE]: 'S',
+    [PENDING_NOTIFICATION_DUE_ATTRIBUTE]: 'N',
+  });
+
+  const indexes = resourceBlocks(
+    table.body.replaceAll('  global_secondary_index {', 'resource "index" "gsi" {'),
+    'index',
+  );
+  assert.equal(indexes.length, 1);
+  const [{ body: index }] = indexes;
+  assert.match(index, new RegExp(`^\\s*name\\s*=\\s*"${PENDING_NOTIFICATIONS_INDEX}"$`, 'm'));
+  // The recovery pass reads the whole marker from the index.
+  assert.match(index, /^\s*projection_type\s*=\s*"ALL"$/m);
+  assert.deepEqual(
+    [
+      ...index.matchAll(
+        /key_schema \{\s*attribute_name\s*=\s*"([^"]+)"\s*key_type\s*=\s*"([^"]+)"\s*\}/g,
+      ),
+    ].map(([, name, type]) => [name, type]),
+    [
+      [PENDING_NOTIFICATION_ATTRIBUTE, 'HASH'],
+      [PENDING_NOTIFICATION_DUE_ATTRIBUTE, 'RANGE'],
+    ],
+  );
+  // A marker has no expiry: the time to live stays on the attribute only the
+  // other record kinds carry.
+  assert.match(
+    table.body,
+    /^  ttl \{\s*attribute_name\s*=\s*"expiresAt"\s*enabled\s*=\s*true\s*\}/m,
+  );
+});
+
+test('the rule of the notification writer matches the event the publisher sends, within the time a redaction waits', () => {
+  const ingest = read('terraform/modules/api/lambda/notification-ingest.tf');
+  const local = (name) => ingest.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+
+  assert.equal(local('notification_request_source'), `"${NOTIFICATION_REQUEST_SOURCE}"`);
+  assert.equal(local('notification_request_detail_type'), `"${NOTIFICATION_REQUEST_DETAIL_TYPE}"`);
+
+  // An integration puts its rules on the source of the outbound notification
+  // events. That source is never the one of the requests: not by default, and
+  // not by the choice of a deployment.
+  const variables = read('terraform/variables.tf');
+  const source = variables.slice(variables.indexOf('variable "notification_event_source" {'));
+  const outbound = source.slice(0, source.indexOf('\n}\n'));
+  assert.notEqual(outbound.match(/^  default\s*=\s*"([^"]+)"$/m)?.[1], NOTIFICATION_REQUEST_SOURCE);
+  assert.ok(
+    outbound.includes(`var.notification_event_source != "${NOTIFICATION_REQUEST_SOURCE}"`),
+    'a deployment must not be able to give the outbound events the source of the requests',
+  );
+
+  // Three times that depend on each other. The bus and the function try a
+  // request for no longer than the writer stores it with its excerpt, so no
+  // request loses its text on the way. And the discussions function repeats
+  // the requests of a redaction later than that, so a request the writer
+  // stores with its excerpt is corrected afterwards. The room in between is
+  // for a request that is published after the redaction began, by a run that
+  // read the message before: a run of that function ends within the pending
+  // window of its message guard.
+  const seconds = [
+    'notification_ingest_delivery_seconds',
+    'notification_ingest_retry_seconds',
+    'notification_ingest_timeout_seconds',
+  ].map((name) => Number(local(name)));
+  assert.ok(seconds.every((value) => Number.isInteger(value) && value > 0));
+  assert.ok(seconds.reduce((sum, value) => sum + value) <= NOTIFICATION_MESSAGE_FRESH_SECONDS);
+  assert.ok(
+    NOTIFICATION_MESSAGE_FRESH_SECONDS + MESSAGE_GUARD_PENDING_SECONDS <=
+      NOTIFICATION_REDACTION_REPEAT_SECONDS,
   );
 });
 
@@ -270,6 +438,10 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
 
   for (const path of [
     'terraform/modules/api/lambda/main.tf',
+    'terraform/modules/api/lambda/notifications.tf',
+    'terraform/modules/api/lambda/notification-settings.tf',
+    'terraform/modules/api/lambda/notification-ingest.tf',
+    'terraform/modules/api/lambda/notification-delivery.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',
@@ -525,7 +697,15 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
             .join('\n')
             .replaceAll('[0]', '')
         : path === 'terraform/modules/api/lambda/main.tf'
-          ? ['main.tf', 'membership.tf', 'user-access-cleanup.tf']
+          ? [
+              'main.tf',
+              'membership.tf',
+              'notifications.tf',
+              'notification-settings.tf',
+              'notification-ingest.tf',
+              'notification-delivery.tf',
+              'user-access-cleanup.tf',
+            ]
               .map((file) => read(`terraform/modules/api/lambda/${file}`))
               .join('\n')
           : read(path);
