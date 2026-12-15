@@ -11,6 +11,7 @@ import {
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
   PENDING_NOTIFICATIONS_INDEX,
 } from '../../lambda/discussions/constants.js';
+import { GATE_PENDING_DETAIL_TYPE } from '../../lambda/shared/gate-pending-notice.js';
 import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
 import {
   NOTIFICATION_REQUEST_DETAIL_TYPE,
@@ -289,6 +290,69 @@ test('the rule of the notification writer matches the event the publisher sends,
   assert.ok(
     NOTIFICATION_MESSAGE_FRESH_SECONDS + MESSAGE_GUARD_PENDING_SECONDS <=
       NOTIFICATION_REDACTION_REPEAT_SECONDS,
+  );
+});
+
+test('the rule of the gate notices matches the event the orchestrator sends and hands it to the intents function', () => {
+  const gates = read('terraform/modules/api/lambda/gate-notifications.tf');
+  const main = read('terraform/modules/api/lambda/main.tf');
+  const block = (source, header) => {
+    const start = source.indexOf(header);
+    assert.notEqual(start, -1, `${header} is missing`);
+    return source.slice(start, source.indexOf('\n}\n', start));
+  };
+
+  // The notice has the source of the notification requests and a detail type
+  // of its own: the rule of the writer and a rule of an integration on the
+  // outbound `gate.pending` event never get it.
+  assert.equal(
+    gates.match(/^  gate_pending_detail_type\s*=\s*(.+)$/m)?.[1],
+    `"${GATE_PENDING_DETAIL_TYPE}"`,
+  );
+  assert.notEqual(GATE_PENDING_DETAIL_TYPE, NOTIFICATION_REQUEST_DETAIL_TYPE);
+  assert.notEqual(GATE_PENDING_DETAIL_TYPE, 'gate.pending');
+  const rule = block(gates, 'resource "aws_cloudwatch_event_rule" "gate_notifications" {');
+  assert.match(rule, /event_bus_name\s*=\s*aws_cloudwatch_event_bus\.notifications\.name/);
+  assert.match(rule, /source\s*=\s*\[local\.notification_request_source\]/);
+  assert.match(rule, /"detail-type"\s*=\s*\[local\.gate_pending_detail_type\]/);
+
+  // The intents function owns the rule of who may act on a gate. A notice the
+  // bus cannot hand over ends in the dead-letter queue of that function, whose
+  // policy lets the bus send from this rule.
+  const target = block(gates, 'resource "aws_cloudwatch_event_target" "gate_notifications" {');
+  assert.match(target, /arn\s*=\s*module\.intents_lambda\.lambda_function_arn/);
+  assert.match(target, /arn\s*=\s*aws_sqs_queue\.intents_attachment_events_dlq\.arn/);
+  const permission = block(gates, 'resource "aws_lambda_permission" "gate_notifications" {');
+  assert.match(permission, /function_name\s*=\s*module\.intents_lambda\.lambda_function_name/);
+  assert.match(permission, /source_arn\s*=\s*aws_cloudwatch_event_rule\.gate_notifications\.arn/);
+  assert.match(
+    block(main, 'resource "aws_sqs_queue_policy" "intents_attachment_events_dlq" {'),
+    /aws_cloudwatch_event_rule\.gate_notifications\.arn/,
+  );
+
+  // The orchestrator publishes the notice and the intents function the
+  // notification requests: each is told the bus and may put events on it, and
+  // the orchestrator still reads no membership.
+  const publishers = gates.match(/\bgate_notification_publishers\s*=\s*\{[^}]*\}/)?.[0];
+  assert.deepEqual(
+    [...publishers.matchAll(/aws_iam_role\.([^.]+)\.id/g)].map(([, role]) => role),
+    ['v2_orchestrator', 'intents'],
+  );
+  assert.match(
+    block(gates, 'resource "aws_iam_role_policy" "gate_notifications" {'),
+    /Action\s*=\s*\["events:PutEvents"\]\s*Resource\s*=\s*aws_cloudwatch_event_bus\.notifications\.arn/,
+  );
+  const busName = /NOTIFICATION_REQUEST_BUS\s*=\s*aws_cloudwatch_event_bus\.notifications\.name/;
+  assert.match(block(main, 'module "v2_orchestrator_lambda" {'), busName);
+  assert.match(block(main, '  intents_environment = merge({'), busName);
+  const membership = read('terraform/modules/api/lambda/membership.tf');
+  assert.doesNotMatch(
+    membership.match(/\bmembership_readers\s*=\s*\{[^}]*\}/)[0],
+    /v2_orchestrator/,
+  );
+  assert.doesNotMatch(
+    block(main, 'module "v2_orchestrator_lambda" {'),
+    /ACCESS_TABLE|SSO_ROLE_CONFIG/,
   );
 });
 

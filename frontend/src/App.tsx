@@ -71,6 +71,14 @@ function AppRouteTree() {
             ),
           )}
           <Route
+            path="/slack/account/callback"
+            element={
+              <ProtectedRoute>
+                <SlackCallback personal />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/slack/callback"
             element={
               <ProtectedRoute requirePlatformAdmin>

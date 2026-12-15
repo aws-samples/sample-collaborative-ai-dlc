@@ -8,6 +8,7 @@ import type {
   UserNotificationSettings,
   SlackNotificationSettings,
   SpaceNotificationSettings,
+  SlackAccountSettings,
 } from '@/services/notificationSettings';
 
 const SETTINGS_STALE_MS = 30_000;
@@ -47,6 +48,9 @@ export const personalNotificationSettingsQuery = () =>
 
 export const notificationDevicesQuery = () =>
   summary<NotificationDevices>(qk.notificationDevices(), '/users/me/notification-devices');
+
+export const personalSlackAccountQuery = () =>
+  summary<SlackAccountSettings>(qk.personalSlackAccount(), '/users/me/notification-settings/slack');
 
 // ── Platform ──
 

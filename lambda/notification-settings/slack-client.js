@@ -1,3 +1,9 @@
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+const slackKeys = createRemoteJWKSet(new URL('https://slack.com/openid/connect/keys'), {
+  timeoutDuration: 5000,
+});
+
 // Slack responses and fetch errors can contain credentials. Only fixed messages
 // and allowlisted codes leave this adapter.
 export class SlackSettingsError extends Error {
@@ -27,7 +33,8 @@ export const reconnect = () =>
 const ERRORS = {
   invalid_client_id: 'Check the Slack app Client ID.',
   bad_client_secret: 'Check the Slack app Client Secret.',
-  invalid_code: 'Slack authorization expired or was already used. Try Add to Slack again.',
+  invalid_code: 'Slack authorization expired or was already used. Start again from settings.',
+  invalid_grant: 'Slack authorization expired or was already used. Start again from settings.',
   bad_redirect_uri: 'The callback URL must match the URL registered in the Slack app.',
   access_denied: 'Slack authorization was not approved.',
   missing_scope: 'The Slack app needs the chat:write bot permission. Reconnect after adding it.',
@@ -46,7 +53,11 @@ const PERMANENT = new Set([
   'missing_scope',
 ]);
 
-export const createSlackClient = ({ fetchImpl = fetch } = {}) => {
+export const createSlackClient = ({
+  fetchImpl = fetch,
+  identityKeys = slackKeys,
+  clock = Date.now,
+} = {}) => {
   const request = async (method, { token, credentials, fields = {} }) => {
     let response;
     let data;
@@ -117,6 +128,63 @@ export const createSlackClient = ({ fetchImpl = fetch } = {}) => {
     };
   };
   return {
+    async identity(credentials, code, attempt) {
+      const { data } = await request('openid.connect.token', {
+        credentials,
+        fields: {
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: attempt.redirectUri,
+          code_verifier: attempt.codeVerifier,
+        },
+      });
+      try {
+        const { payload } = await jwtVerify(data.id_token, identityKeys, {
+          issuer: 'https://slack.com',
+          audience: credentials.clientId,
+          algorithms: ['RS256'],
+          requiredClaims: [
+            'sub',
+            'iat',
+            'exp',
+            'nonce',
+            'https://slack.com/team_id',
+            'https://slack.com/user_id',
+          ],
+          maxTokenAge: '10m',
+          clockTolerance: 5,
+          currentDate: new Date(clock()),
+        });
+        const userId = payload['https://slack.com/user_id'];
+        const workspaceId = payload['https://slack.com/team_id'];
+        if (
+          payload.nonce !== attempt.nonce ||
+          payload.aud !== credentials.clientId ||
+          typeof payload.sub !== 'string' ||
+          !payload.sub ||
+          typeof userId !== 'string' ||
+          !/^[UW][A-Z0-9]{1,127}$/.test(userId) ||
+          typeof workspaceId !== 'string' ||
+          !/^T[A-Z0-9]{1,127}$/.test(workspaceId)
+        )
+          throw new Error('Invalid identity');
+        return {
+          userId,
+          workspaceId,
+          displayName:
+            typeof payload.name === 'string' && payload.name.trim()
+              ? payload.name.trim().slice(0, 200)
+              : userId,
+        };
+      } catch {
+        // Neither tokens nor provider responses belong in errors or logs.
+        throw new SlackSettingsError(
+          400,
+          'SLACK_IDENTITY_INVALID',
+          'Your Slack account could not be verified. Sign in with Slack again.',
+        );
+      }
+    },
     async exchange(credentials, code, redirectUri) {
       const { data } = await request('oauth.v2.access', {
         credentials,

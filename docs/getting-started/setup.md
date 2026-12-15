@@ -469,16 +469,22 @@ Codes are sent with Cognito's default email sender (`email_sending_account = "CO
 ## Configure Slack notifications
 
 A Platform Admin can connect one Slack workspace in **Platform Admin → Notifications → Slack**.
-This configures the app connection; sending personal and space notifications is separate work.
+Members can then link their Slack accounts and choose Slack in their notification
+settings. Sending personal and space notifications is separate work.
 
 1. Open [Slack app management](https://api.slack.com/apps), select **Create New App**,
    then **Pick features** under **From scratch**. Name it **AI-DLC** and select
    your workspace. This app serves the workspace; each person does not need
    their own app. No Marketplace publication or AI agent template is needed.
 2. Under **OAuth & Permissions**, add the bot scope `chat:write`.
-3. Add the **Authorization callback URL** shown in the platform's Slack Setup guide
-   to the Slack app's **Redirect URLs**. It is `https://<your-platform-host>/slack/callback`.
-   Use the exact HTTPS URL shown, including the deployment's canonical hostname.
+3. Register the callback URLs shown in the platform's Slack Setup guide under
+   the Slack app's **Redirect URLs**:
+   - `https://<your-platform-host>/slack/callback` connects the workspace.
+   - `https://<your-platform-host>/slack/account/callback` is also needed if
+     members will link their personal Slack accounts.
+
+   Use the exact HTTPS URLs shown, including the deployment's canonical hostname.
+
 4. From Slack's **Basic Information → App Credentials**, copy the **Client ID**
    and **Client Secret** into the platform's Slack card and select **Save credentials**.
 5. Select **Add to Slack**, choose the workspace and approve access. The platform
@@ -486,6 +492,20 @@ This configures the app connection; sending personal and space notifications is 
    name once connected.
 6. Select **Check connection**. This verifies the credential and permission
    without sending a message or checking access to a particular channel.
+
+Members use **Account settings → Slack → Sign in with Slack** with this same app.
+This requests the OpenID Connect scopes `openid profile` separately from the bot
+installation. Do not add them to the bot scopes. The platform verifies the
+person's Slack identity and requires the connected workspace. It does not ask
+members to enter a username or token, or keep their Slack access token.
+For an existing app, adding the account callback URL is enough; no additional
+bot permissions or reinstall are needed for account linking.
+
+**Check connection** does not verify the personal callback URL. Slack checks it
+when a member uses **Sign in with Slack**. If you omit it, the button still
+appears, but Slack rejects the attempt and shows an error before returning to
+the platform. Register the URL and select **Save URLs** in Slack to allow
+account linking. Removing the URL does not unlink existing accounts.
 
 App credentials and workspace tokens are stored in Secrets Manager, never in
 Terraform variables or frontend configuration. If token rotation is enabled in

@@ -108,7 +108,11 @@ describe('notification settings service: a person', () => {
     const answer = await call(service, person(), 'GET', USER);
 
     expect(answer.status).toBe(200);
-    expect(answer.body.channels).toEqual([IN_APP, WEB_PUSH]);
+    expect(answer.body.channels).toEqual([
+      IN_APP,
+      WEB_PUSH,
+      expect.objectContaining({ id: 'slack', state: 'not_configured' }),
+    ]);
     expect(answer.body.types).toEqual([
       expect.objectContaining({
         id: 'discussion.mention',
@@ -119,6 +123,18 @@ describe('notification settings service: a person', () => {
       expect.objectContaining({
         id: 'discussion.reply',
         label: 'Replies',
+        enabled: true,
+        channels: ['in-app'],
+      }),
+      expect.objectContaining({
+        id: 'gate.question',
+        label: 'Questions',
+        enabled: true,
+        channels: ['in-app'],
+      }),
+      expect.objectContaining({
+        id: 'gate.approval',
+        label: 'Gates',
         enabled: true,
         channels: ['in-app'],
       }),
@@ -144,7 +160,12 @@ describe('notification settings service: a person', () => {
     const reloaded = await call(setup().service, me, 'GET', USER);
 
     expect(saved.status).toBe(200);
-    expect(enabledOf(saved)).toEqual({ 'discussion.mention': true, 'discussion.reply': false });
+    expect(enabledOf(saved)).toEqual({
+      'discussion.mention': true,
+      'discussion.reply': false,
+      'gate.question': true,
+      'gate.approval': true,
+    });
     expect(reloaded.body).toEqual(saved.body);
   });
 
@@ -165,6 +186,8 @@ describe('notification settings service: a person', () => {
     ).toEqual({
       'discussion.mention': { enabled: true, channels: ['in-app'] },
       'discussion.reply': { enabled: true, channels: [] },
+      'gate.question': { enabled: true, channels: ['in-app'] },
+      'gate.approval': { enabled: true, channels: ['in-app'] },
     });
   });
 

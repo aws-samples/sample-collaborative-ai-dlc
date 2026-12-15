@@ -25,7 +25,8 @@ creator becomes the Workspace Primary Owner.
 4. Select **Add to Slack**, approve the test workspace, and confirm its name
    appears with **Configured**. Reload, then select **Check connection**.
 5. Select **Reconnect** and cancel in Slack. The existing connection must remain.
-   Test that a signed-in non-admin cannot configure or authorize Slack.
+   Test that a signed-in non-admin cannot configure the app or authorize a
+   workspace installation.
 6. Disconnect, then reconnect. App credentials must remain, while the workspace
    disappears until the new authorization succeeds.
 7. Uninstall the app in Slack, then check the connection. The platform must
@@ -54,10 +55,38 @@ To check space settings with the same connection:
 5. Disconnect Slack and return to the space. Gates must remain checked but
    disabled; the Slack option and destination card must disappear. Reconnect
    and confirm that both the channel ID and choices return.
-6. Confirm that personal notification settings still do not offer Slack.
+6. Confirm that saving a space destination does not link a member's personal
+   Slack account or change their notification choices.
 
 These checks cover connection management and saved space choices. Posting
 messages for space events is not implemented yet.
+
+To check personal account linking and settings:
+
+1. Register `https://<your-platform-host>/slack/account/callback` in the same
+   Slack app's Redirect URLs. Keep the admin callback registered too.
+2. With the platform connected, sign in as an ordinary member and open
+   **Account settings**. The Slack card must offer **Sign in with Slack**;
+   the notification kinds must not yet offer Slack checkboxes.
+3. Sign in to the connected Slack workspace and approve access. Confirm that
+   the card shows your Slack name and **Linked**, and that Slack checkboxes
+   appear under Mentions and Replies. Change a choice, save and reload.
+4. Cancel a new authorization, then try choosing a different workspace.
+   Neither attempt must replace a valid link. A different workspace must be
+   rejected; no form should let you type another person's Slack user ID.
+5. Unlink your account. The Slack checkboxes must disappear, and the space
+   destination must remain unchanged. Link again and verify your saved
+   personal choices return.
+6. Disconnect Slack in Platform Admin. Personal Slack choices become
+   unavailable. Reconnect the same app/workspace and verify they return.
+   A different app or workspace must require a new personal sign-in.
+7. Sign out and use a different platform account. It must not see the previous
+   person's Slack identity or choices.
+
+These checks do not send direct messages. Account-link tests use real signature
+verification with generated signing keys, DynamoDB Local and mocked Slack HTTP
+responses. They cover invalid signatures and claims, wrong workspace, replay,
+expiry, unlink/deletion during exchange, and preservation of preferences.
 
 After testing, disconnect the platform and uninstall the test app. Do not put
 credentials or authorization codes in test reports.

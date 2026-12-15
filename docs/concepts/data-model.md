@@ -1010,14 +1010,24 @@ record: `{ text, excerpt?, link? }`. A record of a type that is not registered,
 for example one a newer version wrote, reads "You have a notification", shows
 the excerpt its record holds and has no link. The registered types are:
 
-| Type                 | Label    | Stored   | Text                     | Link                                                             |
-| -------------------- | -------- | -------- | ------------------------ | ---------------------------------------------------------------- |
-| `discussion.mention` | Mentions | `once`   | `<author> mentioned you` | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
-| `discussion.reply`   | Replies  | `latest` | `<author> replied`       | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| Type                 | Label     | Stored   | Text                                  | Link                                                             |
+| -------------------- | --------- | -------- | ------------------------------------- | ---------------------------------------------------------------- |
+| `discussion.mention` | Mentions  | `once`   | `<author> mentioned you`              | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| `discussion.reply`   | Replies   | `latest` | `<author> replied`                    | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| `gate.question`      | Questions | `once`   | `Question in “<intent title>”`        | `/space/<projectId>/intent/<intentId>?gate=<humanTaskId>`        |
+| `gate.approval`      | Gates     | `once`   | `Decision needed in “<intent title>”` | `/space/<projectId>/intent/<intentId>/review/<humanTaskId>`      |
 
-Both are enabled by default, and both show the excerpt of the message. The
-intent page opens the thread named by `discussion` once per navigation and
-leaves the parameter in the address, as it does for `gate`.
+All four are enabled by default and show the excerpt their record holds: of the
+message for the discussion types, of the question or the prompt of the gate for
+the gate types. A gate record without a title of the intent reads `Question`
+or `Decision needed`. A question record whose `display.questionCount` is a
+whole number above one reads `<count> questions in “<intent title>”`: its
+excerpt is the first of them. The intent page opens the thread named by
+`discussion` once per navigation and leaves the parameter in the address, as it
+does for `gate`, which selects the pending gate with that ID. A decision leads
+to the page of the gate instead (`review/<humanTaskId>`): the review of a
+stage, or the gate with its choices. For a gate that is no longer pending, that
+page says so and names who answered it.
 
 **Channels.** A channel is a way to reach a person besides the inbox: a message
 in the open application, browser push, Slack or Teams, for example. The inbox is
@@ -1035,7 +1045,9 @@ not a channel: every record that is written is in it. A channel has:
 `spaceDestination` supplies the label, help text and validation rule for a
 space's destination and makes the channel available to space settings.
 Admin, personal and space settings use this one registry and one platform state.
-Slack supports platform setup and space destinations, with personal delivery disabled.
+Slack supports platform setup, personal account linking and space destinations.
+Personal choices require a verified account for the connected app and workspace.
+Sending messages through Slack is separate from these settings.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs
@@ -1061,18 +1073,18 @@ the Slack connection store in `lambda/notification-settings` owns its provider
 configuration and OAuth attempts.
 Space deletion includes its settings deletion in the final membership transaction.
 
-| `pk`                       | `sk`                | Holds                                                                                                                                                 |
-| -------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                    |
-| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`.             |
-| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                 |
-| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                   |
-| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`. |
+| `pk`                       | `sk`                | Holds                                                                                                                                                                                                           |
+| -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                                                                              |
+| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`; optional `slackAccount`, `slackLinkVersion` and `slackAuthorization`. |
+| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                                                                           |
+| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                                                                             |
+| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`.                                                           |
 
 The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
 know is never overwritten: a write to it fails with a version conflict.
 Personal and space settings and retention reads use defaults for unknown versions; Slack
-admin reads report a conflict so the connection cannot be changed using incomplete
+admin and account-link reads report a conflict so the connection cannot be changed using incomplete
 information.
 
 **What settings decide.** Settings decide whether a person gets a type of
@@ -1124,7 +1136,7 @@ of the person replaces the list with the map.
 | `retentionDays()`                                               | none, or one read every five minutes                                                    | writer                              |
 | `enabledRecipients({ userIds, eventType })`                     | one batch read per 100 people                                                           | writer                              |
 | `getUserSettings(userId)`                                       | two reads at the same time                                                              | settings service                    |
-| `putUserSettings(userId, { types })`                            | one read, one conditional write                                                         | settings service                    |
+| `putUserSettings(userId, { types })`                            | two reads at the same time, one conditional update                                      | settings service                    |
 | `getDeliveryChannels({ userId, eventType })`                    | two reads at the same time                                                              | delivery function                   |
 | `getChannelSettings(channelId, { fresh })`                      | one read, or the platform read `retentionDays()` shares                                 | settings service, delivery function |
 | `putChannelSettings(channelId, value)`                          | one or two conditional writes                                                           | settings service                    |
@@ -1146,11 +1158,15 @@ of the person replaces the list with the map.
   only `channels.slack`, guarded by its revision. The settings an
   administrator reads show the record of browser push, without its state, as
   `settings`; the settings of a person never do.
-- `putUserSettings` replaces every choice of the person. A type or a channel
+- `putUserSettings` updates the person's `types` without replacing their Slack
+  account or pending authorization. A type or a channel
   that is not registered, and a channel that is not configured, is refused. A
   type that names no `channels` gets the default channels. The `channels` of a
   request list the channels the person selected among the configured ones; the
   item stores them as a choice about each configured channel.
+  A saved Slack choice is preserved while Slack is unavailable, including when
+  the person saves other choices. Delivery checks the current account link and
+  platform connection again.
 - `retentionDays()` is what the writer passes to the notification store. A
   library instance works with the platform item it read last for five minutes,
   so a new period reaches the records written after that time, and the records
@@ -1206,25 +1222,29 @@ of the person replaces the list with the map.
 **Notification settings service.** `lambda/notification-settings`, a function of
 its own, serves the settings to the application.
 
-| Route                                               | Caller                                 | Answer                                                                                                     |
-| --------------------------------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `GET /users/me/notification-settings`               | signed-in user                         | `{ types, channels }`: every registered type with what is in force, every registered channel               |
-| `PUT /users/me/notification-settings`               | signed-in user                         | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                               |
-| `GET /users/me/notification-devices`                | signed-in user                         | `{ publicKey?, devices }`: the public key of the platform and the devices of the caller                    |
-| `POST /users/me/notification-devices`               | signed-in user                         | the device, after the push subscription of a browser was registered                                        |
-| `DELETE /users/me/notification-devices/{deviceId}`  | signed-in user                         | `{ removed: true }`                                                                                        |
-| `GET /admin/notification-settings`                  | Platform Admin                         | `{ retentionDays, retentionLimits, channels }`                                                             |
-| `PUT /admin/notification-settings`                  | Platform Admin                         | the same, after `{ retentionDays }` was stored                                                             |
-| `POST /admin/notification-settings/web-push/keys`   | Platform Admin                         | the same, after a key pair was generated for `{ contact }`                                                 |
-| `PUT /admin/notification-settings/web-push`         | Platform Admin                         | the same, after `{ contact }` was stored                                                                   |
-| `GET /admin/notification-settings/slack`            | Platform Admin                         | Safe app and workspace status, revision and callback URL                                                   |
-| `PUT /admin/notification-settings/slack/app`        | Platform Admin                         | Save app credentials using the expected revision                                                           |
-| `POST /admin/notification-settings/slack/authorize` | Platform Admin                         | Slack authorization URL with a ten-minute, single-use state                                                |
-| `POST /admin/notification-settings/slack/callback`  | Same Platform Admin                    | Exchange the code and publish the workspace connection                                                     |
-| `POST /admin/notification-settings/slack/check`     | Platform Admin                         | Check the connection, refreshing expiring tokens when needed                                               |
-| `DELETE /admin/notification-settings/slack`         | Platform Admin                         | Disconnect; retain app credentials and user choices                                                        |
-| `GET /projects/{projectId}/notification-settings`   | Space member (Owner, Member or Viewer) | `{ types, channels }`: every shared kind, and configured providers with destination metadata and saved IDs |
-| `PUT /projects/{projectId}/notification-settings`   | Space Owner                            | `{ saved: true }`, after the supplied `types` and/or `channels` sections were stored; refresh with GET     |
+| Route                                                  | Caller                                 | Answer                                                                                                     |
+| ------------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `GET /users/me/notification-settings`                  | signed-in user                         | `{ types, channels }`: every registered type with what is in force, every registered channel               |
+| `PUT /users/me/notification-settings`                  | signed-in user                         | the same, after `{ types: { <typeId>: { enabled, channels? } } }` was stored                               |
+| `GET /users/me/notification-devices`                   | signed-in user                         | `{ publicKey?, devices }`: the public key of the platform and the devices of the caller                    |
+| `POST /users/me/notification-devices`                  | signed-in user                         | the device, after the push subscription of a browser was registered                                        |
+| `DELETE /users/me/notification-devices/{deviceId}`     | signed-in user                         | `{ removed: true }`                                                                                        |
+| `GET /admin/notification-settings`                     | Platform Admin                         | `{ retentionDays, retentionLimits, channels }`                                                             |
+| `PUT /admin/notification-settings`                     | Platform Admin                         | the same, after `{ retentionDays }` was stored                                                             |
+| `POST /admin/notification-settings/web-push/keys`      | Platform Admin                         | the same, after a key pair was generated for `{ contact }`                                                 |
+| `PUT /admin/notification-settings/web-push`            | Platform Admin                         | the same, after `{ contact }` was stored                                                                   |
+| `GET /admin/notification-settings/slack`               | Platform Admin                         | Safe app and workspace status, revision and callback URL                                                   |
+| `PUT /admin/notification-settings/slack/app`           | Platform Admin                         | Save app credentials using the expected revision                                                           |
+| `POST /admin/notification-settings/slack/authorize`    | Platform Admin                         | Slack authorization URL with a ten-minute, single-use state                                                |
+| `POST /admin/notification-settings/slack/callback`     | Same Platform Admin                    | Exchange the code and publish the workspace connection                                                     |
+| `POST /admin/notification-settings/slack/check`        | Platform Admin                         | Check the connection, refreshing expiring tokens when needed                                               |
+| `DELETE /admin/notification-settings/slack`            | Platform Admin                         | Disconnect; retain app credentials and user choices                                                        |
+| `GET /projects/{projectId}/notification-settings`      | Space member (Owner, Member or Viewer) | `{ types, channels }`: every shared kind, and configured providers with destination metadata and saved IDs |
+| `PUT /projects/{projectId}/notification-settings`      | Space Owner                            | `{ saved: true }`, after the supplied `types` and/or `channels` sections were stored; refresh with GET     |
+| `GET /users/me/notification-settings/slack`            | signed-in user                         | Workspace availability and the caller's linked account; no credentials                                     |
+| `POST /users/me/notification-settings/slack/authorize` | signed-in user                         | Sign in with Slack URL for a ten-minute, single-use attempt                                                |
+| `POST /users/me/notification-settings/slack/callback`  | same signed-in user                    | Verify the signed identity and link that account                                                           |
+| `DELETE /users/me/notification-settings/slack`         | signed-in user                         | Unlink the account and cancel pending authorization; retain notification choices                           |
 
 The device routes and the two `web-push` routes are described under
 [Browser push](#browser-push).
@@ -1250,8 +1270,31 @@ Disconnect prevents an old worker from publishing or restoring a connection.
 OAuth state binds the administrator, expected revision and server-owned callback.
 The callback rechecks current platform-admin authorization and claims the attempt
 before exchange. Code enforces expiry independently of eventual TTL deletion.
-The provider registry exposes Slack to platform setup, while
-`personalDelivery: false` keeps it out of personal choices until personal delivery exists.
+The provider registry exposes Slack to platform setup and personal choices with
+`personalDelivery: true`. A personal Slack channel is configured only when the
+platform is configured and the caller has a matching verified account.
+
+**Personal Slack accounts.** Sign in with Slack uses the platform's app
+credentials, the separate `/slack/account/callback` URL and `openid profile`
+scopes. The server verifies the ID token's RS256 signature against Slack's
+fixed signing-key endpoint, issuer, audience, expiry, nonce, workspace and
+user ID. It never accepts a Slack user ID from the browser.
+
+The person's settings item holds `slackAccount` with the Slack user ID, display
+name, workspace ID, app ID and link time. No user access token or ID token is
+stored. `slackAuthorization` holds at most one pending attempt, with a hashed
+state, nonce, PKCE verifier, expected app/workspace/client IDs, callback URL,
+expiry and version. The callback atomically claims it before exchanging the
+code. The ten-minute expiry is enforced in code; this nested map has no table
+TTL and is removed on claim, unlink or user deletion, or replaced by the next
+attempt. Permanent user settings must not expire with an authorization.
+
+Every new attempt or unlink changes `slackLinkVersion`. A callback can write
+the link only if that version still matches and the user item still exists.
+Unlinking, starting another attempt or deleting the user therefore prevents a
+late callback from restoring the old link. Account links and notification
+choices survive a platform disconnect; delivery selection requires the same
+app and workspace to be connected again.
 
 - **Person.** The personal routes act on the authenticated identity of the
   request and nothing else; no part of a request names a person.
@@ -1292,6 +1335,7 @@ receives the table name in `NOTIFICATION_SETTINGS_TABLE`.
 The settings function also has `secretsmanager:GetSecretValue` and
 `secretsmanager:PutSecretValue` on its two Slack secrets, supplied through
 `SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
+`SLACK_ACCOUNT_REDIRECT_URI` is the canonical HTTPS account callback URL.
 
 No data migration is needed. Existing retention and user preferences remain
 unchanged; spaces without a settings item start with every shared kind off.
@@ -1504,7 +1548,11 @@ deployment has. It is also where the platform publishes the optional
 integrations. A request is an event with the source
 `collaborative-ai-dlc.internal` and the detail type `notification.requested`;
 the outbound events have another source, so a rule of an integration on that
-source gets no request.
+source gets no request. The bus carries one more event of the platform for
+itself, the gate notice, with the same source and the detail type
+`notification.gate-pending` (see
+[Gate notification records](#gate-notification-records)); the rule of the
+writer does not match it.
 
 | Module                       | Responsibility                                                                                                                          |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1936,6 +1984,105 @@ again would fail again. No log line of the service holds message text, an
 excerpt or a name. Without `NOTIFICATION_REQUEST_BUS` the service puts no
 marker and publishes nothing.
 
+### Gate notification records
+
+The intents service (`lambda/intents/gate-notifications.js`) publishes the
+notification request of a gate of an intent that waits for a person: one
+request per gate, for the people who may act on it.
+
+```text
+orchestrator ── gate notice ──▶ event bus ── rule ──▶ intents function ── notification request ──▶ event bus ──▶ writer
+```
+
+**Gate notice.** The orchestrator does not decide who is notified. When a run
+parks on a gate, it publishes a gate notice to the event bus of the platform
+(`lambda/shared/gate-pending-notice.js`): an event with the source
+`collaborative-ai-dlc.internal`, the detail type `notification.gate-pending`
+and the detail `{ version: 1, projectId, intentId, executionId, humanTaskId }`.
+A notice names the gate and holds nothing of it. It is not the outbound
+[`gate.pending` event](../using-the-platform/notification-events.md), which has
+the source of the deployment and is published only where that feed is enabled.
+
+The notice is published inside the durable step that already tells the outside
+that the gate waits, so it adds no operation to a run and is not published
+again at replay:
+
+| Gate                                                                                 | Step                                | Published                                                                                                          |
+| ------------------------------------------------------------------------------------ | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| A question or a checkpoint of an agent                                               | `gate-answered-early-<humanTaskId>` | When the stage has parked and the gate is still unanswered: after the park grace of the runtime, about 12 seconds. |
+| A gate the engine raises (stage review, section gates, the gates of a native intent) | `gate-open-<name>`                  | When the gate opens.                                                                                               |
+
+Publishing takes 2 seconds at most and never fails the step: a gate opens
+whether or not somebody is told. A notice the bus did not take is logged
+(`GatePendingNoticeNotPublished`, with the IDs of the gate) and is not
+published later.
+
+**Request.** A rule of the bus (`<project>-gate-notifications-<environment>`)
+hands each notice to the intents function, which reads the gate and the intent
+again and publishes the request:
+
+| Gate needs                                             | Type            | Source event ID                    | Recipients                              |
+| ------------------------------------------------------ | --------------- | ---------------------------------- | --------------------------------------- |
+| an answer to a question of an agent                    | `gate.question` | `gate:<executionId>:<humanTaskId>` | The members who may decide on the gate. |
+| a review, an approval or another decision (`approval`) | `gate.approval` | `gate:<executionId>:<humanTaskId>` | The members who may decide on the gate. |
+
+- The split is the `need` of the outbound `gate.pending` event (`gateNeed`): a
+  `question` gate that is not a checkpoint needs an answer, every other gate a
+  decision.
+- The recipients are the members for whom the answer route would accept a
+  decision at that moment. One module holds both questions,
+  `lambda/intents/gate-access.js`: `mayActOnGate` for one member (the answer
+  and edit routes) and `whoMayActOnGate` for the members of the space (the
+  notification). While business roles are not enforced in the space, they are
+  every Owner and Member. While they are, the stage of the gate names them:
+  its Decision Makers; its Contributors when no member is one; the Owners when
+  no member is either. For a stage without a role mapping, a workflow version
+  from before stage permissions and a native intent they are every Owner and
+  Member. For a gate of a section they are the Owners and the Members who may
+  decide for every stage the gate affects. A Viewer is never one of them.
+- The person who started the intent is a recipient only as one of those
+  members. Nobody is left out as the author: a gate has none.
+- Each request has `projectId`, `intentId`, `target = { humanTaskId }` and
+  `display = { intentTitle, excerpt, questionCount }`: the title of the intent
+  up to 80 characters and the prompt of the gate up to 140, on one line, then
+  `…`. For a question of an agent that text is its first question. Either is
+  left out when it is empty. `questionCount` is the number of questions as
+  text, and only a `gate.question` request whose gate asks more than one has
+  it: one gate gives one record, however many questions it asks.
+- Whether a recipient gets the record is decided by the writer, from the
+  notification settings of that person and their membership.
+- A gate that is not `pending` when the notice is handled gives no request,
+  and neither does a notice whose intent is gone or belongs to another space.
+
+**What a record does not follow.** A record is stored once per gate and member
+and is not changed afterwards:
+
+- It stays, unread, when somebody else answers the gate and when a rewind or a
+  cancellation supersedes it. Taking it back needs an action the writer does
+  not have yet.
+- The recipients are the people who may decide when the notice is handled. A
+  member who gets the role, or joins the space, afterwards is not notified
+  about a gate that already waits.
+- There is no reminder for a gate that stays open.
+
+**Durability.** The notice is best effort on the side of the orchestrator and
+tried again from the bus on: the bus tries for an hour to hand a notice to the
+function; an invocation that fails (a read, the bus) ends with an error, and
+Lambda invokes the function twice more. A notice that is given up is in the
+dead-letter queue of the intents function
+(`<project>-intents-attachment-events-dlq-<environment>`), which the function
+shares with its attachment events and which has no alarm. Handling a notice
+twice is safe: the request names the same source event, and the writer creates
+each record once.
+
+**Operations.** A handled notice logs `GateNotificationsRequested` with the IDs
+of the gate and the number of recipients, and a failed one
+`GateNotificationsFailed` with the name and code of the error. A request the
+checks reject is logged the same way with `rejected: true` and is not tried
+again, and a notice of a version the function does not read logs
+`GateNotificationNoticeRejected`. No log line holds a question, a prompt or a
+title. Without `NOTIFICATION_REQUEST_BUS` the orchestrator publishes no notice.
+
 ### Permissions
 
 Two Lambdas have the table name (`NOTIFICATION_STORE_TABLE`) and a permission
@@ -1973,7 +2120,10 @@ subnets must provide it.
 
 A producer needs `events:PutEvents` on the bus and the name of the bus in
 `NOTIFICATION_REQUEST_BUS`, and no permission on the store or on the
-notification settings. The discussions function is the one producer today.
+notification settings. The discussions function and the intents function are
+the producers today. The orchestrator has `events:PutEvents` on the bus as
+well, for the gate notice, and holds no permission on memberships, business
+roles or sign-in claims: the intents function works out who may act on a gate.
 
 A further caller needs:
 

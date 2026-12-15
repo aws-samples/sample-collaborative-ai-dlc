@@ -3839,6 +3839,9 @@ locals {
     # edit lifecycle) on the intent channel — lambda/shared/ws-fanout.js.
     CONNECTIONS_TABLE  = var.connections_table_name
     WEBSOCKET_ENDPOINT = var.websocket_api_endpoint_https
+    # The notification requests of a gate that waits for a person go to the
+    # event bus of the platform (gate-notifications.tf).
+    NOTIFICATION_REQUEST_BUS = aws_cloudwatch_event_bus.notifications.name
     # Qualified name (function:alias) — durable functions reject $LATEST invokes.
     V2_ORCHESTRATOR_FUNCTION          = "${module.v2_orchestrator_lambda.lambda_function_name}:${module.v2_orchestrator_alias.lambda_alias_name}"
     SOURCE_CONTROL_FUNCTION           = module.source_control_lambda.lambda_function_name
@@ -3982,7 +3985,11 @@ resource "aws_sqs_queue_policy" "intents_attachment_events_dlq" {
       Resource  = aws_sqs_queue.intents_attachment_events_dlq.arn
       Condition = {
         ArnEquals = {
-          "aws:SourceArn" = aws_cloudwatch_event_rule.intents_attachment_created.arn
+          "aws:SourceArn" = [
+            aws_cloudwatch_event_rule.intents_attachment_created.arn,
+            # Gate notices the bus could not hand over (gate-notifications.tf).
+            aws_cloudwatch_event_rule.gate_notifications.arn,
+          ]
         }
       }
       }, {
@@ -4224,6 +4231,9 @@ module "v2_orchestrator_lambda" {
     DURABLE_EXECUTION_TIMEOUT_SECONDS    = "31622400"
     DURABLE_GATE_DEADLINE_MARGIN_SECONDS = "300"
     PR_TITLE_TRACKER_KEY                 = tostring(var.pr_title_tracker_key)
+    # The notice of a gate that waits for a person goes to the event bus of
+    # the platform (gate-notifications.tf).
+    NOTIFICATION_REQUEST_BUS = aws_cloudwatch_event_bus.notifications.name
     },
     var.enable_mcp_gateway ? {
       GATEWAY_GRANT_KEY_ID           = var.gateway_grant_key_arn

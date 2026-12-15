@@ -62,7 +62,8 @@ export function NotificationSettingsCard() {
     setSaving(true);
     setSaveResult(null);
     // The channels of a kind are sent only when the person could choose among
-    // them. Until a channel is available, the default of a later one applies.
+    // them. With no available channel, the server keeps earlier choices, or
+    // uses the defaults if the person has never chosen.
     const choices: NotificationTypeChoices = Object.fromEntries(
       types.map((type) => {
         const { enabled, channels: selected } = choiceOf(type);

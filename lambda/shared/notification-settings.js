@@ -15,6 +15,7 @@
 //   user#<userId>   for each notification type: enabled or not, and for each
 //                   channel that was configured when the person saved,
 //                   whether they chose it
+//                   and their verified Slack account
 //   space#<spaceId> shared-channel destinations and opt-in notification types
 // Further items of a person have sort keys of their own in the partition of
 // that person: the devices of browser push
@@ -40,7 +41,7 @@
 //   platform settings      1 read
 //   set platform settings  1 conditional write
 //   user settings          2 reads at the same time
-//   set user settings      1 read, 1 conditional write
+//   set user settings      2 reads at the same time, 1 conditional write
 //   delivery channels      2 reads at the same time
 //   enabled recipients     1 batch read per 100 people
 //   retention period       none while the platform item read last is younger
@@ -58,7 +59,6 @@ import {
   BatchGetCommand,
   DeleteCommand,
   GetCommand,
-  PutCommand,
   QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
@@ -164,7 +164,29 @@ export const notificationUserPartition = (userId) => {
   return `${USER_KEY_PREFIX}${userId}`;
 };
 
-const userKey = (userId) => ({ pk: notificationUserPartition(userId), sk: SETTINGS_SORT_KEY });
+// A Slack identity is proved by Sign in with Slack, never supplied by the user.
+// A link to another app or workspace must not become a delivery destination.
+export const linkedSlackAccount = (user, slack) => {
+  const account = user?.slackAccount;
+  return user?.recordVersion === NOTIFICATION_SETTINGS_RECORD_VERSION &&
+    slack?.state === CONFIGURED &&
+    typeof account?.workspaceId === 'string' &&
+    /^T[A-Z0-9]{1,127}$/.test(account.workspaceId) &&
+    typeof account?.appId === 'string' &&
+    /^A[A-Z0-9]{1,127}$/.test(account.appId) &&
+    account?.workspaceId === slack?.connection?.workspace?.id &&
+    account?.appId === slack?.connection?.appId &&
+    typeof account?.userId === 'string' &&
+    /^[UW][A-Z0-9]{1,127}$/.test(account.userId)
+    ? account
+    : undefined;
+};
+
+export const userNotificationSettingsKey = (userId) => ({
+  pk: notificationUserPartition(userId),
+  sk: SETTINGS_SORT_KEY,
+});
+const userKey = userNotificationSettingsKey;
 
 const spaceKey = (spaceId) => {
   if (typeof spaceId !== 'string' || spaceId === '') {
@@ -290,14 +312,17 @@ export const createNotificationSettings = (options = {}) => {
 
   // ─── What is in force ───
 
-  const channelViews = (platform, personal = false) =>
+  const channelViews = (platform, personal = false, user) =>
     channels.list
       .filter((channel) => !personal || channel.personalDelivery)
       .map((channel) => ({
         id: channel.id,
         label: channel.label,
         description: channel.description,
-        state: stateOf(platform?.channels?.[channel.id], channel),
+        state:
+          personal && channel.id === 'slack' && !linkedSlackAccount(user, platform?.channels?.slack)
+            ? NOT_CONFIGURED
+            : stateOf(platform?.channels?.[channel.id], channel),
       }));
 
   const configuredIn = (views) =>
@@ -325,7 +350,7 @@ export const createNotificationSettings = (options = {}) => {
   // stored earlier names it in vain. `channels` holds the choice also while
   // the type is disabled, so that enabling it again brings the choice back.
   const userView = (user, platform) => {
-    const available = channelViews(platform, true);
+    const available = channelViews(platform, true, user);
     const configured = configuredIn(available);
     const reachable = channels.list.filter((channel) => configured.has(channel.id));
     return {
@@ -557,26 +582,50 @@ export const createNotificationSettings = (options = {}) => {
   // the write. A type or a channel that is not registered, and a channel the
   // platform has not configured, are rejected and nothing is stored.
   const putUserSettings = async (userId, input) => {
-    const platform = await read(PLATFORM_KEY, 'putUser');
-    const chosen = validUserTypes(input, configuredIn(channelViews(platform, true)));
-    const item = {
-      ...userKey(userId),
-      recordVersion: NOTIFICATION_SETTINGS_RECORD_VERSION,
-      types: chosen,
-      updatedAt: clock(),
-    };
+    const [user, platform] = await Promise.all([
+      read(userKey(userId), 'putUser'),
+      read(PLATFORM_KEY, 'putUser'),
+    ]);
+    const configured = configuredIn(channelViews(platform, true, user));
+    const chosen = validUserTypes(input, configured);
+    // Saving other choices while Slack is unavailable must not erase a saved
+    // Slack selection. Unlinking and platform disconnects retain preferences.
+    const slackChannel = channels.get('slack');
+    if (slackChannel && !configured.has('slack')) {
+      for (const [id, choice] of Object.entries(chosen)) {
+        const previousChannels = user?.types?.[id]?.channels;
+        const hadSlackChoice = Array.isArray(previousChannels)
+          ? previousChannels.includes('slack')
+          : typeof previousChannels?.slack === 'boolean';
+        if (!hadSlackChoice) continue;
+        choice.channels = {
+          ...choice.channels,
+          slack: selectedIn(previousChannels, slackChannel),
+        };
+      }
+    }
     const written = await send(
-      new PutCommand({
+      new UpdateCommand({
         TableName: tableName,
-        Item: item,
+        Key: userKey(userId),
+        UpdateExpression: 'SET #types = :types, #recordVersion = :recordVersion, #updatedAt = :now',
         ConditionExpression: KNOWN_VERSION.ConditionExpression,
-        ExpressionAttributeNames: KNOWN_VERSION.names,
-        ExpressionAttributeValues: KNOWN_VERSION.values,
+        ExpressionAttributeNames: {
+          ...KNOWN_VERSION.names,
+          '#types': 'types',
+          '#updatedAt': 'updatedAt',
+        },
+        ExpressionAttributeValues: {
+          ...KNOWN_VERSION.values,
+          ':types': chosen,
+          ':now': clock(),
+        },
+        ReturnValues: 'ALL_NEW',
       }),
       'putUser',
     );
     if (!written) throw versionConflict('putUser');
-    return userView(item, platform);
+    return userView(written.Attributes, platform);
   };
 
   // The IDs of the channels a notification of this type is delivered on for
