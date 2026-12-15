@@ -3338,6 +3338,33 @@ test('installer summary starts with the application URL', () => {
   assert.equal(status.stdout.split('\n')[0], 'URL:         https://example.invalid');
 });
 
+test('an update says what it fetches before the checkout, and a failed clone shows under that line', () => {
+  // The clone is quiet and the phase list only follows it.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-update-fetch-')),
+    createReleaseRepository(),
+  );
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.match(installed.stdout, /^Fetching AI-DLC v2\.0\.0\.\.\.$/m);
+
+  const updated = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], { env });
+  assert.equal(updated.status, 0, updated.stderr);
+  const lines = updated.stdout.split('\n');
+  assert.ok(lines.indexOf('Fetching AI-DLC v2.0.0...') >= 0, updated.stdout);
+  assert.ok(
+    lines.indexOf('Fetching AI-DLC v2.0.0...') <
+      lines.findIndex((line) => line.startsWith('Steps: ')),
+    updated.stdout,
+  );
+
+  const missing = run('bash', [installer, 'update', '--version', '9.9.9'], { env });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stdout, /^Fetching AI-DLC v9\.9\.9\.\.\.$/m);
+  assert.doesNotMatch(missing.stdout, /^Steps: /m);
+  assert.notEqual(missing.stderr, '');
+});
+
 test('installer summary repeats the deployed OS package epoch, with the refresh command when it is old', () => {
   // deploy-terraform.sh notes an old epoch before the plan, where it scrolls away.
   const env = mockedCommandEnv(

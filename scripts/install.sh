@@ -846,6 +846,18 @@ checkout_ref() {
     TARGET_CHECKOUT="$destination"
 }
 
+# Says what the checkout fetches: a clone prints nothing (--quiet) and can
+# take a while, and an error from it then shows under this line.
+announce_checkout() {
+    if [[ -n "$REF" ]]; then
+        echo "Fetching branch '$REF'..."
+    elif [[ -n "$VERSION" ]]; then
+        echo "Fetching AI-DLC v$VERSION..."
+    else
+        echo "Fetching the latest AI-DLC release..."
+    fi
+}
+
 select_checkout() {
     if [[ -n "$REF" ]]; then
         checkout_ref "$REF"
@@ -1576,6 +1588,7 @@ install_command() {
     aws_environment
     use_terraform_plugin_cache
     local checkout plan role plan_id
+    announce_checkout
     select_checkout
     checkout="$TARGET_CHECKOUT"
     if [[ -n "$REF" ]]; then
@@ -1668,6 +1681,7 @@ update_command() {
     # target, a downgrade, a v1 release), so the phase list and the header of
     # this first phase are printed after it.
     local checkout_started="$SECONDS"
+    announce_checkout
     select_checkout
     checkout="$TARGET_CHECKOUT"
     [[ "$REFRESH_OS_PACKAGES" == 1 ]] && require_os_packages_epoch_support "$checkout"
