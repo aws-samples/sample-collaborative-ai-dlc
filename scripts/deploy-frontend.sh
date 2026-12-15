@@ -144,7 +144,8 @@ if [[ -n "$BUILD_KEY" && -z "$BUILD_REASON" ]]; then
 else
     echo "Building frontend${BUILD_REASON:+ ($BUILD_REASON)}..."
     npm ci --ignore-scripts --no-fund
-    npm run build
+    # Vite lists every built file at its default level; warnings and errors stay.
+    npm run build -- --logLevel warn
     if [[ -n "$BUILD_KEY" ]] && ! save_frontend_build "$BUILD_CACHE" "$BUILD_KEY"; then
         echo "$(ui_style '1;33' Warning:) could not save the frontend build; the next deployment builds again"
     fi

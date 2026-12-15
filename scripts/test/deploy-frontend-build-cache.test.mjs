@@ -84,7 +84,7 @@ esac
     join(bin, 'npm'),
     `#!/usr/bin/env bash
 printf 'npm %s\\n' "$*" >> "$AIDLC_COMMAND_LOG"
-if [[ "$*" == "run build" ]]; then
+if [[ "$*" == "run build -- --logLevel warn" ]]; then
   mkdir -p dist/assets
   { cat src/main.js ../package.json .env*; cat public/branding/* 2>/dev/null; env | grep '^VITE_' | sort; } > dist/index.html
   cp src/main.js dist/assets/main-1.js
@@ -122,7 +122,7 @@ fi
     const commands = readFileSync(log, 'utf8').trim().split('\n');
     return {
       ...result,
-      built: commands.includes('npm run build'),
+      built: commands.includes('npm run build -- --logLevel warn'),
       checkout,
       commands,
       page: readFileSync(join(checkout, 'frontend/dist/index.html'), 'utf8'),

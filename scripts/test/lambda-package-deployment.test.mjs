@@ -210,7 +210,7 @@ set -eu
 # --no-fund: the deployment output has no funding appeal.
 if [[ "$*" == 'ci --ignore-scripts --no-fund' ]]; then
   [[ "$PWD" == */frontend ]] && echo frontend-ci >> "$EVENTS" || echo root-ci >> "$EVENTS"
-elif [[ "$PWD" == */frontend && "$*" == 'run build' ]]; then
+elif [[ "$PWD" == */frontend && "$*" == 'run build -- --logLevel warn' ]]; then
   [[ -f .env ]]
   echo frontend-build >> "$EVENTS"
   mkdir -p dist/assets
