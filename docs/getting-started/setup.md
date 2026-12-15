@@ -521,6 +521,52 @@ are rejected.
 For a separate free workspace and a repeatable test procedure, see
 [Slack connection testing](../development/testing.md#slack-connection).
 
+## Configure Microsoft Teams notifications
+
+A Platform Admin can connect one Microsoft Teams bot in **Platform Admin →
+Notifications → Microsoft Teams**. This release stores and checks the bot
+credentials only: members cannot link a Teams account, Space Owners cannot
+choose a Teams channel, and no message is sent to Teams yet.
+
+The platform uses a single-tenant bot of the Bot Framework in the Microsoft
+commercial cloud; government and China clouds are not supported. Microsoft no
+longer lets you create
+[multi-tenant bots](https://learn.microsoft.com/azure/bot-service/bot-service-quickstart-registration),
+and the
+[Office 365 connectors](https://devblogs.microsoft.com/microsoft365dev/retirement-of-office-365-connectors-within-microsoft-teams/)
+(incoming webhooks) in Teams were retired.
+
+1. In the Azure portal, create an **Azure Bot** resource. Under **Microsoft App
+   ID**, choose the type **Single Tenant** in the Microsoft Entra tenant of your
+   organization, and let it create a new app registration for the bot alone.
+   Whoever holds the client secret can act as that app, so give the app
+   registration no Microsoft Graph application permissions.
+2. Under **Channels**, add **Microsoft Teams**.
+3. Open the app registration of the bot and create a client secret under
+   **Certificates & secrets**. Copy its value; Entra ID shows it only once.
+4. In the platform's Microsoft Teams card, enter the **Directory (tenant) ID**,
+   the **App (client) ID** and the **Client secret**, then select **Save and
+   connect**.
+
+The platform asks Microsoft Entra ID for a Bot Framework token with these
+credentials before it stores them. If Entra ID refuses them, the card shows
+what is wrong (the tenant, the app ID, or a wrong or expired secret) and
+nothing is stored. A token proves that the three values belong together; it
+does not prove that the bot is registered for Teams.
+
+The client secret is stored in Secrets Manager, never in Terraform variables,
+DynamoDB or frontend configuration, and is not returned to the browser.
+
+**Check connection** asks Entra ID for a token again: an expired or deleted
+secret then shows as **Needs attention**. **Replace credentials** stores new
+ones, also after a secret expired. The previous secret stays valid in Entra ID
+until you delete it there, so delete it once the new one is saved. **Disconnect** stops using the bot and keeps
+its credentials; **Connect** checks them and uses the bot again.
+
+The Notification Settings Lambda reaches `login.microsoftonline.com` over the
+internet. With [`lambda_vpc_scope`](#lambda_vpc_scope) set to `"public-egress"`
+or `"all"`, it does so through the NAT gateway.
+
 ## Configure provider OAuth apps
 
 The platform integrates with external providers as code hosts (GitHub, GitLab, Bitbucket, Azure Repos, AWS CodeCommit) and issue trackers (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud) so an intent can be started from a tracker issue or work item. For each OAuth provider you want to enable, register an OAuth app and paste the credentials into **Admin → Trackers** (GitHub Issues, GitLab, Jira) or **Admin → Source Control** (Bitbucket, Azure Repos, GitHub App) in the deployed app. CodeCommit needs no OAuth app and no secret: a platform admin sets one shared connection to an IAM role in the repository account, and every space uses it (see [CodeCommit](#codecommit-code-host) below).

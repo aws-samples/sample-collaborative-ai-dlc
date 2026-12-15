@@ -1048,6 +1048,9 @@ Admin, personal and space settings use this one registry and one platform state.
 Slack supports platform setup, personal account linking and space destinations.
 Personal choices require a verified account for the connected app and workspace.
 Sending messages through Slack is separate from these settings.
+Microsoft Teams supports platform setup only, with `personalDelivery: false`
+and no space destination, so neither a person nor a space can choose it yet;
+whether it is selected by default is decided with account linking.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs
@@ -1070,7 +1073,7 @@ the sort key `sk`. It has no index or stream. TTL on `expiresAt` removes short-l
 Slack OAuth attempts; permanent settings never carry that attribute.
 `lambda/shared/notification-settings.js` owns user and space preferences and retention;
 the Slack connection store in `lambda/notification-settings` owns its provider
-configuration and OAuth attempts.
+configuration and OAuth attempts, and the Teams store there owns the bot set-up.
 Space deletion includes its settings deletion in the final membership transaction.
 
 | `pk`                       | `sk`                | Holds                                                                                                                                                                                                           |
@@ -1084,8 +1087,8 @@ Space deletion includes its settings deletion in the final membership transactio
 The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
 know is never overwritten: a write to it fails with a version conflict.
 Personal and space settings and retention reads use defaults for unknown versions; Slack
-admin and account-link reads report a conflict so the connection cannot be changed using incomplete
-information.
+admin and account-link reads and Teams admin reads report a conflict so the connection cannot be
+changed using incomplete information.
 
 **What settings decide.** Settings decide whether a person gets a type of
 notification at all, and the channels it is delivered on besides the inbox. A
@@ -1239,6 +1242,10 @@ its own, serves the settings to the application.
 | `POST /admin/notification-settings/slack/callback`     | Same Platform Admin                    | Exchange the code and publish the workspace connection                                                     |
 | `POST /admin/notification-settings/slack/check`        | Platform Admin                         | Check the connection, refreshing expiring tokens when needed                                               |
 | `DELETE /admin/notification-settings/slack`            | Platform Admin                         | Disconnect; retain app credentials and user choices                                                        |
+| `GET /admin/notification-settings/teams`               | Platform Admin                         | Bot state, tenant and app IDs, revision, last check and issue; no secret                                   |
+| `PUT /admin/notification-settings/teams/app`           | Platform Admin                         | Store bot credentials using the expected revision, once Entra ID issued a token for them                   |
+| `POST /admin/notification-settings/teams/check`        | Platform Admin                         | Ask Entra ID for a token again and record the result; the revision stays                                   |
+| `DELETE /admin/notification-settings/teams`            | Platform Admin                         | Disconnect; retain the bot credentials                                                                     |
 | `GET /projects/{projectId}/notification-settings`      | Space member (Owner, Member or Viewer) | `{ types, channels }`: every shared kind, and configured providers with destination metadata and saved IDs |
 | `PUT /projects/{projectId}/notification-settings`      | Space Owner                            | `{ saved: true }`, after the supplied `types` and/or `channels` sections were stored; refresh with GET     |
 | `GET /users/me/notification-settings/slack`            | signed-in user                         | Workspace availability and the caller's linked account; no credentials                                     |
@@ -1266,6 +1273,16 @@ replacement secret version before calling Slack. After a crash, an expired
 claim can publish that already-written version without consuming the refresh
 token again. If no replacement was durably stored, reconnect is required.
 Disconnect prevents an old worker from publishing or restoring a connection.
+
+**Teams connection.** `channels.teams` holds its state, admin revision, tenant
+ID, app (client) ID, the version of the client secret in its Secrets Manager
+secret, the last check, the issue it found and audit fields. A save asks
+Microsoft Entra ID for a Bot Framework token (client credentials, scope
+`https://api.botframework.com/.default`) first and stores nothing when Entra ID
+refuses it. Save and disconnect advance the admin revision; a check preserves
+it. A refused check marks the channel `error`; a check that cannot reach Entra
+ID keeps the state and records the issue. Like Slack, the state of Teams shows
+in `GET /admin/notification-settings` without its record.
 
 OAuth state binds the administrator, expected revision and server-owned callback.
 The callback rechecks current platform-admin authorization and claims the attempt
@@ -1336,6 +1353,8 @@ The settings function also has `secretsmanager:GetSecretValue` and
 `secretsmanager:PutSecretValue` on its two Slack secrets, supplied through
 `SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
 `SLACK_ACCOUNT_REDIRECT_URI` is the canonical HTTPS account callback URL.
+It has the same two actions on the Teams secret, supplied through
+`TEAMS_APP_SECRET_ARN`.
 
 No data migration is needed. Existing retention and user preferences remain
 unchanged; spaces without a settings item start with every shared kind off.
