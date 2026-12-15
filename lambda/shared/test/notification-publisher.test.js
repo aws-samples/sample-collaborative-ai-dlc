@@ -1,6 +1,9 @@
 // The notification publisher (notification-publisher.js) and the message it
 // puts on the event bus (notification-message.js). The bus is a client that
-// keeps what it was sent; no test needs a table.
+// keeps what it was sent; no test needs a table. One test uses the client of
+// the SDK, against a local server.
+import { createServer } from 'node:http';
+import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
 import { describe, expect, it } from 'vitest';
 import {
   NOTIFICATION_MESSAGE_VERSION,
@@ -291,7 +294,7 @@ describe('publishing notification requests', () => {
     },
   );
 
-  it('fails when the bus does not answer, with the number of messages and nothing of their content', async () => {
+  it('fails when a send fails, with the number of messages and nothing of their content', async () => {
     const { publisher } = setup(() => {
       throw Object.assign(new Error('Ada Lovelace: connect ETIMEDOUT'), { name: 'TimeoutError' });
     });
@@ -320,6 +323,69 @@ describe('publishing notification requests', () => {
 
     expect(error).toMatchObject({ code: NOTIFICATION_PUBLISH_FAILURE, failed: 1 });
     expect(sends).toHaveLength(2);
+  });
+
+  it('gives up at the deadline when the bus never answers: aborts the send that is running and starts no other', async () => {
+    const sends = [];
+    const eventBridge = {
+      send: (command, { abortSignal }) => {
+        sends.push({ entries: command.input.Entries.length, abortSignal });
+        return new Promise(() => {});
+      },
+    };
+    const publisher = createNotificationPublisher({
+      eventBridge,
+      busName: BUS_NAME,
+      types,
+      timeoutMs: 20,
+    });
+    // Eleven messages are two sends.
+    const recipients = Array.from({ length: 1_050 }, (_, i) => `sub-${i}`);
+
+    const error = await rejectionOf(publisher.publish([once({ recipients })]));
+
+    expect(error).toMatchObject({ code: NOTIFICATION_PUBLISH_FAILURE, failed: 11 });
+    expect(error.cause.name).toBe('TimeoutError');
+    expect(sends).toEqual([{ entries: 10, abortSignal: expect.any(AbortSignal) }]);
+    expect(sends[0].abortSignal.aborted).toBe(true);
+  });
+
+  // The request timeout of the client of the SDK logs a warning and leaves
+  // the request open. The deadline has to end the request itself.
+  it('ends the request of the client of the SDK at the deadline when the bus takes it and never answers', async () => {
+    let requests = 0;
+    const server = createServer(() => {
+      requests += 1;
+    });
+    const connectionClosed = new Promise((resolve) => {
+      server.on('connection', (socket) => socket.on('close', resolve));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const eventBridge = new EventBridgeClient({
+      endpoint: `http://127.0.0.1:${server.address().port}`,
+      region: 'us-east-1',
+      credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
+    });
+    try {
+      const publisher = createNotificationPublisher({
+        eventBridge,
+        busName: BUS_NAME,
+        types,
+        timeoutMs: 1000,
+      });
+
+      const error = await rejectionOf(publisher.publish([once()]));
+
+      expect(error).toMatchObject({ code: NOTIFICATION_PUBLISH_FAILURE, failed: 1 });
+      expect(error.cause.name).toBe('TimeoutError');
+      expect(requests).toBe(1);
+      // The client closed the connection: the request is not left open.
+      await connectionClosed;
+    } finally {
+      eventBridge.destroy();
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it('needs a client and a bus', () => {

@@ -54,8 +54,11 @@ export const PENDING_NOTIFICATION_DUE_ATTRIBUTE = 'dueAt';
 // a marker has ended before the recovery pass reads it: the pass never judges
 // a message that is still being written.
 export const NOTIFICATION_MARKER_DELAY_SECONDS = MESSAGE_GUARD_PENDING_SECONDS;
-// A marker that could not be settled is due again after 30 s, 60 s, 120 s …
-// up to 15 minutes. Recovery does not give up.
+// A marker that could not be settled (an answer that is still running, a
+// message that could not be read, the requests of a redaction the bus did not
+// take) is due again after 30 s, 60 s, 120 s … up to 15 minutes. The requests
+// of a new notification are not tried again: what the bus did not take is
+// given up, and the marker is cleared (notifications.js).
 export const NOTIFICATION_RETRY_BASE_SECONDS = 30;
 export const NOTIFICATION_RETRY_MAX_SECONDS = 900;
 // The requests of a redaction are published once more this long after the

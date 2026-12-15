@@ -30,13 +30,21 @@
 // later reply is not touched.
 //
 // Durability. Before a message is written, a marker is put in the locks table.
-// The post request publishes after its broadcast and clears the marker. When
-// it could not (a crash, a bus that did not take the requests), the marker
-// stays, and the scheduled recovery pass publishes. A Quorum answer is
-// completed outside this service, so its marker is always settled by the
-// pass, once the answer is complete. Publishing again is safe: the writer
-// creates a mention record once and replaces a reply record with a newer
-// reply only.
+// The post request publishes after its broadcast and clears the marker.
+//
+// Publishing a new notification is best effort, and is tried once. A publish
+// has a deadline (lambda/shared/notification-publisher.js), so a bus that
+// does not answer holds a post for that long and no longer. What the bus did
+// not take is given up: it is logged, the marker is cleared all the same, and
+// the notifications of that message are lost. A post never fails because of
+// them.
+//
+// The marker stays when the request ended before it published (a crash), or
+// when it could not read what to publish. The scheduled recovery pass
+// publishes then, once as well. A Quorum answer is completed outside this
+// service, so its marker is always settled by the pass, once the answer is
+// complete. Publishing again is safe: the writer creates a mention record
+// once and replaces a reply record with a newer reply only.
 //
 // A redaction has a marker of its own, put before the message is redacted. The
 // redact request publishes the requests right away. The bus does not keep
@@ -46,7 +54,9 @@
 // more, at least NOTIFICATION_REDACTION_REPEAT_SECONDS after the redaction:
 // by then, a request from before it was written or was given up. A request
 // that was given up and is handled again later is written without its
-// excerpt (lambda/shared/notification-ingest.js).
+// excerpt (lambda/shared/notification-ingest.js). The requests of a redaction
+// are not given up: while the bus does not take them, the marker stays and
+// the pass publishes them again.
 //
 // Removal. The records a member has of a space are deleted when the member is
 // removed from it. The members route does that, not this module
@@ -194,12 +204,14 @@ const WAITING = { status: 'waiting' };
 // thread and the space are stored now. With `redaction`, the requests take the
 // message text out of the records that show the message instead, and create
 // none. Resolves to `{ status }`:
-//   settled     nothing is left to publish: the bus took the requests, or
-//               the message gives none (it is gone, it is a failed answer, or
-//               its requests are not valid and never will be)
+//   settled     nothing is left to publish: the bus took the requests, the
+//               message gives none (it is gone, or it is a failed answer), or
+//               its requests are given up (they are not valid and never will
+//               be, or they are the requests of a new notification and the
+//               bus did not take them)
 //   waiting     a Quorum answer that is still running
-//   incomplete  the bus did not take every request; a later run publishes
-//               them again
+//   incomplete  the bus did not take every request of a redaction; a later
+//               run publishes them again
 // A failed read rejects.
 const publishMessageNotifications = async (ids, { projectId, discussion } = {}) => {
   const { intentId, discussionId, messageId, redaction = false } = ids;
@@ -277,17 +289,22 @@ const publishMessageNotifications = async (ids, { projectId, discussion } = {}) 
   try {
     await notificationPublisher().publish(requests);
   } catch (error) {
-    // A request that is not valid is not valid in any later run either.
+    // A request that is not valid is not valid in any later run either. A new
+    // notification is best effort: what the bus did not take, or did not
+    // answer for by the deadline, is given up. Only the requests of a
+    // redaction are published again.
     const rejected = error?.code === NOTIFICATION_STORE_VALIDATION_ERROR;
+    const dropped = rejected || !redaction;
     logger.error('Discussion notifications not published', {
       event: 'DiscussionNotificationPublishFailed',
       projectId: spaceId,
       ...idsOf(ids),
       operation: 'publish',
       rejected,
+      dropped,
       ...errorFields(error),
     });
-    return rejected ? SETTLED : { status: 'incomplete' };
+    return dropped ? SETTLED : { status: 'incomplete' };
   }
   return SETTLED;
 };
@@ -402,9 +419,11 @@ const settlePublished = async (marker) => {
 // ─── The post request ───
 
 // Publishes the notifications of a message the request has just saved, and
-// settles the marker when the bus took them. Never rejects: what was not
-// published is published by the recovery pass, and the post answers as it
-// does without this step.
+// settles the marker: when the bus took them, and when it did not and they
+// are given up. Never rejects, and a bus that does not answer holds it for
+// the deadline of a publish at most: the post answers as it does without
+// this step. The marker stays for the recovery pass when the message could
+// not be read, and for the requests of a redaction the bus did not take.
 export const publishPostedMessageNotifications = async (marker, { projectId, discussion }) => {
   if (!marker) return;
   try {

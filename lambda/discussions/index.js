@@ -20,9 +20,9 @@ import { resolveScope } from './scope.js';
 //   + per-user mention notifications and author read-cursor auto-advance on append
 //   + notifications for intent discussions (notifications.js): a mention
 //     for each mentioned member and a reply for every other member, published
-//     to the event bus of the platform after the append and, when that did
-//     not happen, by the scheduled recovery pass (event source
-//     `discussion-notification-recovery`)
+//     to the event bus of the platform after the append, best effort, and by
+//     the scheduled recovery pass when the request ended before it published
+//     (event source `discussion-notification-recovery`)
 //
 // Durability model (server-first): REST persists to Neptune (source of truth),
 // then THIS lambda fans out the payload over the app WebSocket. Messages above

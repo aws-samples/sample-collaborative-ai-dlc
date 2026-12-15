@@ -41,12 +41,14 @@ export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 export const ssm = new SSMClient();
 export const s3 = new S3Client();
 export const agentcore = new BedrockAgentCoreClient({});
-// Publishing the notification requests is one request of a post. A bus that
-// does not answer must not hold the post: the request is given up, and the
-// recovery pass publishes later (notifications.js).
+// Publishing the notification requests is one step of a post. A bus that
+// does not answer must not hold the post: the publisher aborts the request at
+// its deadline (lambda/shared/notification-publisher.js). A request timeout
+// here would only log a warning. A connection that cannot be opened is given
+// up in time for the second attempt.
 export const eventBridge = new EventBridgeClient({
   maxAttempts: 2,
-  requestHandler: { connectionTimeout: 1000, requestTimeout: 3000 },
+  requestHandler: { connectionTimeout: 1000 },
 });
 
 export const locksTable = () => process.env.LOCKS_TABLE;

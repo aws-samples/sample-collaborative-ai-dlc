@@ -3142,8 +3142,10 @@ resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
   treat_missing_data  = "breaching"
 }
 
-# Notifications of discussion messages that the post request did not publish
-# (lambda/discussions/notifications.js) are published by this pass. A pass
+# This pass publishes the discussion notifications that no post request
+# publishes (lambda/discussions/notifications.js): those of a Quorum answer,
+# those of a post that ended before it published, and the requests that take
+# the text of a redacted message out of the notification records. A pass
 # that fails is not retried: the next one starts a minute later.
 resource "aws_cloudwatch_event_rule" "discussion_notification_recovery" {
   name                = "${var.project_name}-discussion-notifications-${var.environment}"
@@ -3182,7 +3184,7 @@ resource "aws_cloudwatch_log_metric_filter" "discussion_notification_recovery_co
 
 resource "aws_cloudwatch_metric_alarm" "discussion_notification_recovery_missed" {
   alarm_name          = "${var.project_name}-discussion-notifications-missed-${var.environment}"
-  alarm_description   = "No completed discussion notification recovery pass for 15 minutes: mention and reply notifications the post request did not publish are not being published. Check the scheduled target and the discussions Lambda logs for DiscussionNotificationRecoveryFailed."
+  alarm_description   = "No completed discussion notification recovery pass for 15 minutes: the notifications of Quorum answers and of posts that ended before they published are not being published, and the text of a redacted message is not taken out of the notification records the redact request did not reach. Check the scheduled target and the discussions Lambda logs for DiscussionNotificationRecoveryFailed."
   namespace           = "${var.project_name}/DiscussionNotificationRecovery/${var.environment}"
   metric_name         = "Completed"
   statistic           = "Sum"

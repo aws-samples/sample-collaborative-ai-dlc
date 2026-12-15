@@ -105,18 +105,16 @@ let infoLog;
 let run = 0;
 
 // The event bus of the tests. `busDown` fails every send of notification
-// requests; `busRefuses` decides for each message whether the bus reports it
-// as not taken. A message the bus takes is handed to the writer at once, as
-// the rule of the bus does, with the time the bus took it. With
-// `busAnswerLost` the bus takes the messages of a send and the send fails all
-// the same, as when its answer does not arrive. `busMessages` holds
-// the messages the bus took
-// within a test, and `writerFailures` what the writer rejected; no test
+// requests, and with `busSilent` such a send is never answered; `busRefuses`
+// decides for each message whether the bus reports it as not taken. A message
+// the bus takes is handed to the writer at once, as the rule of the bus does,
+// with the time the bus took it. `busMessages` holds the messages the bus
+// took within a test, and `writerFailures` what the writer rejected; no test
 // expects one. The integration events of the service go to the same client
 // with another source; the bus takes them and hands them to nobody.
 let busDown = false;
+let busSilent = false;
 let busRefuses = () => false;
-let busAnswerLost = false;
 let busMessages = [];
 let writerFailures = [];
 // Fails the marker query of the handler.
@@ -130,6 +128,7 @@ const isRequest = ({ Source }) => Source === NOTIFICATION_REQUEST_SOURCE;
 const takeOnBus = async ({ Entries }) => {
   if (!Entries.every(isRequest)) return { FailedEntryCount: 0 };
   if (busDown) throw injectedFailure('InjectedBusFailure');
+  if (busSilent) return new Promise(() => {});
   const taken = [];
   for (const { EventBusName, DetailType, Detail } of Entries) {
     expect(EventBusName).toBe(BUS_NAME);
@@ -147,16 +146,17 @@ const takeOnBus = async ({ Entries }) => {
       writerFailures.push(error);
     }
   }
-  if (busAnswerLost) throw injectedFailure('InjectedBusFailure');
   return { FailedEntryCount: taken.filter((entry) => entry.ErrorCode).length, Entries: taken };
 };
 
-// The sends of notification requests within a test.
-const requestSends = () =>
+// The sends of notification requests within a test: what was sent, and the
+// options the client got with it.
+const requestSendCalls = () =>
   eventsMock
     .commandCalls(PutEventsCommand)
-    .map((sent) => sent.args[0].input)
-    .filter(({ Entries }) => Entries.every(isRequest));
+    .map((sent) => ({ input: sent.args[0].input, options: sent.args[1] }))
+    .filter(({ input }) => input.Entries.every(isRequest));
+const requestSends = () => requestSendCalls().map(({ input }) => input);
 
 beforeAll(async () => {
   vi.stubEnv('GREMLIN_PARTITION', PARTITION);
@@ -345,8 +345,8 @@ beforeEach(async () => {
     );
   }
   busDown = false;
+  busSilent = false;
   busRefuses = () => false;
-  busAnswerLost = false;
   busMessages = [];
   writerFailures = [];
   failLocksQuery = false;
@@ -456,6 +456,32 @@ const post = (space, discussionId, body, { sub = space.users.author, name } = {}
     sub,
     name,
   });
+
+// What a post leaves behind when its request ends right after the message was
+// saved (a crash, the timeout of the function): the marker and the message,
+// and nothing on the bus. Resolves to the time the message was created.
+const leavePostUnpublished = async (space, discussionId, message) => {
+  const scope = scopes.intentScope(space.intentId, space.projectId);
+  const createdAt = new Date().toISOString();
+  await notifications.markPendingNotification(scope, discussionId, message.id);
+  await query((graph) =>
+    createMessageVertex(graph, {
+      discussionId,
+      scope,
+      message: {
+        content: '',
+        authorId: space.users.author,
+        authorName: 'Ada Author',
+        authorType: 'user',
+        mentions: [],
+        createdAt,
+        updatedAt: createdAt,
+        ...message,
+      },
+    }),
+  );
+  return createdAt;
+};
 
 const threadMessages = async (space, discussionId) =>
   json(
@@ -870,7 +896,7 @@ describe('record content', () => {
 // ─── A bus that does not take the notifications, and the recovery pass ───
 
 describe('a bus that does not take the notifications', () => {
-  it('answers the post as always, keeps one message, and logs the failure without text or names', async () => {
+  it('answers the post as always, keeps one message, gives the notifications up, and logs that without text or names', async () => {
     const space = await seedSpace();
     const { owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
@@ -906,6 +932,7 @@ describe('a bus that does not take the notifications', () => {
         messageId: 'dm-bus-is-down',
         operation: 'publish',
         rejected: false,
+        dropped: true,
         errorName: 'NotificationPublishError',
         errorCode: 'NOTIFICATION_PUBLISH_FAILURE',
         failed: 2,
@@ -917,34 +944,73 @@ describe('a bus that does not take the notifications', () => {
     expect(lines).not.toContain('nobody may log');
     expect(lines).not.toContain('Ada Unloggable');
 
-    // The marker stays for the recovery pass, due after its delay.
+    // No marker is left: nothing publishes the notifications later.
+    expect(await markers()).toEqual([]);
+    busDown = false;
+    expect(await recover()).toEqual({ ok: true });
+    expect(lastRecoverySummary()).toMatchObject({ due: 0 });
+    for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
+  });
+
+  // The bus takes the request and never answers it. Without a deadline that
+  // ends the publish, the post would wait until the function times out and
+  // the author would see a failure for a message that is saved.
+  it('answers the post at the deadline of the publish when the bus never answers, and leaves no marker', async () => {
+    const space = await seedSpace();
+    const { owner, member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    busSilent = true;
+
+    const response = await post(space, discussionId, {
+      id: 'dm-bus-is-silent',
+      content: 'Hello',
+      mentions: [member],
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(json(response)).toMatchObject({ id: 'dm-bus-is-silent', content: 'Hello' });
+    expect(await threadMessages(space, discussionId)).toHaveLength(1);
+    // The one send got the signal of the deadline, which ended it.
+    const sends = requestSendCalls();
+    expect(sends).toHaveLength(1);
+    expect(sends[0].options.abortSignal.aborted).toBe(true);
+    expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toMatchObject([
+      {
+        operation: 'publish',
+        messageId: 'dm-bus-is-silent',
+        dropped: true,
+        failed: 2,
+        causeName: 'TimeoutError',
+      },
+    ]);
+    expect(await markers()).toEqual([]);
+    for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
+  });
+
+  it('fills every record of a message whose request ended before it published, by the recovery pass, and gives the same records when the pass runs twice', async () => {
+    const space = await seedSpace();
+    const { author, owner, member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    await leavePostUnpublished(space, discussionId, {
+      id: 'dm-recovered-all',
+      content: 'Recovered',
+      mentions: [member],
+    });
+
+    // The marker of the post is due after its delay, and does not expire.
     const [marker, ...rest] = await markers();
     expect(rest).toEqual([]);
     expect(marker).toMatchObject({
-      lockId: `notify:${discussionId}:dm-bus-is-down`,
+      lockId: `notify:${discussionId}:dm-recovered-all`,
       intentId: space.intentId,
       discussionId,
-      messageId: 'dm-bus-is-down',
+      messageId: 'dm-recovered-all',
       attempts: 0,
     });
     expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE] - marker.markedAt).toBe(
       NOTIFICATION_MARKER_DELAY_SECONDS,
     );
     expect(marker.expiresAt).toBeUndefined();
-  });
-
-  it('fills every missing record by the recovery pass, with nothing more from the author, and gives the same records when the pass runs twice', async () => {
-    const space = await seedSpace();
-    const { author, owner, member, viewer } = space.users;
-    const discussionId = await openThread(space);
-    busDown = true;
-    await post(
-      space,
-      discussionId,
-      { id: 'dm-recovered-all', content: 'Recovered', mentions: [member] },
-      { name: 'Ada Author' },
-    );
-    busDown = false;
 
     // The marker is not due yet: the pass leaves it alone.
     expect(await recover()).toEqual({ ok: true });
@@ -974,12 +1040,12 @@ describe('a bus that does not take the notifications', () => {
     // A second run for the same message: put the marker back as a failed
     // clean-up would have left it, and run the pass again.
     const before = await scanAll(NOTIFICATION_TABLE);
-    const marker = await notifications.markPendingNotification(
+    const again = await notifications.markPendingNotification(
       scopes.intentScope(space.intentId, space.projectId),
       discussionId,
       'dm-recovered-all',
     );
-    await changeMarker(marker, PENDING_NOTIFICATION_DUE_ATTRIBUTE, 0);
+    await changeMarker(again, PENDING_NOTIFICATION_DUE_ATTRIBUTE, 0);
     expect(await recover()).toEqual({ ok: true });
     expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 1 });
     const byKey = (a, b) =>
@@ -988,7 +1054,7 @@ describe('a bus that does not take the notifications', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('publishes everything again after the bus took a part, and keeps a read record read', async () => {
+  it('gives up the part the bus did not take, and publishes everything again for a marker that is left, keeping a read record read', async () => {
     const space = await seedSpace({
       author: 'member',
       owner: 'owner',
@@ -1011,13 +1077,24 @@ describe('a bus that does not take the notifications', () => {
     expect(response.statusCode).toBe(201);
     busRefuses = () => false;
 
+    // The mention is stored, the replies are given up, and no marker is left.
     const written = (await Promise.all(recipients.map(recordsOf))).flat();
     expect(written).toHaveLength(1);
     await markRead(written[0]);
     const read = await getRawItem(NOTIFICATION_TABLE, written[0]);
     expect(read.readAt).toEqual(expect.any(Number));
-    expect(await markers()).toHaveLength(1);
+    expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toMatchObject([
+      { operation: 'publish', dropped: true, failed: 1 },
+    ]);
+    expect(await markers()).toEqual([]);
 
+    // A request that ends between two sends leaves the same records and its
+    // marker: the pass publishes everything again.
+    await notifications.markPendingNotification(
+      scopes.intentScope(space.intentId, space.projectId),
+      discussionId,
+      'dm-half-written',
+    );
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
 
@@ -1040,13 +1117,11 @@ describe('a bus that does not take the notifications', () => {
     const space = await seedSpace();
     const { owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
-    busDown = true;
-    await post(space, discussionId, {
+    await leavePostUnpublished(space, discussionId, {
       id: 'dm-member-leaves',
       content: 'Hello',
       mentions: [member],
     });
-    busDown = false;
     await removeMembership(space.projectId, member);
     await removeMembership(space.projectId, viewer);
 
@@ -1068,9 +1143,7 @@ describe('a bus that does not take the notifications', () => {
       content: 'The secret original text',
       mentions: [member],
     };
-    busDown = true;
-    expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
-    busDown = false;
+    await leavePostUnpublished(space, discussionId, body);
 
     expect((await redact(space, discussionId, 'dm-redacted-later')).statusCode).toBe(200);
     // The author's browser sends the request again, with the original text.
@@ -1095,9 +1168,7 @@ describe('a bus that does not take the notifications', () => {
   it('writes no record for a message that no longer exists, and clears its marker', async () => {
     const space = await seedSpace();
     const discussionId = await openThread(space);
-    busDown = true;
-    await post(space, discussionId, { id: 'dm-gone-message', content: 'Gone' });
-    busDown = false;
+    await leavePostUnpublished(space, discussionId, { id: 'dm-gone-message', content: 'Gone' });
     await g.V().has('DiscussionMessage', 'id', 'dm-gone-message').drop().next();
 
     await makeMarkersDue();
@@ -1108,35 +1179,18 @@ describe('a bus that does not take the notifications', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('writes the records of a message whose request ended right after the message was saved', async () => {
+  it('writes the records of a message with files and no text, with the time the message was created', async () => {
     const space = await seedSpace();
     const { author, owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
-    const scope = scopes.intentScope(space.intentId, space.projectId);
-    // What the request leaves behind when it ends after the message write: the
-    // marker and the message, and no record. The message has files and no text.
-    const createdAt = new Date().toISOString();
-    await notifications.markPendingNotification(scope, discussionId, 'dm-crashed-post');
-    await query((graph) =>
-      createMessageVertex(graph, {
-        discussionId,
-        scope,
-        message: {
-          id: 'dm-crashed-post',
-          content: '',
-          authorId: author,
-          authorName: 'Ada Author',
-          authorType: 'user',
-          mentions: [member],
-          attachments: [
-            { kind: 'file', filename: 'plan.pdf' },
-            { kind: 'file', filename: 'notes.txt' },
-          ],
-          createdAt,
-          updatedAt: createdAt,
-        },
-      }),
-    );
+    const createdAt = await leavePostUnpublished(space, discussionId, {
+      id: 'dm-crashed-post',
+      mentions: [member],
+      attachments: [
+        { kind: 'file', filename: 'plan.pdf' },
+        { kind: 'file', filename: 'notes.txt' },
+      ],
+    });
 
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
@@ -1147,43 +1201,6 @@ describe('a bus that does not take the notifications', () => {
       expect(await replyOf(userId)).toMatchObject({ display, createdAt: Date.parse(createdAt) });
     }
     expect(await recordsOf(author)).toEqual([]);
-    expect(await markers()).toEqual([]);
-  });
-
-  it('keeps the marker and tries again later while the bus keeps failing', async () => {
-    const space = await seedSpace();
-    const discussionId = await openThread(space);
-    busDown = true;
-    await post(space, discussionId, { id: 'dm-still-failing', content: 'Again' });
-    await makeMarkersDue();
-
-    const before = Math.floor(Date.now() / 1000);
-    expect(await recover()).toEqual({ ok: true });
-
-    expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
-    const [marker] = await markers();
-    expect(marker.attempts).toBe(1);
-    expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
-      before + NOTIFICATION_RETRY_BASE_SECONDS,
-    );
-    expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeLessThanOrEqual(
-      before + NOTIFICATION_RETRY_BASE_SECONDS + 5,
-    );
-
-    // The second failure waits twice as long; then the bus is back.
-    await makeMarkersDue();
-    await recover();
-    const [again] = await markers();
-    expect(again.attempts).toBe(2);
-    expect(again[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
-      before + 2 * NOTIFICATION_RETRY_BASE_SECONDS,
-    );
-    busDown = false;
-    await makeMarkersDue();
-    await recover();
-    expect(await replyOf(space.users.owner)).toMatchObject({
-      target: { messageId: 'dm-still-failing' },
-    });
     expect(await markers()).toEqual([]);
   });
 
@@ -1349,7 +1366,7 @@ describe('records of a message that is redacted', () => {
     expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
   });
 
-  it('answers the redaction when the bus does not take the requests, and takes the text out by the recovery pass', async () => {
+  it('answers the redaction when the bus does not take the requests, keeps trying while the bus fails, and takes the text out by the recovery pass', async () => {
     const space = await seedSpace();
     const { member, viewer } = space.users;
     const discussionId = await openThread(space);
@@ -1361,8 +1378,9 @@ describe('records of a message that is redacted', () => {
     expect(response.statusCode).toBe(200);
     expect(json(response).redacted).toBe(true);
     expect((await replyOf(viewer)).display.excerpt).toBe(SECRET);
+    // The requests of a redaction are not given up.
     expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toMatchObject([
-      { operation: 'publish', rejected: false, messageId: 'dm-redacted-failing' },
+      { operation: 'publish', rejected: false, dropped: false, messageId: 'dm-redacted-failing' },
     ]);
     expect(everyLogLine()).not.toContain(SECRET);
     // The marker is due as the marker of a post is: the pass does not wait
@@ -1372,11 +1390,29 @@ describe('records of a message that is redacted', () => {
       first.markedAt + NOTIFICATION_MARKER_DELAY_SECONDS,
     );
 
-    // The bus still fails at the first pass: the marker is kept.
+    // The bus still fails at the first pass: the marker is kept, and is due
+    // again after the first delay.
     await makeMarkersDue();
+    const before = Math.floor(Date.now() / 1000);
     expect(await recover()).toEqual({ ok: true });
     expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
-    expect((await markers())[0].attempts).toBe(1);
+    const [failed] = await markers();
+    expect(failed.attempts).toBe(1);
+    expect(failed[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
+      before + NOTIFICATION_RETRY_BASE_SECONDS,
+    );
+    expect(failed[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeLessThanOrEqual(
+      before + NOTIFICATION_RETRY_BASE_SECONDS + 5,
+    );
+
+    // The second failure waits twice as long; then the bus is back.
+    await makeMarkersDue();
+    await recover();
+    const [again] = await markers();
+    expect(again.attempts).toBe(2);
+    expect(again[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
+      before + 2 * NOTIFICATION_RETRY_BASE_SECONDS,
+    );
 
     busDown = false;
     await makeMarkersDue();
@@ -1454,27 +1490,25 @@ describe('records of a Quorum answer', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('fills the records of a completed answer after a failed pass', async () => {
+  it('gives up the records of a completed answer when the bus does not take them in the recovery pass', async () => {
     const space = await seedSpace();
     const discussionId = await openThread(space);
-    const placeholder = await startAnswer(space, discussionId, 'assist-request-recovered');
-    await completeAnswer(space, discussionId, placeholder, 'Recovered answer');
+    const placeholder = await startAnswer(space, discussionId, 'assist-request-given-up');
+    await completeAnswer(space, discussionId, placeholder, 'An answer nobody is told about');
     busDown = true;
-    await makeMarkersDue();
-    await recover();
-    for (const userId of Object.values(space.users)) expect(await recordsOf(userId)).toEqual([]);
-    expect(await markers()).toMatchObject([{ attempts: 1 }]);
-
-    busDown = false;
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
 
-    for (const userId of Object.values(space.users)) {
-      expect(await replyOf(userId)).toMatchObject({
-        display: { authorName: 'Quorum', excerpt: 'Recovered answer' },
-      });
-    }
+    // The pass publishes once as well: the marker is cleared, not made due again.
+    expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 1, rearmed: 0 });
+    expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toMatchObject([
+      { operation: 'publish', messageId: placeholder.id, dropped: true },
+    ]);
     expect(await markers()).toEqual([]);
+
+    busDown = false;
+    expect(await recover()).toEqual({ ok: true });
+    for (const userId of Object.values(space.users)) expect(await recordsOf(userId)).toEqual([]);
   });
 
   // A runtime from before the completion time was stored leaves the answer
@@ -1510,13 +1544,16 @@ describe('records of a Quorum answer', () => {
         'An answer to redact',
       );
       await afterCompletion?.(discussionId, placeholder);
-      // The bus takes the requests of the first pass, and the pass does not
-      // learn of it: the records are written and the marker stays.
-      busAnswerLost = true;
+      // The first pass publishes the requests and ends before it clears the
+      // marker: the records are written and the marker stays.
       await makeMarkersDue();
       await recover();
-      expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
-      busAnswerLost = false;
+      expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 1, rearmed: 0 });
+      await notifications.markPendingNotification(
+        scopes.intentScope(space.intentId, space.projectId),
+        discussionId,
+        placeholder.id,
+      );
 
       // A member reads the answer and replies; the owner reads that reply.
       await markRead(await replyOf(member));
@@ -1610,13 +1647,14 @@ describe('records of a Quorum answer', () => {
     });
 
     // Order 2: the records of the answer first, then those of the member
-    // message, which the bus had not taken.
+    // message, whose request ended before it published.
     const second = await seedSpace();
     const secondThread = await openThread(second);
     const secondAnswer = await startAnswer(second, secondThread, 'assist-request-order-two');
-    busDown = true;
-    await post(second, secondThread, { id: 'dm-written-late', content: 'Meanwhile' });
-    busDown = false;
+    await leavePostUnpublished(second, secondThread, {
+      id: 'dm-written-late',
+      content: 'Meanwhile',
+    });
     await completeAnswer(second, secondThread, secondAnswer, 'Answer after the message');
     const [answerMarker, messageMarker] = (await markers()).toSorted(
       (a, b) => a.markedAt - b.markedAt || (a.messageId === secondAnswer.id ? -1 : 1),

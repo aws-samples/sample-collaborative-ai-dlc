@@ -1321,6 +1321,14 @@ request without recipients is no message. When the bus does not take a
 message, the call fails with a `NotificationPublishError` that holds the number
 of messages that were not taken. Publishing the same requests again is safe.
 
+A publish has a deadline of 3 seconds (`NOTIFICATION_PUBLISH_TIMEOUT_MS`) for
+all of its sends and every attempt of the client. A producer publishes within
+a request of its own, and a bus that takes a request and does not answer must
+not hold it. At the deadline the publisher aborts the send that is running,
+starts no other, and fails with a `NotificationPublishError` whose cause is a
+`TimeoutError`. The request timeout of the EventBridge client is no such
+limit: it logs a warning and leaves the request open.
+
 **Writer.** For each message, the writer:
 
 1. checks the version of the message and that the type is registered;
@@ -1457,10 +1465,10 @@ The bus does not keep the order of its events, and a request that was
 published before the redaction, with the text, can still be on its way to the
 writer. The marker therefore stays until the replacements were published once
 more, at least 20 minutes after the redaction: a request is written or given up
-within 16 minutes (see [Notification ingestion](#notification-ingestion)). When
-the bus did not take the replacements of the redact request, the recovery pass
-publishes them as it publishes the requests of a message, and once more after
-the 20 minutes. A request from before the redaction that was given up and is
+within 16 minutes (see [Notification ingestion](#notification-ingestion)). The
+replacements are not given up: when the bus did not take them, the marker stays
+and the recovery pass publishes them, again while the bus fails, and once more
+after the 20 minutes. A request from before the redaction that was given up and is
 handled after the last replacement, as an event of the dead-letter queue that
 the function is invoked with, is older than 16 minutes by then: the writer
 stores it without the excerpt.
@@ -1478,19 +1486,27 @@ discussion locks table (`lockId = notify:<discussionId>:<messageId>`, no
 expiry). When the marker cannot be written, the post fails and no message is
 saved. After the message is saved and broadcast, the same request publishes the
 notification requests and deletes the marker. The post answers as before
-whatever happens to the requests. The marker guarantees that the requests of a
-saved message reach the bus; from there on the bus and the function try them,
-and the dead-letter queue holds what they give up.
+whatever happens to the requests.
 
-A marker that is still there (the request crashed, the bus did not take a
-message) is settled by the recovery pass. EventBridge invokes the discussions
+Publishing the requests of a message is best effort and is tried once. A bus
+that does not answer holds the post for the deadline of the publish (see
+[Notification ingestion](#notification-ingestion)) and no longer. Requests the
+bus did not take, or did not answer for by the deadline, are given up: the
+failure is logged, the marker is deleted all the same, and the recipients get
+no notification for that message. What the bus took is tried by the bus and
+the function from there on, and the dead-letter queue holds what they give up.
+
+A marker that is still there is settled by the recovery pass: the request
+ended before it published (a crash, the timeout of the function), or it could
+not read the message or the members. EventBridge invokes the discussions
 function every minute with `{ "source": "discussion-notification-recovery" }`.
 The pass queries the index `pending-notifications` of the locks table
 (`pendingNotification`, `dueAt`) for the markers that are due, reads each
-message and the members again, publishes the requests and deletes the marker. A
-marker is due 120 seconds after it was put. After a pass that could not finish
-it, it is due again after 30 seconds, doubling up to 15 minutes. Publishing the
-requests again is safe.
+message and the members again, publishes the requests and deletes the marker.
+It publishes once as well: requests the bus does not take are given up, and
+the marker is deleted. A marker is due 120 seconds after it was put. After a
+pass that could not read the message, it is due again after 30 seconds,
+doubling up to 15 minutes. Publishing the requests again is safe.
 
 A Quorum answer is completed outside the discussions service, so its requests
 are always published by the recovery pass: at the first pass after the answer
@@ -1506,7 +1522,10 @@ marker and get no notification.
 with the counts `due`, `cleared` and `rearmed`. An alarm reports 15 minutes
 without a completed pass. A publish that failed logs
 `DiscussionNotificationPublishFailed` and a failed pass
-`DiscussionNotificationRecoveryFailed`. A request the checks reject is logged
+`DiscussionNotificationRecoveryFailed`. The entry of a failed publish names the
+message and says with `dropped` what follows: `true` when the requests are
+given up, as those of a message are, and `false` when a later pass publishes
+them again, as it does for a redaction. A request the checks reject is logged
 the same way with `rejected: true`, and its marker is deleted: publishing it
 again would fail again. No log line of the service holds message text, an
 excerpt or a name. Without `NOTIFICATION_REQUEST_BUS` the service puts no

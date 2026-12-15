@@ -8,6 +8,10 @@
 // reject fails here, where its producer can see it. Delivery is at least once:
 // a message can arrive twice, and the writer stores each record once.
 //
+// A publish has a deadline. A producer publishes within a request of its own
+// (a post, a redaction), and a bus that does not answer must not hold that
+// request: at the deadline the send is aborted and the publish fails.
+//
 // This is a library and writes no log line. Its errors hold no value of a
 // request.
 import { PutEventsCommand } from '@aws-sdk/client-eventbridge';
@@ -29,6 +33,11 @@ export const NOTIFICATION_REQUEST_DETAIL_TYPE = 'notification.requested';
 // of the service.
 const BATCH_MAX_MESSAGES = 10;
 const BATCH_MAX_BYTES = 200_000;
+
+// The time one publish may take, with every send and every attempt of the
+// client. The request timeout of the client is no such limit: unless the
+// client is told to throw, it only logs a warning when the time is over.
+export const NOTIFICATION_PUBLISH_TIMEOUT_MS = 3000;
 
 // `failed` is the number of messages the bus did not take; a later publish
 // of the same requests is safe.
@@ -74,14 +83,29 @@ const batchesOf = (details) => {
   return batches;
 };
 
+// Settles as `promise` does, or rejects with the reason of `signal` once it
+// aborts, whatever the client does with the signal.
+const untilAborted = (promise, signal) => {
+  let onAbort;
+  const aborted = new Promise((_resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([promise, aborted]).finally(() =>
+    signal.removeEventListener('abort', onAbort),
+  );
+};
+
 // `eventBridge` is an EventBridge client and `busName` the event bus of the
 // platform. `types` is the registry the requests are checked against; the
-// registered types unless a test supplies its own.
+// registered types unless a test supplies its own. `timeoutMs` is the
+// deadline of one publish.
 export const createNotificationPublisher = (options = {}) => {
   const {
     eventBridge,
     busName = process.env.NOTIFICATION_REQUEST_BUS,
     types = notificationTypes,
+    timeoutMs = NOTIFICATION_PUBLISH_TIMEOUT_MS,
   } = options;
   if (!eventBridge) throw notificationValidationError('eventBridge', 'required');
   if (!busName) throw notificationValidationError('busName', 'required');
@@ -89,24 +113,32 @@ export const createNotificationPublisher = (options = {}) => {
   // Publishes the requests and resolves to `{ messages }`, the number of
   // messages the bus took. Throws a validation error, and sends nothing,
   // when one request is not valid. Throws a NotificationPublishError when the
-  // bus did not take every message; some may have been taken.
+  // bus did not take every message; some may have been taken. That includes
+  // the deadline: the send that is running then is aborted, with a
+  // `TimeoutError` as the cause, and the sends after it are not started.
   const publish = async (requests) => {
     const details = requests
       .flatMap((request) => buildNotificationMessages(request, { types }))
       .map(detailOf);
+    const signal = AbortSignal.timeout(timeoutMs);
     let failed = 0;
     let cause;
     for (const batch of batchesOf(details)) {
       try {
-        const { FailedEntryCount = 0 } = await eventBridge.send(
-          new PutEventsCommand({
-            Entries: batch.map((Detail) => ({
-              EventBusName: busName,
-              Source: NOTIFICATION_REQUEST_SOURCE,
-              DetailType: NOTIFICATION_REQUEST_DETAIL_TYPE,
-              Detail,
-            })),
-          }),
+        signal.throwIfAborted();
+        const { FailedEntryCount = 0 } = await untilAborted(
+          eventBridge.send(
+            new PutEventsCommand({
+              Entries: batch.map((Detail) => ({
+                EventBusName: busName,
+                Source: NOTIFICATION_REQUEST_SOURCE,
+                DetailType: NOTIFICATION_REQUEST_DETAIL_TYPE,
+                Detail,
+              })),
+            }),
+            { abortSignal: signal },
+          ),
+          signal,
         );
         failed += FailedEntryCount;
       } catch (error) {
