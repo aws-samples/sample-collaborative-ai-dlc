@@ -4156,10 +4156,18 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const checkout = readlinkSync(currentLink);
   assert.match(checkout, /releases\/v2\.2\.0$/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
+  // An install times the administrator and frontend steps too, so its
+  // Duration line covers the whole deployment.
   assert.deepEqual(installed.stdout.match(/^Phase \w+ took/gm), [
     'Phase plan took',
     'Phase apply took',
+    'Phase administrator took',
+    'Phase frontend took',
   ]);
+  assert.match(
+    installed.stdout,
+    /^  Phase times: +plan \d+s, apply \d+s, administrator \d+s, frontend \d+s$/m,
+  );
 
   appendFileSync(
     join(env.XDG_CONFIG_HOME, 'collaborative-ai-dlc/terraform/environments/dev.tfvars'),
@@ -4169,6 +4177,8 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const unchanged = run('bash', [installer, 'update'], { env });
   assert.equal(unchanged.status, 0, unchanged.stderr);
   assert.match(unchanged.stdout, /Already on AI-DLC v2\.2\.0\. .*update --reapply/);
+  // An update that does not run lists no phases and numbers none.
+  assert.doesNotMatch(unchanged.stdout, /^(Steps: |\[\d\/\d\] )/m);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
 
   const reapplied = run('bash', [installer, 'update', '--reapply'], { env });

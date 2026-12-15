@@ -1228,11 +1228,17 @@ print_phase_header() {
 # Call it as a plain statement: inside `if`, `||` or `&&`, bash ignores errexit
 # in the phase, which would then run past a failure and still print its time.
 timed_phase() {
-    local name="$1" start="$SECONDS" elapsed
+    local name="$1" start="$SECONDS"
     shift
     print_phase_header "$name"
     "$@"
-    elapsed=$((SECONDS - start))
+    report_phase_time "$name" "$start"
+}
+
+# report_phase_time NAME START: prints the phase's time and adds it to the
+# summary's total.
+report_phase_time() {
+    local name="$1" elapsed=$((SECONDS - $2))
     PHASE_SECONDS=$((${PHASE_SECONDS:-0} + elapsed))
     PHASE_TIMES+=("$name $(short_duration "$elapsed")")
     printf 'Phase %s took %dm%02ds.\n' "$name" $((elapsed / 60)) $((elapsed % 60))
@@ -1588,8 +1594,10 @@ install_command() {
         if [[ "${VERSION%%.*}" -ge 2 ]]; then deploy_v2 "$checkout" "$plan"; else deploy_v1 "$checkout" "$plan"; fi
         role="owner"
         [[ "${VERSION%%.*}" -ge 2 ]] && role="platform-admin"
-        [[ "$AUTH_MODE" == "sso-only" ]] || configure_administrator "$checkout" "$role" 1
-        deploy_frontend "$checkout"
+        if [[ "$AUTH_MODE" != "sso-only" ]]; then
+            timed_phase administrator configure_administrator "$checkout" "$role" 1
+        fi
+        timed_phase frontend deploy_frontend "$checkout"
     fi
     write_config
     switch_current "$checkout"
@@ -1633,8 +1641,9 @@ adopt_command() {
     echo "Adopted v1 deployment as managed AI-DLC v$VERSION."
 }
 
-# The phases of a v2 update, known before the checkout. A v1 release, the
-# frozen path, deploys in one untimed step, so its update numbers nothing.
+# The phases of a v2 update, printed once the checkout has shown that the
+# update runs. A v1 release, the frozen path, deploys in one untimed step,
+# so its update numbers nothing.
 announce_update_phases() {
     [[ "$VERSION" != 1.* ]] || return 0
     if [[ "$AUTH_MODE" == "sso-only" ]]; then
@@ -1655,11 +1664,12 @@ update_command() {
     [[ -n "$old_checkout" ]] || { echo "No managed installation. Run install or adopt first." >&2; exit 1; }
     old_version="$(current_version)"
     old_commit="$(git -C "$old_checkout" rev-parse HEAD)"
-    announce_update_phases
-    timed_phase checkout select_checkout
+    # The checkout tells whether the update runs at all (already on the
+    # target, a downgrade, a v1 release), so the phase list and the header of
+    # this first phase are printed after it.
+    local checkout_started="$SECONDS"
+    select_checkout
     checkout="$TARGET_CHECKOUT"
-    # A branch can still hold a v1 release, whose frozen path has other phases.
-    [[ "${VERSION%%.*}" -ge 2 ]] || PHASES=()
     [[ "$REFRESH_OS_PACKAGES" == 1 ]] && require_os_packages_epoch_support "$checkout"
     cmp="$(version_cmp "$VERSION" "$old_version")"
     if [[ "$cmp" -lt 0 && "$ALLOW_DOWNGRADE" != 1 ]]; then
@@ -1683,6 +1693,9 @@ update_command() {
             exit 0
         fi
     fi
+    announce_update_phases
+    print_phase_header checkout
+    report_phase_time checkout "$checkout_started"
     validate_sso_config "$checkout"
     if [[ "$AUTH_MODE" != "sso-only" ]]; then
         prompt_admin
