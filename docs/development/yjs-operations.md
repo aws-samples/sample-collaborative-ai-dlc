@@ -53,8 +53,8 @@ Owners and Members can edit; Viewers can read. The projects Lambda checks access
 when a document opens. For each sync or save message, the worker reads current
 membership directly from DynamoDB and applies the shared Cedar policy
 (`lambda/shared/policies/space.cedar`) locally.
-Membership is not cached. Disabling `DOC_TOKEN_ENFORCE` does not bypass identity
-or membership checks.
+Membership is not cached. Every connection needs a valid scope token bound to the
+signed-in user; a missing, expired or mismatched token is rejected (403).
 
 Temporary permission lookup failures cause a retryable disconnect (1013).
 The browser keeps its last known permissions and unsent edits during network
