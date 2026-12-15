@@ -3,9 +3,10 @@
 // stored. It is a library and writes no log line. The Notification Settings
 // service serves it to the application (lambda/notification-settings), the
 // writer of the notification store takes the retention period and the people
-// who have a type enabled from it (lambda/shared/notification-ingest.js), and
-// the deletion of a user removes that person's item
-// (lambda/shared/user-deletion.js).
+// who have a type enabled from it (lambda/shared/notification-ingest.js), the
+// delivery of a new record takes the channels of its recipient from it
+// (lambda/notification-delivery), and the deletion of a user removes that
+// person's item (lambda/shared/user-deletion.js).
 //
 // Two kinds of item, both with the sort key `settings`:
 //   platform        the retention period of the notification store, and the
@@ -22,7 +23,7 @@
 //
 // What is in force where nothing is stored:
 //   retention period  NOTIFICATION_RETENTION_DEFAULT_DAYS
-//   channel           not configured
+//   channel           the state its definition says (`defaultState`)
 //   type              enabled as its definition says (`defaultEnabled`)
 //   channels of a type  the configured channels whose definition says
 //                     `defaultSelected`
@@ -141,8 +142,10 @@ const retentionOf = (platform) =>
     ? platform.retentionDays
     : NOTIFICATION_RETENTION_DEFAULT_DAYS;
 
-const stateOf = (stored) =>
-  stored?.state === CONFIGURED || stored?.state === ERROR ? stored.state : NOT_CONFIGURED;
+// The state the platform stored for a channel, or the state the channel has
+// without one. A stored state the code does not know counts as not stored.
+const stateOf = (stored, channel) =>
+  [CONFIGURED, ERROR, NOT_CONFIGURED].includes(stored?.state) ? stored.state : channel.defaultState;
 
 // `types` and `channels` are the registries the settings are about; the
 // registered ones unless a test supplies its own.
@@ -208,11 +211,11 @@ export const createNotificationSettings = (options = {}) => {
   const channelViews = (platform, personal = false) =>
     channels.list
       .filter((channel) => !personal || channel.personalDelivery)
-      .map(({ id, label, description }) => ({
-        id,
-        label,
-        description,
-        state: stateOf(platform?.channels?.[id]),
+      .map((channel) => ({
+        id: channel.id,
+        label: channel.label,
+        description: channel.description,
+        state: stateOf(platform?.channels?.[channel.id], channel),
       }));
 
   const configuredIn = (views) =>

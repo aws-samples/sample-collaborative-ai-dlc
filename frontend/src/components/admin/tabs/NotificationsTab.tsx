@@ -1,7 +1,7 @@
 // Platform Admin → Notifications: how long a notification is kept, and the
 // state of the delivery channels the platform has registered
-// (lambda/shared/notification-registry.js). Each channel brings its own
-// setup with it.
+// (lambda/shared/notification-registry.js). The in-app channel needs no
+// set-up; a channel that does brings its own setup with it.
 //
 // The card shows the shared read and never puts the answer of a save into the
 // cache itself (services/notificationSettings.ts refreshes the read).
@@ -152,7 +152,7 @@ function ChannelsCard({ channels }: { channels: NotificationChannel[] }) {
     <SettingsCard
       icon={<Send />}
       title="Delivery channels"
-      description="Where a notification can reach a person outside the inbox. A person can choose a channel once it is configured."
+      description="Where a notification reaches a person besides the inbox. A person can choose a channel once it is configured."
     >
       <ul className="divide-y rounded-lg border">
         {channels.map((channel) => (

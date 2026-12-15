@@ -96,6 +96,7 @@ module "dynamodb_kms_runtime_access" {
     neptune_tasks          = aws_iam_role.neptune_tasks.name
     neptune_reader         = aws_iam_role.neptune_reader.name
     membership_migration   = aws_iam_role.membership_migration.name
+    notification_delivery  = aws_iam_role.notification_delivery.name
     notification_ingest    = aws_iam_role.notification_ingest.name
     notification_settings  = aws_iam_role.notification_settings.name
     notifications          = aws_iam_role.notifications.name

@@ -120,7 +120,7 @@ Settings of the [notifications](notifications.md) every person finds behind the 
 
 - **Retention** — how many days a notification is kept before it expires: a whole number from 7 to 90, and 30 until it is changed. A new period applies to the notifications written after it, within a few minutes; a notification that already exists keeps the expiry it was written with. Each change is logged with the administrator who made it.
 - **Slack** — configure the app's Client ID and Client Secret, then select **Add to Slack** to connect a workspace. Saving app credentials alone does not connect the workspace. The card shows **Configured**, **Needs attention** or **Not configured**. **Check connection** verifies the saved token without sending a message. **Rotate** replaces app credentials; **Reconnect** repeats Slack authorization; **Disconnect** stops using the connection while keeping app credentials and notification choices. See [Slack setup](../getting-started/setup.md#configure-slack-notifications).
-- **Delivery channels** — other registered notification providers appear here. Personal choices only include providers with implemented personal delivery. Connecting Slack does not yet add a personal Slack option or send space notifications.
+- **Delivery channels** — the channels the platform can deliver a notification on besides the bell, each with its state: **Configured**, **Needs attention** or **Not configured**. People can select a channel in their account settings only while it is configured and delivers to a person. **In-app**, the toasts in the open application, needs no set-up and is always **Configured**. Connecting Slack does not yet add a personal Slack option or send space notifications.
 
 ## Related operator surfaces
 

@@ -6,6 +6,7 @@ import {
   DISCUSSION_REPLY_TYPE,
   createNotificationChannelRegistry,
   createNotificationTypeRegistry,
+  IN_APP_CHANNEL,
   notificationChannels,
   notificationTypes,
 } from '../notification-registry.js';
@@ -128,22 +129,39 @@ describe('notification channels', () => {
     ...fields,
   });
 
-  it('registers Slack for platform setup without enabling personal delivery', () => {
+  it('has the in-app channel registered: configured without a set-up, and selected by default', () => {
     expect(notificationChannels.list).toEqual([
+      {
+        id: 'in-app',
+        label: 'In-app',
+        description: 'A message that appears in the application while you have it open.',
+        defaultSelected: true,
+        defaultState: 'configured',
+        personalDelivery: true,
+      },
       expect.objectContaining({ id: 'slack', personalDelivery: false, defaultSelected: false }),
     ]);
+    expect(notificationChannels.get(IN_APP_CHANNEL)).toBe(notificationChannels.list[0]);
     expect(notificationChannels.get('push')).toBeUndefined();
   });
 
-  it('registers a channel, which no person is reached on unless its definition says so', () => {
+  it('registers a channel, which needs a set-up and reaches no person unless its definition says so', () => {
     const registry = createNotificationChannelRegistry([
       channel(),
       channel({ id: 'slack', label: 'Slack', defaultSelected: true }),
+      channel({ id: 'banner', label: 'Banner', defaultState: 'configured' }),
     ]);
 
-    expect(registry.list.map(({ id, defaultSelected }) => [id, defaultSelected])).toEqual([
-      ['push', false],
-      ['slack', true],
+    expect(
+      registry.list.map(({ id, defaultSelected, defaultState }) => [
+        id,
+        defaultSelected,
+        defaultState,
+      ]),
+    ).toEqual([
+      ['push', false, 'not_configured'],
+      ['slack', true, 'not_configured'],
+      ['banner', false, 'configured'],
     ]);
     expect(registry.get('slack').label).toBe('Slack');
   });
@@ -152,6 +170,7 @@ describe('notification channels', () => {
     ['an ID the notification store does not accept', { id: 'Browser Push' }],
     ['no label', { label: '' }],
     ['a field that is not known', { state: 'configured' }],
+    ['a default state that is not a channel state', { defaultState: 'ready' }],
   ])('refuses a channel with %s', (_reason, fields) => {
     expect(() => createNotificationChannelRegistry([channel(fields)])).toThrow(TypeError);
   });

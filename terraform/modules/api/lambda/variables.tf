@@ -372,8 +372,13 @@ variable "notification_store_table_arn" {
   type        = string
 }
 
+variable "notification_store_stream_arn" {
+  description = "ARN of the stream of the notification store table: the notification-delivery Lambda reads every new record from it"
+  type        = string
+}
+
 variable "notification_settings_table_name" {
-  description = "DynamoDB table name of the notification settings: the notification-settings Lambda serves them, the notification-ingest Lambda reads the retention period and who switched a type off, and the two user deletion paths remove the settings of a deleted person"
+  description = "DynamoDB table name of the notification settings: the notification-settings Lambda serves them, the notification-ingest Lambda reads the retention period and who switched a type off, the notification-delivery Lambda reads the channels of a recipient, and the two user deletion paths remove the settings of a deleted person"
   type        = string
 }
 

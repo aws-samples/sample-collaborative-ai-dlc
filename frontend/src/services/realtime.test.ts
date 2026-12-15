@@ -109,6 +109,45 @@ describe('RealtimeService', () => {
     expect(MockWebSocket.instances[1].url).toContain('documentId=intent%3Aintent-1');
   });
 
+  it('keeps the personal channel on a socket of its own while the page socket changes channel', async () => {
+    const page = new RealtimeService(false);
+    const personal = new RealtimeService(false);
+    const user = { userId: 'user-1' };
+    const onPage = vi.fn();
+    const onPersonal = vi.fn();
+    page.on('notification', onPage);
+    personal.on('notification', onPersonal);
+
+    const personalLease = personal.acquireConnection('user:user-1', user);
+    const pageLease = page.acquireConnection('intent:intent-1', {
+      intentId: 'intent-1',
+      projectId: 'project-1',
+    });
+    await flushPromises();
+    const [personalSocket, pageSocket] = MockWebSocket.instances;
+    personalSocket.open();
+    pageSocket.open();
+    await Promise.all([personalLease.ready, pageLease.ready]);
+
+    expect(mocks.getRealtimeToken).toHaveBeenCalledWith(user);
+    expect(personalSocket.url).toContain('documentId=user%3Auser-1');
+
+    // The page is left: its socket closes, the personal one stays open.
+    pageLease.release();
+    expect(pageSocket.readyState).toBe(MockWebSocket.CLOSED);
+    expect(personalSocket.readyState).toBe(MockWebSocket.OPEN);
+    expect(personal.getStatus()).toBe('connected');
+
+    personalSocket.onmessage?.({
+      data: JSON.stringify({ action: 'notification', notification: { notificationId: 'n1' } }),
+    });
+    expect(onPersonal).toHaveBeenCalledTimes(1);
+    expect(onPage).not.toHaveBeenCalled();
+
+    personalLease.release();
+    expect(personalSocket.readyState).toBe(MockWebSocket.CLOSED);
+  });
+
   it('notifies when Cognito reports definitive session expiry', async () => {
     mocks.resolveSession.mockResolvedValue({ session: null, expired: true });
     const service = new RealtimeService(false);

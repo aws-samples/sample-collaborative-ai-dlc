@@ -67,7 +67,7 @@ flowchart TB
 
 ### Components
 
-**Browser.** A React 19 single-page application built with Vite. It uses AWS Amplify for direct Cognito SRP login and, when enabled, Cognito-hosted OIDC/SAML federation. It calls the REST API with the resulting Cognito JWT as a Bearer token and opens two distinct WebSocket connections: one to the application WebSocket API for agent progress and notifications, and one to the Yjs collaboration server for real-time spec editing. How the application caches, prefetches, and polls REST data is described in [Frontend data layer](frontend-data-layer.md).
+**Browser.** A React 19 single-page application built with Vite. It uses AWS Amplify for direct Cognito SRP login and, when enabled, Cognito-hosted OIDC/SAML federation. It calls the REST API with the resulting Cognito JWT as a Bearer token and opens WebSocket connections to two distinct fabrics: the application WebSocket API, with one connection for the notifications of the signed-in person on every page and one for the agent progress of the intent that is open, and the Yjs collaboration server for real-time spec editing. How the application caches, prefetches, and polls REST data is described in [Frontend data layer](frontend-data-layer.md).
 
 **CloudFront.** A single distribution multiplexes all client traffic over one domain. The default behavior serves the SPA from a private S3 bucket via Origin Access Control. `/api/*` routes to the REST API Gateway. `/ws` routes to the WebSocket API Gateway. `/yjs/*` routes through a CloudFront VPC Origin to an internal ALB sitting in front of the Yjs collaboration server. Routing through one distribution lets every backend share a single domain and a single TLS certificate, and keeps the SPA's API and WebSocket calls same-origin.
 
@@ -79,7 +79,7 @@ Whichever hostname is canonical becomes the single source for the OAuth redirect
 
 **API Gateway REST.** Fronts the platform's CRUD and orchestration endpoints. Resources mirror the graph model: spaces (`/projects`), intents, workflows, sprints, requirements, user stories, tasks, code files, reviews, questions, timeline events, plus integration endpoints for GitHub OAuth, trackers, and the agent control plane. CORS headers are injected on gateway-level 4xx/5xx responses so the SPA always sees them.
 
-**API Gateway WebSocket.** A separate API for application-level real-time messages — agent progress, notifications, presence pings. Routes are `$connect` (custom Cognito JWT authorizer Lambda), `$disconnect`, `$default`, `sync`, and `notification`. Connection state lives in a DynamoDB table indexed by user ID and document ID; server-to-client pushes use `execute-api:ManageConnections`.
+**API Gateway WebSocket.** A separate API for application-level real-time messages — agent progress, notifications, presence pings. Routes are `$connect` (custom Cognito JWT authorizer Lambda), `$disconnect`, `$default`, `sync`, and `notification`. A connection joins one channel: the channel of an intent (`intent:<intentId>`) or the personal channel of the signed-in person (`user:<userId>`), which carries their [notifications](data-model.md#notification-delivery). Connection state lives in a DynamoDB table indexed by user ID and document ID; server-to-client pushes use `execute-api:ManageConnections`.
 
 **Yjs server.** A long-running Node container on ECS Fargate that handles real-time collaborative editing of specs. It is a separate fabric from the application WebSocket API, for reasons explained below.
 

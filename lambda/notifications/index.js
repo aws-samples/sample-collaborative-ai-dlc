@@ -37,7 +37,7 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
-import { notificationTypes } from '../shared/notification-registry.js';
+import { notificationEntryOf } from '../shared/notification-entry.js';
 import { createNotificationStore } from '../shared/notification-store.js';
 import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
@@ -63,21 +63,6 @@ const defaultStore = () => {
   return sharedStore;
 };
 
-// What a client receives of a stored record: its type, its space, its times,
-// the occurrence it shows, which a mark-read request hands back, and what the
-// type shows for it. The recipient key, the IDs and the stored text the type
-// works from, the delivery outcomes, the record version and the expiry stay in
-// the store.
-const toEntry = (record) => ({
-  notificationId: record.notificationId,
-  eventType: record.eventType,
-  projectId: record.projectId,
-  occurrenceId: record.occurrenceId,
-  createdAt: record.createdAt,
-  readAt: record.readAt,
-  ...notificationTypes.describe(record),
-});
-
 // A query parameter is text. Only digits are a whole number: the store checks
 // the range.
 const pageSizeOf = (value) => {
@@ -93,7 +78,13 @@ const list = async (store, recipientKey, event) => {
     pageSize: pageSizeOf(pageSize),
     cursor,
   });
-  return [200, { notifications: page.notifications.map(toEntry), cursor: page.cursor }];
+  return [
+    200,
+    {
+      notifications: page.notifications.map((record) => notificationEntryOf(record)),
+      cursor: page.cursor,
+    },
+  ];
 };
 
 // The occurrence a mark-read request names in its body, or `undefined` for a
@@ -120,7 +111,9 @@ const markRead = async (store, recipientKey, notificationId, event) => {
     notificationId,
     occurrenceId: seenOccurrenceOf(event.body),
   });
-  return notification ? [200, toEntry(notification)] : [404, { error: 'Notification not found' }];
+  return notification
+    ? [200, notificationEntryOf(notification)]
+    : [404, { error: 'Notification not found' }];
 };
 
 // The operation of a request as [method, call], or `undefined` for a path that

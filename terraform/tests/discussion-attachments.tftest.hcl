@@ -42,6 +42,7 @@ variables {
   discussion_locks_table_arn               = "test"
   notification_store_table_name            = "test"
   notification_store_table_arn             = "arn:aws:dynamodb:us-east-1:123456789012:table/notification-store"
+  notification_store_stream_arn            = "arn:aws:dynamodb:us-east-1:123456789012:table/notification-store/stream/2026-12-13T00:00:00.000"
   notification_settings_table_name         = "test-notification-settings-name"
   notification_settings_table_arn          = "arn:aws:dynamodb:us-east-1:123456789012:table/notification-settings"
   discussion_read_state_table_name         = "test"
@@ -435,6 +436,104 @@ run "notification_writer_takes_requests_from_the_bus" {
       local.notification_ingest_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name
     )
     error_message = "The writer must know the notification store and the notification settings table."
+  }
+}
+
+run "notification_delivery_reads_the_stream_and_sends_in_app" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    connections_table_arn   = "arn:aws:dynamodb:us-east-1:123456789012:table/connections"
+    websocket_execution_arn = "arn:aws:execute-api:us-east-1:123456789012:ws123"
+  }
+  override_module {
+    target = module.notification_delivery_lambda
+    outputs = {
+      lambda_function_arn  = "arn:aws:lambda:us-east-1:123456789012:function:notification-delivery"
+      lambda_function_name = "notification-delivery"
+    }
+  }
+  plan_options {
+    target = [
+      aws_iam_role_policy.notification_delivery,
+      aws_lambda_event_source_mapping.notification_delivery,
+    ]
+  }
+  assert {
+    condition = join(",", sort(flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), "${var.notification_store_table_arn}/stream/*")
+    ]))) == "dynamodb:DescribeStream,dynamodb:GetRecords,dynamodb:GetShardIterator,dynamodb:ListStreams"
+    error_message = "The delivery function reads the stream of the notification store."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.notification_store_table_arn)
+    ])) == "dynamodb:GetItem"
+    error_message = "The delivery function reads a notification record before it sends it and must not change, delete or list one."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), var.notification_settings_table_arn)
+    ])) == "dynamodb:GetItem"
+    error_message = "The delivery function reads the channels of a recipient and must not change a setting."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if anytrue([for resource in flatten([statement.Resource]) : startswith(resource, var.connections_table_arn)])
+    ])) == "dynamodb:Query"
+    error_message = "The delivery function may only query the connections of a channel."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : alltrue([
+        for resource in flatten([statement.Resource]) : contains([
+          "${var.notification_store_table_arn}/stream/*",
+          var.notification_store_table_arn,
+          var.notification_settings_table_arn,
+          "${var.connections_table_arn}/index/DocumentIdIndex",
+          "${var.websocket_execution_arn}/*",
+        ], resource)
+      ])
+    ])
+    error_message = "The role of the delivery function must hold no permission outside the stream and the table of the notification store, the settings, the channel index of the connections and the WebSocket API."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), "${var.websocket_execution_arn}/*")
+    ])) == "execute-api:ManageConnections"
+    error_message = "The in-app channel sends a notification to the open applications of a person over the WebSocket API."
+  }
+  assert {
+    condition = (
+      aws_lambda_event_source_mapping.notification_delivery.event_source_arn == var.notification_store_stream_arn &&
+      aws_lambda_event_source_mapping.notification_delivery.function_name == "arn:aws:lambda:us-east-1:123456789012:function:notification-delivery" &&
+      aws_lambda_event_source_mapping.notification_delivery.starting_position == "LATEST" &&
+      join(",", aws_lambda_event_source_mapping.notification_delivery.function_response_types) == "ReportBatchItemFailures"
+    )
+    error_message = "The delivery function must run on the stream of the notification store, from the records written after it exists, and return only the failed records to it."
+  }
+  assert {
+    condition = (
+      aws_lambda_event_source_mapping.notification_delivery.maximum_retry_attempts >= 0 &&
+      aws_lambda_event_source_mapping.notification_delivery.maximum_retry_attempts <= 5 &&
+      aws_lambda_event_source_mapping.notification_delivery.maximum_record_age_in_seconds > 0 &&
+      aws_lambda_event_source_mapping.notification_delivery.maximum_record_age_in_seconds <= 900
+    )
+    error_message = "A record that keeps failing must be given up after a few attempts: without a limit it holds back every notification after it for a day."
+  }
+  assert {
+    condition = (
+      local.notification_delivery_environment.NOTIFICATION_STORE_TABLE == var.notification_store_table_name &&
+      local.notification_delivery_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name &&
+      local.notification_delivery_environment.CONNECTIONS_TABLE == var.connections_table_name &&
+      local.notification_delivery_environment.WEBSOCKET_ENDPOINT == var.websocket_api_endpoint_https
+    )
+    error_message = "The delivery function must know the notification store table, the notification settings table, the connections table and the WebSocket endpoint."
   }
 }
 
