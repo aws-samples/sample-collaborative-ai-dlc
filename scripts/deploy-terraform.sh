@@ -185,6 +185,11 @@ source "$SCRIPT_DIR/lib/terraform-outputs.sh"
 source "$SCRIPT_DIR/lib/terraform-filters.sh"
 # shellcheck source=lib/ui.sh
 source "$SCRIPT_DIR/lib/ui.sh"
+ui_color_decide
+# Terraform does not read NO_COLOR and colours its output even in a pipe, so
+# a log written through tee would carry its escape codes.
+TF_COLOR_ARGS=()
+[[ "$AIDLC_COLOR" == 1 ]] || TF_COLOR_ARGS=(-no-color)
 
 # Run on its own, the script numbers the phases of --phase in their headers.
 # Under the installer (AIDLC_MANAGED_INSTALL=1), which numbers its own phases,
@@ -491,7 +496,7 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
         TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)
     fi
     # -input=false: the filter would hold back a prompt, which has no line end.
-    terraform init -lockfile=readonly -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" -input=false |
+    terraform init ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -lockfile=readonly -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" -input=false |
         tf_summarize_init
     mask_deployed_outputs_in_ci
 
@@ -504,7 +509,7 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     # pipefail (set above) keeps Terraform's exit code for the pipeline. The
     # filter would hold back a prompt for a missing variable, which has no line
     # end, so Terraform fails instead of asking.
-    terraform plan -input=false "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE" |
+    terraform plan ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -input=false "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE" |
         tf_hide_plan_refresh
     inspect_plan "$PLAN_FILE"
     if [[ "$PHASE" == "plan" ]]; then
@@ -532,7 +537,7 @@ echo "Applying changes..."
 # changes, Terraform prints its own progress ("Still modifying..."), so the
 # heartbeat would only add lines.
 [[ "${PLAN_CHANGES_RESOURCES:-1}" == 1 ]] || ui_heartbeat_start "applying"
-terraform apply "$PLAN_FILE" | tf_hide_apply_outputs
+terraform apply ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} "$PLAN_FILE" | tf_hide_apply_outputs
 ui_heartbeat_stop
 # A managed install prints its own summary and has the status command; its
 # checkout path changes with every update, so the hint would mislead there.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -101,4 +102,55 @@ test('the ticker ends within a second when no trap runs, even with a long interv
   assert.equal(result.signal, 'SIGKILL');
   assert.equal(result.stderr, '');
   assert.ok(result.seconds < 2.5, `took ${result.seconds}s`);
+});
+
+// ui_color_decide in a pipe (spawnSync), with only the given variables set.
+const decided = (env) => {
+  const clean = { ...process.env };
+  for (const name of ['AIDLC_COLOR', 'FORCE_COLOR', 'CLICOLOR_FORCE', 'NO_COLOR', 'TERM']) {
+    delete clean[name];
+  }
+  delete clean.GITHUB_ACTIONS;
+  return spawnSync(
+    '/bin/bash',
+    ['-c', 'source "$LIB"\nui_color_decide\nprintf %s "$AIDLC_COLOR"'],
+    {
+      encoding: 'utf8',
+      env: { ...clean, LIB: lib, ...env },
+    },
+  ).stdout;
+};
+
+test('colour is off in a pipe and on in GitHub Actions, whose log shows it', () => {
+  assert.equal(decided({}), '0');
+  // bash sets TERM=dumb for itself when TERM is missing, as on a runner.
+  assert.equal(decided({ GITHUB_ACTIONS: 'true' }), '1');
+});
+
+test('FORCE_COLOR or CLICOLOR_FORCE turns colour on, NO_COLOR and TERM=dumb turn it off', () => {
+  assert.equal(decided({ FORCE_COLOR: '1' }), '1');
+  assert.equal(decided({ CLICOLOR_FORCE: '1' }), '1');
+  assert.equal(decided({ FORCE_COLOR: '1', NO_COLOR: '1' }), '0');
+  assert.equal(decided({ GITHUB_ACTIONS: 'true', TERM: 'dumb' }), '0');
+});
+
+test('a colour decision the parent exported is kept', () => {
+  // A child script whose stdout is a filter follows the outermost script.
+  assert.equal(decided({ AIDLC_COLOR: '1' }), '1');
+  assert.equal(decided({ AIDLC_COLOR: '0', FORCE_COLOR: '1' }), '0');
+});
+
+test('the scripts style text only with the basic codes', () => {
+  // Bold, dim, red, green, yellow and cyan read well on light and dark
+  // themes; blue, bright black, 256 colours and backgrounds do not.
+  const allowed = new Set(['1', '2', '31', '32', '33', '36', '1;31', '1;32', '1;33', '1;36']);
+  const sources = ['scripts/install.sh', 'scripts/deploy-terraform.sh', 'scripts/lib/ui.sh']
+    .map((file) => readFileSync(join(root, file), 'utf8'))
+    .join('\n');
+  const codes = [...sources.matchAll(/ui_style '?([0-9;]+)'? /g)].map((match) => match[1]);
+  assert.ok(codes.length > 3, codes.join(' '));
+  assert.deepEqual(
+    codes.filter((code) => !allowed.has(code)),
+    [],
+  );
 });

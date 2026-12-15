@@ -12,6 +12,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TF_DIR="$SCRIPT_DIR/../terraform"
 # shellcheck source=lib/terraform-filters.sh
 source "$SCRIPT_DIR/lib/terraform-filters.sh"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
+ui_color_decide
+# Terraform colours its output even in a pipe; see deploy-terraform.sh.
+TF_COLOR_ARGS=()
+[[ "$AIDLC_COLOR" == 1 ]] || TF_COLOR_ARGS=(-no-color)
 ENVIRONMENT="dev"
 ASSUME_YES="${AIDLC_YES:-0}"
 
@@ -75,7 +81,7 @@ if [[ "${AIDLC_MANAGED_INSTALL:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]
     TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)
 fi
 # -input=false: the filter would hold back a prompt, which has no line end.
-terraform -chdir="$TF_DIR" init -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" -input=false |
+terraform -chdir="$TF_DIR" init ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" -input=false |
     tf_summarize_init
 
 if ! EFFECTIVE_ENVIRONMENT_IS_PROD="$(
@@ -182,7 +188,7 @@ done
 if (( ${#EXISTING_PROTECTION_TARGETS[@]} > 0 )); then
     PREPARATION_PLAN="$TEMP_DIR/teardown-preparation.tfplan"
     PREPARATION_PLAN_JSON="$TEMP_DIR/teardown-preparation.tfplan.json"
-    terraform -chdir="$TF_DIR" plan \
+    terraform -chdir="$TF_DIR" plan ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} \
         -var-file="$TFVARS_FILE" \
         -var="deletion_protection=false" \
         "${EXISTING_PROTECTION_TARGETS[@]}" \
@@ -191,13 +197,13 @@ if (( ${#EXISTING_PROTECTION_TARGETS[@]} > 0 )); then
     node "$SCRIPT_DIR/inspect-terraform-plan.mjs" \
         "$PREPARATION_PLAN_JSON" \
         --deletion-protection-only
-    terraform -chdir="$TF_DIR" apply -auto-approve "$PREPARATION_PLAN"
+    terraform -chdir="$TF_DIR" apply ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -auto-approve "$PREPARATION_PLAN"
 else
     echo "No protected data stores remain in Terraform state; skipping protection updates."
 fi
 
 echo "Destroying AI-DLC environment: $ENVIRONMENT"
-terraform -chdir="$TF_DIR" destroy \
+terraform -chdir="$TF_DIR" destroy ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} \
     -var-file="$TFVARS_FILE" \
     -var="deletion_protection=false" \
     -auto-approve

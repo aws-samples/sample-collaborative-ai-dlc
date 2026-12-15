@@ -861,7 +861,10 @@ test('teardown covers every protected data store and cannot automate production'
     /terraform -chdir="\$TF_DIR" plan[\s\S]*?"\$\{EXISTING_PROTECTION_TARGETS\[@\]\}"/,
   );
   assert.match(destroy, /--deletion-protection-only/);
-  assert.match(destroy, /terraform -chdir="\$TF_DIR" apply -auto-approve "\$PREPARATION_PLAN"/);
+  assert.match(
+    destroy,
+    /terraform -chdir="\$TF_DIR" apply \$\{TF_COLOR_ARGS\[@\]\+"\$\{TF_COLOR_ARGS\[@\]\}"\} -auto-approve "\$PREPARATION_PLAN"/,
+  );
 
   const installer = read('scripts/install.sh');
   assert.match(installer, /destroy_command\(\)[\s\S]*?\[\[ "\$ENVIRONMENT" == "prod" \]\]/);

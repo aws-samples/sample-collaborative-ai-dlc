@@ -25,6 +25,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // The scripts mask deployment values when GITHUB_ACTIONS is true, which CI
 // sets for this process too; each test that wants the masks sets it itself.
 delete process.env.GITHUB_ACTIONS;
+// Colour is decided from these and from the terminal; the tests read plain text.
+for (const name of ['AIDLC_COLOR', 'FORCE_COLOR', 'CLICOLOR_FORCE', 'NO_COLOR', 'TERM']) {
+  delete process.env[name];
+}
 const installer = join(root, 'scripts/install.sh');
 const inspector = join(root, 'scripts/inspect-terraform-plan.mjs');
 const deployFrontend = join(root, 'scripts/deploy-frontend.sh');
@@ -534,7 +538,7 @@ test('deployment scripts enforce locked dependencies without install hooks', () 
   const frontendDeployment = readFileSync(deployFrontend, 'utf8');
 
   assert.match(terraformDeployment, /npm ci --ignore-scripts/);
-  assert.match(terraformDeployment, /terraform init -lockfile=readonly/);
+  assert.match(terraformDeployment, /terraform init \S* ?-lockfile=readonly/);
   assert.match(frontendDeployment, /npm ci --ignore-scripts/);
 });
 
@@ -546,7 +550,7 @@ test('the installer keeps the same copy of the scripts/lib/ui.sh functions it us
     const start = text.indexOf(`\n${name}() {\n`);
     return start < 0 ? `${name} is missing` : text.slice(start, text.indexOf('\n}\n', start) + 3);
   };
-  const copied = ['ui_phase'];
+  const copied = ['ui_color_decide', 'ui_style', 'ui_phase'];
   assert.deepEqual(
     copied.map((name) => definition(installScript, name)),
     copied.map((name) => definition(library, name)),
@@ -2166,14 +2170,17 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.match(readFileSync(join(backups, readdirSync(backups)[0]), 'utf8'), /"version":4/);
   const commands = readFileSync(terraformLog, 'utf8');
   // A standalone destroy in a developer's checkout keeps the test modules.
-  assert.match(commands, /init -reconfigure -backend-config=/);
+  // Its output is a pipe here, so Terraform runs without colour.
+  assert.match(commands, /init -no-color -reconfigure -backend-config=/);
+  assert.match(commands, /apply -no-color -auto-approve /);
+  assert.match(commands, /destroy -no-color /);
   assert.match(commands, /state pull/);
   assert.match(
     commands,
     /plan .*local-test\.tfvars -var=deletion_protection=false .*module\.neptune\.aws_neptune_cluster\.main .*module\.dynamodb\.aws_dynamodb_table\.yjs_documents .*module\.agentcore\.aws_dynamodb_table\.v2_executions -out=.*teardown-preparation\.tfplan/,
   );
   assert.match(commands, /show -json .*teardown-preparation\.tfplan/);
-  assert.match(commands, /apply -auto-approve .*teardown-preparation\.tfplan/);
+  assert.match(commands, /apply .*-auto-approve .*teardown-preparation\.tfplan/);
   assert.match(
     commands,
     /destroy .*local-test\.tfvars -var=deletion_protection=false -auto-approve/,
@@ -2235,7 +2242,10 @@ exit 0
     /plan .*-var=deletion_protection=false .*module\.auth\.aws_cognito_user_pool\.main .*module\.neptune\.aws_neptune_cluster\.main -out=.*teardown-preparation\.tfplan/,
   );
   // Protection is cleared before the destroy runs.
-  assert.ok(commands.indexOf('apply -auto-approve') < commands.indexOf('destroy '), commands);
+  assert.ok(
+    commands.indexOf('apply -no-color -auto-approve') < commands.indexOf('destroy '),
+    commands,
+  );
 });
 
 test('standalone destroy refuses production even when confirmation is bypassed', () => {
@@ -2288,7 +2298,7 @@ exit 0
   const commandLines = commands.trim().split('\n');
   assert.equal(commandLines.length, 8);
   for (let index = 0; index < commandLines.length; index += 2) {
-    assert.match(commandLines[index], / init -reconfigure /);
+    assert.match(commandLines[index], / init -no-color -reconfigure /);
     assert.match(commandLines[index + 1], / console /);
   }
   assert.doesNotMatch(commands, / plan | apply | destroy | state /);
@@ -4221,6 +4231,28 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   );
   // No deployed epoch, no OS packages line.
   assert.doesNotMatch(reapplied.stdout, /OS packages:/);
+  assert.equal(reapplied.stdout.includes('\u001b['), false);
+
+  // FORCE_COLOR keeps colour in a pipe (tee): the header prefix, the summary
+  // title and the URL, never whole lines of text.
+  const coloured = run('bash', [installer, 'update', '--reapply'], {
+    env: { ...env, FORCE_COLOR: '1' },
+  });
+  assert.equal(coloured.status, 0, coloured.stderr);
+  const colouredLines = coloured.stdout.split('\n');
+  assert.ok(
+    colouredLines.includes('\u001b[1;36m[3/6]\u001b[0m \u001b[1mPlan\u001b[0m'),
+    coloured.stdout,
+  );
+  assert.ok(
+    colouredLines.includes('\u001b[1;32mUpdate from AI-DLC v2.2.0 complete\u001b[0m'),
+    coloured.stdout,
+  );
+  assert.match(coloured.stdout, /^Phase plan took \d+m\d{2}s\.$/m);
+  const noColor = run('bash', [installer, 'update', '--reapply'], {
+    env: { ...env, FORCE_COLOR: '1', NO_COLOR: '1' },
+  });
+  assert.equal(noColor.stdout.includes('\u001b['), false);
   assert.equal(readlinkSync(currentLink), checkout);
 
   // A failed phase stops the update with its own status and prints no time for it.
