@@ -17,23 +17,31 @@
 // (a redacted message) is not in what is sent. A record that is handled again
 // after a failure is read again as well.
 //
-// One channel is delivered today:
-//   in-app  the notification is sent to the personal channel of the person on
-//           the WebSocket of the platform (lambda/shared/ws-fanout.js). The
-//           open applications of that person show it. A person who has no
-//           application open gets nothing on this channel: the notification
-//           is in the inbox.
+// Two channels are delivered today:
+//   in-app    the notification is sent to the personal channel of the person
+//             on the WebSocket of the platform (lambda/shared/ws-fanout.js).
+//             The open applications of that person show it. A person who has
+//             no application open gets nothing on this channel: the
+//             notification is in the inbox.
+//   web-push  the notification is sent as a Web Push message to every device
+//             the person registered (web-push.js). The browser shows it, also
+//             while the application is closed.
 //
 // A batch of the stream is answered record by record: a record that failed is
-// handled again, a limited number of times. Delivering a notification again is
-// safe for this channel: the application shows a notification once.
+// handled again, a limited number of times, on all of its channels. The
+// application shows a notification once, however often it arrives. A browser
+// shows a push notification again that the person dismissed or opened, so
+// browser push keeps what a push service answers to itself (web-push.js): a
+// record fails only when something of the platform could not be read.
 //
 // No log line holds the text of a notification, an excerpt or a name.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { notificationEntryOf } from '../shared/notification-entry.js';
-import { IN_APP_CHANNEL } from '../shared/notification-registry.js';
+import { createNotificationPushDevices } from '../shared/notification-push-devices.js';
+import { IN_APP_CHANNEL, WEB_PUSH_CHANNEL } from '../shared/notification-registry.js';
 import { createNotificationSettings } from '../shared/notification-settings.js';
 import { createNotificationStore } from '../shared/notification-store.js';
 import {
@@ -41,7 +49,9 @@ import {
   toNotificationRecord,
   userIdOfPersonalKey,
 } from '../shared/notification-store-record.js';
+import { createVapidPrivateKeyStore } from '../shared/notification-vapid.js';
 import { sendToPersonalChannel } from '../shared/ws-fanout.js';
+import { createWebPushSender } from './web-push.js';
 
 const logger = new Logger({ persistentKeys: { component: 'notification-delivery' } });
 
@@ -60,21 +70,31 @@ const channelSenders = {
       action: NOTIFICATION_ACTION,
       notification: notificationEntryOf(record),
     }),
+  [WEB_PUSH_CHANNEL]: (notification) => sendWebPush(notification),
 };
 
-// The notification settings and the notification store, each on the table the
-// environment names and created when it is first used.
+// The notification settings, the notification store and the sender of browser
+// push, each on the table or the parameter the environment names and created
+// when it is first used.
 let sharedDdb;
 const ddb = () => (sharedDdb ??= DynamoDBDocumentClient.from(new DynamoDBClient({})));
 let sharedSettings;
-const defaultChannelsOf = (recipient) => {
-  sharedSettings ??= createNotificationSettings({ ddb: ddb() });
-  return sharedSettings.getDeliveryChannels(recipient);
-};
+const settings = () => (sharedSettings ??= createNotificationSettings({ ddb: ddb() }));
+const defaultChannelsOf = (recipient) => settings().getDeliveryChannels(recipient);
 let sharedStore;
 const defaultStoredOf = (key) => {
   sharedStore ??= createNotificationStore({ ddb: ddb() });
   return sharedStore.getNotification(key);
+};
+let sharedWebPush;
+const sendWebPush = (notification) => {
+  sharedWebPush ??= createWebPushSender({
+    devices: createNotificationPushDevices({ ddb: ddb() }),
+    channelSettings: (options) => settings().getChannelSettings(WEB_PUSH_CHANNEL, options),
+    privateKey: createVapidPrivateKeyStore({ ssm: new SSMClient({}) }).get,
+    logger,
+  });
+  return sharedWebPush(notification);
 };
 
 // The value of an attribute of a stream image. A record of the notification
@@ -161,7 +181,13 @@ export const createNotificationDeliveryHandler =
       // Read last, so that what is sent is what the store holds at that time.
       const record = await storedOf(written);
       if (!record || !showsSameOccurrence(record, written)) return;
-      await Promise.all(channels.map((channel) => senders[channel]?.({ userId, record })));
+      // Every channel is given its turn: one that fails does not cut another
+      // short. The record then counts as failed.
+      const sent = await Promise.allSettled(
+        channels.map(async (channel) => senders[channel]?.({ userId, record })),
+      );
+      const failed = sent.find(({ status }) => status === 'rejected');
+      if (failed) throw failed.reason;
     };
 
     let next = 0;

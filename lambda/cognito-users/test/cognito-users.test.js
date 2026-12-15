@@ -131,7 +131,17 @@ describe('admin user deletion API', () => {
     vi.spyOn(membershipStore, 'beginUserDeletion').mockResolvedValue(true);
     vi.spyOn(membershipStore, 'activateUserDeletion').mockResolvedValue();
     vi.spyOn(membershipStore, 'recordUserDeletion').mockResolvedValue();
-    const tableRequest = vi.spyOn(deletionClients.deletionDdb, 'send').mockResolvedValue({});
+    // What the notification settings table holds for the person: what they
+    // chose, and a device of browser push.
+    const stored = [
+      { pk: 'user#sub-bob', sk: 'settings' },
+      { pk: 'user#sub-bob', sk: 'device#one' },
+    ];
+    const tableRequest = vi
+      .spyOn(deletionClients.deletionDdb, 'send')
+      .mockImplementation(async (command) =>
+        command.input.KeyConditionExpression ? { Items: stored } : {},
+      );
     cognitoMock.on(AdminDeleteUserCommand).resolves({});
     const res = await handler(
       makeEvent('DELETE', '/admin/users/bob', {
@@ -141,10 +151,17 @@ describe('admin user deletion API', () => {
       }),
     );
     expect(res.statusCode).toBe(204);
-    // The notification settings of the person go with the account.
-    expect(tableRequest.mock.calls.map(([command]) => command.input)).toEqual([
-      { TableName: 'notification-settings-test', Key: { pk: 'user#sub-bob', sk: 'settings' } },
-    ]);
+    // Everything of the person in that table goes with the account, and
+    // nothing of anybody else is asked for.
+    const [query, ...deletes] = tableRequest.mock.calls.map(([command]) => command.input);
+    expect(query).toMatchObject({
+      TableName: 'notification-settings-test',
+      KeyConditionExpression: '#pk = :pk',
+      ExpressionAttributeValues: { ':pk': 'user#sub-bob' },
+    });
+    expect(deletes).toEqual(
+      stored.map((Key) => ({ TableName: 'notification-settings-test', Key })),
+    );
     expect(cognitoMock.commandCalls(AdminDeleteUserCommand)).toHaveLength(1);
     expect(membershipStore.recordUserDeletion).toHaveBeenCalledWith(
       expect.objectContaining({ actorId: 'caller-sub', userId: 'sub-bob' }),

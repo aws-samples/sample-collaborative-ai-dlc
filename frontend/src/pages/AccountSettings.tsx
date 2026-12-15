@@ -1,4 +1,5 @@
 import { AgentCredentialScopeCard } from '@/components/settings/AgentCredentialScopeCard';
+import { BrowserPushCard } from '@/components/settings/BrowserPushCard';
 import { ChangePasswordCard } from '@/components/settings/ChangePasswordCard';
 import { NotificationSettingsCard } from '@/components/settings/NotificationSettingsCard';
 import { PageHeader } from '@/components/ui/page-header';
@@ -42,6 +43,7 @@ export default function AccountSettings() {
         <AgentCredentialScopeCard scope="personal" />
         {/* Keyed by the person: what one person chose and did not save is not shown to the next. */}
         <NotificationSettingsCard key={user?.userId} />
+        {user && <BrowserPushCard key={`push-${user.userId}`} userId={user.userId} />}
       </div>
     </div>
   );

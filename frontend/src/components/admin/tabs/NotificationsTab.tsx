@@ -1,26 +1,42 @@
-// Platform Admin → Notifications: how long a notification is kept, and the
-// state of the delivery channels the platform has registered
-// (lambda/shared/notification-registry.js). The in-app channel needs no
-// set-up; a channel that does brings its own setup with it.
+// Platform Admin → Notifications: how long a notification is kept, the state
+// of the delivery channels the platform has registered
+// (lambda/shared/notification-registry.js), and the set-up of Slack and of
+// browser push. The in-app channel needs no set-up; a channel that does
+// brings its own set-up with it.
 //
 // The card shows the shared read and never puts the answer of a save into the
 // cache itself (services/notificationSettings.ts refreshes the read).
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Clock, Send } from 'lucide-react';
+import { BellRing, Clock, Send } from 'lucide-react';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { RelativeTime } from '@/components/ui/relative-time';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SlackNotificationsCard } from '../SlackNotificationsCard';
+import { useAuth } from '@/contexts/AuthContext';
 import { querySessionOpen } from '@/lib/queryClient';
 import { platformNotificationSettingsQuery } from '@/lib/settingsQueries';
 import type { ConfigStatusKey } from '@/lib/statusModel';
 import {
+  WEB_PUSH_CHANNEL,
+  isWebPushContact,
   notificationSettingsService,
+  webPushSettingsOf,
   type NotificationChannel,
   type NotificationChannelState,
   type PlatformNotificationSettings,
@@ -58,6 +74,7 @@ export function NotificationsTab() {
       </div>
     );
   }
+  const webPush = settings.data.channels.find(({ id }) => id === WEB_PUSH_CHANNEL);
   return (
     <div className="space-y-6">
       <RetentionCard settings={settings.data} />
@@ -65,6 +82,7 @@ export function NotificationsTab() {
       {settings.data.channels.some(({ id }) => id !== 'slack') && (
         <ChannelsCard channels={settings.data.channels.filter(({ id }) => id !== 'slack')} />
       )}
+      {webPush && <BrowserPushCard channel={webPush} />}
     </div>
   );
 }
@@ -165,6 +183,165 @@ function ChannelsCard({ channels }: { channels: NotificationChannel[] }) {
           </li>
         ))}
       </ul>
+    </SettingsCard>
+  );
+}
+
+// The set-up of browser push: the key pair of the platform, which the
+// platform generates itself, and the contact the push services are given.
+// The private key is stored as a secret and never comes back to the browser.
+function BrowserPushCard({ channel }: { channel: NotificationChannel }) {
+  const { user } = useAuth();
+  const stored = webPushSettingsOf(channel);
+  // The text of the field once it was edited. Until a contact is stored, the
+  // address of the administrator is offered.
+  const [entered, setEntered] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState<'keys' | 'contact' | null>(null);
+  const [result, setResult] = useState<'generated' | 'saved' | 'error' | null>(null);
+
+  const text = entered ?? stored?.contact ?? (user?.email ? `mailto:${user.email}` : '');
+  const contact = text.trim();
+  const valid = isWebPushContact(contact);
+
+  const run = async (kind: 'keys' | 'contact', change: () => Promise<unknown>) => {
+    setBusy(kind);
+    setResult(null);
+    try {
+      await change();
+      setEntered(null);
+      setResult(kind === 'keys' ? 'generated' : 'saved');
+    } catch (error) {
+      console.error('Failed to change the set-up of browser push:', error);
+      setResult('error');
+    } finally {
+      setBusy(null);
+    }
+  };
+  const generate = () => run('keys', () => notificationSettingsService.generatePushKeys(contact));
+  const saveContact = () =>
+    run('contact', () => notificationSettingsService.savePushContact(contact));
+
+  return (
+    <SettingsCard
+      icon={<BellRing />}
+      title="Browser push"
+      badge={<ConfigStatusBadge status={CHANNEL_STATUS[channel.state]} />}
+      description="Notifications that reach a person in their browser or on their device, also while the application is closed. It needs a key pair, which the platform generates here."
+    >
+      <div className="space-y-4">
+        <p className="text-xs text-muted-foreground" data-testid="browser-push-key-state">
+          {stored ? (
+            <>
+              A key pair exists. <RelativeTime value={stored.generatedAt} prefix="Generated" />. The
+              private key is stored as a secret and is not shown.
+            </>
+          ) : (
+            'No key pair yet. Generate one to make browser push available to everybody.'
+          )}
+        </p>
+
+        <div className="space-y-1.5">
+          <label htmlFor="browser-push-contact" className="text-xs font-medium">
+            Contact
+          </label>
+          <Input
+            id="browser-push-contact"
+            className="max-w-md"
+            placeholder="mailto:platform@example.com"
+            value={text}
+            aria-invalid={!valid}
+            aria-describedby="browser-push-contact-help"
+            onChange={(event) => {
+              setResult(null);
+              setEntered(event.target.value);
+            }}
+          />
+          {!valid && (
+            <p role="alert" className="text-xs text-destructive">
+              Enter an address that starts with mailto: or https://.
+            </p>
+          )}
+          <p id="browser-push-contact-help" className="text-[11px] text-muted-foreground">
+            The push services of the browser vendors are given this address with every message, to
+            reach the operator of this platform if something is wrong. Use a shared mailbox or a
+            page, not a person who may leave.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {stored ? (
+            <>
+              <Button
+                size="sm"
+                onClick={() => void saveContact()}
+                disabled={!valid || contact === stored.contact || busy !== null}
+                loading={busy === 'contact'}
+              >
+                Save contact
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setConfirming(true)}
+                disabled={!valid || busy !== null}
+                loading={busy === 'keys'}
+              >
+                Generate a new key pair
+              </Button>
+            </>
+          ) : (
+            <Button
+              size="sm"
+              onClick={() => void generate()}
+              disabled={!valid}
+              loading={busy === 'keys'}
+            >
+              Generate key pair
+            </Button>
+          )}
+          {result === 'generated' && (
+            <span role="status" className="text-xs text-muted-foreground">
+              Key pair generated
+            </span>
+          )}
+          {result === 'saved' && (
+            <span role="status" className="text-xs text-muted-foreground">
+              Saved
+            </span>
+          )}
+          {result === 'error' && (
+            <span role="alert" className="text-xs text-destructive">
+              Couldn&apos;t change the set-up of browser push. Try again.
+            </span>
+          )}
+        </div>
+      </div>
+
+      <AlertDialog open={confirming} onOpenChange={setConfirming}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Generate a new key pair?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Every device that has browser push turned on stops receiving it: a device works only
+              with the key pair it subscribed with. Each browser subscribes again by itself the next
+              time its person opens the application; until then that person gets no push
+              notifications. Notifications still arrive under the bell.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirming(false);
+                void generate();
+              }}
+            >
+              Generate a new key pair
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </SettingsCard>
   );
 }

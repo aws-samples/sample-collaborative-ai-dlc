@@ -28,11 +28,21 @@ const IN_APP = {
   state: 'configured',
 };
 
+// Browser push needs a key pair of the platform (test/web-push.test.js).
+const WEB_PUSH = {
+  id: 'web-push',
+  label: 'Browser push',
+  description:
+    'A notification of your browser or device, also while the application is closed, on the devices you turned it on for.',
+  state: 'not_configured',
+};
+
 const DEFAULT_PLATFORM = {
   retentionDays: 30,
   retentionLimits: { minDays: 7, maxDays: 90, defaultDays: 30 },
   channels: [
     IN_APP,
+    WEB_PUSH,
     {
       id: 'slack',
       label: 'Slack',
@@ -96,7 +106,7 @@ describe('notification settings service: a person', () => {
     const answer = await call(service, person(), 'GET', USER);
 
     expect(answer.status).toBe(200);
-    expect(answer.body.channels).toEqual([IN_APP]);
+    expect(answer.body.channels).toEqual([IN_APP, WEB_PUSH]);
     expect(answer.body.types).toEqual([
       expect.objectContaining({
         id: 'discussion.mention',
@@ -378,7 +388,7 @@ describe('notification settings handler', () => {
     expect(JSON.parse(answer.body)).toEqual({ error: 'Notification settings not configured' });
   });
 
-  it('serves the caller from the configured table, and allows GET and PUT only', async () => {
+  it('serves the caller from the configured table, and allows the methods of its routes', async () => {
     const me = person();
     vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://app.example.com');
     vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
@@ -401,7 +411,7 @@ describe('notification settings handler', () => {
     expect(preflight.statusCode).toBe(200);
     expect(preflight.headers).toMatchObject({
       'Access-Control-Allow-Origin': 'https://app.example.com',
-      'Access-Control-Allow-Methods': 'GET,PUT,OPTIONS',
+      'Access-Control-Allow-Methods': 'GET,PUT,POST,DELETE,OPTIONS',
     });
   });
 });

@@ -439,7 +439,7 @@ run "notification_writer_takes_requests_from_the_bus" {
   }
 }
 
-run "notification_delivery_reads_the_stream_and_sends_in_app" {
+run "notification_delivery_reads_the_stream_and_sends_in_app_and_as_browser_push" {
   command = plan
   module { source = "./modules/api/lambda" }
   variables {
@@ -476,9 +476,24 @@ run "notification_delivery_reads_the_stream_and_sends_in_app" {
   assert {
     condition = join(",", flatten([
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
-      if contains(flatten([statement.Resource]), var.notification_settings_table_arn)
+      if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && !can(statement.Condition)
     ])) == "dynamodb:GetItem"
     error_message = "The delivery function reads the channels of a recipient and must not change a setting."
+  }
+  assert {
+    condition = [
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement :
+      { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) }
+      if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && can(statement.Condition)
+    ] == [{ actions = "dynamodb:Query,dynamodb:DeleteItem", partitions = "user#*" }]
+    error_message = "Browser push lists the devices of a recipient and removes one that is gone, in the partition of a person only: the item of the platform stays out of reach."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), local.notification_vapid_private_key_arn)
+    ])) == "ssm:GetParameter"
+    error_message = "The delivery function reads the private key of browser push and must not write it."
   }
   assert {
     condition = join(",", flatten([
@@ -494,12 +509,13 @@ run "notification_delivery_reads_the_stream_and_sends_in_app" {
           "${var.notification_store_table_arn}/stream/*",
           var.notification_store_table_arn,
           var.notification_settings_table_arn,
+          local.notification_vapid_private_key_arn,
           "${var.connections_table_arn}/index/DocumentIdIndex",
           "${var.websocket_execution_arn}/*",
         ], resource)
       ])
     ])
-    error_message = "The role of the delivery function must hold no permission outside the stream and the table of the notification store, the settings, the channel index of the connections and the WebSocket API."
+    error_message = "The role of the delivery function must hold no permission outside the stream and the table of the notification store, the settings, the private key of browser push, the channel index of the connections and the WebSocket API."
   }
   assert {
     condition = join(",", flatten([
@@ -531,9 +547,10 @@ run "notification_delivery_reads_the_stream_and_sends_in_app" {
       local.notification_delivery_environment.NOTIFICATION_STORE_TABLE == var.notification_store_table_name &&
       local.notification_delivery_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name &&
       local.notification_delivery_environment.CONNECTIONS_TABLE == var.connections_table_name &&
-      local.notification_delivery_environment.WEBSOCKET_ENDPOINT == var.websocket_api_endpoint_https
+      local.notification_delivery_environment.WEBSOCKET_ENDPOINT == var.websocket_api_endpoint_https &&
+      local.notification_delivery_environment.NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER == "/test/test/notifications/web-push/vapid-private-key"
     )
-    error_message = "The delivery function must know the notification store table, the notification settings table, the connections table and the WebSocket endpoint."
+    error_message = "The delivery function must know the notification store table, the notification settings table, the connections table, the WebSocket endpoint and the parameter of the private key of browser push."
   }
 }
 
@@ -596,7 +613,7 @@ run "notification_service_reads_and_marks_read" {
   }
 }
 
-run "notification_settings_service_scopes_settings_and_slack_secrets" {
+run "notification_settings_service_reaches_settings_devices_slack_secrets_and_the_push_key_only" {
   command = plan
   module { source = "./modules/api/lambda" }
   override_resource {
@@ -624,26 +641,44 @@ run "notification_settings_service_scopes_settings_and_slack_secrets" {
     target = [
       aws_iam_role_policy.notification_settings,
       aws_iam_role_policy.notifications,
+      aws_ssm_parameter.notification_vapid_private_key,
       module.notification_settings_lambda,
     ]
   }
   assert {
     condition = join(",", sort(flatten([
       for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement : statement.Action
-      if contains(flatten([statement.Resource]), var.notification_settings_table_arn)
+      if !can(statement.Condition) && contains(flatten([statement.Resource]), var.notification_settings_table_arn)
     ]))) == "dynamodb:GetItem,dynamodb:PutItem,dynamodb:UpdateItem"
-    error_message = "The Notification Settings service reads and writes single items: no delete, query or scan."
+    error_message = "The Notification Settings service reads and writes single items of the table: no scan, and no delete or query outside the partition of a person."
+  }
+  assert {
+    condition = [
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
+      { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) }
+      if can(statement.Condition)
+    ] == [{ actions = "dynamodb:Query,dynamodb:DeleteItem", partitions = "user#*" }]
+    error_message = "The devices of browser push are listed and removed in the partition of a person only: the item of the platform stays out of reach."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), local.notification_vapid_private_key_arn)
+    ])) == "ssm:PutParameter"
+    error_message = "The Notification Settings service stores the private key of browser push and must not read it back."
   }
   assert {
     condition = alltrue([
-      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
-      alltrue([for resource in flatten([statement.Resource]) : contains([
-        var.notification_settings_table_arn,
-        aws_secretsmanager_secret.slack_app.arn,
-        aws_secretsmanager_secret.slack_tokens.arn
-      ], resource)])
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement : alltrue([
+        for resource in flatten([statement.Resource]) : contains([
+          var.notification_settings_table_arn,
+          local.notification_vapid_private_key_arn,
+          aws_secretsmanager_secret.slack_app.arn,
+          aws_secretsmanager_secret.slack_tokens.arn,
+        ], resource)
+      ])
     ])
-    error_message = "Notification Settings may access only its table and the two Slack secrets."
+    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings table, the private key of browser push and the two Slack secrets."
   }
   assert {
     condition = alltrue([
@@ -652,6 +687,15 @@ run "notification_settings_service_scopes_settings_and_slack_secrets" {
       if contains(flatten([statement.Resource]), aws_secretsmanager_secret.slack_app.arn)
     ])
     error_message = "Slack secrets allow reading and writing versions, not listing or deleting secrets."
+  }
+  assert {
+    condition = (
+      aws_ssm_parameter.notification_vapid_private_key.type == "SecureString" &&
+      aws_ssm_parameter.notification_vapid_private_key.name == "/test/test/notifications/web-push/vapid-private-key" &&
+      local.notification_vapid_private_key_arn == "arn:aws:ssm:us-east-1:123456789012:parameter/test/test/notifications/web-push/vapid-private-key" &&
+      local.notification_settings_environment.NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER == aws_ssm_parameter.notification_vapid_private_key.name
+    )
+    error_message = "The private key of browser push is an encrypted parameter, and the service must know its name."
   }
   assert {
     condition = alltrue([

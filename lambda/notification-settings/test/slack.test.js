@@ -141,7 +141,7 @@ describe('Slack platform connection', () => {
     expect(JSON.stringify(await raw())).not.toContain('test-access');
     expect(JSON.stringify(connected)).not.toMatch(/secretVersion|test-client-secret|test-access/);
     const mine = await createNotificationSettings({ ddb, tableName }).getUserSettings('person');
-    expect(mine.channels.map(({ id }) => id)).toEqual(['in-app']);
+    expect(mine.channels.map(({ id }) => id)).toEqual(['in-app', 'web-push']);
     await expect(
       createNotificationSettings({ ddb, tableName }).putUserSettings('person', {
         types: { 'discussion.mention': { enabled: true, channels: ['slack'] } },

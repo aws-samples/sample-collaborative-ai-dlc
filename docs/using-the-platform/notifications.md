@@ -36,6 +36,43 @@ At most three toasts are shown at a time; a newer one takes the place of the old
 
 A toast is a hint and not a record: one that you missed, or that could not reach your browser, is not shown again. The notification itself is behind the bell in every case.
 
+## Browser push
+
+Browser push brings a notification to you while the application is closed: as a notification of your browser on a computer, and as a notification of the device on a phone or tablet. This is the **Browser push** delivery channel. It is available once a Platform Admin has [set it up](platform-settings.md#browser-push), and you turn it on yourself in each browser and on each device you want to be reached on.
+
+### Turning it on
+
+Open **Account settings → Browser push** and select **Turn on for this device**. The browser asks whether the site may send you notifications; allow it. The card then says **On for this device** and lists the device, for example "Chrome on macOS".
+
+- **Computer.** Chrome, Edge, Firefox and Safari have push. The browser shows the notification also while no tab of the application is open; most browsers have to be running for that.
+- **Android.** Turn it on in the browser, or in the application once you installed it from the browser menu.
+- **iPhone and iPad.** Push exists only for the application on the Home Screen, from iOS and iPadOS 16.4 on. In Safari, open the Share menu and choose **Add to Home Screen**, open the application from there, and turn push on in it. In a browser tab the card explains this instead of offering the button.
+- **Blocked notifications.** If the browser was told to block notifications for the site, the card says so. Allow them in the site settings of the browser, then turn push on.
+
+Until a Platform Admin has set browser push up, the card says so and offers nothing.
+
+### What a push notification shows
+
+It shows what the toast shows: what happened and, for a mention or a reply, the start of the message. The browser or the device shows it, so it can appear on a lock screen, depending on the notification settings of the device.
+
+Selecting it opens the application at what the notification is about and marks it read. When your session has ended in the meantime, the application asks you to sign in first and then opens it. A newer reply in a thread takes the place of the push notification of the earlier reply of that thread.
+
+While you have the application open, you get the toast and the push notification.
+
+Which kinds of notification arrive as push is chosen in your [notification settings](#notification-settings), per kind. Browser push is selected for every kind until you change it, and nothing arrives before you turned it on for a device.
+
+### Your devices
+
+The card lists the devices you have push turned on for, ten at most.
+
+- **Turn off for this device** ends push in the browser you are using.
+- **Remove** ends it on another device, for example one you no longer use.
+- **Signing out** turns push off in the browser you sign out of, so that your notifications are not shown to the next person who uses it. Turn it on again after you signed in. A session that ends by itself leaves push on. When another person signs in in the same browser, your push ends there.
+
+A browser can drop its registration by itself, for example when you clear the data of the site. The application registers it again the next time you open it. A device that is gone for good disappears from the list with the next notification that cannot be delivered to it.
+
+Like a toast, a push notification is a hint and not a record. A device that is offline gets it when it is back within a day, and not after that. The notification itself is behind the bell in every case.
+
 ## The Notifications page
 
 The page at `/notifications` shows the same list with the same controls, with room for all of it. You can also reach it from the command palette (`Ctrl+K` or `Cmd+K`) by typing "Notifications" or "unread". The panel and the page show the same data: an entry you mark read in one is read in the other.
@@ -77,7 +114,12 @@ A change of the period applies to the notifications written after it. An entry t
 - **The switch** of a kind says whether you get that kind at all. A kind that is switched off is not written for you: it does not appear behind the bell, is not counted there, and reaches you on no delivery channel. Every kind is switched on until you change it.
 - **The channels** of a kind that is switched on are the delivery channels you want it on besides the bell. Only the channels the platform has set up can be selected.
 
-**In-app** is the one channel today: [toasts](#toasts) in the open application. It is selected for every kind until you change it. Clear it for a kind to get that kind behind the bell only, without a toast.
+There are two channels today, and each is selected for every kind until you change it:
+
+- **In-app**: [toasts](#toasts) in the open application. Clear it for a kind to get that kind without a toast.
+- **Browser push**: [notifications of your browser or device](#browser-push), also while the application is closed. It can be selected once a Platform Admin has set it up, and it reaches the devices you turned it on for.
+
+A kind with no channel selected is behind the bell only.
 
 A Platform Admin can now [connect a Slack workspace](../getting-started/setup.md#configure-slack-notifications).
 This sets up the platform connection. Personal Slack messages and space channel
@@ -89,6 +131,6 @@ Your settings are yours alone and apply to every space. **Save notifications** s
 
 ## Privacy
 
-You see your own notifications and your own notification settings only. A notification is written for the members of the space at that time. When you are removed from a space, your notifications about that space are removed as well.
+You see your own notifications, your own notification settings and your own devices only. A notification is written for the members of the space at that time. When you are removed from a space, your notifications about that space are removed as well. A push notification is encrypted for your browser: the push service of the browser vendor passes it on and cannot read it.
 
-When a message is [redacted](discussions.md#moderation-redaction), its text is taken out of the notifications about it as well, usually at once and otherwise within about 20 minutes. The entry stays in the list and names the author only.
+When a message is [redacted](discussions.md#moderation-redaction), its text is taken out of the notifications about it as well, usually at once and otherwise within about 20 minutes. The entry stays in the list and names the author only. A push notification that was sent before the redaction is not changed: the device shows the text until the notification is dismissed there.

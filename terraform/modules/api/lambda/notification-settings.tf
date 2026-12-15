@@ -1,11 +1,43 @@
 # -----------------------------------------------------------------------------
 # Notification Settings service (lambda/notification-settings): the
 # notification settings of the signed-in person behind
-# /users/me/notification-settings and those of the platform behind
-# /admin/notification-settings, including Slack OAuth. The role can read/write
-# settings and the two Slack secrets, but cannot query/scan/delete settings or
-# access the notification inbox. Slack uses the public-egress network policy.
+# /users/me/notification-settings, those of the platform behind
+# /admin/notification-settings, and browser push: the devices of the signed-in
+# person behind /users/me/notification-devices and the key pair of the
+# platform behind /admin/notification-settings/web-push, and the set-up of
+# the Slack app, including Slack OAuth, behind
+# /admin/notification-settings/slack.
+#
+# The function reads and writes single items of the notification settings
+# table, lists and removes the devices of a person, and writes the private key
+# of browser push. Its role holds nothing else: no scan of that table, no read
+# of the private key, and no permission on the notification store, on another
+# table, on Neptune or on the user pool. It also reads and writes the two
+# Slack secrets. Slack uses the public-egress network policy.
 # -----------------------------------------------------------------------------
+
+# The private key of browser push (VAPID). The deployment creates the
+# parameter with a placeholder, which stands for "no key pair". A platform
+# administrator generates the key pair in Platform Admin: the Notification
+# Settings service then stores the private key here, and the delivery of
+# notifications reads it (notification-delivery.tf). Nobody sets it by hand.
+locals {
+  notification_vapid_private_key_name = "/${var.project_name}/${var.environment}/notifications/web-push/vapid-private-key"
+  notification_vapid_private_key_arn  = "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter${local.notification_vapid_private_key_name}"
+}
+
+resource "aws_ssm_parameter" "notification_vapid_private_key" {
+  name        = local.notification_vapid_private_key_name
+  description = "Private key of browser push (VAPID). Generated in Platform Admin, never set by hand"
+  type        = "SecureString"
+  value       = "placeholder"
+
+  lifecycle {
+    # Never overwrite the key a platform administrator generated.
+    ignore_changes = [value]
+  }
+}
+
 resource "aws_secretsmanager_secret" "slack_app" {
   name_prefix = "${var.project_name}-${var.environment}-slack-app-"
   description = "Slack OAuth app credentials, configured in Platform Admin"
@@ -54,6 +86,24 @@ resource "aws_iam_role_policy" "notification_settings" {
         Action   = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
         Resource = [aws_secretsmanager_secret.slack_app.arn, aws_secretsmanager_secret.slack_tokens.arn]
       },
+      {
+        # Browser push: the devices of a person are items in the partition of
+        # that person. They are listed and removed one by one; the item of the
+        # platform is out of reach of both.
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:DeleteItem"]
+        Resource = var.notification_settings_table_arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["user#*"] }
+        }
+      },
+      {
+        # Browser push: the service stores the private key it generated and
+        # cannot read it back.
+        Effect   = "Allow"
+        Action   = ["ssm:PutParameter"]
+        Resource = local.notification_vapid_private_key_arn
+      },
     ]
   })
 }
@@ -62,15 +112,16 @@ locals {
   notification_settings_environment = {
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
 
-    AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
-    POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
-    POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
-    POWERTOOLS_LOGGER_LOG_EVENT = tostring(var.powertools_log_event)
-    CORS_ALLOWED_ORIGINS        = var.cors_allowed_origins
-    NOTIFICATION_SETTINGS_TABLE = var.notification_settings_table_name
-    SLACK_APP_SECRET_ARN        = aws_secretsmanager_secret.slack_app.arn
-    SLACK_TOKEN_SECRET_ARN      = aws_secretsmanager_secret.slack_tokens.arn
-    SLACK_REDIRECT_URI          = "${var.application_url}/slack/callback"
+    AWS_SDK_UA_APP_ID                        = var.aws_sdk_ua_app_id
+    POWERTOOLS_SERVICE_NAME                  = local.powertools_service_name
+    POWERTOOLS_LOG_LEVEL                     = var.powertools_log_level
+    POWERTOOLS_LOGGER_LOG_EVENT              = tostring(var.powertools_log_event)
+    CORS_ALLOWED_ORIGINS                     = var.cors_allowed_origins
+    NOTIFICATION_SETTINGS_TABLE              = var.notification_settings_table_name
+    SLACK_APP_SECRET_ARN                     = aws_secretsmanager_secret.slack_app.arn
+    SLACK_TOKEN_SECRET_ARN                   = aws_secretsmanager_secret.slack_tokens.arn
+    SLACK_REDIRECT_URI                       = "${var.application_url}/slack/callback"
+    NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER = local.notification_vapid_private_key_name
   }
 }
 
@@ -84,7 +135,7 @@ module "notification_settings_lambda" {
   version = "8.13.4"
 
   function_name = "${var.project_name}-notification-settings-${var.environment}"
-  description   = "Notification settings of the signed-in person and of the platform"
+  description   = "Notification settings of the signed-in person and of the platform, and the devices and the key pair of browser push"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 25

@@ -9,12 +9,16 @@
 // person's item (lambda/shared/user-deletion.js).
 //
 // Two kinds of item, both with the sort key `settings`:
-//   platform        the retention period of the notification store, and the
-//                   state of each channel
-//   user#<userId>   for each notification type: enabled or not, and the
-//                   channels the person chose
-// A further level (a space) and further items of a person (their devices) get
-// partition and sort key values of their own.
+//   platform        the retention period of the notification store, and for
+//                   each channel that has a set-up what the platform stored
+//                   for it: its state, and the settings of that channel
+//   user#<userId>   for each notification type: enabled or not, and for each
+//                   channel that was configured when the person saved,
+//                   whether they chose it
+// Further items of a person have sort keys of their own in the partition of
+// that person: the devices of browser push
+// (lambda/shared/notification-push-devices.js). A further level (a space) gets
+// partition and sort key values of its own.
 //
 // A type a person has switched off gives that person no notification at all:
 // no record in the inbox and nothing on a channel. A type that is enabled is
@@ -25,8 +29,9 @@
 //   retention period  NOTIFICATION_RETENTION_DEFAULT_DAYS
 //   channel           the state its definition says (`defaultState`)
 //   type              enabled as its definition says (`defaultEnabled`)
-//   channels of a type  the configured channels whose definition says
-//                     `defaultSelected`
+//   channel of a type  selected as its definition says (`defaultSelected`),
+//                     also for a person who saved while the channel was not
+//                     configured: they were not asked about it
 // An item of a record version this code does not know counts as not stored,
 // and is never overwritten.
 //
@@ -39,12 +44,17 @@
 //   enabled recipients     1 batch read per 100 people
 //   retention period       none while the platform item read last is younger
 //                          than NOTIFICATION_PLATFORM_CACHE_MS, else 1 read
-//   delete user settings   1 delete
+//   channel settings       1 read; none for a caller that takes the platform
+//                          item read last while it is young enough
+//   set channel settings   2 conditional writes
+//   change channel settings  1 conditional write
+//   delete user settings   1 query, and 1 delete per item of the person
 import {
   BatchGetCommand,
   DeleteCommand,
   GetCommand,
   PutCommand,
+  QueryCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
@@ -101,19 +111,24 @@ export class NotificationSettingsError extends Error {
   }
 }
 
-const invalid = (field, reason) =>
+// The two errors a library on the notification settings table reports, for
+// the libraries that keep further items there.
+export const notificationSettingsInvalid = (field, reason) =>
   new NotificationSettingsError(
     NOTIFICATION_SETTINGS_VALIDATION_ERROR,
     `Notification settings validation failed: ${field} ${reason}`,
     { field, reason },
   );
 
-const storageFailure = (operation, cause) =>
+export const notificationSettingsStorageFailure = (operation, cause) =>
   new NotificationSettingsError(
     NOTIFICATION_SETTINGS_STORAGE_FAILURE,
     `Notification settings storage failure during ${operation}`,
     { operation, cause },
   );
+
+const invalid = notificationSettingsInvalid;
+const storageFailure = notificationSettingsStorageFailure;
 
 const versionConflict = (operation) =>
   new NotificationSettingsError(
@@ -124,12 +139,15 @@ const versionConflict = (operation) =>
 
 const missingOr = (value, reason) => (value === undefined || value === null ? 'required' : reason);
 
-const userKey = (userId) => {
+// The partition that holds everything stored for a person.
+export const notificationUserPartition = (userId) => {
   if (typeof userId !== 'string' || userId === '') {
     throw invalid('userId', missingOr(userId, 'invalid_type'));
   }
-  return { pk: `${USER_KEY_PREFIX}${userId}`, sk: SETTINGS_SORT_KEY };
+  return `${USER_KEY_PREFIX}${userId}`;
 };
+
+const userKey = (userId) => ({ pk: notificationUserPartition(userId), sk: SETTINGS_SORT_KEY });
 
 const onlyFields = (map, field, known) => {
   if (!isMap(map)) throw invalid(field, missingOr(map, 'invalid_type'));
@@ -146,6 +164,25 @@ const retentionOf = (platform) =>
 // without one. A stored state the code does not know counts as not stored.
 const stateOf = (stored, channel) =>
   [CONFIGURED, ERROR, NOT_CONFIGURED].includes(stored?.state) ? stored.state : channel.defaultState;
+
+// Whether a person chose a channel for a type. `chosen` is what is stored for
+// the type: a map that says `true` or `false` for each channel that was
+// configured when the person saved. A channel that was not configured then is
+// not in it: the person was not asked, so the definition of the channel
+// decides (`defaultSelected`).
+//
+// An item from before that map holds the list of the selected channels
+// instead. The list does not say which channels were configured when it was
+// saved. So a channel it leaves out counts as taken off only when it needs no
+// set-up, because such a channel was there to choose.
+const selectedIn = (chosen, channel) => {
+  if (Array.isArray(chosen)) {
+    if (chosen.includes(channel.id)) return true;
+    return channel.defaultState === CONFIGURED ? false : channel.defaultSelected;
+  }
+  const choice = isMap(chosen) ? chosen[channel.id] : undefined;
+  return typeof choice === 'boolean' ? choice : channel.defaultSelected;
+};
 
 // `types` and `channels` are the registries the settings are about; the
 // registered ones unless a test supplies its own.
@@ -189,9 +226,11 @@ export const createNotificationSettings = (options = {}) => {
   };
 
   // The platform item as it was read at most NOTIFICATION_PLATFORM_CACHE_MS
-  // ago, for the retention period only: the state of a channel is always read
-  // from the table. Callers that start while a read is under way share it. A
-  // failed read is not kept.
+  // ago, for the retention period and for a caller that takes the stored
+  // fields of a channel that old (`getChannelSettings` with `fresh: false`).
+  // Whether a channel is configured is never decided from it: a delivery
+  // decision reads the table. Callers that start while a read is under way
+  // share it. A failed read is not kept.
   let cached;
   const recentPlatform = (operation) => {
     const now = clock();
@@ -221,6 +260,10 @@ export const createNotificationSettings = (options = {}) => {
   const configuredIn = (views) =>
     new Set(views.filter(({ state }) => state === CONFIGURED).map(({ id }) => id));
 
+  // An administrator also sees the settings a channel keeps with its state
+  // (`settings`), for a channel that has some and shows them (`showsSettings`).
+  // The record of Slack holds internal references and is never shown here:
+  // its own routes answer with what an administrator may see.
   const platformView = (platform) => ({
     retentionDays: retentionOf(platform),
     retentionLimits: {
@@ -228,7 +271,11 @@ export const createNotificationSettings = (options = {}) => {
       maxDays: NOTIFICATION_RETENTION_MAX_DAYS,
       defaultDays: NOTIFICATION_RETENTION_DEFAULT_DAYS,
     },
-    channels: channelViews(platform),
+    channels: channelViews(platform).map((view) => {
+      const stored = channels.get(view.id).showsSettings && platform?.channels?.[view.id];
+      const { state: _, ...settings } = isMap(stored) ? stored : {};
+      return Object.keys(settings).length > 0 ? { ...view, settings } : view;
+    }),
   });
 
   // A channel is in force for a type only while it is configured: a choice
@@ -237,9 +284,7 @@ export const createNotificationSettings = (options = {}) => {
   const userView = (user, platform) => {
     const available = channelViews(platform, true);
     const configured = configuredIn(available);
-    const selectedByDefault = channels.list
-      .filter(({ id, defaultSelected }) => defaultSelected && configured.has(id))
-      .map(({ id }) => id);
+    const reachable = channels.list.filter((channel) => configured.has(channel.id));
     return {
       types: types.list.map(({ id, label, description, defaultEnabled }) => {
         const stored = user?.types?.[id];
@@ -248,9 +293,9 @@ export const createNotificationSettings = (options = {}) => {
           label,
           description,
           enabled: typeof stored?.enabled === 'boolean' ? stored.enabled : defaultEnabled,
-          channels: Array.isArray(stored?.channels)
-            ? stored.channels.filter((channel) => configured.has(channel))
-            : selectedByDefault,
+          channels: reachable
+            .filter((channel) => selectedIn(stored?.channels, channel))
+            .map((channel) => channel.id),
         };
       }),
       channels: available,
@@ -260,7 +305,8 @@ export const createNotificationSettings = (options = {}) => {
   // ─── Platform ───
 
   // Resolves to `{ retentionDays, retentionLimits, channels }`, where
-  // `channels` holds every registered channel with its state.
+  // `channels` holds every registered channel with its state and, where the
+  // channel has some, its settings.
   const getPlatformSettings = async () => platformView(await read(PLATFORM_KEY, 'getPlatform'));
 
   // Stores the retention period and resolves to the platform settings after
@@ -306,6 +352,119 @@ export const createNotificationSettings = (options = {}) => {
   // `retentionDays` option of the notification store.
   const retentionDays = async () => retentionOf(await recentPlatform('readRetention'));
 
+  // ─── What the platform stored for a channel ───
+
+  // A map: `state` (NOTIFICATION_CHANNEL_STATES), and the settings the channel
+  // keeps with it. A secret of a channel is not stored here. Each channel
+  // knows its own fields; this library stores and returns them as they are.
+
+  const channelNames = (channelId) => {
+    if (!channels.get(channelId)) throw invalid('channel', 'unknown_channel');
+    return {
+      '#recordVersion': 'recordVersion',
+      '#channels': 'channels',
+      '#channel': channelId,
+      '#updatedAt': 'updatedAt',
+      '#updatedBy': 'updatedBy',
+    };
+  };
+
+  // Resolves to what is stored for the channel, an empty map when nothing is.
+  // `fresh: false` takes the platform item read last while it is younger than
+  // NOTIFICATION_PLATFORM_CACHE_MS, for a caller that asks with every
+  // notification.
+  const getChannelSettings = async (channelId, { fresh = true } = {}) => {
+    if (!channels.get(channelId)) throw invalid('channel', 'unknown_channel');
+    if (fresh) cached = undefined;
+    const platform = await recentPlatform('getChannel');
+    const stored = platform?.channels?.[channelId];
+    return isMap(stored) ? stored : {};
+  };
+
+  // Replaces what is stored for the channel and resolves to the platform
+  // settings after the write. The other channels and the retention period
+  // stay. `actorId` is the administrator who changed it.
+  const putChannelSettings = async (channelId, value, { actorId }) => {
+    const names = channelNames(channelId);
+    if (!isMap(value)) throw invalid('channel', missingOr(value, 'invalid_type'));
+    // A path into a map that is not there is refused, so the map of the
+    // channels is created first where the item has none.
+    const prepared = await send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: PLATFORM_KEY,
+        UpdateExpression:
+          'SET #channels = if_not_exists(#channels, :none), #recordVersion = :recordVersion',
+        ConditionExpression: KNOWN_VERSION.ConditionExpression,
+        ExpressionAttributeNames: {
+          ...KNOWN_VERSION.names,
+          '#channels': 'channels',
+        },
+        ExpressionAttributeValues: { ...KNOWN_VERSION.values, ':none': {} },
+      }),
+      'putChannel',
+    );
+    if (!prepared) throw versionConflict('putChannel');
+    const written = await send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: PLATFORM_KEY,
+        UpdateExpression:
+          'SET #channels.#channel = :channel, #updatedAt = :updatedAt, #updatedBy = :updatedBy',
+        ConditionExpression: KNOWN_VERSION.ConditionExpression,
+        ExpressionAttributeNames: { ...KNOWN_VERSION.names, ...names },
+        ExpressionAttributeValues: {
+          ...KNOWN_VERSION.values,
+          ':channel': value,
+          ':updatedAt': clock(),
+          ':updatedBy': actorId,
+        },
+        ReturnValues: 'ALL_NEW',
+      }),
+      'putChannel',
+    );
+    if (!written) throw versionConflict('putChannel');
+    cached = undefined;
+    return platformView(written.Attributes);
+  };
+
+  // Changes single fields of what is stored for the channel and resolves to
+  // the platform settings after the write, or to `undefined` when nothing is
+  // stored for the channel: there is nothing to change then, and nothing is
+  // written.
+  const updateChannelSettings = async (channelId, fields, { actorId }) => {
+    const names = channelNames(channelId);
+    if (!isMap(fields) || Object.keys(fields).length === 0) {
+      throw invalid('channel', missingOr(fields, 'invalid_type'));
+    }
+    const values = {
+      ...KNOWN_VERSION.values,
+      ':updatedAt': clock(),
+      ':updatedBy': actorId,
+    };
+    const assignments = Object.entries(fields).map(([field, value], index) => {
+      names[`#field${index}`] = field;
+      values[`:field${index}`] = value;
+      return `#channels.#channel.#field${index} = :field${index}`;
+    });
+    const written = await send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: PLATFORM_KEY,
+        UpdateExpression: `SET ${assignments.join(', ')}, #updatedAt = :updatedAt, #updatedBy = :updatedBy`,
+        ConditionExpression:
+          '#recordVersion = :recordVersion AND attribute_exists(#channels.#channel)',
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: values,
+        ReturnValues: 'ALL_NEW',
+      }),
+      'updateChannel',
+    );
+    if (!written) return undefined;
+    cached = undefined;
+    return platformView(written.Attributes);
+  };
+
   // ─── A person ───
 
   // Resolves to `{ types, channels }`: every registered type with what is in
@@ -322,7 +481,9 @@ export const createNotificationSettings = (options = {}) => {
 
   // `{ types: { <type ID>: { enabled, channels? } } }`. A type that is not
   // named, and the channels of a type that names none, fall back to what is in
-  // force by default.
+  // force by default. `channels` lists the channels the person chose among the
+  // configured ones. It is stored as a choice about each of those and about no
+  // other: a channel that is configured later was not part of it.
   const validUserTypes = (input, configured) => {
     onlyFields(input, 'settings', ['types']);
     if (!isMap(input.types)) throw invalid('types', missingOr(input.types, 'invalid_type'));
@@ -342,7 +503,9 @@ export const createNotificationSettings = (options = {}) => {
         }
         if (!configured.has(channel)) throw invalid('channels', 'not_configured');
       }
-      valid[id].channels = [...new Set(choice.channels)];
+      valid[id].channels = Object.fromEntries(
+        [...configured].map((channel) => [channel, choice.channels.includes(channel)]),
+      );
     }
     return valid;
   };
@@ -431,16 +594,43 @@ export const createNotificationSettings = (options = {}) => {
     });
   };
 
-  // Removes what is stored for the person, of any record version. Safe to
-  // repeat.
+  // Removes everything that is stored for the person, of any record version:
+  // what they chose, and their devices. Safe to repeat.
   const deleteUserSettings = async (userId) => {
-    await send(new DeleteCommand({ TableName: tableName, Key: userKey(userId) }), 'deleteUser');
+    const partition = notificationUserPartition(userId);
+    let ExclusiveStartKey;
+    do {
+      const page = await send(
+        new QueryCommand({
+          TableName: tableName,
+          KeyConditionExpression: '#pk = :pk',
+          ProjectionExpression: '#pk, #sk',
+          ExpressionAttributeNames: {
+            '#pk': NOTIFICATION_SETTINGS_PARTITION_KEY,
+            '#sk': NOTIFICATION_SETTINGS_SORT_KEY,
+          },
+          ExpressionAttributeValues: { ':pk': partition },
+          ConsistentRead: true,
+          ExclusiveStartKey,
+        }),
+        'deleteUser',
+      );
+      await Promise.all(
+        (page.Items ?? []).map((Key) =>
+          send(new DeleteCommand({ TableName: tableName, Key }), 'deleteUser'),
+        ),
+      );
+      ExclusiveStartKey = page.LastEvaluatedKey;
+    } while (ExclusiveStartKey);
   };
 
   return {
     getPlatformSettings,
     putPlatformSettings,
     retentionDays,
+    getChannelSettings,
+    putChannelSettings,
+    updateChannelSettings,
     getUserSettings,
     putUserSettings,
     getDeliveryChannels,

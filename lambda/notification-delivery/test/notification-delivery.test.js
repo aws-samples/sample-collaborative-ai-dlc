@@ -423,6 +423,30 @@ describe('a failure', () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(SECRET_TEXT);
   });
 
+  it('gives every channel of a notification its turn when one of them fails, and returns the record to the stream', async () => {
+    let finished = false;
+    const { handle } = setup({
+      channelsOf: async () => ['failing', 'slow'],
+      senders: {
+        failing: async () => {
+          throw new Error('unavailable');
+        },
+        slow: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          finished = true;
+        },
+      },
+    });
+    const failed = streamRecord('INSERT', mentionItem(ADA));
+
+    const answer = await handle({ Records: [failed] });
+
+    expect(finished).toBe(true);
+    expect(answer).toEqual({
+      batchItemFailures: [{ itemIdentifier: failed.dynamodb.SequenceNumber }],
+    });
+  });
+
   it('returns the record to the stream when the connections cannot be read', async () => {
     ddbMock.on(QueryCommand).rejects(new Error('unavailable'));
     const { handle } = setup();
