@@ -52,8 +52,8 @@ test('a failed step stops the heartbeat with the script, without holding its pip
 });
 
 test('a failed script with its own EXIT trap releases its pipes within a second or two', () => {
-  // The heartbeat installs no trap of its own then; the ticker must notice
-  // on its own that the script is gone, not at its next print.
+  // The heartbeat chains its stop into the script's trap, so the ticker
+  // ends with the script, not at its next print.
   const result = bash(
     'trap "echo cleaned up" EXIT\nui_heartbeat_start "applying"\nfalse\necho not reached',
     { AIDLC_HEARTBEAT_SECONDS: '6' },
@@ -79,9 +79,30 @@ test("a script's own EXIT trap still sees the failed step's exit status", () => 
   assert.equal(result.stderr, 'cleanup sees rc=1\n');
 });
 
+test('the ticker ends within a second when no trap runs, even with a long interval', () => {
+  // SIGKILL runs no trap: the ticker must notice on its own, once a second.
+  const result = bash('ui_heartbeat_start "applying"\nkill -KILL $$', {
+    AIDLC_HEARTBEAT_SECONDS: '6',
+  });
+  assert.equal(result.signal, 'SIGKILL');
+  assert.equal(result.stderr, '');
+  assert.ok(result.seconds < 2.5, `took ${result.seconds}s`);
+});
+
+test('without a writable temporary folder the heartbeat still ticks and stops', () => {
+  // No FIFO can be made there, so the ticker watches the script alone.
+  const result = bash('ui_heartbeat_start "uploading"\nsleep 2.5\nui_heartbeat_stop\nsleep 1.2', {
+    AIDLC_HEARTBEAT_SECONDS: '1',
+    TMPDIR: '/nonexistent',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '  ... still uploading (1s)\n  ... still uploading (2s)\n');
+});
+
 // A supervisor that leaves the script unreaped for a while, as some process
 // managers do: the dead script is then a zombie, which still answers kill -0.
-// It sends Ctrl-C to the script's process group and keeps none of the pipes.
+// It sends a signal to the script (or its process group) and keeps none of
+// the pipes.
 const supervisor = `
 import os, signal, sys, time
 pid = os.fork()
@@ -92,7 +113,8 @@ devnull = os.open(os.devnull, os.O_RDWR)
 for fd in (0, 1, 2):
     os.dup2(devnull, fd)
 time.sleep(1)
-os.killpg(pid, signal.SIGINT)
+sig = getattr(signal, sys.argv[2])
+os.killpg(pid, sig) if sys.argv[3] == "group" else os.kill(pid, sig)
 time.sleep(6)
 os.waitpid(pid, 0)
 `;
@@ -105,10 +127,11 @@ test('a script with its own EXIT trap stops the heartbeat when Ctrl-C ends it, e
     'ui_heartbeat_start "applying"',
     'sleep 30',
   ].join('\n');
-  const child = spawn('python3', ['-c', supervisor, script], {
+  const child = spawn('python3', ['-c', supervisor, script, 'SIGINT', 'group'], {
     env: { ...process.env, LIB: lib, AIDLC_HEARTBEAT_SECONDS: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  const exited = new Promise((done) => child.on('close', done));
   const started = Date.now();
   let stdout = '';
   child.stdout.on('data', (chunk) => (stdout += chunk));
@@ -118,7 +141,78 @@ test('a script with its own EXIT trap stops the heartbeat when Ctrl-C ends it, e
   const seconds = (Date.now() - started) / 1000;
   assert.match(stdout, /cleaned up/);
   assert.ok(seconds < 4, `the ticker held the pipe for ${seconds}s`);
-  await new Promise((exited) => child.on('close', exited));
+  await exited;
+});
+
+test('a SIGTERM to the script alone stops the heartbeat, even unreaped', async () => {
+  // bash runs the EXIT trap on SIGTERM, on every version CI uses.
+  const script = [
+    'set -euo pipefail',
+    'source "$LIB"',
+    'trap "echo cleaned up" EXIT',
+    'ui_heartbeat_start "applying"',
+    'sleep 30 </dev/null >/dev/null 2>&1',
+  ].join('\n');
+  const child = spawn('python3', ['-c', supervisor, script, 'SIGTERM', 'script'], {
+    env: { ...process.env, LIB: lib, AIDLC_HEARTBEAT_SECONDS: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exited = new Promise((done) => child.on('close', done));
+  child.stdout.resume();
+  const started = Date.now();
+  let stderr = '';
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  await new Promise((closed) => child.stderr.on('end', closed));
+  const seconds = (Date.now() - started) / 1000;
+  assert.ok(seconds < 4, `the ticker held the pipe for ${seconds}s`);
+  // The trap gives the exit status back without a job line from bash.
+  assert.doesNotMatch(stderr, /Terminated/);
+  await exited;
+});
+
+// A parent that reads the script's pipes to the end before it reaps it, as
+// Python's communicate() does. It sends SIGKILL to the script alone while a
+// step runs, and reports how long the pipes stayed open after the kill. It
+// gives up after 15 s and kills the whole group, so the test cannot hang.
+const readsToEnd = `
+import os, select, signal, subprocess, sys, time
+child = subprocess.Popen(["bash", "-c", sys.argv[1]], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, start_new_session=True)
+time.sleep(1.5)
+os.kill(child.pid, signal.SIGKILL)
+killed = time.time()
+open_pipes = [child.stdout, child.stderr]
+while open_pipes and time.time() - killed < 15:
+    ready, _, _ = select.select(open_pipes, [], [], 0.2)
+    for pipe in ready:
+        if not os.read(pipe.fileno(), 4096):
+            open_pipes.remove(pipe)
+print("timeout" if open_pipes else round(time.time() - killed, 1))
+try:
+    os.killpg(child.pid, signal.SIGKILL)
+except OSError:
+    pass  # Nothing is left in the group but the unreaped script.
+child.wait()
+`;
+
+test('after a SIGKILL the heartbeat ends with the step, under a parent that reaps last', () => {
+  // The step's own processes keep the ticker's FIFO open; once they end,
+  // nothing holds the pipes. Without the FIFO the ticker ran until the reap,
+  // which this parent only does after the pipes close.
+  const script = [
+    'set -euo pipefail',
+    'source "$LIB"',
+    'ui_heartbeat_start "applying"',
+    'sleep 3 </dev/null >/dev/null 2>&1',
+  ].join('\n');
+  const result = spawnSync('python3', ['-c', readsToEnd, script], {
+    encoding: 'utf8',
+    env: { ...process.env, LIB: lib, AIDLC_HEARTBEAT_SECONDS: '1' },
+    timeout: 30_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const seconds = Number(result.stdout.trim());
+  assert.ok(seconds < 4, `the pipes stayed open ${result.stdout.trim()} s after the kill`);
 });
 
 // ui_color_decide in a pipe (spawnSync), with only the given variables set.

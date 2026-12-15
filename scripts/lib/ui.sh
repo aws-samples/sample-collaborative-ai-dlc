@@ -60,24 +60,45 @@ ui_heartbeat_start() {
     local label="$1" interval="${AIDLC_HEARTBEAT_SECONDS:-15}" parent="$$"
     ui_heartbeat_stop
     [[ "$interval" != 0 ]] || return 0
-    # The EXIT trap stops the ticker when the script exits, on a failed step
-    # or a Ctrl-C too. A SIGTERM to the script alone runs no EXIT trap: the
-    # ticker then sees within a second that the script is gone, unless its
-    # parent leaves it unreaped (a zombie still answers kill -0).
+    # The EXIT trap stops the ticker when the script exits: at the end, on a
+    # failed step, on Ctrl-C or SIGTERM.
     ui_heartbeat_chain_exit_trap
+    # A SIGKILL runs no trap, and a dead script its parent has not reaped yet
+    # still answers kill -0. So the ticker also watches the read end of a
+    # FIFO whose only writers are this script (fd 8) and the processes of its
+    # step, which inherit it: the kernel closes them when they die, by any
+    # signal, and the watcher's cat then ends. What is left: after a SIGKILL
+    # the ticker lasts as long as a process the step started, which holds
+    # the script's stderr anyway; and without a writable temporary folder
+    # (no FIFO), it relies on kill -0 alone, once a second.
+    local fifo_dir="" input=/dev/null
+    if fifo_dir="$(mktemp -d 2>/dev/null)" && mkfifo "$fifo_dir/ticker" 2>/dev/null; then
+        input="$fifo_dir/ticker"
+    fi
     # Only the printf keeps stderr: a sleep left behind by the kill in
     # ui_heartbeat_stop must not hold the caller's pipes open.
     (
+        watcher=""
+        # An async command reads /dev/null unless redirected; <&0 keeps the FIFO.
+        if [[ "$input" != /dev/null ]]; then
+            cat <&0 >/dev/null 2>&1 &
+            watcher=$!
+        fi
         elapsed=0
         while sleep 1 </dev/null >/dev/null 2>&1; do
             kill -0 "$parent" 2>/dev/null || exit 0
+            [[ -z "$watcher" ]] || kill -0 "$watcher" 2>/dev/null || exit 0
             elapsed=$((elapsed + 1))
             if ((elapsed % interval == 0)); then
                 printf '  ... still %s (%ds)\n' "$label" "$elapsed" >&2
             fi
         done
-    ) </dev/null >/dev/null &
+    ) <"$input" >/dev/null &
     UI_HEARTBEAT_PID=$!
+    # The ticker's open of the FIFO waits for this writer. fd 8 is free in
+    # the scripts that use the heartbeat.
+    if [[ "$input" != /dev/null ]]; then exec 8>"$input"; fi
+    [[ -z "$fifo_dir" ]] || rm -rf "$fifo_dir"
 }
 
 # Puts ui_heartbeat_stop in front of the script's own EXIT trap, if it has
@@ -94,13 +115,20 @@ ui_heartbeat_chain_exit_trap() {
             # The script's trap sees the exit status in $?, so the stop keeps
             # it; "&& :" gives it back without tripping errexit in the trap.
             existing="${existing#trap -- }"
-            eval "trap -- 'ui_heartbeat_exit_status=\$?; ui_heartbeat_stop; (exit \$ui_heartbeat_exit_status) && :; '${existing% EXIT} EXIT"
+            eval "trap -- 'ui_heartbeat_exit_status=\$?; ui_heartbeat_stop; ui_heartbeat_status \$ui_heartbeat_exit_status && :; '${existing% EXIT} EXIT"
             ;;
     esac
 }
 
+# Returns its argument as the status. A function, not "(exit N)": a subshell
+# that exits 143 after a SIGTERM makes bash print a "Terminated" line.
+ui_heartbeat_status() {
+    return "$1"
+}
+
 ui_heartbeat_stop() {
     [[ -n "$UI_HEARTBEAT_PID" ]] || return 0
+    exec 8>&-
     kill "$UI_HEARTBEAT_PID" 2>/dev/null || true
     wait "$UI_HEARTBEAT_PID" 2>/dev/null || true
     UI_HEARTBEAT_PID=""
