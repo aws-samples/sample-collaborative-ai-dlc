@@ -550,7 +550,7 @@ validate_hosted_zone() {
 validate_alias_availability() {
     local checkout="${1:-}" distributions distribution_id current_id="" host
     if ! distributions="$(aws cloudfront list-distributions --output json 2>/dev/null)"; then
-        echo "Warning: could not list CloudFront distributions to check hostname availability; continuing." >&2
+        echo "$(ui_style '1;33' Warning:) could not list CloudFront distributions to check hostname availability; continuing." >&2
         return 0
     fi
     # AWS CLI v2 pagination prints nothing when the account has no
@@ -662,7 +662,7 @@ confirm_destroy() {
         echo "Destruction requires an interactive terminal or --yes." >&2
         return 1
     fi
-    echo "WARNING: This permanently destroys all AI-DLC resources and application data"
+    echo "$(ui_style '1;33' WARNING:) This permanently destroys all AI-DLC resources and application data"
     echo "for environment '$ENVIRONMENT'. Local configuration and the state bucket are retained."
     read -r -p "Type the environment name '$ENVIRONMENT' to continue: " answer
     [[ "$answer" == "$ENVIRONMENT" ]]
@@ -882,7 +882,7 @@ tfvars_upsert() {
     if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$file"; then
         existing="$(grep -m 1 -E "^[[:space:]]*${key}[[:space:]]*=" "$file")"
         if [[ "$warn_on_change" == 1 && "$existing" != "$key = $value" ]]; then
-            echo "Warning: managed installer is updating '$key' in $file to match installer configuration." >&2
+            echo "$(ui_style '1;33' Warning:) managed installer is updating '$key' in $file to match installer configuration." >&2
         fi
         # Backslash, ampersand and the delimiter are special in a sed replacement.
         escaped_value="$(printf '%s' "$value" | sed 's/[\\&|]/\\&/g')"
@@ -918,7 +918,7 @@ refresh_os_packages_epoch() {
             echo "Resuming the unfinished OS package refresh for epoch $epoch, started ${started:-at an unknown time}."
             echo "To start a new refresh instead, delete $OS_PACKAGES_REFRESH_PENDING."
         else
-            echo "Warning: ignoring the invalid OS package refresh marker $OS_PACKAGES_REFRESH_PENDING." >&2
+            echo "$(ui_style '1;33' Warning:) ignoring the invalid OS package refresh marker $OS_PACKAGES_REFRESH_PENDING." >&2
             epoch=""
         fi
     fi
@@ -934,7 +934,7 @@ refresh_os_packages_epoch() {
         fi
     done
     if [[ -n "$pinned" ]]; then
-        echo "Warning: the refresh does not rebuild pinned images ($pinned in $tfvars). Remove their *_image_tag variables from it to refresh them." >&2
+        echo "$(ui_style '1;33' Warning:) the refresh does not rebuild pinned images ($pinned in $tfvars). Remove their *_image_tag variables from it to refresh them." >&2
     fi
 }
 
@@ -1011,7 +1011,7 @@ pull_state_backup() {
     local tf_dir="$1" backup="$2" partial="$2.partial"
     if ! terraform -chdir="$tf_dir" state pull > "$partial"; then
         rm -f "$partial"
-        echo "Error: terraform state pull failed; no state backup was written." >&2
+        echo "$(ui_style '1;31' Error:) terraform state pull failed; no state backup was written." >&2
         return 1
     fi
     if ! node -e '
@@ -1023,7 +1023,7 @@ pull_state_backup() {
       process.exit(valid ? 0 : 1);
     ' "$partial"; then
         rm -f "$partial"
-        echo "Error: terraform state pull returned an empty or incomplete state; no state backup was written." >&2
+        echo "$(ui_style '1;31' Error:) terraform state pull returned an empty or incomplete state; no state backup was written." >&2
         return 1
     fi
     chmod 600 "$partial"
@@ -1108,7 +1108,7 @@ backup_state() {
         printf '  aws s3api get-object --bucket %q --key %q --region %q --version-id %q <file>\n' \
             "$bucket" "$key" "$region" "$version"
     else
-        echo "Warning: could not record a version of the Terraform state in s3://${bucket:-?}/${key:-?} (bucket versioning: ${versioning:-unknown}); saving a local copy instead." >&2
+        echo "$(ui_style '1;33' Warning:) could not record a version of the Terraform state in s3://${bucket:-?}/${key:-?} (bucket versioning: ${versioning:-unknown}); saving a local copy instead." >&2
         terraform_init "$checkout" >/dev/null
         pull_state_backup "$checkout/terraform" "$DATA_ROOT/backups/terraform-$stamp.tfstate"
         echo "Terraform state backup: $DATA_ROOT/backups/terraform-$stamp.tfstate"

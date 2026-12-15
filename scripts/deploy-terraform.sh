@@ -12,6 +12,10 @@ export AWS_PAGER=""
 export TF_IN_AUTOMATION=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
+# Before the argument checks, so their errors follow it too.
+ui_color_decide
 DEPLOY_ARGS=("$@")
 TF_DIR="$SCRIPT_DIR/../terraform"
 ENVIRONMENT="dev"
@@ -42,7 +46,7 @@ while [[ $# -gt 0 ]]; do
             # precedence than -var-file, which TF_VAR_* env vars do not get: those
             # lose to any key present in the var-file and are silently ignored.
             if [[ "${2:?--var requires KEY=VALUE}" != *=* ]]; then
-                echo "Error: --var expects KEY=VALUE, got '$2'" >&2
+                ui_error "--var expects KEY=VALUE, got '$2'"
                 exit 2
             fi
             TF_VAR_ARGS+=(-var "$2")
@@ -67,18 +71,18 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 if [[ "$PHASE" != "plan" && "$PHASE" != "apply" && "$PHASE" != "all" ]]; then
-    echo "Error: --phase must be plan, apply, or all" >&2
+    ui_error "--phase must be plan, apply, or all"
     exit 2
 fi
 # A saved plan already has its variables resolved, and terraform rejects -var
 # when applying one. Fail here rather than letting the override look accepted.
 if [[ "$PHASE" == "apply" && ${#TF_VAR_ARGS[@]} -gt 0 ]]; then
-    echo "Error: --var applies at plan time; a saved plan already contains its variables." >&2
+    ui_error "--var applies at plan time; a saved plan already contains its variables."
     echo "Pass --var with --phase plan (or --phase all)." >&2
     exit 2
 fi
 if [[ "$PHASE" == "apply" && ( -n "$AUTH_MODE_OVERRIDE" || -n "$SSO_CONFIG_FILE" ) ]]; then
-    echo "Error: --auth-mode and --sso-config apply at plan time; a saved plan already contains their values." >&2
+    ui_error "--auth-mode and --sso-config apply at plan time; a saved plan already contains their values."
     exit 2
 fi
 
@@ -145,9 +149,9 @@ report_os_packages_epoch() {
     # output cache is loaded after the apply.
     deployed="$(terraform -chdir="$TF_DIR" output -raw os_packages_epoch 2>/dev/null || true)"
     if [[ -z "$value" && -n "$deployed" ]]; then
-        echo "WARNING: the deployed images were built with OS package epoch $deployed, but this plan has none." >&2
-        echo "WARNING: applying it rebuilds both images under their source-hash tags. Every operator must use the same" >&2
-        echo "WARNING: tfvars file: add os_packages_epoch = \"$deployed\" to $TFVARS_FILE, or pass --var os_packages_epoch=$deployed." >&2
+        echo "$(ui_style '1;33' WARNING:) the deployed images were built with OS package epoch $deployed, but this plan has none." >&2
+        echo "$(ui_style '1;33' WARNING:) applying it rebuilds both images under their source-hash tags. Every operator must use the same" >&2
+        echo "$(ui_style '1;33' WARNING:) tfvars file: add os_packages_epoch = \"$deployed\" to $TFVARS_FILE, or pass --var os_packages_epoch=$deployed." >&2
     fi
 }
 
@@ -179,9 +183,6 @@ plan_changes_resources() {
 
 # shellcheck source=lib/terraform-outputs.sh
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
-# shellcheck source=lib/ui.sh
-source "$SCRIPT_DIR/lib/ui.sh"
-ui_color_decide
 # Terraform does not read NO_COLOR and colours its output even in a pipe, so
 # a log written through tee would carry its escape codes.
 TF_COLOR_ARGS=()
@@ -233,7 +234,7 @@ warn_pinned_images() {
     [[ -n "$os_packages_epoch" ]] || return 0
     prebuilt="$(prebuilt_images)"
     [[ -n "$prebuilt" ]] || return 0
-    echo "WARNING: OS package epoch $os_packages_epoch is configured, but pinned images are not rebuilt ($prebuilt). Remove their *_image_tag variables from $TFVARS_FILE to refresh them." >&2
+    echo "$(ui_style '1;33' WARNING:) OS package epoch $os_packages_epoch is configured, but pinned images are not rebuilt ($prebuilt). Remove their *_image_tag variables from $TFVARS_FILE to refresh them." >&2
 }
 
 print_deployment_summary() {
@@ -330,8 +331,8 @@ print_dns_instructions() {
 verify_deployed_code() {
     local region start="$SECONDS" elapsed verified=0
     if [[ "${AIDLC_SKIP_DEPLOY_VERIFY:-0}" == "1" ]]; then
-        echo "WARNING: AIDLC_SKIP_DEPLOY_VERIFY=1: the deployed Lambda code and container images were NOT checked." >&2
-        echo "WARNING: if this apply left old code running, nothing reports it. Unset the variable once the cause is fixed." >&2
+        echo "$(ui_style '1;33' WARNING:) AIDLC_SKIP_DEPLOY_VERIFY=1: the deployed Lambda code and container images were NOT checked." >&2
+        echo "$(ui_style '1;33' WARNING:) if this apply left old code running, nothing reports it. Unset the variable once the cause is fixed." >&2
         return 0
     fi
     echo "Checking that AWS runs the code this deployment built..."

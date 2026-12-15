@@ -285,3 +285,37 @@ test('the scripts style text only with the basic codes', () => {
     [],
   );
 });
+
+test('the installer and the deployment scripts print no unstyled Warning or Error prefix', () => {
+  // Each one goes through ui_style or ui_error, so it is in colour when
+  // colour is on. Terraform's own messages, which the lookups imitate, stay.
+  const files = [
+    'scripts/install.sh',
+    'scripts/deploy-terraform.sh',
+    'scripts/deploy-frontend.sh',
+    'scripts/destroy.sh',
+    'scripts/generate-env.sh',
+  ];
+  const plain = files.flatMap((file) =>
+    readFileSync(join(root, file), 'utf8')
+      .split('\n')
+      .map((line, index) => [`${file}:${index + 1}`, line])
+      .filter(([, line]) => /(echo|printf) +["'](Warning|WARNING|Error):/.test(line)),
+  );
+  assert.deepEqual(plain, []);
+});
+
+test('an argument error of the deployment script gets the red prefix with colour on', () => {
+  const run = (env) =>
+    spawnSync('/bin/bash', [join(root, 'scripts/deploy-terraform.sh'), 'dev', '--phase', 'bogus'], {
+      encoding: 'utf8',
+      env: { ...process.env, AIDLC_COLOR: '', NO_COLOR: '', ...env },
+    });
+  const coloured = run({ FORCE_COLOR: '1' });
+  assert.equal(coloured.status, 2);
+  assert.equal(
+    coloured.stderr,
+    '\u001b[1;31mError:\u001b[0m --phase must be plan, apply, or all\n',
+  );
+  assert.equal(run({ FORCE_COLOR: '' }).stderr, 'Error: --phase must be plan, apply, or all\n');
+});
