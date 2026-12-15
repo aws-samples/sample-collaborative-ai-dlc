@@ -77,7 +77,7 @@ Follow the installer's prompts. When it asks for your administrator password, ty
 
 When installation finishes, open the **Application URL**, the first line of the summary printed in the terminal. Sign in with the administrator email and password you supplied.
 
-The summary lists only what you need after an installation: the URL, the release, the authentication settings, the SSO endpoints to register with your identity provider and, when Lambdas reach the internet through NAT gateways, the NAT addresses to allowlist. To see every Terraform output, run the `terraform -chdir=<folder>/terraform output` command printed after the infrastructure step. `bash /tmp/aidlc-install.sh status` prints these values again, with the release folder on its `Checkout:` line.
+The summary lists only what you need after an installation: the URL, the release, the authentication settings, the SSO endpoints to register with your identity provider and, when the deployment has NAT gateways, the NAT addresses to allowlist. `bash /tmp/aidlc-install.sh status` prints these values again, with the release folder on its `Checkout:` line. To see every Terraform output, run `terraform -chdir=<folder>/terraform output`, where `<folder>` is that `Checkout:` line.
 
 You can now [add users](#users-and-access) and [connect your Git and issue-tracking providers](#configure-provider-oauth-apps). The web application is already deployed; [frontend setup](#set-up-the-frontend) covers branding and local development.
 

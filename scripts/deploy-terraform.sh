@@ -149,12 +149,15 @@ report_os_packages_epoch() {
     # output cache is loaded after the apply.
     deployed="$(terraform -chdir="$TF_DIR" output -raw os_packages_epoch 2>/dev/null || true)"
     if [[ -z "$value" && -n "$deployed" ]]; then
-        echo "$(ui_style '1;33' WARNING:) the deployed images were built with OS package epoch $deployed, but this plan has none." >&2
-        echo "$(ui_style '1;33' WARNING:) applying it rebuilds both images under their source-hash tags. Every operator must use the same" >&2
-        echo "$(ui_style '1;33' WARNING:) tfvars file: add os_packages_epoch = \"$deployed\" to $TFVARS_FILE, or pass --var os_packages_epoch=$deployed." >&2
+        ui_warning "the deployed images were built with OS package epoch $deployed, but this plan has none."
+        ui_warning "applying it rebuilds both images under their source-hash tags. Every operator must use the same"
+        ui_warning "tfvars file: add os_packages_epoch = \"$deployed\" to $TFVARS_FILE, or pass --var os_packages_epoch=$deployed."
     fi
 }
 
+# inspect_plan PLAN_FILE
+# Runs the destruction and active-execution checks on the saved plan, and
+# sets PLAN_CHANGES_RESOURCES (1 or 0) for the apply's heartbeat.
 inspect_plan() {
     local plan_file="$1"
     local plan_json="${plan_file}.json"
@@ -183,14 +186,16 @@ plan_changes_resources() {
 
 # shellcheck source=lib/terraform-outputs.sh
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
+# shellcheck source=lib/terraform-filters.sh
+source "$SCRIPT_DIR/lib/terraform-filters.sh"
 # Terraform does not read NO_COLOR and colours its output even in a pipe, so
 # a log written through tee would carry its escape codes.
 TF_COLOR_ARGS=()
 [[ "$AIDLC_COLOR" == 1 ]] || TF_COLOR_ARGS=(-no-color)
 
 # Run on its own, the script numbers the phases of --phase in their headers.
-# Under the installer (AIDLC_UI_NESTED=1), which numbers its own phases, it
-# prints none.
+# Under the installer (AIDLC_MANAGED_INSTALL=1), which numbers its own phases,
+# it prints none.
 case "$PHASE" in
     plan) DEPLOY_PHASES=(Prepare Plan) ;;
     apply) DEPLOY_PHASES=(Apply "After apply") ;;
@@ -198,7 +203,7 @@ case "$PHASE" in
 esac
 DEPLOY_PHASE_INDEX=0
 deploy_phase() {
-    [[ "${AIDLC_UI_NESTED:-0}" != 1 ]] || return 0
+    [[ "${AIDLC_MANAGED_INSTALL:-0}" != 1 ]] || return 0
     DEPLOY_PHASE_INDEX=$((DEPLOY_PHASE_INDEX + 1))
     ui_phase "$DEPLOY_PHASE_INDEX" "${#DEPLOY_PHASES[@]}" "$1"
 }
@@ -208,8 +213,11 @@ deploy_phase() {
 # apply creates are masked right after it.
 mask_deployed_outputs_in_ci() {
     [[ "${GITHUB_ACTIONS:-}" == "true" ]] || return 0
-    tf_outputs_load -chdir="$TF_DIR"
-    tf_mask_outputs_in_ci
+    local outputs
+    # Without a state there is nothing to mask. The values go straight to the
+    # mask, so the cache holds only what the apply leaves.
+    outputs="$(terraform -chdir="$TF_DIR" output -json 2>/dev/null)" || return 0
+    printf '%s' "$outputs" | tf_mask_outputs_in_ci
 }
 
 # Reads the outputs loaded after the apply.
@@ -234,18 +242,17 @@ warn_pinned_images() {
     [[ -n "$os_packages_epoch" ]] || return 0
     prebuilt="$(prebuilt_images)"
     [[ -n "$prebuilt" ]] || return 0
-    echo "$(ui_style '1;33' WARNING:) OS package epoch $os_packages_epoch is configured, but pinned images are not rebuilt ($prebuilt). Remove their *_image_tag variables from $TFVARS_FILE to refresh them." >&2
+    ui_warning "OS package epoch $os_packages_epoch is configured, but pinned images are not rebuilt ($prebuilt). Remove their *_image_tag variables from $TFVARS_FILE to refresh them."
 }
 
 print_deployment_summary() {
-    local application_url region deployed_environment custom_domain aliases auth_mode providers lambda_vpc_scope nat_ips os_packages_epoch prebuilt
+    local application_url region deployed_environment custom_domain aliases auth_mode providers nat_ips os_packages_epoch prebuilt
     local oidc_callback saml_acs saml_entity_id
     application_url="$(tf_output application_url)"
     region="$(tf_output aws_region)"
     deployed_environment="$(tf_output environment)"
     custom_domain="$(tf_output custom_domain_enabled)"
     auth_mode="$(tf_output auth_mode)"
-    lambda_vpc_scope="$(tf_output lambda_vpc_scope)"
 
     echo ""
     echo "Infrastructure deployment complete"
@@ -290,10 +297,11 @@ print_deployment_summary() {
     [[ -n "$oidc_callback" ]] && printf '  OIDC callback:   %s\n' "$oidc_callback"
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
-    if [[ "$lambda_vpc_scope" == "public-egress" || "$lambda_vpc_scope" == "all" ]]; then
-        nat_ips="$(tf_output_value nat_egress_public_ips json 2>/dev/null || true)"
-        [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
-    fi
+    # The apply no longer prints the output list, so this is where operators
+    # find the addresses to allowlist, for every lambda_vpc_scope: with
+    # "required", source-control, trackers and the AgentCore runtime use them.
+    nat_ips="$(tf_output_value nat_egress_public_ips json 2>/dev/null || true)"
+    [[ -n "$nat_ips" && "$nat_ips" != "[]" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
     printf '  Next step:       %s/deploy-frontend.sh %s\n' "$SCRIPT_DIR" "$ENVIRONMENT"
 }
 
@@ -331,8 +339,8 @@ print_dns_instructions() {
 verify_deployed_code() {
     local region start="$SECONDS" elapsed verified=0
     if [[ "${AIDLC_SKIP_DEPLOY_VERIFY:-0}" == "1" ]]; then
-        echo "$(ui_style '1;33' WARNING:) AIDLC_SKIP_DEPLOY_VERIFY=1: the deployed Lambda code and container images were NOT checked." >&2
-        echo "$(ui_style '1;33' WARNING:) if this apply left old code running, nothing reports it. Unset the variable once the cause is fixed." >&2
+        ui_warning "AIDLC_SKIP_DEPLOY_VERIFY=1: the deployed Lambda code and container images were NOT checked."
+        ui_warning "if this apply left old code running, nothing reports it. Unset the variable once the cause is fixed."
         return 0
     fi
     echo "Checking that AWS runs the code this deployment built..."
@@ -489,7 +497,8 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
         mkdir -p .terraform/no-tests
         TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)
     fi
-    terraform init ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -lockfile=readonly -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" |
+    # -input=false: the filter would hold back a prompt, which has no line end.
+    terraform init ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -lockfile=readonly -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" -input=false |
         tf_summarize_init
     mask_deployed_outputs_in_ci
 
@@ -500,8 +509,10 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
     TF_VAR_FILE_ARGS=(-var-file="$TFVARS_FILE")
     [[ -f "$SSO_TFVARS_FILE" ]] && TF_VAR_FILE_ARGS+=(-var-file="$SSO_TFVARS_FILE")
     [[ -f "$GATEWAY_TFVARS_FILE" ]] && TF_VAR_FILE_ARGS+=(-var-file="$GATEWAY_TFVARS_FILE")
-    # pipefail (set above) keeps Terraform's exit code for the pipeline.
-    terraform plan ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE" |
+    # pipefail (set above) keeps Terraform's exit code for the pipeline. The
+    # filter would hold back a prompt for a missing variable, which has no line
+    # end, so Terraform fails instead of asking.
+    terraform plan ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -input=false "${TF_VAR_FILE_ARGS[@]}" ${TF_VAR_ARGS[@]+"${TF_VAR_ARGS[@]}"} -out="$PLAN_FILE" |
         tf_hide_plan_refresh
     inspect_plan "$PLAN_FILE"
     if [[ "$PHASE" == "plan" ]]; then
@@ -537,7 +548,7 @@ if [[ "${AIDLC_MANAGED_INSTALL:-0}" != "1" ]]; then
     printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
 fi
 tf_outputs_load -chdir="$TF_DIR"
-tf_mask_outputs_in_ci
+printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
 deploy_phase "After apply"
 verify_deployed_code
 

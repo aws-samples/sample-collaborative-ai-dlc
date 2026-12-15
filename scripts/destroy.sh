@@ -10,8 +10,8 @@ export TF_IN_AUTOMATION=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TF_DIR="$SCRIPT_DIR/../terraform"
-# shellcheck source=lib/terraform-outputs.sh
-source "$SCRIPT_DIR/lib/terraform-outputs.sh"
+# shellcheck source=lib/terraform-filters.sh
+source "$SCRIPT_DIR/lib/terraform-filters.sh"
 # shellcheck source=lib/ui.sh
 source "$SCRIPT_DIR/lib/ui.sh"
 ui_color_decide
@@ -44,11 +44,11 @@ BACKEND_FILE="${AIDLC_BACKEND_FILE:-$CONFIG_TF_DIR/environments/${ENVIRONMENT}.s
 BACKUP_DIR="${AIDLC_BACKUP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc/backups}"
 
 if [[ ! -f "$TFVARS_FILE" ]]; then
-    echo "$(ui_style '1;31' Error:) Terraform variables file not found: $TFVARS_FILE" >&2
+    ui_error "Terraform variables file not found: $TFVARS_FILE"
     exit 1
 fi
 if [[ ! -f "$BACKEND_FILE" ]]; then
-    echo "$(ui_style '1;31' Error:) Terraform backend file not found: $BACKEND_FILE" >&2
+    ui_error "Terraform backend file not found: $BACKEND_FILE"
     exit 1
 fi
 
@@ -80,7 +80,8 @@ if [[ "${AIDLC_MANAGED_INSTALL:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]
     mkdir -p "$TF_DIR/.terraform/no-tests"
     TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)
 fi
-terraform -chdir="$TF_DIR" init ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" |
+# -input=false: the filter would hold back a prompt, which has no line end.
+terraform -chdir="$TF_DIR" init ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" -input=false |
     tf_summarize_init
 
 if ! EFFECTIVE_ENVIRONMENT_IS_PROD="$(
@@ -90,12 +91,12 @@ if ! EFFECTIVE_ENVIRONMENT_IS_PROD="$(
             -var="deletion_protection=false" \
             2>"$TEMP_DIR/console.stderr"
 )"; then
-    echo "$(ui_style '1;31' Error:) Terraform could not resolve the effective environment using the teardown inputs." >&2
+    ui_error "Terraform could not resolve the effective environment using the teardown inputs."
     cat "$TEMP_DIR/console.stderr" >&2
     exit 1
 fi
 if [[ "$EFFECTIVE_ENVIRONMENT_IS_PROD" != "true" && "$EFFECTIVE_ENVIRONMENT_IS_PROD" != "false" ]]; then
-    echo "$(ui_style '1;31' Error:) Terraform returned an unexpected result while resolving the effective environment." >&2
+    ui_error "Terraform returned an unexpected result while resolving the effective environment."
     exit 1
 fi
 if [[ "$ENVIRONMENT" == "prod" || "$EFFECTIVE_ENVIRONMENT_IS_PROD" == "true" ]]; then

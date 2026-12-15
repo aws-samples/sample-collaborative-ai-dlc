@@ -1,3 +1,10 @@
+# The deployment scripts hide the list of outputs Terraform prints after the
+# apply. An output an operator must act on goes into both deployment summaries
+# (print_deployment_summary in scripts/deploy-terraform.sh, print_managed_summary
+# in scripts/install.sh) and into `install.sh status`. An output that identifies
+# the deployment goes into both CI mask lists: tf_mask_outputs_in_ci in
+# scripts/lib/terraform-outputs.sh and its copy in scripts/install.sh.
+
 # Auth (Cognito)
 output "user_pool_id" {
   description = "Cognito User Pool ID"
