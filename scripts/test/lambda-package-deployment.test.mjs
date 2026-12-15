@@ -453,6 +453,31 @@ test('an apply without resource changes gets the heartbeat', (t) => {
   assert.match(result.stderr, /^ {2}\.\.\. still applying \(1s\)$/m);
 });
 
+test('with colour on, errors get a bold red prefix and notes a dim one', (t) => {
+  const fixture = deploymentFixture(t);
+  writeFileSync(
+    tfvarsPath(fixture),
+    `${readFileSync(tfvarsPath(fixture), 'utf8')}os_packages_epoch = "2026-W40"\n`,
+  );
+  const result = deploy(fixture, {
+    FORCE_COLOR: '1',
+    FAIL_PHASE: 'verify',
+    FAKE_ISO_WEEK: '2026-W48',
+  });
+  assert.equal(result.status, 1);
+  assert.ok(
+    result.stderr.includes('\u001b[1;31mError:\u001b[0m Terraform applied the plan,'),
+    result.stderr,
+  );
+  assert.ok(result.stderr.includes('\u001b[2mNote:\u001b[0m the images'), result.stderr);
+});
+
+test('with colour off, errors and notes stay plain text', (t) => {
+  const result = deploy(deploymentFixture(t), { FAIL_PHASE: 'verify' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^Error: Terraform applied the plan,/m);
+});
+
 test('the deployment prints the init module list as one count', (t) => {
   const result = deploy(deploymentFixture(t));
   assert.equal(result.status, 0, result.stderr);

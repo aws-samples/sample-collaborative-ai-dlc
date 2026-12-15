@@ -137,7 +137,7 @@ report_os_packages_epoch() {
 
     current_week="$(date -u +%G-W%V)"
     if [[ "$source" != "--var" && "$value" =~ ^[0-9]{4}-W[0-9]{2}$ && "$value" < "$current_week" ]]; then
-        echo "Note: the images' OS packages were last refreshed in $value. To refresh them, run the installer's update --refresh-os-packages, or pass --var os_packages_epoch=$current_week." >&2
+        echo "$(ui_style 2 Note:) the images' OS packages were last refreshed in $value. To refresh them, run the installer's update --refresh-os-packages, or pass --var os_packages_epoch=$current_week." >&2
     fi
 
     # States from releases without the output have no deployed epoch to keep.
@@ -342,7 +342,7 @@ verify_deployed_code() {
     terraform show -json | AWS_REGION="$region" node "$SCRIPT_DIR/verify-deployed-code.mjs" || verified=$?
     ui_heartbeat_stop
     if [[ "$verified" -ne 0 ]]; then
-        echo "Error: Terraform applied the plan, but AWS does not run what this deployment built." >&2
+        ui_error "Terraform applied the plan, but AWS does not run what this deployment built."
         echo "The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run." >&2
         exit 1
     fi
@@ -364,7 +364,7 @@ require_aws_cli_for_deploy_verify() {
         (( 10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 1000 + 10#${BASH_REMATCH[3]} >= 2027053 )); then
         return 0
     fi
-    echo "Error: the deployed code check needs AWS CLI 2.27.53 or later; found: ${version:-no aws command}." >&2
+    ui_error "the deployed code check needs AWS CLI 2.27.53 or later; found: ${version:-no aws command}."
     echo "Upgrade the AWS CLI: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html" >&2
     exit 1
 }
@@ -422,16 +422,16 @@ if ! echo " $AVAILABLE_ENVS " | grep -q " $ENVIRONMENT "; then
 fi
 
 if [[ ! -f "$TFVARS_FILE" ]]; then
-    echo "Error: Terraform variables file not found: $TFVARS_FILE" >&2
+    ui_error "Terraform variables file not found: $TFVARS_FILE"
     exit 1
 fi
 if [[ ! -f "$BACKEND_FILE" ]]; then
-    echo "Error: Terraform backend file not found: $BACKEND_FILE" >&2
+    ui_error "Terraform backend file not found: $BACKEND_FILE"
     exit 1
 fi
 
 if [[ -n "$AUTH_MODE_OVERRIDE" && "$AUTH_MODE_OVERRIDE" != "local" && "$AUTH_MODE_OVERRIDE" != "hybrid" && "$AUTH_MODE_OVERRIDE" != "sso-only" ]]; then
-    echo "Error: --auth-mode must be local, hybrid, or sso-only." >&2
+    ui_error "--auth-mode must be local, hybrid, or sso-only."
     exit 2
 fi
 
@@ -440,7 +440,7 @@ fi
 # install.sh. The resulting values are embedded in the saved plan.
 if [[ -n "$SSO_CONFIG_FILE" ]]; then
     [[ -f "$SSO_CONFIG_FILE" ]] || {
-        echo "Error: SSO configuration file not found: $SSO_CONFIG_FILE" >&2
+        ui_error "SSO configuration file not found: $SSO_CONFIG_FILE"
         exit 2
     }
     effective_auth_mode="${AUTH_MODE_OVERRIDE:-$(tfvar_string auth_mode "$TFVARS_FILE")}"
@@ -510,7 +510,7 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
 fi
 
 if [[ ! -f "$PLAN_FILE" ]]; then
-    echo "Error: Terraform plan not found: $PLAN_FILE" >&2
+    ui_error "Terraform plan not found: $PLAN_FILE"
     exit 1
 fi
 
@@ -578,7 +578,7 @@ else
     )"
     ui_heartbeat_stop
     if [[ -n "$SEED_FUNCTION_ERROR" && "$SEED_FUNCTION_ERROR" != "None" ]]; then
-        echo "Error: baseline seed Lambda failed ($SEED_FUNCTION_ERROR):" >&2
+        ui_error "baseline seed Lambda failed ($SEED_FUNCTION_ERROR):"
         cat "$SEED_RESULT_FILE" >&2
         rm -f "$SEED_RESULT_FILE"
         exit 1
@@ -597,7 +597,7 @@ PREPARE_STATUS=0
 AWS_REGION="$INVENTORY_REGION" SEED_BLOCKS_FUNCTION="$(tf_output seed_blocks_lambda_name)" \
     node "$SCRIPT_DIR/prepare-aidlc-releases.mjs" || PREPARE_STATUS=$?
 if [[ "$PREPARE_STATUS" -ne 0 ]]; then
-    echo "Error: infrastructure is applied and the baseline step finished, but AI-DLC version preparation failed." >&2
+    ui_error "infrastructure is applied and the baseline step finished, but AI-DLC version preparation failed."
     echo "Retry it with: AWS_REGION=$INVENTORY_REGION SEED_BLOCKS_FUNCTION=$(tf_output seed_blocks_lambda_name) node scripts/prepare-aidlc-releases.mjs" >&2
     exit "$PREPARE_STATUS"
 fi
