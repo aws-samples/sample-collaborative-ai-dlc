@@ -46,6 +46,11 @@
 //     GET reads connection metadata; DELETE disconnects the workspace.
 //     PUT /app saves app credentials. POST /authorize, /callback and /check
 //     install or check the Slack app. Every route requires a Platform Admin.
+//   /admin/notification-settings/teams
+//     GET reads the bot set-up; DELETE disconnects it and keeps the
+//     credentials. PUT /app saves the bot credentials once Microsoft accepted
+//     them; POST /check checks them again. Every route requires a Platform
+//     Admin.
 //   /users/me/notification-settings/slack
 //     GET reads the caller's linked account; DELETE unlinks it.
 //     POST /authorize and /callback verify the caller's Slack identity.
@@ -96,6 +101,9 @@ import { createSlackStore } from './slack-store.js';
 import { createSlackSettings } from './slack.js';
 import { createSlackAccountStore } from './slack-account-store.js';
 import { createSlackAccountSettings } from './slack-account.js';
+import { createTeamsClient, TeamsSettingsError } from '../shared/teams/client.js';
+import { createTeamsStore } from '../shared/teams/store.js';
+import { createTeamsSettings } from './teams.js';
 import { membershipStore } from '../shared/space-membership.js';
 
 export const NOTIFICATION_PUSH_NOT_CONFIGURED = 'NOTIFICATION_PUSH_NOT_CONFIGURED';
@@ -308,6 +316,36 @@ const SLACK_METHODS = {
   'DELETE ': 'disconnect',
 };
 
+// Microsoft Teams: the set-up of the bot of the platform (./teams.js), served
+// like the Slack routes, ahead of the generic ones.
+const TEAMS_ROUTE = /\/admin\/notification-settings\/teams(?:\/(app|check))?$/;
+let sharedTeams;
+const defaultTeams = () => {
+  if (!process.env.TEAMS_APP_SECRET_ARN) {
+    throw new TeamsSettingsError(
+      503,
+      'TEAMS_NOT_PROVISIONED',
+      'Microsoft Teams setup is not available in this deployment yet.',
+    );
+  }
+  sharedTeams ??= createTeamsSettings({
+    store: createTeamsStore({
+      ddb: DynamoDBDocumentClient.from(new DynamoDBClient({})),
+      secrets: new SecretsManagerClient({}),
+      tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+      appSecretId: process.env.TEAMS_APP_SECRET_ARN,
+    }),
+    client: createTeamsClient(),
+  });
+  return sharedTeams;
+};
+const TEAMS_METHODS = {
+  'GET ': 'get',
+  'PUT app': 'saveApp',
+  'POST check': 'check',
+  'DELETE ': 'disconnect',
+};
+
 const INVALID_BODY = Symbol('invalid body');
 const bodyOf = (event) => {
   try {
@@ -359,6 +397,7 @@ export const createNotificationSettingsService = ({
   clock = () => Date.now(),
   slack,
   slackAccount,
+  teams,
   logger: log,
   memberships = membershipStore,
 }) => {
@@ -383,6 +422,36 @@ export const createNotificationSettingsService = ({
         return response(error.status, { error: error.message, code: error.code });
       log.error('Slack settings request failed', { operation, cause: error?.name });
       return response(500, { error: 'Could not update Slack settings. Try again.' });
+    }
+  };
+
+  const handleTeamsRequest = async ({ event, response, userId, action }) => {
+    const denied = requirePlatformAdmin(event);
+    if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
+    const operation = TEAMS_METHODS[`${event.httpMethod} ${action ?? ''}`];
+    if (!operation) return response(405, { error: 'Method not allowed' });
+    try {
+      const body = operation === 'get' ? undefined : bodyOf(event);
+      if (body === INVALID_BODY) return response(400, { error: 'Invalid JSON body' });
+      const saved = await (teams ?? defaultTeams())[operation](body, userId);
+      if (operation !== 'get') {
+        // The state and the issue code tell an egress outage from wrong
+        // credentials. The codes come from a fixed list.
+        log.info('Teams settings changed', {
+          operation,
+          actorId: userId,
+          state: saved.state,
+          issueCode: saved.issue?.code,
+        });
+      }
+      return response(200, saved);
+    } catch (error) {
+      if (error instanceof TeamsSettingsError) {
+        log.warn('Teams settings refused', { operation, actorId: userId, code: error.code });
+        return response(error.status, { error: error.message, code: error.code });
+      }
+      log.error('Teams settings request failed', { operation, cause: error?.name });
+      return response(500, { error: 'Could not update Microsoft Teams settings. Try again.' });
     }
   };
 
@@ -454,6 +523,8 @@ export const createNotificationSettingsService = ({
         action: slackRoute[1],
       });
     }
+    const teamsRoute = TEAMS_ROUTE.exec(path);
+    if (teamsRoute) return handleTeamsRequest({ event, response, userId, action: teamsRoute[1] });
     let params;
     const route = ROUTES.find(({ path: pattern }) => {
       const match = pattern.exec(path);
@@ -469,8 +540,8 @@ const service = createNotificationSettingsService({ logger });
 
 // The body and the query of a request stay out of the event log: the
 // subscription of a browser is what a message to it is addressed to and
-// encrypted with, and the Slack routes carry app credentials and the code of
-// an authorization.
+// encrypted with, the Slack routes carry app credentials and the code of an
+// authorization, and the Teams routes carry the client secret of the bot.
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
   logSafeEventIfEnabled(logger, {

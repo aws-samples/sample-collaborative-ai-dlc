@@ -333,6 +333,10 @@ export const IN_APP_CHANNEL = 'in-app';
 // registered none gets nothing on this channel.
 export const WEB_PUSH_CHANNEL = 'web-push';
 
+// Microsoft Teams: a single-tenant bot that a platform administrator sets up
+// (lambda/notification-settings/teams.js).
+export const TEAMS_CHANNEL = 'teams';
+
 // Shared-channel settings have their own kinds. They do not add entries to
 // anyone's inbox or change the person's preferences. Producers and delivery
 // for these events are added separately.
@@ -387,5 +391,14 @@ export const notificationChannels = createNotificationChannelRegistry([
       placeholder: 'C0123456789',
       pattern: '^[CG][A-Z0-9]{1,127}$',
     },
+  },
+  // Only a platform administrator sets the bot up so far. A person links
+  // their account and a Space Owner chooses a channel once those are built,
+  // so the channel is offered to neither yet.
+  {
+    id: TEAMS_CHANNEL,
+    label: 'Microsoft Teams',
+    description: 'Microsoft Teams bot used for notifications.',
+    personalDelivery: false,
   },
 ]);
