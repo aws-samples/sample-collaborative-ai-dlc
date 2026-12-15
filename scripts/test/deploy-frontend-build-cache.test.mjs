@@ -41,6 +41,7 @@ const fixture = (t) => {
     join(source, 'scripts/lib/terraform-outputs.sh'),
     readFileSync(join(root, 'scripts/lib/terraform-outputs.sh')),
   );
+  write(join(source, 'scripts/lib/ui.sh'), readFileSync(join(root, 'scripts/lib/ui.sh')));
   write(
     join(source, 'scripts/generate-env.sh'),
     '#!/usr/bin/env bash\nprintf \'VITE_API_BASE_URL="%s"\\n\' "$FAKE_API_URL" > "$(dirname "$0")/../frontend/.env"\n',
@@ -159,7 +160,12 @@ test('an unchanged frontend reuses the previous build from a new checkout', (t) 
     statSync(join(second.checkout, 'frontend/dist/index.html')).mtimeMs > Date.now() - 60_000,
   );
   assert.ok(!second.commands.some((command) => command.startsWith('npm ')));
-  assert.match(second.stdout, /reusing the build/);
+  assert.match(
+    second.stdout,
+    /^Frontend sources and settings unchanged; reusing the previous build$/m,
+  );
+  // The cache path names the home folder; the output leaves it out.
+  assert.ok(!second.stdout.includes(cache), second.stdout);
   assert.equal(second.page, first.page);
   // Hashed chunks are compared by size, so a rebuild does not upload them again.
   assert.ok(
@@ -233,7 +239,12 @@ test('a cache that cannot be written only warns', (t) => {
   write(cache, 'not a directory\n');
   const result = deploy();
   assert.equal(result.built, true);
-  assert.match(result.stdout, /Warning: could not save the frontend build/);
+  assert.match(
+    result.stdout,
+    /^Warning: could not save the frontend build; the next deployment builds again$/m,
+  );
+  assert.match(result.commands.join('\n'), /^npm ci --ignore-scripts --no-fund$/m);
+  assert.ok(!result.stdout.includes(cache), result.stdout);
 });
 
 test('the installer keeps the frontend build in its data directory', () => {

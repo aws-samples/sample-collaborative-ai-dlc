@@ -11,6 +11,9 @@ ENVIRONMENT=${1:-dev}
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TF_DIR="$SCRIPT_DIR/../terraform"
 CONFIG_TF_DIR="${AIDLC_CONFIG_DIR:-$TF_DIR}"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
+ui_color_decide
 
 # Discover available environments from terraform/environments/*.tfvars.
 # The *.tfvars glob never matches *.tfvars.example, so no grep -v needed.
@@ -43,7 +46,7 @@ tf_mask_outputs_in_ci
 # wipe the wrong environment's bucket.
 INIT_ENV=$(tf_output_value environment 2>/dev/null || echo "")
 if [[ -n "$INIT_ENV" && "$INIT_ENV" != "$ENVIRONMENT" ]]; then
-    echo "Error: terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
+    echo "$(ui_style '1;31' Error:) terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
     echo "Re-init the correct backend first:"
     echo "  terraform init -backend-config=environments/$ENVIRONMENT.s3.tfbackend -reconfigure"
     exit 1
@@ -53,7 +56,7 @@ BUCKET_NAME=$(tf_output_value s3_bucket_name 2>/dev/null || echo "")
 CLOUDFRONT_ID=$(tf_output_value cloudfront_distribution_id 2>/dev/null || echo "")
 
 if [[ -z "$BUCKET_NAME" ]]; then
-    echo "Error: Could not get S3 bucket name from Terraform output"
+    echo "$(ui_style '1;31' Error:) Could not get S3 bucket name from Terraform output"
     echo "Make sure Terraform has been deployed first"
     exit 1
 fi
@@ -66,7 +69,7 @@ cd "$SCRIPT_DIR/../frontend"
 rm -rf public/branding
 if [[ -n "${AIDLC_BRANDING_DIR:-}" ]]; then
     if [[ ! -d "$AIDLC_BRANDING_DIR" ]]; then
-        echo "Error: AIDLC_BRANDING_DIR is not a directory: $AIDLC_BRANDING_DIR"
+        echo "$(ui_style '1;31' Error:) AIDLC_BRANDING_DIR is not a directory: $AIDLC_BRANDING_DIR"
         exit 1
     fi
     echo "Copying branding assets from $AIDLC_BRANDING_DIR"
@@ -128,26 +131,30 @@ if [[ -n "$BUILD_CACHE" ]]; then
     if [[ -z "$BUILD_KEY" ]]; then
         BUILD_REASON="the checkout has local changes or is not a Git checkout"
     elif [[ ! -f "$BUILD_CACHE/build/key" || ! -d "$BUILD_CACHE/build/dist" ]]; then
-        BUILD_REASON="no previous build in $BUILD_CACHE"
+        BUILD_REASON="no previous build"
     elif [[ "$(cat "$BUILD_CACHE/build/key")" != "$BUILD_KEY" ]]; then
         BUILD_REASON="the frontend sources or settings changed"
     fi
 fi
 if [[ -n "$BUILD_KEY" && -z "$BUILD_REASON" ]]; then
-    echo "Frontend sources and settings unchanged; reusing the build in $BUILD_CACHE"
+    # The cache path is long and names the home folder; setup.md says where it is.
+    echo "Frontend sources and settings unchanged; reusing the previous build"
     rm -rf dist
     cp -R "$BUILD_CACHE/build/dist" dist
 else
     echo "Building frontend${BUILD_REASON:+ ($BUILD_REASON)}..."
-    npm ci --ignore-scripts
+    npm ci --ignore-scripts --no-fund
     npm run build
     if [[ -n "$BUILD_KEY" ]] && ! save_frontend_build "$BUILD_CACHE" "$BUILD_KEY"; then
-        echo "Warning: could not save the frontend build in $BUILD_CACHE; the next deployment builds again"
+        echo "$(ui_style '1;33' Warning:) could not save the frontend build; the next deployment builds again"
     fi
 fi
 
-# Upload to S3
-echo "Uploading to S3 bucket: $BUCKET_NAME"
+# Upload to S3. The bucket name and the invalidation ID stay out of the
+# output, which public CI logs carry: they identify the deployment.
+echo "Uploading the frontend..."
+# --only-show-errors leaves the sync silent, for a minute on a first upload.
+ui_heartbeat_start "uploading"
 # Publish hashed chunks before the entry point, and retain previous chunks for
 # already-open tabs. Deleting them during deployment breaks lazy imports in
 # editors that loaded the previous entry point. Chunk names carry a hash of
@@ -157,13 +164,14 @@ echo "Uploading to S3 bucket: $BUCKET_NAME"
 aws s3 sync dist/assets/ s3://$BUCKET_NAME/assets/ --cache-control "public,max-age=31536000,immutable" --size-only --only-show-errors
 echo "Uploaded hashed assets."
 aws s3 sync dist/ s3://$BUCKET_NAME --exclude "assets/*" --cache-control "no-cache" --only-show-errors
+ui_heartbeat_stop
 echo "Uploaded the entry point and static files."
 
 # Invalidate CloudFront cache if distribution exists
 if [[ -n "$CLOUDFRONT_ID" ]]; then
-    INVALIDATION_ID="$(aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_ID" --paths "/*" \
-        --query Invalidation.Id --output text)"
-    echo "CloudFront invalidation $INVALIDATION_ID requested for /*"
+    aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_ID" --paths "/*" \
+        --query Invalidation.Id --output text >/dev/null
+    echo "CloudFront invalidation requested for /*"
 fi
 
 echo "Frontend deployment complete!"

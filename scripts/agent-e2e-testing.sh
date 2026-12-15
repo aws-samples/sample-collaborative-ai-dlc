@@ -242,7 +242,7 @@ start_services() {
 
   local ready=0 _attempt
   for _attempt in $(seq 1 60); do
-    if docker logs "$GREMLIN_CONTAINER" 2>&1 | grep -q 'Channel started at port 8182'; then
+    if grep -q 'Channel started at port 8182' <<<"$(docker logs "$GREMLIN_CONTAINER" 2>&1)"; then
       ready=1
       break
     fi

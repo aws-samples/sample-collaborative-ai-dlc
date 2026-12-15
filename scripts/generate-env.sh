@@ -24,6 +24,9 @@ fi
 
 # shellcheck source=lib/terraform-outputs.sh
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
+ui_color_decide
 
 cd "$TF_DIR"
 tf_outputs_load
@@ -34,7 +37,7 @@ tf_mask_outputs_in_ci
 # endpoints/bucket. Abort with guidance if they don't match.
 INIT_ENV=$(tf_output_value environment 2>/dev/null || echo "")
 if [[ -n "$INIT_ENV" && "$INIT_ENV" != "$ENVIRONMENT" ]]; then
-    echo "Error: terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
+    echo "$(ui_style '1;31' Error:) terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
     echo "Re-init the correct backend first:"
     echo "  terraform init -backend-config=environments/$ENVIRONMENT.s3.tfbackend -reconfigure"
     exit 1
@@ -66,12 +69,12 @@ if [[ -z "$APP_DOMAIN" ]]; then
 fi
 
 if [[ -z "$USER_POOL_ID" ]]; then
-    echo "Error: Terraform outputs not available. Deploy infrastructure first." >&2
+    echo "$(ui_style '1;31' Error:) Terraform outputs not available. Deploy infrastructure first." >&2
     exit 1
 fi
 
 if [[ -z "$APP_DOMAIN" ]]; then
-    echo "Error: Terraform application domain not available. Deploy infrastructure first." >&2
+    echo "$(ui_style '1;31' Error:) Terraform application domain not available. Deploy infrastructure first." >&2
     exit 1
 fi
 

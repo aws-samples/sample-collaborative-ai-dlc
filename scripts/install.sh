@@ -429,7 +429,7 @@ validate_domain_config() {
     fi
 
     for host in "${DOMAIN_HOSTS[@]}"; do
-        if ! printf '%s' "$host" | grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'; then
+        if ! grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' <<<"$host"; then
             echo "Invalid hostname '$host'. Use a bare lowercase hostname without scheme, port or path (e.g. aidlc.example.com)." >&2
             exit 2
         fi
@@ -550,7 +550,7 @@ validate_hosted_zone() {
 validate_alias_availability() {
     local checkout="${1:-}" distributions distribution_id current_id="" host
     if ! distributions="$(aws cloudfront list-distributions --output json 2>/dev/null)"; then
-        echo "Warning: could not list CloudFront distributions to check hostname availability; continuing." >&2
+        echo "$(ui_style '1;33' Warning:) could not list CloudFront distributions to check hostname availability; continuing." >&2
         return 0
     fi
     # AWS CLI v2 pagination prints nothing when the account has no
@@ -665,7 +665,7 @@ confirm_destroy() {
         echo "Destruction requires an interactive terminal or --yes." >&2
         return 1
     fi
-    echo "WARNING: This permanently destroys all AI-DLC resources and application data"
+    echo "$(ui_style '1;33' WARNING:) This permanently destroys all AI-DLC resources and application data"
     echo "for environment '$ENVIRONMENT'. Local configuration and the state bucket are retained."
     read -r -p "Type the environment name '$ENVIRONMENT' to continue: " answer
     [[ "$answer" == "$ENVIRONMENT" ]]
@@ -849,6 +849,18 @@ checkout_ref() {
     TARGET_CHECKOUT="$destination"
 }
 
+# Says what the checkout fetches: a clone prints nothing (--quiet) and can
+# take a while, and an error from it then shows under this line.
+announce_checkout() {
+    if [[ -n "$REF" ]]; then
+        echo "Fetching branch '$REF'..."
+    elif [[ -n "$VERSION" ]]; then
+        echo "Fetching AI-DLC v$VERSION..."
+    else
+        echo "Fetching the latest AI-DLC release..."
+    fi
+}
+
 select_checkout() {
     if [[ -n "$REF" ]]; then
         checkout_ref "$REF"
@@ -885,7 +897,7 @@ tfvars_upsert() {
     if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$file"; then
         existing="$(grep -m 1 -E "^[[:space:]]*${key}[[:space:]]*=" "$file")"
         if [[ "$warn_on_change" == 1 && "$existing" != "$key = $value" ]]; then
-            echo "Warning: managed installer is updating '$key' in $file to match installer configuration." >&2
+            echo "$(ui_style '1;33' Warning:) managed installer is updating '$key' in $file to match installer configuration." >&2
         fi
         # Backslash, ampersand and the delimiter are special in a sed replacement.
         escaped_value="$(printf '%s' "$value" | sed 's/[\\&|]/\\&/g')"
@@ -921,7 +933,7 @@ refresh_os_packages_epoch() {
             echo "Resuming the unfinished OS package refresh for epoch $epoch, started ${started:-at an unknown time}."
             echo "To start a new refresh instead, delete $OS_PACKAGES_REFRESH_PENDING."
         else
-            echo "Warning: ignoring the invalid OS package refresh marker $OS_PACKAGES_REFRESH_PENDING." >&2
+            echo "$(ui_style '1;33' Warning:) ignoring the invalid OS package refresh marker $OS_PACKAGES_REFRESH_PENDING." >&2
             epoch=""
         fi
     fi
@@ -937,7 +949,7 @@ refresh_os_packages_epoch() {
         fi
     done
     if [[ -n "$pinned" ]]; then
-        echo "Warning: the refresh does not rebuild pinned images ($pinned in $tfvars). Remove their *_image_tag variables from it to refresh them." >&2
+        echo "$(ui_style '1;33' Warning:) the refresh does not rebuild pinned images ($pinned in $tfvars). Remove their *_image_tag variables from it to refresh them." >&2
     fi
 }
 
@@ -994,8 +1006,9 @@ use_terraform_plugin_cache() {
 terraform_init() {
     local checkout="$1"
     # A managed checkout never runs terraform/tests: skip their modules, as
-    # deploy-terraform.sh does in a managed install.
-    terraform -chdir="$checkout/terraform" init -reconfigure -test-directory=.no-tests \
+    # deploy-terraform.sh does in a managed install (empty folder, see there).
+    mkdir -p "$checkout/terraform/.terraform/no-tests"
+    terraform -chdir="$checkout/terraform" init -reconfigure -test-directory=.terraform/no-tests \
         -backend-config="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
 }
 
@@ -1013,7 +1026,7 @@ pull_state_backup() {
     local tf_dir="$1" backup="$2" partial="$2.partial"
     if ! terraform -chdir="$tf_dir" state pull > "$partial"; then
         rm -f "$partial"
-        echo "Error: terraform state pull failed; no state backup was written." >&2
+        echo "$(ui_style '1;31' Error:) terraform state pull failed; no state backup was written." >&2
         return 1
     fi
     if ! node -e '
@@ -1025,7 +1038,7 @@ pull_state_backup() {
       process.exit(valid ? 0 : 1);
     ' "$partial"; then
         rm -f "$partial"
-        echo "Error: terraform state pull returned an empty or incomplete state; no state backup was written." >&2
+        echo "$(ui_style '1;31' Error:) terraform state pull returned an empty or incomplete state; no state backup was written." >&2
         return 1
     fi
     chmod 600 "$partial"
@@ -1110,7 +1123,7 @@ backup_state() {
         printf '  aws s3api get-object --bucket %q --key %q --region %q --version-id %q <file>\n' \
             "$bucket" "$key" "$region" "$version"
     else
-        echo "Warning: could not record a version of the Terraform state in s3://${bucket:-?}/${key:-?} (bucket versioning: ${versioning:-unknown}); saving a local copy instead." >&2
+        echo "$(ui_style '1;33' Warning:) could not record a version of the Terraform state in s3://${bucket:-?}/${key:-?} (bucket versioning: ${versioning:-unknown}); saving a local copy instead." >&2
         terraform_init "$checkout" >/dev/null
         pull_state_backup "$checkout/terraform" "$DATA_ROOT/backups/terraform-$stamp.tfstate"
         echo "Terraform state backup: $DATA_ROOT/backups/terraform-$stamp.tfstate"
@@ -1164,20 +1177,109 @@ deploy_v1() {
     rm -f "$plan"
 }
 
+# Copies of scripts/lib/ui.sh, which a downloaded installer does not have.
+# Decides once whether the output uses colour and exports AIDLC_COLOR=1 or 0,
+# so a child script whose stdout is a pipe (a filter, tee) follows the
+# outermost script. A value already set is kept. Colour is on in a terminal
+# and in GitHub Actions, whose log viewer shows it, and off with NO_COLOR or
+# TERM=dumb; FORCE_COLOR=1 or CLICOLOR_FORCE=1 turn it on in a pipe.
+ui_color_decide() {
+    if [[ -z "${AIDLC_COLOR:-}" ]]; then
+        AIDLC_COLOR=0
+        # bash sets TERM=dumb for itself when the environment has no TERM, as
+        # in GitHub Actions, so only an exported TERM counts.
+        if [[ -n "${NO_COLOR:-}" || "$(printenv TERM)" == dumb ]]; then
+            AIDLC_COLOR=0
+        elif [[ "${FORCE_COLOR:-}" == 1 || "${CLICOLOR_FORCE:-}" == 1 || "${GITHUB_ACTIONS:-}" == true ]]; then
+            AIDLC_COLOR=1
+        elif [[ -t 1 ]]; then
+            AIDLC_COLOR=1
+        fi
+    fi
+    export AIDLC_COLOR
+}
+
+# ui_style SGR TEXT
+# Prints TEXT in the style SGR when colour is on, plain otherwise. Only the
+# basic codes, which light and dark terminal themes both map to readable
+# shades: 1 bold, 2 dim, 31 red, 32 green, 33 yellow, 36 cyan (and their
+# combinations, such as 1;36). Style a prefix or one word, not a sentence.
+ui_style() {
+    if [[ "${AIDLC_COLOR:-0}" == 1 ]]; then
+        printf '\033[%sm%s\033[0m' "$1" "$2"
+    else
+        printf '%s' "$2"
+    fi
+}
+
+# ui_phase INDEX TOTAL TITLE
+# Prints the header of a numbered phase, such as "[3/6] Plan".
+ui_phase() {
+    printf '%s %s\n' "$(ui_style '1;36' "[$1/$2]")" "$(ui_style 1 "$3")"
+}
+
+# The phases of this command, set by announce_phases. timed_phase numbers
+# them in its headers and adds up their time for the summary.
+PHASES=()
+PHASE_INDEX=0
+PHASE_SECONDS=""
+PHASE_TIMES=()
+
+announce_phases() {
+    local list
+    PHASES=("$@")
+    list="$(printf ', %s' "$@")"
+    printf '%s\n' "$(ui_style 2 "Steps: ${list:2}")"
+}
+
+print_phase_header() {
+    local name="$1"
+    [[ ${#PHASES[@]} -gt 0 ]] || return 0
+    PHASE_INDEX=$((PHASE_INDEX + 1))
+    ui_phase "$PHASE_INDEX" "${#PHASES[@]}" "$(printf '%s' "${name:0:1}" | tr '[:lower:]' '[:upper:]')${name:1}"
+}
+
 # Prints how long a deployment phase took, so that updates can be compared.
 # Call it as a plain statement: inside `if`, `||` or `&&`, bash ignores errexit
 # in the phase, which would then run past a failure and still print its time.
 timed_phase() {
-    local name="$1" start="$SECONDS" elapsed
+    local name="$1" start="$SECONDS"
     shift
+    print_phase_header "$name"
     "$@"
-    elapsed=$((SECONDS - start))
+    report_phase_time "$name" "$start"
+}
+
+# report_phase_time NAME START: prints the phase's time and adds it to the
+# summary's total.
+report_phase_time() {
+    local name="$1" elapsed=$((SECONDS - $2))
+    PHASE_SECONDS=$((${PHASE_SECONDS:-0} + elapsed))
+    PHASE_TIMES+=("$name $(short_duration "$elapsed")")
     printf 'Phase %s took %dm%02ds.\n' "$name" $((elapsed / 60)) $((elapsed % 60))
+}
+
+# 42 -> 42s, 238 -> 3m58s.
+short_duration() {
+    if [[ "$1" -lt 60 ]]; then
+        printf '%ds' "$1"
+    else
+        printf '%dm%02ds' $(($1 / 60)) $(($1 % 60))
+    fi
+}
+
+# The time of each finished phase, for the summary: "checkout 3s, plan 3m58s".
+phase_times() {
+    local list
+    list="$(printf ', %s' "${PHASE_TIMES[@]}")"
+    printf '%s' "${list:2}"
 }
 
 deploy_v2_phase() {
     local checkout="$1" phase="$2" plan="$3"
-    AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 \
+    # AIDLC_UI_NESTED: the installer numbers the phases, so the script prints
+    # its own steps without a second set of headers.
+    AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 AIDLC_UI_NESTED=1 \
         "$checkout/scripts/deploy-terraform.sh" "$ENVIRONMENT" --phase "$phase" --plan-file "$plan"
 }
 
@@ -1393,8 +1495,21 @@ nat_egress_ips() {
     '
 }
 
+# The deployed OS package epoch, with the refresh command when it is older
+# than this week. deploy-terraform.sh notes it before the plan, where it
+# scrolls away; the summary repeats it.
+os_packages_summary() {
+    local checkout="$1" epoch
+    epoch="$(terraform_output "$checkout" os_packages_epoch 2>/dev/null || true)"
+    [[ -n "$epoch" ]] || return 0
+    printf 'last refreshed %s' "$epoch"
+    if [[ "$epoch" =~ ^[0-9]{4}-W[0-9]{2}$ && "$epoch" < "$(date -u +%G-W%V)" ]]; then
+        printf '; refresh with update --refresh-os-packages'
+    fi
+}
+
 print_managed_summary() {
-    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips=""
+    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips="" os_packages=""
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
         load_terraform_outputs "$checkout"
         mask_terraform_outputs_in_ci
@@ -1404,13 +1519,15 @@ print_managed_summary() {
             saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
             saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
             nat_ips="$(nat_egress_ips "$checkout")"
+            os_packages="$(os_packages_summary "$checkout")"
         fi
     fi
 
     echo ""
-    echo "$operation complete"
+    ui_style '1;32' "$operation complete"
+    echo
     if [[ -n "$url" ]]; then
-        printf '  Application URL: %s\n' "$url"
+        printf '  Application URL: %s\n' "$(ui_style 1 "$url")"
     else
         echo "  Application URL: unavailable; run the status command after Terraform is initialized."
     fi
@@ -1435,6 +1552,12 @@ print_managed_summary() {
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
     [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
+    [[ -n "$os_packages" ]] && printf '  OS packages:     %s\n' "$os_packages"
+    if [[ -n "$PHASE_SECONDS" ]]; then
+        printf '  Duration:        %dm%02ds (the phases above, without the confirmation prompt)\n' \
+            $((PHASE_SECONDS / 60)) $((PHASE_SECONDS % 60))
+        printf '  Phase times:     %s\n' "$(ui_style 2 "$(phase_times)")"
+    fi
     printf '  Status:          bash %q status\n' "$SCRIPT_DIR/install.sh"
 }
 
@@ -1468,10 +1591,11 @@ install_command() {
     aws_environment
     use_terraform_plugin_cache
     local checkout plan role plan_id
+    announce_checkout
     select_checkout
     checkout="$TARGET_CHECKOUT"
     if [[ -n "$REF" ]]; then
-        echo "Warning: --ref tracks mutable branch '$REF'; this is a non-release test deployment."
+        echo "$(ui_style '1;33' Warning:) --ref tracks mutable branch '$REF'; this is a non-release test deployment."
     fi
     validate_domain_config
     validate_sso_config "$checkout"
@@ -1486,8 +1610,10 @@ install_command() {
         if [[ "${VERSION%%.*}" -ge 2 ]]; then deploy_v2 "$checkout" "$plan"; else deploy_v1 "$checkout" "$plan"; fi
         role="owner"
         [[ "${VERSION%%.*}" -ge 2 ]] && role="platform-admin"
-        [[ "$AUTH_MODE" == "sso-only" ]] || configure_administrator "$checkout" "$role" 1
-        deploy_frontend "$checkout"
+        if [[ "$AUTH_MODE" != "sso-only" ]]; then
+            timed_phase administrator configure_administrator "$checkout" "$role" 1
+        fi
+        timed_phase frontend deploy_frontend "$checkout"
     fi
     write_config
     switch_current "$checkout"
@@ -1531,6 +1657,18 @@ adopt_command() {
     echo "Adopted v1 deployment as managed AI-DLC v$VERSION."
 }
 
+# The phases of a v2 update, printed once the checkout has shown that the
+# update runs. A v1 release, the frozen path, deploys in one untimed step,
+# so its update numbers nothing.
+announce_update_phases() {
+    [[ "$VERSION" != 1.* ]] || return 0
+    if [[ "$AUTH_MODE" == "sso-only" ]]; then
+        announce_phases checkout "state backup" plan apply frontend
+    else
+        announce_phases checkout "state backup" plan apply administrator frontend
+    fi
+}
+
 update_command() {
     require_valid_backup_keep
     require_commands
@@ -1542,7 +1680,12 @@ update_command() {
     [[ -n "$old_checkout" ]] || { echo "No managed installation. Run install or adopt first." >&2; exit 1; }
     old_version="$(current_version)"
     old_commit="$(git -C "$old_checkout" rev-parse HEAD)"
-    timed_phase checkout select_checkout
+    # The checkout tells whether the update runs at all (already on the
+    # target, a downgrade, a v1 release), so the phase list and the header of
+    # this first phase are printed after it.
+    local checkout_started="$SECONDS"
+    announce_checkout
+    select_checkout
     checkout="$TARGET_CHECKOUT"
     [[ "$REFRESH_OS_PACKAGES" == 1 ]] && require_os_packages_epoch_support "$checkout"
     cmp="$(version_cmp "$VERSION" "$old_version")"
@@ -1567,6 +1710,9 @@ update_command() {
             exit 0
         fi
     fi
+    announce_update_phases
+    print_phase_header checkout
+    report_phase_time checkout "$checkout_started"
     validate_sso_config "$checkout"
     if [[ "$AUTH_MODE" != "sso-only" ]]; then
         prompt_admin
@@ -1576,7 +1722,7 @@ update_command() {
         fi
     fi
     if [[ -n "$REF" ]]; then
-        echo "Warning: update is following mutable branch '$REF'."
+        echo "$(ui_style '1;33' Warning:) update is following mutable branch '$REF'."
     fi
     validate_domain_config "$old_checkout"
     if [[ "$REAPPLY" == 1 && "$RESOLVED_COMMIT" == "$old_commit" ]]; then
@@ -1594,7 +1740,9 @@ update_command() {
         if [[ "${VERSION%%.*}" -ge 2 ]]; then deploy_v2 "$checkout" "$plan"; else deploy_v1 "$checkout" "$plan"; fi
         local role="owner"
         [[ "${VERSION%%.*}" -ge 2 ]] && role="platform-admin"
-        [[ "$AUTH_MODE" == "sso-only" ]] || configure_administrator "$checkout" "$role" "$create_local_admin"
+        if [[ "$AUTH_MODE" != "sso-only" ]]; then
+            timed_phase administrator configure_administrator "$checkout" "$role" "$create_local_admin"
+        fi
         timed_phase frontend deploy_frontend "$checkout"
     fi
     write_config
@@ -1714,6 +1862,10 @@ status_command() {
     [[ -n "$nat_ips" ]] && echo "NAT egress IPs: $nat_ips"
     return 0
 }
+
+# Decided once here; deploy-terraform.sh and the other child scripts follow
+# the exported AIDLC_COLOR.
+ui_color_decide
 
 case "$COMMAND" in
     versions)

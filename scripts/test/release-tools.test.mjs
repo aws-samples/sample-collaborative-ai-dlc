@@ -25,6 +25,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 // The scripts mask deployment values when GITHUB_ACTIONS is true, which CI
 // sets for this process too; each test that wants the masks sets it itself.
 delete process.env.GITHUB_ACTIONS;
+// Colour is decided from these and from the terminal; the tests read plain text.
+for (const name of ['AIDLC_COLOR', 'FORCE_COLOR', 'CLICOLOR_FORCE', 'NO_COLOR', 'TERM']) {
+  delete process.env[name];
+}
 const installer = join(root, 'scripts/install.sh');
 const inspector = join(root, 'scripts/inspect-terraform-plan.mjs');
 const deployFrontend = join(root, 'scripts/deploy-frontend.sh');
@@ -47,7 +51,8 @@ const run = (file, args, options = {}) =>
   });
 
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
-const terraformOutputsLib = join(root, 'scripts/lib/terraform-outputs.sh');
+// The shell libraries the deployment scripts source.
+const scriptsLib = join(root, 'scripts/lib');
 
 // The case arm of a fake terraform that answers every `terraform output`
 // form as Terraform does: `-json` alone prints all outputs, each value under
@@ -538,8 +543,23 @@ test('deployment scripts enforce locked dependencies without install hooks', () 
   const frontendDeployment = readFileSync(deployFrontend, 'utf8');
 
   assert.match(terraformDeployment, /npm ci --ignore-scripts/);
-  assert.match(terraformDeployment, /terraform init -lockfile=readonly/);
+  assert.match(terraformDeployment, /terraform init \S* ?-lockfile=readonly/);
   assert.match(frontendDeployment, /npm ci --ignore-scripts/);
+});
+
+test('the installer keeps the same copy of the scripts/lib/ui.sh functions it uses', () => {
+  // install.sh runs downloaded on its own and cannot source the library.
+  const library = readFileSync(join(scriptsLib, 'ui.sh'), 'utf8');
+  const installScript = readFileSync(installer, 'utf8');
+  const definition = (text, name) => {
+    const start = text.indexOf(`\n${name}() {\n`);
+    return start < 0 ? `${name} is missing` : text.slice(start, text.indexOf('\n}\n', start) + 3);
+  };
+  const copied = ['ui_color_decide', 'ui_style', 'ui_phase'];
+  assert.deepEqual(
+    copied.map((name) => definition(installScript, name)),
+    copied.map((name) => definition(library, name)),
+  );
 });
 
 test('managed and CI init skip the modules of terraform/tests, a developer checkout keeps them', () => {
@@ -553,19 +573,26 @@ test('managed and CI init skip the modules of terraform/tests, a developer check
     const at = lines.indexOf(condition);
     assert.ok(at > 0, `${name}: no managed or CI condition`);
     assert.equal(lines[at - 1], 'TF_INIT_TEST_ARGS=()', name);
-    assert.equal(lines[at + 1], 'TF_INIT_TEST_ARGS=(-test-directory=.no-tests)', name);
-    assert.match(lines[at + 3], /^terraform .*\binit .*\$\{TF_INIT_TEST_ARGS\[@\]\+/, name);
+    // An empty folder: Terraform warns about a missing one.
+    assert.match(lines[at + 1], /^mkdir -p "?(\$TF_DIR\/)?\.terraform\/no-tests"?$/, name);
+    assert.equal(lines[at + 2], 'TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)', name);
+    assert.match(lines[at + 4], /^terraform .*\binit .*\$\{TF_INIT_TEST_ARGS\[@\]\+/, name);
   }
   // A managed checkout is never a developer's: the installer always skips
   // them, and runs destroy.sh as a managed install.
   const installScript = read('install.sh');
-  assert.match(installScript, /init -reconfigure -test-directory=\.no-tests \\\n/);
+  assert.match(
+    installScript,
+    /mkdir -p "\$checkout\/terraform\/\.terraform\/no-tests"\n\s*terraform -chdir="\$checkout\/terraform" init -reconfigure -test-directory=\.terraform\/no-tests \\\n/,
+  );
   assert.match(
     installScript,
     /AIDLC_MANAGED_INSTALL=1 \\\n\s*AIDLC_YES=1 \\\n\s*bash "\$destroy_script"/,
   );
-  // The folder must not exist, or init would load whatever is in it.
-  assert.equal(existsSync(join(root, 'terraform', '.no-tests')), false);
+  // Init would load whatever is in the folder, so it stays empty: nothing in
+  // the repository may put a test there.
+  const skipped = join(root, 'terraform', '.terraform', 'no-tests');
+  assert.deepEqual(existsSync(skipped) ? readdirSync(skipped) : [], []);
 });
 
 test('Yjs image ships its shared authorization modules and Cedar policy for its non-root runtime', () => {
@@ -705,7 +732,7 @@ test('frontend env generation requires a domain and uses application_url', () =>
   mkdirSync(join(fixture, 'frontend'), { recursive: true });
   mkdirSync(join(config, 'environments'), { recursive: true });
   cpSync(generateEnv, script);
-  cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(config, 'environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -766,7 +793,7 @@ test('frontend env generation stops as before when Terraform cannot read the sta
     mkdirSync(join(fixture, path), { recursive: true });
   }
   cpSync(generateEnv, join(fixture, 'scripts/generate-env.sh'));
-  cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(fixture, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -793,7 +820,7 @@ test('frontend deployment refuses outputs from another environment before upload
     mkdirSync(join(fixture, path), { recursive: true });
   }
   cpSync(deployFrontend, join(fixture, 'scripts/deploy-frontend.sh'));
-  cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(fixture, 'scripts/generate-env.sh'), '#!/usr/bin/env bash\nexit 0\n', {
     mode: 0o755,
   });
@@ -1927,7 +1954,7 @@ test('frontend environment generation preserves enterprise provider labels', () 
   mkdirSync(join(dir, 'frontend'));
   cpSync(generateEnv, join(scripts, 'generate-env.sh'));
   mkdirSync(join(scripts, 'lib'));
-  cpSync(terraformOutputsLib, join(scripts, 'lib/terraform-outputs.sh'));
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   writeFileSync(join(config, 'summary.tfvars'), 'environment = "summary"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -2106,7 +2133,7 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.equal(destroyed.status, 0, destroyed.stderr);
   // The destroy plan builds the Lambda packages, which need the root dependencies.
   const installed = readFileSync(terraformLog, 'utf8').indexOf(
-    `npm ci --ignore-scripts in ${root}\n`,
+    `npm ci --ignore-scripts --no-fund in ${root}\n`,
   );
   assert.notEqual(installed, -1);
   assert.ok(installed < readFileSync(terraformLog, 'utf8').indexOf('plan '));
@@ -2116,14 +2143,17 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.match(readFileSync(join(backups, readdirSync(backups)[0]), 'utf8'), /"version":4/);
   const commands = readFileSync(terraformLog, 'utf8');
   // A standalone destroy in a developer's checkout keeps the test modules.
-  assert.match(commands, /init -reconfigure -backend-config=/);
+  // Its output is a pipe here, so Terraform runs without colour.
+  assert.match(commands, /init -no-color -reconfigure -backend-config=/);
+  assert.match(commands, /apply -no-color -auto-approve /);
+  assert.match(commands, /destroy -no-color /);
   assert.match(commands, /state pull/);
   assert.match(
     commands,
     /plan .*local-test\.tfvars -var=deletion_protection=false .*module\.neptune\.aws_neptune_cluster\.main .*module\.dynamodb\.aws_dynamodb_table\.yjs_documents .*module\.agentcore\.aws_dynamodb_table\.v2_executions -out=.*teardown-preparation\.tfplan/,
   );
   assert.match(commands, /show -json .*teardown-preparation\.tfplan/);
-  assert.match(commands, /apply -auto-approve .*teardown-preparation\.tfplan/);
+  assert.match(commands, /apply .*-auto-approve .*teardown-preparation\.tfplan/);
   assert.match(
     commands,
     /destroy .*local-test\.tfvars -var=deletion_protection=false -auto-approve/,
@@ -2185,7 +2215,10 @@ exit 0
     /plan .*-var=deletion_protection=false .*module\.auth\.aws_cognito_user_pool\.main .*module\.neptune\.aws_neptune_cluster\.main -out=.*teardown-preparation\.tfplan/,
   );
   // Protection is cleared before the destroy runs.
-  assert.ok(commands.indexOf('apply -auto-approve') < commands.indexOf('destroy '), commands);
+  assert.ok(
+    commands.indexOf('apply -no-color -auto-approve') < commands.indexOf('destroy '),
+    commands,
+  );
 });
 
 test('standalone destroy refuses production even when confirmation is bypassed', () => {
@@ -2238,7 +2271,7 @@ exit 0
   const commandLines = commands.trim().split('\n');
   assert.equal(commandLines.length, 8);
   for (let index = 0; index < commandLines.length; index += 2) {
-    assert.match(commandLines[index], / init -reconfigure /);
+    assert.match(commandLines[index], / init -no-color -reconfigure /);
     assert.match(commandLines[index + 1], / console /);
   }
   assert.doesNotMatch(commands, / plan | apply | destroy | state /);
@@ -2253,6 +2286,7 @@ test('standalone destroy initializes its backend before loading production from 
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
   cpSync(destroyTerraform, fixtureDestroy);
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   cpSync(join(root, 'terraform/variables.tf'), join(terraformDir, 'variables.tf'));
   writeFileSync(join(terraformDir, 'backend.tf'), 'terraform {\n  backend "local" {}\n}\n');
   writeFileSync(join(terraformDir, 'production.auto.tfvars'), 'environment = "prod"\n');
@@ -2306,6 +2340,7 @@ test('standalone destroy normalizes command-specific Terraform variable inputs',
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
   cpSync(destroyTerraform, fixtureDestroy);
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   cpSync(inspector, join(scripts, 'inspect-terraform-plan.mjs'));
   writeFileSync(
     fixtureDestroy,
@@ -2984,6 +3019,7 @@ ${fakeTerraformOutputs({
     fallback: '["192.0.2.10","192.0.2.11"]',
     json: true,
   },
+  os_packages_epoch: { env: 'AIDLC_FAKE_OS_EPOCH', fallback: '' },
 })}
 esac
 `,
@@ -3276,6 +3312,55 @@ test('installer summary starts with the application URL', () => {
   assert.equal(status.stdout.split('\n')[0], 'URL:         https://example.invalid');
 });
 
+test('an update says what it fetches before the checkout, and a failed clone shows under that line', () => {
+  // The clone is quiet and the phase list only follows it.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-update-fetch-')),
+    createReleaseRepository(),
+  );
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.match(installed.stdout, /^Fetching AI-DLC v2\.0\.0\.\.\.$/m);
+
+  const updated = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], { env });
+  assert.equal(updated.status, 0, updated.stderr);
+  const lines = updated.stdout.split('\n');
+  assert.ok(lines.indexOf('Fetching AI-DLC v2.0.0...') >= 0, updated.stdout);
+  assert.ok(
+    lines.indexOf('Fetching AI-DLC v2.0.0...') <
+      lines.findIndex((line) => line.startsWith('Steps: ')),
+    updated.stdout,
+  );
+
+  const missing = run('bash', [installer, 'update', '--version', '9.9.9'], { env });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stdout, /^Fetching AI-DLC v9\.9\.9\.\.\.$/m);
+  assert.doesNotMatch(missing.stdout, /^Steps: /m);
+  assert.notEqual(missing.stderr, '');
+});
+
+test('installer summary repeats the deployed OS package epoch, with the refresh command when it is old', () => {
+  // deploy-terraform.sh notes an old epoch before the plan, where it scrolls away.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-summary-os-')),
+    createReleaseRepository(),
+  );
+  const old = run('bash', [installer, 'install', '--version', '2.0.0'], {
+    env: { ...env, AIDLC_FAKE_OS_EPOCH: '2026-W01' },
+  });
+  assert.equal(old.status, 0, old.stderr);
+  assert.match(
+    old.stdout,
+    /^  OS packages: +last refreshed 2026-W01; refresh with update --refresh-os-packages$/m,
+  );
+
+  const current = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], {
+    env: { ...env, AIDLC_FAKE_OS_EPOCH: '2999-W01' },
+  });
+  assert.equal(current.status, 0, current.stderr);
+  assert.match(current.stdout, /^  OS packages: +last refreshed 2999-W01$/m);
+});
+
 test('installer summary and status list the NAT egress addresses Lambdas use', () => {
   const env = {
     ...mockedCommandEnv(
@@ -3411,7 +3496,14 @@ test('installer creates permanent administrators with v1 and v2 roles', () => {
   assert.match(update.stdout, /Application URL:\s+https:\/\/example\.invalid/);
   assert.deepEqual(
     update.stdout.match(/^Phase .+ took \d+m\d{2}s\.$/gm)?.map((line) => line.split(' took')[0]),
-    ['Phase checkout', 'Phase state backup', 'Phase plan', 'Phase apply', 'Phase frontend'],
+    [
+      'Phase checkout',
+      'Phase state backup',
+      'Phase plan',
+      'Phase apply',
+      'Phase administrator',
+      'Phase frontend',
+    ],
   );
   upgradeAws = readFileSync(upgradeEnv.AIDLC_AWS_LOG, 'utf8');
   assert.match(
@@ -3823,6 +3915,17 @@ test('installer supports SSO-only and can create a local admin when reconfigured
   assert.match(status.stdout, /SSO:\s+Corporate identity/);
   assert.match(status.stdout, /OIDC callback:\s+https:\/\/broker\.example\.invalid/);
 
+  // Without local users the update has no administrator phase.
+  const reapplied = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], {
+    env,
+  });
+  assert.equal(reapplied.status, 0, reapplied.stderr);
+  assert.match(
+    reapplied.stdout,
+    /^Steps: checkout, state backup, plan, apply, frontend\n\[1\/5\] Checkout$/m,
+  );
+  assert.match(reapplied.stdout, /^\[5\/5\] Frontend$/m);
+
   if (existsSync(env.AIDLC_AWS_LOG)) writeFileSync(env.AIDLC_AWS_LOG, '');
   const childEnvLog = join(dir, 'child-env.log');
   const local = run('bash', [installer, 'update', '--version', '2.0.0', '--no-sso'], {
@@ -4054,10 +4157,18 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const checkout = readlinkSync(currentLink);
   assert.match(checkout, /releases\/v2\.2\.0$/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
+  // An install times the administrator and frontend steps too, so its
+  // Duration line covers the whole deployment.
   assert.deepEqual(installed.stdout.match(/^Phase \w+ took/gm), [
     'Phase plan took',
     'Phase apply took',
+    'Phase administrator took',
+    'Phase frontend took',
   ]);
+  assert.match(
+    installed.stdout,
+    /^  Phase times: +plan \d+s, apply \d+s, administrator \d+s, frontend \d+s$/m,
+  );
 
   appendFileSync(
     join(env.XDG_CONFIG_HOME, 'collaborative-ai-dlc/terraform/environments/dev.tfvars'),
@@ -4067,12 +4178,53 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const unchanged = run('bash', [installer, 'update'], { env });
   assert.equal(unchanged.status, 0, unchanged.stderr);
   assert.match(unchanged.stdout, /Already on AI-DLC v2\.2\.0\. .*update --reapply/);
+  // An update that does not run lists no phases and numbers none.
+  assert.doesNotMatch(unchanged.stdout, /^(Steps: |\[\d\/\d\] )/m);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
 
   const reapplied = run('bash', [installer, 'update', '--reapply'], { env });
   assert.equal(reapplied.status, 0, reapplied.stderr);
   assert.match(reapplied.stdout, /Update from AI-DLC v2\.2\.0 complete/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0', 'plan 1', 'apply 1']);
+  // The update lists its phases, numbers each header and adds up their time.
+  assert.deepEqual(reapplied.stdout.match(/^(Steps: .*|\[\d\/\d\] .*)$/gm), [
+    'Steps: checkout, state backup, plan, apply, administrator, frontend',
+    '[1/6] Checkout',
+    '[2/6] State backup',
+    '[3/6] Plan',
+    '[4/6] Apply',
+    '[5/6] Administrator',
+    '[6/6] Frontend',
+  ]);
+  assert.match(reapplied.stdout, /^  Duration: +\d+m\d{2}s \(the phases above, /m);
+  assert.match(
+    reapplied.stdout,
+    /^  Phase times: +checkout \d+s, state backup \d+s, plan \d+s, apply \d+s, administrator \d+s, frontend \d+s$/m,
+  );
+  // No deployed epoch, no OS packages line.
+  assert.doesNotMatch(reapplied.stdout, /OS packages:/);
+  assert.equal(reapplied.stdout.includes('\u001b['), false);
+
+  // FORCE_COLOR keeps colour in a pipe (tee): the header prefix, the summary
+  // title and the URL, never whole lines of text.
+  const coloured = run('bash', [installer, 'update', '--reapply'], {
+    env: { ...env, FORCE_COLOR: '1' },
+  });
+  assert.equal(coloured.status, 0, coloured.stderr);
+  const colouredLines = coloured.stdout.split('\n');
+  assert.ok(
+    colouredLines.includes('\u001b[1;36m[3/6]\u001b[0m \u001b[1mPlan\u001b[0m'),
+    coloured.stdout,
+  );
+  assert.ok(
+    colouredLines.includes('\u001b[1;32mUpdate from AI-DLC v2.2.0 complete\u001b[0m'),
+    coloured.stdout,
+  );
+  assert.match(coloured.stdout, /^Phase plan took \d+m\d{2}s\.$/m);
+  const noColor = run('bash', [installer, 'update', '--reapply'], {
+    env: { ...env, FORCE_COLOR: '1', NO_COLOR: '1' },
+  });
+  assert.equal(noColor.stdout.includes('\u001b['), false);
   assert.equal(readlinkSync(currentLink), checkout);
 
   // A failed phase stops the update with its own status and prints no time for it.

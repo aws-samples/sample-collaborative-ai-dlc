@@ -208,6 +208,67 @@ test('tf_hide_apply_outputs keeps a plain-text apply without an output list', ()
   assert.equal(result.stdout, plain);
 });
 
+// What `terraform init` prints to a pipe, coloured, with the plugin cache.
+const initLines = [
+  `${esc}[0m${esc}[1mInitializing modules...${esc}[0m`,
+  '- api in modules/api',
+  'Downloading registry.terraform.io/terraform-aws-modules/lambda/aws 8.13.4 for api.handler...',
+  '- api.handler in .terraform/modules/api.handler',
+  '- test.tests.lambda-packaging.initial_build in tests/fixtures/lambda-packaging',
+  '',
+  `${esc}[0m${esc}[1mInitializing provider plugins...${esc}[0m`,
+  '- terraform.io/builtin/terraform is built in to Terraform',
+  '- Reusing previous version of hashicorp/aws from the dependency lock file',
+  '- Reusing previous version of hashicorp/null from the dependency lock file',
+  '- Using hashicorp/aws v6.56.0 from the shared cache directory',
+  '- Using hashicorp/null v3.3.0 from the shared cache directory',
+  `${esc}[33m╷${esc}[0m`,
+  `${esc}[33m│${esc}[0m ${esc}[1m${esc}[33mWarning: ${esc}[0m${esc}[1mIncomplete lock file information for providers${esc}[0m`,
+  `${esc}[33m╵${esc}[0m`,
+  `${esc}[0m${esc}[1m${esc}[32mTerraform has been successfully initialized!${esc}[0m`,
+];
+const summarizeInit = (input) =>
+  spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_summarize_init'], {
+    encoding: 'utf8',
+    env: { ...process.env, LIB: lib },
+    input,
+  });
+
+test('tf_summarize_init replaces the module and provider lines with counts', () => {
+  const result = summarizeInit(`${initLines.join('\n')}\n`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    `${[
+      initLines[0],
+      'Installed 3 modules (1 downloaded).',
+      '',
+      initLines[6],
+      initLines[7],
+      'Using 2 providers from the shared cache directory.',
+      ...initLines.slice(12),
+    ].join('\n')}\n`,
+  );
+});
+
+test('tf_summarize_init keeps the provider installs of a run without the cache', () => {
+  // A first run, or CI without the cache, shows each provider it downloads.
+  const input = [
+    '- Finding hashicorp/aws versions matching "~> 6.0"...',
+    '- Installing hashicorp/aws v6.56.0...',
+    '- Installed hashicorp/aws v6.56.0 (signed by HashiCorp)',
+    '',
+  ].join('\n');
+  assert.equal(summarizeInit(input).stdout, input);
+});
+
+test('tf_summarize_init prints no pending count after init stops on an error', () => {
+  // Terraform's error goes to stderr right away; a count printed when the
+  // stream ends would come after it.
+  const result = summarizeInit(`${initLines.slice(0, 4).join('\n')}\n`);
+  assert.equal(result.stdout, `${initLines[0]}\n`);
+});
+
 // What `terraform plan` prints to a pipe: the refresh lines first, coloured.
 const refreshLines = [
   `${esc}[0m${esc}[1mmodule.api.aws_lambda_function.this[0]: Refreshing state... [id=api-handler]${esc}[0m`,
@@ -226,19 +287,26 @@ const planLines = [
   'Warning: Argument is deprecated',
   `${esc}[1mPlan:${esc}[0m ${esc}[0m0 to add, 1 to change, 0 to destroy.`,
 ];
-const hidePlanRefresh = (input) =>
+const hidePlanRefresh = (input, env = {}) =>
   spawnSync('/bin/bash', ['-c', 'source "$LIB"\ntf_hide_plan_refresh'], {
     encoding: 'utf8',
-    env: { ...process.env, LIB: lib },
+    env: { ...process.env, LIB: lib, ...env },
     input,
   });
+const started = 'Refreshing the deployed resources...\n';
+const refreshing = (count, from = 0) =>
+  Array.from(
+    { length: count },
+    (_, index) =>
+      `module.api.aws_iam_role.r${from + index}: Refreshing state... [id=role-${from + index}]`,
+  );
 
 test('tf_hide_plan_refresh replaces the refresh lines with their count', () => {
   const result = hidePlanRefresh(`${[...refreshLines, ...planLines].join('\n')}\n`);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(
     result.stdout,
-    `Refreshed 2 resources and read 2 data sources.\n${planLines.join('\n')}\n`,
+    `${started}Refreshed 2 resources and read 2 data sources.\n${planLines.join('\n')}\n`,
   );
 });
 
@@ -256,13 +324,72 @@ test('tf_hide_plan_refresh also drops refresh lines named by a resource identity
   assert.equal(result.status, 0, result.stderr);
   assert.equal(
     result.stdout,
-    `Refreshed 4 resources and read 3 data sources.\n${planLines.join('\n')}\n`,
+    `${started}Refreshed 4 resources and read 3 data sources.\n${planLines.join('\n')}\n`,
   );
 });
 
 test('tf_hide_plan_refresh counts refresh lines when the plan stops after them', () => {
   const result = hidePlanRefresh(`${refreshLines.slice(0, 3).join('\n')}\n`);
-  assert.equal(result.stdout, 'Refreshed 2 resources and read 0 data sources.\n');
+  assert.equal(result.stdout, `${started}Refreshed 2 resources and read 0 data sources.\n`);
+});
+
+test('tf_hide_plan_refresh prints a running count every 250 lines, with the Lambda packages', () => {
+  const packageRead =
+    'module.api.module.handler_package.data.external.package: Read complete after 12s [id=-]';
+  const result = hidePlanRefresh(
+    `${[...refreshing(249), packageRead, ...refreshing(300, 249)].join('\n')}\n`,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    result.stdout,
+    `${started}  Refreshed 250 so far (Lambda packages built: 1)...\n` +
+      '  Refreshed 500 so far (Lambda packages built: 1)...\n' +
+      'Refreshed 549 resources and read 1 data sources.\n',
+  );
+});
+
+test('tf_hide_plan_refresh keeps its count across a line in the middle of the refresh', () => {
+  // A warning, say. The start line is not repeated and the count does not
+  // start over, so the last totals line holds every refresh line.
+  const result = hidePlanRefresh(
+    `${[...refreshing(3), 'Warning: a provider note', ...refreshing(2, 3)].join('\n')}\n`,
+  );
+  assert.equal(
+    result.stdout,
+    `${started}Refreshed 3 resources and read 0 data sources.\n` +
+      'Warning: a provider note\n' +
+      'Refreshed 5 resources and read 0 data sources.\n',
+  );
+});
+
+test('tf_hide_plan_refresh notes a data source that reads for 30 s or more, without its address', () => {
+  const slow = 'module.agentcore.module.runtime_package.data.external.package';
+  const result = hidePlanRefresh(
+    `${[
+      ...refreshing(1),
+      ...['10s', '20s', '30s', '40s', '50s', '1m0s', '1m10s'].map(
+        (elapsed) => `${esc}[0m${esc}[1m${slow}: Still reading... [${elapsed} elapsed]${esc}[0m`,
+      ),
+    ].join('\n')}\n`,
+  );
+  assert.equal(
+    result.stdout,
+    `${started}  Refreshed 1 so far; one data source still reading after 30s...\n` +
+      '  Refreshed 1 so far; one data source still reading after 60s...\n' +
+      'Refreshed 1 resources and read 0 data sources.\n',
+  );
+});
+
+test('tf_hide_plan_refresh rewrites the count in place on a terminal', () => {
+  const result = hidePlanRefresh(`${[...refreshing(25), ...planLines.slice(1, 2)].join('\n')}\n`, {
+    AIDLC_UI_TTY: '1',
+  });
+  assert.equal(
+    result.stdout,
+    `${started}\r  Refreshed 10 so far (Lambda packages built: 0)...${esc}[K` +
+      `\r  Refreshed 20 so far (Lambda packages built: 0)...${esc}[K\n` +
+      `Refreshed 25 resources and read 0 data sources.\n${planLines[1]}\n`,
+  );
 });
 
 test('tf_hide_plan_refresh prints nothing extra for a plan without refresh lines', () => {
@@ -270,14 +397,54 @@ test('tf_hide_plan_refresh prints nothing extra for a plan without refresh lines
   assert.equal(hidePlanRefresh(input).stdout, input);
 });
 
+// Runs the refresh filter with a terminal on stdout, as a person's shell has.
+const onTerminal = (input, term) => {
+  const program = `
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", "-c", 'source "$LIB"; tf_hide_plan_refresh < "$INPUT"'])
+out = b""
+while True:
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+os.waitpid(pid, 0)
+sys.stdout.write(out.decode())
+`;
+  const directory = mkdtempSync(join(tmpdir(), 'aidlc-tty-'));
+  try {
+    writeFileSync(join(directory, 'input'), input);
+    const env = { ...process.env, LIB: lib, INPUT: join(directory, 'input'), TERM: term };
+    delete env.AIDLC_UI_TTY;
+    return spawnSync('python3', ['-c', program], { encoding: 'utf8', env }).stdout;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+test('tf_hide_plan_refresh rewrites in place on a terminal, but not on a dumb one', () => {
+  const input = `${refreshing(25).join('\n')}\n`;
+  assert.ok(onTerminal(input, 'xterm-256color').includes('\r  Refreshed 20 so far'));
+  const dumb = onTerminal(input, 'dumb');
+  assert.ok(!dumb.includes('\r  Refreshed') && !dumb.includes(`${esc}[K`), JSON.stringify(dumb));
+  assert.match(dumb, /Refreshed 25 resources and read 0 data sources\./);
+});
+
 // Ctrl-C (SIGINT) and a CI cancel (SIGTERM) signal the whole process group.
 // Each filter must keep passing Terraform's lines, as they arrive, until
 // Terraform itself exits. A fake Terraform in the same group ignores the
 // signal, as Terraform does while it shuts down, and prints its last line
 // only after the signal.
-for (const [filterName, signalName] of ['tf_hide_apply_outputs', 'tf_hide_plan_refresh'].flatMap(
-  (name) => ['SIGINT', 'SIGTERM'].map((sig) => [name, sig]),
-)) {
+for (const [filterName, signalName] of [
+  'tf_hide_apply_outputs',
+  'tf_hide_plan_refresh',
+  'tf_summarize_init',
+].flatMap((name) => ['SIGINT', 'SIGTERM'].map((sig) => [name, sig]))) {
   test(`${filterName} outlives a ${signalName} to its process group`, async (t) => {
     const script = [
       'source "$LIB"',

@@ -2,9 +2,22 @@
 set -euo pipefail
 umask 077
 export AWS_PAGER=""
+# Terraform then leaves out the advice it gives a person at a prompt: init's
+# "You may now begin working with Terraform" paragraphs and plan's "run
+# terraform apply" hint, which do not apply inside this script. Warnings and
+# errors are unchanged. CI sets it too.
+export TF_IN_AUTOMATION=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TF_DIR="$SCRIPT_DIR/../terraform"
+# shellcheck source=lib/terraform-outputs.sh
+source "$SCRIPT_DIR/lib/terraform-outputs.sh"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
+ui_color_decide
+# Terraform colours its output even in a pipe; see deploy-terraform.sh.
+TF_COLOR_ARGS=()
+[[ "$AIDLC_COLOR" == 1 ]] || TF_COLOR_ARGS=(-no-color)
 ENVIRONMENT="dev"
 ASSUME_YES="${AIDLC_YES:-0}"
 
@@ -31,11 +44,11 @@ BACKEND_FILE="${AIDLC_BACKEND_FILE:-$CONFIG_TF_DIR/environments/${ENVIRONMENT}.s
 BACKUP_DIR="${AIDLC_BACKUP_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/collaborative-ai-dlc/backups}"
 
 if [[ ! -f "$TFVARS_FILE" ]]; then
-    echo "Error: Terraform variables file not found: $TFVARS_FILE" >&2
+    echo "$(ui_style '1;31' Error:) Terraform variables file not found: $TFVARS_FILE" >&2
     exit 1
 fi
 if [[ ! -f "$BACKEND_FILE" ]]; then
-    echo "Error: Terraform backend file not found: $BACKEND_FILE" >&2
+    echo "$(ui_style '1;31' Error:) Terraform backend file not found: $BACKEND_FILE" >&2
     exit 1
 fi
 
@@ -46,7 +59,7 @@ unset TF_CLI_ARGS_console TF_CLI_ARGS_plan TF_CLI_ARGS_destroy
 
 # The state backup is checked with node before anything is destroyed.
 if ! command -v node >/dev/null 2>&1; then
-    echo "Error: node is required to check the state backup; nothing was destroyed." >&2
+    echo "$(ui_style '1;31' Error:) node is required to check the state backup; nothing was destroyed." >&2
     exit 1
 fi
 
@@ -60,12 +73,15 @@ trap cleanup EXIT
 
 echo "Initializing Terraform for environment: $ENVIRONMENT"
 # In a managed install or CI, skips the modules of terraform/tests, as
-# deploy-terraform.sh does; a developer's own checkout keeps them.
+# deploy-terraform.sh does (empty folder, see there); a developer's own
+# checkout keeps them.
 TF_INIT_TEST_ARGS=()
 if [[ "${AIDLC_MANAGED_INSTALL:-0}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
-    TF_INIT_TEST_ARGS=(-test-directory=.no-tests)
+    mkdir -p "$TF_DIR/.terraform/no-tests"
+    TF_INIT_TEST_ARGS=(-test-directory=.terraform/no-tests)
 fi
-terraform -chdir="$TF_DIR" init -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE"
+terraform -chdir="$TF_DIR" init ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -reconfigure ${TF_INIT_TEST_ARGS[@]+"${TF_INIT_TEST_ARGS[@]}"} -backend-config="$BACKEND_FILE" |
+    tf_summarize_init
 
 if ! EFFECTIVE_ENVIRONMENT_IS_PROD="$(
     printf '%s\n' 'var.environment == "prod"' |
@@ -74,12 +90,12 @@ if ! EFFECTIVE_ENVIRONMENT_IS_PROD="$(
             -var="deletion_protection=false" \
             2>"$TEMP_DIR/console.stderr"
 )"; then
-    echo "Error: Terraform could not resolve the effective environment using the teardown inputs." >&2
+    echo "$(ui_style '1;31' Error:) Terraform could not resolve the effective environment using the teardown inputs." >&2
     cat "$TEMP_DIR/console.stderr" >&2
     exit 1
 fi
 if [[ "$EFFECTIVE_ENVIRONMENT_IS_PROD" != "true" && "$EFFECTIVE_ENVIRONMENT_IS_PROD" != "false" ]]; then
-    echo "Error: Terraform returned an unexpected result while resolving the effective environment." >&2
+    echo "$(ui_style '1;31' Error:) Terraform returned an unexpected result while resolving the effective environment." >&2
     exit 1
 fi
 if [[ "$ENVIRONMENT" == "prod" || "$EFFECTIVE_ENVIRONMENT_IS_PROD" == "true" ]]; then
@@ -93,7 +109,7 @@ if [[ "$ASSUME_YES" != 1 ]]; then
         echo "Destruction requires an interactive terminal or --yes." >&2
         exit 1
     fi
-    echo "WARNING: This permanently destroys all AI-DLC resources and application data"
+    echo "$(ui_style '1;33' WARNING:) This permanently destroys all AI-DLC resources and application data"
     echo "for environment '$ENVIRONMENT'. The Terraform state bucket is retained."
     read -r -p "Type the environment name '$ENVIRONMENT' to continue: " confirmation
     if [[ "$confirmation" != "$ENVIRONMENT" ]]; then
@@ -106,7 +122,7 @@ fi
 # which needs the root dependencies, as in deploy-terraform.sh.
 if [[ "${AIDLC_SKIP_NPM_CI:-0}" != "1" ]]; then
     echo "Installing root npm dependencies..."
-    (cd "$SCRIPT_DIR/.." && npm ci --ignore-scripts)
+    (cd "$SCRIPT_DIR/.." && npm ci --ignore-scripts --no-fund)
 fi
 
 # The copy is the only undo of a destroy, so it is kept whatever the state
@@ -116,7 +132,7 @@ mkdir -p "$BACKUP_DIR"
 BACKUP_FILE="$BACKUP_DIR/terraform-${ENVIRONMENT}-pre-destroy-$(date -u +%Y%m%dT%H%M%SZ).tfstate"
 if ! terraform -chdir="$TF_DIR" state pull > "$BACKUP_FILE.partial"; then
     rm -f "$BACKUP_FILE.partial"
-    echo "Error: terraform state pull failed; nothing was destroyed." >&2
+    echo "$(ui_style '1;31' Error:) terraform state pull failed; nothing was destroyed." >&2
     exit 1
 fi
 if ! node -e '
@@ -128,7 +144,7 @@ if ! node -e '
   process.exit(valid ? 0 : 1);
 ' "$BACKUP_FILE.partial"; then
     rm -f "$BACKUP_FILE.partial"
-    echo "Error: terraform state pull returned an empty or incomplete state; nothing was destroyed." >&2
+    echo "$(ui_style '1;31' Error:) terraform state pull returned an empty or incomplete state; nothing was destroyed." >&2
     exit 1
 fi
 chmod 600 "$BACKUP_FILE.partial"
@@ -169,7 +185,7 @@ done
 if (( ${#EXISTING_PROTECTION_TARGETS[@]} > 0 )); then
     PREPARATION_PLAN="$TEMP_DIR/teardown-preparation.tfplan"
     PREPARATION_PLAN_JSON="$TEMP_DIR/teardown-preparation.tfplan.json"
-    terraform -chdir="$TF_DIR" plan \
+    terraform -chdir="$TF_DIR" plan ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} \
         -var-file="$TFVARS_FILE" \
         -var="deletion_protection=false" \
         "${EXISTING_PROTECTION_TARGETS[@]}" \
@@ -178,13 +194,13 @@ if (( ${#EXISTING_PROTECTION_TARGETS[@]} > 0 )); then
     node "$SCRIPT_DIR/inspect-terraform-plan.mjs" \
         "$PREPARATION_PLAN_JSON" \
         --deletion-protection-only
-    terraform -chdir="$TF_DIR" apply -auto-approve "$PREPARATION_PLAN"
+    terraform -chdir="$TF_DIR" apply ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} -auto-approve "$PREPARATION_PLAN"
 else
     echo "No protected data stores remain in Terraform state; skipping protection updates."
 fi
 
 echo "Destroying AI-DLC environment: $ENVIRONMENT"
-terraform -chdir="$TF_DIR" destroy \
+terraform -chdir="$TF_DIR" destroy ${TF_COLOR_ARGS[@]+"${TF_COLOR_ARGS[@]}"} \
     -var-file="$TFVARS_FILE" \
     -var="deletion_protection=false" \
     -auto-approve

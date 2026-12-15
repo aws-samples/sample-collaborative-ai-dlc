@@ -199,7 +199,7 @@ Edit `terraform/environments/dev.tfvars`: set `aws_region` to the same Region yo
 
 The deployment takes 15-30 minutes. Neptune DB cluster creation takes the longest.
 
-`deploy-terraform.sh` ends with a short summary that starts with the **Application URL**. It does not print the list of Terraform outputs that `terraform apply` shows; run `terraform -chdir=terraform output` to see them all. The plan prints one `Refreshed <n> resources and read <m> data sources.` line in place of a line per resource; the planned changes, warnings and the `Plan:` line print as usual.
+`deploy-terraform.sh` ends with a short summary that starts with the **Application URL**. It does not print the list of Terraform outputs that `terraform apply` shows; run `terraform -chdir=terraform output` to see them all. The plan prints one `Refreshed <n> resources and read <m> data sources.` line in place of a line per resource; the planned changes, warnings and the `Plan:` line print as usual. On a deployed stack that refresh takes a few minutes, so a running count shows it is still working: one line every 250 resources in a log, or one line updated in place in a terminal, with a note when one data source takes 30 seconds or more. Steps that otherwise print nothing for a while (the checks of the saved plan, the deployed code check, an apply without resource changes, the baseline reseed, the frontend upload) print `  ... still <step> (30s)` every 15 seconds; set `AIDLC_HEARTBEAT_SECONDS` to another whole number of seconds, or to `0` to turn that off.
 
 Unlike the managed installer, nothing here rewrites `dev.tfvars` for you — it is yours to edit, and the scripts only read it.
 
@@ -352,7 +352,7 @@ Because these are inlined at build time, changing the domain always requires a r
 ./scripts/deploy-frontend.sh dev
 ```
 
-This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache. It prints one line per upload step and one with the invalidation ID; upload errors still print.
+This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache. It prints one line per upload step and one when the invalidation is requested; upload errors still print.
 
 #### Branding
 
@@ -731,6 +731,10 @@ bash /tmp/aidlc-install.sh update
 
 The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources. After the apply, it [checks that AWS runs the code it built](#check-the-deployed-code).
 
+The update first says what it fetches (`Fetching AI-DLC v<version>...`, or the branch); a download error shows under that line. Once the checkout shows that the update runs, it lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt, and the time of each one. When the deployment has an OS package epoch, the summary also shows it (`OS packages: last refreshed 2026-W49`), with the refresh command when the epoch is older than the current week. Terraform's list of outputs is not printed and the summary does not point to it: run the installer's `status` command to see the summary values again.
+
+In a terminal, and in GitHub Actions, the phase headers, the `Warning:` and `Error:` prefixes and the summary title are in colour. When the output goes to a file or a pipe, or `NO_COLOR` is set, or `TERM=dumb`, the installer and the deployment scripts print plain text and run Terraform with `-no-color`. To keep the colour while you save the output with `tee`, set `FORCE_COLOR=1`.
+
 If that release is already installed, it prints `Already on AI-DLC v<version>.` and stops. To apply configuration changes without waiting for a new release, follow [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
 ### Choose a release version
@@ -807,7 +811,7 @@ AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
   terraform -chdir="$(readlink "$data/current")/terraform" init
 ```
 
-Because the installer skips the test modules, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
+The installer skips the test modules by pointing `terraform init` at the empty folder `terraform/.terraform/no-tests`; do not put files there. Because of this, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
 
 The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), the generated settings, the branding assets, the `VITE_*` environment and the Node.js version are all unchanged; a checkout with local changes always builds. It holds one build, is kept after `destroy`, and is safe to delete. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
 
@@ -835,7 +839,7 @@ It compares:
 - **The AgentCore runtime:** the digest of its container image.
 - **The Yjs ECS service:** the image of its current task definition, and the image digest of the service's own container in its running tasks of that task definition. Tasks still starting, and the containers ECS adds by itself (such as the GuardDuty security agent), are not compared; the check says how many tasks still starting it skipped.
 
-On success it prints one line with what it checked, then how long the check took (`Deployed code check took 0m12s.`). Otherwise it prints one line per difference, with the resource address, the expected value and the actual one, and the deployment fails. Account IDs in these lines show as `<account>`. Terraform has already applied the plan at that point. The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run, and the managed installer does not record the new version, so the next `install` or `update` deploys it again.
+While it runs, it prints one progress line per batch of checks. On success it prints one line with what it checked, then how long the check took (`Deployed code check took 0m12s.`). Otherwise it prints one line per difference, with the resource address, the expected value and the actual one, and the deployment fails. Account IDs in these lines show as `<account>`. Terraform has already applied the plan at that point. The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run, and the managed installer does not record the new version, so the next `install` or `update` deploys it again.
 
 | Message                                                             | Meaning                                                                                                                                                                                       | What to do                                                                                                                                                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -873,7 +877,8 @@ so later deployments, including a direct `terraform plan`, keep that value. A
 new value gives both images a new tag and reruns only their last layer, which
 upgrades the OS packages; the tool and dependency layers stay cached. A plain
 `update` never changes the value. Every deployment prints
-`OS package epoch: <value> (<source>)` and notes when the value is older than
+`OS package epoch: <value> (<source>)`, where the source is the name of the
+`.tfvars` file, `--var`, `TF_VAR_os_packages_epoch` or `default`, and notes when the value is older than
 the current week.
 
 A second refresh in the same week writes the same value and rebuilds nothing.
