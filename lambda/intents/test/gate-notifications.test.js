@@ -111,6 +111,38 @@ describe('the notification request of a pending gate', () => {
     expect(world.requests()[0].display.excerpt).toBe('Review the skeleton');
   });
 
+  it('says how many questions a gate asks, next to the first of them', async () => {
+    const questions = JSON.stringify([
+      { text: 'Which database should the service use?' },
+      { text: 'Which region?' },
+      { text: 'Who owns the data?' },
+    ]);
+    const world = worldOf({ gate: { ...QUESTION, questions } });
+
+    await world.notify(IDS);
+
+    expect(world.requests()[0].display).toEqual({
+      intentTitle: 'Customer portal',
+      excerpt: 'Which database should the service use?',
+      questionCount: '3',
+    });
+    expect(notificationTypes.describe(world.requests()[0]).text).toBe(
+      '3 questions in “Customer portal”',
+    );
+  });
+
+  it.each([
+    ['a checkpoint, which is one decision', { detail: { checkpoint: 'plan-approval' } }],
+    ['a list of questions that cannot be read', { questions: '[{"text": "Which' }],
+  ])('counts no questions for %s', async (_case, fields) => {
+    const questions = JSON.stringify([{ text: 'Approve the plan?' }, { text: 'And the scope?' }]);
+    const world = worldOf({ gate: { ...QUESTION, questions, ...fields } });
+
+    await world.notify(IDS);
+
+    expect(world.requests()[0]).not.toHaveProperty('display.questionCount');
+  });
+
   it('shows long text on one line, cut at a whole character', async () => {
     const title = `${'t'.repeat(GATE_INTENT_TITLE_LENGTH - 1)}😀 and more`;
     const prompt = `Line one\n\n  line two ${'x'.repeat(GATE_EXCERPT_LENGTH)}`;

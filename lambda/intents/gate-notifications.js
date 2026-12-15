@@ -38,7 +38,7 @@
 // No log line of this module holds a question, a prompt or a title.
 import { Logger } from '@aws-lambda-powertools/logger';
 import { gateOfPendingNotice } from '../shared/gate-pending-notice.js';
-import { gateNeed, gatePromptText } from '../shared/notification-events.js';
+import { gateNeed, gatePromptText, gateQuestionCount } from '../shared/notification-events.js';
 import { GATE_APPROVAL_TYPE, GATE_QUESTION_TYPE } from '../shared/notification-registry.js';
 import { NOTIFICATION_STORE_VALIDATION_ERROR } from '../shared/notification-store-record.js';
 
@@ -62,12 +62,18 @@ const lineOf = (value, length) => {
   return `${text.slice(0, splitsPair ? length - 1 : length)}…`;
 };
 
-const displayOf = (gate, meta) => {
+// What a record shows: the title of the intent and the start of the prompt
+// of the gate, or of its first question when it has no prompt. A gate that
+// asks several questions says how many, so the one that is shown does not
+// read as the only one.
+const displayOf = (gate, meta, asksQuestions) => {
   const display = {};
   const intentTitle = lineOf(meta.title, GATE_INTENT_TITLE_LENGTH);
   if (intentTitle) display.intentTitle = intentTitle;
   const excerpt = lineOf(gatePromptText(gate), GATE_EXCERPT_LENGTH);
   if (excerpt) display.excerpt = excerpt;
+  const questions = asksQuestions ? gateQuestionCount(gate) : 0;
+  if (questions > 1) display.questionCount = String(questions);
   return display;
 };
 
@@ -92,14 +98,15 @@ export const createGateNotifications = ({ store, whoMayActOnGate, publish }) => 
       action: 'decide',
     });
     if (recipients.length === 0) return { recipients: 0 };
+    const asksQuestions = gateNeed(gate) === 'answer';
     await publish([
       {
-        eventType: gateNeed(gate) === 'answer' ? GATE_QUESTION_TYPE : GATE_APPROVAL_TYPE,
+        eventType: asksQuestions ? GATE_QUESTION_TYPE : GATE_APPROVAL_TYPE,
         sourceEventId: gateSourceEventId(executionId, humanTaskId),
         projectId,
         intentId,
         target: { humanTaskId },
-        display: displayOf(gate, meta),
+        display: displayOf(gate, meta, asksQuestions),
         recipients,
       },
     ]);

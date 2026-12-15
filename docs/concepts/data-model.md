@@ -1015,14 +1015,19 @@ the excerpt its record holds and has no link. The registered types are:
 | `discussion.mention` | Mentions  | `once`   | `<author> mentioned you`              | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
 | `discussion.reply`   | Replies   | `latest` | `<author> replied`                    | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
 | `gate.question`      | Questions | `once`   | `Question in “<intent title>”`        | `/space/<projectId>/intent/<intentId>?gate=<humanTaskId>`        |
-| `gate.approval`      | Gates     | `once`   | `Decision needed in “<intent title>”` | `/space/<projectId>/intent/<intentId>?gate=<humanTaskId>`        |
+| `gate.approval`      | Gates     | `once`   | `Decision needed in “<intent title>”` | `/space/<projectId>/intent/<intentId>/review/<humanTaskId>`      |
 
 All four are enabled by default and show the excerpt their record holds: of the
 message for the discussion types, of the question or the prompt of the gate for
 the gate types. A gate record without a title of the intent reads `Question`
-or `Decision needed`. The intent page opens the thread named by `discussion`
-once per navigation and leaves the parameter in the address, as it does for
-`gate`, which selects the pending gate with that ID.
+or `Decision needed`. A question record whose `display.questionCount` is a
+whole number above one reads `<count> questions in “<intent title>”`: its
+excerpt is the first of them. The intent page opens the thread named by
+`discussion` once per navigation and leaves the parameter in the address, as it
+does for `gate`, which selects the pending gate with that ID. A decision leads
+to the page of the gate instead (`review/<humanTaskId>`): the review of a
+stage, or the gate with its choices. For a gate that is no longer pending, that
+page says so and names who answered it.
 
 **Channels.** A channel is a way to reach a person besides the inbox: a message
 in the open application, browser push, Slack or Teams, for example. The inbox is
@@ -2004,9 +2009,12 @@ again and publishes the request:
 - The person who started the intent is a recipient only as one of those
   members. Nobody is left out as the author: a gate has none.
 - Each request has `projectId`, `intentId`, `target = { humanTaskId }` and
-  `display = { intentTitle, excerpt }`: the title of the intent up to 80
-  characters and the question or the prompt of the gate up to 140, on one
-  line, then `…`. Either is left out when it is empty.
+  `display = { intentTitle, excerpt, questionCount }`: the title of the intent
+  up to 80 characters and the prompt of the gate up to 140, on one line, then
+  `…`. For a question of an agent that text is its first question. Either is
+  left out when it is empty. `questionCount` is the number of questions as
+  text, and only a `gate.question` request whose gate asks more than one has
+  it: one gate gives one record, however many questions it asks.
 - Whether a recipient gets the record is decided by the writer, from the
   notification settings of that person and their membership.
 - A gate that is not `pending` when the notice is handled gives no request,

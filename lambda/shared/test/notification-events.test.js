@@ -3,6 +3,7 @@ import {
   buildGatePending,
   gateNeed,
   gatePromptText,
+  gateQuestionCount,
   notifyGatePending,
   publishNotificationEvent,
   resetNotificationEventClient,
@@ -138,6 +139,21 @@ describe('gatePromptText', () => {
     expect(gatePromptText({ questions: '{not json' })).toBeNull();
     expect(gatePromptText(null)).toBeNull();
     expect(gatePromptText({ prompt: 'x'.repeat(1500) })).toHaveLength(1000);
+  });
+});
+
+describe('gateQuestionCount', () => {
+  it('counts the entries of the questions JSON and of a parsed array', () => {
+    const questions = JSON.stringify([{ text: 'Which database?' }, { text: 'Second' }]);
+    expect(gateQuestionCount({ questions })).toBe(2);
+    expect(gateQuestionCount({ prompt: 'Which database?', questions: ['One'] })).toBe(1);
+  });
+
+  it('counts none for a gate without questions or with malformed ones', () => {
+    expect(gateQuestionCount({ prompt: 'Approve the design?' })).toBe(0);
+    expect(gateQuestionCount({ questions: '{not json' })).toBe(0);
+    expect(gateQuestionCount({ questions: '{"text":"not a list"}' })).toBe(0);
+    expect(gateQuestionCount(null)).toBe(0);
   });
 });
 

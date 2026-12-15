@@ -81,23 +81,24 @@ The page at `/notifications` shows the same list with the same controls, with ro
 
 Selecting an entry takes you to what it is about and marks it read.
 
-| Notification                         | Opens                                       |
-| ------------------------------------ | ------------------------------------------- |
-| A mention or a reply in a discussion | the intent, with the discussion thread open |
-| A question or a gate                 | the intent, with that question or gate open |
+| Notification                         | Opens                                                     |
+| ------------------------------------ | --------------------------------------------------------- |
+| A mention or a reply in a discussion | the intent, with the discussion thread open               |
+| A question                           | the intent, with that question selected                   |
+| A gate                               | the gate itself: the review of the stage, or the decision |
 
 Each kind of notification is registered on the platform with its name, its text and the place it leads to. Mentions, replies, questions and gates are the four kinds today; [Notification settings](#notification-settings) lists every registered kind.
 
 An entry of a kind this version does not know reads "You have a notification", shows the text that was stored with it, and has no link. An entry whose destination is not known has no link either. Both can still be marked read.
 
-A thread that no longer exists opens the intent and says "Discussion not found". A question or a gate that somebody answered in the meantime opens the intent as it is now.
+A thread that no longer exists opens the intent and says "Discussion not found". A question that somebody answered in the meantime opens the intent as it is now. A gate that no longer waits opens a page that says so and, when somebody answered it, who did.
 
 ## Questions and gates
 
 An intent stops and waits for a person in two cases, and each is a kind of notification of its own:
 
-- **Questions**: an agent asks a question and needs an answer to go on. The entry reads "Question in “<title of the intent>”".
-- **Gates**: the intent waits for a review, an approval or another decision, for example the review of a stage, the confirmation of a plan, or what to do after a unit failed. The entry reads "Decision needed in “<title of the intent>”".
+- **Questions**: an agent asks a question and needs an answer to go on. The entry reads "Question in “<title of the intent>”" and shows the start of the question. When the agent asks several questions at once, there is one entry for all of them: it reads "3 questions in “<title of the intent>”" and shows the start of the first.
+- **Gates**: the intent waits for a review, an approval or another decision, for example the review of a stage, the confirmation of a plan, or what to do after a unit failed. The entry reads "Decision needed in “<title of the intent>”" and shows the start of what is to be decided. Opening it leads straight to the review of the stage, or to the decision with its choices.
 
 You get the notification when you are one of the people who can give the answer: the people whose answer or decision the platform accepts. **Who can act?** on the question or the gate shows who they are.
 
@@ -110,7 +111,7 @@ A question is announced once the intent has stopped to wait for it, which takes 
 
 What these notifications do not do:
 
-- **They are not taken back.** When somebody else answers, or the intent is rewound or cancelled, your entry stays in the list as it is, unread until you read it. Opening it shows the intent as it is now.
+- **They are not taken back.** When somebody else answers, or the intent is rewound or cancelled, your entry stays in the list as it is, unread until you read it. Opening a question then shows the intent as it is now; opening a gate says that it is no longer pending.
 - **They are sent once, to the people who could answer at that moment.** Somebody who gets the role or joins the space later is not notified about a question that is already open, and there is no reminder for one that stays open.
 - **They can be missing.** The notification is sent next to the work of the intent and never holds it up: when it cannot be sent, the intent waits all the same and shows the question on its page.
 
