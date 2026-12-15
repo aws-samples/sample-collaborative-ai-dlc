@@ -1,3 +1,5 @@
+import { mockClient } from 'aws-sdk-client-mock';
+import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import gremlin from 'gremlin';
@@ -24,6 +26,11 @@ let conn;
 let g;
 let handler;
 let projectId;
+const bus = mockClient(EventBridgeClient);
+const notificationRequests = () =>
+  bus
+    .commandCalls(PutEventsCommand)
+    .flatMap(({ args }) => args[0].input.Entries.map(({ Detail }) => JSON.parse(Detail)));
 beforeAll(async () => {
   const partition = randomUUID();
   vi.stubEnv('GREMLIN_PARTITION', partition);
@@ -49,6 +56,9 @@ afterAll(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 beforeEach(async () => {
+  vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'test-notification-bus');
+  bus.reset();
+  bus.on(PutEventsCommand).resolves({ FailedEntryCount: 0 });
   projectId = randomUUID();
   await g
     .addV('Project')
@@ -153,6 +163,14 @@ describe('space access requests', () => {
     expect(res.statusCode).toBe(200);
     expect(body(res)).toEqual({ projectId, userId: 'asker', decision: 'approved', role: 'owner' });
     expect((await membershipStore.get(projectId, 'asker')).membershipRole).toBe('owner');
+    expect(notificationRequests()).toEqual([
+      expect.objectContaining({
+        audience: 'space',
+        eventType: 'space.member.added',
+        projectId,
+        display: { memberName: 'asker@example.com' },
+      }),
+    ]);
     expect(await membershipStore.getRequest(projectId, 'asker')).toBeNull();
     expect(await g.V().has('User', 'id', 'asker').values('email').next()).toMatchObject({
       value: 'asker@example.com',

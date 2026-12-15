@@ -20,7 +20,7 @@
 // SRT is declared by both consumers of shared/sandbox-config (agents and agentcore).
 // Cedar is declared and packaged by each consumer of shared/space-permissions.
 const sharedRuntimeDependencyPath =
-  '^node_modules/(?:@anthropic-ai/sandbox-runtime(?:/|$)|@cedar-policy/cedar-wasm(?:/|$)|@aws-lambda-powertools/|@aws-sdk/|@smithy/|gremlin(?:/|$)|gremlin-aws-sigv4(?:/|$)|js-yaml(?:/|$)|neptune-lambda-client(?:/|$)|tar-stream(?:/|$))';
+  '^node_modules/(?:@anthropic-ai/sandbox-runtime(?:/|$)|@cedar-policy/cedar-wasm(?:/|$)|@aws-lambda-powertools/|@aws-sdk/|@smithy/|gremlin(?:/|$)|gremlin-aws-sigv4(?:/|$)|js-yaml(?:/|$)|neptune-lambda-client(?:/|$)|tar-stream(?:/|$)|jose(?:/|$))';
 
 module.exports = {
   forbidden: [

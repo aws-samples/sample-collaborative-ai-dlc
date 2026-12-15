@@ -2,10 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateKeyPair, exportJWK, createLocalJWKSet, SignJWT } from 'jose';
 import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { createSlackClient } from '../slack-client.js';
+import { createSlackClient } from '../../shared/slack/client.js';
 import { createSlackAccountStore } from '../slack-account-store.js';
 import { createSlackAccountSettings } from '../slack-account.js';
-import { createSlackStore } from '../slack-store.js';
+import { createSlackStore } from '../../shared/slack/store.js';
 import { createNotificationSettingsService } from '../index.js';
 import { createNotificationSettings } from '../../shared/notification-settings.js';
 import {

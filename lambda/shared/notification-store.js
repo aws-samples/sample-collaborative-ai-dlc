@@ -2,7 +2,7 @@
 // and recipient, replace the record of a source event with its latest
 // occurrence, replace the display content of a record, get a notification by
 // its ID, list the notifications of a recipient, count the unread ones, mark
-// one read, mark all read, record the outcome of a delivery attempt on a
+// one read, mark all read, claim and record a delivery attempt on a
 // channel, and delete the records of a recipient that belong to one project.
 // It is a library on the notification store table and writes no log line. The
 // Discussions service writes to it: it creates mention records, puts the
@@ -32,7 +32,7 @@
 //   mark read        1 conditional write, and 1 read when it was refused
 //   mark all read    1 query on the unread index, and 1 conditional write per
 //                    unread record
-//   record delivery  1 conditional write
+//   claim/record delivery  1 conditional write
 //   delete project   1 query for every 100 records of the recipient, and
 //                    1 conditional delete for every record of the project
 import {
@@ -46,12 +46,14 @@ import {
   decodeNotificationCursor,
   encodeNotificationCursor,
   validateDeliveryChannel,
+  validateDeliveryOccurrence,
   validateDeliveryOutcome,
   validatePageSize,
 } from './notification-store-inputs.js';
 import {
   NOTIFICATION_CREATED_AT_INDEX,
   NOTIFICATION_PARTITION_KEY,
+  NOTIFICATION_RECORD_VERSION,
   NOTIFICATION_RETENTION_DEFAULT_DAYS,
   NOTIFICATION_SORT_KEY,
   NOTIFICATION_UNREAD_ATTRIBUTE,
@@ -485,11 +487,16 @@ export const createNotificationStore = (options = {}) => {
   // The channel and the outcome are checked first, whatever the rest of the
   // call holds. Only the entry of this channel is written: the last outcome of
   // a channel stays, and the read state and the other channels are kept. Safe
-  // to repeat.
-  const recordNotificationDelivery = async (change) => {
+  // to repeat. With expectedOccurrence, only the occurrence the sender read
+  // can be updated; a newer occurrence is left untouched.
+  const writeNotificationDelivery = async (change, claim) => {
     const { recipientKey, notificationId } = change ?? {};
     const channel = validateDeliveryChannel(change?.channel);
-    const status = validateDeliveryOutcome(change?.outcome);
+    const status = claim ? 'failed' : validateDeliveryOutcome(change?.outcome);
+    const expected =
+      claim || change?.expectedOccurrence !== undefined
+        ? validateDeliveryOccurrence(change?.expectedOccurrence)
+        : undefined;
     if (!isUsableRecipientKey(recipientKey) || !isNotificationId(notificationId)) return null;
     const now = clock();
     // The channel is passed as an attribute name, never as expression text.
@@ -497,18 +504,50 @@ export const createNotificationStore = (options = {}) => {
       { recipientKey, notificationId },
       {
         UpdateExpression: 'SET #delivery.#channel = :entry',
-        ConditionExpression: IS_ACTIVE,
+        ConditionExpression: [
+          IS_ACTIVE,
+          ...(expected
+            ? [
+                '#recordVersion = :version',
+                '#createdAt = :created',
+                expected.occurrenceId === undefined
+                  ? 'attribute_not_exists(#occurrenceId)'
+                  : '#occurrenceId = :occurrence',
+              ]
+            : []),
+          ...(claim ? ['attribute_not_exists(#delivery.#channel)'] : []),
+        ].join(' AND '),
         ExpressionAttributeNames: {
           '#expiresAt': 'expiresAt',
           '#delivery': 'delivery',
           '#channel': channel,
+          ...(expected
+            ? {
+                '#recordVersion': 'recordVersion',
+                '#createdAt': 'createdAt',
+                '#occurrenceId': 'occurrenceId',
+              }
+            : {}),
         },
-        ExpressionAttributeValues: { ':entry': { status, updatedAt: now }, ':now': now },
+        ExpressionAttributeValues: {
+          ':entry': { status, updatedAt: now },
+          ':now': now,
+          ...(expected
+            ? { ':version': NOTIFICATION_RECORD_VERSION, ':created': expected.createdAt }
+            : {}),
+          ...(expected?.occurrenceId === undefined ? {} : { ':occurrence': expected.occurrenceId }),
+        },
       },
-      'recordDelivery',
+      claim ? 'claimDelivery' : 'recordDelivery',
     );
     return written ?? null;
   };
+  const recordNotificationDelivery = (change) => writeNotificationDelivery(change, false);
+
+  // Reserve one attempt for a channel and occurrence. Until confirmed sent,
+  // it stays failed: a crash or an uncertain response must not cause a second
+  // external post. A replay or concurrent claim returns null.
+  const claimNotificationDelivery = (change) => writeNotificationDelivery(change, true);
 
   // Deletes the records of one recipient that belong to one project, read or
   // not, expired or not (see validateProjectDeletion). The service that takes
@@ -581,6 +620,7 @@ export const createNotificationStore = (options = {}) => {
     markNotificationRead,
     markAllNotificationsRead,
     recordNotificationDelivery,
+    claimNotificationDelivery,
     deleteProjectNotifications,
   };
 };

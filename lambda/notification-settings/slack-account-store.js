@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { userNotificationSettingsKey } from '../shared/notification-settings.js';
-import { SlackSettingsError, changed } from './slack-client.js';
+import { SlackSettingsError, changed } from '../shared/slack/client.js';
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const expired = () =>

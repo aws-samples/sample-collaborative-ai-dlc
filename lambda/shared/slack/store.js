@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { GetSecretValueCommand, PutSecretValueCommand } from '@aws-sdk/client-secrets-manager';
-import { SlackSettingsError, changed, invalid } from './slack-client.js';
+import { SlackSettingsError, changed, invalid } from './client.js';
 
 const KEY = { pk: 'platform', sk: 'settings' };
 const hash = (value) => createHash('sha256').update(value).digest('hex');
