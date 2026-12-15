@@ -9,6 +9,7 @@ import type {
   SlackNotificationSettings,
   SpaceNotificationSettings,
   SlackAccountSettings,
+  TeamsNotificationSettings,
 } from '@/services/notificationSettings';
 
 const SETTINGS_STALE_MS = 30_000;
@@ -64,4 +65,10 @@ export const slackNotificationSettingsQuery = () =>
   summary<SlackNotificationSettings>(
     qk.slackNotificationSettings(),
     '/admin/notification-settings/slack',
+  );
+
+export const teamsNotificationSettingsQuery = () =>
+  summary<TeamsNotificationSettings>(
+    qk.teamsNotificationSettings(),
+    '/admin/notification-settings/teams',
   );

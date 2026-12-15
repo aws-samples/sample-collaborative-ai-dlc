@@ -8,6 +8,9 @@ import userEvent from '@testing-library/user-event';
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }));
 vi.mock('@/services/api', () => ({ api, ApiError: class ApiError extends Error {} }));
 vi.mock('../SlackNotificationsCard', () => ({ SlackNotificationsCard: () => <h2>Slack</h2> }));
+vi.mock('../TeamsNotificationsCard', () => ({
+  TeamsNotificationsCard: () => <h2>Microsoft Teams</h2>,
+}));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ user: { userId: 'admin-1', email: 'admin@example.com' } }),
 }));
@@ -173,6 +176,7 @@ describe('NotificationsTab', () => {
       { id: 'push', label: 'Browser push', description: 'In the browser.', state: 'configured' },
       { id: 'slack', label: 'Slack', description: 'A direct message.', state: 'error' },
       { id: 'teams', label: 'Teams', description: 'A chat message.', state: 'not_configured' },
+      { id: 'email', label: 'Email', description: 'A mail.', state: 'not_configured' },
     ];
     render(<NotificationsTab />);
     await field();
@@ -181,14 +185,15 @@ describe('NotificationsTab', () => {
     const states = screen
       .getAllByRole('listitem')
       .map((item) => [
-        within(item).getByText(/Browser push|Slack|Teams/).textContent,
+        within(item).getByText(/Browser push|Slack|Teams|Email/).textContent,
         item.querySelector('[data-tone]')?.textContent,
       ]);
     expect(states).toEqual([
       ['Browser push', 'Configured'],
-      ['Teams', 'Not configured'],
+      ['Email', 'Not configured'],
     ]);
     expect(screen.getByRole('heading', { name: 'Slack' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Microsoft Teams' })).toBeVisible();
   });
 });
 
