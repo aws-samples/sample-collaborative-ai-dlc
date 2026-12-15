@@ -16,6 +16,8 @@ const shellTestState = vi.hoisted(() => ({
   intent: null as null | { stageRows: Array<{ state: string }>; detail: null },
   // What the shell asks the activity panel's resize to leave for the rest.
   activityReserveWidth: undefined as number | undefined,
+  // The resizes the grips started, by the panel's anchor: "left:drag", "right:ArrowLeft".
+  resizes: [] as string[],
   mediaListeners: [] as Array<(event: MediaQueryListEvent) => void>,
   sprintPipelineBarImported: vi.fn(),
   installNavIntent: vi.fn(),
@@ -298,10 +300,9 @@ vi.mock('@/hooks/useResizablePanel', () => ({
     if (options.anchor === 'right') shellTestState.activityReserveWidth = options.reserveWidth;
     return {
       width: 380,
-      effectiveMaxWidth: 540,
-      handleResizeStart: () => {},
-      handleResizeKey: () => {},
-      resetWidth: () => {},
+      handleResizeStart: () => shellTestState.resizes.push(`${options.anchor}:drag`),
+      handleResizeKey: (event: { key: string }) =>
+        shellTestState.resizes.push(`${options.anchor}:${event.key}`),
     };
   },
 }));
@@ -495,6 +496,7 @@ beforeEach(() => {
   setViewport(true);
   shellTestState.onAgentFocus = null;
   shellTestState.intent = null;
+  shellTestState.resizes = [];
   shellTestState.mediaListeners = [];
   shellTestState.sprintPipelineBarImported.mockClear();
   shellTestState.discussionList.mockReset().mockResolvedValue([
@@ -630,9 +632,7 @@ describe('AppShell panel default behavior', () => {
   it('lets the activity column grow until only the sidebar and the main column minimum are left', async () => {
     renderAtRoute('/space/p1/intent/i1');
     expect(await screen.findByTestId('intent-activity-panel')).toBeInTheDocument();
-    const grid = screen
-      .getByRole('separator', { name: 'Resize activity panel' })
-      .closest('[style]') as HTMLElement;
+    const grid = screen.getByRole('main').parentElement as HTMLElement;
     const columns = grid.style.gridTemplateColumns;
     expect(columns).toContain('calc(100vw - min(380px, 30vw) - 360px)');
     expect(columns).not.toContain('45vw');
@@ -673,7 +673,6 @@ describe('AppShell panel default behavior', () => {
 
     const expectHidden = () => {
       expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
-      expect(screen.queryByRole('separator', { name: 'Resize activity panel' })).toBeNull();
       expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
       expect(panelState()).toBe('closed');
     };
@@ -722,10 +721,6 @@ describe('AppShell panel default behavior', () => {
       ).toBeInTheDocument();
       expect(screen.queryByRole('complementary', { name: 'Activity panel' })).toBeNull();
       expect(screen.queryByRole('dialog', { name: 'Activity panel' })).toBeNull();
-      if (inline)
-        expect(
-          screen.getByRole('separator', { name: 'Resize discussion panel' }),
-        ).toBeInTheDocument();
       expect(screen.queryByTestId('intent-activity-panel')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /^(Hide|Show) activity$/ })).toBeNull();
       expect(panelState()).toBe('open');
@@ -1337,30 +1332,29 @@ describe('AppShell keyboard access', () => {
     expect(main).toHaveFocus();
   });
 
-  it('exposes the resize handles as valued separators that control their panel', async () => {
+  // The grip is the one way to resize a docked panel, so it has to work
+  // without a pointer as well: the divider carries no handle of its own.
+  it('resizes each docked panel from its grip, with the pointer and with the arrow keys', async () => {
+    const user = userEvent.setup();
     renderAtRoute('/space/p1/intent/i1');
     await screen.findByTestId('intent-activity-panel');
+    expect(screen.queryByRole('separator')).toBeNull();
 
-    const sidebarHandle = screen.getByRole('separator', {
-      name: 'Resize sidebar',
-    });
-    expect(sidebarHandle).toHaveAttribute('aria-orientation', 'vertical');
-    expect(sidebarHandle).toHaveAttribute('aria-controls', 'app-sidebar');
-    expect(sidebarHandle).toHaveAttribute('aria-valuenow', '380');
-    expect(sidebarHandle).toHaveAttribute('aria-valuemin', '200');
-    // The reachable maximum (420 px capped to 30 vw), not the configured one.
-    expect(sidebarHandle).toHaveAttribute('aria-valuemax', '540');
-    expect(sidebarHandle).toHaveAttribute('aria-valuetext', '380 pixels');
-    expect(sidebarHandle.className).toMatch(/focus-visible:ring-2/);
+    const sidebarGrip = screen.getByRole('button', { name: 'Hide sidebar' });
+    fireEvent.pointerDown(sidebarGrip, { button: 0, clientX: 380 });
+    sidebarGrip.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(shellTestState.resizes).toEqual(['left:drag', 'left:ArrowRight']);
 
-    const activityHandle = screen.getByRole('separator', {
-      name: 'Resize activity panel',
-    });
-    expect(activityHandle).toHaveAttribute('aria-controls', 'activity-panel');
-    expect(activityHandle).toHaveAttribute('aria-valuenow', '380');
-    expect(activityHandle).toHaveAttribute('aria-valuemin', '300');
-    expect(activityHandle).toHaveAttribute('aria-valuemax', '540');
-    expect(activityHandle.className).toMatch(/focus-visible:ring-2/);
+    const activityGrip = screen.getByRole('button', { name: 'Hide activity' });
+    fireEvent.pointerDown(activityGrip, { button: 0, clientX: 900 });
+    activityGrip.focus();
+    await user.keyboard('{ArrowLeft}');
+    expect(shellTestState.resizes.slice(2)).toEqual(['right:drag', 'right:ArrowLeft']);
+
+    // The keys resized: they did not fold a panel.
+    expect(screen.getByTestId('sidebar')).toBeInTheDocument();
+    expect(screen.getByTestId('intent-activity-panel')).toBeInTheDocument();
   });
 
   // jsdom does no layout, so this pins the class that keeps absolutely

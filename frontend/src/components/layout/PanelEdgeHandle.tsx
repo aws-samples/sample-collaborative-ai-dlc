@@ -1,4 +1,4 @@
-import { useRef, type MouseEvent, type PointerEvent } from 'react';
+import { useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -28,8 +28,8 @@ const DOCKED = {
   right: { grip: 'right-[5px]', line: 'right-[11px]' },
 } as const;
 // What takes the click is the whole gutter, not the 14 px that show: 24 px is
-// the floor for a target, and all the room there is between the divider's
-// resize handle (or the page's scrollbar) and the page's content.
+// the floor for a target, and all the room there is between the divider (or
+// the page's scrollbar) and the page's content.
 const DOCKED_TARGET = 'before:-inset-x-[5px]';
 
 // A closed drawer has no edge on screen: its grip stands in the page gutter,
@@ -62,8 +62,10 @@ interface PanelEdgeHandleProps {
   keyShortcuts: string;
   controls: string;
   onToggle: () => void;
-  /** Dragging the grip of an open docked panel resizes it, like its divider. */
+  /** Dragging the grip of an open docked panel resizes it. */
   onResizeStart?: (event: PointerEvent<HTMLElement>) => void;
+  /** So do the arrow keys while that grip has focus. */
+  onResizeKey?: (event: KeyboardEvent<HTMLElement>) => void;
   /** Something is running in the closed panel. */
   live?: boolean;
   /**
@@ -81,7 +83,9 @@ interface PanelEdgeHandleProps {
  * The one control of a side panel, where the panel meets the page: click the
  * grip to close the panel, click it again to bring the panel back. A docked
  * panel folds into a strip on the screen edge and its grip stays beside the
- * divider; a drawer slides away and leaves its grip on the screen edge.
+ * divider; a drawer slides away and leaves its grip on the screen edge. The
+ * grip is also the only thing that resizes an open docked panel: the divider
+ * is a plain border.
  */
 export function PanelEdgeHandle({
   side,
@@ -94,6 +98,7 @@ export function PanelEdgeHandle({
   controls,
   onToggle,
   onResizeStart,
+  onResizeKey,
   live = false,
   drawer = false,
   className,
@@ -169,6 +174,7 @@ export function PanelEdgeHandle({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onClick={handleClick}
+            onKeyDown={!drawer && open ? onResizeKey : undefined}
             aria-label={label}
             aria-expanded={open}
             aria-controls={controls}

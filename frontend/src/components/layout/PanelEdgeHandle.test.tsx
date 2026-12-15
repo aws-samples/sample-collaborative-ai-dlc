@@ -8,6 +8,7 @@ import { FoldedPanelStrip, PanelEdgeHandle } from './PanelEdgeHandle';
 function renderHandle(over: Partial<ComponentProps<typeof PanelEdgeHandle>> = {}) {
   const onToggle = vi.fn();
   const onResizeStart = vi.fn();
+  const onResizeKey = vi.fn();
   const view = render(
     <TooltipProvider>
       <PanelEdgeHandle
@@ -20,11 +21,12 @@ function renderHandle(over: Partial<ComponentProps<typeof PanelEdgeHandle>> = {}
         controls="app-sidebar"
         onToggle={onToggle}
         onResizeStart={onResizeStart}
+        onResizeKey={onResizeKey}
         {...over}
       />
     </TooltipProvider>,
   );
-  return { onToggle, onResizeStart, ...view };
+  return { onToggle, onResizeStart, onResizeKey, ...view };
 }
 
 describe('PanelEdgeHandle', () => {
@@ -78,8 +80,8 @@ describe('PanelEdgeHandle', () => {
   });
 
   // The grip shows 14 px so that it stays quiet; a click needs the 24 px of
-  // the gutter it stands in. Further out are the divider's resize handle, the
-  // page's scrollbar and the page's content.
+  // the gutter it stands in. Further out are the divider, the page's scrollbar
+  // and the page's content.
   it('takes a click over the 24 px of its gutter, not only on the 14 px that show', () => {
     const { unmount } = renderHandle();
     expect(screen.getByRole('button', { name: 'Hide sidebar' })).toHaveClass(
@@ -110,9 +112,8 @@ describe('PanelEdgeHandle', () => {
     expect(onToggle).toHaveBeenCalledTimes(2);
   });
 
-  // The grip belongs to the divider: a drag that starts on it must resize the
-  // panel like the divider does, and its release must not fold the panel the
-  // reader just resized.
+  // The grip is what resizes the panel: a drag that starts on it must resize,
+  // and its release must not fold the panel the reader just resized.
   it('hands a drag to the resize and does not toggle when the drag ends on the grip', () => {
     const { onToggle, onResizeStart } = renderHandle();
     const grip = screen.getByRole('button', { name: 'Hide sidebar' });
@@ -140,13 +141,29 @@ describe('PanelEdgeHandle', () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
+  // The divider has no handle of its own, so the grip resizes for the keyboard
+  // too. Which keys resize is the resize's business; Enter stays a toggle.
+  it('hands its keys to the resize while the panel is open, and still toggles on Enter', async () => {
+    const user = userEvent.setup();
+    const { onToggle, onResizeKey } = renderHandle();
+    screen.getByRole('button', { name: 'Hide sidebar' }).focus();
+
+    await user.keyboard('{ArrowRight}');
+    expect(onResizeKey).toHaveBeenCalledTimes(1);
+    expect(onResizeKey.mock.calls[0][0].key).toBe('ArrowRight');
+    expect(onToggle).not.toHaveBeenCalled();
+
+    await user.keyboard('{Enter}');
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
   it('starts no resize from a folded panel or from a secondary button', () => {
-    const { onResizeStart, unmount } = renderHandle({ open: false });
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Show sidebar' }), {
-      button: 0,
-      clientX: 16,
-    });
+    const { onResizeStart, onResizeKey, unmount } = renderHandle({ open: false });
+    const folded = screen.getByRole('button', { name: 'Show sidebar' });
+    fireEvent.pointerDown(folded, { button: 0, clientX: 16 });
+    fireEvent.keyDown(folded, { key: 'ArrowRight' });
     expect(onResizeStart).not.toHaveBeenCalled();
+    expect(onResizeKey).not.toHaveBeenCalled();
     unmount();
 
     const open = renderHandle();
@@ -239,12 +256,15 @@ describe('PanelEdgeHandle on a drawer', () => {
   });
 
   it('resizes nothing and draws no line: a drawer has no divider', () => {
-    const { onResizeStart, container } = renderHandle({ drawer: true, offset: '100%' });
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Hide sidebar' }), {
-      button: 0,
-      clientX: 288,
+    const { onResizeStart, onResizeKey, container } = renderHandle({
+      drawer: true,
+      offset: '100%',
     });
+    const grip = screen.getByRole('button', { name: 'Hide sidebar' });
+    fireEvent.pointerDown(grip, { button: 0, clientX: 288 });
+    fireEvent.keyDown(grip, { key: 'ArrowLeft' });
     expect(onResizeStart).not.toHaveBeenCalled();
+    expect(onResizeKey).not.toHaveBeenCalled();
     expect(container.querySelector('[data-slot="edge-line"]')).toBeNull();
   });
 });

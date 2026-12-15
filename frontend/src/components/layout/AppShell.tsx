@@ -109,9 +109,6 @@ export { ACTIVITY_PANEL_ID };
 
 export const MAIN_CONTENT_ID = 'main-content';
 
-const RESIZE_HANDLE_CLASS =
-  'absolute inset-y-0 z-10 w-1.5 cursor-col-resize touch-none hover:bg-primary/30 active:bg-primary/40 focus-visible:bg-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring';
-
 /**
  * Initial open state of the activity panel. Narrow viewports always start
  * closed; wide viewports honor the persisted desktop preference when there is
@@ -147,8 +144,9 @@ function writePersistedActivityPanelOpen(open: boolean) {
   }
 }
 
-// Side panel sizing: user-resizable on large screens (drag the inner edge,
-// double-click to reset), persisted across sessions.
+// Side panel sizing: user-resizable on large screens from the panel's grip (a
+// drag, or the arrow keys while it has focus), persisted across sessions. The
+// divider is a plain border; a docked panel without a grip keeps its width.
 // The activity panel can grow until only the sidebar and MAIN_MIN_WIDTH of
 // main content are left, so wide previews (tables, diagrams) fit beside it.
 const ACTIVITY_PANEL_SIZING = {
@@ -219,7 +217,15 @@ const DRAWER_GRIP_CLASS = 'top-12 bottom-6';
 
 type EdgeHandleProps = Pick<
   ComponentProps<typeof PanelEdgeHandle>,
-  'open' | 'offset' | 'pageScrollbar' | 'onToggle' | 'onResizeStart' | 'drawer' | 'className' | 'id'
+  | 'open'
+  | 'offset'
+  | 'pageScrollbar'
+  | 'onToggle'
+  | 'onResizeStart'
+  | 'onResizeKey'
+  | 'drawer'
+  | 'className'
+  | 'id'
 >;
 
 function SidebarEdgeHandle(props: EdgeHandleProps) {
@@ -586,7 +592,7 @@ function AppShellLayout() {
                   className="relative flex-1 overflow-hidden grid"
                   style={{ gridTemplateColumns: gridColumns }}
                 >
-                  {/* Sidebar - inline column on lg+, with a resize handle */}
+                  {/* Sidebar - inline column on lg+, resized from its grip */}
                   {showSidebar && panelsInline && (
                     <aside
                       id="app-sidebar"
@@ -594,21 +600,6 @@ function AppShellLayout() {
                       className="relative flex border-r overflow-hidden"
                     >
                       <AppSidebar onCreateSpace={openCreateSpace} />
-                      <div
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label="Resize sidebar"
-                        aria-controls="app-sidebar"
-                        aria-valuenow={sidebarPanel.width}
-                        aria-valuemin={SIDEBAR_SIZING.minWidth}
-                        aria-valuemax={sidebarPanel.effectiveMaxWidth}
-                        aria-valuetext={`${sidebarPanel.width} pixels`}
-                        tabIndex={0}
-                        onPointerDown={sidebarPanel.handleResizeStart}
-                        onKeyDown={sidebarPanel.handleResizeKey}
-                        onDoubleClick={sidebarPanel.resetWidth}
-                        className={cn(RESIZE_HANDLE_CLASS, 'right-0')}
-                      />
                     </aside>
                   )}
                   {!showSidebar && panelsInline && (
@@ -620,6 +611,7 @@ function AppShellLayout() {
                       offset={leftColumn}
                       onToggle={toggleSidebar}
                       onResizeStart={sidebarPanel.handleResizeStart}
+                      onResizeKey={sidebarPanel.handleResizeKey}
                     />
                   )}
                   {/* Below the breakpoint the sidebar is a drawer. Closed, it leaves
@@ -667,7 +659,7 @@ function AppShellLayout() {
                     </div>
                   </main>
 
-                  {/* Activity panel - inline column on lg+, with a resize handle */}
+                  {/* Activity panel - inline column on lg+, resized from its grip */}
                   {rightColumn && activityToggleAvailable && (
                     <ActivityEdgeHandle
                       open={showActivity}
@@ -675,6 +667,7 @@ function AppShellLayout() {
                       pageScrollbar={pageScrollbar}
                       onToggle={toggleActivity}
                       onResizeStart={activityPanel.handleResizeStart}
+                      onResizeKey={activityPanel.handleResizeKey}
                     />
                   )}
                   {showActivity && panelsInline && (
@@ -683,23 +676,6 @@ function AppShellLayout() {
                       aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
                       className="relative flex min-w-0 overflow-hidden border-l border-border shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)]"
                     >
-                      <div
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label={
-                          creatingIntent ? 'Resize discussion panel' : 'Resize activity panel'
-                        }
-                        aria-controls={ACTIVITY_PANEL_ID}
-                        aria-valuenow={activityPanel.width}
-                        aria-valuemin={ACTIVITY_PANEL_SIZING.minWidth}
-                        aria-valuemax={activityPanel.effectiveMaxWidth}
-                        aria-valuetext={`${activityPanel.width} pixels`}
-                        tabIndex={0}
-                        onPointerDown={activityPanel.handleResizeStart}
-                        onKeyDown={activityPanel.handleResizeKey}
-                        onDoubleClick={activityPanel.resetWidth}
-                        className={cn(RESIZE_HANDLE_CLASS, 'left-0')}
-                      />
                       {activityPanelBody}
                     </aside>
                   )}

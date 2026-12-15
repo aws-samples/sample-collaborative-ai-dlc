@@ -36,12 +36,12 @@ function useViewportWidth(): number {
   return viewportWidth;
 }
 
-// Drag-to-resize state shared by the app's side panels: pointer-capture drag
-// on the panel edge, keyboard arrows, double-click reset, and a debounced
-// localStorage persistence of the chosen width.
+// Resize state shared by the app's side panels: a pointer drag and the arrow
+// keys, both started on the panel's grip, and a debounced localStorage
+// persistence of the chosen width.
 //
 // Two widths live here on purpose. `preferredWidth` is what the user chose
-// (drag, keyboard, reset) and is the only value ever persisted. The returned
+// (drag, keyboard) and is the only value ever persisted. The returned
 // `width` is that preference clamped against the CURRENT viewport, so a
 // narrow window shrinks the panel without forgetting the preference, and the
 // panel grows back once the window is wide again.
@@ -117,8 +117,8 @@ export function useResizablePanel({
       e.preventDefault();
       // Track a delta from the drag's start, based on the effective (clamped)
       // width so a shrink-drag responds immediately after the viewport shrank.
-      // Listeners go on `window` (not the handle) so the drag still ends if the
-      // pointer is released off the 6px handle.
+      // Listeners go on `window` (not the grip) so the drag still ends if the
+      // pointer is released off the grip.
       const startX = e.clientX;
       const startWidth = width;
       const onMove = (ev: PointerEvent) => {
@@ -140,8 +140,11 @@ export function useResizablePanel({
   );
 
   const handleResizeKey = useCallback(
-    (e: React.KeyboardEvent<HTMLDivElement>) => {
+    (e: React.KeyboardEvent<HTMLElement>) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      // The grip keeps the focus after a click: with a modifier the arrows stay
+      // the browser's (Alt+Left and Cmd+Left go back a page).
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
       const grow = anchor === 'right' ? e.key === 'ArrowLeft' : e.key === 'ArrowRight';
       chooseWidth(clamp(width + (grow ? 16 : -16)));
@@ -149,10 +152,5 @@ export function useResizablePanel({
     [anchor, chooseWidth, clamp, width],
   );
 
-  const resetWidth = useCallback(() => chooseWidth(defaultWidth), [chooseWidth, defaultWidth]);
-
-  // The widest the panel can currently get, for the separator's aria-valuemax.
-  const effectiveMaxWidth = clamp(Number.POSITIVE_INFINITY);
-
-  return { width, effectiveMaxWidth, handleResizeStart, handleResizeKey, resetWidth };
+  return { width, handleResizeStart, handleResizeKey };
 }
