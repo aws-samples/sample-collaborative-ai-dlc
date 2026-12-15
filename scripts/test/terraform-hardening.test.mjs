@@ -5,10 +5,17 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
+  MESSAGE_GUARD_PENDING_SECONDS,
+  NOTIFICATION_REDACTION_REPEAT_SECONDS,
   PENDING_NOTIFICATION_ATTRIBUTE,
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
   PENDING_NOTIFICATIONS_INDEX,
 } from '../../lambda/discussions/constants.js';
+import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
+import {
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
+} from '../../lambda/shared/notification-publisher.js';
 import {
   NOTIFICATION_CREATED_AT_INDEX,
   NOTIFICATION_PARTITION_KEY,
@@ -245,6 +252,46 @@ test('the discussion locks table has the index the notification recovery pass qu
   );
 });
 
+test('the rule of the notification writer matches the event the publisher sends, within the time a redaction waits', () => {
+  const ingest = read('terraform/modules/api/lambda/notification-ingest.tf');
+  const local = (name) => ingest.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+
+  assert.equal(local('notification_request_source'), `"${NOTIFICATION_REQUEST_SOURCE}"`);
+  assert.equal(local('notification_request_detail_type'), `"${NOTIFICATION_REQUEST_DETAIL_TYPE}"`);
+
+  // An integration puts its rules on the source of the outbound notification
+  // events. That source is never the one of the requests: not by default, and
+  // not by the choice of a deployment.
+  const variables = read('terraform/variables.tf');
+  const source = variables.slice(variables.indexOf('variable "notification_event_source" {'));
+  const outbound = source.slice(0, source.indexOf('\n}\n'));
+  assert.notEqual(outbound.match(/^  default\s*=\s*"([^"]+)"$/m)?.[1], NOTIFICATION_REQUEST_SOURCE);
+  assert.ok(
+    outbound.includes(`var.notification_event_source != "${NOTIFICATION_REQUEST_SOURCE}"`),
+    'a deployment must not be able to give the outbound events the source of the requests',
+  );
+
+  // Three times that depend on each other. The bus and the function try a
+  // request for no longer than the writer stores it with its excerpt, so no
+  // request loses its text on the way. And the discussions function repeats
+  // the requests of a redaction later than that, so a request the writer
+  // stores with its excerpt is corrected afterwards. The room in between is
+  // for a request that is published after the redaction began, by a run that
+  // read the message before: a run of that function ends within the pending
+  // window of its message guard.
+  const seconds = [
+    'notification_ingest_delivery_seconds',
+    'notification_ingest_retry_seconds',
+    'notification_ingest_timeout_seconds',
+  ].map((name) => Number(local(name)));
+  assert.ok(seconds.every((value) => Number.isInteger(value) && value > 0));
+  assert.ok(seconds.reduce((sum, value) => sum + value) <= NOTIFICATION_MESSAGE_FRESH_SECONDS);
+  assert.ok(
+    NOTIFICATION_MESSAGE_FRESH_SECONDS + MESSAGE_GUARD_PENDING_SECONDS <=
+      NOTIFICATION_REDACTION_REPEAT_SECONDS,
+  );
+});
+
 test('Neptune and production S3 resources resist accidental deletion', () => {
   const neptune = read('terraform/modules/data/neptune/main.tf');
   assert.match(neptune, /deletion_protection\s+= var\.deletion_protection/);
@@ -393,6 +440,7 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
     'terraform/modules/api/lambda/main.tf',
     'terraform/modules/api/lambda/notifications.tf',
     'terraform/modules/api/lambda/notification-settings.tf',
+    'terraform/modules/api/lambda/notification-ingest.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',
@@ -630,6 +678,7 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
               'membership.tf',
               'notifications.tf',
               'notification-settings.tf',
+              'notification-ingest.tf',
               'user-access-cleanup.tf',
             ]
               .map((file) => read(`terraform/modules/api/lambda/${file}`))

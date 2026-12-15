@@ -2,15 +2,17 @@
 // channels a notification can be delivered on. Pure: no table, no clock and no
 // environment.
 //
-// A type says what it notifies about, which the settings of a person list, and
-// how a stored record of it reads and where it leads, which the inbox shows. A
-// producer registers every type it writes here and takes the `eventType` of
-// its records from here. lambda/discussions/notifications.js is the first.
+// A type says what it notifies about, which the settings of a person list,
+// how its records are stored, which the writer of the notification store
+// follows (lambda/shared/notification-ingest.js), and how a stored record of
+// it reads and where it leads, which the inbox shows. A producer registers
+// every type it publishes here and takes the `eventType` of its requests from
+// here. lambda/discussions/notifications.js is the first.
 //
 // A channel is a way to deliver notifications: browser push, Slack
 // or Teams, for example. Personal delivery is an explicit capability.
-// The inbox is not a channel:
-// every record is in it, whatever the settings say
+// The inbox is not a channel: a person who has a type enabled finds its
+// records there, whatever channels they chose
 // (lambda/shared/notification-settings.js).
 import { validateDeliveryChannel } from './notification-store-inputs.js';
 
@@ -19,6 +21,13 @@ const TYPE_ID_FORM = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+$/;
 const TYPE_ID_MAX_LENGTH = 128;
 
 export const UNKNOWN_NOTIFICATION_TEXT = 'You have a notification';
+
+// How the records of a type are stored.
+//   once    one record per source event and recipient, never changed
+//   latest  one record per source event and recipient, which shows the latest
+//           occurrence of that event; a request carries `occurredAt` and
+//           `occurrenceId`
+export const NOTIFICATION_STORAGE = Object.freeze({ ONCE: 'once', LATEST: 'latest' });
 
 export const NOTIFICATION_CHANNEL_STATES = Object.freeze({
   NOT_CONFIGURED: 'not_configured',
@@ -44,6 +53,8 @@ const checkedKeys = (kind, definition, known) => {
 //   label           its name in the settings of a person
 //   description     what it notifies about, in one sentence
 //   defaultEnabled  what is in force for a person who has not chosen
+//   storage         how its records are stored (NOTIFICATION_STORAGE); `once`
+//                   when it is left out
 //   text(record)    the line an entry of the inbox shows
 //   excerpt(record) a second line, when the type has one
 //   link(record)    the path in the application the entry opens, or
@@ -56,16 +67,29 @@ export const defineNotificationType = (definition) => {
     'label',
     'description',
     'defaultEnabled',
+    'storage',
     'text',
     'excerpt',
     'link',
   ]);
-  const { id, label, description, defaultEnabled = true, text, excerpt, link } = definition;
+  const {
+    id,
+    label,
+    description,
+    defaultEnabled = true,
+    storage = NOTIFICATION_STORAGE.ONCE,
+    text,
+    excerpt,
+    link,
+  } = definition;
   if (typeof id !== 'string' || id.length > TYPE_ID_MAX_LENGTH || !TYPE_ID_FORM.test(id)) {
     throw new TypeError('A notification type needs an ID like "source.event"');
   }
   if (typeof defaultEnabled !== 'boolean') {
     throw new TypeError(`Notification type ${id}: defaultEnabled must be true or false`);
+  }
+  if (!Object.values(NOTIFICATION_STORAGE).includes(storage)) {
+    throw new TypeError(`Notification type ${id}: storage must be once or latest`);
   }
   if (typeof text !== 'function' || typeof link !== 'function') {
     throw new TypeError(`Notification type ${id} needs a text and a link`);
@@ -73,7 +97,7 @@ export const defineNotificationType = (definition) => {
   if (excerpt !== undefined && typeof excerpt !== 'function') {
     throw new TypeError(`Notification type ${id}: excerpt must be a function`);
   }
-  return Object.freeze({ id, label, description, defaultEnabled, text, excerpt, link });
+  return Object.freeze({ id, label, description, defaultEnabled, storage, text, excerpt, link });
 };
 
 // A delivery channel.
@@ -176,6 +200,8 @@ export const notificationTypes = createNotificationTypeRegistry([
     label: 'Replies',
     description:
       'Somebody replies in a discussion thread of a space you belong to, or Quorum completes an answer there.',
+    // One record per member and thread, which shows the latest reply.
+    storage: NOTIFICATION_STORAGE.LATEST,
     text: (record) => `${authorOf(record)} replied`,
     excerpt: messageExcerpt,
     link: discussionThreadLink,

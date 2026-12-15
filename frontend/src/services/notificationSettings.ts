@@ -7,8 +7,9 @@
 // The person is the authenticated identity: no request names one. The reads
 // are the query factories in lib/settingsQueries.ts.
 //
-// Settings choose the channels a notification is delivered on. Every
-// notification is in the inbox, whatever is chosen here.
+// Settings choose which kinds of notification a person gets, and the channels
+// a kind is delivered on besides the bell. A kind that is switched off is not
+// written for the person at all.
 
 import { afterWrite } from '@/lib/afterWrite';
 import { qk } from '@/lib/queryKeys';

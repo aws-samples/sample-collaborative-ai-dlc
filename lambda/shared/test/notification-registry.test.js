@@ -29,16 +29,17 @@ const type = (fields = {}) => ({
 });
 
 describe('registered notification types', () => {
-  it('holds the two discussion types, enabled unless a person chooses otherwise', () => {
+  it('holds the two discussion types, enabled unless a person chooses otherwise: a mention is stored once, a reply as the latest of its thread', () => {
     expect(
-      notificationTypes.list.map(({ id, label, defaultEnabled }) => ({
+      notificationTypes.list.map(({ id, label, defaultEnabled, storage }) => ({
         id,
         label,
         defaultEnabled,
+        storage,
       })),
     ).toEqual([
-      { id: 'discussion.mention', label: 'Mentions', defaultEnabled: true },
-      { id: 'discussion.reply', label: 'Replies', defaultEnabled: true },
+      { id: 'discussion.mention', label: 'Mentions', defaultEnabled: true, storage: 'once' },
+      { id: 'discussion.reply', label: 'Replies', defaultEnabled: true, storage: 'latest' },
     ]);
     for (const { description } of notificationTypes.list) expect(description).not.toBe('');
   });
@@ -96,6 +97,7 @@ describe('registering a notification type', () => {
     expect(registry.list.map(({ id }) => id)).toEqual(['test.second', 'test.first']);
     expect(registry.get('test.second').defaultEnabled).toBe(false);
     expect(registry.get('test.first').defaultEnabled).toBe(true);
+    expect(registry.get('test.first').storage).toBe('once');
     expect(registry.get('test.third')).toBeUndefined();
   });
 
@@ -107,6 +109,7 @@ describe('registering a notification type', () => {
     ['no link', { link: undefined }],
     ['no text', { text: 'Something happened' }],
     ['a default that is not true or false', { defaultEnabled: 'yes' }],
+    ['a storage that is not known', { storage: 'always' }],
     ['a field that is not known', { channel: 'mail' }],
   ])('refuses a type with %s', (_reason, fields) => {
     expect(() => createNotificationTypeRegistry([type(fields)])).toThrow(TypeError);

@@ -664,8 +664,11 @@ installation ordering, legacy Admin conversion, pagination, and recovery.
 
 The notification store keeps one durable notification per source event and
 recipient on its own table, `<project>-notification-store-<environment>`. It is
-a library in `lambda/shared/`. Its first producer is the discussions service,
-which stores the mentions and replies of intent discussions (see
+a library in `lambda/shared/`. A producer does not write to it: it publishes a
+notification request to the event bus of the platform, and one writer takes the
+requests from there and writes the records (see
+[Notification ingestion](#notification-ingestion)). The first producer is the
+discussions service, with the mentions and replies of intent discussions (see
 [Discussion notification records](#discussion-notification-records)). Its
 reader is the notification service of the signed-in person, which the bell, the
 panel and the Notifications page of the application use (see
@@ -706,16 +709,17 @@ out of reach.
 | `by-created-at`        | `createdAt`       | all attributes       | every record of a recipient, by creation time |
 | `unread-by-created-at` | `unreadCreatedAt` | keys and `expiresAt` | the unread records of a recipient only        |
 
-Each operation is built for one caller of the notification architecture:
-producers create, the notification service lists, counts and marks read, the
-delivery of notifications to channels records its outcomes, and the removal of
-a member from a space deletes the records that member has of the space.
+Each operation is built for one caller of the notification architecture: the
+writer of the notification requests creates, the notification service lists,
+counts and marks read, the delivery of notifications to channels records its
+outcomes, and the removal of a member from a space deletes the records that
+member has of the space.
 
 | Operation                                                                        | Requests                                                                                     | For        |
 | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
-| `createNotification(request)`                                                    | one conditional write; a replay adds one read                                                | producers  |
-| `putLatestNotification(request)`                                                 | one conditional write; a refused one adds one read                                           | producers  |
-| `replaceNotificationDisplay(replacement)`                                        | one conditional write                                                                        | producers  |
+| `createNotification(request)`                                                    | one conditional write; a replay adds one read                                                | writer     |
+| `putLatestNotification(request)`                                                 | one conditional write; a refused one adds one read                                           | writer     |
+| `replaceNotificationDisplay(replacement)`                                        | one conditional write                                                                        | writer     |
 | `getNotification({ recipientKey, notificationId })`                              | one read                                                                                     | all        |
 | `listNotifications({ recipientKey, pageSize, cursor })`                          | one query on `by-created-at`                                                                 | service    |
 | `countUnreadNotifications({ recipientKey })`                                     | one query on `unread-by-created-at`                                                          | service    |
@@ -794,8 +798,9 @@ event is written by one of the two operations only: a record made by
 ### Display replacement
 
 A record holds a copy of text that lives elsewhere, for a discussion message an
-excerpt of it. When that text is purged at its source, the producer takes it
-out of the records as well, with
+excerpt of it. When that text is purged at its source, the producer asks for it
+to be taken out of the records as well (see
+[Notification ingestion](#notification-ingestion)), and the writer calls
 `replaceNotificationDisplay({ recipientKey, sourceEventId, display, occurrenceId })`.
 The recipient key and the source event ID name the record, as in a create
 request. `display` is the content the record gets; without one, the record has
@@ -952,8 +957,8 @@ builds the store: a whole number of days from 7 to 90 (30 when it is left out),
 or a function that returns one, so that a platform setting can supply the
 period. The store asks for the period once per create and at no other time. A
 period that cannot be read or is out of range fails the create; nothing is
-stored with an assumed period. The discussions service passes the retention
-period of the [notification settings](#notification-settings).
+stored with an assumed period. The writer of the notification requests passes
+the retention period of the [notification settings](#notification-settings).
 
 A record stores `expiresAt = createdAt + retention period` when it is created,
 and that value alone decides when it is expired. A day is 86,400,000
@@ -984,28 +989,29 @@ notification settings of the person are deleted with the account (see
 code, not data: it reads no table, no clock and no environment variable, and a
 new type or channel is deployed with the platform.
 
-**Types.** A producer registers every type it writes and takes the `eventType`
-of its records from the registry. A type has:
+**Types.** A producer registers every type it publishes and takes the
+`eventType` of its requests from the registry. A type has:
 
-| Field             | Meaning                                                                                                   |
-| ----------------- | --------------------------------------------------------------------------------------------------------- |
-| `id`              | The `eventType` of its records: lower-case words joined by dots, the source first (`discussion.mention`). |
-| `label`           | Its name in the settings of a person.                                                                     |
-| `description`     | One sentence on what it notifies about.                                                                   |
-| `defaultEnabled`  | What is in force for a person who has not chosen; `true` when it is left out.                             |
-| `text(record)`    | The line an entry of the inbox shows.                                                                     |
-| `excerpt(record)` | Optional. A second line.                                                                                  |
-| `link(record)`    | The path in the application the entry opens, or nothing when the record lacks an ID the path needs.       |
+| Field             | Meaning                                                                                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`              | The `eventType` of its records: lower-case words joined by dots, the source first (`discussion.mention`).                                                                                                                |
+| `label`           | Its name in the settings of a person.                                                                                                                                                                                    |
+| `description`     | One sentence on what it notifies about.                                                                                                                                                                                  |
+| `defaultEnabled`  | What is in force for a person who has not chosen; `true` when it is left out.                                                                                                                                            |
+| `storage`         | How its records are stored: `once` per source event, or `latest`, the latest occurrence of a source event (see [Latest occurrence of a source event](#latest-occurrence-of-a-source-event)); `once` when it is left out. |
+| `text(record)`    | The line an entry of the inbox shows.                                                                                                                                                                                    |
+| `excerpt(record)` | Optional. A second line.                                                                                                                                                                                                 |
+| `link(record)`    | The path in the application the entry opens, or nothing when the record lacks an ID the path needs.                                                                                                                      |
 
 `notificationTypes.describe(record)` gives what the inbox shows for a stored
 record: `{ text, excerpt?, link? }`. A record of a type that is not registered,
 for example one a newer version wrote, reads "You have a notification", shows
 the excerpt its record holds and has no link. The registered types are:
 
-| Type                 | Label    | Text                     | Link                                                             |
-| -------------------- | -------- | ------------------------ | ---------------------------------------------------------------- |
-| `discussion.mention` | Mentions | `<author> mentioned you` | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
-| `discussion.reply`   | Replies  | `<author> replied`       | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| Type                 | Label    | Stored   | Text                     | Link                                                             |
+| -------------------- | -------- | -------- | ------------------------ | ---------------------------------------------------------------- |
+| `discussion.mention` | Mentions | `once`   | `<author> mentioned you` | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
+| `discussion.reply`   | Replies  | `latest` | `<author> replied`       | `/space/<projectId>/intent/<intentId>?discussion=<discussionId>` |
 
 Both are enabled by default, and both show the excerpt of the message. The
 intent page opens the thread named by `discussion` once per navigation and
@@ -1017,7 +1023,7 @@ outcomes are stored under), a `label`, a `description` and `defaultSelected`:
 whether a person who has not chosen is reached on it once it is configured.
 `personalDelivery` controls whether it appears in personal settings. Slack is
 registered for platform setup with personal delivery disabled. The inbox is
-not a channel: every record is in it.
+not a channel: every record that is written is in it.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry.
@@ -1044,10 +1050,17 @@ Personal settings and retention reads use defaults for unknown versions; Slack
 admin reads report a conflict so the connection cannot be changed using incomplete
 information. A further level, such as a space, gets key values of its own.
 
-**What settings decide.** Settings choose the channels a notification is
-delivered on. They never decide who receives one and they keep no record out of
-the inbox: a producer writes every record, whatever a recipient chose, and reads
-no setting of a person.
+**What settings decide.** Settings decide whether a person gets a type of
+notification at all, and the channels it is delivered on besides the inbox. A
+type a person switched off gives that person no record: it is neither in the
+inbox nor on a channel. Settings never add a recipient: who is notified about
+an event is the decision of its producer. The writer of the notification
+requests applies the settings, the same way for every producer; a producer
+reads none (see [Notification ingestion](#notification-ingestion)).
+
+A change applies to the notifications that are written after it. Switching a
+type off removes no record that exists, and switching it on again brings back
+none that was left out.
 
 **What is in force where nothing is stored.**
 
@@ -1067,7 +1080,8 @@ A channel a person chose is in force only while it is configured.
 | -------------------------------------------- | ------------------------------------ | -------------------- |
 | `getPlatformSettings()`                      | one read                             | settings service     |
 | `putPlatformSettings({ retentionDays })`     | one conditional write                | settings service     |
-| `retentionDays()`                            | none, or one read every five minutes | producers            |
+| `retentionDays()`                            | none, or one read every five minutes | writer               |
+| `enabledRecipients({ userIds, eventType })`  | one batch read per 100 people        | writer               |
 | `getUserSettings(userId)`                    | two reads at the same time           | settings service     |
 | `putUserSettings(userId, { types })`         | one read, one conditional write      | settings service     |
 | `getDeliveryChannels({ userId, eventType })` | two reads at the same time           | delivery to channels |
@@ -1079,11 +1093,17 @@ A channel a person chose is in force only while it is configured.
 - `putUserSettings` replaces every choice of the person. A type or a channel
   that is not registered, and a channel that is not configured, is refused. A
   type that names no `channels` gets the default channels.
-- `retentionDays()` is what a producer passes to the notification store. A
+- `retentionDays()` is what the writer passes to the notification store. A
   library instance works with the platform item it read last for five minutes,
   so a new period reaches the records written after that time, and the records
   of one message share one read at most. A failed read is not kept: the create
   fails, and the next one reads again.
+- `enabledRecipients` gives, of the given people, the ones who get a
+  notification of one type: those for whom the type is enabled, by their own
+  choice or, without one, by `defaultEnabled`. The read is strongly consistent
+  and never kept, so a saved choice applies to the next message. A type that is
+  not registered gives nobody. A read that fails, or keys the table leaves
+  unanswered five times, fail the call: nobody is notified on an assumption.
 - `getDeliveryChannels` gives the channels a notification of one type goes to
   for one person: none for a type that is not registered or that the person
   switched off, otherwise the configured channels the person chose. It reads
@@ -1144,10 +1164,12 @@ The provider registry exposes Slack to platform setup, while
   its cause.
 
 The function has a role of its own with `dynamodb:GetItem`, `dynamodb:PutItem`
-and `dynamodb:UpdateItem` on the settings table only. The discussions function
-may `dynamodb:GetItem` on it, for the retention period. The user administration
-function and the access cleanup function may `dynamodb:DeleteItem` on it. Each
-receives the table name in `NOTIFICATION_SETTINGS_TABLE`.
+and `dynamodb:UpdateItem` on the settings table only. The writer of the
+notification requests may `dynamodb:GetItem` and `dynamodb:BatchGetItem` on it,
+for the retention period and the types people switched off. The user
+administration function and the access cleanup function may
+`dynamodb:DeleteItem` on it. Each receives the table name in
+`NOTIFICATION_SETTINGS_TABLE`.
 The settings function also has `secretsmanager:GetSecretValue` and
 `secretsmanager:PutSecretValue` on its two Slack secrets, supplied through
 `SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
@@ -1178,10 +1200,16 @@ twice:
   written for the member in between. A failure here fails the request with the
   member already removed; what is left is at most what was written in between.
 
-A record that is being written at that moment can stay until it expires: its
-writer read the members before the removal and stores the record after the
-second deletion. The writer reads the members again for every message, so no
-later message gives the person a record.
+A notification request that is on its way at that moment gives the person no
+record: the discussions service named the members before the removal, and the
+writer of the store reads the membership of every recipient again when it
+handles the request (see [Notification ingestion](#notification-ingestion)).
+That holds for a request that is tried again while the writer fails, and for
+one that is handled from the dead-letter queue days later. What is left is a
+request whose membership read comes before the removal and whose write comes
+after the second deletion, within one invocation of the writer. Such a record
+is about a message that was posted while the person was a member, and stays
+until it expires.
 
 Nothing else deletes records. The deletion of a space leaves the records of
 its members to expire, as the deletion of a user does. Without
@@ -1240,23 +1268,166 @@ The service adds no table, index or attribute, so a deployment needs no data
 migration. Records that were stored before it was deployed are listed like any
 other.
 
+### Notification ingestion
+
+Every notification reaches the store the same way. A producer publishes a
+notification request to the event bus of the platform and does nothing else: it
+does not write to the store and reads no notification setting. A rule of the
+bus hands each request to one writer, which writes the records.
+
+```text
+producer ── publish ──▶ event bus ── rule ──▶ writer ──▶ notification store
+                              │ not handed over, or given up by the writer
+                              ▼
+                        dead-letter queue ──▶ alarm
+```
+
+The bus is the EventBridge bus `<project>-<environment>-events`, which every
+deployment has. It is also where the platform publishes the optional
+[notification events](../using-the-platform/notification-events.md) for
+integrations. A request is an event with the source
+`collaborative-ai-dlc.internal` and the detail type `notification.requested`;
+the outbound events have another source, so a rule of an integration on that
+source gets no request.
+
+| Module                       | Responsibility                                                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `notification-message.js`    | The request of a producer and the message that carries it on the bus: validation and the split into messages. No bus or storage access. |
+| `notification-publisher.js`  | `createNotificationPublisher({ eventBridge })`: sends the requests of a producer to the bus.                                            |
+| `notification-ingest.js`     | `createNotificationIngest({ ddb })`: the writer. Writes the records of one message.                                                     |
+| `lambda/notification-ingest` | The function the rule of the bus invokes with each message. It has no route.                                                            |
+
+**Request.** A producer says what happened and who is to be notified:
+
+| Field                                        | Meaning                                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `eventType`                                  | A registered type (see [Notification types and channels](#notification-types-and-channels)).                 |
+| `sourceEventId`                              | The event the notification is about.                                                                         |
+| `recipients`                                 | The user IDs of the people to notify. Who that is, is the decision of the producer.                          |
+| `projectId`, `intentId`, `target`, `display` | Optional, as the store defines them.                                                                         |
+| `occurredAt`, `occurrenceId`                 | For a type that is stored as `latest`, and only for it: the time and the ID of this occurrence of the event. |
+| `action`                                     | Optional. `replace-display` asks for a [display replacement](#display-replacement) and for no record.        |
+
+A display replacement holds `eventType`, `sourceEventId`, `recipients` and the
+new `display`. For a type that is stored as `latest` it holds `occurrenceId` as
+well, and only a record that still shows that occurrence is changed.
+
+`publish(requests)` checks every request before anything is sent, with the
+checks of the store, so a request the writer would reject fails at its
+producer. It then sends the requests as messages, each the detail of one event:
+a message holds the content of a request, the version of the contract (`1`)
+and at most 100 recipients; a request for more people is several messages. A
+request without recipients is no message. When the bus does not take a
+message, the call fails with a `NotificationPublishError` that holds the number
+of messages that were not taken. Publishing the same requests again is safe.
+
+A publish has a deadline of 3 seconds (`NOTIFICATION_PUBLISH_TIMEOUT_MS`) for
+all of its sends and every attempt of the client. A producer publishes within
+a request of its own, and a bus that takes a request and does not answer must
+not hold it. At the deadline the publisher aborts the send that is running,
+starts no other, and fails with a `NotificationPublishError` whose cause is a
+`TimeoutError`. The request timeout of the EventBridge client is no such
+limit: it logs a warning and leaves the request open.
+
+**Writer.** For each message, the writer:
+
+1. checks the version of the message and that the type is registered;
+2. leaves out the recipients who are no longer members of the space of the
+   message (`membersAmong` of the membership store, one batch read per 100
+   people): a request names the members at the time it was published, and it
+   can be handled much later;
+3. leaves out the recipients who switched the type off (`enabledRecipients` of
+   the [notification settings](#notification-settings));
+4. writes one record for each remaining recipient, with `createNotification`
+   or, for a type that is stored as `latest`, with `putLatestNotification`. The
+   record is kept for the retention period of the platform.
+
+For a display replacement, the writer calls `replaceNotificationDisplay` for
+each recipient instead. It reads no setting and creates no record: a record
+that was written while its type was switched on is changed whatever the
+recipient chose since.
+
+Delivery is at least once: a message can arrive twice, and a message that
+failed half-way is handled again as a whole. Both are safe, because a record
+that is stored once is created once, a record of the latest occurrence is
+replaced by a newer occurrence only, and a display replacement gives the same
+content again. The order of the messages does not matter either, with one
+exception: a display replacement changes the records that are stored when it is
+handled. A request for a record that was published before it and is written
+after it stores its own content, so a producer publishes a display replacement
+again after the time such a request can take (see
+[Discussion notification records](#discussion-notification-records)).
+
+A message that is handled late is written without its excerpt. The function
+hands the writer the time of the event (`time`: when the bus took the message
+from its producer), and a message that is older than 16 minutes
+(`NOTIFICATION_MESSAGE_FRESH_SECONDS`), or whose event names no time, gets a
+record with everything but `display.excerpt`. The excerpt quotes the source of
+the notification, and a producer can only correct a record that is stored when
+its display replacement is handled. The bus and the function try a message for
+less than 16 minutes, so only a message that was given up and is handled again
+by hand is that old. A display replacement is handled the same at any age.
+
+A person who switches a type off stops getting records with the next message
+the writer handles. A message that was published before and is still on its way
+follows the setting at the time it is handled.
+
+**Delivery and retries.** The rule `<project>-notification-ingest-<environment>`
+invokes the function asynchronously, once for each message. A message is tried
+in two steps:
+
+| Step                                            | Tried for                                            | Then                           |
+| ----------------------------------------------- | ---------------------------------------------------- | ------------------------------ |
+| The bus cannot hand the message to the function | 5 minutes                                            | moved to the dead-letter queue |
+| The function fails, or is throttled             | two more runs after a failure, 10 minutes altogether | moved to the dead-letter queue |
+
+A message is therefore written or given up within 16 minutes, the 30-second
+timeout of the function included. The dead-letter queue
+`<project>-notification-ingest-dlq-<environment>` is encrypted at rest and
+keeps a message for 14 days. Nothing limits how many messages are handled at
+one time besides the concurrency of the account.
+
+**Operations.** A message that was not handled logs `NotificationIngestFailed`
+with the ID of the event, an error code, and the operation and the count of the
+records that failed. No log line holds the text of a notification, an excerpt
+or a name. The alarm
+`<project>-notification-ingest-dead-letters-<environment>` reports a message in
+the dead-letter queue: its recipients have no notification. A message of that
+queue holds the event of the request: as its body when the bus could not hand
+it over, and as `requestPayload` of its body when the function gave it up.
+After the cause is removed, invoking the function with that event, unchanged,
+writes the records; nothing does so by itself. A recipient who was removed from
+the space in the meantime gets none. A request that is older than 16
+minutes by then is written without its excerpt (see the writer above): the
+recipients get the notification, and a discussion message that was redacted in
+the meantime does not get its text back. This holds for every such request,
+also where nothing was redacted.
+
+A message of a type or of a version the writer does not know fails and ends in
+the dead-letter queue. A new type is therefore deployed to the writer together
+with its producer, as both are part of one deployment of the platform.
+
 ### Discussion notification records
 
-The discussions service (`lambda/discussions/notifications.js`) stores a record
-for each saved message of an intent discussion. Sprint-scoped (v1) threads are
-read-only and give none. The records do not depend on who is connected.
+The discussions service (`lambda/discussions/notifications.js`) publishes the
+notification requests of each saved message of an intent discussion.
+Sprint-scoped (v1) threads are read-only and give none. The notifications do
+not depend on who is connected.
 
-| Record  | Stored with             | Source event ID                                 | Recipients                                                                                                             |
-| ------- | ----------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| mention | `createNotification`    | `discussion.mention:<discussionId>:<messageId>` | Every member of the space the message mentions, except its author.                                                     |
-| reply   | `putLatestNotification` | `discussion.reply:<discussionId>`               | Every member of the space who is not the author and is not mentioned in the message: one record per member and thread. |
+| Request | Type                 | Source event ID                                 | Recipients                                                                           |
+| ------- | -------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| mention | `discussion.mention` | `discussion.mention:<discussionId>:<messageId>` | Every member of the space the message mentions, except its author.                   |
+| reply   | `discussion.reply`   | `discussion.reply:<discussionId>`               | Every member of the space who is not the author and is not mentioned in the message. |
 
-- The event type is `discussion.mention` or `discussion.reply`, both taken from
-  the registry of notification types. Message IDs are unique within a
-  discussion only, so both source event IDs name the discussion.
-- A record is written whatever its recipient chose in the notification
-  settings. The service reads one setting: the retention period of the
-  platform, which decides when a new record expires.
+- Both types are taken from the registry of notification types. A mention is
+  stored once per message; a reply is stored as the latest occurrence, one
+  record per member and thread, with the message ID as `occurrenceId`. Message
+  IDs are unique within a discussion only, so both source event IDs name the
+  discussion.
+- The service decides the recipients and nothing else. Whether a recipient gets
+  the record is decided by the writer, from the notification settings of that
+  person: a member who switched mentions off gets no record for a message that
+  mentions them, also not a reply record.
 - A mention record belongs to one message and is never changed by a later
   message. The reply record of a member always shows the latest reply of the
   thread that did not mention that member; a newer reply makes it unread again.
@@ -1264,86 +1435,115 @@ read-only and give none. The records do not depend on who is connected.
   member who asked included. Its time is the time the answer was completed,
   which the agent runtime stores with the answer (`assist_completed_at` on the
   message) apart from its last update. A redaction changes the last update, not
-  that time, so a redacted answer whose records are written later does not
+  that time, so a redacted answer whose requests are published later does not
   replace a newer reply and is not unread again. An answer of a runtime from
   before the time was stored counts from its last update, and from the time it
-  was asked for once it is redacted. A failed answer gives no record.
-- Members are the members of the space when the records are written. A mention
-  of the author, of somebody who is not a member, or a repeated mention adds
-  nothing.
-- Each record has `projectId`, `intentId`,
+  was asked for once it is redacted. A failed answer gives no request.
+- Members are the members of the space when the requests are published. A
+  mention of the author, of somebody who is not a member, or a repeated mention
+  adds nothing.
+- Each request has `projectId`, `intentId`,
   `target = { discussionId, messageId, entityType, entityId }` and
   `display = { authorName, excerpt }`. The excerpt follows the rule of the
   mention toast: the text up to 140 characters, then `…`; the file names when
-  the message has no text. A message that is already redacted when its
-  records are written gives records without an excerpt.
+  the message has no text. A redacted message gives a request without an
+  excerpt.
 
-**Redaction.** Redacting a message also takes its text out of the records:
-`replaceNotificationDisplay` leaves `display = { authorName }` in the mention
-record of everybody the message mentions, and in the reply record of every
-member of the space whose record still shows this message. A reply record that
-shows a later reply is not touched. A redaction has a marker of its own
+**Redaction.** Redacting a message also takes its text out of the records. The
+service publishes two display replacements (see
+[Notification ingestion](#notification-ingestion)) with
+`display = { authorName }`: one for the mention record of everybody the message
+mentions, and one for the reply record of every member of the space, with the
+message ID as `occurrenceId`, so a reply record that shows a later reply is not
+touched. A redaction has a marker of its own
 (`lockId = notify-redaction:<discussionId>:<messageId>`), put before the message
 is redacted; when it cannot be written, the redaction fails and nothing is
-purged. The redact request changes the records right after the message, for at
-most 5 seconds, and answers as before whatever happens to them. It leaves the
-marker: the recovery pass changes the records once more and deletes it. That
-second run reaches a record that was being written during the first one, and
-every record the request could not change. A member who was removed from the
-space has no record of it any more (see
-[Records of a removed member](#records-of-a-removed-member)). The redaction
-reaches the mention record of a person who is no longer a member, a deleted
-user for example, and not the reply record of such a person: that one keeps the
-excerpt until it expires.
+purged. The redact request publishes the replacements right after the message
+is redacted, and answers as before whatever happens to them.
+
+The bus does not keep the order of its events, and a request that was
+published before the redaction, with the text, can still be on its way to the
+writer. The marker therefore stays until the replacements were published once
+more, at least 20 minutes after the redaction: a request is written or given up
+within 16 minutes (see [Notification ingestion](#notification-ingestion)). The
+replacements are not given up: when the bus did not take them, the marker stays
+and the recovery pass publishes them, again while the bus fails, and once more
+after the 20 minutes. A request from before the redaction that was given up and is
+handled after the last replacement, as an event of the dead-letter queue that
+the function is invoked with, is older than 16 minutes by then: the writer
+stores it without the excerpt.
+
+A member who was removed from the space has no record of it any more (see
+[Records of a removed member](#records-of-a-removed-member)).
+
+One case is not covered and keeps the excerpt until the record expires: the
+reply record of a person who was not mentioned and is no longer a member of the
+space without having been removed from it, a deleted user for example, is not
+reached.
 
 **Durability.** Before a message is written, the service puts a marker in the
 discussion locks table (`lockId = notify:<discussionId>:<messageId>`, no
 expiry). When the marker cannot be written, the post fails and no message is
-saved. After the message is saved and broadcast, the same request writes the
-records, for at most 5 seconds, and deletes the marker. The post answers as
-before whatever happens to the records.
+saved. After the message is saved and broadcast, the same request publishes the
+notification requests and deletes the marker. The post answers as before
+whatever happens to the requests.
 
-A marker that is still there (the request crashed, a write failed, the time ran
-out) is settled by the recovery pass. EventBridge invokes the discussions
+Publishing the requests of a message is best effort and is tried once. A bus
+that does not answer holds the post for the deadline of the publish (see
+[Notification ingestion](#notification-ingestion)) and no longer. Requests the
+bus did not take, or did not answer for by the deadline, are given up: the
+failure is logged, the marker is deleted all the same, and the recipients get
+no notification for that message. What the bus took is tried by the bus and
+the function from there on, and the dead-letter queue holds what they give up.
+
+A marker that is still there is settled by the recovery pass: the request
+ended before it published (a crash, the timeout of the function), or it could
+not read the message or the members. EventBridge invokes the discussions
 function every minute with `{ "source": "discussion-notification-recovery" }`.
 The pass queries the index `pending-notifications` of the locks table
 (`pendingNotification`, `dueAt`) for the markers that are due, reads each
-message and the members again, writes the records and deletes the marker. A
-marker is due 120 seconds after it was put. After a pass that could not finish
-it, it is due again after 30 seconds, doubling up to 15 minutes. Writing the
-records again is safe: a mention is created once, and a reply record is
-replaced by a newer reply only.
+message and the members again, publishes the requests and deletes the marker.
+It publishes once as well: requests the bus does not take are given up, and
+the marker is deleted. A marker is due 120 seconds after it was put. After a
+pass that could not read the message, it is due again after 30 seconds,
+doubling up to 15 minutes. Publishing the requests again is safe.
 
-A Quorum answer is completed outside the discussions service, so its records
-are always written by the recovery pass: at the first pass after the answer is
-complete and its marker is due. The marker of an answer that is still running
-an hour after it was put is deleted with the warning
+A Quorum answer is completed outside the discussions service, so its requests
+are always published by the recovery pass: at the first pass after the answer
+is complete and its marker is due. The marker of an answer that is still
+running an hour after it was put is deleted with the warning
 `DiscussionNotificationAnswerAbandoned`.
 
-A message that is gone when the records are written gives none, and its marker
-is deleted. Messages saved before the feature was deployed have no marker and
-get no record.
+A message that is gone when the requests are published gives none, and its
+marker is deleted. Messages saved before the feature was deployed have no
+marker and get no notification.
 
 **Operations.** Each completed pass logs `DiscussionNotificationRecoveryCompleted`
 with the counts `due`, `cleared` and `rearmed`. An alarm reports 15 minutes
-without a completed pass. A failed write logs `DiscussionNotificationWriteFailed`
-and a failed pass `DiscussionNotificationRecoveryFailed`. No log line of the
-service holds message text, an excerpt or a name. Without
-`NOTIFICATION_STORE_TABLE` the service puts no marker and stores no record.
-While the retention period cannot be read, or without
-`NOTIFICATION_SETTINGS_TABLE`, no record is written and the markers stay for
-the recovery pass, which fails until the period can be read.
+without a completed pass. A publish that failed logs
+`DiscussionNotificationPublishFailed` and a failed pass
+`DiscussionNotificationRecoveryFailed`. The entry of a failed publish names the
+message and says with `dropped` what follows: `true` when the requests are
+given up, as those of a message are, and `false` when a later pass publishes
+them again, as it does for a redaction. A request the checks reject is logged
+the same way with `rejected: true`, and its marker is deleted: publishing it
+again would fail again. No log line of the service holds message text, an
+excerpt or a name. Without `NOTIFICATION_REQUEST_BUS` the service puts no
+marker and publishes nothing.
 
 ### Permissions
 
 Two Lambdas have the table name (`NOTIFICATION_STORE_TABLE`) and a permission
 on the table:
 
-- The discussions function writes: `dynamodb:PutItem` and `dynamodb:GetItem`,
-  for create and put latest, and `dynamodb:UpdateItem`, for the display
-  replacement of a redacted message. It cannot delete, query or scan the store.
-  For the retention period it may `dynamodb:GetItem` on the notification
-  settings table.
+- The writer of the notification requests (`lambda/notification-ingest`)
+  writes: `dynamodb:PutItem` and `dynamodb:GetItem`, for create and put latest,
+  and `dynamodb:UpdateItem`, for a display replacement. It cannot delete, query
+  or scan the store. It may `dynamodb:GetItem` and `dynamodb:BatchGetItem` on
+  the notification settings table, `dynamodb:BatchGetItem` on the access
+  table (`ACCESS_TABLE`), for the membership of the recipients, and send a
+  message it gave up to the dead-letter queue (`sqs:SendMessage`). It holds no other permission, and none
+  on the bus: only the rule of the bus may invoke it.
 - The notification function reads and records the read state: `dynamodb:Query`
   on the two indexes, and `dynamodb:UpdateItem` and `dynamodb:GetItem` on the
   table (see [Notification service](#notification-service)). It cannot create,
@@ -1351,6 +1551,10 @@ on the table:
 - The users function has `dynamodb:Query` and `dynamodb:DeleteItem`, for the
   records of a removed member. It cannot write a record, and reaches neither
   the indexes nor the stream.
+
+A producer needs `events:PutEvents` on the bus and the name of the bus in
+`NOTIFICATION_REQUEST_BUS`, and no permission on the store or on the
+notification settings. The discussions function is the one producer today.
 
 A further caller needs:
 

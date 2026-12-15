@@ -1,11 +1,14 @@
 import { seedMembership, removeMembership } from '../../../test/seed-membership.js';
-// Notification records of intent discussions (notifications.js): a mention
-// record per mentioned member and one reply record per member and thread.
-// Runs the real handler against the gremlin server and DynamoDB Local, with a
-// real notification store table and a locks table that has the index of the
-// pending markers. A store failure is injected with a test double on the
-// handler's DynamoDB client; the recovery pass is started the way the schedule
-// starts it, through the handler.
+// Notifications of intent discussions (notifications.js): a mention record
+// per mentioned member and one reply record per member and thread. Runs the
+// real handler against the gremlin server and DynamoDB Local, with a locks
+// table that has the index of the pending markers. The handler publishes to
+// the event bus of the platform; the bus of these tests hands each message it
+// takes to the real writer of the notification store
+// (lambda/shared/notification-ingest.js) on real tables, so a test reads the
+// records a post leads to. A bus failure is injected on that bus; the
+// recovery pass is started the way the schedule starts it, through the
+// handler.
 
 import { beforeAll, afterAll, beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import gremlin from 'gremlin';
@@ -32,6 +35,14 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { createEngineGraphOps } from '../../shared/engine-graph-ops.js';
+import {
+  NOTIFICATION_MESSAGE_FRESH_SECONDS,
+  createNotificationIngest,
+} from '../../shared/notification-ingest.js';
+import {
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
+} from '../../shared/notification-publisher.js';
 import { createNotificationSettings } from '../../shared/notification-settings.js';
 import { createNotificationStore } from '../../shared/notification-store.js';
 import {
@@ -53,8 +64,8 @@ import {
   NOTIFICATION_ASSIST_WAIT_SECONDS,
   NOTIFICATION_AUTHOR_NAME_LENGTH,
   NOTIFICATION_MARKER_DELAY_SECONDS,
+  NOTIFICATION_REDACTION_REPEAT_SECONDS,
   NOTIFICATION_RETRY_BASE_SECONDS,
-  NOTIFICATION_WRITE_CONCURRENCY,
   PENDING_NOTIFICATIONS_INDEX,
   PENDING_NOTIFICATION_ATTRIBUTE,
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
@@ -65,6 +76,7 @@ const LOCKS_TABLE = 'discussion-locks-notification-records';
 const READ_STATE_TABLE = 'discussion-read-state-notification-records';
 const CONNECTIONS_TABLE = 'connections-notification-records';
 const PROCESS_TABLE = 'v2-process-notification-records';
+const BUS_NAME = 'platform-test-events';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const apiMock = mockClient(ApiGatewayManagementApiClient);
@@ -84,6 +96,7 @@ let conn;
 let g;
 let db;
 let store;
+let writer;
 let NOTIFICATION_TABLE;
 let SETTINGS_TABLE;
 let errorLog;
@@ -91,19 +104,59 @@ let warnLog;
 let infoLog;
 let run = 0;
 
-// The test double on the handler's DynamoDB client. `failStoreWrite` decides
-// for each write to the notification store table whether it fails; `n` counts
-// those writes from 1 within a test. `failStoreUpdate` fails every update of
-// a record, which is how a redaction changes it. `failLocksQuery` fails the
-// marker query, `failSettingsRead` every read of a notification settings table.
-let failStoreWrite = () => false;
-let failStoreUpdate = false;
+// The event bus of the tests. `busDown` fails every send of notification
+// requests, and with `busSilent` such a send is never answered; `busRefuses`
+// decides for each message whether the bus reports it as not taken. A message
+// the bus takes is handed to the writer at once, as the rule of the bus does,
+// with the time the bus took it. `busMessages` holds the messages the bus
+// took within a test, and `writerFailures` what the writer rejected; no test
+// expects one. The integration events of the service go to the same client
+// with another source; the bus takes them and hands them to nobody.
+let busDown = false;
+let busSilent = false;
+let busRefuses = () => false;
+let busMessages = [];
+let writerFailures = [];
+// Fails the marker query of the handler.
 let failLocksQuery = false;
-let failSettingsRead = false;
-let storeWrites = 0;
 
-const injectedFailure = () =>
-  Object.assign(new Error('injected storage failure'), { name: 'InjectedStorageFailure' });
+const injectedFailure = (name = 'InjectedStorageFailure') =>
+  Object.assign(new Error('injected failure'), { name });
+
+const isRequest = ({ Source }) => Source === NOTIFICATION_REQUEST_SOURCE;
+
+const takeOnBus = async ({ Entries }) => {
+  if (!Entries.every(isRequest)) return { FailedEntryCount: 0 };
+  if (busDown) throw injectedFailure('InjectedBusFailure');
+  if (busSilent) return new Promise(() => {});
+  const taken = [];
+  for (const { EventBusName, DetailType, Detail } of Entries) {
+    expect(EventBusName).toBe(BUS_NAME);
+    expect(DetailType).toBe(NOTIFICATION_REQUEST_DETAIL_TYPE);
+    const message = JSON.parse(Detail);
+    if (busRefuses(message)) {
+      taken.push({ ErrorCode: 'InternalFailure' });
+      continue;
+    }
+    taken.push({ EventId: `event-${busMessages.length}` });
+    busMessages.push(message);
+    try {
+      await writer.ingest(message, { publishedAt: Date.now() });
+    } catch (error) {
+      writerFailures.push(error);
+    }
+  }
+  return { FailedEntryCount: taken.filter((entry) => entry.ErrorCode).length, Entries: taken };
+};
+
+// The sends of notification requests within a test: what was sent, and the
+// options the client got with it.
+const requestSendCalls = () =>
+  eventsMock
+    .commandCalls(PutEventsCommand)
+    .map((sent) => ({ input: sent.args[0].input, options: sent.args[1] }))
+    .filter(({ input }) => input.Entries.every(isRequest));
+const requestSends = () => requestSendCalls().map(({ input }) => input);
 
 beforeAll(async () => {
   vi.stubEnv('GREMLIN_PARTITION', PARTITION);
@@ -114,10 +167,14 @@ beforeAll(async () => {
   vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'test');
   vi.stubEnv('LOCKS_TABLE', LOCKS_TABLE);
   vi.stubEnv('READ_STATE_TABLE', READ_STATE_TABLE);
+  vi.stubEnv('NOTIFICATION_REQUEST_BUS', BUS_NAME);
   NOTIFICATION_TABLE = await createNotificationTable();
-  vi.stubEnv('NOTIFICATION_STORE_TABLE', NOTIFICATION_TABLE);
   SETTINGS_TABLE = await createNotificationSettingsTable();
-  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', SETTINGS_TABLE);
+  writer = createNotificationIngest({
+    ddb: tableDdb,
+    storeTableName: NOTIFICATION_TABLE,
+    settingsTableName: SETTINGS_TABLE,
+  });
   // Quorum assist (the runtime itself is a test double).
   vi.stubEnv('V2_PROCESS_TABLE', PROCESS_TABLE);
   vi.stubEnv('AGENTCORE_RUNTIME_ARN', 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/test');
@@ -135,17 +192,7 @@ beforeAll(async () => {
   vi.spyOn(handlerDdb, 'send').mockImplementation((command, ...rest) => {
     const name = command.constructor.name;
     const table = command.input?.TableName;
-    if (table === NOTIFICATION_TABLE && name === 'PutCommand') {
-      storeWrites += 1;
-      if (failStoreWrite(storeWrites, command)) return Promise.reject(injectedFailure());
-    }
-    if (table === NOTIFICATION_TABLE && name === 'UpdateCommand' && failStoreUpdate) {
-      return Promise.reject(injectedFailure());
-    }
     if (table === LOCKS_TABLE && name === 'QueryCommand' && failLocksQuery) {
-      return Promise.reject(injectedFailure());
-    }
-    if (command.input?.Key?.pk === 'platform' && name === 'GetCommand' && failSettingsRead) {
       return Promise.reject(injectedFailure());
     }
     return realSend(command, ...rest);
@@ -282,17 +329,27 @@ const makeMarkersDue = async () => {
   }
 };
 
+// Makes the marker of a redaction as old as it is when its requests are
+// published for the last time, and due.
+const makeRedactionRepeatDue = async () => {
+  for (const marker of await markers()) {
+    await changeMarker(marker, 'markedAt', marker.markedAt - NOTIFICATION_REDACTION_REPEAT_SECONDS);
+    await changeMarker(marker, PENDING_NOTIFICATION_DUE_ATTRIBUTE, 0);
+  }
+};
+
 beforeEach(async () => {
   for (const marker of await markers()) {
     await db.doc.send(
       new DeleteCommand({ TableName: LOCKS_TABLE, Key: { lockId: marker.lockId } }),
     );
   }
-  failStoreWrite = () => false;
-  failStoreUpdate = false;
+  busDown = false;
+  busSilent = false;
+  busRefuses = () => false;
+  busMessages = [];
+  writerFailures = [];
   failLocksQuery = false;
-  failSettingsRead = false;
-  storeWrites = 0;
   errorLog.mockClear();
   warnLog.mockClear();
   infoLog.mockClear();
@@ -317,12 +374,12 @@ beforeEach(async () => {
   }));
   ssmMock.reset();
   eventsMock.reset();
-  eventsMock.on(PutEventsCommand).resolves({ FailedEntryCount: 0 });
+  eventsMock.on(PutEventsCommand).callsFake(takeOnBus);
 });
 
 afterEach(() => {
-  vi.stubEnv('NOTIFICATION_STORE_TABLE', NOTIFICATION_TABLE);
-  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', SETTINGS_TABLE);
+  expect(writerFailures).toEqual([]);
+  vi.stubEnv('NOTIFICATION_REQUEST_BUS', BUS_NAME);
   vi.stubEnv('CONNECTIONS_TABLE', undefined);
   vi.stubEnv('WEBSOCKET_ENDPOINT', undefined);
   vi.stubEnv('NOTIFICATION_EVENT_BUS', undefined);
@@ -400,6 +457,32 @@ const post = (space, discussionId, body, { sub = space.users.author, name } = {}
     name,
   });
 
+// What a post leaves behind when its request ends right after the message was
+// saved (a crash, the timeout of the function): the marker and the message,
+// and nothing on the bus. Resolves to the time the message was created.
+const leavePostUnpublished = async (space, discussionId, message) => {
+  const scope = scopes.intentScope(space.intentId, space.projectId);
+  const createdAt = new Date().toISOString();
+  await notifications.markPendingNotification(scope, discussionId, message.id);
+  await query((graph) =>
+    createMessageVertex(graph, {
+      discussionId,
+      scope,
+      message: {
+        content: '',
+        authorId: space.users.author,
+        authorName: 'Ada Author',
+        authorType: 'user',
+        mentions: [],
+        createdAt,
+        updatedAt: createdAt,
+        ...message,
+      },
+    }),
+  );
+  return createdAt;
+};
+
 const threadMessages = async (space, discussionId) =>
   json(
     await call('GET', path('/discussions/{discussionId}/messages'), {
@@ -454,6 +537,17 @@ const recordsOf = async (userId) =>
     )
   ).Items;
 
+// Removes the records of these people: as if the writer had not written them.
+const forgetRecordsOf = async (...userIds) => {
+  for (const userId of userIds) {
+    for (const { recipientKey, notificationId } of await recordsOf(userId)) {
+      await tableDdb.send(
+        new DeleteCommand({ TableName: NOTIFICATION_TABLE, Key: { recipientKey, notificationId } }),
+      );
+    }
+  }
+};
+
 const mentionsOf = async (userId) =>
   (await recordsOf(userId)).filter((record) => record.eventType === 'discussion.mention');
 const repliesOf = async (userId) =>
@@ -471,15 +565,6 @@ const markRead = (record) =>
   });
 
 const recover = () => handler({ source: 'discussion-notification-recovery' });
-
-// Points the handler at a settings table of its own, so that it reads the
-// settings anew: it keeps the platform settings it read last for some minutes.
-// Resolves to the settings library on that table.
-const useOwnSettingsTable = async () => {
-  const tableName = await createNotificationSettingsTable();
-  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
-  return createNotificationSettings({ ddb: tableDdb, tableName });
-};
 
 const logged = (log, event) =>
   log.mock.calls.filter(([, extra]) => extra?.event === event).map(([, extra]) => extra);
@@ -808,25 +893,25 @@ describe('record content', () => {
   });
 });
 
-// ─── A failure of the notification writes, and the recovery pass ───
+// ─── A bus that does not take the notifications, and the recovery pass ───
 
-describe('a failure of the notification writes', () => {
-  it('answers the post as always, keeps one message, and logs the failure without text or names', async () => {
+describe('a bus that does not take the notifications', () => {
+  it('answers the post as always, keeps one message, gives the notifications up, and logs that without text or names', async () => {
     const space = await seedSpace();
     const { owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
-    failStoreWrite = () => true;
+    busDown = true;
 
     const response = await post(
       space,
       discussionId,
-      { id: 'dm-store-is-down', content: 'A text nobody may log', mentions: [member] },
+      { id: 'dm-bus-is-down', content: 'A text nobody may log', mentions: [member] },
       { name: 'Ada Unloggable' },
     );
 
     expect(response.statusCode).toBe(201);
     expect(json(response)).toMatchObject({
-      id: 'dm-store-is-down',
+      id: 'dm-bus-is-down',
       content: 'A text nobody may log',
       authorId: space.users.author,
       authorName: 'Ada Unloggable',
@@ -836,36 +921,22 @@ describe('a failure of the notification writes', () => {
     expect(await threadMessages(space, discussionId)).toHaveLength(1);
     for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
 
-    // One entry per kind, with what is needed to find the message.
-    const failures = logged(errorLog, 'DiscussionNotificationWriteFailed');
-    expect(failures.toSorted((a, b) => a.kind.localeCompare(b.kind))).toEqual([
+    // One entry, with what is needed to find the message: the mention and
+    // the reply are two messages the bus did not take.
+    expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toEqual([
       {
-        event: 'DiscussionNotificationWriteFailed',
+        event: 'DiscussionNotificationPublishFailed',
         projectId: space.projectId,
         intentId: space.intentId,
         discussionId,
-        messageId: 'dm-store-is-down',
-        kind: 'mention',
-        operation: 'create',
-        failed: 1,
-        rejected: 0,
-        errorName: expect.any(String),
-        errorCode: 'NOTIFICATION_STORE_STORAGE_FAILURE',
-        causeName: 'InjectedStorageFailure',
-      },
-      {
-        event: 'DiscussionNotificationWriteFailed',
-        projectId: space.projectId,
-        intentId: space.intentId,
-        discussionId,
-        messageId: 'dm-store-is-down',
-        kind: 'reply',
-        operation: 'putLatest',
+        messageId: 'dm-bus-is-down',
+        operation: 'publish',
+        rejected: false,
+        dropped: true,
+        errorName: 'NotificationPublishError',
+        errorCode: 'NOTIFICATION_PUBLISH_FAILURE',
         failed: 2,
-        rejected: 0,
-        errorName: expect.any(String),
-        errorCode: 'NOTIFICATION_STORE_STORAGE_FAILURE',
-        causeName: 'InjectedStorageFailure',
+        causeName: 'InjectedBusFailure',
       },
     ]);
     const lines = everyLogLine();
@@ -873,34 +944,73 @@ describe('a failure of the notification writes', () => {
     expect(lines).not.toContain('nobody may log');
     expect(lines).not.toContain('Ada Unloggable');
 
-    // The marker stays for the recovery pass, due after its delay.
+    // No marker is left: nothing publishes the notifications later.
+    expect(await markers()).toEqual([]);
+    busDown = false;
+    expect(await recover()).toEqual({ ok: true });
+    expect(lastRecoverySummary()).toMatchObject({ due: 0 });
+    for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
+  });
+
+  // The bus takes the request and never answers it. Without a deadline that
+  // ends the publish, the post would wait until the function times out and
+  // the author would see a failure for a message that is saved.
+  it('answers the post at the deadline of the publish when the bus never answers, and leaves no marker', async () => {
+    const space = await seedSpace();
+    const { owner, member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    busSilent = true;
+
+    const response = await post(space, discussionId, {
+      id: 'dm-bus-is-silent',
+      content: 'Hello',
+      mentions: [member],
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(json(response)).toMatchObject({ id: 'dm-bus-is-silent', content: 'Hello' });
+    expect(await threadMessages(space, discussionId)).toHaveLength(1);
+    // The one send got the signal of the deadline, which ended it.
+    const sends = requestSendCalls();
+    expect(sends).toHaveLength(1);
+    expect(sends[0].options.abortSignal.aborted).toBe(true);
+    expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toMatchObject([
+      {
+        operation: 'publish',
+        messageId: 'dm-bus-is-silent',
+        dropped: true,
+        failed: 2,
+        causeName: 'TimeoutError',
+      },
+    ]);
+    expect(await markers()).toEqual([]);
+    for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
+  });
+
+  it('fills every record of a message whose request ended before it published, by the recovery pass, and gives the same records when the pass runs twice', async () => {
+    const space = await seedSpace();
+    const { author, owner, member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    await leavePostUnpublished(space, discussionId, {
+      id: 'dm-recovered-all',
+      content: 'Recovered',
+      mentions: [member],
+    });
+
+    // The marker of the post is due after its delay, and does not expire.
     const [marker, ...rest] = await markers();
     expect(rest).toEqual([]);
     expect(marker).toMatchObject({
-      lockId: `notify:${discussionId}:dm-store-is-down`,
+      lockId: `notify:${discussionId}:dm-recovered-all`,
       intentId: space.intentId,
       discussionId,
-      messageId: 'dm-store-is-down',
+      messageId: 'dm-recovered-all',
       attempts: 0,
     });
     expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE] - marker.markedAt).toBe(
       NOTIFICATION_MARKER_DELAY_SECONDS,
     );
     expect(marker.expiresAt).toBeUndefined();
-  });
-
-  it('fills every missing record by the recovery pass, with nothing more from the author, and gives the same records when the pass runs twice', async () => {
-    const space = await seedSpace();
-    const { author, owner, member, viewer } = space.users;
-    const discussionId = await openThread(space);
-    failStoreWrite = () => true;
-    await post(
-      space,
-      discussionId,
-      { id: 'dm-recovered-all', content: 'Recovered', mentions: [member] },
-      { name: 'Ada Author' },
-    );
-    failStoreWrite = () => false;
 
     // The marker is not due yet: the pass leaves it alone.
     expect(await recover()).toEqual({ ok: true });
@@ -930,12 +1040,12 @@ describe('a failure of the notification writes', () => {
     // A second run for the same message: put the marker back as a failed
     // clean-up would have left it, and run the pass again.
     const before = await scanAll(NOTIFICATION_TABLE);
-    const marker = await notifications.markPendingNotification(
+    const again = await notifications.markPendingNotification(
       scopes.intentScope(space.intentId, space.projectId),
       discussionId,
       'dm-recovered-all',
     );
-    await changeMarker(marker, PENDING_NOTIFICATION_DUE_ATTRIBUTE, 0);
+    await changeMarker(again, PENDING_NOTIFICATION_DUE_ATTRIBUTE, 0);
     expect(await recover()).toEqual({ ok: true });
     expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 1 });
     const byKey = (a, b) =>
@@ -944,7 +1054,7 @@ describe('a failure of the notification writes', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('fills only the missing records after a failure part-way, and keeps a read record read', async () => {
+  it('gives up the part the bus did not take, and publishes everything again for a marker that is left, keeping a read record read', async () => {
     const space = await seedSpace({
       author: 'member',
       owner: 'owner',
@@ -957,23 +1067,34 @@ describe('a failure of the notification writes', () => {
       .filter(([short]) => short !== 'author')
       .map(([, userId]) => userId);
     const discussionId = await openThread(space);
-    // The first two writes are stored, every later one fails.
-    failStoreWrite = (n) => n > 2;
+    // The bus takes the mention and not the replies.
+    busRefuses = (message) => message.eventType === 'discussion.reply';
     const response = await post(space, discussionId, {
       id: 'dm-half-written',
       content: 'Half',
       mentions: [space.users.mentioned],
     });
     expect(response.statusCode).toBe(201);
-    failStoreWrite = () => false;
+    busRefuses = () => false;
 
+    // The mention is stored, the replies are given up, and no marker is left.
     const written = (await Promise.all(recipients.map(recordsOf))).flat();
-    expect(written).toHaveLength(2);
+    expect(written).toHaveLength(1);
     await markRead(written[0]);
     const read = await getRawItem(NOTIFICATION_TABLE, written[0]);
     expect(read.readAt).toEqual(expect.any(Number));
-    expect(await markers()).toHaveLength(1);
+    expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toMatchObject([
+      { operation: 'publish', dropped: true, failed: 1 },
+    ]);
+    expect(await markers()).toEqual([]);
 
+    // A request that ends between two sends leaves the same records and its
+    // marker: the pass publishes everything again.
+    await notifications.markPendingNotification(
+      scopes.intentScope(space.intentId, space.projectId),
+      discussionId,
+      'dm-half-written',
+    );
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
 
@@ -986,10 +1107,9 @@ describe('a failure of the notification writes', () => {
       );
       expect(records[0].target.messageId).toBe('dm-half-written');
     }
-    // The two records that were stored before the failure are as they were.
+    // The record that was stored before the failure is as it was.
     const after = (await Promise.all(recipients.map(recordsOf))).flat();
     expect(after).toContainEqual(read);
-    expect(after).toContainEqual(written[1]);
     expect(await markers()).toEqual([]);
   });
 
@@ -997,13 +1117,11 @@ describe('a failure of the notification writes', () => {
     const space = await seedSpace();
     const { owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
-    failStoreWrite = () => true;
-    await post(space, discussionId, {
+    await leavePostUnpublished(space, discussionId, {
       id: 'dm-member-leaves',
       content: 'Hello',
       mentions: [member],
     });
-    failStoreWrite = () => false;
     await removeMembership(space.projectId, member);
     await removeMembership(space.projectId, viewer);
 
@@ -1025,9 +1143,7 @@ describe('a failure of the notification writes', () => {
       content: 'The secret original text',
       mentions: [member],
     };
-    failStoreWrite = () => true;
-    expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
-    failStoreWrite = () => false;
+    await leavePostUnpublished(space, discussionId, body);
 
     expect((await redact(space, discussionId, 'dm-redacted-later')).statusCode).toBe(200);
     // The author's browser sends the request again, with the original text.
@@ -1052,9 +1168,7 @@ describe('a failure of the notification writes', () => {
   it('writes no record for a message that no longer exists, and clears its marker', async () => {
     const space = await seedSpace();
     const discussionId = await openThread(space);
-    failStoreWrite = () => true;
-    await post(space, discussionId, { id: 'dm-gone-message', content: 'Gone' });
-    failStoreWrite = () => false;
+    await leavePostUnpublished(space, discussionId, { id: 'dm-gone-message', content: 'Gone' });
     await g.V().has('DiscussionMessage', 'id', 'dm-gone-message').drop().next();
 
     await makeMarkersDue();
@@ -1065,35 +1179,18 @@ describe('a failure of the notification writes', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('writes the records of a message whose request ended right after the message was saved', async () => {
+  it('writes the records of a message with files and no text, with the time the message was created', async () => {
     const space = await seedSpace();
     const { author, owner, member, viewer } = space.users;
     const discussionId = await openThread(space);
-    const scope = scopes.intentScope(space.intentId, space.projectId);
-    // What the request leaves behind when it ends after the message write: the
-    // marker and the message, and no record. The message has files and no text.
-    const createdAt = new Date().toISOString();
-    await notifications.markPendingNotification(scope, discussionId, 'dm-crashed-post');
-    await query((graph) =>
-      createMessageVertex(graph, {
-        discussionId,
-        scope,
-        message: {
-          id: 'dm-crashed-post',
-          content: '',
-          authorId: author,
-          authorName: 'Ada Author',
-          authorType: 'user',
-          mentions: [member],
-          attachments: [
-            { kind: 'file', filename: 'plan.pdf' },
-            { kind: 'file', filename: 'notes.txt' },
-          ],
-          createdAt,
-          updatedAt: createdAt,
-        },
-      }),
-    );
+    const createdAt = await leavePostUnpublished(space, discussionId, {
+      id: 'dm-crashed-post',
+      mentions: [member],
+      attachments: [
+        { kind: 'file', filename: 'plan.pdf' },
+        { kind: 'file', filename: 'notes.txt' },
+      ],
+    });
 
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
@@ -1106,89 +1203,6 @@ describe('a failure of the notification writes', () => {
     expect(await recordsOf(author)).toEqual([]);
     expect(await markers()).toEqual([]);
   });
-
-  it('keeps the marker and tries again later while the store keeps failing', async () => {
-    const space = await seedSpace();
-    const discussionId = await openThread(space);
-    failStoreWrite = () => true;
-    await post(space, discussionId, { id: 'dm-still-failing', content: 'Again' });
-    await makeMarkersDue();
-
-    const before = Math.floor(Date.now() / 1000);
-    expect(await recover()).toEqual({ ok: true });
-
-    expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
-    const [marker] = await markers();
-    expect(marker.attempts).toBe(1);
-    expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
-      before + NOTIFICATION_RETRY_BASE_SECONDS,
-    );
-    expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeLessThanOrEqual(
-      before + NOTIFICATION_RETRY_BASE_SECONDS + 5,
-    );
-
-    // The second failure waits twice as long; then the store is back.
-    await makeMarkersDue();
-    await recover();
-    const [again] = await markers();
-    expect(again.attempts).toBe(2);
-    expect(again[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
-      before + 2 * NOTIFICATION_RETRY_BASE_SECONDS,
-    );
-    failStoreWrite = () => false;
-    await makeMarkersDue();
-    await recover();
-    expect(await replyOf(space.users.owner)).toMatchObject({
-      target: { messageId: 'dm-still-failing' },
-    });
-    expect(await markers()).toEqual([]);
-  });
-
-  it('leaves the writes its time budget does not cover to the recovery pass', async () => {
-    const extra = 5;
-    const roles = { author: 'owner' };
-    for (let i = 0; i < NOTIFICATION_WRITE_CONCURRENCY + extra; i += 1) roles[`m${i}`] = 'member';
-    const space = await seedSpace(roles);
-    const recipients = Object.values(space.users).filter((id) => id !== space.users.author);
-    const discussionId = await openThread(space);
-
-    // The clock of the request jumps past the budget at the first write: the
-    // writes that are under way finish, and no further one is started.
-    const realNow = Date.now.bind(Date);
-    let jump = 0;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + jump);
-    failStoreWrite = () => {
-      jump = 60_000;
-      return false;
-    };
-    let response;
-    try {
-      response = await post(space, discussionId, { id: 'dm-out-of-time', content: 'Budget' });
-    } finally {
-      clock.mockRestore();
-    }
-    failStoreWrite = () => false;
-
-    expect(response.statusCode).toBe(201);
-    const stored = async () => (await Promise.all(recipients.map(recordsOf))).flat();
-    expect(await stored()).toHaveLength(NOTIFICATION_WRITE_CONCURRENCY);
-    expect(logged(warnLog, 'DiscussionNotificationWritesDeferred')).toEqual([
-      {
-        event: 'DiscussionNotificationWritesDeferred',
-        projectId: space.projectId,
-        intentId: space.intentId,
-        discussionId,
-        messageId: 'dm-out-of-time',
-        remaining: extra,
-      },
-    ]);
-    expect(await markers()).toHaveLength(1);
-
-    await makeMarkersDue();
-    expect(await recover()).toEqual({ ok: true });
-    expect(await stored()).toHaveLength(recipients.length);
-    expect(await markers()).toEqual([]);
-  }, 60_000);
 
   it('reports a pass that cannot read the markers, without failing the invocation', async () => {
     failLocksQuery = true;
@@ -1206,6 +1220,7 @@ describe('a failure of the notification writes', () => {
 
 describe('records of a message that is redacted', () => {
   const SECRET = 'The secret original text';
+  const replacements = () => busMessages.filter((message) => message.action === 'replace-display');
 
   it('takes the message text out of the mention record and the reply records, and keeps the rest of each record', async () => {
     const space = await seedSpace();
@@ -1231,15 +1246,43 @@ describe('records of a message that is redacted', () => {
     expect((await replyOf(owner)).display).toEqual(display);
     expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
     expect(errorLog).not.toHaveBeenCalled();
-
-    // The marker of the redaction stays for the recovery pass, which takes the
-    // text out once more and clears it.
-    expect(await markers()).toMatchObject([
-      { lockId: `notify-redaction:${discussionId}:dm-redacted`, redaction: true },
+    // The requests of the redaction hold the source event, the display content
+    // without the text and, for the reply, the message the record must show.
+    expect(replacements()).toEqual([
+      {
+        version: 1,
+        action: 'replace-display',
+        eventType: 'discussion.mention',
+        sourceEventId: `discussion.mention:${discussionId}:dm-redacted`,
+        display,
+        recipients: [member],
+      },
+      {
+        version: 1,
+        action: 'replace-display',
+        eventType: 'discussion.reply',
+        sourceEventId: `discussion.reply:${discussionId}`,
+        occurrenceId: 'dm-redacted',
+        display,
+        recipients: expect.arrayContaining([owner, viewer]),
+      },
     ]);
-    await makeMarkersDue();
+
+    // The marker of the redaction stays until its requests are published once
+    // more, after the time a request from before the redaction can take.
+    const [marker] = await markers();
+    expect(marker).toMatchObject({
+      lockId: `notify-redaction:${discussionId}:dm-redacted`,
+      redaction: true,
+      attempts: 0,
+    });
+    expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBe(
+      marker.markedAt + NOTIFICATION_REDACTION_REPEAT_SECONDS,
+    );
+    await makeRedactionRepeatDue();
     expect(await recover()).toEqual({ ok: true });
     expect(await markers()).toEqual([]);
+    expect(replacements()).toHaveLength(4);
     expect(await replyOf(viewer)).toEqual(reply);
   });
 
@@ -1253,40 +1296,136 @@ describe('records of a message that is redacted', () => {
     expect(later.occurrenceId).toBe('dm-later-reply');
 
     expect((await redact(space, discussionId, 'dm-earlier-reply')).statusCode).toBe(200);
-    await makeMarkersDue();
+    await makeRedactionRepeatDue();
     expect(await recover()).toEqual({ ok: true });
 
     expect(await replyOf(viewer)).toEqual(later);
+    expect(await markers()).toEqual([]);
   });
 
-  it('answers the redaction when the records cannot be changed, and takes the text out by the recovery pass', async () => {
+  it('takes the text out again when a request from before the redaction is written after it', async () => {
+    const space = await seedSpace();
+    const { member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    const body = { id: 'dm-late-request', content: SECRET, mentions: [member] };
+    expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
+    // The bus took the requests of the post, and the writer has not written
+    // the records of these two people when the message is redacted.
+    const early = [...busMessages];
+    await forgetRecordsOf(member, viewer);
+
+    expect((await redact(space, discussionId, 'dm-late-request')).statusCode).toBe(200);
+    for (const message of early) await writer.ingest(message, { publishedAt: Date.now() });
+    expect((await mentionsOf(member))[0].display.excerpt).toBe(SECRET);
+    expect((await replyOf(viewer)).display.excerpt).toBe(SECRET);
+
+    // A pass before the repeat time keeps the marker, whatever makes it run.
+    await makeMarkersDue();
+    expect(await recover()).toEqual({ ok: true });
+    expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
+    const [marker] = await markers();
+    expect(marker[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBe(
+      marker.markedAt + NOTIFICATION_REDACTION_REPEAT_SECONDS,
+    );
+    expect(marker.attempts).toBe(0);
+
+    await makeRedactionRepeatDue();
+    expect(await recover()).toEqual({ ok: true });
+
+    const display = { authorName: 'Ada Author' };
+    expect((await mentionsOf(member))[0].display).toEqual(display);
+    expect((await replyOf(viewer)).display).toEqual(display);
+    expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
+    expect(await markers()).toEqual([]);
+  });
+
+  it('does not bring the text back when a request from before the redaction was given up and is handled after the last replacement', async () => {
+    const space = await seedSpace();
+    const { member, viewer } = space.users;
+    const discussionId = await openThread(space);
+    const body = { id: 'dm-dead-letter', content: SECRET, mentions: [member] };
+    expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
+    // The writer gave the requests of the post up: they are in the
+    // dead-letter queue, and these two people have no record.
+    const givenUp = [...busMessages];
+    await forgetRecordsOf(member, viewer);
+
+    expect((await redact(space, discussionId, 'dm-dead-letter')).statusCode).toBe(200);
+    await makeRedactionRepeatDue();
+    expect(await recover()).toEqual({ ok: true });
+    expect(await markers()).toEqual([]);
+
+    // The function is invoked with the events of the queue, which are older
+    // by then than the writer stores a request with its excerpt.
+    const publishedAt = Date.now() - (NOTIFICATION_MESSAGE_FRESH_SECONDS + 1) * 1000;
+    for (const message of givenUp) await writer.ingest(message, { publishedAt });
+
+    const display = { authorName: 'Ada Author' };
+    expect((await mentionsOf(member))[0].display).toEqual(display);
+    expect((await replyOf(viewer)).display).toEqual(display);
+    expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
+  });
+
+  it('answers the redaction when the bus does not take the requests, keeps trying while the bus fails, and takes the text out by the recovery pass', async () => {
     const space = await seedSpace();
     const { member, viewer } = space.users;
     const discussionId = await openThread(space);
     const body = { id: 'dm-redacted-failing', content: SECRET, mentions: [member] };
     expect((await post(space, discussionId, body, { name: 'Ada Author' })).statusCode).toBe(201);
 
-    failStoreUpdate = true;
+    busDown = true;
     const response = await redact(space, discussionId, 'dm-redacted-failing');
     expect(response.statusCode).toBe(200);
     expect(json(response).redacted).toBe(true);
     expect((await replyOf(viewer)).display.excerpt).toBe(SECRET);
-    expect(logged(errorLog, 'DiscussionNotificationWriteFailed')).toMatchObject([
-      { kind: 'mention', operation: 'replaceDisplay', failed: 1 },
-      { kind: 'reply', operation: 'replaceDisplay', failed: 2 },
+    // The requests of a redaction are not given up.
+    expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toMatchObject([
+      { operation: 'publish', rejected: false, dropped: false, messageId: 'dm-redacted-failing' },
     ]);
     expect(everyLogLine()).not.toContain(SECRET);
+    // The marker is due as the marker of a post is: the pass does not wait
+    // for the repeat time to publish for the first time.
+    const [first] = await markers();
+    expect(first[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBe(
+      first.markedAt + NOTIFICATION_MARKER_DELAY_SECONDS,
+    );
 
-    // The store still fails at the first pass: the marker is kept.
+    // The bus still fails at the first pass: the marker is kept, and is due
+    // again after the first delay.
     await makeMarkersDue();
+    const before = Math.floor(Date.now() / 1000);
     expect(await recover()).toEqual({ ok: true });
     expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
+    const [failed] = await markers();
+    expect(failed.attempts).toBe(1);
+    expect(failed[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
+      before + NOTIFICATION_RETRY_BASE_SECONDS,
+    );
+    expect(failed[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeLessThanOrEqual(
+      before + NOTIFICATION_RETRY_BASE_SECONDS + 5,
+    );
 
-    failStoreUpdate = false;
+    // The second failure waits twice as long; then the bus is back.
+    await makeMarkersDue();
+    await recover();
+    const [again] = await markers();
+    expect(again.attempts).toBe(2);
+    expect(again[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBeGreaterThanOrEqual(
+      before + 2 * NOTIFICATION_RETRY_BASE_SECONDS,
+    );
+
+    busDown = false;
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
-    expect(await markers()).toEqual([]);
     expect(JSON.stringify(await scanAll(NOTIFICATION_TABLE))).not.toContain(SECRET);
+    // That was before the repeat time: the marker stays for the last publish.
+    const [kept] = await markers();
+    expect(kept[PENDING_NOTIFICATION_DUE_ATTRIBUTE]).toBe(
+      kept.markedAt + NOTIFICATION_REDACTION_REPEAT_SECONDS,
+    );
+    await makeRedactionRepeatDue();
+    expect(await recover()).toEqual({ ok: true });
+    expect(await markers()).toEqual([]);
   });
 });
 
@@ -1351,27 +1490,25 @@ describe('records of a Quorum answer', () => {
     expect(await markers()).toEqual([]);
   });
 
-  it('fills the records of a completed answer after a failed pass', async () => {
+  it('gives up the records of a completed answer when the bus does not take them in the recovery pass', async () => {
     const space = await seedSpace();
     const discussionId = await openThread(space);
-    const placeholder = await startAnswer(space, discussionId, 'assist-request-recovered');
-    await completeAnswer(space, discussionId, placeholder, 'Recovered answer');
-    failStoreWrite = () => true;
-    await makeMarkersDue();
-    await recover();
-    for (const userId of Object.values(space.users)) expect(await recordsOf(userId)).toEqual([]);
-    expect(await markers()).toMatchObject([{ attempts: 1 }]);
-
-    failStoreWrite = () => false;
+    const placeholder = await startAnswer(space, discussionId, 'assist-request-given-up');
+    await completeAnswer(space, discussionId, placeholder, 'An answer nobody is told about');
+    busDown = true;
     await makeMarkersDue();
     expect(await recover()).toEqual({ ok: true });
 
-    for (const userId of Object.values(space.users)) {
-      expect(await replyOf(userId)).toMatchObject({
-        display: { authorName: 'Quorum', excerpt: 'Recovered answer' },
-      });
-    }
+    // The pass publishes once as well: the marker is cleared, not made due again.
+    expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 1, rearmed: 0 });
+    expect(logged(errorLog, 'DiscussionNotificationPublishFailed')).toMatchObject([
+      { operation: 'publish', messageId: placeholder.id, dropped: true },
+    ]);
     expect(await markers()).toEqual([]);
+
+    busDown = false;
+    expect(await recover()).toEqual({ ok: true });
+    for (const userId of Object.values(space.users)) expect(await recordsOf(userId)).toEqual([]);
   });
 
   // A runtime from before the completion time was stored leaves the answer
@@ -1394,7 +1531,7 @@ describe('records of a Quorum answer', () => {
       dropCompletionTime,
     ],
   ])(
-    'keeps a newer reply and a read answer when an answer of a runtime %s is redacted before all of its records are written',
+    'keeps a newer reply and a read answer when an answer of a runtime %s is redacted before its requests are published for the last time',
     async (_, requestId, afterCompletion) => {
       const space = await seedSpace();
       const { author, owner, member, viewer } = space.users;
@@ -1407,13 +1544,16 @@ describe('records of a Quorum answer', () => {
         'An answer to redact',
       );
       await afterCompletion?.(discussionId, placeholder);
-      // The first pass cannot write the record of one member: the marker stays.
-      failStoreWrite = (n, command) =>
-        command.input.Item.recipientKey === personalRecipientKey(viewer);
+      // The first pass publishes the requests and ends before it clears the
+      // marker: the records are written and the marker stays.
       await makeMarkersDue();
       await recover();
-      expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 0, rearmed: 1 });
-      failStoreWrite = () => false;
+      expect(lastRecoverySummary()).toMatchObject({ due: 1, cleared: 1, rearmed: 0 });
+      await notifications.markPendingNotification(
+        scopes.intentScope(space.intentId, space.projectId),
+        discussionId,
+        placeholder.id,
+      );
 
       // A member reads the answer and replies; the owner reads that reply.
       await markRead(await replyOf(member));
@@ -1437,9 +1577,10 @@ describe('records of a Quorum answer', () => {
       });
 
       // A redaction changes the last update of the answer, not the time it was
-      // completed: the pass that fills its records must not take it for newer.
+      // completed: the pass that publishes its requests again must not give a
+      // newer time for it.
       expect((await redact(space, discussionId, placeholder.id)).statusCode).toBe(200);
-      await makeMarkersDue();
+      await makeRedactionRepeatDue();
       expect(await recover()).toEqual({ ok: true });
 
       expect(await markers()).toEqual([]);
@@ -1506,13 +1647,14 @@ describe('records of a Quorum answer', () => {
     });
 
     // Order 2: the records of the answer first, then those of the member
-    // message, whose own writes had failed.
+    // message, whose request ended before it published.
     const second = await seedSpace();
     const secondThread = await openThread(second);
     const secondAnswer = await startAnswer(second, secondThread, 'assist-request-order-two');
-    failStoreWrite = () => true;
-    await post(second, secondThread, { id: 'dm-written-late', content: 'Meanwhile' });
-    failStoreWrite = () => false;
+    await leavePostUnpublished(second, secondThread, {
+      id: 'dm-written-late',
+      content: 'Meanwhile',
+    });
     await completeAnswer(second, secondThread, secondAnswer, 'Answer after the message');
     const [answerMarker, messageMarker] = (await markers()).toSorted(
       (a, b) => a.markedAt - b.markedAt || (a.messageId === secondAnswer.id ? -1 : 1),
@@ -1691,10 +1833,13 @@ describe('posting with notification records', () => {
         message: json(response),
       },
     ]);
+    // The integration event is one event of its own, besides the requests.
     const events = eventsMock
       .commandCalls(PutEventsCommand)
-      .map((sent) => sent.args[0].input.Entries[0]);
+      .flatMap((sent) => sent.args[0].input.Entries)
+      .filter((entry) => !isRequest(entry));
     expect(events.map((entry) => entry.DetailType)).toEqual(['discussion.message']);
+    expect(events[0].EventBusName).toBe('bus-test');
     expect(JSON.parse(events[0].Detail)).toMatchObject({
       projectId: space.projectId,
       intentId: space.intentId,
@@ -1728,31 +1873,28 @@ describe('posting with notification records', () => {
     );
     expect(records.every((record) => record.eventType === 'discussion.reply')).toBe(true);
     expect(await recordsOf(space.users.author)).toEqual([]);
+    // One send to the bus: two messages of at most 100 people.
+    expect(requestSends()).toHaveLength(1);
+    expect(busMessages.map(({ recipients: people }) => people.length)).toEqual([100, 99]);
     expect(await markers()).toEqual([]);
     expect(errorLog).not.toHaveBeenCalled();
   }, 120_000);
 
-  it('stores no marker and no record when no notification store table is configured', async () => {
+  it('stores no marker and publishes nothing when no bus is configured', async () => {
     const space = await seedSpace();
     const discussionId = await openThread(space);
-    vi.stubEnv('NOTIFICATION_STORE_TABLE', undefined);
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', undefined);
 
     const response = await post(space, discussionId, {
-      id: 'dm-no-store-table',
+      id: 'dm-no-bus-configured',
       content: 'Hello',
       mentions: [space.users.member],
     });
 
     expect(response.statusCode).toBe(201);
     expect(await markers()).toEqual([]);
+    expect(requestSends()).toEqual([]);
     expect(await recordsOf(space.users.member)).toEqual([]);
-    expect(await recover()).toEqual({ ok: false });
-    expect(logged(errorLog, 'DiscussionNotificationRecoveryFailed')).toHaveLength(1);
-  });
-
-  it('reports a pass without a notification settings table', async () => {
-    vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', undefined);
-
     expect(await recover()).toEqual({ ok: false });
     expect(logged(errorLog, 'DiscussionNotificationRecoveryFailed')).toHaveLength(1);
   });
@@ -1771,72 +1913,39 @@ describe('posting with notification records', () => {
 
 // ─── Notification settings ───
 
-describe('records and the notification settings', () => {
-  it('keeps a new record for the retention period the platform has set', async () => {
-    const settings = await useOwnSettingsTable();
-    await settings.putPlatformSettings({ retentionDays: 14 }, { actorId: 'admin-1' });
+describe('notifications and the notification settings', () => {
+  it('gives no record to a member who switched the type off, and from the next message on when it is switched on again', async () => {
+    const settings = createNotificationSettings({ ddb: tableDdb, tableName: SETTINGS_TABLE });
     const space = await seedSpace();
-    const { owner, member } = space.users;
-    const discussionId = await openThread(space);
-
-    await post(space, discussionId, { id: 'dm-kept-14-days', content: 'Hi', mentions: [member] });
-
-    const [mention] = await mentionsOf(member);
-    const reply = await replyOf(owner);
-    expect(mention.expiresAt - mention.createdAt).toBe(14 * DAY_MS);
-    expect(reply.expiresAt - reply.createdAt).toBe(14 * DAY_MS);
-    expect(await markers()).toEqual([]);
-  });
-
-  it('writes the record of a person who disabled the type: the settings choose channels only', async () => {
-    const settings = await useOwnSettingsTable();
-    const space = await seedSpace();
-    const { owner, member } = space.users;
+    const { owner, member, viewer } = space.users;
     await settings.putUserSettings(member, { types: { 'discussion.mention': { enabled: false } } });
     await settings.putUserSettings(owner, { types: { 'discussion.reply': { enabled: false } } });
     const discussionId = await openThread(space);
 
-    await post(space, discussionId, { id: 'dm-disabled-types', content: 'Hi', mentions: [member] });
-
-    expect(await mentionsOf(member)).toHaveLength(1);
-    expect(await repliesOf(owner)).toHaveLength(1);
-  });
-
-  it('leaves the records to the recovery pass while the retention period cannot be read', async () => {
-    await useOwnSettingsTable();
-    const space = await seedSpace();
-    const { owner, member, viewer } = space.users;
-    const discussionId = await openThread(space);
-    failSettingsRead = true;
-
     const response = await post(space, discussionId, {
-      id: 'dm-no-retention-period',
+      id: 'dm-switched-off',
       content: 'Hi',
       mentions: [member],
     });
 
     expect(response.statusCode).toBe(201);
-    for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
-    expect(
-      logged(errorLog, 'DiscussionNotificationWriteFailed').map(({ kind, operation }) => [
-        kind,
-        operation,
-      ]),
-    ).toEqual(
-      expect.arrayContaining([
-        ['mention', 'readRetention'],
-        ['reply', 'readRetention'],
-      ]),
-    );
-    expect(await markers()).toHaveLength(1);
-
-    failSettingsRead = false;
-    await makeMarkersDue();
-    await recover();
-
-    expect(await mentionsOf(member)).toHaveLength(1);
-    expect(await repliesOf(owner)).toHaveLength(1);
-    expect(await repliesOf(viewer)).toHaveLength(1);
+    // The handler publishes for every member; the writer leaves two of them out.
+    expect(busMessages.map(({ eventType, recipients: people }) => [eventType, people])).toEqual([
+      ['discussion.mention', [member]],
+      ['discussion.reply', expect.arrayContaining([owner, viewer])],
+    ]);
+    expect(await recordsOf(member)).toEqual([]);
+    expect(await recordsOf(owner)).toEqual([]);
+    expect(await replyOf(viewer)).toMatchObject({ target: { messageId: 'dm-switched-off' } });
     expect(await markers()).toEqual([]);
+
+    await settings.putUserSettings(owner, { types: { 'discussion.reply': { enabled: true } } });
+    await post(space, discussionId, { id: 'dm-switched-on', content: 'Again' });
+
+    expect(await replyOf(owner)).toMatchObject({ target: { messageId: 'dm-switched-on' } });
+    // A mention that was switched off is not written later: the member has the
+    // reply of the second message only.
+    expect(await mentionsOf(member)).toEqual([]);
+    expect(await replyOf(member)).toMatchObject({ target: { messageId: 'dm-switched-on' } });
   });
 });

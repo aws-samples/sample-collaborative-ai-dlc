@@ -18,10 +18,11 @@ import { resolveScope } from './scope.js';
 //   …/discussions/{discussionId}/attachments   reserve, commit, cancel and read files
 //   …/discussions/{discussionId}/artifact-references  pin and read artifact versions
 //   + per-user mention notifications and author read-cursor auto-advance on append
-//   + durable notification records for intent discussions (notifications.js):
-//     a mention record per mentioned member and one reply record per member
-//     and thread, written after the append and, when that did not happen, by
-//     the scheduled recovery pass (event source `discussion-notification-recovery`)
+//   + notifications for intent discussions (notifications.js): a mention
+//     for each mentioned member and a reply for every other member, published
+//     to the event bus of the platform after the append, best effort, and by
+//     the scheduled recovery pass when the request ended before it published
+//     (event source `discussion-notification-recovery`)
 //
 // Durability model (server-first): REST persists to Neptune (source of truth),
 // then THIS lambda fans out the payload over the app WebSocket. Messages above
@@ -40,7 +41,7 @@ import { resolveScope } from './scope.js';
 //   data-access.js  — Neptune graph + DynamoDB reads/writes
 //   services.js     — authorization, WebSocket fan-out, secret resolution
 //   handlers.js     — one HTTP handler per route
-//   notifications.js — notification records, their markers and the recovery pass
+//   notifications.js — notification requests, their markers and the recovery pass
 // This file is just the dispatcher.
 
 import { Logger } from '@aws-lambda-powertools/logger';

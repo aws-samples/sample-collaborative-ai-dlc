@@ -3,11 +3,14 @@ data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
-  # Outbound notification events (shared/notification-events.js): only the
-  # Lambdas that publish get the bus and permission, and only when enabled.
-  notification_event_bus_name = var.notification_events_enabled ? (
-    var.notification_event_bus_name != "" ? var.notification_event_bus_name : "${var.project_name}-${var.environment}-events"
-  ) : ""
+  # The event bus of the platform. Every deployment has it: the producers of
+  # notifications publish their requests to it (notification-ingest.tf).
+  event_bus_name = var.notification_event_bus_name != "" ? var.notification_event_bus_name : "${var.project_name}-${var.environment}-events"
+
+  # Outbound notification events (shared/notification-events.js) go to the
+  # same bus: only the Lambdas that publish get the bus and permission, and
+  # only when enabled.
+  notification_event_bus_name = var.notification_events_enabled ? local.event_bus_name : ""
   notification_event_env = var.notification_events_enabled ? {
     NOTIFICATION_EVENT_BUS    = local.notification_event_bus_name
     NOTIFICATION_EVENT_SOURCE = var.notification_event_source
@@ -93,6 +96,7 @@ module "dynamodb_kms_runtime_access" {
     neptune_tasks          = aws_iam_role.neptune_tasks.name
     neptune_reader         = aws_iam_role.neptune_reader.name
     membership_migration   = aws_iam_role.membership_migration.name
+    notification_ingest    = aws_iam_role.notification_ingest.name
     notification_settings  = aws_iam_role.notification_settings.name
     notifications          = aws_iam_role.notifications.name
     seed_blocks            = aws_iam_role.seed_blocks.name
@@ -2906,20 +2910,13 @@ resource "aws_iam_role_policy" "discussions" {
         Resource = ["${var.discussion_read_state_table_arn}", "${var.connections_table_arn}/index/*"]
       },
       {
-        # Notification records of discussion messages: a conditional write, a
-        # read of the stored record when the write is refused, and a conditional
-        # update that takes the text of a redacted message out of a record.
-        # Nothing else of the notification store is open to this function.
+        # Notifications of discussion messages are published to the event bus
+        # of the platform as notification requests. The function does not reach
+        # the notification store or the notification settings: the writer on
+        # the bus does (notification-ingest.tf).
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:UpdateItem"]
-        Resource = var.notification_store_table_arn
-      },
-      {
-        # The retention period of the platform decides when a new record
-        # expires. The function reads the settings and never writes them.
-        Effect   = "Allow"
-        Action   = ["dynamodb:GetItem"]
-        Resource = var.notification_settings_table_arn
+        Action   = ["events:PutEvents"]
+        Resource = aws_cloudwatch_event_bus.notifications.arn
       },
       {
         # The recovery pass reads the markers that are due.
@@ -3066,8 +3063,7 @@ module "discussions_lambda" {
     REALTIME_SECRET_PARAM               = var.realtime_doc_secret_param_name
     LOCKS_TABLE                         = var.discussion_locks_table_name
     READ_STATE_TABLE                    = var.discussion_read_state_table_name
-    NOTIFICATION_STORE_TABLE            = var.notification_store_table_name
-    NOTIFICATION_SETTINGS_TABLE         = var.notification_settings_table_name
+    NOTIFICATION_REQUEST_BUS            = aws_cloudwatch_event_bus.notifications.name
     ARTIFACTS_BUCKET                    = var.artifacts_bucket_name
     V2_PROCESS_TABLE                    = var.v2_executions_table_name
     CONNECTIONS_TABLE                   = var.connections_table_name
@@ -3146,8 +3142,10 @@ resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
   treat_missing_data  = "breaching"
 }
 
-# Notification records of discussion messages that the post request did not
-# write (lambda/discussions/notifications.js) are written by this pass. A pass
+# This pass publishes the discussion notifications that no post request
+# publishes (lambda/discussions/notifications.js): those of a Quorum answer,
+# those of a post that ended before it published, and the requests that take
+# the text of a redacted message out of the notification records. A pass
 # that fails is not retried: the next one starts a minute later.
 resource "aws_cloudwatch_event_rule" "discussion_notification_recovery" {
   name                = "${var.project_name}-discussion-notifications-${var.environment}"
@@ -3186,7 +3184,7 @@ resource "aws_cloudwatch_log_metric_filter" "discussion_notification_recovery_co
 
 resource "aws_cloudwatch_metric_alarm" "discussion_notification_recovery_missed" {
   alarm_name          = "${var.project_name}-discussion-notifications-missed-${var.environment}"
-  alarm_description   = "No completed discussion notification recovery pass for 15 minutes: missing mention and reply records are not being written. Check the scheduled target and the discussions Lambda logs for DiscussionNotificationRecoveryFailed."
+  alarm_description   = "No completed discussion notification recovery pass for 15 minutes: the notifications of Quorum answers and of posts that ended before they published are not being published, and the text of a redacted message is not taken out of the notification records the redact request did not reach. Check the scheduled target and the discussions Lambda logs for DiscussionNotificationRecoveryFailed."
   namespace           = "${var.project_name}/DiscussionNotificationRecovery/${var.environment}"
   metric_name         = "Completed"
   statistic           = "Sum"
@@ -4300,12 +4298,23 @@ resource "aws_iam_role_policy" "gateway_grant_signers" {
 }
 
 # -----------------------------------------------------------------------------
-# Outbound notification events (optional): the bus integrations subscribe to,
-# and permission for the publishing Lambdas to put events on it.
+# The event bus of the platform. The producers of notifications publish their
+# requests to it, and a rule hands them to the writer of the notification
+# store (notification-ingest.tf).
+#
+# Outbound notification events (optional) go to the same bus, where
+# integrations put their own rules: the publishing Lambdas get permission to
+# put events on it when they are enabled.
 # -----------------------------------------------------------------------------
 resource "aws_cloudwatch_event_bus" "notifications" {
-  count = var.notification_events_enabled ? 1 : 0
-  name  = local.notification_event_bus_name
+  name = local.event_bus_name
+}
+
+# The bus existed with notification_events_enabled only. A deployment that
+# applied it holds the bus under the counted address.
+moved {
+  from = aws_cloudwatch_event_bus.notifications[0]
+  to   = aws_cloudwatch_event_bus.notifications
 }
 
 resource "aws_iam_role_policy" "notification_events" {
@@ -4317,7 +4326,7 @@ resource "aws_iam_role_policy" "notification_events" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["events:PutEvents"]
-      Resource = aws_cloudwatch_event_bus.notifications[0].arn
+      Resource = aws_cloudwatch_event_bus.notifications.arn
     }]
   })
 }

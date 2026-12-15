@@ -2,9 +2,10 @@
 // notification settings table, and the values in force where nothing is
 // stored. It is a library and writes no log line. The Notification Settings
 // service serves it to the application (lambda/notification-settings), the
-// producers of notifications take the retention period from it
-// (lambda/discussions/notifications.js), and the deletion of a user removes
-// that person's item (lambda/shared/user-deletion.js).
+// writer of the notification store takes the retention period and the people
+// who have a type enabled from it (lambda/shared/notification-ingest.js), and
+// the deletion of a user removes that person's item
+// (lambda/shared/user-deletion.js).
 //
 // Two kinds of item, both with the sort key `settings`:
 //   platform        the retention period of the notification store, and the
@@ -14,9 +15,10 @@
 // A further level (a space) and further items of a person (their devices) get
 // partition and sort key values of their own.
 //
-// Settings decide on which channels a notification is delivered. They never
-// decide who receives one, and they keep no record out of the inbox: a
-// producer writes every record, whatever is stored here.
+// A type a person has switched off gives that person no notification at all:
+// no record in the inbox and nothing on a channel. A type that is enabled is
+// in the inbox, and on the channels the person chose. Settings never add a
+// recipient: who is to be notified is the decision of the producer.
 //
 // What is in force where nothing is stored:
 //   retention period  NOTIFICATION_RETENTION_DEFAULT_DAYS
@@ -33,10 +35,17 @@
 //   user settings          2 reads at the same time
 //   set user settings      1 read, 1 conditional write
 //   delivery channels      2 reads at the same time
+//   enabled recipients     1 batch read per 100 people
 //   retention period       none while the platform item read last is younger
 //                          than NOTIFICATION_PLATFORM_CACHE_MS, else 1 read
 //   delete user settings   1 delete
-import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  BatchGetCommand,
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
 import {
   NOTIFICATION_CHANNEL_STATES,
   notificationChannels,
@@ -66,8 +75,14 @@ export const NOTIFICATION_SETTINGS_VALIDATION_ERROR = 'NOTIFICATION_SETTINGS_VAL
 export const NOTIFICATION_SETTINGS_VERSION_CONFLICT = 'NOTIFICATION_SETTINGS_VERSION_CONFLICT';
 export const NOTIFICATION_SETTINGS_STORAGE_FAILURE = 'NOTIFICATION_SETTINGS_STORAGE_FAILURE';
 
+// The keys of one batch read, and the number of times a batch read asks again
+// for the keys the table did not answer.
+const BATCH_READ_KEYS = 100;
+const BATCH_READ_ATTEMPTS = 5;
+
 const SETTINGS_SORT_KEY = 'settings';
 const PLATFORM_KEY = Object.freeze({ pk: 'platform', sk: SETTINGS_SORT_KEY });
+const USER_KEY_PREFIX = 'user#';
 
 const { CONFIGURED, ERROR, NOT_CONFIGURED } = NOTIFICATION_CHANNEL_STATES;
 
@@ -112,7 +127,7 @@ const userKey = (userId) => {
   if (typeof userId !== 'string' || userId === '') {
     throw invalid('userId', missingOr(userId, 'invalid_type'));
   }
-  return { pk: `user#${userId}`, sk: SETTINGS_SORT_KEY };
+  return { pk: `${USER_KEY_PREFIX}${userId}`, sk: SETTINGS_SORT_KEY };
 };
 
 const onlyFields = (map, field, known) => {
@@ -372,6 +387,47 @@ export const createNotificationSettings = (options = {}) => {
     return type.enabled ? type.channels : [];
   };
 
+  // The stored items of these people that this code can read, by user ID.
+  const readUsers = async (userIds, operation) => {
+    const stored = new Map();
+    for (let start = 0; start < userIds.length; start += BATCH_READ_KEYS) {
+      let Keys = userIds.slice(start, start + BATCH_READ_KEYS).map(userKey);
+      for (let attempt = 0; Keys.length > 0; attempt += 1) {
+        if (attempt === BATCH_READ_ATTEMPTS) {
+          throw storageFailure(operation, new Error('The table did not answer every key'));
+        }
+        const { Responses, UnprocessedKeys } = await send(
+          new BatchGetCommand({
+            RequestItems: { [tableName]: { Keys, ConsistentRead: true } },
+          }),
+          operation,
+        );
+        for (const item of Responses?.[tableName] ?? []) {
+          if (item.recordVersion === NOTIFICATION_SETTINGS_RECORD_VERSION) {
+            stored.set(item.pk.slice(USER_KEY_PREFIX.length), item);
+          }
+        }
+        Keys = UnprocessedKeys?.[tableName]?.Keys ?? [];
+      }
+    }
+    return stored;
+  };
+
+  // The people of `userIds` who get a notification of this type: everybody
+  // who has not switched it off, in the order given. Nobody for a type that is
+  // not registered. The writer of the notification store asks this before it
+  // writes a record; the settings a person sees come from the same rule.
+  const enabledRecipients = async ({ userIds, eventType }) => {
+    const type = types.get(eventType);
+    if (!type) return [];
+    const people = [...new Set(userIds)];
+    const stored = await readUsers(people, 'enabledRecipients');
+    return people.filter((userId) => {
+      const enabled = stored.get(userId)?.types?.[eventType]?.enabled;
+      return typeof enabled === 'boolean' ? enabled : type.defaultEnabled;
+    });
+  };
+
   // Removes what is stored for the person, of any record version. Safe to
   // repeat.
   const deleteUserSettings = async (userId) => {
@@ -385,6 +441,7 @@ export const createNotificationSettings = (options = {}) => {
     getUserSettings,
     putUserSettings,
     getDeliveryChannels,
+    enabledRecipients,
     deleteUserSettings,
   };
 };

@@ -7,6 +7,7 @@ import {
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
+  BatchGetCommand,
   DeleteCommand,
   GetCommand,
   PutCommand,
@@ -46,6 +47,9 @@ const MAX_ITEM_BYTES = 350_000;
 // Accepted only at the API/migration boundary. Persisted access roles are owner, member, and viewer.
 export const normalizeMembershipRole = (role) => (role === 'admin' ? 'owner' : role);
 const validRole = (role) => ['owner', 'member', 'viewer'].includes(role);
+// A batch read takes 100 keys, and may leave some of them for the next call.
+const BATCH_READ_KEYS = 100;
+const BATCH_READ_ATTEMPTS = 5;
 const conflict = () =>
   Object.assign(new Error('Membership changed. Reload and try again.'), { statusCode: 409 });
 
@@ -92,6 +96,33 @@ export const createMembershipStore = ({
       }),
     );
     return validRole(result.Item?.membershipRole) ? result.Item : null;
+  };
+  // The people of `userIds` who are members of the space, in the order given:
+  // one read per 100 people. The writer of the notification store asks this
+  // before it writes a record (lambda/shared/notification-ingest.js).
+  const membersAmong = async (spaceId, userIds) => {
+    const people = [...new Set(userIds)];
+    const members = new Set();
+    for (let start = 0; start < people.length; start += BATCH_READ_KEYS) {
+      let Keys = people
+        .slice(start, start + BATCH_READ_KEYS)
+        .map((userId) => membershipKey(spaceId, userId));
+      for (let attempt = 0; Keys.length > 0; attempt += 1) {
+        if (attempt === BATCH_READ_ATTEMPTS) {
+          throw new Error('The access table did not answer every key');
+        }
+        const { Responses, UnprocessedKeys } = await ddb.send(
+          new BatchGetCommand({
+            RequestItems: { [accessTable]: { Keys, ConsistentRead: true } },
+          }),
+        );
+        for (const item of Responses?.[accessTable] ?? []) {
+          if (validRole(item.membershipRole)) members.add(item.userId);
+        }
+        Keys = UnprocessedKeys?.[accessTable]?.Keys ?? [];
+      }
+    }
+    return people.filter((userId) => members.has(userId));
   };
   const listMembers = (spaceId, token) =>
     query(
@@ -955,6 +986,7 @@ export const createMembershipStore = ({
   };
   return {
     get,
+    membersAmong,
     listMembers,
     listOwners,
     listUserSpaces,

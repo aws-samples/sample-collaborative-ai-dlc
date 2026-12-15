@@ -363,7 +363,7 @@ variable "discussion_locks_table_arn" {
 }
 
 variable "notification_store_table_name" {
-  description = "DynamoDB table name of the notification store: the discussions Lambda writes mention and reply records, the notifications Lambda serves each person their own, and the users Lambda deletes those of a removed member"
+  description = "DynamoDB table name of the notification store: the notification-ingest Lambda writes the records, the notifications Lambda serves each person their own, and the users Lambda deletes those of a removed member"
   type        = string
 }
 
@@ -373,7 +373,7 @@ variable "notification_store_table_arn" {
 }
 
 variable "notification_settings_table_name" {
-  description = "DynamoDB table name of the notification settings: the notification-settings Lambda serves them, the discussions Lambda reads the retention period, and the two user deletion paths remove the settings of a deleted person"
+  description = "DynamoDB table name of the notification settings: the notification-settings Lambda serves them, the notification-ingest Lambda reads the retention period and who switched a type off, and the two user deletion paths remove the settings of a deleted person"
   type        = string
 }
 
@@ -512,13 +512,13 @@ variable "gateway_grant_key_arn" {
 }
 
 variable "notification_events_enabled" {
-  description = "Create an EventBridge bus and publish notification events to it"
+  description = "Publish notification events to the event bus of the platform"
   type        = bool
   default     = false
 }
 
 variable "notification_event_bus_name" {
-  description = "Name of the notification event bus. Empty uses <project>-<environment>-events"
+  description = "Name of the event bus of the platform. Empty uses <project>-<environment>-events"
   type        = string
   default     = ""
 }
