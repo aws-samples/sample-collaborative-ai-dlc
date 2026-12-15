@@ -719,13 +719,15 @@ export const createNotificationSettings = (options = {}) => {
   // ─── A space ───
 
   const spaceView = (space, platform) => ({
-    types: spaceNotificationTypes.map((type) => ({
-      ...type,
-      enabled: space?.types?.[type.id]?.enabled === true,
+    types: spaceNotificationTypes.map(({ id, label, description }) => ({
+      id,
+      label,
+      description,
+      enabled: space?.types?.[id]?.enabled === true,
       // Retain selections while a provider is unavailable. Delivery checks
       // both the current provider state and the space destination below.
-      channels: Array.isArray(space?.types?.[type.id]?.channels)
-        ? space.types[type.id].channels.filter((id) => channels.get(id)?.spaceDestination)
+      channels: Array.isArray(space?.types?.[id]?.channels)
+        ? space.types[id].channels.filter((channel) => channels.get(channel)?.spaceDestination)
         : spaceChannels.filter(({ defaultSelected }) => defaultSelected).map(({ id }) => id),
     })),
     channels: spaceChannels

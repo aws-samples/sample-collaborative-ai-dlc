@@ -191,6 +191,11 @@ resource "aws_iam_role_policy" "users" {
       local.neptune_statement,
       {
         Effect   = "Allow"
+        Action   = ["events:PutEvents"]
+        Resource = aws_cloudwatch_event_bus.notifications.arn
+      },
+      {
+        Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:Query"]
         Resource = [var.blocks_table_arn, "${var.blocks_table_arn}/index/*", var.v2_executions_table_arn]
       },
@@ -1814,6 +1819,7 @@ locals {
     AUDIT_TABLE                   = var.audit_table_name
     NEPTUNE_ENDPOINT              = var.neptune_endpoint
     SOURCE_CONTROL_BINDINGS_TABLE = var.source_control_bindings_table_name
+    NOTIFICATION_REQUEST_BUS      = aws_cloudwatch_event_bus.notifications.name
     NOTIFICATION_STORE_TABLE      = var.notification_store_table_name
     ENVIRONMENT                   = var.environment
     CORS_ALLOWED_ORIGINS          = var.cors_allowed_origins

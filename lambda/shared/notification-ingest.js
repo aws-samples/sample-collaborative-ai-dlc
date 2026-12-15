@@ -45,7 +45,7 @@ import {
 import { NOTIFICATION_STORAGE, notificationTypes } from './notification-registry.js';
 import { createNotificationSettings } from './notification-settings.js';
 import { createNotificationStore } from './notification-store.js';
-import { notificationValidationError } from './notification-store-record.js';
+import { notificationValidationError, spaceRecipientKey } from './notification-store-record.js';
 import { membershipStore } from './space-membership.js';
 
 export const NOTIFICATION_INGEST_FAILURE = 'NOTIFICATION_INGEST_FAILURE';
@@ -135,7 +135,20 @@ export const createNotificationIngest = (options = {}) => {
   // membership store when the members cannot be read, and a
   // NotificationIngestError when a record was not written.
   const ingest = async (message, { publishedAt } = {}) => {
-    const { action, content, recipients } = parseNotificationMessage(message);
+    const { action, content, recipients, audience } = parseNotificationMessage(message);
+    if (audience === 'space') {
+      const destinations = await settings.getSpaceDeliveryDestinations({
+        spaceId: content.projectId,
+        eventType: content.eventType,
+      });
+      if (destinations.length === 0) return { recipients: 1, written: 0 };
+      const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
+      await store.createNotification({
+        ...(fresh ? content : withoutExcerpt(content)),
+        recipientKey: spaceRecipientKey(content.projectId),
+      });
+      return { recipients: 1, written: 1 };
+    }
     const type = types.get(content.eventType);
     if (!type) throw notificationValidationError('eventType', 'unknown_type');
 

@@ -8,6 +8,8 @@
 // (lambda/shared/notification-ingest.js).
 //
 // A request:
+//   audience       optional "space" for one shared record of projectId, with
+//                  a space notification type and no personal recipients.
 //   eventType      a registered notification type
 //                  (lambda/shared/notification-registry.js)
 //   sourceEventId  the event the notification is about
@@ -29,11 +31,12 @@
 // A message is a request for at most NOTIFICATION_MESSAGE_MAX_RECIPIENTS
 // people, with the version of this contract. A request for more people is
 // several messages.
-import { NOTIFICATION_STORAGE } from './notification-registry.js';
+import { NOTIFICATION_STORAGE, spaceNotificationTypeRegistry } from './notification-registry.js';
 import {
   isMap,
   notificationValidationError,
   personalRecipientKey,
+  spaceRecipientKey,
   validateCreateRequest,
   validateDisplayReplacement,
   validateLatestRequest,
@@ -99,7 +102,9 @@ const checkDisplayReplacement = (replacement, storage) => {
 // store does not accept. A request for nobody gives no message.
 export const buildNotificationMessages = (request, { types }) => {
   if (!isMap(request)) throw notificationValidationError('request', 'invalid_type');
-  const { recipients, action, ...content } = request;
+  const { recipients, action, audience, ...content } = request;
+  if (audience !== undefined && audience !== 'space')
+    throw notificationValidationError('audience', 'not_allowed');
   const replacement = action === NOTIFICATION_REPLACE_DISPLAY;
   if (action !== undefined && action !== null && !replacement) {
     throw notificationValidationError('action', 'unknown_action');
@@ -108,8 +113,16 @@ export const buildNotificationMessages = (request, { types }) => {
   if (Object.keys(content).some((field) => !fields.includes(field))) {
     throw notificationValidationError('request', 'unknown_field');
   }
-  const type = types.get(content.eventType);
+  const type = (audience === 'space' ? spaceNotificationTypeRegistry : types).get(
+    content.eventType,
+  );
   if (!type) throw notificationValidationError('eventType', 'unknown_type');
+  if (audience === 'space') {
+    if (action !== undefined || recipients !== undefined)
+      throw notificationValidationError('request', 'unknown_field');
+    validateCreateRequest({ ...content, recipientKey: spaceRecipientKey(content.projectId) });
+    return [{ version: NOTIFICATION_MESSAGE_VERSION, audience, ...content }];
+  }
   if (!Array.isArray(recipients)) {
     throw notificationValidationError(
       'recipients',
@@ -150,9 +163,17 @@ export const buildNotificationMessages = (request, { types }) => {
 // written.
 export const parseNotificationMessage = (message) => {
   if (!isMap(message)) throw notificationValidationError('message', 'invalid_type');
-  const { version, action, recipients, ...content } = message;
+  const { version, action, recipients, audience, ...content } = message;
   if (version !== NOTIFICATION_MESSAGE_VERSION) {
     throw notificationValidationError('version', 'unknown_version');
+  }
+  if (audience !== undefined) {
+    // Space requests name exactly one space and cannot create personal records.
+    buildNotificationMessages(
+      { audience, action, recipients, ...content },
+      { types: spaceNotificationTypeRegistry },
+    );
+    return { audience, content, recipients: [] };
   }
   if (action !== undefined && action !== NOTIFICATION_REPLACE_DISPLAY) {
     throw notificationValidationError('action', 'unknown_action');

@@ -233,7 +233,12 @@ run "discussion_notification_requests_and_recovery" {
 run "removed_member_notification_records" {
   command = plan
   module { source = "./modules/api/lambda" }
-  plan_options { target = [aws_iam_role_policy.users] }
+  override_resource {
+    target          = aws_cloudwatch_event_bus.notifications
+    override_during = plan
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:event-bus/test-test-events" }
+  }
+  plan_options { target = [aws_iam_role_policy.users, module.users_lambda] }
   assert {
     condition = join(",", sort(flatten([
       for statement in jsondecode(aws_iam_role_policy.users.policy).Statement : statement.Action
@@ -249,6 +254,16 @@ run "removed_member_notification_records" {
       ])
     ])
     error_message = "The users function must not reach the indexes or the stream of the notification store."
+  }
+  assert {
+    condition = (
+      join(",", flatten([
+        for statement in jsondecode(aws_iam_role_policy.users.policy).Statement : statement.Action
+        if contains(flatten([statement.Resource]), aws_cloudwatch_event_bus.notifications.arn)
+      ])) == "events:PutEvents" &&
+      local.users_environment.NOTIFICATION_REQUEST_BUS == aws_cloudwatch_event_bus.notifications.name
+    )
+    error_message = "The users function must publish new-member notifications on the internal bus, even when outbound events are disabled."
   }
 }
 
@@ -545,9 +560,19 @@ run "gate_notices_reach_the_intents_function" {
   }
 }
 
-run "notification_delivery_reads_the_stream_and_sends_in_app_and_as_browser_push" {
+run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
   command = plan
   module { source = "./modules/api/lambda" }
+  override_resource {
+    target          = aws_secretsmanager_secret.slack_app
+    override_during = plan
+    values          = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-app-test" }
+  }
+  override_resource {
+    target          = aws_secretsmanager_secret.slack_tokens
+    override_during = plan
+    values          = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test" }
+  }
   variables {
     connections_table_arn   = "arn:aws:dynamodb:us-east-1:123456789012:table/connections"
     websocket_execution_arn = "arn:aws:execute-api:us-east-1:123456789012:ws123"
@@ -576,8 +601,8 @@ run "notification_delivery_reads_the_stream_and_sends_in_app_and_as_browser_push
     condition = join(",", flatten([
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
       if contains(flatten([statement.Resource]), var.notification_store_table_arn)
-    ])) == "dynamodb:GetItem"
-    error_message = "The delivery function reads a notification record before it sends it and must not change, delete or list one."
+    ])) == "dynamodb:GetItem,dynamodb:UpdateItem"
+    error_message = "The delivery function reads a notification and reserves its Slack attempt, without delete or list access."
   }
   assert {
     condition = join(",", flatten([
@@ -590,9 +615,30 @@ run "notification_delivery_reads_the_stream_and_sends_in_app_and_as_browser_push
     condition = [
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement :
       { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) }
-      if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && can(statement.Condition)
+      if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && can(statement.Condition["ForAllValues:StringLike"])
     ] == [{ actions = "dynamodb:Query,dynamodb:DeleteItem", partitions = "user#*" }]
     error_message = "Browser push lists the devices of a recipient and removes one that is gone, in the partition of a person only: the item of the platform stays out of reach."
+  }
+  assert {
+    condition = [
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement :
+      { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) }
+      if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && can(statement.Condition["ForAllValues:StringEquals"])
+    ] == [{ actions = "dynamodb:UpdateItem", partitions = "platform" }]
+    error_message = "Slack may update its platform connection during token refresh, but must not write personal or space settings."
+  }
+  assert {
+    condition = (
+      join(",", sort(flatten([
+        for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+        if contains(flatten([statement.Resource]), aws_secretsmanager_secret.slack_app.arn)
+      ]))) == "secretsmanager:GetSecretValue" &&
+      join(",", sort(flatten([
+        for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+        if contains(flatten([statement.Resource]), aws_secretsmanager_secret.slack_tokens.arn)
+      ]))) == "secretsmanager:GetSecretValue,secretsmanager:PutSecretValue"
+    )
+    error_message = "Slack delivery may read app credentials and rotate the bot token, but must not change app credentials."
   }
   assert {
     condition = join(",", flatten([
@@ -613,6 +659,9 @@ run "notification_delivery_reads_the_stream_and_sends_in_app_and_as_browser_push
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : alltrue([
         for resource in flatten([statement.Resource]) : contains([
           "${var.notification_store_table_arn}/stream/*",
+          var.access_table_arn,
+          aws_secretsmanager_secret.slack_app.arn,
+          aws_secretsmanager_secret.slack_tokens.arn,
           var.notification_store_table_arn,
           var.notification_settings_table_arn,
           local.notification_vapid_private_key_arn,
@@ -652,6 +701,10 @@ run "notification_delivery_reads_the_stream_and_sends_in_app_and_as_browser_push
     condition = (
       local.notification_delivery_environment.NOTIFICATION_STORE_TABLE == var.notification_store_table_name &&
       local.notification_delivery_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name &&
+      local.notification_delivery_environment.SLACK_APP_SECRET_ARN == aws_secretsmanager_secret.slack_app.arn &&
+      local.notification_delivery_environment.SLACK_TOKEN_SECRET_ARN == aws_secretsmanager_secret.slack_tokens.arn &&
+      local.notification_delivery_environment.PLATFORM_URL == var.application_url &&
+      local.notification_delivery_environment.ACCESS_TABLE == var.access_table_name &&
       local.notification_delivery_environment.CONNECTIONS_TABLE == var.connections_table_name &&
       local.notification_delivery_environment.WEBSOCKET_ENDPOINT == var.websocket_api_endpoint_https &&
       local.notification_delivery_environment.NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER == "/test/test/notifications/web-push/vapid-private-key"

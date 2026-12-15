@@ -17,7 +17,7 @@
 // (a redacted message) is not in what is sent. A record that is handled again
 // after a failure is read again as well.
 //
-// Two channels are delivered today:
+// Three channels are delivered today:
 //   in-app    the notification is sent to the personal channel of the person
 //             on the WebSocket of the platform (lambda/shared/ws-fanout.js).
 //             The open applications of that person show it. A person who has
@@ -26,6 +26,10 @@
 //   web-push  the notification is sent as a Web Push message to every device
 //             the person registered (web-push.js). The browser shows it, also
 //             while the application is closed.
+//
+//   slack     a summary and link to a verified personal account or the space's
+//             configured Slack channel (slack.js). Space records use only
+//             their space settings, independently of personal recipients.
 //
 // A batch of the stream is answered record by record: a record that failed is
 // handled again, a limited number of times, on all of its channels. The
@@ -37,6 +41,7 @@
 // No log line holds the text of a notification, an excerpt or a name.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SSMClient } from '@aws-sdk/client-ssm';
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { notificationEntryOf } from '../shared/notification-entry.js';
@@ -48,10 +53,16 @@ import {
   isExpired,
   toNotificationRecord,
   userIdOfPersonalKey,
+  spaceIdOfRecipientKey,
 } from '../shared/notification-store-record.js';
 import { createVapidPrivateKeyStore } from '../shared/notification-vapid.js';
 import { sendToPersonalChannel } from '../shared/ws-fanout.js';
 import { createWebPushSender } from './web-push.js';
+import { createSlackSender } from './slack.js';
+import { createSlackAttempts } from './slack-attempts.js';
+import { createSlackStore } from '../shared/slack/store.js';
+import { createSlackClient } from '../shared/slack/client.js';
+import { membershipStore } from '../shared/space-membership.js';
 
 const logger = new Logger({ persistentKeys: { component: 'notification-delivery' } });
 
@@ -71,6 +82,7 @@ const channelSenders = {
       notification: notificationEntryOf(record),
     }),
   [WEB_PUSH_CHANNEL]: (notification) => sendWebPush(notification),
+  slack: (notification) => sendSlack(notification),
 };
 
 // The notification settings, the notification store and the sender of browser
@@ -81,6 +93,8 @@ const ddb = () => (sharedDdb ??= DynamoDBDocumentClient.from(new DynamoDBClient(
 let sharedSettings;
 const settings = () => (sharedSettings ??= createNotificationSettings({ ddb: ddb() }));
 const defaultChannelsOf = (recipient) => settings().getDeliveryChannels(recipient);
+const defaultSpaceChannelsOf = async (recipient) =>
+  (await settings().getSpaceDeliveryDestinations(recipient)).map(({ channel }) => channel);
 let sharedStore;
 const defaultStoredOf = (key) => {
   sharedStore ??= createNotificationStore({ ddb: ddb() });
@@ -95,6 +109,27 @@ const sendWebPush = (notification) => {
     logger,
   });
   return sharedWebPush(notification);
+};
+let sharedSlack;
+const sendSlack = (notification) => {
+  sharedSlack ??= createSlackSender({
+    ddb: ddb(),
+    settingsTableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+    settings: settings(),
+    memberships: membershipStore,
+    store: createSlackStore({
+      ddb: ddb(),
+      secrets: new SecretsManagerClient({}),
+      tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+      appSecretId: process.env.SLACK_APP_SECRET_ARN,
+      tokenSecretId: process.env.SLACK_TOKEN_SECRET_ARN,
+    }),
+    client: createSlackClient(),
+    attempts: createSlackAttempts({ ddb: ddb(), tableName: process.env.NOTIFICATION_STORE_TABLE }),
+    platformUrl: process.env.PLATFORM_URL,
+    logger,
+  });
+  return sharedSlack(notification);
 };
 
 // The value of an attribute of a stream image. A record of the notification
@@ -157,10 +192,12 @@ const failureFields = (error) => ({
 // record as it is stored now, or `null` when there is none; by default the
 // notification store on the table the environment names. `senders` holds how
 // each channel is delivered. The returned function answers one batch of the
-// stream with the records that failed.
+// stream with the records that failed. `spaceChannelsOf` resolves shared
+// destinations through the space settings.
 export const createNotificationDeliveryHandler =
   ({
     channelsOf = defaultChannelsOf,
+    spaceChannelsOf = defaultSpaceChannelsOf,
     storedOf = defaultStoredOf,
     senders = channelSenders,
     logger: log,
@@ -173,10 +210,14 @@ export const createNotificationDeliveryHandler =
     const deliver = async (streamRecord) => {
       const written = newNotificationOf(streamRecord);
       if (!written || isExpired(written, clock())) return;
-      // Only a person has channels. Another kind of recipient has none yet.
       const userId = userIdOfPersonalKey(written.recipientKey);
-      if (!userId) return;
-      const channels = await channelsOf({ userId, eventType: written.eventType });
+      const spaceId = spaceIdOfRecipientKey(written.recipientKey);
+      if (!userId && (!spaceId || spaceId !== written.projectId)) return;
+      const recipient = userId ? { userId } : { spaceId };
+      const channels = await (userId ? channelsOf : spaceChannelsOf)({
+        ...recipient,
+        eventType: written.eventType,
+      });
       if (!channels.some((channel) => senders[channel])) return;
       // Read last, so that what is sent is what the store holds at that time.
       const record = await storedOf(written);
@@ -184,7 +225,7 @@ export const createNotificationDeliveryHandler =
       // Every channel is given its turn: one that fails does not cut another
       // short. The record then counts as failed.
       const sent = await Promise.allSettled(
-        channels.map(async (channel) => senders[channel]?.({ userId, record })),
+        channels.map(async (channel) => senders[channel]?.({ ...recipient, record })),
       );
       const failed = sent.find(({ status }) => status === 'rejected');
       if (failed) throw failed.reason;

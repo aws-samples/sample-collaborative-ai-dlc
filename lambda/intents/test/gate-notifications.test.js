@@ -49,8 +49,10 @@ const worldOf = ({ gate = QUESTION, meta = META, people = ['u-owner', 'u-member'
     getExecution: vi.fn(async () => meta),
   };
   const notifications = createGateNotifications({ store, whoMayActOnGate, publish });
-  const requests = () => publish.mock.calls.flatMap(([published]) => published);
-  return { ...notifications, publish, whoMayActOnGate, store, requests };
+  const allRequests = () => publish.mock.calls.flatMap(([published]) => published);
+  const requests = () => allRequests().filter(({ audience }) => audience !== 'space');
+  const spaceRequests = () => allRequests().filter(({ audience }) => audience === 'space');
+  return { ...notifications, publish, whoMayActOnGate, store, requests, spaceRequests };
 };
 
 describe('the notification request of a pending gate', () => {
@@ -72,6 +74,14 @@ describe('the notification request of a pending gate', () => {
         },
         recipients: ['u-owner', 'u-member'],
       },
+    ]);
+    expect(world.spaceRequests()).toEqual([
+      expect.objectContaining({
+        audience: 'space',
+        eventType: 'question.pending',
+        projectId: 'p1',
+        sourceEventId: 'gate:i1:q-1',
+      }),
     ]);
     // The gate and the intent as they are stored at that moment, and the rule
     // of the answer route for a decision.
@@ -99,6 +109,7 @@ describe('the notification request of a pending gate', () => {
     await world.notify(IDS);
 
     expect(world.requests().map(({ eventType }) => eventType)).toEqual(['gate.approval']);
+    expect(world.spaceRequests()[0].eventType).toBe('gate.pending');
   });
 
   it('shows the prompt of a gate the engine raised', async () => {
@@ -204,11 +215,19 @@ describe('the notification request of a pending gate', () => {
     expect(world.whoMayActOnGate).not.toHaveBeenCalled();
   });
 
-  it('asks for nothing when nobody may act on the gate', async () => {
+  it('still notifies the space when nobody may act on the gate', async () => {
     const world = worldOf({ people: [] });
 
     expect(await world.notify(IDS)).toEqual({ recipients: 0 });
-    expect(world.publish).not.toHaveBeenCalled();
+    expect(world.spaceRequests()).toEqual([
+      expect.objectContaining({
+        audience: 'space',
+        eventType: 'question.pending',
+        projectId: 'p1',
+        sourceEventId: 'gate:i1:q-1',
+        target: { humanTaskId: 'q-1' },
+      }),
+    ]);
   });
 });
 
