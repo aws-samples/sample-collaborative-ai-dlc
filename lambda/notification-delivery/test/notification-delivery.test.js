@@ -355,6 +355,20 @@ describe('a notification that changed before it is sent', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it('is not sent when it was read in the meantime', async () => {
+    connect('ada-tab', `user:${ADA}`);
+    const { handle } = setup({ channelsOf: settingsDownOnce() });
+    const item = mentionItem(ADA);
+    const delayed = streamRecord('INSERT', item);
+    expect(await handle({ Records: [delayed] })).toEqual(failureOf(delayed));
+
+    store({ ...item, readAt: NOW });
+    const answer = await handle({ Records: [delayed] });
+
+    expect(answer).toEqual({ batchItemFailures: [] });
+    expect(apiMock.commandCalls(PostToConnectionCommand)).toHaveLength(0);
+  });
+
   it('is not sent when a newer reply has replaced it: that reply is sent, once', async () => {
     connect('ada-tab', `user:${ADA}`);
     const { handle } = setup();
