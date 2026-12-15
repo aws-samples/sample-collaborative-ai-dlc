@@ -77,7 +77,7 @@ if [[ -n "${AIDLC_BRANDING_DIR:-}" ]]; then
 fi
 
 echo "Building frontend..."
-npm ci --ignore-scripts
+npm ci --ignore-scripts --no-fund
 # Vite lists every built file at its default level; warnings and errors stay.
 npm run build -- --logLevel warn
 

@@ -117,7 +117,7 @@ fi
 # which needs the root dependencies, as in deploy-terraform.sh.
 if [[ "${AIDLC_SKIP_NPM_CI:-0}" != "1" ]]; then
     echo "Installing root npm dependencies..."
-    (cd "$SCRIPT_DIR/.." && npm ci --ignore-scripts)
+    (cd "$SCRIPT_DIR/.." && npm ci --ignore-scripts --no-fund)
 fi
 
 # The copy is the only undo of a destroy, so it is kept whatever the state

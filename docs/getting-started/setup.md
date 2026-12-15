@@ -77,7 +77,7 @@ Follow the installer's prompts. When it asks for your administrator password, ty
 
 When installation finishes, open the **Application URL**, the first line of the summary printed in the terminal. Sign in with the administrator email and password you supplied.
 
-The summary lists only what you need after an installation: the URL, the release, the authentication settings, the SSO endpoints to register with your identity provider and, when the deployment has NAT gateways, the NAT addresses to allowlist. To see every Terraform output, run the `terraform -chdir=<folder>/terraform output` command printed after the infrastructure step. `bash /tmp/aidlc-install.sh status` prints these values again, with the release folder on its `Checkout:` line.
+The summary lists only what you need after an installation: the URL, the release, the authentication settings, the SSO endpoints to register with your identity provider and, when the deployment has NAT gateways, the NAT addresses to allowlist. `bash /tmp/aidlc-install.sh status` prints these values again, with the release folder on its `Checkout:` line. To see every Terraform output, run `terraform -chdir=<folder>/terraform output`, where `<folder>` is that `Checkout:` line.
 
 You can now [add users](#users-and-access) and [connect your Git and issue-tracking providers](#configure-provider-oauth-apps). The web application is already deployed; [frontend setup](#set-up-the-frontend) covers branding and local development.
 
@@ -782,7 +782,7 @@ bash /tmp/aidlc-install.sh update
 
 The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources. After the apply, it [checks that AWS runs the code it built](#check-the-deployed-code).
 
-Once the checkout shows that the update runs, it lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt.
+Once the checkout shows that the update runs, it lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt, and the time of each one. When the deployment has an OS package epoch, the summary also shows it (`OS packages: last refreshed 2026-W49`), with the refresh command when the epoch is older than the current week. Terraform's list of outputs is not printed and the summary does not point to it: run the installer's `status` command to see the summary values again.
 
 If that release is already installed, it prints `Already on AI-DLC v<version>.` and stops. To apply configuration changes without waiting for a new release, follow [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
@@ -923,7 +923,8 @@ so later deployments, including a direct `terraform plan`, keep that value. A
 new value gives both images a new tag and reruns only their last layer, which
 upgrades the OS packages; the tool and dependency layers stay cached. A plain
 `update` never changes the value. Every deployment prints
-`OS package epoch: <value> (<source>)` and notes when the value is older than
+`OS package epoch: <value> (<source>)`, where the source is the name of the
+`.tfvars` file, `--var`, `TF_VAR_os_packages_epoch` or `default`, and notes when the value is older than
 the current week.
 
 A second refresh in the same week writes the same value and rebuilds nothing.

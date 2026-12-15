@@ -200,7 +200,8 @@ else if (command === 'plan') {
     join(directory, 'bin/npm'),
     `#!/bin/bash
 set -eu
-if [[ "$*" == 'ci --ignore-scripts' ]]; then
+# --no-fund: the deployment output has no funding appeal.
+if [[ "$*" == 'ci --ignore-scripts --no-fund' ]]; then
   [[ "$PWD" == */frontend ]] && echo frontend-ci >> "$EVENTS" || echo root-ci >> "$EVENTS"
 elif [[ "$PWD" == */frontend && "$*" == 'run build -- --logLevel warn' ]]; then
   [[ -f .env ]]
@@ -331,14 +332,10 @@ test('a managed install reads the outputs once per script', (t) => {
   );
 });
 
+const outputsHint = /^Terraform outputs are not printed; list them with: /m;
 const assertOutputListHidden = (result) => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Apply complete!/);
-  // The filter resets the colour Terraform leaves open before the hint.
-  assert.match(
-    result.stdout.replaceAll('\u001b[0m', ''),
-    /^Terraform outputs are not printed; list them with: /m,
-  );
   assert.doesNotMatch(result.stdout, /marker_arn|000000000000/);
   // The plan keeps its plan line and drops the refresh line with its ID.
   assert.match(result.stdout, /^Refreshed 1 resources and read 0 data sources\.$/m);
@@ -427,7 +424,10 @@ test('the deployment runs Terraform in automation mode even when the caller does
 });
 
 test('the workflow prints the apply without its output list', (t) => {
-  assertOutputListHidden(deploy(deploymentFixture(t)));
+  const result = deploy(deploymentFixture(t));
+  assertOutputListHidden(result);
+  // The filter resets the colour Terraform leaves open before the hint.
+  assert.match(result.stdout.replaceAll('\u001b[0m', ''), outputsHint);
 });
 
 test('the workflow runs Terraform without the setup-terraform wrapper', () => {
@@ -469,8 +469,12 @@ test('outside GitHub Actions the deployment scripts mask nothing', (t) => {
   assert.doesNotMatch(result.stdout, /::add-mask::/);
 });
 
-test('a managed install prints the apply without its output list', (t) => {
-  assertOutputListHidden(deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1' }));
+test('a managed install prints the apply without its output list or the hint to list it', (t) => {
+  // The installer has its own summary and the status command, and the
+  // checkout path in the hint changes with every update.
+  const result = deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1' });
+  assertOutputListHidden(result);
+  assert.doesNotMatch(result.stdout.replaceAll('\u001b[0m', ''), outputsHint);
 });
 
 test('the frontend deployment prints the CloudFront invalidation as one line', (t) => {
@@ -526,10 +530,9 @@ test('a tfvars epoch takes precedence over TF_VAR and notes an older week', (t) 
     FAKE_EPOCH_OUTPUT: '2026-W40',
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.ok(
-    result.stdout.includes(`OS package epoch: 2026-W40 (${tfvarsPath(fixture)})`),
-    result.stdout,
-  );
+  // The file name only: the full path is long and names the home folder.
+  assert.match(result.stdout, /^OS package epoch: 2026-W40 \(prod\.tfvars\)$/m);
+  assert.ok(!result.stdout.includes(tfvarsPath(fixture)), result.stdout);
   assert.match(result.stderr, /last refreshed in 2026-W40\..*--var os_packages_epoch=2026-W48/);
   assert.match(result.stdout, /OS packages: +refreshed for epoch 2026-W40/);
 });
