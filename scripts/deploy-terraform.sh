@@ -416,7 +416,7 @@ if [[ -z "${AVAILABLE_ENVS// }" ]]; then
     AVAILABLE_ENVS="dev prod"
 fi
 
-if ! echo " $AVAILABLE_ENVS " | grep -q " $ENVIRONMENT "; then
+if ! grep -q " $ENVIRONMENT " <<<" $AVAILABLE_ENVS "; then
     echo "$USAGE"
     echo "Available environments: $AVAILABLE_ENVS"
     exit 1
