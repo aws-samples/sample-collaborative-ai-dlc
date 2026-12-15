@@ -161,6 +161,23 @@ inspect_plan() {
 source "$SCRIPT_DIR/lib/terraform-outputs.sh"
 # shellcheck source=lib/terraform-filters.sh
 source "$SCRIPT_DIR/lib/terraform-filters.sh"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
+
+# Run on its own, the script numbers the phases of --phase in their headers.
+# Under the installer (AIDLC_MANAGED_INSTALL=1), which numbers its own phases,
+# it prints none.
+case "$PHASE" in
+    plan) DEPLOY_PHASES=(Prepare Plan) ;;
+    apply) DEPLOY_PHASES=(Apply "After apply") ;;
+    *) DEPLOY_PHASES=(Prepare Plan Apply "After apply") ;;
+esac
+DEPLOY_PHASE_INDEX=0
+deploy_phase() {
+    [[ "${AIDLC_MANAGED_INSTALL:-0}" != 1 ]] || return 0
+    DEPLOY_PHASE_INDEX=$((DEPLOY_PHASE_INDEX + 1))
+    ui_phase "$DEPLOY_PHASE_INDEX" "${#DEPLOY_PHASES[@]}" "$1"
+}
 
 # In GitHub Actions, masks the values of the deployed state before the plan or
 # the apply can print them (resource IDs, changed outputs). The values this
@@ -413,17 +430,18 @@ if [[ -n "$AUTH_MODE_OVERRIDE" ]]; then
     fi
 fi
 
-echo "Deploying environment: $ENVIRONMENT ($PHASE)"
-
 # Keep the token alive through apply (and refresh it for a separately saved plan).
 # The shared workflow also wraps older release scripts that predate this guard.
 if [[ "$PHASE" != "plan" && "${AIDLC_PUBLIC_ECR_AUTH_WRAPPED:-0}" != "1" ]]; then
     exec node "$SCRIPT_DIR/with-public-ecr-auth.mjs" "$SCRIPT_DIR/.." -- \
         bash "$SCRIPT_DIR/deploy-terraform.sh" ${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"}
 fi
+# After the exec above, so the wrapped run prints it once.
+echo "Deploying environment: $ENVIRONMENT ($PHASE)"
 require_aws_cli_for_deploy_verify
 
 if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
+    deploy_phase Prepare
     configure_docker_build_args
 
     if [[ "${AIDLC_SKIP_NPM_CI:-0}" != "1" ]]; then
@@ -450,6 +468,7 @@ if [[ "$PHASE" == "plan" || "$PHASE" == "all" ]]; then
         tf_summarize_init
     mask_deployed_outputs_in_ci
 
+    deploy_phase Plan
     mkdir -p "$(dirname "$PLAN_FILE")"
     echo "Planning deployment..."
     report_os_packages_epoch
@@ -473,6 +492,7 @@ if [[ ! -f "$PLAN_FILE" ]]; then
 fi
 
 cd "$TF_DIR"
+deploy_phase Apply
 if [[ "$PHASE" == "apply" ]]; then
     mask_deployed_outputs_in_ci
     inspect_plan "$PLAN_FILE"
@@ -485,6 +505,7 @@ terraform apply "$PLAN_FILE" | tf_hide_apply_outputs
 printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
 tf_outputs_load -chdir="$TF_DIR"
 printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
+deploy_phase "After apply"
 verify_deployed_code
 
 # All selection, execution and invocation writers are deployed before this

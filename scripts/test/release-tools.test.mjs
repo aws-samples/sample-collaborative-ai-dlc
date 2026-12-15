@@ -47,8 +47,8 @@ const run = (file, args, options = {}) =>
   });
 
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
-const terraformOutputsLib = join(root, 'scripts/lib/terraform-outputs.sh');
-const terraformFiltersLib = join(root, 'scripts/lib/terraform-filters.sh');
+// The shell libraries the deployment scripts source.
+const scriptsLib = join(root, 'scripts/lib');
 
 // The case arm of a fake terraform that answers every `terraform output`
 // form as Terraform does: `-json` alone prints all outputs, each value under
@@ -538,6 +538,22 @@ test('deployment scripts enforce locked dependencies without install hooks', () 
   assert.match(frontendDeployment, /npm ci --ignore-scripts/);
 });
 
+test('the installer keeps the same copy of every scripts/lib/ui.sh function', () => {
+  // install.sh runs downloaded on its own and cannot source the library.
+  const library = readFileSync(join(scriptsLib, 'ui.sh'), 'utf8');
+  const installScript = readFileSync(installer, 'utf8');
+  const definition = (text, name) => {
+    const start = text.indexOf(`\n${name}() {\n`);
+    return start < 0 ? `${name} is missing` : text.slice(start, text.indexOf('\n}\n', start) + 3);
+  };
+  const names = [...library.matchAll(/^(\w+)\(\) \{$/gm)].map((match) => match[1]);
+  assert.ok(names.includes('ui_phase'));
+  assert.deepEqual(
+    names.map((name) => definition(installScript, name)),
+    names.map((name) => definition(library, name)),
+  );
+});
+
 // Runs destroy.sh from a copy of the scripts with a fake Terraform that
 // records the init arguments and fails the next command, so the run stops
 // right after init. Returns the init arguments.
@@ -743,8 +759,7 @@ test('frontend env generation requires a domain and uses application_url', () =>
   mkdirSync(join(fixture, 'frontend'), { recursive: true });
   mkdirSync(join(config, 'environments'), { recursive: true });
   cpSync(generateEnv, script);
-  cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
-  cpSync(terraformFiltersLib, join(fixture, 'scripts/lib/terraform-filters.sh'));
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(config, 'environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -805,8 +820,7 @@ test('frontend env generation stops as before when Terraform cannot read the sta
     mkdirSync(join(fixture, path), { recursive: true });
   }
   cpSync(generateEnv, join(fixture, 'scripts/generate-env.sh'));
-  cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
-  cpSync(terraformFiltersLib, join(fixture, 'scripts/lib/terraform-filters.sh'));
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(fixture, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -833,8 +847,7 @@ test('frontend deployment refuses outputs from another environment before upload
     mkdirSync(join(fixture, path), { recursive: true });
   }
   cpSync(deployFrontend, join(fixture, 'scripts/deploy-frontend.sh'));
-  cpSync(terraformOutputsLib, join(fixture, 'scripts/lib/terraform-outputs.sh'));
-  cpSync(terraformFiltersLib, join(fixture, 'scripts/lib/terraform-filters.sh'));
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(fixture, 'scripts/generate-env.sh'), '#!/usr/bin/env bash\nexit 0\n', {
     mode: 0o755,
   });
@@ -1944,8 +1957,7 @@ test('frontend environment generation preserves enterprise provider labels', () 
   mkdirSync(join(dir, 'frontend'));
   cpSync(generateEnv, join(scripts, 'generate-env.sh'));
   mkdirSync(join(scripts, 'lib'));
-  cpSync(terraformOutputsLib, join(scripts, 'lib/terraform-outputs.sh'));
-  cpSync(terraformFiltersLib, join(scripts, 'lib/terraform-filters.sh'));
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   writeFileSync(join(config, 'summary.tfvars'), 'environment = "summary"\n');
   writeFileSync(
     join(bin, 'terraform'),
@@ -2292,8 +2304,7 @@ test('standalone destroy initializes its backend before loading production from 
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
   cpSync(destroyTerraform, fixtureDestroy);
-  cpSync(terraformOutputsLib, join(scripts, 'lib/terraform-outputs.sh'));
-  cpSync(terraformFiltersLib, join(scripts, 'lib/terraform-filters.sh'));
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   cpSync(join(root, 'terraform/variables.tf'), join(terraformDir, 'variables.tf'));
   writeFileSync(join(terraformDir, 'backend.tf'), 'terraform {\n  backend "local" {}\n}\n');
   writeFileSync(join(terraformDir, 'production.auto.tfvars'), 'environment = "prod"\n');
@@ -2347,8 +2358,7 @@ test('standalone destroy normalizes command-specific Terraform variable inputs',
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
   cpSync(destroyTerraform, fixtureDestroy);
-  cpSync(terraformOutputsLib, join(scripts, 'lib/terraform-outputs.sh'));
-  cpSync(terraformFiltersLib, join(scripts, 'lib/terraform-filters.sh'));
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   cpSync(inspector, join(scripts, 'inspect-terraform-plan.mjs'));
   writeFileSync(
     fixtureDestroy,
@@ -3455,7 +3465,14 @@ test('installer creates permanent administrators with v1 and v2 roles', () => {
   assert.match(update.stdout, /Application URL:\s+https:\/\/example\.invalid/);
   assert.deepEqual(
     update.stdout.match(/^Phase .+ took \d+m\d{2}s\.$/gm)?.map((line) => line.split(' took')[0]),
-    ['Phase checkout', 'Phase state backup', 'Phase plan', 'Phase apply', 'Phase frontend'],
+    [
+      'Phase checkout',
+      'Phase state backup',
+      'Phase plan',
+      'Phase apply',
+      'Phase administrator',
+      'Phase frontend',
+    ],
   );
   upgradeAws = readFileSync(upgradeEnv.AIDLC_AWS_LOG, 'utf8');
   assert.match(
@@ -3867,6 +3884,17 @@ test('installer supports SSO-only and can create a local admin when reconfigured
   assert.match(status.stdout, /SSO:\s+Corporate identity/);
   assert.match(status.stdout, /OIDC callback:\s+https:\/\/broker\.example\.invalid/);
 
+  // Without local users the update has no administrator phase.
+  const reapplied = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], {
+    env,
+  });
+  assert.equal(reapplied.status, 0, reapplied.stderr);
+  assert.match(
+    reapplied.stdout,
+    /^Steps: checkout, state backup, plan, apply, frontend\n\[1\/5\] Checkout$/m,
+  );
+  assert.match(reapplied.stdout, /^\[5\/5\] Frontend$/m);
+
   if (existsSync(env.AIDLC_AWS_LOG)) writeFileSync(env.AIDLC_AWS_LOG, '');
   const childEnvLog = join(dir, 'child-env.log');
   const local = run('bash', [installer, 'update', '--version', '2.0.0', '--no-sso'], {
@@ -4098,9 +4126,13 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const checkout = readlinkSync(currentLink);
   assert.match(checkout, /releases\/v2\.2\.0$/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
+  // An install times the administrator and frontend steps too, so its
+  // Duration line covers the whole deployment.
   assert.deepEqual(installed.stdout.match(/^Phase \w+ took/gm), [
     'Phase plan took',
     'Phase apply took',
+    'Phase administrator took',
+    'Phase frontend took',
   ]);
 
   appendFileSync(
@@ -4111,12 +4143,25 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const unchanged = run('bash', [installer, 'update'], { env });
   assert.equal(unchanged.status, 0, unchanged.stderr);
   assert.match(unchanged.stdout, /Already on AI-DLC v2\.2\.0\. .*update --reapply/);
+  // An update that does not run lists no phases and numbers none.
+  assert.doesNotMatch(unchanged.stdout, /^(Steps: |\[\d\/\d\] )/m);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
 
   const reapplied = run('bash', [installer, 'update', '--reapply'], { env });
   assert.equal(reapplied.status, 0, reapplied.stderr);
   assert.match(reapplied.stdout, /Update from AI-DLC v2\.2\.0 complete/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0', 'plan 1', 'apply 1']);
+  // The update lists its phases, numbers each header and adds up their time.
+  assert.deepEqual(reapplied.stdout.match(/^(Steps: .*|\[\d\/\d\] .*)$/gm), [
+    'Steps: checkout, state backup, plan, apply, administrator, frontend',
+    '[1/6] Checkout',
+    '[2/6] State backup',
+    '[3/6] Plan',
+    '[4/6] Apply',
+    '[5/6] Administrator',
+    '[6/6] Frontend',
+  ]);
+  assert.match(reapplied.stdout, /^  Duration: +\d+m\d{2}s \(the phases above, /m);
   assert.equal(readlinkSync(currentLink), checkout);
 
   // A failed phase stops the update with its own status and prints no time for it.

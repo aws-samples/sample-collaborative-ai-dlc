@@ -782,6 +782,8 @@ bash /tmp/aidlc-install.sh update
 
 The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources. After the apply, it [checks that AWS runs the code it built](#check-the-deployed-code).
 
+Once the checkout shows that the update runs, it lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt.
+
 If that release is already installed, it prints `Already on AI-DLC v<version>.` and stops. To apply configuration changes without waiting for a new release, follow [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
 ### Choose a release version

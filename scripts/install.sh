@@ -1165,19 +1165,56 @@ deploy_v1() {
     rm -f "$plan"
 }
 
+# Copy of scripts/lib/ui.sh, which a downloaded installer does not have.
+# ui_phase INDEX TOTAL TITLE
+# Prints the header of a numbered phase, such as "[3/6] Plan".
+ui_phase() {
+    printf '[%s/%s] %s\n' "$1" "$2" "$3"
+}
+
+# The phases of this command, set by announce_phases. timed_phase numbers
+# them in its headers and adds up their time for the summary.
+PHASES=()
+PHASE_INDEX=0
+PHASE_SECONDS=""
+
+announce_phases() {
+    local list
+    PHASES=("$@")
+    list="$(printf ', %s' "$@")"
+    printf 'Steps: %s\n' "${list:2}"
+}
+
+print_phase_header() {
+    local name="$1"
+    [[ ${#PHASES[@]} -gt 0 ]] || return 0
+    PHASE_INDEX=$((PHASE_INDEX + 1))
+    ui_phase "$PHASE_INDEX" "${#PHASES[@]}" "$(printf '%s' "${name:0:1}" | tr '[:lower:]' '[:upper:]')${name:1}"
+}
+
 # Prints how long a deployment phase took, so that updates can be compared.
 # Call it as a plain statement: inside `if`, `||` or `&&`, bash ignores errexit
 # in the phase, which would then run past a failure and still print its time.
 timed_phase() {
-    local name="$1" start="$SECONDS" elapsed
+    local name="$1" start="$SECONDS"
     shift
+    print_phase_header "$name"
     "$@"
-    elapsed=$((SECONDS - start))
+    report_phase_time "$name" "$start"
+}
+
+# report_phase_time NAME START: prints the phase's time and adds it to the
+# summary's total.
+report_phase_time() {
+    local name="$1" elapsed=$((SECONDS - $2))
+    PHASE_SECONDS=$((${PHASE_SECONDS:-0} + elapsed))
     printf 'Phase %s took %dm%02ds.\n' "$name" $((elapsed / 60)) $((elapsed % 60))
 }
 
 deploy_v2_phase() {
     local checkout="$1" phase="$2" plan="$3"
+    # AIDLC_MANAGED_INSTALL=1: the installer numbers the phases and prints the
+    # summary, so the script prints its steps without headers of its own.
     AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 \
         "$checkout/scripts/deploy-terraform.sh" "$ENVIRONMENT" --phase "$phase" --plan-file "$plan"
 }
@@ -1444,6 +1481,10 @@ print_managed_summary() {
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
     [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
+    if [[ -n "$PHASE_SECONDS" ]]; then
+        printf '  Duration:        %dm%02ds (the phases above, without the confirmation prompt)\n' \
+            $((PHASE_SECONDS / 60)) $((PHASE_SECONDS % 60))
+    fi
     printf '  Status:          bash %q status\n' "$SCRIPT_DIR/install.sh"
 }
 
@@ -1495,8 +1536,10 @@ install_command() {
         if [[ "${VERSION%%.*}" -ge 2 ]]; then deploy_v2 "$checkout" "$plan"; else deploy_v1 "$checkout" "$plan"; fi
         role="owner"
         [[ "${VERSION%%.*}" -ge 2 ]] && role="platform-admin"
-        [[ "$AUTH_MODE" == "sso-only" ]] || configure_administrator "$checkout" "$role" 1
-        deploy_frontend "$checkout"
+        if [[ "$AUTH_MODE" != "sso-only" ]]; then
+            timed_phase administrator configure_administrator "$checkout" "$role" 1
+        fi
+        timed_phase frontend deploy_frontend "$checkout"
     fi
     write_config
     switch_current "$checkout"
@@ -1540,6 +1583,18 @@ adopt_command() {
     echo "Adopted v1 deployment as managed AI-DLC v$VERSION."
 }
 
+# The phases of a v2 update, printed once the checkout has shown that the
+# update runs. A v1 release, the frozen path, deploys in one untimed step,
+# so its update numbers nothing.
+announce_update_phases() {
+    [[ "$VERSION" != 1.* ]] || return 0
+    if [[ "$AUTH_MODE" == "sso-only" ]]; then
+        announce_phases checkout "state backup" plan apply frontend
+    else
+        announce_phases checkout "state backup" plan apply administrator frontend
+    fi
+}
+
 update_command() {
     require_valid_backup_keep
     require_commands
@@ -1551,7 +1606,11 @@ update_command() {
     [[ -n "$old_checkout" ]] || { echo "No managed installation. Run install or adopt first." >&2; exit 1; }
     old_version="$(current_version)"
     old_commit="$(git -C "$old_checkout" rev-parse HEAD)"
-    timed_phase checkout select_checkout
+    # The checkout tells whether the update runs at all (already on the
+    # target, a downgrade, a v1 release), so the phase list and the header of
+    # this first phase are printed after it.
+    local checkout_started="$SECONDS"
+    select_checkout
     checkout="$TARGET_CHECKOUT"
     [[ "$REFRESH_OS_PACKAGES" == 1 ]] && require_os_packages_epoch_support "$checkout"
     cmp="$(version_cmp "$VERSION" "$old_version")"
@@ -1576,6 +1635,9 @@ update_command() {
             exit 0
         fi
     fi
+    announce_update_phases
+    print_phase_header checkout
+    report_phase_time checkout "$checkout_started"
     validate_sso_config "$checkout"
     if [[ "$AUTH_MODE" != "sso-only" ]]; then
         prompt_admin
@@ -1603,7 +1665,9 @@ update_command() {
         if [[ "${VERSION%%.*}" -ge 2 ]]; then deploy_v2 "$checkout" "$plan"; else deploy_v1 "$checkout" "$plan"; fi
         local role="owner"
         [[ "${VERSION%%.*}" -ge 2 ]] && role="platform-admin"
-        [[ "$AUTH_MODE" == "sso-only" ]] || configure_administrator "$checkout" "$role" "$create_local_admin"
+        if [[ "$AUTH_MODE" != "sso-only" ]]; then
+            timed_phase administrator configure_administrator "$checkout" "$role" "$create_local_admin"
+        fi
         timed_phase frontend deploy_frontend "$checkout"
     fi
     write_config
