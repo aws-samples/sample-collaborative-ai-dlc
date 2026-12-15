@@ -93,6 +93,9 @@ run "identity_secret_readable_by_resolvers" {
       "gitlab.com"         = "arn:aws:secretsmanager:us-east-1:123456789012:secret:gitlab-platform-saas"
       "gitlab.example.com" = "arn:aws:secretsmanager:us-east-1:123456789012:secret:gitlab-platform-host"
     }
+    gitlab_instance_secrets = {
+      "gitlab.example.com" = "arn:aws:secretsmanager:us-east-1:123456789012:secret:gitlab-oauth-host"
+    }
   }
   plan_options {
     target = [aws_iam_role_policy.source_control, aws_iam_role_policy.credential_broker]
@@ -110,4 +113,32 @@ run "identity_secret_readable_by_resolvers" {
     ])
     error_message = "The source-control and credential-broker roles must read every configured platform identity secret."
   }
+}
+
+run "identity_host_must_be_registered" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    gitlab_platform_identity_secrets = {
+      "gitlab.exmaple.com" = "arn:aws:secretsmanager:us-east-1:123456789012:secret:gitlab-platform-host"
+    }
+  }
+  plan_options {
+    target = [aws_iam_role_policy.source_control]
+  }
+  expect_failures = [aws_iam_role_policy.source_control]
+}
+
+run "identity_secret_must_be_in_the_deployment_account_and_region" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    gitlab_platform_identity_secrets = {
+      "gitlab.com" = "arn:aws:secretsmanager:eu-west-1:210987654321:secret:gitlab-platform-saas"
+    }
+  }
+  plan_options {
+    target = [aws_iam_role_policy.source_control]
+  }
+  expect_failures = [aws_iam_role_policy.source_control]
 }

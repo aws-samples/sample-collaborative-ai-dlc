@@ -1,4 +1,4 @@
-import { api } from './api';
+import { ApiError, api } from './api';
 import {
   gitInstanceForRepo,
   type GitComment,
@@ -90,7 +90,7 @@ export const SOURCE_CONTROL_AUTH_OPTIONS: Record<GitProvider, SourceControlAuthO
       authType: 'gitlab-platform',
       label: 'GitLab platform identity',
       description:
-        'Commits and merge requests are made as the GitLab identity set up by your platform admin. Your own GitLab access decides which repositories you can bind.',
+        'Merge requests and review replies are made as the GitLab platform identity set up by your platform admin, which also commits; the person who starts an intent stays the commit author. You and the identity both need Developer access to a repository to bind it.',
       requiresDelegationConfirmation: false,
     },
   ],
@@ -218,6 +218,22 @@ export const repoListSource = (
   )?.authType === 'github-app'
     ? 'github-app'
     : 'oauth';
+
+// The per-repository reasons of a 409 from a bind, so a refusal of the
+// platform identity's access (or the member's) says which and why instead of
+// only that verification failed.
+export const bindFailureMessage = (error: unknown): string | null => {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const repositories = error.body?.repositories;
+  if (!Array.isArray(repositories) || repositories.length === 0) return null;
+  const lines = repositories
+    .map((entry) => {
+      const { repo, reason } = (entry ?? {}) as { repo?: unknown; reason?: unknown };
+      return typeof repo === 'string' && typeof reason === 'string' ? `${repo}: ${reason}` : null;
+    })
+    .filter((line): line is string => line !== null);
+  return lines.length ? lines.join('\n') : null;
+};
 
 export const sourceControlService = {
   getStatus: (projectId: string) =>

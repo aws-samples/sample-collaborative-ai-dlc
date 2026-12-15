@@ -26,6 +26,7 @@ import {
   sourceControlService,
   SOURCE_CONTROL_AUTH_OPTIONS,
   availableAuthOptions,
+  bindFailureMessage,
   defaultAuthTypeFor,
   needsPersonalConnection,
   sourceControlConnections,
@@ -48,6 +49,13 @@ const authLabel = (authType: SourceControlAuthType) => {
   return authType;
 };
 
+// What one GitLab host's status says about its platform identity, once loaded.
+// A status that failed to load counts as no identity.
+export interface PlatformIdentityReport {
+  configured: boolean;
+  defaultAuthType: SourceControlAuthType;
+}
+
 const readableReason = (reason: string | null) =>
   reason ? reason.replaceAll('_', ' ').replace(/^\w/, (value) => value.toUpperCase()) : null;
 
@@ -57,9 +65,9 @@ function ProviderBindingControl({
   authType,
   confirmed,
   disabled,
-  defaultPending,
+  platformIdentityOffered,
   onAuthTypeChange,
-  onDefaultResolved,
+  onPlatformIdentityReport,
   onConfirmedChange,
   beforeConnect,
 }: {
@@ -68,9 +76,11 @@ function ProviderBindingControl({
   authType: SourceControlAuthType;
   confirmed: boolean;
   disabled: boolean;
-  defaultPending: boolean;
+  // Whether every GitLab host in the space has a platform identity: one
+  // selection covers all of a provider's hosts, so it is offered only then.
+  platformIdentityOffered: boolean;
   onAuthTypeChange: (value: SourceControlAuthType) => void;
-  onDefaultResolved: (value: SourceControlAuthType) => void;
+  onPlatformIdentityReport: (value: PlatformIdentityReport | null) => void;
   onConfirmedChange: (value: boolean) => void;
   beforeConnect: () => void;
 }) {
@@ -81,15 +91,25 @@ function ProviderBindingControl({
   const personal = needsPersonalConnection(authType);
   const platformIdentity = authType === 'gitlab-platform';
   const options = availableAuthOptions(provider, {
-    platformIdentityConfigured: status?.platformIdentity?.configured,
+    platformIdentityConfigured: platformIdentityOffered,
     current: authType,
   });
-  // An unbound space preselects the deployment's default way for the host.
-  const platformDefault = status?.platformIdentity?.defaultAuthType;
+  // GET /gitlab/status names a platform identity only for a host that has
+  // one, so anything but configured: true means this host has none.
+  const hostConfigured = status?.platformIdentity?.configured === true;
+  const hostDefault = status?.platformIdentity?.defaultAuthType ?? 'gitlab-oauth';
+  const statusSettled = !loading && (Boolean(status) || Boolean(error));
   useEffect(() => {
-    if (!defaultPending || loading || !status) return;
-    onDefaultResolved(platformDefault ?? authType);
-  }, [defaultPending, loading, status, platformDefault, authType, onDefaultResolved]);
+    if (provider !== 'gitlab') return;
+    onPlatformIdentityReport(
+      statusSettled
+        ? {
+            configured: hostConfigured,
+            defaultAuthType: hostConfigured ? hostDefault : 'gitlab-oauth',
+          }
+        : null,
+    );
+  }, [provider, statusSettled, hostConfigured, hostDefault, onPlatformIdentityReport]);
   // CodeCommit binds to the one platform connection; there is nothing per-user
   // to configure here (an admin owns the role). Rebinding re-verifies against
   // that connection.
@@ -135,13 +155,20 @@ function ProviderBindingControl({
         </p>
       )}
 
-      {platformIdentity && (
-        <p className="ml-0 text-xs text-muted-foreground sm:ml-[4.5rem]">
-          {status?.platformIdentity?.configured === false
-            ? 'No GitLab platform identity is set up for this host. Ask a platform admin to configure one.'
-            : 'Commits and merge requests are made as the GitLab platform identity. You can bind only repositories your own GitLab account can push to.'}
-        </p>
-      )}
+      {platformIdentity &&
+        (!loading && !error && status && !hostConfigured ? (
+          <p className="ml-0 flex items-start gap-1.5 text-xs text-amber-700 sm:ml-[4.5rem] dark:text-amber-300">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            No GitLab platform identity is set up for {instance ?? 'gitlab.com'}. Ask a platform
+            admin to configure one, or choose another way to bind.
+          </p>
+        ) : (
+          <p className="ml-0 text-xs text-muted-foreground sm:ml-[4.5rem]">
+            Merge requests and review replies are made as the GitLab platform identity, which also
+            commits; the person who starts an intent stays the commit author. You can bind only
+            repositories that you and the identity can both push to.
+          </p>
+        ))}
 
       {personal && isOAuthGitProvider(provider) && (
         <div className="ml-0 space-y-2 sm:ml-[4.5rem]">
@@ -183,16 +210,25 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
     {},
   );
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
-  // Providers with no binding yet, whose way still follows the deployment default.
-  const [defaultPending, setDefaultPending] = useState<Partial<Record<GitProvider, boolean>>>({});
-  const resolveDefault = useCallback((provider: GitProvider, value: SourceControlAuthType) => {
-    setDefaultPending((current) =>
-      current[provider] ? { ...current, [provider]: false } : current,
-    );
-    setAuthTypes((current) =>
-      current[provider] === value ? current : { ...current, [provider]: value },
-    );
-  }, []);
+  // Whether GitLab has no binding yet, so its way still follows the
+  // deployment default.
+  const [gitlabDefaultPending, setGitlabDefaultPending] = useState(false);
+  // Each GitLab host's platform identity, keyed by connection, as its status
+  // loads.
+  const [platformReports, setPlatformReports] = useState<
+    Record<string, PlatformIdentityReport | null>
+  >({});
+  const reportPlatformIdentity = useCallback(
+    (key: string, value: PlatformIdentityReport | null) =>
+      setPlatformReports((current) => {
+        const same =
+          key in current &&
+          current[key]?.configured === value?.configured &&
+          current[key]?.defaultAuthType === value?.defaultAuthType;
+        return same ? current : { ...current, [key]: value };
+      }),
+    [],
+  );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -201,6 +237,29 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
     () => sourceControlConnections(project.repos, project.gitProvider),
     [project.gitProvider, project.repos],
   );
+  // One GitLab selection covers every GitLab host in the space, so the
+  // platform identity is offered, and becomes the default, only when every
+  // host has one; until every host has reported, nothing is decided.
+  const gitlabKeys = connections
+    .filter((connection) => connection.provider === 'gitlab')
+    .map((connection) => connection.key);
+  const gitlabReports = gitlabKeys.map((key) => platformReports[key]);
+  const gitlabReported = gitlabReports.every(Boolean);
+  const gitlabPlatformOffered =
+    gitlabKeys.length > 0 && gitlabReported && gitlabReports.every((report) => report?.configured);
+  const gitlabDefault: SourceControlAuthType =
+    gitlabPlatformOffered &&
+    gitlabReports.every((report) => report?.defaultAuthType === 'gitlab-platform')
+      ? 'gitlab-platform'
+      : 'gitlab-oauth';
+  useEffect(() => {
+    if (!gitlabDefaultPending || !gitlabReported || gitlabKeys.length === 0) return;
+    setGitlabDefaultPending(false);
+    setAuthTypes((current) =>
+      current.gitlab === gitlabDefault ? current : { ...current, gitlab: gitlabDefault },
+    );
+  }, [gitlabDefaultPending, gitlabReported, gitlabKeys.length, gitlabDefault]);
+
   const repositoryKey = (project.repos ?? [])
     .map((repo) => `${repo.provider}:${repo.url}`)
     .toSorted()
@@ -213,7 +272,14 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
       const next = await sourceControlService.getStatus(project.id);
       setStatus(next);
       onStatusChange?.(next);
-      const pending: Partial<Record<GitProvider, boolean>> = {};
+      // Computed here, not inside the updater below, which runs later.
+      const gitlabPending = connections.some(
+        ({ provider }) =>
+          provider === 'gitlab' &&
+          !next.repositories.some(
+            (repository) => repository.provider === 'gitlab' && repository.authType,
+          ),
+      );
       setAuthTypes((current) => {
         const updated = { ...current };
         for (const { provider } of connections) {
@@ -221,11 +287,10 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
             (repository) => repository.provider === provider && repository.authType,
           );
           updated[provider] = existing?.authType ?? defaultAuthTypeFor(provider);
-          if (!existing) pending[provider] = true;
         }
         return updated;
       });
-      setDefaultPending(pending);
+      setGitlabDefaultPending(gitlabPending);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Failed to load source control');
     } finally {
@@ -262,7 +327,10 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
       setStatus(next);
       onStatusChange?.(next);
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Failed to bind source control');
+      setError(
+        bindFailureMessage(saveError) ??
+          (saveError instanceof Error ? saveError.message : 'Failed to bind source control'),
+      );
     } finally {
       setSaving(false);
     }
@@ -381,8 +449,8 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
                     authType={authTypes[provider] ?? defaultAuthTypeFor(provider)}
                     confirmed={Boolean(confirmed[key])}
                     disabled={saving}
-                    defaultPending={Boolean(defaultPending[provider])}
-                    onDefaultResolved={(value) => resolveDefault(provider, value)}
+                    platformIdentityOffered={gitlabPlatformOffered}
+                    onPlatformIdentityReport={(value) => reportPlatformIdentity(key, value)}
                     beforeConnect={() =>
                       sessionStorage.setItem(
                         'oauth_return_to',
@@ -390,7 +458,7 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
                       )
                     }
                     onAuthTypeChange={(value) => {
-                      setDefaultPending((current) => ({ ...current, [provider]: false }));
+                      if (provider === 'gitlab') setGitlabDefaultPending(false);
                       setAuthTypes((current) => ({ ...current, [provider]: value }));
                     }}
                     onConfirmedChange={(value) =>
@@ -419,7 +487,7 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
             </>
           )}
 
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && <p className="whitespace-pre-line text-xs text-destructive">{error}</p>}
         </div>
       )}
     </SettingsCard>

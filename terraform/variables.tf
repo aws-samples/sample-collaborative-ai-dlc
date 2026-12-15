@@ -123,7 +123,7 @@ variable "github_instance_app_secrets" {
 }
 
 variable "gitlab_platform_identity_secrets" {
-  description = "GitLab hosts (gitlab.com, or a self-managed hostname from gitlab_instance_secrets) mapped to existing Secrets Manager secret ARNs holding the access token of a GitLab platform identity, such as a service account. Spaces can then bind GitLab repositories as that identity instead of a member's OAuth connection. The secret holds the token, or JSON with an accessToken field; keep it current outside Terraform."
+  description = "GitLab hosts (gitlab.com, or a self-managed hostname from gitlab_instance_secrets) mapped to existing Secrets Manager secret ARNs holding the access token of a GitLab platform identity, such as a service account. Spaces can then bind GitLab repositories as that identity instead of a member's OAuth connection. The secret must be in the deployment's own account and Region and encrypted with the default aws/secretsmanager key. It holds the token, or JSON with an accessToken field; keep it current outside Terraform and rotate it before the token expires."
   type        = map(string)
   default     = {}
 

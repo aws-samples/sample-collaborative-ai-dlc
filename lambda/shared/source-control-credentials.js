@@ -20,7 +20,9 @@ import {
   GITLAB_PLATFORM_AUTH_TYPE,
   getGitlabPlatformToken,
   gitlabPlatformCredentialRef,
+  gitlabPlatformFault,
   gitlabPlatformIdentityConfigured,
+  platformIdentityError,
 } from './gitlab-platform-identity.js';
 import { assumeCodeCommitRole, isCodeCommitRoleArn, roleAccountId } from './codecommit-role.js';
 import { getCodeCommitConnection, platformExternalId } from './codecommit-platform-config.js';
@@ -248,9 +250,7 @@ const verifyGitLabPlatformBinding = async ({
   const instance = adapter.instanceFor(repo);
   if (instance) adapter.oauth.secretNameFor(instance);
   if (!gitlabPlatformIdentityConfigured(instance)) {
-    throw Object.assign(new Error('The GitLab platform identity is not configured for this host'), {
-      code: 'GITLAB_PLATFORM_NOT_CONFIGURED',
-    });
+    throw gitlabPlatformFault('GITLAB_PLATFORM_NOT_CONFIGURED', instance);
   }
   const readOnly = verifiedAccess === 'read';
   const enough = (access) => (readOnly ? access.canRead : access.canWrite);
@@ -285,10 +285,16 @@ const verifyGitLabPlatformBinding = async ({
   }
 
   const token = await getGitlabPlatformToken(secrets, instance);
-  const [access, identity] = await Promise.all([
-    adapter.getRepositoryAccess({ token, instance }, repo),
-    adapter.getAuthenticatedUser({ token, instance }),
-  ]);
+  let access;
+  let identity;
+  try {
+    [access, identity] = await Promise.all([
+      adapter.getRepositoryAccess({ token, instance }, repo),
+      adapter.getAuthenticatedUser({ token, instance }),
+    ]);
+  } catch (error) {
+    throw platformIdentityError(error, instance, { repositoryProbe: true });
+  }
   if (!enough(access)) {
     throw insufficientAccess(
       readOnly
@@ -296,11 +302,27 @@ const verifyGitLabPlatformBinding = async ({
         : 'The GitLab platform identity needs Developer-or-higher access to this repository',
     );
   }
+  // The identity must not lend a member more than they have: a Developer
+  // binding through an identity that is Maintainer on the project would
+  // deliver with Maintainer rights (protected branches, merges). Read-only
+  // bindings deliver nothing, so they are not limited.
+  if (!readOnly && Number(access.accessLevel) > Number(memberAccess.accessLevel)) {
+    throw Object.assign(
+      new Error(
+        'The GitLab platform identity has a higher role on this repository than you do. Give it the Developer role on the project, or ask someone with its role to bind.',
+      ),
+      { code: 'GITLAB_PLATFORM_ACCESS_ABOVE_MEMBER' },
+    );
+  }
   return {
     authType: GITLAB_PLATFORM_AUTH_TYPE,
     credentialRef: gitlabPlatformCredentialRef(instance),
     boundByUserId: userId,
     boundByDisplayName: actorName || connection.authorName || null,
+    // The GitLab account the binding delivers as: readiness compares it with
+    // the token's account, so replacing the secret with another account's
+    // token needs a rebind instead of silently changing who commits.
+    actorId: identity.id ?? null,
     actorLogin: identity.login,
     actorName: identity.authorName,
     actorEmail: identity.authorEmail,
@@ -542,19 +564,22 @@ const resolveBindingCredential = async ({
     });
     username = 'x-access-token';
   } else if (binding.authType === GITLAB_PLATFORM_AUTH_TYPE) {
-    const instance = getProvider('gitlab').instanceFor(binding.repo);
+    const adapter = getProvider('gitlab');
+    const instance = adapter.instanceFor(binding.repo);
+    // A self-managed host removed from the registered GitLab hosts stops
+    // delivering, as it does for OAuth bindings.
+    if (instance) adapter.oauth.secretNameFor(instance);
     if (binding.credentialRef !== gitlabPlatformCredentialRef(instance)) {
       throw Object.assign(new Error('GitLab platform identity binding is incomplete'), {
         code: 'BINDING_INVALID',
       });
     }
+    // Read fresh on every resolve (see getGitlabPlatformToken), so there is
+    // no older token to refresh past.
     token = await getGitlabPlatformToken(secrets, instance);
     // GitLab accepts a personal, group, project or service-account token as
     // the HTTPS password with any username.
     username = 'oauth2';
-    // A 401 can follow a rotation inside the token cache window: re-read the
-    // secret once before anyone concludes the identity is broken.
-    refresh = () => getGitlabPlatformToken(secrets, instance, { fresh: true });
   } else {
     const adapter = getProvider(binding.provider);
     const instance = adapter.instanceFor(binding.repo);

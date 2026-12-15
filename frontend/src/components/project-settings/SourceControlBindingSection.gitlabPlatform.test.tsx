@@ -7,7 +7,11 @@ const { getStatus, bind, unbind, providerStatus } = vi.hoisted(() => ({
   getStatus: vi.fn(),
   bind: vi.fn(),
   unbind: vi.fn(),
-  providerStatus: { current: { connected: true } as GitProviderStatus },
+  // The status each host answers with, by instance ('gitlab.com' for none).
+  providerStatus: {
+    current: { connected: true } as GitProviderStatus,
+    byInstance: {} as Record<string, GitProviderStatus>,
+  },
 }));
 
 vi.mock('@/services/sourceControl', async (importOriginal) => {
@@ -18,8 +22,8 @@ vi.mock('@/services/sourceControl', async (importOriginal) => {
   };
 });
 vi.mock('@/hooks/useGitProviderStatus', () => ({
-  useGitProviderStatus: () => ({
-    status: providerStatus.current,
+  useGitProviderStatus: (_provider: string, instance?: string) => ({
+    status: providerStatus.byInstance[instance ?? 'gitlab.com'] ?? providerStatus.current,
     loading: false,
     error: null,
     refresh: vi.fn(),
@@ -80,13 +84,14 @@ describe('SourceControlBindingSection, GitLab platform identity', () => {
     bind.mockReset().mockResolvedValue(bound);
     unbind.mockReset().mockResolvedValue(undefined);
     providerStatus.current = platform('gitlab-platform');
+    providerStatus.byInstance = {};
   });
 
   it('preselects the deployment default and binds without a delegation confirmation', async () => {
     render(<SourceControlBindingSection project={project} canEdit />);
     expect(
       await screen.findByText(
-        /Commits and merge requests are made as the GitLab platform identity/,
+        /Merge requests and review replies are made as the GitLab platform identity/,
       ),
     ).toBeInTheDocument();
     // The member still connects their own account, but delegates nothing.
@@ -103,7 +108,9 @@ describe('SourceControlBindingSection, GitLab platform identity', () => {
     render(<SourceControlBindingSection project={project} canEdit />);
     expect(await screen.findByText(/Delegate my connected identity/)).toBeInTheDocument();
     expect(
-      screen.queryByText(/Commits and merge requests are made as the GitLab platform identity/),
+      screen.queryByText(
+        /Merge requests and review replies are made as the GitLab platform identity/,
+      ),
     ).not.toBeInTheDocument();
   });
 
@@ -112,7 +119,92 @@ describe('SourceControlBindingSection, GitLab platform identity', () => {
     getStatus.mockResolvedValue(bound);
     render(<SourceControlBindingSection project={project} canEdit />);
     expect(
-      await screen.findByText(/You can bind only repositories your own GitLab account can push to/),
+      await screen.findByText(
+        /You can bind only repositories that you and the identity can both push to/,
+      ),
+    ).toBeInTheDocument();
+  });
+});
+
+describe('SourceControlBindingSection, GitLab platform identity across hosts and changes', () => {
+  beforeEach(() => {
+    getStatus.mockReset().mockResolvedValue(unbound);
+    bind.mockReset().mockResolvedValue(bound);
+    providerStatus.current = platform('gitlab-platform');
+    providerStatus.byInstance = {};
+  });
+
+  const twoHosts = {
+    id: 'p2',
+    gitProvider: 'gitlab',
+    repos: [
+      { url: REPO, provider: 'gitlab' },
+      { url: 'gitlab:git.example.com/team/api', provider: 'gitlab' },
+    ],
+  } as unknown as Project;
+  const twoHostsUnbound = {
+    ready: false,
+    repositories: [
+      unbound.repositories[0],
+      { ...unbound.repositories[0], repo: 'gitlab:git.example.com/team/api' },
+    ],
+  };
+
+  it('keeps personal OAuth for a space whose other GitLab host has no platform identity', async () => {
+    getStatus.mockResolvedValue(twoHostsUnbound);
+    // gitlab.com has an identity and defaults to it; git.example.com has none,
+    // and its status names no platform identity at all.
+    providerStatus.byInstance = { 'git.example.com': { connected: true } };
+    render(<SourceControlBindingSection project={twoHosts} canEdit />);
+    expect(await screen.findAllByText(/Delegate my connected identity/)).toHaveLength(2);
+    expect(
+      screen.queryByText(
+        /Merge requests and review replies are made as the GitLab platform identity/,
+      ),
+    ).not.toBeInTheDocument();
+  });
+
+  it('defaults to the platform identity when every GitLab host in the space has one', async () => {
+    getStatus.mockResolvedValue(twoHostsUnbound);
+    render(<SourceControlBindingSection project={twoHosts} canEdit />);
+    expect(
+      await screen.findAllByText(
+        /Merge requests and review replies are made as the GitLab platform identity/,
+      ),
+    ).toHaveLength(2);
+  });
+
+  it('warns when a binding uses a platform identity its host no longer has', async () => {
+    providerStatus.current = { connected: true };
+    getStatus.mockResolvedValue(bound);
+    render(<SourceControlBindingSection project={project} canEdit />);
+    expect(
+      await screen.findByText(/No GitLab platform identity is set up for gitlab.com/),
+    ).toBeInTheDocument();
+  });
+
+  it("names each repository's reason when a bind is refused", async () => {
+    const { ApiError } = await vi.importActual<typeof import('@/services/api')>('@/services/api');
+    bind.mockRejectedValue(
+      new ApiError(409, 'Every repository must pass verification before bindings are changed', {
+        code: 'SOURCE_CONTROL_VERIFICATION_FAILED',
+        repositories: [
+          {
+            provider: 'gitlab',
+            repo: REPO,
+            code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+            reason:
+              'The GitLab platform identity needs Developer-or-higher access to this repository',
+          },
+        ],
+      }),
+    );
+    render(<SourceControlBindingSection project={project} canEdit />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Bind and verify' }));
+    expect(
+      await screen.findByText(
+        /group\/web: The GitLab platform identity needs Developer-or-higher access/,
+      ),
     ).toBeInTheDocument();
   });
 });

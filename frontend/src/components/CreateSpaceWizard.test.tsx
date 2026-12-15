@@ -1123,6 +1123,47 @@ describe('CreateSpaceWizard', () => {
     }
   });
 
+  it('saves the GitLab platform identity choice when an unconnected member connects (#1210)', async () => {
+    // Same cache user as the resume test below; ending the cache here would
+    // end it for the rest of the file.
+    const { bindUserCache } = await import('@/lib/persistentCache');
+    const { readCreateSpaceDraft, clearCreateSpaceDraft } =
+      await import('./space/createSpaceDraft');
+    bindUserCache('wizard-user');
+    oauthConnected = false;
+    const user = userEvent.setup();
+    const originalStatus = vi.mocked(useGitProviderStatus).getMockImplementation()!;
+    vi.mocked(useGitProviderStatus).mockImplementation((provider, instance) => {
+      const base = originalStatus(provider, instance);
+      return provider === 'gitlab'
+        ? {
+            ...base,
+            status: {
+              ...base.status!,
+              platformIdentity: { configured: true, defaultAuthType: 'gitlab-platform' },
+            },
+          }
+        : base;
+    });
+    try {
+      await renderWizard(
+        <CreateSpaceWizard onClose={() => {}} onCreated={() => {}} initialProvider="gitlab" />,
+      );
+      expect(await screen.findByRole('radio', { name: /GitLab platform identity/ })).toBeChecked();
+      await user.click(screen.getByRole('button', { name: 'connect-gitlab' }));
+      expect(screen.queryByText(/Could not save invalid space choices/)).toBeNull();
+      expect(readCreateSpaceDraft()).toMatchObject({
+        provider: 'gitlab',
+        authType: 'gitlab-platform',
+        oauthTarget: 'git',
+      });
+    } finally {
+      vi.mocked(useGitProviderStatus).mockImplementation(originalStatus);
+      clearCreateSpaceDraft();
+      sessionStorage.removeItem('oauth_return_to');
+    }
+  });
+
   it('requires explicit confirmation before delegating OAuth', async () => {
     const user = userEvent.setup();
     await renderWizard(

@@ -46,7 +46,7 @@ export function SpaceRepositoriesStep({
     : authType === 'codecommit-role'
       ? `AWS CodeCommit (${codecommitRegion ?? 'region set by your platform admin'})`
       : authType === 'gitlab-platform'
-        ? 'GitLab platform identity. You can bind only repositories you can push to yourself.'
+        ? 'GitLab platform identity. You can bind only repositories that you and the identity can both push to.'
         : `Delegated ${gitProviderTerminology(provider).label} OAuth identity`;
   return (
     <div className="space-y-4">

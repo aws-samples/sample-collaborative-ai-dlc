@@ -1319,6 +1319,28 @@ resource "aws_iam_role_policy" "source_control" {
       },
     ]
   })
+
+  lifecycle {
+    # GitLab platform identity (#1210): a host must be one the platform can
+    # reach, and its secret readable by these roles, which have no
+    # kms:Decrypt and no cross-account access (so the secret must also use the
+    # default aws/secretsmanager key; that is documented, not checkable here).
+    precondition {
+      condition = alltrue([
+        for host in keys(var.gitlab_platform_identity_secrets) :
+        host == "gitlab.com" || contains(keys(var.gitlab_instance_secrets), host)
+      ])
+      error_message = "Each gitlab_platform_identity_secrets host must be gitlab.com or a host in gitlab_instance_secrets."
+    }
+    precondition {
+      condition = alltrue([
+        for arn in values(var.gitlab_platform_identity_secrets) :
+        split(":", arn)[3] == data.aws_region.current.region &&
+        split(":", arn)[4] == data.aws_caller_identity.current.account_id
+      ])
+      error_message = "Each gitlab_platform_identity_secrets secret must be in the deployment's own account and Region."
+    }
+  }
 }
 
 module "source_control_package" {

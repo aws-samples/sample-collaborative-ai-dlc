@@ -1421,7 +1421,7 @@ Register the OAuth app and provide network access as described in [self-managed 
 
 **Type:** map(string). **Default:** `{}`.
 
-Maps GitLab hosts to existing Secrets Manager secrets holding the access token of a [GitLab platform identity](../using-the-platform/git-integration.md#gitlab-platform-identity), such as a GitLab service account. `{}` configures none, and GitLab bindings delegate a member's OAuth connection as before. Use `gitlab.com` for GitLab.com and the hostname from `gitlab_instance_secrets` for a self-managed instance. The secret holds the token itself, or JSON with an `accessToken` field, in the deployment account and Region. Terraform reads only the ARN: create the secret and keep the token current outside Terraform.
+Maps GitLab hosts to existing Secrets Manager secrets holding the access token of a [GitLab platform identity](../using-the-platform/git-integration.md#gitlab-platform-identity), such as a GitLab service account. `{}` configures none, and GitLab bindings delegate a member's OAuth connection as before. Use `gitlab.com` for GitLab.com and the hostname from `gitlab_instance_secrets` for a self-managed instance. Each host must be `gitlab.com` or a key of `gitlab_instance_secrets`. The secret holds the token itself, or JSON with an `accessToken` field. It must be in the deployment account and Region, which Terraform checks, and encrypted with the default `aws/secretsmanager` key. Terraform reads only the ARN: create the secret, and rotate the token outside Terraform before it expires.
 
 ```hcl
 gitlab_platform_identity_secrets = {

@@ -189,8 +189,10 @@ export function SpaceGitProviderStep({
             <span className="text-sm">
               <span className="font-medium">GitLab platform identity</span>
               <span className="block text-xs text-muted-foreground">
-                Commits and merge requests are made as the GitLab identity set up by your platform
-                admin. Connect your own GitLab account to choose repositories you can push to.
+                Merge requests and review replies are made as the GitLab identity set up by your
+                platform admin, which also commits; the person who starts an intent stays the commit
+                author. Connect your own GitLab account to choose repositories: you and the identity
+                both need Developer access to them.
               </span>
             </span>
           </label>
