@@ -2608,7 +2608,7 @@ test('installer rejects Terraform without S3 native locking during preflight', (
   assert.equal(installed.status, 1);
   assert.match(
     installed.stderr,
-    /Terraform 1\.11 or later is required \(the S3 state backend uses use_lockfile\); found 1\.10\.5/,
+    /Terraform 1\.11 or later is required \(terraform\/tests use override_during, and the S3 state backend uses native locking\); found 1\.10\.5/,
   );
   assert.equal(existsSync(join(env.XDG_DATA_HOME, 'collaborative-ai-dlc/current')), false);
 });

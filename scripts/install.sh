@@ -576,11 +576,14 @@ validate_alias_availability() {
 # (use_lockfile), which Terraform supports from 1.10 and made generally
 # available in 1.11, and terraform init loads terraform/tests, which use
 # override_during (1.11). Keep in step with required_version in terraform/.
+# This is the minimum to deploy; running the Terraform tests themselves needs
+# 1.12 or later (some asserts rely on && short-circuiting), and CI pins a newer
+# version.
 TERRAFORM_MINIMUM_VERSION="1.11.0"
 
 require_terraform_version() {
     local version
-    local required="Terraform ${TERRAFORM_MINIMUM_VERSION%.0} or later is required (the S3 state backend uses use_lockfile)"
+    local required="Terraform ${TERRAFORM_MINIMUM_VERSION%.0} or later is required (terraform/tests use override_during, and the S3 state backend uses native locking)"
     if ! version="$(terraform version -json 2>/dev/null | node -e '
       let input = "";
       process.stdin.setEncoding("utf8");
