@@ -16,7 +16,9 @@
 // on the row of the intent: which phases and stages there are, and which are
 // left out. The stage rows hold the state of every stage that is not left
 // out. Both are a projection of what the last turn reported. The loop of the
-// intent writes them and nothing reads them to decide what runs.
+// intent writes them and nothing reads them to decide what runs. The plan
+// says which rows are the stages of the intent: no row is deleted, and a row
+// of a stage that the plan does not run is shown on no page.
 //
 // The state of a row follows the report and what the host knows of the turn,
 // which no methodology can say: a stage that is in progress runs while a turn
@@ -200,17 +202,15 @@ const asDue = (was, row) =>
   (was.phase ?? null) === row.phase &&
   was.stageId === row.stageId;
 
-// What has to be written so that the rows there are become the rows that are
-// due: the rows that are new or changed, and the ids of the rows of stages
-// that are no longer there. Nothing for rows that are as they should be, so a
-// report that is written twice writes once.
-export const nativeStageChanges = (rows, due) => {
+// What has to be written so that the rows there are say what is due: the rows
+// that are new or changed. Nothing for a row that is as it should be, so a
+// report that is written twice writes once. A row of a stage that is no
+// longer due is left as it is: nothing deletes a stage row of a native intent,
+// and a page is given the rows of the stages that the plan runs and no other
+// (shownNativeProgress).
+export const nativeStageWrites = (rows, due) => {
   const held = new Map(rows.map((row) => [row.stageInstanceId, row]));
-  const wanted = new Set(due.map((row) => row.stageInstanceId));
-  return {
-    put: due.filter((row) => !asDue(held.get(row.stageInstanceId), row)),
-    remove: rows.map((row) => row.stageInstanceId).filter((id) => !wanted.has(id)),
-  };
+  return due.filter((row) => !asDue(held.get(row.stageInstanceId), row));
 };
 
 // The stage a native intent is at, with its phase: the first one that waits
@@ -261,17 +261,39 @@ export const nativePlanView = (plan) => {
   };
 };
 
+// The plan that the pages of a native intent are given: the one on its row.
+// None for an intent that is to be started over. From the launch of a start
+// over on, what the row holds is the progress of the attempt before, whose
+// workspace the run that follows empties; the loop of that run takes it off
+// the row with its claim.
+const shownPlan = (meta) =>
+  meta?.nativeStartOver === true ? null : readNativePlan(meta?.nativePlan);
+
 // What a page is given of the progress of a native intent, from its row and
-// its stage rows: the plan in the shape above, and the rows of its stages.
-// Without a plan it is given neither. The rows that an attempt before left
-// are not the progress of an intent that was started over, and they stay out
-// until the first report of the new attempt has replaced them.
+// its stage rows: the plan in the shape above, and the rows of the stages that
+// the plan runs. A row of any other stage is of a plan before: of a stage that
+// the run left out since, or of the attempt before a start over. Without a
+// plan a page is given no row at all.
 export const shownNativeProgress = (meta, stages = []) => {
-  const plan = readNativePlan(meta?.nativePlan);
-  return plan ? { plan: nativePlanView(plan), stages } : { plan: null, stages: [] };
+  const plan = shownPlan(meta);
+  if (!plan) return { plan: null, stages: [] };
+  const run = new Set(
+    plan.phases.flatMap((phase) =>
+      phase.stages.filter((stage) => !stage.excluded).map((stage) => stage.id),
+    ),
+  );
+  return { plan: nativePlanView(plan), stages: stages.filter((row) => run.has(row.stageId)) };
 };
 
-// The scope a page is given of a native intent: the one of its plan, read as
-// the plan is, so that it is the key of the grid of that plan. None without a
-// plan.
-export const shownNativeScope = (meta) => readNativePlan(meta?.nativePlan)?.scope ?? null;
+// Where a page is told a native intent is: the scope of its plan, read as the
+// plan is, so that it is the key of the grid of that plan, and the phase and
+// the stage it is at, which the loop writes with the plan. None of the three
+// without a plan.
+export const shownNativePlace = (meta) => {
+  const plan = shownPlan(meta);
+  return {
+    scope: plan?.scope ?? null,
+    currentPhase: (plan && meta.currentPhase) ?? null,
+    currentStage: (plan && meta.currentStage) ?? null,
+  };
+};

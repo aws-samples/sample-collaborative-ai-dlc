@@ -6247,7 +6247,9 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
   // before it acts on how the turn ended, and says of a stage in progress what
   // only it knows: it runs while a turn runs, waits for a member while the run
   // waits at a gate, and failed when the turn failed. The rows are for the
-  // pages alone: the loop decides nothing from them.
+  // pages alone: the loop decides nothing from them. It deletes none of them:
+  // the plan says which rows are the stages of the intent, and a page is
+  // given the rows of the stages that the plan runs and no other.
   describe('the stages a turn reports', () => {
     // The phases of a methodology with their stages, in their order.
     const PHASES = [
@@ -6326,13 +6328,20 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       (await world.events()).filter(({ type }) => type === UNREAD.type);
     const stageEvents = (ctx) => ctx.names.filter((name) => name.endsWith('-stages-event'));
 
-    // The intent as a page reads it: its row, its stage rows, and the state
-    // of each stage.
-    const lookAt = async (world) => ({
-      row: await world.row(),
-      rows: await world.stageRows(),
-      stages: await world.stageStates(),
-    });
+    const statesOf = (rows) => Object.fromEntries(rows.map((row) => [row.stageId, row.state]));
+    // The intent as the table holds it: its row, its stage rows, and the
+    // state of each stage. And as a page is given it (`shown`): the plan, and
+    // of those rows the ones of the stages that the plan runs; `page` is the
+    // state of each of them.
+    const lookAt = async (world) => {
+      const row = await world.row();
+      const rows = await world.stageRows();
+      const shown = shownNativeProgress(row, rows);
+      return { row, rows, stages: statesOf(rows), shown, page: statesOf(shown.stages) };
+    };
+    // What a page is given of an intent without a plan.
+    const NOTHING_SHOWN = { plan: null, stages: [] };
+    const rowOfStage = (rows, stageId) => rows.find((row) => row.stageId === stageId);
     // A context that looks at the intent before each of the named operations
     // runs.
     const looking = (world, ...operations) => {
@@ -6616,7 +6625,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
     });
 
     describe('a second report', () => {
-      it('writes what differs and nothing else: a changed stage, a new one, and no row for one that the report leaves out or no longer names', async () => {
+      it('writes what differs and nothing else: a changed stage and a new one. The row of a stage that the report leaves out or no longer names stays as it was, and a page is not given it', async () => {
         const seen = {};
         const world = await nativeWorld(store, {
           jobs: [
@@ -6638,29 +6647,48 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 3 });
 
         expect(seen.first.stages).toEqual({ ...ROWS, release: 'PENDING' });
+        // While the plan ran them, a page was given all five.
+        expect(seen.first.page).toEqual(seen.first.stages);
         // One write per report: no turn and no check before one wrote more.
         const [, second, ...more] = world.stageWrites;
         expect(more).toEqual([]);
+        // The write of the second report holds the rows that differ, and none
+        // for the two stages that left the plan.
         expect(statesIn(second)).toEqual([
           ['review', 'PENDING'],
           ['shape', 'SUCCEEDED'],
           ['build', 'RUNNING'],
         ]);
-        expect(second.removed.toSorted()).toEqual(
-          [idOf(world, 'check'), idOf(world, 'release')].toSorted(),
-        );
+        // The loop asks the store to delete nothing, in neither write.
+        for (const write of world.stageWrites) expect(write).not.toHaveProperty('removed');
 
-        expect(await world.stageStates()).toEqual({
+        // The table still holds the rows of those two, each as it was before
+        // the report, to the time of its write.
+        const { row, rows, stages, shown, page } = await lookAt(world);
+        expect(stages).toEqual({
+          survey: 'SUCCEEDED',
+          review: 'PENDING',
+          shape: 'SUCCEEDED',
+          build: 'RUNNING',
+          check: 'SKIPPED',
+          release: 'PENDING',
+        });
+        for (const left of ['check', 'release']) {
+          expect(rowOfStage(rows, left), left).toEqual(rowOfStage(seen.first.rows, left));
+        }
+        // A page is given the rows of the stages that the plan runs now, and
+        // neither of the two.
+        expect(page).toEqual({
           survey: 'SUCCEEDED',
           review: 'PENDING',
           shape: 'SUCCEEDED',
           build: 'RUNNING',
         });
+        expect(shown.stages).toEqual(rows.filter(({ stageId }) => stageId in page));
         // The stage that did not change kept its row as it was written first.
-        const kept = (rows) => rows.find(({ stageId }) => stageId === 'survey');
-        expect(kept(await world.stageRows())).toEqual(kept(seen.first.rows));
-        // The stage that is left out now stays in the plan as left out.
-        const row = await world.row();
+        expect(rowOfStage(rows, 'survey')).toEqual(rowOfStage(seen.first.rows, 'survey'));
+        // The stage that is left out now stays in the plan as left out, and
+        // the one that is not named any more is not in it.
         expect(row.nativePlan).toEqual({
           scope: 'small',
           phases: [
@@ -6699,7 +6727,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         const [, second, ...more] = world.stageWrites;
         expect(more).toEqual([]);
         expect(second.stages).toEqual([]);
-        expect(second.removed).toEqual([]);
+        expect(second).not.toHaveProperty('removed');
         // Every row is as the first report wrote it, to the time of its write.
         expect(await world.stageRows()).toEqual(seen.first.rows);
         expect((await world.row()).nativePlan).toEqual(PLAN);
@@ -6726,6 +6754,53 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         expect(seen.atTurn.row).toMatchObject({ status: 'RUNNING', ...PLACE });
         expect(seen.atTurn.row.nativePlan).toEqual(PLAN);
         expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'answer', reply: 'yes' }]);
+      });
+
+      it('leaves the row of a stage that the plan no longer runs as it is, whatever the turns after it do', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            reporting(waiting('Approve the shape?'), tree()),
+            // The run leaves out the stage that was in progress, and goes on
+            // with the next one.
+            reporting(waiting('And the build?'), tree({ shape: 'excluded', build: 'running' })),
+            // A turn that reports nothing, and waits again.
+            lookingJob(seen, 'atThird', waiting('Anything else?')),
+            lookingJob(seen, 'atFourth', done()),
+          ],
+          answers: [
+            freeText('yes'),
+            lookingAnswer(seen, 'atSecondGate', freeText('yes')),
+            lookingAnswer(seen, 'atThirdGate', freeText('no')),
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 4 });
+
+        // The row of the stage that left the plan stays as the turn that began
+        // after the first answer wrote it, to the time of that write.
+        const left = rowOfStage(seen.atSecondGate.rows, 'shape');
+        expect(left.state).toBe('RUNNING');
+        expect(seen.atSecondGate.page).toEqual({
+          survey: 'SUCCEEDED',
+          build: 'WAITING_FOR_HUMAN',
+          check: 'SKIPPED',
+        });
+        // A turn begins, a turn ends without a report and waits, a turn begins
+        // again: the stage of the plan follows each, and that row follows none.
+        expect(seen.atThird.page.build).toBe('RUNNING');
+        expect(seen.atThirdGate.page.build).toBe('WAITING_FOR_HUMAN');
+        expect(seen.atFourth.page.build).toBe('RUNNING');
+        for (const when of ['atThird', 'atThirdGate', 'atFourth']) {
+          expect(rowOfStage(seen[when].rows, 'shape'), when).toEqual(left);
+          expect(seen[when].page, when).not.toHaveProperty('shape');
+        }
+        // No write after the report that left it out holds a row for it.
+        const after = world.stageWrites.slice(2);
+        expect(after.length).toBeGreaterThan(0);
+        expect(after.flatMap((write) => write.stages).map((row) => row.stageId)).not.toContain(
+          'shape',
+        );
       });
 
       it('shows the stage that failed as failed while a resume prepares the workspace, and as running again when its first turn is dispatched', async () => {
@@ -6758,7 +6833,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         expect(statesIn(world.stageWrites[0])).toEqual([['shape', 'RUNNING']]);
       });
 
-      it('changes no row while native execution is switched off, and opens its gate as before', async () => {
+      it('changes no row while native execution is switched off after a turn that asked, whose stage waits already, and opens its gate as before', async () => {
         const seen = {};
         const world = await nativeWorld(store, {
           jobs: [
@@ -6799,6 +6874,89 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         // Switched on, the turn that was due runs, and the stage with it.
         expect(seen.atTurn.stages).toEqual(ROWS);
         expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'answer', reply: 'yes' }]);
+      });
+
+      it('shows the stage that ran as waiting for a member at the gate of a switched-off execution when the turn before went on, and as running again when the turn that was due is dispatched', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED,
+            // Switched off while the first turn runs. The turn then ends with
+            // work left and no question, and reports a stage in progress.
+            async (payload, w) => {
+              w.flag = 'disabled';
+              const result = reporting(carryOn(), tree());
+              setImmediate(() => w.deliver(payload.callbackId, JSON.stringify(result)));
+              return accepted(payload);
+            },
+            lookingJob(seen, 'atTurn', done()),
+          ],
+          answers: [
+            async (gate, w) => {
+              seen.whileOff = await lookAt(w);
+              w.flag = 'enabled';
+              await w.answer(gate.humanTaskId, chooseContinue);
+            },
+          ],
+        });
+        const { ctx, seen: before } = looking(world, 'native-begin-1');
+        const asked = stageWritesByOperation(world, ctx);
+        await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 2 });
+
+        // The turn went on, so its stage ran until the check before the next
+        // turn found native execution switched off.
+        expect(before['native-begin-1'].stages).toEqual(ROWS);
+        // No turn starts: the run waits at the gate that says so, and the
+        // stage it had in progress waits with it, for a page as in the table.
+        const [gateId] = world.gates;
+        expect(world.gates).toHaveLength(1);
+        expect(questionsOf(await world.gate(gateId))[0]).toMatchObject({
+          text: expect.stringMatching(/^Native execution is switched off for this platform/),
+          options: [expect.objectContaining({ label: 'Continue' })],
+        });
+        expect(seen.whileOff.stages).toEqual({ ...ROWS, shape: 'WAITING_FOR_HUMAN' });
+        expect(seen.whileOff.page).toEqual(seen.whileOff.stages);
+        // The place still names the stage, and the plan is the one reported.
+        expect(seen.whileOff.row).toMatchObject({
+          status: 'WAITING',
+          pendingHumanTaskId: gateId,
+          ...PLACE,
+        });
+        expect(seen.whileOff.row.nativePlan).toEqual(PLAN);
+        // Switched on and Continue: the turn that was due runs, and the stage
+        // with it.
+        expect(seen.atTurn.stages).toEqual(ROWS);
+        expect(seen.atTurn.page).toEqual(ROWS);
+        expect(seen.atTurn.row).toMatchObject({ status: 'RUNNING', ...PLACE });
+        expect(seen.atTurn.row.nativePlan).toEqual(PLAN);
+        expect(world.turns()).toEqual([{ kind: 'start' }, { kind: 'continue' }]);
+
+        // The one row was written in the check before a turn, each time: the
+        // check that found the flag off, and the one that found it on again.
+        expect(asked.map(({ operation, input }) => [operation, statesIn(input)])).toEqual([
+          ['native-turn-0-stages', Object.entries(ROWS)],
+          ['native-begin-1', [['shape', 'WAITING_FOR_HUMAN']]],
+          ['native-begin-2', [['shape', 'RUNNING']]],
+        ]);
+        // No operation was added for it: after the stages of the turn come
+        // the check, the gate, the check again and the turn that was due.
+        expect(ctx.names.slice(ctx.names.indexOf('native-turn-0-stages') + 1)).toEqual([
+          'native-begin-1',
+          'gate-pre-native-gate-0',
+          'gate-open-native-gate-0',
+          `await-${gateId}`,
+          `bind-callback-${gateId}`,
+          'gate-after-native-gate-0',
+          'gate-unpark-native-gate-0',
+          'native-begin-2',
+          'native-turn-1-cb',
+          'native-turn-1-dispatch',
+          'native-turn-1-timer-0',
+          'native-turn-1-wait-0',
+          'native-turn-1-stages',
+          'native-finish',
+          'native-finish-event',
+        ]);
       });
 
       it('asks the store for no write of stages on a first start, whose intent has no rows', async () => {
@@ -6857,10 +7015,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
           expect(Object.keys(input).toSorted()).toEqual([
             'executionId',
             'ifOrchestratorRunId',
-            'removed',
             'stages',
           ]);
-          expect(input.removed).toEqual([]);
         }
         // Nothing is said of it on the timeline.
         expect(await unreadEvents(world)).toEqual([]);
@@ -6886,16 +7042,20 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
 
     // `progress: null` is a state the runtime found and could not tell the
     // stages of. The pages then show the intent without its stages, and not
-    // the stages of an earlier turn as if they were the newest.
+    // the stages of an earlier turn as if they were the newest: the plan goes
+    // off the row, and without a plan a page is given no stage. The rows stay
+    // in the table as they were.
     describe('a turn whose progress cannot be shown', () => {
-      const nothingShown = async (world) => {
-        const { row, rows } = await lookAt(world);
-        expect(rows).toEqual([]);
-        expect(row).not.toHaveProperty('nativePlan');
-        expect(row).toMatchObject(NOWHERE);
+      // What was looked at: no plan and no place on the row, the rows in the
+      // table that `held` names, each as it was, and none of them for a page.
+      const nothingShownIn = ({ row, rows, shown }, held, when = '') => {
+        expect(row, when).not.toHaveProperty('nativePlan');
+        expect(row, when).toMatchObject(NOWHERE);
+        expect(rows, when).toEqual(held);
+        expect(shown, when).toEqual(NOTHING_SHOWN);
       };
 
-      it('takes the rows, the plan and the place away and says so on the timeline once, until a turn can be shown again', async () => {
+      it('takes the plan and the place away, leaves the rows in the table and gives a page none of them, and says so on the timeline once, until a turn can be shown again', async () => {
         const world = await nativeWorld(store, {
           jobs: [
             PREPARED,
@@ -6921,25 +7081,37 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
           turns: 6,
         });
 
-        // After the first turn: its report.
-        expect(seen['native-begin-1'].stages).toEqual(ROWS);
-        expect(seen['native-begin-1'].row.nativePlan).toEqual(PLAN);
-        // After the two that could not be shown: nothing.
+        // After the first turn: its report, in the table and for a page.
+        const first = seen['native-begin-1'];
+        expect(first.stages).toEqual(ROWS);
+        expect(first.row.nativePlan).toEqual(PLAN);
+        expect(first.shown.stages).toEqual(first.rows);
+        // After the two that could not be shown: no plan and no place, the
+        // rows of the first report still in the table, and none for a page.
         for (const check of ['native-begin-2', 'native-begin-3']) {
-          expect(seen[check].rows, check).toEqual([]);
-          expect(seen[check].row, check).not.toHaveProperty('nativePlan');
-          expect(seen[check].row, check).toMatchObject(NOWHERE);
+          nothingShownIn(seen[check], first.rows, check);
         }
-        // After one that can be shown again: its report, and nothing else.
-        expect(seen['native-begin-4'].stages).toEqual(LATER_ROWS);
-        expect(seen['native-begin-4'].row.nativePlan).toEqual(PLAN);
-        expect(seen['native-begin-4'].row).toMatchObject({
-          currentPhase: 'delivery',
-          currentStage: 'build',
-        });
-        // And after another that cannot, to the end: nothing.
-        expect(seen['native-begin-5'].rows).toEqual([]);
-        await nothingShown(world);
+        // After one that can be shown again: the rows of its report, which a
+        // page is given again.
+        const again = seen['native-begin-4'];
+        expect(again.stages).toEqual(LATER_ROWS);
+        expect(again.row.nativePlan).toEqual(PLAN);
+        expect(again.row).toMatchObject({ currentPhase: 'delivery', currentStage: 'build' });
+        expect(again.shown.plan).not.toBeNull();
+        expect(again.shown.stages).toEqual(again.rows);
+        expect(again.page).toEqual(LATER_ROWS);
+        // And after another that cannot, to the end: as after the first two,
+        // with the rows of the report before it.
+        nothingShownIn(seen['native-begin-5'], again.rows, 'native-begin-5');
+        nothingShownIn(await lookAt(world), again.rows, 'at the end');
+        // What the loop asked of the store for a report that cannot be shown:
+        // the plan off the row, and no row written or deleted.
+        const unshown = world.stageWrites.filter((write) => write.nativePlan === null);
+        expect(unshown.length).toBeGreaterThan(0);
+        for (const write of unshown) {
+          expect(write.stages).toEqual([]);
+          expect(write).not.toHaveProperty('removed');
+        }
 
         // Said once for the two turns in a row, and again for the later one:
         // each in an operation of its own after the stages of its turn, with
@@ -6980,7 +7152,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         await expect(result).resolves.toMatchObject({ ok: true, turns: 4 });
         expect(await unreadEvents(world)).toEqual([UNREAD]);
         expect(stageEvents(ctx)).toEqual(['native-turn-0-stages-event']);
-        await nothingShown(world);
+        // No turn of the intent could be shown: there is no row at all.
+        nothingShownIn(await lookAt(world), []);
       });
 
       // The loop reads the tree itself: a runtime of another version may
@@ -7019,7 +7192,9 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         const { ctx, seen } = looking(world, 'native-begin-1');
         await expect(start(world, ctx).result).resolves.toMatchObject({ ok: true, turns: 3 });
         expect(seen['native-begin-1'].stages).toEqual(ROWS);
-        await nothingShown(world);
+        expect(seen['native-begin-1'].page).toEqual(ROWS);
+        // The rows of the report before it stay, and a page is given none.
+        nothingShownIn(await lookAt(world), seen['native-begin-1'].rows);
         expect(await unreadEvents(world)).toEqual([UNREAD]);
         expect(stageEvents(ctx)).toEqual(['native-turn-1-stages-event']);
       });
@@ -7186,7 +7361,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         ['a failure without a report', failedTurn('cli_error', 'the CLI ended')],
         ['a failure with another report', reporting(failedTurn('cli_error'), LATER)],
       ];
-      // And one whose progress cannot be shown, which would take the rows
+      // And one whose progress cannot be shown, which would take the plan
       // away and be said on the timeline.
       const UNSHOWN = ['a progress that cannot be shown', reporting(carryOn(), null)];
 
@@ -7260,8 +7435,12 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
             reports(late);
 
             await expect(loop.result).resolves.toEqual(retiredFrom(world));
-            expect(world.stageWrites).toHaveLength(1);
-            expect(world.stageWrites[0].ifOrchestratorRunId).toBe(runId);
+            // With a report it asked for the write under its run, which the
+            // store refused. Without one it had no row to work on: the row of
+            // the intent holds no plan that a page is given any more, so the
+            // rows of the attempt before are left as they are.
+            const asked = 'progress' in late ? [runId] : [];
+            expect(world.stageWrites.map((write) => write.ifOrchestratorRunId)).toEqual(asked);
             await unchangedSince(world, before);
 
             // The loop of the start over goes on, or begins, and ends.
@@ -7346,7 +7525,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         expect(more).toEqual([]);
         expect(statesIn(first)).toEqual(Object.entries({ ...ROWS, shape: 'WAITING_FOR_HUMAN' }));
         expect(second.stages).toEqual([]);
-        expect(second.removed).toEqual([]);
+        expect(second).not.toHaveProperty('removed');
         expect(statesIn(flip)).toEqual([['shape', 'RUNNING']]);
         expect(seen.between.stages).toEqual({ ...ROWS, shape: 'WAITING_FOR_HUMAN' });
         expect(seen.atGate.rows).toEqual(seen.between.rows);
@@ -7510,10 +7689,14 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       );
     });
 
-    // The claim of a start over takes the plan of the attempt before off the
-    // row, with the stage the intent was at (the store). A page shows no
-    // stage without a plan, so the rows of that attempt stay out until the
-    // first report of the new one has replaced them.
+    // The rows of the attempt before a start over stay in the table: nothing
+    // deletes them. A page is given none of them from the launch of the start
+    // over on: none for a row that is marked for a start over, and none for
+    // one without a plan, and the claim of the new loop takes the plan of the
+    // attempt before off the row, with the stage the intent was at (the
+    // store). The first report of the new attempt writes its plan and the
+    // rows that differ, and a page is given the rows of the stages that this
+    // plan runs.
     describe('an intent with stages that a member starts over', () => {
       const startedOver = async (next) => {
         const world = await failedIntent({
@@ -7526,58 +7709,112 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         await world.leaveRecords();
         const attempt = await lookAt(world);
         expect(attempt.stages).toEqual({ ...ROWS, shape: 'FAILED' });
-        expect(shownNativeProgress(attempt.row, attempt.rows).stages).toEqual(attempt.rows);
+        expect(attempt.shown.stages).toEqual(attempt.rows);
         await world.startOver(next);
         return { world, attempt };
       };
 
-      it('shows no stage from its claim on, and those of the new attempt alone from its first report on', async () => {
+      it('gives a page no stage from the launch of the start over until the first report of the new attempt, and from then on the stages that its plan runs alone, while the rows of the attempt before stay in the table', async () => {
         const seen = {};
         const { world, attempt } = await startedOver({
           jobs: [
             lookingJob(seen, 'atPrepare', PREPARED),
             // The new attempt names another set of stages: `check` is not
             // among them, and `review` is.
-            reporting(
-              waiting('Which plan should this run?'),
-              tree({ survey: 'running', review: 'pending', shape: 'pending', check: null }),
+            lookingJob(
+              seen,
+              'atTurn',
+              reporting(
+                waiting('Which plan should this run?'),
+                tree({ survey: 'running', review: 'pending', shape: 'pending', check: null }),
+              ),
             ),
             done(),
           ],
           answers: [lookingAnswer(seen, 'atGate', freeText('the small plan'))],
         });
-        // Until a loop has claimed, the row is as the attempt left it.
-        expect((await world.row()).nativePlan).toEqual(PLAN);
+        // Marked for a start over, and no loop has claimed: the row and the
+        // rows are as the attempt left them, plan and all, and a page is
+        // given none of it.
+        const marked = await lookAt(world);
+        expect(marked.row).toMatchObject({ status: 'CREATED', nativeStartOver: true, ...PLACE });
+        expect(marked.row.nativePlan).toEqual(PLAN);
+        expect(marked.rows).toEqual(attempt.rows);
+        expect(marked.shown).toEqual(NOTHING_SHOWN);
         await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
 
-        // Claimed: no plan and no place on the row. The rows of the attempt
-        // before are still in the table, and a page is given none of them.
+        // Claimed: no mark, no plan and no place on the row. The rows of the
+        // attempt before are still in the table, each as it was, and a page
+        // is given none of them: not while the workspace is prepared, and not
+        // when the first turn is dispatched.
         const runId = seen.atPrepare.row.orchestratorRunId;
         expect(runId).not.toBe(attempt.row.orchestratorRunId);
-        expect(seen.atPrepare.row).not.toHaveProperty('nativePlan');
-        expect(seen.atPrepare.row).toMatchObject(NOWHERE);
+        expect(seen.atPrepare.row).not.toHaveProperty('nativeStartOver');
         expect(seen.atPrepare.rows).toEqual(attempt.rows);
-        expect(shownNativeProgress(seen.atPrepare.row, seen.atPrepare.rows)).toEqual({
-          plan: null,
-          stages: [],
-        });
+        for (const [when, { row, rows, shown }] of Object.entries({
+          atPrepare: seen.atPrepare,
+          atTurn: seen.atTurn,
+        })) {
+          expect(row, when).not.toHaveProperty('nativePlan');
+          expect(row, when).toMatchObject(NOWHERE);
+          expect(rows.map(({ stageId }) => stageId).toSorted(), when).toEqual(
+            Object.keys(ROWS).toSorted(),
+          );
+          // Each as the attempt before left it: the check before the first
+          // turn works on the rows of the plan's stages, and there is no plan.
+          expect(rows, when).toEqual(attempt.rows);
+          expect(shown, when).toEqual(NOTHING_SHOWN);
+        }
 
-        // The first report: the rows of its stages, under the run that
-        // started over, and none of a stage it does not name.
-        expect(seen.atGate.stages).toEqual({
+        // The first report: its plan on the row, and a page is given the rows
+        // of the stages that this plan runs. The row of the stage that the
+        // new attempt does not name is still in the table, as the attempt
+        // before left it, and a page is not given it.
+        const NEW_ROWS = {
           survey: 'WAITING_FOR_HUMAN',
           review: 'PENDING',
           shape: 'PENDING',
           build: 'PENDING',
+        };
+        expect(seen.atGate.row.nativePlan).toEqual({
+          scope: 'small',
+          phases: [
+            {
+              id: 'design',
+              name: 'Design',
+              stages: [
+                { id: 'survey' },
+                { id: 'legacy', excluded: true },
+                { id: 'review' },
+                { id: 'shape' },
+              ],
+            },
+            { id: 'delivery', name: 'Delivery', stages: [{ id: 'build' }] },
+          ],
         });
+        expect(seen.atGate.row).toMatchObject({ currentPhase: 'design', currentStage: 'survey' });
+        expect(seen.atGate.stages).toEqual({ ...NEW_ROWS, check: 'SKIPPED' });
+        expect(rowOfStage(seen.atGate.rows, 'check')).toEqual(rowOfStage(attempt.rows, 'check'));
+        expect(seen.atGate.shown.plan).not.toBeNull();
+        expect(seen.atGate.page).toEqual(NEW_ROWS);
+        expect(seen.atGate.shown.stages).toEqual(
+          seen.atGate.rows.filter(({ stageId }) => stageId in NEW_ROWS),
+        );
+        // And so to the end, with the stage that waited worked on again.
+        const ended = await lookAt(world);
+        expect(ended.page).toEqual({ ...NEW_ROWS, survey: 'RUNNING' });
+        expect(ended.stages).toEqual({ ...ended.page, check: 'SKIPPED' });
+
+        // Every write of the new attempt is under its run, and none of them
+        // deletes a row or holds one for the stage that it does not name.
         expect(world.stageWrites.length).toBeGreaterThan(0);
         expect(world.stageWrites.map((write) => write.ifOrchestratorRunId)).toEqual(
           world.stageWrites.map(() => runId),
         );
-        expect(seen.atGate.row).toMatchObject({ currentPhase: 'design', currentStage: 'survey' });
-        const shown = shownNativeProgress(seen.atGate.row, seen.atGate.rows);
-        expect(shown.plan).not.toBeNull();
-        expect(shown.stages).toEqual(seen.atGate.rows);
+        for (const write of world.stageWrites) {
+          expect(write).not.toHaveProperty('removed');
+          expect(statesIn(write).map(([stageId]) => stageId)).not.toContain('check');
+        }
       });
 
       it('leaves an intent without a plan when the start over fails while the workspace is prepared', async () => {

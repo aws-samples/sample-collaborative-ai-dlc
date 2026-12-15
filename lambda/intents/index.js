@@ -138,7 +138,7 @@ import {
   readNativeExecution,
 } from '../shared/native-execution.js';
 import { nativeGateAnswerIssue, storedNativeGateAnswer } from '../shared/native-gate.js';
-import { shownNativeProgress, shownNativeScope } from '../shared/native-progress.js';
+import { shownNativePlace, shownNativeProgress } from '../shared/native-progress.js';
 import {
   DEFAULT_NATIVE_METHODOLOGY,
   parseStoredNativeMethodology,
@@ -1653,6 +1653,19 @@ const mapExecutionFailure = (meta) => {
   };
 };
 
+// Where an intent is: its scope, and the phase and the stage it is at. A
+// platform intent has them on its row. A native intent is given no scope and
+// runs on no stage engine: the three are what its methodology reported with
+// its plan, and it has none of them without a plan (shared/native-progress.js).
+const placeOfIntent = (meta) =>
+  isNativeExecution(meta)
+    ? shownNativePlace(meta)
+    : {
+        scope: meta.scope ?? null,
+        currentPhase: meta.currentPhase ?? null,
+        currentStage: meta.currentStage ?? null,
+      };
+
 // Map a process-store META row to the wire shape the frontend consumes.
 const mapIntent = (meta) => ({
   id: meta.intentId,
@@ -1688,11 +1701,7 @@ const mapIntent = (meta) => ({
         upstreamVersion: profileFor(meta.methodologyRelease.sourceSha)?.upstreamVersion ?? null,
       }
     : null,
-  // A native intent is given no scope: it shows the one its methodology
-  // reported with its plan (shared/native-progress.js).
-  scope: isNativeExecution(meta) ? shownNativeScope(meta) : (meta.scope ?? null),
-  currentPhase: meta.currentPhase ?? null,
-  currentStage: meta.currentStage ?? null,
+  ...placeOfIntent(meta),
   pendingHumanTaskId: meta.pendingHumanTaskId ?? null,
   failureReason: meta.failureReason ?? null,
   failure: mapExecutionFailure(meta),

@@ -72,9 +72,10 @@ import {
   NATIVE_TURN,
   nativeCurrentStage,
   nativePlanOf,
-  nativeStageChanges,
   nativeStageRows,
+  nativeStageWrites,
   readNativeProgress,
+  shownNativeProgress,
 } from '../shared/native-progress.js';
 import { intentSessionIdFor } from '../shared/runtime-session-ids.js';
 import {
@@ -683,29 +684,41 @@ const freshSession = async (run) => {
 const reportedProgress = (result) =>
   result.progress === undefined ? undefined : readNativeProgress(result.progress);
 
+// The stage rows that a write of the stages works on. With a report, every
+// row there is: the report says what is due, and the rows say which of that
+// differs. Without one, the rows of the stages that the plan on the row runs,
+// which are the rows a page is given: a row of any other stage is of a plan
+// before, and is left as it is.
+const stageRowsOf = async (run, reported) => {
+  const rows = await run.store.listStages(run.executionId);
+  if (reported) return rows;
+  const meta = await run.store.getExecution(run.executionId, { consistentRead: true });
+  return shownNativeProgress(meta, rows).stages;
+};
+
 // Bring the rows of the intent to what is due at this point of a turn, and
 // the plan to the one of the report. Only what differs is written, so a step
-// that runs twice writes once. A report that cannot be shown takes the rows
-// and the plan away: the pages then show the intent without its stages, and
-// not the stages of an earlier turn as if they were the newest. Returns
-// whether anything was written; false as well for a run that is no longer
-// this loop's, which the write that follows finds. The rows are for the pages
-// alone, so a write that fails ends nothing: the intent goes on, and the next
-// report brings the rows up to date.
+// that runs twice writes once. No row is deleted: the plan says which rows
+// are the stages of the intent, and a page is given no other. A report that
+// cannot be shown so takes the plan away: the pages then show the intent
+// without its stages, and not the stages of an earlier turn as if they were
+// the newest. Returns whether anything was written; false as well for a run
+// that is no longer this loop's, which the write that follows finds. The rows
+// are for the pages alone, so a write that fails ends nothing: the intent
+// goes on, and the next report brings the rows up to date.
 const writeStages = async (run, turn, progress) => {
   const { executionId, store } = run;
   try {
-    const rows = await store.listStages(executionId);
-    const due = progress === null ? [] : nativeStageRows({ executionId, progress, rows, turn });
-    const { put, remove } = nativeStageChanges(rows, due);
     const reported = progress !== undefined;
-    if (!reported && put.length + remove.length === 0) return false;
+    const rows = await stageRowsOf(run, reported);
+    const due = progress === null ? [] : nativeStageRows({ executionId, progress, rows, turn });
+    const stages = nativeStageWrites(rows, due);
+    if (!reported && stages.length === 0) return false;
     return await owned(() =>
       store.writeNativeStages({
         executionId,
         ifOrchestratorRunId: run.runId,
-        stages: put,
-        removed: remove,
+        stages,
         // Without a report the plan and the place of the intent stay.
         ...(reported
           ? { nativePlan: progress && nativePlanOf(progress), ...nativeCurrentStage(due) }
@@ -846,12 +859,11 @@ const mayStartTurn = async (run, state) => {
   const begin = await run.ctx.step(`native-begin-${check}`, async () => {
     if (!(await stillOwned(run, mark ? { nativeBegun: true } : {}))) return { retired: true };
     const enabled = (await run.deps.readNativeExecution?.()) === 'enabled';
-    if (enabled) {
-      // A turn is about to run: the stage that waited for a member, or that
-      // failed with the turn before, is worked on again.
-      await writeStages(run, NATIVE_TURN.BEGINS);
-      await live(run, { action: 'agent.execution', status: 'RUNNING' });
-    }
+    // A turn is about to run: the stage that waited for a member, or that
+    // failed with the turn before, is worked on again. Or no turn starts, and
+    // the run waits at a gate with the stage it had in progress.
+    await writeStages(run, enabled ? NATIVE_TURN.BEGINS : NATIVE_TURN.WAITS);
+    if (enabled) await live(run, { action: 'agent.execution', status: 'RUNNING' });
     return { enabled };
   });
   if (begin.retired) return RETIRED;

@@ -493,13 +493,21 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       expect(names.filter((name) => name.endsWith('-stages-event'))).toEqual([]);
     }, 60_000);
 
-    it('says once across suspensions and replays that the progress of a run could not be read', async () => {
+    it('says once across suspensions and replays that the progress of a run could not be read, and gives a page no stage while the rows stay in the table', async () => {
+      const seen = {};
       const world = await nativeWorld(store, {
         jobs: [
           PREPARED,
           reporting(waiting('Approve the shape?'), progressAt('running', 'pending')),
-          // Two turns in a row whose progress cannot be shown.
-          reporting(carryOn(), null),
+          // Two turns in a row whose progress cannot be shown. The first one
+          // looks at what a page is given when it is dispatched, and reports
+          // once the execution has suspended.
+          async (payload, w) => {
+            seen.shownBefore = await w.shownStates();
+            const result = reporting(carryOn(), null);
+            setTimeout(() => w.deliver(payload.callbackId, JSON.stringify(result)), PAUSE_MS);
+            return accepted(payload);
+          },
           reporting(done(), null),
         ],
         answers: [freeText('yes')],
@@ -508,9 +516,33 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
 
       expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 3 });
       expect(finished.getInvocations().length).toBeGreaterThan(2);
-      // The rows and the plan are gone, and the timeline says so once.
-      expect(await world.stageRows()).toEqual([]);
-      expect(await world.row()).not.toHaveProperty('nativePlan');
+      // While the report of the first turn stood, a page was given its rows.
+      const reported = { survey: 'SUCCEEDED', shape: 'RUNNING', build: 'PENDING' };
+      expect(seen.shownBefore).toEqual(reported);
+      // The plan and the place are gone, and the timeline says so once. The
+      // rows are still in the table, as the turn before left them: no replay
+      // wrote one, and none is deleted. A page is given none of them.
+      const row = await world.row();
+      expect(row).not.toHaveProperty('nativePlan');
+      expect(row).toMatchObject({ currentPhase: null, currentStage: null });
+      expect(await world.stageStates()).toEqual(reported);
+      expect(await world.shown()).toEqual({ plan: null, stages: [] });
+      // What the loop asked of the store: the rows of the report, the stage
+      // that is worked on again, and then no row for a report that cannot be
+      // shown, with nothing to delete.
+      const [first, flip, ...unshown] = world.stageWrites;
+      expect(statesIn(first)).toEqual([
+        ['survey', 'SUCCEEDED'],
+        ['shape', 'WAITING_FOR_HUMAN'],
+        ['build', 'PENDING'],
+      ]);
+      expect(statesIn(flip)).toEqual([['shape', 'RUNNING']]);
+      expect(unshown.length).toBeGreaterThan(0);
+      for (const write of unshown) {
+        expect(write.nativePlan).toBeNull();
+        expect(write.stages).toEqual([]);
+      }
+      for (const write of world.stageWrites) expect(write).not.toHaveProperty('removed');
       expect((await world.events()).map((event) => event.type)).toEqual([
         'v2.workspace.initializing',
         'v2.workspace.initialized',

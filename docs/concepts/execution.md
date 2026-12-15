@@ -45,9 +45,12 @@ recovers or ends a native intent from its stage records, and a failed write of
 them does not fail a turn. The state of such a record combines what the
 methodology reported with what the loop knows of the turn: a stage in progress
 is `RUNNING` while a turn runs, `WAITING_FOR_HUMAN` while the run waits at a
-gate, and `FAILED` after a turn failed. A report that cannot be read removes
-the records and the plan, and the timeline says so. A native stage record
-holds no start or end time.
+gate, and `FAILED` after a turn failed. The plan says which records are the
+stages of the intent. The loop deletes none: a record of a stage that the plan
+no longer runs stays in the table, and the API returns only the records of the
+stages that the plan runs. A report that cannot be read takes the plan off
+`META`, so the API returns no stage, and the timeline says so. A native stage
+record holds no start or end time.
 
 The execution table does not store the development knowledge agents produce.
 Artifacts and their relationships go to Neptune, linked back to the process

@@ -10,13 +10,13 @@ import {
   nativeCurrentStage,
   nativePlanOf,
   nativePlanView,
-  nativeStageChanges,
   nativeStageInstanceId,
   nativeStageRows,
+  nativeStageWrites,
   readNativePlan,
   readNativeProgress,
+  shownNativePlace,
   shownNativeProgress,
-  shownNativeScope,
 } from '../native-progress.js';
 
 // What a turn reports of a methodology with three phases: a stage in each of
@@ -558,7 +558,9 @@ describe('the state of a stage row at a point of a turn', () => {
   });
 });
 
-describe('what is written so that the stage rows become the rows that are due', () => {
+// No stage row of a native intent is deleted: what is written are rows, and a
+// row of a stage that is no longer due stays as it is.
+describe('what is written so that the stage rows say what is due', () => {
   const HELD = [
     stored('workspace-detection', 'SUCCEEDED'),
     stored('requirements-analysis', 'WAITING_FOR_HUMAN'),
@@ -571,9 +573,12 @@ describe('what is written so that the stage rows become the rows that are due', 
     due('functional-design', 'PENDING', 'construction'),
     due('a-stage-without-a-phase', 'PENDING', null),
   ];
+  // The ids of the rows that an answer names, in whatever place it names them.
+  const named = (answer, rows) =>
+    rows.map((row) => row.stageInstanceId).filter((id) => JSON.stringify(answer).includes(id));
 
   it('is nothing for rows that are as they are due, so a report that is written twice writes once', () => {
-    expect(nativeStageChanges(HELD, DUE)).toEqual({ put: [], remove: [] });
+    expect(nativeStageWrites(HELD, DUE)).toEqual([]);
   });
 
   it('is nothing for the rows of a report against the rows that the same report left', () => {
@@ -586,7 +591,7 @@ describe('what is written so that the stage rows become the rows that are due', 
       rows: left,
       turn: NATIVE_TURN.WAITS,
     });
-    expect(nativeStageChanges(left, again)).toEqual({ put: [], remove: [] });
+    expect(nativeStageWrites(left, again)).toEqual([]);
   });
 
   it.each([
@@ -596,42 +601,63 @@ describe('what is written so that the stage rows become the rows that are due', 
     ['that lost its phase', due('functional-design', 'PENDING', null)],
   ])('is the row %s, and no other', (_label, changed) => {
     const dueNow = DUE.map((row) => (row.stageId === changed.stageId ? changed : row));
-    expect(nativeStageChanges(HELD, dueNow)).toEqual({ put: [changed], remove: [] });
+    expect(nativeStageWrites(HELD, dueNow)).toEqual([changed]);
   });
 
   it('is the row of a stage that is new', () => {
     const added = due('code-generation', 'PENDING', 'construction');
-    expect(nativeStageChanges(HELD, [...DUE, added])).toEqual({ put: [added], remove: [] });
+    expect(nativeStageWrites(HELD, [...DUE, added])).toEqual([added]);
   });
 
-  it('removes the row of a stage that is no longer due, by the id of the row', () => {
-    expect(nativeStageChanges(HELD, DUE.slice(0, 3))).toEqual({
-      put: [],
-      remove: [nativeStageInstanceId(EXECUTION, 'a-stage-without-a-phase')],
-    });
+  it('is nothing for the row of a stage that is no longer due: it is in no list, and nothing says to remove it', () => {
+    const answer = nativeStageWrites(HELD, DUE.slice(0, 3));
+    // A list of rows to write and nothing beside it, and this row is not one.
+    expect(answer).toEqual([]);
+    expect(named(answer, HELD)).toEqual([]);
   });
 
-  it('puts, and removes, in one answer when a report names other stages than the rows', () => {
+  it('is the row that a report brings, and nothing for the rows of the stages it names no longer', () => {
     const replaced = due('code-generation', 'RUNNING', 'construction');
-    expect(nativeStageChanges(HELD, [DUE[0], replaced])).toEqual({
-      put: [replaced],
-      remove: HELD.slice(1).map((row) => row.stageInstanceId),
+    const answer = nativeStageWrites(HELD, [DUE[0], replaced]);
+    expect(answer).toEqual([replaced]);
+    expect(named(answer, HELD)).toEqual([]);
+  });
+
+  it('is nothing for a stage that a later report leaves out, and the rows that changed beside it', () => {
+    const first = readNativeProgress(REPORT);
+    const left = nativeStageRows({
+      executionId: EXECUTION,
+      progress: first,
+      turn: NATIVE_TURN.GOES_ON,
+    }).map((row) => stored(row.stageId, row.state, row.phase));
+    // The run leaves the code generation out from here on, and the design is done.
+    const later = structuredClone(REPORT);
+    later.phases[1].stages[0] = { id: 'functional-design', state: 'done' };
+    later.phases[1].stages[1] = { id: 'code-generation', excluded: true };
+    const dueNow = nativeStageRows({
+      executionId: EXECUTION,
+      progress: readNativeProgress(later),
+      rows: left,
+      turn: NATIVE_TURN.GOES_ON,
     });
+
+    const answer = nativeStageWrites(left, dueNow);
+    expect(answer).toEqual([due('functional-design', 'SUCCEEDED', 'construction')]);
+    expect(named(answer, left)).toEqual([nativeStageInstanceId(EXECUTION, 'functional-design')]);
   });
 
   it('is every row that is due when there are none, so rows that were deleted come back', () => {
-    expect(nativeStageChanges([], DUE)).toEqual({ put: DUE, remove: [] });
+    expect(nativeStageWrites([], DUE)).toEqual(DUE);
   });
 
-  it('removes every row when none is due', () => {
-    expect(nativeStageChanges(HELD, [])).toEqual({
-      put: [],
-      remove: HELD.map((row) => row.stageInstanceId),
-    });
+  it('is nothing when no row is due, whatever rows there are', () => {
+    const answer = nativeStageWrites(HELD, []);
+    expect(answer).toEqual([]);
+    expect(named(answer, HELD)).toEqual([]);
   });
 
   it('is nothing when there are no rows and none is due', () => {
-    expect(nativeStageChanges([], [])).toEqual({ put: [], remove: [] });
+    expect(nativeStageWrites([], [])).toEqual([]);
   });
 });
 
@@ -800,6 +826,8 @@ describe('what a page is given of the progress of a native intent', () => {
     stored('workspace-detection', 'SUCCEEDED'),
     stored('requirements-analysis', 'WAITING_FOR_HUMAN'),
   ];
+  // Where the row says the intent is.
+  const AT = { currentPhase: 'inception', currentStage: 'requirements-analysis' };
 
   it('is the plan of its row in the shape of a page, and the stage rows as they are', () => {
     const shown = shownNativeProgress({ executionId: EXECUTION, nativePlan: PLAN }, ROWS);
@@ -852,29 +880,162 @@ describe('what a page is given of the progress of a native intent', () => {
   ])('is no plan and no stage row for %s, whatever rows there are', (_label, meta) => {
     expect(shownNativeProgress(meta, ROWS)).toEqual({ plan: null, stages: [] });
   });
+
+  // No stage row is deleted, so the rows there are can be of more stages than
+  // the plan runs: of a stage that the run left out since, and of the attempt
+  // before a start over. The plan says which rows are the stages of the intent.
+  describe('of the rows there are', () => {
+    // The plan with and without a scope: it leaves the same stage out.
+    const PLANS = [
+      ['a plan with a scope', PLAN],
+      ['a plan without a scope', { ...PLAN, scope: null }],
+    ];
+
+    it.each(PLANS)(
+      'is not the row of a stage that the run leaves out, for %s',
+      (_label, nativePlan) => {
+        const left = stored('reverse-engineering', 'SUCCEEDED');
+        const shown = shownNativeProgress({ nativePlan }, [ROWS[0], left, ROWS[1]]);
+        expect(shown.stages).toEqual(ROWS);
+        expect(shown.plan).toEqual(nativePlanView(nativePlan));
+      },
+    );
+
+    it.each(PLANS)(
+      'is not the row of a stage that the plan does not name, for %s',
+      (_label, nativePlan) => {
+        const before = stored('a-stage-of-before', 'RUNNING');
+        const shown = shownNativeProgress({ nativePlan }, [before, ...ROWS]);
+        expect(shown.stages).toEqual(ROWS);
+        expect(shown.plan).toEqual(nativePlanView(nativePlan));
+      },
+    );
+
+    it('is the rows of the stages that the plan runs, whole and in the order they came in', () => {
+      const rows = [
+        stored('deployment', 'PENDING', 'operations'),
+        stored('a-stage-of-before', 'FAILED'),
+        stored('workspace-detection', 'SUCCEEDED'),
+        stored('reverse-engineering', 'WAITING_FOR_HUMAN'),
+        stored('functional-design', 'RUNNING', 'construction'),
+      ];
+      const { stages } = shownNativeProgress({ nativePlan: PLAN }, rows);
+      // Not the order of the plan, in which the deployment is the last.
+      expect(stages).toEqual([rows[0], rows[2], rows[4]]);
+    });
+
+    it('is the plan and no row when every row is of a stage that the plan does not run', () => {
+      const rows = [
+        stored('a-stage-of-before', 'RUNNING'),
+        stored('reverse-engineering', 'FAILED'),
+      ];
+      expect(shownNativeProgress({ nativePlan: PLAN }, rows)).toEqual({
+        plan: nativePlanView(PLAN),
+        stages: [],
+      });
+    });
+  });
+
+  // From the launch of a start over until the claim of its loop the row holds
+  // the progress of the attempt before, with the mark of the start over.
+  describe('for a row that is marked for a start over', () => {
+    const HELD = { executionId: EXECUTION, nativePlan: PLAN, ...AT };
+
+    it('is no plan and no stage row, although the row holds a plan and its stages have rows', () => {
+      expect(shownNativeProgress(HELD, ROWS)).toEqual({ plan: nativePlanView(PLAN), stages: ROWS });
+      expect(shownNativeProgress({ ...HELD, nativeStartOver: true }, ROWS)).toEqual({
+        plan: null,
+        stages: [],
+      });
+    });
+
+    it.each([
+      ['holds no mark', {}],
+      ['holds false for the mark', { nativeStartOver: false }],
+    ])('changes nothing for a row that %s', (_label, mark) => {
+      expect(shownNativeProgress({ ...HELD, ...mark }, ROWS)).toEqual({
+        plan: nativePlanView(PLAN),
+        stages: ROWS,
+      });
+    });
+  });
 });
 
-describe('the scope a page is given of a native intent', () => {
+describe('where a page is told a native intent is', () => {
   const PHASES = [{ id: 'inception', name: 'Inception', stages: [{ id: 'intent-capture' }] }];
+  // Where the row says the intent is, as the loop wrote it with the plan.
+  const AT = { currentPhase: 'inception', currentStage: 'intent-capture' };
+  const NOWHERE = { scope: null, currentPhase: null, currentStage: null };
 
   it('is the scope of the plan, read as the plan is, so that it names the grid of that plan', () => {
     const meta = { nativePlan: { scope: '  Feature.v2  ', phases: PHASES } };
-    expect(shownNativeScope(meta)).toBe('Feature.v2');
+    expect(shownNativePlace(meta).scope).toBe('Feature.v2');
     expect(Object.keys(shownNativeProgress(meta).plan.scopeGrid)).toEqual(['Feature.v2']);
   });
 
+  it('is the scope of the plan and not what the row holds as its scope', () => {
+    const meta = { scope: 'bugfix', nativePlan: { scope: 'feature', phases: PHASES } };
+    expect(shownNativePlace(meta).scope).toBe('feature');
+  });
+
+  it('is the phase and the stage of the row, with the scope of the plan, and nothing else', () => {
+    const meta = {
+      executionId: EXECUTION,
+      nativePlan: { scope: 'feature', phases: PHASES },
+      ...AT,
+    };
+    expect(shownNativePlace(meta)).toEqual({ scope: 'feature', ...AT });
+    expect(Object.keys(shownNativePlace(meta)).toSorted()).toEqual([
+      'currentPhase',
+      'currentStage',
+      'scope',
+    ]);
+  });
+
   it.each([
-    ['a plan without a scope', { nativePlan: { phases: PHASES } }],
-    ['a plan whose scope is null', { nativePlan: { scope: null, phases: PHASES } }],
-    // A scope is part of a plan: what is no plan gives none.
-    ['a scope without phases', { nativePlan: { scope: 'feature' } }],
-    ['a scope that is no name', { nativePlan: { scope: 7, phases: PHASES } }],
-    ['a scope of two lines', { nativePlan: { scope: 'a\nb', phases: PHASES } }],
-    ['a row without a plan', { scope: 'feature' }],
+    ['a plan without a scope', { phases: PHASES }],
+    ['a plan whose scope is null', { scope: null, phases: PHASES }],
+  ])('has no scope for %s, and still the phase and the stage of the row', (_label, nativePlan) => {
+    expect(shownNativePlace({ nativePlan, ...AT })).toEqual({ scope: null, ...AT });
+  });
+
+  it.each([
+    ['holds neither', {}],
+    ['holds null for both, as at the end of the work', { currentPhase: null, currentStage: null }],
+  ])('holds null for the phase and the stage of a row with a plan that %s', (_label, at) => {
+    const meta = { nativePlan: { scope: 'feature', phases: PHASES }, ...at };
+    expect(shownNativePlace(meta)).toEqual({ ...NOWHERE, scope: 'feature' });
+  });
+
+  // A place is part of a plan: what is no plan gives none, also when the row
+  // holds a phase and a stage.
+  it.each([
+    ['a row without a plan', { scope: 'feature', ...AT }],
+    ['a row whose plan is null', { nativePlan: null, ...AT }],
+    ['a scope without phases', { nativePlan: { scope: 'feature' }, ...AT }],
+    ['a scope that is no name', { nativePlan: { scope: 7, phases: PHASES }, ...AT }],
+    ['a scope of two lines', { nativePlan: { scope: 'a\nb', phases: PHASES }, ...AT }],
+    ['a plan that is a text', { nativePlan: JSON.stringify({ phases: PHASES }), ...AT }],
     ['no row', null],
     ['nothing in the place of a row', undefined],
-  ])('is none for %s', (_label, meta) => {
-    expect(shownNativeScope(meta)).toBeNull();
+  ])('is no scope, no phase and no stage for %s', (_label, meta) => {
+    expect(shownNativePlace(meta)).toEqual(NOWHERE);
+  });
+
+  // From the launch of a start over until the claim of its loop the row holds
+  // the plan and the place of the attempt before.
+  it('is no scope, no phase and no stage for a row that is marked for a start over, although it holds a plan and a place', () => {
+    const held = { nativePlan: { scope: 'feature', phases: PHASES }, ...AT };
+    expect(shownNativePlace(held)).toEqual({ scope: 'feature', ...AT });
+    expect(shownNativePlace({ ...held, nativeStartOver: true })).toEqual(NOWHERE);
+  });
+
+  it.each([
+    ['holds no mark', {}],
+    ['holds false for the mark', { nativeStartOver: false }],
+  ])('changes nothing for a row that %s', (_label, mark) => {
+    const held = { nativePlan: { scope: 'feature', phases: PHASES }, ...AT, ...mark };
+    expect(shownNativePlace(held)).toEqual({ scope: 'feature', ...AT });
   });
 });
 

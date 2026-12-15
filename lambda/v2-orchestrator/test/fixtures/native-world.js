@@ -17,6 +17,7 @@ import {
   currentAnswerAttachments,
   supportsGateAttachments,
 } from '../../../shared/intent-attachment-keys.js';
+import { shownNativeProgress } from '../../../shared/native-progress.js';
 import { createProcessStore } from '../../../shared/v2-process-store.js';
 import { intentSessionIdFor } from '../../../shared/runtime-session-ids.js';
 
@@ -213,7 +214,14 @@ export const withFiles = (answer, files) => (gate, world) =>
 //                    of the intent, in order: the input of every
 //                    `writeNativeStages`. The write itself is the store's
 //   world.stageRows  the stage rows of the intent as the table holds them,
-//                    and world.stageStates the state of each by its stage
+//                    and world.stageStates the state of each by its stage. The
+//                    loop deletes none, so they include the rows of stages
+//                    that the plan of the intent does not run any more
+//   world.shown      what a page is given of the progress of the intent: its
+//                    plan, and the rows of the stages that the plan runs. None
+//                    of either for an intent without a plan, and for one that
+//                    is marked for a start over. world.shownStates is the
+//                    state of each of those rows by its stage
 //   world.failStore  makes one call of the loop to the store throw: the next
 //                    one of `method` for which `when(input)` holds, or the
 //                    next one at all. The call does not reach the table
@@ -327,6 +335,12 @@ export const nativeWorld = async (store, { meta = {}, jobs = [], answers = [] } 
   world.stageRows = () => store.listStages(executionId);
   world.stageStates = async () =>
     Object.fromEntries((await world.stageRows()).map((row) => [row.stageId, row.state]));
+  // What a page is given of them, read as the API of the intent reads it:
+  // from the row and the stage rows, through the one function that says which
+  // rows are the stages of the intent.
+  world.shown = async () => shownNativeProgress(await world.row(), await world.stageRows());
+  world.shownStates = async () =>
+    Object.fromEntries((await world.shown()).stages.map((row) => [row.stageId, row.state]));
   world.commands = () => world.invokes.map(({ payload }) => payload.command);
   world.turns = () =>
     world.invokes

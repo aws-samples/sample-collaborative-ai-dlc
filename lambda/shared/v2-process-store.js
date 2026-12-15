@@ -374,8 +374,8 @@ const START_OVER_MARK = 'nativeStartOver';
 // methodology reported. The loop of the intent writes it from the report of a
 // turn, with the stage the intent is at (writeNativeStages).
 const NATIVE_PLAN = 'nativePlan';
-// How many stage rows go with one condition on the run: a transaction holds a
-// hundred writes, and the condition is one of them.
+// How many stage rows go with the row of their intent: a transaction holds a
+// hundred writes, and that row is one of them.
 const NATIVE_STAGE_WRITES = 99;
 const STARTED_OVER_FROM = ['FAILED', 'CANCELLED'];
 
@@ -3929,31 +3929,34 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // from the next report.
   //
   // `stages` are the rows that are new or changed, `{ stageInstanceId,
-  // stageId, phase, state }` each, and `removed` the ids of the rows of stages
-  // that are no longer there. A row is put whole. It holds what the report
-  // says and nothing of the run: no time of a start or an end, since a report
-  // says how far a stage is and not when it began, and no run, since a row
-  // that does not change is not written again.
-  // `nativePlan` is the plan of the report, and null takes it off the row;
-  // `currentPhase` and `currentStage` say where the intent is. Each of the
-  // three stays as it is when it is not given.
+  // stageId, phase, state }` each. A row is put whole. It holds what the
+  // report says and nothing of the run: no time of a start or an end, since a
+  // report says how far a stage is and not when it began, and no run, since a
+  // row that does not change is not written again. No row is deleted: the
+  // plan says which rows are the stages of the intent. `nativePlan` is the
+  // plan of the report, and null takes it off the row; `currentPhase` and
+  // `currentStage` say where the intent is. Each of the three stays as it is
+  // when it is not given.
   //
-  // Every write is conditional on the run that owns the intent, in the
-  // transaction of the rows: a loop that a cancel or a later launch has
-  // retired writes none. More rows than one transaction holds go in several,
-  // each under that condition. Refused with ConditionalCheckFailedException
-  // when the execution is missing, is not native or names another run.
+  // The rows and the row of the intent are one transaction, which is
+  // conditional on the run that owns the intent: a loop that a cancel or a
+  // later launch has retired writes nothing of it. A report holds fewer
+  // stages than a transaction holds writes, and more are refused. Refused with
+  // ConditionalCheckFailedException when the execution is missing, is not
+  // native or names another run.
   const writeNativeStages = async ({
     executionId,
     ifOrchestratorRunId,
     stages = [],
-    removed = [],
     nativePlan,
     currentPhase,
     currentStage,
   }) => {
     if (typeof ifOrchestratorRunId !== 'string' || !ifOrchestratorRunId) {
       throw new Error('The stage rows of a native intent are written by the run that owns it');
+    }
+    if (stages.length > NATIVE_STAGE_WRITES) {
+      throw new Error(`At most ${NATIVE_STAGE_WRITES} stage rows are written at once`);
     }
     // The plan as it is read, so that the row holds nothing a report has not.
     const given = nativePlan !== undefined && nativePlan !== null;
@@ -3978,38 +3981,19 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       sets.push(`${field} = :${field}`);
       values[`:${field}`] = value;
     }
-    const ownsRun = {
-      TableName: table(),
-      Key: executionMetaKey(executionId),
-      ConditionExpression: 'orchestratorRunId = :run AND #engine = :native',
-      ExpressionAttributeNames: { '#engine': 'engine' },
-    };
-    const writes = [
-      ...removed.map((id) => ({ Delete: { TableName: table(), Key: stageKey(executionId, id) } })),
-      ...rows.map((Item) => ({ Put: { TableName: table(), Item } })),
-    ];
-    // The row of the intent goes with the first rows, and the rest follow.
     await transact([
       {
         Update: {
-          ...ownsRun,
+          TableName: table(),
+          Key: executionMetaKey(executionId),
           UpdateExpression: `SET ${sets.join(', ')}${plan === null ? ` REMOVE ${NATIVE_PLAN}` : ''}`,
+          ConditionExpression: 'orchestratorRunId = :run AND #engine = :native',
+          ExpressionAttributeNames: { '#engine': 'engine' },
           ExpressionAttributeValues: values,
         },
       },
-      ...writes.slice(0, NATIVE_STAGE_WRITES),
+      ...rows.map((Item) => ({ Put: { TableName: table(), Item } })),
     ]);
-    for (let from = NATIVE_STAGE_WRITES; from < writes.length; from += NATIVE_STAGE_WRITES) {
-      await transact([
-        {
-          ConditionCheck: {
-            ...ownsRun,
-            ExpressionAttributeValues: { ':run': ifOrchestratorRunId, ':native': NATIVE_ENGINE },
-          },
-        },
-        ...writes.slice(from, from + NATIVE_STAGE_WRITES),
-      ]);
-    }
     return rows;
   };
 

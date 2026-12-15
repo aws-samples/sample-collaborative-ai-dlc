@@ -18450,8 +18450,8 @@ describe('native engine', () => {
   const stageRowKey = (intentId, stageId) =>
     keyOf(`EXEC#${intentId}`, `STAGE#${nativeStageInstanceId(intentId, stageId)}`);
   // The stage rows as the store writes them for the loop (writeNativeStages):
-  // whole, under the run of the intent, and without a time of a start.
-  const seedStageRows = (intentId, states, runId = 'run-7') => {
+  // whole, without a time of a start and without a run.
+  const seedStageRows = (intentId, states) => {
     for (const [stageId, state] of Object.entries(states)) {
       procStore.set(stageRowKey(intentId, stageId), {
         ...buildStageRow({
@@ -18463,14 +18463,13 @@ describe('native engine', () => {
           now: PROGRESS_WRITTEN_AT,
         }),
         startedAt: null,
-        orchestratorRunId: runId,
       });
     }
   };
   // The rows with the plan and the place on the row of the intent. The intent
   // is at the stage that waits, runs or failed, and at none once all ended.
-  const seedProgress = (intentId, states, { plan = PROGRESS_PLAN, runId } = {}) => {
-    seedStageRows(intentId, states, runId);
+  const seedProgress = (intentId, states, { plan = PROGRESS_PLAN } = {}) => {
+    seedStageRows(intentId, states);
     const at = ['WAITING_FOR_HUMAN', 'RUNNING', 'FAILED']
       .map((state) => Object.keys(states).find((stageId) => states[stageId] === state))
       .find(Boolean);
@@ -24462,10 +24461,13 @@ describe('native engine', () => {
 
         // The stage rows and the plan of a native intent are for its pages
         // (PROGRESS_PLAN above). A start writes the launch and nothing of
-        // them: what the run before reported stays until the loop of the
-        // launch takes it. Its claim of a start over takes the plan off the
-        // row, and the first step of its next turn moves the stage that
-        // failed (both are the store's and the loop's, and tested there).
+        // them: what the run before reported stays on the row until the loop
+        // of the launch takes it. Its claim of a start over takes the plan
+        // off the row, and the first step of its next turn moves the stage
+        // that failed (both are the store's and the loop's, and tested
+        // there). A page is given the progress of the run before while the
+        // intent is resumed, since a resume carries the same work on, and
+        // none of it from the launch of a start over on.
         describe('of an intent with the stage rows of the run before', () => {
           const PLACE = ['nativePlan', 'currentPhase', 'currentStage'];
           const REPORTED = {
@@ -24477,13 +24479,32 @@ describe('native engine', () => {
           // with the turn.
           const seedFailedWithStages = async () => {
             const seeded = await seedFailed();
-            seedProgress(seeded.id, PROGRESS_ROWS.FAILED, { runId: 'run-failed' });
+            seedProgress(seeded.id, PROGRESS_ROWS.FAILED);
             expect(metaOf(seeded.id)).toMatchObject(REPORTED);
             return seeded;
           };
+          // What a page is given once the launch is written: the stages of
+          // the run before, or none of them.
+          const SHOWN = {
+            scope: 'poc',
+            currentStage: 'sketch',
+            planned: ['outline', 'survey', 'sketch', 'build', 'check'],
+            states: PROGRESS_ROWS.FAILED,
+          };
+          const NOT_SHOWN = { scope: null, currentStage: null, planned: null, states: {} };
           const STARTS = [
-            ['a resume', {}],
-            ['a start over', { startOver: true }],
+            [
+              'a resume',
+              {},
+              SHOWN,
+              { scope: 'poc', currentPhase: 'shaping', currentStage: 'sketch' },
+            ],
+            [
+              'a start over',
+              { startOver: true },
+              NOT_SHOWN,
+              { scope: null, currentPhase: null, currentStage: null },
+            ],
           ];
           const shownStates = async (sub, projectId, id) => {
             const res = await request(sub, projectId, id, 'GET');
@@ -24499,16 +24520,10 @@ describe('native engine', () => {
               ),
             };
           };
-          const SHOWN = {
-            scope: 'poc',
-            currentStage: 'sketch',
-            planned: ['outline', 'survey', 'sketch', 'build', 'check'],
-            states: PROGRESS_ROWS.FAILED,
-          };
 
           it.each(STARTS)(
-            'launches %s and leaves the stage rows, the plan and the place as the run before left them',
-            async (_label, body) => {
+            'launches %s and leaves the stage rows, the plan and the place on the row as the run before left them',
+            async (_label, body, shown, place) => {
               const { sub, projectId, id } = await seedFailedWithStages();
               const before = structuredClone(metaOf(id));
               const rows = stageRowsOf(id);
@@ -24516,13 +24531,7 @@ describe('native engine', () => {
               const res = await start(sub, projectId, id, body);
 
               expect(res.statusCode, res.body).toBe(202);
-              expect(JSON.parse(res.body)).toMatchObject({
-                id,
-                status: 'CREATED',
-                scope: 'poc',
-                currentPhase: 'shaping',
-                currentStage: 'sketch',
-              });
+              expect(JSON.parse(res.body)).toMatchObject({ id, status: 'CREATED', ...place });
               const meta = metaOf(id);
               expect(meta).toMatchObject({ status: 'CREATED', ...REPORTED });
               expect(changedFields(before, meta).filter((field) => PLACE.includes(field))).toEqual(
@@ -24530,11 +24539,13 @@ describe('native engine', () => {
               );
               expect(stageRowsOf(id)).toEqual(rows);
               expect(orchestratorInvokes()).toHaveLength(1);
-              // Until the loop of the launch reports, the page shows what the
-              // run before reported.
+              // A resume carries the work of the run before on, and the page
+              // shows its stages until the loop reports. A start over begins
+              // anew: its page shows no stage of the attempt before from the
+              // launch on, although the row holds them until the loop claims.
               expect(await shownStates(sub, projectId, id)).toEqual({
                 status: 'CREATED',
-                ...SHOWN,
+                ...shown,
               });
             },
           );
@@ -26978,12 +26989,27 @@ describe('native engine', () => {
           ['before a turn has reported', () => {}],
           [
             // The claim of a start over takes the plan off the row, and the
-            // rows stay until the first report of the new attempt.
+            // rows stay in the table.
             'that was started over, while the stage rows of the attempt before are still there',
             (id) => {
-              seedStageRows(id, PROGRESS_ROWS.FAILED, 'run-before');
+              seedStageRows(id, PROGRESS_ROWS.FAILED);
               setStatus(id, { currentPhase: null, currentStage: null });
             },
+          ],
+          [
+            // From the launch of a start over to the claim of its loop the
+            // row holds the mark of the start over, and still the plan, the
+            // place and the rows of the attempt before.
+            'that is to be started over, while its row still holds the progress of the attempt before',
+            (id) => {
+              seedProgress(id, PROGRESS_ROWS.FAILED);
+              setStatus(id, { nativeStartOver: true });
+            },
+          ],
+          [
+            // A place without a plan is the place of no plan a page is given.
+            'whose row holds a place and no plan',
+            (id) => setStatus(id, { currentPhase: 'shaping', currentStage: 'sketch' }),
           ],
         ])('gives a page no plan and no stage for an intent %s', async (_label, arrange) => {
           const { owner, projectId, id } = await nativeIn('RUNNING');
@@ -27043,6 +27069,27 @@ describe('native engine', () => {
             expect((await listOf(owner, projectId))[id]).toMatchObject({ id, scope: null });
           },
         );
+
+        it('gives a page the rows of the stages that the plan runs, and no other row of the table', async () => {
+          const { owner, projectId, id } = await nativeIn('RUNNING');
+          seedProgress(id, PROGRESS_ROWS.RUNNING);
+          // The loop deletes no row. A stage that the run left out after it
+          // was worked on keeps its row, and so does a stage of a plan
+          // before that this plan does not name.
+          seedStageRows(id, { survey: 'RUNNING', drafting: 'SUCCEEDED' });
+          const rows = stageRowsOf(id);
+          expect(rows).toHaveLength(6);
+
+          const detail = await detailOf(owner, projectId, id);
+
+          expect(detail.stages.map((stage) => [stage.stageId, stage.state]).toSorted()).toEqual(
+            Object.entries(PROGRESS_ROWS.RUNNING).toSorted(),
+          );
+          // The audit counts the stages the page shows.
+          const audit = await request(owner, projectId, id, 'GET', '/audit');
+          expect(JSON.parse(audit.body).summary.stageCount).toBe(4);
+          expect(stageRowsOf(id)).toEqual(rows);
+        });
 
         it('shows the scope as the plan is read, so that it names the grid of that plan', async () => {
           const { owner, projectId, id } = await nativeIn('RUNNING');
