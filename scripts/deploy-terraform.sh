@@ -148,13 +148,33 @@ report_os_packages_epoch() {
     fi
 }
 
+# inspect_plan PLAN_FILE
+# Runs the destruction and active-execution checks on the saved plan, and
+# sets PLAN_CHANGES_RESOURCES (1 or 0) for the apply's heartbeat.
 inspect_plan() {
     local plan_file="$1"
     local plan_json="${plan_file}.json"
+    echo "Checking the plan for deletions and active executions..."
+    # Reading a plan of 2,000 resources and checking it takes several seconds.
+    ui_heartbeat_start "checking the plan"
     terraform show -json "$plan_file" > "$plan_json"
     node "$SCRIPT_DIR/inspect-terraform-plan.mjs" "$plan_json"
     node "$SCRIPT_DIR/check-active-executions.mjs" "$plan_json"
+    PLAN_CHANGES_RESOURCES="$(plan_changes_resources "$plan_json")"
+    ui_heartbeat_stop
     rm -f "$plan_json"
+}
+
+# Prints 1 when the plan creates, changes or deletes a resource, else 0. The
+# apply of such a plan prints Terraform's own progress lines.
+plan_changes_resources() {
+    node -e '
+      const plan = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+      const quiet = new Set(["no-op", "read"]);
+      const changes = (plan.resource_changes ?? []).some((change) =>
+        (change.change?.actions ?? []).some((action) => !quiet.has(action)));
+      process.stdout.write(changes ? "1" : "0");
+    ' "$1"
 }
 
 # shellcheck source=lib/terraform-outputs.sh
@@ -308,7 +328,7 @@ print_dns_instructions() {
 # Fails the deployment when AWS does not run the Lambda code and images this
 # apply built. It runs before any data step, so new data never meets old code.
 verify_deployed_code() {
-    local region start="$SECONDS" elapsed
+    local region start="$SECONDS" elapsed verified=0
     if [[ "${AIDLC_SKIP_DEPLOY_VERIFY:-0}" == "1" ]]; then
         echo "WARNING: AIDLC_SKIP_DEPLOY_VERIFY=1: the deployed Lambda code and container images were NOT checked." >&2
         echo "WARNING: if this apply left old code running, nothing reports it. Unset the variable once the cause is fixed." >&2
@@ -316,7 +336,12 @@ verify_deployed_code() {
     fi
     echo "Checking that AWS runs the code this deployment built..."
     region="$(tf_output_value aws_region)"
-    if ! terraform show -json | AWS_REGION="$region" node "$SCRIPT_DIR/verify-deployed-code.mjs"; then
+    # terraform show reads the whole state first and prints nothing.
+    echo "  Reading the applied state..."
+    ui_heartbeat_start "checking the deployed code"
+    terraform show -json | AWS_REGION="$region" node "$SCRIPT_DIR/verify-deployed-code.mjs" || verified=$?
+    ui_heartbeat_stop
+    if [[ "$verified" -ne 0 ]]; then
         echo "Error: Terraform applied the plan, but AWS does not run what this deployment built." >&2
         echo "The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run." >&2
         exit 1
@@ -501,7 +526,12 @@ stop_retired_agent_tasks "$TFVARS_FILE"
 
 echo "Applying changes..."
 # pipefail (set above) keeps Terraform's exit code for the pipeline.
+# An apply without resource changes prints nothing until it ends. With
+# changes, Terraform prints its own progress ("Still modifying..."), so the
+# heartbeat would only add lines.
+[[ "${PLAN_CHANGES_RESOURCES:-1}" == 1 ]] || ui_heartbeat_start "applying"
 terraform apply "$PLAN_FILE" | tf_hide_apply_outputs
+ui_heartbeat_stop
 printf 'Terraform outputs are not printed; list them with: terraform -chdir=%q output\n' "$PWD"
 tf_outputs_load -chdir="$TF_DIR"
 printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
@@ -532,6 +562,7 @@ else
     # back to the profile default. Disable AWS CLI retries because Lambda Invoke
     # is not idempotent, and let the Lambda's 300-second timeout bound the job.
     SEED_RESULT_FILE="$(mktemp "${TMPDIR:-/tmp}/aidlc-seed.XXXXXX")"
+    ui_heartbeat_start "applying the default workflow and building blocks"
     SEED_FUNCTION_ERROR="$(
         AWS_MAX_ATTEMPTS=1 aws lambda invoke \
             --function-name "$(tf_output seed_blocks_lambda_name)" \
@@ -543,6 +574,7 @@ else
             --query FunctionError \
             --output text
     )"
+    ui_heartbeat_stop
     if [[ -n "$SEED_FUNCTION_ERROR" && "$SEED_FUNCTION_ERROR" != "None" ]]; then
         echo "Error: baseline seed Lambda failed ($SEED_FUNCTION_ERROR):" >&2
         cat "$SEED_RESULT_FILE" >&2

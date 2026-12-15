@@ -186,6 +186,9 @@ else if (command === 'plan') {
   process.stdout.write(fs.readFileSync(process.env.PLAN_JSON));
 } else if (command === 'apply') {
   assert.deepEqual(args.slice(1), [process.env.AIDLC_PLAN_FILE]);
+  // A slow apply, for the heartbeat tests.
+  const pause = Number(process.env.FAKE_APPLY_SECONDS || 0) * 1000;
+  if (pause) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   assert.equal(fs.readFileSync(args[1], 'utf8'), 'saved plan');
   fs.writeFileSync(${JSON.stringify(join(directory, 'applied'))}, 'applied');
   // Terraform's coloured output list, which the deployment must not print.
@@ -210,8 +213,11 @@ fi
   write(
     join(directory, 'bin/node'),
     `#!/bin/bash
+# Slow checks, for the heartbeat tests.
+[[ "$1" == */inspect-terraform-plan.mjs ]] && sleep "\${FAKE_INSPECT_SECONDS:-0}"
 if [[ "$1" == */verify-deployed-code.mjs ]]; then
   cat > /dev/null
+  sleep "\${FAKE_VERIFY_SECONDS:-0}"
   echo verify >> "$EVENTS"
   [[ "\${FAIL_PHASE:-}" == verify ]] && exit 1
   exit 0
@@ -357,6 +363,49 @@ test('under the installer the deployment prints no phase headers of its own', (t
   const result = deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1' });
   assert.equal(result.status, 0, result.stderr);
   assert.doesNotMatch(result.stdout, /^\[\d\/\d\] /m);
+});
+
+test('the deployment names the silent steps before it runs them', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^Checking the plan for deletions and active executions\.\.\.$/m);
+  assert.match(
+    result.stdout,
+    /^Checking that AWS runs the code this deployment built\.\.\.\n {2}Reading the applied state\.\.\.$/m,
+  );
+});
+
+const slowly = { AIDLC_HEARTBEAT_SECONDS: '1' };
+
+test('the heartbeat covers the whole plan check, not only reading the plan', (t) => {
+  const result = deploy(deploymentFixture(t), { ...slowly, FAKE_INSPECT_SECONDS: '2.5' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^ {2}\.\.\. still checking the plan \(1s\)$/m);
+});
+
+test('the heartbeat covers the state read and the deployed code check', (t) => {
+  const result = deploy(deploymentFixture(t), { ...slowly, FAKE_VERIFY_SECONDS: '2.5' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^ {2}\.\.\. still checking the deployed code \(1s\)$/m);
+});
+
+test('an apply with resource changes gets no heartbeat: Terraform prints its own progress', (t) => {
+  const result = deploy(deploymentFixture(t), { ...slowly, FAKE_APPLY_SECONDS: '2.5' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /still applying/);
+});
+
+test('an apply without resource changes gets the heartbeat', (t) => {
+  const fixture = deploymentFixture(t);
+  write(
+    fixture.env.PLAN_JSON,
+    JSON.stringify({
+      resource_changes: [{ address: 'data.aws_region.current', change: { actions: ['read'] } }],
+    }),
+  );
+  const result = deploy(fixture, { ...slowly, FAKE_APPLY_SECONDS: '2.5' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^ {2}\.\.\. still applying \(1s\)$/m);
 });
 
 test('the deployment prints the init module list as one count', (t) => {
