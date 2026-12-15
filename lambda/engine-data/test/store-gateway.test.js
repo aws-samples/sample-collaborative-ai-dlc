@@ -19,6 +19,7 @@ import { createRemoteProcessStore } from '../../agentcore/engine-data-client.js'
 import { scopeStageAttempt } from '../../shared/stage-attempt.js';
 import { stageInstanceId as planStageInstanceId } from '../../shared/v2-execution-plan.js';
 import { createStoreGateway } from '../store-gateway.js';
+import { STORE_OPS } from '../store-schemas.js';
 
 const NOW = Date.parse('2026-10-18T12:00:00.000Z');
 const KID = 'kid-1';
@@ -1325,6 +1326,65 @@ describe('the stage rows of a native execution', () => {
       expect(writes()).toHaveLength(0);
     },
   );
+
+  // A native execution runs on no stage engine, so no job of it has a stage.
+  // Every call that names one is refused, whatever it would do to the row:
+  // the row is there since the loop of the intent writes it.
+  const NAMES_A_STAGE = Object.keys(CALLS).filter(
+    (method) => STORE_OPS[method].stageIds(CALLS[method]).length > 0,
+  );
+
+  it('knows the calls that name a stage: the ones that write to its row among them', () => {
+    expect(NAMES_A_STAGE).toEqual(
+      expect.arrayContaining([
+        'updateStageState',
+        'resumeStageRow',
+        'recordStageUsage',
+        'raiseStageCounter',
+        'markLoopBackArchived',
+        'setLoopBackRecommendation',
+        'recordCommitDescriptionUse',
+      ]),
+    );
+  });
+
+  it.each(NAMES_A_STAGE)(
+    '%s, which names a stage, is denied for a native execution and reaches no row',
+    async (method) => {
+      // The stage that the call names is there, as the loop wrote it.
+      seed(items({ META: NATIVE_META }));
+      const audit = [];
+      const store = await remoteStore({ audit });
+      await denied(store[method](...CALLS[method]), 'scope_mismatch');
+      expect(writes()).toHaveLength(0);
+      expect(audit.at(-1)).toMatchObject({
+        op: `store.${method}`,
+        decision: 'deny',
+        reason: 'scope_mismatch',
+      });
+    },
+  );
+
+  it.each(NAMES_A_STAGE)(
+    '%s is not denied for naming a stage of a platform execution',
+    async (method) => {
+      seed(items({ META }));
+      const audit = [];
+      const store = await remoteStore({ audit });
+      await store[method](...CALLS[method]).catch(() => {});
+      expect(audit.at(-1)).not.toMatchObject({ reason: 'scope_mismatch' });
+    },
+  );
+
+  // What a native job does call names no stage and is taken as before.
+  it.each([
+    'getExecution',
+    'recordNativeWorkspace',
+    'recordNativeInstall',
+    'recordNativeConversation',
+  ])('%s, which names no stage, is not refused by this rule', (method) => {
+    expect(STORE_OPS[method].stageIds(CALLS[method])).toEqual([]);
+  });
 });
 
 describe('remote process store shape', () => {

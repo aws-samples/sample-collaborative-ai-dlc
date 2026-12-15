@@ -45,6 +45,7 @@ import {
   ENGINE_DATA_STORE_METHODS,
 } from '../shared/engine-data-ops.js';
 import { STAGE_ATTEMPT_METHODS } from '../shared/stage-attempt.js';
+import { isNativeExecution } from '../shared/v2-process-keys.js';
 import { gatewayOnlyMcp, withoutDirectMcpConfig } from '../shared/runtime-mcp-policy.js';
 import { RESERVED_ATTRIBUTES, STORE_OPS } from './store-schemas.js';
 import {
@@ -234,6 +235,10 @@ export const createStoreGateway = ({
       deny('scope_mismatch');
     }
     denyReplacedRun(grant, meta);
+    // A native execution runs on no stage engine. Its stage rows are a
+    // projection that the loop of its intent writes, so no job of it has a
+    // stage to read or to write: a call of it that names one is refused.
+    if (isNativeExecution(meta) && spec.stageIds(args).length > 0) deny('scope_mismatch');
     const metaDenial = spec.checkMeta(args, meta, grant);
     if (metaDenial) deny(metaDenial);
     for (const stageInstanceId of new Set(spec.stageIds(args))) {
