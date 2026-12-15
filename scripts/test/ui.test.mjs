@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,6 +62,48 @@ test('a failed script with its own EXIT trap releases its pipes within a second 
   assert.equal(result.stdout, 'cleaned up\n');
   assert.equal(result.stderr, '');
   assert.ok(result.seconds < 2.5, `took ${result.seconds}s`);
+});
+
+// A supervisor that leaves the script unreaped for a while, as some process
+// managers do: the dead script is then a zombie, which still answers kill -0.
+// It sends Ctrl-C to the script's process group and keeps none of the pipes.
+const supervisor = `
+import os, signal, sys, time
+pid = os.fork()
+if pid == 0:
+    os.setpgid(0, 0)
+    os.execvp("bash", ["bash", "-c", sys.argv[1]])
+devnull = os.open(os.devnull, os.O_RDWR)
+for fd in (0, 1, 2):
+    os.dup2(devnull, fd)
+time.sleep(1)
+os.killpg(pid, signal.SIGINT)
+time.sleep(6)
+os.waitpid(pid, 0)
+`;
+
+test('a script with its own EXIT trap stops the heartbeat when Ctrl-C ends it, even unreaped', async () => {
+  const script = [
+    'set -euo pipefail',
+    'source "$LIB"',
+    'trap "echo cleaned up" EXIT',
+    'ui_heartbeat_start "applying"',
+    'sleep 30',
+  ].join('\n');
+  const child = spawn('python3', ['-c', supervisor, script], {
+    env: { ...process.env, LIB: lib, AIDLC_HEARTBEAT_SECONDS: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const started = Date.now();
+  let stdout = '';
+  child.stdout.on('data', (chunk) => (stdout += chunk));
+  // The pipes close when the script and its ticker are gone, not when the
+  // supervisor reaps the script 7 s in.
+  await new Promise((closed) => child.stderr.on('end', closed).resume());
+  const seconds = (Date.now() - started) / 1000;
+  assert.match(stdout, /cleaned up/);
+  assert.ok(seconds < 4, `the ticker held the pipe for ${seconds}s`);
+  await new Promise((exited) => child.on('close', exited));
 });
 
 // ui_color_decide in a pipe (spawnSync), with only the given variables set.

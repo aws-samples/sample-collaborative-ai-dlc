@@ -54,11 +54,11 @@ ui_heartbeat_start() {
     local label="$1" interval="${AIDLC_HEARTBEAT_SECONDS:-15}" parent="$$"
     ui_heartbeat_stop
     [[ "$interval" != 0 ]] || return 0
-    # A script that exits on a failed step stops the ticker in its EXIT
-    # trap. A script with its own EXIT trap keeps it, and a SIGTERM to the
-    # script alone runs no EXIT trap: the ticker then sees within a second
-    # that the script is gone, so it holds a tee'd stderr open no longer.
-    [[ -n "$(trap -p EXIT)" ]] || trap ui_heartbeat_stop EXIT
+    # The EXIT trap stops the ticker when the script exits, on a failed step
+    # or a Ctrl-C too. A SIGTERM to the script alone runs no EXIT trap: the
+    # ticker then sees within a second that the script is gone, unless its
+    # parent leaves it unreaped (a zombie still answers kill -0).
+    ui_heartbeat_chain_exit_trap
     # Only the printf keeps stderr: a sleep left behind by the kill in
     # ui_heartbeat_stop must not hold the caller's pipes open.
     (
@@ -72,6 +72,23 @@ ui_heartbeat_start() {
         done
     ) </dev/null >/dev/null &
     UI_HEARTBEAT_PID=$!
+}
+
+# Puts ui_heartbeat_stop in front of the script's own EXIT trap, if it has
+# one, so both run. A trap the script sets later replaces this one.
+ui_heartbeat_chain_exit_trap() {
+    local existing
+    existing="$(trap -p EXIT)"
+    case "$existing" in
+        "") trap ui_heartbeat_stop EXIT ;;
+        *ui_heartbeat_stop*) ;;
+        *)
+            # trap -p prints: trap -- '<command>' EXIT, the command quoted
+            # for the shell, so eval puts it back unchanged after the stop.
+            existing="${existing#trap -- }"
+            eval "trap -- 'ui_heartbeat_stop; '${existing% EXIT} EXIT"
+            ;;
+    esac
 }
 
 ui_heartbeat_stop() {
