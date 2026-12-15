@@ -44,6 +44,7 @@ export type SourceControlAuthType =
   | 'github-oauth'
   | 'github-app'
   | 'gitlab-oauth'
+  | 'gitlab-platform'
   | 'bitbucket-oauth'
   | 'azure-devops-oauth'
   | 'codecommit-role';
@@ -85,6 +86,13 @@ export const SOURCE_CONTROL_AUTH_OPTIONS: Record<GitProvider, SourceControlAuthO
       description: 'The space delegates your personal GitLab connection for repository access.',
       requiresDelegationConfirmation: true,
     },
+    {
+      authType: 'gitlab-platform',
+      label: 'GitLab platform identity',
+      description:
+        'Commits and merge requests are made as the GitLab identity set up by your platform admin. Your own GitLab access decides which repositories you can bind.',
+      requiresDelegationConfirmation: false,
+    },
   ],
   bitbucket: [
     {
@@ -113,6 +121,28 @@ export const SOURCE_CONTROL_AUTH_OPTIONS: Record<GitProvider, SourceControlAuthO
     },
   ],
 };
+
+// Whether binding with an auth type needs the member's own connection to the
+// provider: every OAuth delegation, and the GitLab platform identity, which
+// binds only repositories the member can reach themselves.
+export const needsPersonalConnection = (authType: SourceControlAuthType) =>
+  authType.endsWith('-oauth') || authType === 'gitlab-platform';
+
+// Auth types offered for a provider. The GitLab platform identity is offered
+// only on hosts that have one, or where a binding already uses it.
+export const availableAuthOptions = (
+  provider: GitProvider,
+  {
+    platformIdentityConfigured = false,
+    current,
+  }: { platformIdentityConfigured?: boolean; current?: SourceControlAuthType | null } = {},
+): SourceControlAuthOption[] =>
+  SOURCE_CONTROL_AUTH_OPTIONS[provider].filter(
+    (option) =>
+      option.authType !== 'gitlab-platform' ||
+      platformIdentityConfigured ||
+      current === 'gitlab-platform',
+  );
 
 // The preferred (default) auth type for a provider — first option in the list.
 // Accepts a not-yet-selected provider (empty string in the create-project

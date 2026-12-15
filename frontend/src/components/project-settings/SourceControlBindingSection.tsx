@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -25,7 +25,9 @@ import type { Project } from '@/services/projects';
 import {
   sourceControlService,
   SOURCE_CONTROL_AUTH_OPTIONS,
+  availableAuthOptions,
   defaultAuthTypeFor,
+  needsPersonalConnection,
   sourceControlConnections,
   type ProjectSourceControlStatus,
   type SourceControlAuthType,
@@ -37,9 +39,6 @@ interface Props {
   canEdit: boolean;
   onStatusChange?: (status: ProjectSourceControlStatus) => void;
 }
-
-const authOptions = (provider: GitProvider): SourceControlAuthType[] =>
-  SOURCE_CONTROL_AUTH_OPTIONS[provider].map((option) => option.authType);
 
 const authLabel = (authType: SourceControlAuthType) => {
   for (const options of Object.values(SOURCE_CONTROL_AUTH_OPTIONS)) {
@@ -58,7 +57,9 @@ function ProviderBindingControl({
   authType,
   confirmed,
   disabled,
+  defaultPending,
   onAuthTypeChange,
+  onDefaultResolved,
   onConfirmedChange,
   beforeConnect,
 }: {
@@ -67,12 +68,28 @@ function ProviderBindingControl({
   authType: SourceControlAuthType;
   confirmed: boolean;
   disabled: boolean;
+  defaultPending: boolean;
   onAuthTypeChange: (value: SourceControlAuthType) => void;
+  onDefaultResolved: (value: SourceControlAuthType) => void;
   onConfirmedChange: (value: boolean) => void;
   beforeConnect: () => void;
 }) {
   const { status, loading, error, refresh } = useGitProviderStatus(provider, instance);
   const oauth = authType.endsWith('-oauth');
+  // The GitLab platform identity delivers, but the member's own connection
+  // decides which repositories they may bind, so it is connected here too.
+  const personal = needsPersonalConnection(authType);
+  const platformIdentity = authType === 'gitlab-platform';
+  const options = availableAuthOptions(provider, {
+    platformIdentityConfigured: status?.platformIdentity?.configured,
+    current: authType,
+  });
+  // An unbound space preselects the deployment's default way for the host.
+  const platformDefault = status?.platformIdentity?.defaultAuthType;
+  useEffect(() => {
+    if (!defaultPending || loading || !status) return;
+    onDefaultResolved(platformDefault ?? authType);
+  }, [defaultPending, loading, status, platformDefault, authType, onDefaultResolved]);
   // CodeCommit binds to the one platform connection; there is nothing per-user
   // to configure here (an admin owns the role). Rebinding re-verifies against
   // that connection.
@@ -91,14 +108,14 @@ function ProviderBindingControl({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {authOptions(provider).map((option) => (
-              <SelectItem key={option} value={option}>
-                {authLabel(option)}
+            {options.map((option) => (
+              <SelectItem key={option.authType} value={option.authType}>
+                {option.label}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        {oauth && !loading && (
+        {personal && !loading && (
           <Badge variant={status?.connected ? 'secondary' : 'outline'} className="text-[10px]">
             {status?.connected ? 'Identity connected' : 'Connection required'}
           </Badge>
@@ -118,7 +135,15 @@ function ProviderBindingControl({
         </p>
       )}
 
-      {oauth && isOAuthGitProvider(provider) && (
+      {platformIdentity && (
+        <p className="ml-0 text-xs text-muted-foreground sm:ml-[4.5rem]">
+          {status?.platformIdentity?.configured === false
+            ? 'No GitLab platform identity is set up for this host. Ask a platform admin to configure one.'
+            : 'Commits and merge requests are made as the GitLab platform identity. You can bind only repositories your own GitLab account can push to.'}
+        </p>
+      )}
+
+      {personal && isOAuthGitProvider(provider) && (
         <div className="ml-0 space-y-2 sm:ml-[4.5rem]">
           {error ? (
             <p className="text-xs text-destructive">{error}</p>
@@ -133,16 +158,19 @@ function ProviderBindingControl({
               beforeConnect={beforeConnect}
             />
           )}
-          <label className="flex items-start gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(event) => onConfirmedChange(event.target.checked)}
-              disabled={disabled}
-              className="mt-0.5 h-4 w-4"
-            />
-            Delegate my connected identity to all {instance ?? provider} repositories in this space.
-          </label>
+          {oauth && (
+            <label className="flex items-start gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(event) => onConfirmedChange(event.target.checked)}
+                disabled={disabled}
+                className="mt-0.5 h-4 w-4"
+              />
+              Delegate my connected identity to all {instance ?? provider} repositories in this
+              space.
+            </label>
+          )}
         </div>
       )}
     </div>
@@ -155,6 +183,16 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
     {},
   );
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
+  // Providers with no binding yet, whose way still follows the deployment default.
+  const [defaultPending, setDefaultPending] = useState<Partial<Record<GitProvider, boolean>>>({});
+  const resolveDefault = useCallback((provider: GitProvider, value: SourceControlAuthType) => {
+    setDefaultPending((current) =>
+      current[provider] ? { ...current, [provider]: false } : current,
+    );
+    setAuthTypes((current) =>
+      current[provider] === value ? current : { ...current, [provider]: value },
+    );
+  }, []);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -175,6 +213,7 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
       const next = await sourceControlService.getStatus(project.id);
       setStatus(next);
       onStatusChange?.(next);
+      const pending: Partial<Record<GitProvider, boolean>> = {};
       setAuthTypes((current) => {
         const updated = { ...current };
         for (const { provider } of connections) {
@@ -182,9 +221,11 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
             (repository) => repository.provider === provider && repository.authType,
           );
           updated[provider] = existing?.authType ?? defaultAuthTypeFor(provider);
+          if (!existing) pending[provider] = true;
         }
         return updated;
       });
+      setDefaultPending(pending);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Failed to load source control');
     } finally {
@@ -340,15 +381,18 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
                     authType={authTypes[provider] ?? defaultAuthTypeFor(provider)}
                     confirmed={Boolean(confirmed[key])}
                     disabled={saving}
+                    defaultPending={Boolean(defaultPending[provider])}
+                    onDefaultResolved={(value) => resolveDefault(provider, value)}
                     beforeConnect={() =>
                       sessionStorage.setItem(
                         'oauth_return_to',
                         `/space/${project.id}/settings?tab=source-control`,
                       )
                     }
-                    onAuthTypeChange={(value) =>
-                      setAuthTypes((current) => ({ ...current, [provider]: value }))
-                    }
+                    onAuthTypeChange={(value) => {
+                      setDefaultPending((current) => ({ ...current, [provider]: false }));
+                      setAuthTypes((current) => ({ ...current, [provider]: value }));
+                    }}
                     onConfirmedChange={(value) =>
                       setConfirmed((current) => ({ ...current, [key]: value }))
                     }

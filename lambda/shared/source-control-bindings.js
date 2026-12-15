@@ -19,6 +19,7 @@ const AUTH_TYPES = Object.freeze([
   'github-oauth',
   'github-app',
   'gitlab-oauth',
+  'gitlab-platform',
   'bitbucket-oauth',
   'azure-devops-oauth',
   'codecommit-role',
@@ -27,6 +28,7 @@ const AUTH_TYPE_PROVIDER = Object.freeze({
   'github-oauth': 'github',
   'github-app': 'github',
   'gitlab-oauth': 'gitlab',
+  'gitlab-platform': 'gitlab',
   'bitbucket-oauth': 'bitbucket',
   'azure-devops-oauth': 'azure-devops',
   'codecommit-role': 'codecommit',
@@ -391,6 +393,11 @@ const invalidateBindingsByCredentialRef = async (ddb, credentialRef, reason, opt
 const invalidateBindingsForError = async (ddb, binding, error, options = {}) => {
   const reason = invalidationReasonForError(error);
   if (!reason || !binding) return 0;
+  // A GitLab platform identity is one deployment-wide credential, like the
+  // platform CodeCommit role: a rejected or missing token is the operator's to
+  // fix, and every space recovers once it is, without a rebind. Only losing a
+  // repository is that binding's own problem.
+  if (binding.authType === 'gitlab-platform' && reason !== 'repository_access_revoked') return 0;
   const roleDenied = error?.code === 'ROLE_ASSUMPTION_DENIED';
   if (roleDenied) {
     const platformExternalId = process.env.CODECOMMIT_EXTERNAL_ID;
@@ -447,6 +454,7 @@ const KNOWN_ERROR_CODES = Object.freeze([
   'EXECUTION_NOT_FOUND',
   'EXTERNAL_ID_NOT_OWNED',
   'GITLAB_INTERACTIVE_LOGIN',
+  'GITLAB_PLATFORM_NOT_CONFIGURED',
   'GITLAB_UNREACHABLE',
   'INSUFFICIENT_REPOSITORY_ACCESS',
   'INVALID_BOARDS_PROJECT',
@@ -514,6 +522,19 @@ const invalidationReasonForError = (error) => {
   return null;
 };
 
+// The committer identity of a binding's engine-made commits. A GitLab platform
+// identity also authors them (#1210): the point of the identity is that the
+// work is not attributed to one person, so the engine drops its "on behalf of"
+// author for these bindings (agentcore/git-engine.js gitIdentity).
+const bindingCommitter = (binding) =>
+  binding?.actorName && binding?.actorEmail
+    ? {
+        name: binding.actorName,
+        email: binding.actorEmail,
+        ...(binding.authType === 'gitlab-platform' ? { asAuthor: true } : {}),
+      }
+    : null;
+
 const sanitizeBinding = (binding, { privileged = false } = {}) => {
   if (!binding) return null;
   const out = {
@@ -533,6 +554,11 @@ const sanitizeBinding = (binding, { privileged = false } = {}) => {
     if (binding.authType === 'github-app') {
       out.installationId = binding.installationId || null;
       out.installationAccount = binding.installationAccount || null;
+    }
+    if (binding.authType === 'gitlab-platform') {
+      // Who bound it: their own access decided which repositories they could
+      // bind. The identity that delivers is `actor`.
+      out.boundBy = binding.boundByDisplayName || binding.boundByUserId || null;
     }
     if (binding.authType === 'codecommit-role') {
       // Role ARN, account and region identify the role the binding uses. The
@@ -575,6 +601,7 @@ export {
   invalidateProjectBindingsByDelegator,
   invalidationReasonForError,
   loggableErrorCode,
+  bindingCommitter,
   sanitizeBinding,
 };
 

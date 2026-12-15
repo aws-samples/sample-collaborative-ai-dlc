@@ -164,6 +164,12 @@ export interface GitProviderStatus {
   provider?: string;
   reauthorizationRequired?: boolean;
   missingScopes?: string[];
+  // GitLab: whether this host has a platform identity spaces can deliver as,
+  // and which way new bindings preselect.
+  platformIdentity?: {
+    configured: boolean;
+    defaultAuthType: 'gitlab-oauth' | 'gitlab-platform';
+  };
 }
 
 // Admin-only GitHub integration config (GET/PUT /github/admin/config,

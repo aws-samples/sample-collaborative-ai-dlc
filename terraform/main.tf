@@ -662,6 +662,8 @@ module "lambda" {
   codecommit_connection_param_arn          = module.git.codecommit_connection_param_arn
   codecommit_external_id                   = module.git.codecommit_external_id
   gitlab_instance_secrets                  = var.gitlab_instance_secrets
+  gitlab_platform_identity_secrets         = var.gitlab_platform_identity_secrets
+  gitlab_default_auth_type                 = var.gitlab_default_auth_type
   github_instance_secrets                  = var.github_instance_secrets
   github_instance_app_secrets              = var.github_instance_app_secrets
   gitlab_oauth_secret_name                 = module.git.gitlab_oauth_secret_name

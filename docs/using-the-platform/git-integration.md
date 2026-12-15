@@ -122,6 +122,25 @@ For a private endpoint or an IP allowlist, also set `lambda_vpc_scope = "public-
 
 In **Create New Space**, select **GitLab**, select the instance, then connect and delegate access. Existing GitLab.com spaces continue to use their original connection. Disconnecting an instance affects spaces delegated to that connection. Disconnect users before removing an instance from the Terraform map. To verify the setup, select a private subgroup repository, enable its issue tracker, and run an intent that pushes a branch and opens a merge request. The release import setting `AIDLC_GITLAB_URL` configures workflow imports separately.
 
+### GitLab platform identity
+
+A GitLab platform identity lets spaces deliver to GitLab as one account the operator manages, rather than as the Space Owner who connected GitLab. Commits, branches, merge requests, review replies and GitLab Issues comments then all come from that account, and engine commits name it as both author and committer. Use a [GitLab service account](https://docs.gitlab.com/user/profile/service_accounts/), or a group or project access token.
+
+1. Create the account and give it the Developer role (or higher) on the groups or projects spaces should deliver to. Developer can push branches and open merge requests; protected branches and approval rules still apply.
+2. Create an access token for it with the `api` scope. Store it in a Secrets Manager secret in the deployment account and Region, as the token itself or as JSON with an `accessToken` field.
+3. Map the host to the secret ARN in `gitlab_platform_identity_secrets` (`gitlab.com`, or a self-managed hostname from `gitlab_instance_secrets`). To preselect it for new bindings, also set `gitlab_default_auth_type = "gitlab-platform"`. Apply Terraform.
+
+```hcl
+gitlab_platform_identity_secrets = {
+  "gitlab.com" = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:collab/gitlab-platform-AbCdEf"
+}
+gitlab_default_auth_type = "gitlab-platform"
+```
+
+A Space Owner then chooses **GitLab platform identity** in **Git Provider** or in **Space Settings → Repositories**. The Owner still connects their own GitLab account: the platform token usually reaches many more repositories than any one person, so the Owner can bind only repositories they can push to themselves, and the platform identity must have the same access. Both are checked when the repository is bound. Nothing of the Owner's connection is stored on the binding, and no delegation is confirmed.
+
+Rotate the token by updating the secret. Bindings refer to the host's identity, not the token, so no rebind is needed; running Lambdas pick up the new token within five minutes. A revoked or expired token does not invalidate bindings: operations fail until the secret holds a valid token again. Removing the identity's access to a repository invalidates that repository's binding.
+
 ### Space-bound authentication
 
 GitHub OAuth and GitHub App configuration remain available at the same time. There is no platform-wide runtime mode:
@@ -130,7 +149,7 @@ GitHub OAuth and GitHub App configuration remain available at the same time. The
 - A space may use only one GitHub authentication type, but different spaces may choose differently.
 - OAuth delegation is explicit. The Owner can delegate only their own connected identity and must confirm that the space may act through it.
 - For GitHub App bindings, the platform discovers and stores the installation for each repository. No global installation ID is configured.
-- GitLab repositories use an explicitly delegated GitLab OAuth connection.
+- GitLab repositories use an explicitly delegated GitLab OAuth connection, or the [GitLab platform identity](#gitlab-platform-identity) on hosts that have one.
 - CodeCommit repositories use one shared **IAM role** in the repository account, set by a platform admin as a single connection (no OAuth, no personal connection, nothing per user). The platform assumes it per request with a session policy narrowed to the one repository and the actions that request needs. See [CodeCommit](#codecommit) below.
 
 Every repository is verified before any binding is written. Existing repository-backed spaces remain unbound after upgrade and cannot start until an Owner completes this step. Repository-free spaces are unaffected.

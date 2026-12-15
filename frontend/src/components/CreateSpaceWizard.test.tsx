@@ -1079,6 +1079,50 @@ describe('CreateSpaceWizard', () => {
     );
   });
 
+  it('binds GitLab as the platform identity by default, with no delegation step (#1210)', async () => {
+    const user = userEvent.setup();
+    const originalStatus = vi.mocked(useGitProviderStatus).getMockImplementation()!;
+    vi.mocked(useGitProviderStatus).mockImplementation((provider, instance) => {
+      const base = originalStatus(provider, instance);
+      return provider === 'gitlab'
+        ? {
+            ...base,
+            status: {
+              ...base.status!,
+              platformIdentity: { configured: true, defaultAuthType: 'gitlab-platform' },
+            },
+          }
+        : base;
+    });
+    try {
+      await renderWizard(
+        <CreateSpaceWizard onClose={() => {}} onCreated={() => {}} initialProvider="gitlab" />,
+      );
+      expect(await screen.findByRole('radio', { name: /GitLab platform identity/ })).toBeChecked();
+      // The member still connects their own account to choose repositories.
+      expect(screen.getByRole('button', { name: /connect-gitlab/ })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      await user.click(screen.getByRole('button', { name: 'select-repo' }));
+      expect(
+        screen.queryByRole('checkbox', {
+          name: /I confirm that this space may use my connected identity/,
+        }),
+      ).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      await user.click(screen.getByRole('button', { name: 'Next' }));
+      const createButton = screen.getByRole('button', { name: 'Create space' });
+      await waitFor(() => expect(createButton).toBeEnabled());
+      await user.click(createButton);
+      await waitFor(() =>
+        expect(sourceControlService.bind).toHaveBeenCalledWith('p1', {
+          gitlab: { authType: 'gitlab-platform' },
+        }),
+      );
+    } finally {
+      vi.mocked(useGitProviderStatus).mockImplementation(originalStatus);
+    }
+  });
+
   it('requires explicit confirmation before delegating OAuth', async () => {
     const user = userEvent.setup();
     await renderWizard(

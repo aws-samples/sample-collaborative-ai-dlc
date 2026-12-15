@@ -242,6 +242,18 @@ variable "github_instance_app_secrets" {
   default     = {}
 }
 
+variable "gitlab_platform_identity_secrets" {
+  description = "GitLab hosts mapped to existing Secrets Manager secret ARNs holding a GitLab platform identity's access token."
+  type        = map(string)
+  default     = {}
+}
+
+variable "gitlab_default_auth_type" {
+  description = "Default auth type for new GitLab bindings: gitlab-oauth or gitlab-platform."
+  type        = string
+  default     = "gitlab-oauth"
+}
+
 variable "gitlab_instance_secrets" {
   description = "Self-managed GitLab HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
   type        = map(string)

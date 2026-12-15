@@ -13,9 +13,16 @@ import { getProvider } from './git-providers.js';
 import {
   ACTIVE,
   appCredentialRef,
+  bindingCommitter,
   oauthCredentialRef,
   roleCredentialRef,
 } from './source-control-bindings.js';
+import {
+  GITLAB_PLATFORM_AUTH_TYPE,
+  getGitlabPlatformToken,
+  gitlabPlatformCredentialRef,
+  gitlabPlatformIdentityConfigured,
+} from './gitlab-platform-identity.js';
 import { assumeCodeCommitRole, isCodeCommitRoleArn, roleAccountId } from './codecommit-role.js';
 import { getCodeCommitConnection, platformExternalId } from './codecommit-platform-config.js';
 import { parseCodeCommitRepo } from './git-providers/codecommit-repo.js';
@@ -216,6 +223,90 @@ const verifyGitHubAppBinding = async ({ ssm, secrets, repo, access: verifiedAcce
   };
 };
 
+const insufficientAccess = (message) =>
+  Object.assign(new Error(message), { code: 'INSUFFICIENT_REPOSITORY_ACCESS' });
+
+// GitLab platform identity (#1210). Two checks, two identities:
+//   - the member's own GitLab connection decides what they may bind: the
+//     platform token usually reaches far more repositories than any one
+//     person, so binding with it needs the member's own Developer-or-higher
+//     (read access for a methodology repository), checked here, at bind time;
+//   - the platform token is what the engine delivers with, so it must reach
+//     the repository with the same access, and its account is the actor.
+// No delegation confirmation: nothing of the member's is stored or used later.
+const verifyGitLabPlatformBinding = async ({
+  ddb,
+  ssm,
+  secrets,
+  repo,
+  userId,
+  actorName = null,
+  access: verifiedAccess = 'write',
+}) => {
+  const adapter = getProvider('gitlab');
+  const instance = adapter.instanceFor(repo);
+  if (instance) adapter.oauth.secretNameFor(instance);
+  if (!gitlabPlatformIdentityConfigured(instance)) {
+    throw Object.assign(new Error('The GitLab platform identity is not configured for this host'), {
+      code: 'GITLAB_PLATFORM_NOT_CONFIGURED',
+    });
+  }
+  const readOnly = verifiedAccess === 'read';
+  const enough = (access) => (readOnly ? access.canRead : access.canWrite);
+
+  const connection = await getGitConnection(ddb, userId, 'gitlab', instance);
+  if (!connection?.parameterName) {
+    throw Object.assign(new Error('gitlab is not connected for this user'), {
+      code: 'CONNECTION_REQUIRED',
+    });
+  }
+  const missing = missingScopes(connection, 'gitlab');
+  if (missing.length) {
+    throw Object.assign(new Error(`Connection is missing required scopes: ${missing.join(', ')}`), {
+      code: 'MISSING_SCOPES',
+      missingScopes: missing,
+    });
+  }
+  const memberToken = await ensureFreshGitToken({
+    ssm,
+    secrets,
+    ddb,
+    item: connection,
+    gitProvider: 'gitlab',
+  });
+  const memberAccess = await adapter.getRepositoryAccess({ token: memberToken, instance }, repo);
+  if (!enough(memberAccess)) {
+    throw insufficientAccess(
+      readOnly
+        ? 'Repository read access is required'
+        : 'GitLab Developer-or-higher repository access is required',
+    );
+  }
+
+  const token = await getGitlabPlatformToken(secrets, instance);
+  const [access, identity] = await Promise.all([
+    adapter.getRepositoryAccess({ token, instance }, repo),
+    adapter.getAuthenticatedUser({ token, instance }),
+  ]);
+  if (!enough(access)) {
+    throw insufficientAccess(
+      readOnly
+        ? 'The GitLab platform identity cannot read this repository'
+        : 'The GitLab platform identity needs Developer-or-higher access to this repository',
+    );
+  }
+  return {
+    authType: GITLAB_PLATFORM_AUTH_TYPE,
+    credentialRef: gitlabPlatformCredentialRef(instance),
+    boundByUserId: userId,
+    boundByDisplayName: actorName || connection.authorName || null,
+    actorLogin: identity.login,
+    actorName: identity.authorName,
+    actorEmail: identity.authorEmail,
+    capabilities: capabilitiesFor('gitlab', readOnly ? { ...access, canWrite: false } : access),
+  };
+};
+
 // CodeCommit committer identity: CodeCommit has no user-identity API, so the
 // author of engine-made commits is configured on the binding. The defaults are
 // the provider's own (git-providers/codecommit.js), so a binding and a
@@ -338,6 +429,11 @@ const verifyBindingCredential = async ({
       throw new Error('CodeCommit role auth is only valid for CodeCommit');
     return verifyCodeCommitRoleBinding({ ssm, sts, repo, selection, access });
   }
+  if (authType === GITLAB_PLATFORM_AUTH_TYPE) {
+    if (provider !== 'gitlab')
+      throw new Error('GitLab platform identity auth is only valid for GitLab');
+    return verifyGitLabPlatformBinding({ ddb, ssm, secrets, repo, userId, actorName, access });
+  }
   if (authType !== `${provider}-oauth`) {
     throw new Error(`Invalid auth type ${authType} for ${provider}`);
   }
@@ -444,6 +540,20 @@ const resolveBindingCredential = async ({
             },
     });
     username = 'x-access-token';
+  } else if (binding.authType === GITLAB_PLATFORM_AUTH_TYPE) {
+    const instance = getProvider('gitlab').instanceFor(binding.repo);
+    if (binding.credentialRef !== gitlabPlatformCredentialRef(instance)) {
+      throw Object.assign(new Error('GitLab platform identity binding is incomplete'), {
+        code: 'BINDING_INVALID',
+      });
+    }
+    token = await getGitlabPlatformToken(secrets, instance);
+    // GitLab accepts a personal, group, project or service-account token as
+    // the HTTPS password with any username.
+    username = 'oauth2';
+    // A 401 can follow a rotation inside the token cache window: re-read the
+    // secret once before anyone concludes the identity is broken.
+    refresh = () => getGitlabPlatformToken(secrets, instance, { fresh: true });
   } else {
     const adapter = getProvider(binding.provider);
     const instance = adapter.instanceFor(binding.repo);
@@ -503,10 +613,7 @@ const resolveBindingCredential = async ({
     token,
     username,
     ...(refresh ? { refresh } : {}),
-    committer:
-      binding.actorName && binding.actorEmail
-        ? { name: binding.actorName, email: binding.actorEmail }
-        : null,
+    committer: bindingCommitter(binding),
     actor: binding.actorLogin || binding.actorName || null,
   };
 };
@@ -518,6 +625,7 @@ export {
   verifyOAuthBinding,
   verifyGitHubAppBinding,
   verifyCodeCommitRoleBinding,
+  verifyGitLabPlatformBinding,
   verifyBindingCredential,
   resolveBindingCredential,
 };
