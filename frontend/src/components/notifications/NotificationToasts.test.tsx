@@ -232,6 +232,23 @@ describe('a notification delivered in the app', () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it('"Open" by keyboard leaves the focus to the page it opens, not where it was before', async () => {
+    const user = userEvent.setup();
+    render(shell());
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    deliver(arriving());
+    await user.tab();
+    expect(screen.getByTestId('notification-bell')).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'Open: Grace mentioned you' })).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+
+    expect(screen.getByTestId('address')).toHaveTextContent('/space/p1/intent/i1?discussion=d50');
+    expect(toasts()).toHaveLength(0);
+    expect(document.body).toHaveFocus();
+  });
+
   it('gives the focus back when a newer toast pushes out the one that has it', async () => {
     const user = userEvent.setup();
     render(shell());
