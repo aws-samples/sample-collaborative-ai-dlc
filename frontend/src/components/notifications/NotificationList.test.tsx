@@ -410,6 +410,33 @@ describe('NotificationList read state', () => {
     expect(backend.calls).toEqual({ list: 2, older: 0, count: 2 });
   });
 
+  it('"Mark all as read" says that everything was marked, as its button goes away', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    renderList();
+    await rows();
+
+    await user.click(await screen.findByRole('button', { name: 'Mark all as read' }));
+
+    const said = await screen.findByText('Marked all as read');
+    expect(said.closest('[aria-live]')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('"Mark all as read" on the page moves the focus to the list, which has the heading outside', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    renderList();
+    await rows();
+
+    await user.click(await screen.findByRole('button', { name: 'Mark all as read' }));
+
+    expect(screen.getByRole('list', { name: 'Notifications' })).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Mark all as read' })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('list', { name: 'Notifications' })).toHaveFocus();
+  });
+
   it('shows the error next to "Mark all as read" when it fails, and still refreshes', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(2);
@@ -423,6 +450,23 @@ describe('NotificationList read state', () => {
     );
     expect(screen.getAllByText('Unread')).toHaveLength(2);
     await waitFor(() => expect(backend.calls).toEqual({ list: 2, older: 0, count: 2 }));
+  });
+
+  it('"Mark all as read" that fails gives the focus back to it, with the error', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    backend.failing.add('markAll');
+    renderList();
+    const markAll = await screen.findByRole('button', { name: 'Mark all as read' });
+
+    await user.click(markAll);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't mark all as read. Try again.",
+    );
+    await waitFor(() => expect(markAll).toHaveFocus());
+    expect(markAll).toBeEnabled();
+    expect(screen.queryByText('Marked all as read')).not.toBeInTheDocument();
   });
 
   it('does not offer "Mark all as read" when nothing is unread', async () => {

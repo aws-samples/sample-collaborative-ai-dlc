@@ -2,7 +2,7 @@
 // the bell and the Notifications page: both read the same cached list and
 // count, so an entry marked read in one is read in the other.
 
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link } from 'react-router';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Bell, CheckCheck } from 'lucide-react';
@@ -18,6 +18,8 @@ import { notificationsService, type NotificationEntry } from '@/services/notific
 interface NotificationListProps {
   /** The heading of the panel. The page has its own header. */
   title?: ReactNode;
+  /** The heading in `title`, which takes the focus after "Mark all as read". */
+  titleRef?: RefObject<HTMLElement | null>;
   /** Heading level of the empty and error states (default 3). */
   headingLevel?: 2 | 3;
   /** Called when an entry is opened, so the panel can close. */
@@ -27,6 +29,7 @@ interface NotificationListProps {
 
 export function NotificationList({
   title,
+  titleRef,
   headingLevel = 3,
   onNavigate,
   className,
@@ -46,13 +49,33 @@ export function NotificationList({
     refetchInterval: false,
     refetchOnWindowFocus: false,
   });
-  // "Mark as read" leaves the focus on the link of its entry, whose description
-  // changes without being read out, so the result is said here. Each one is a
-  // new node, so the same text twice is said twice.
+  // A button that went away or a description that changed under the focus is
+  // not read out, so the result of "Mark as read" and "Mark all as read" is
+  // said here. Each one is a new node, so the same text twice is said twice.
   const [announcement, setAnnouncement] = useState({ text: '', count: 0 });
   const announce = (text: string) => setAnnouncement(({ count }) => ({ text, count: count + 1 }));
 
-  const markAll = useMutation({ mutationFn: notificationsService.markAllRead });
+  const markAll = useMutation({
+    mutationFn: notificationsService.markAllRead,
+    onSuccess: () => announce('Marked all as read'),
+  });
+  const listRef = useRef<HTMLUListElement>(null);
+  // "Mark all as read" is disabled while its request is on its way and goes
+  // away once nothing is unread, so the focus moves before it is sent: to the
+  // heading of the panel, or to the list on the page, whose heading is outside.
+  const markAllRead = () => {
+    (titleRef?.current ?? listRef.current)?.focus();
+    markAll.mutate();
+  };
+  // A failure keeps "Mark all as read" for another try, so the focus goes back
+  // to it, unless the person has moved it meanwhile.
+  const markAllRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!markAll.isError) return;
+    if (document.activeElement === (titleRef?.current ?? listRef.current)) {
+      markAllRef.current?.focus();
+    }
+  }, [markAll.isError, titleRef]);
 
   const { projects } = useProjectsCache();
   const spaceNames = useMemo(
@@ -91,9 +114,10 @@ export function NotificationList({
                 </p>
               )}
               <Button
+                ref={markAllRef}
                 variant="ghost"
                 size="xs"
-                onClick={() => markAll.mutate()}
+                onClick={markAllRead}
                 loading={markAll.isPending}
                 data-testid="notifications-mark-all-read"
               >
@@ -137,7 +161,14 @@ export function NotificationList({
             className="m-3"
           />
         ) : (
-          <ul className="divide-y">
+          // On the page, the list takes the focus after "Mark all as read", and
+          // its heading is outside it, so the list has a name of its own.
+          <ul
+            ref={listRef}
+            tabIndex={-1}
+            aria-label="Notifications"
+            className="divide-y focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
             {entries.map((entry) => (
               <NotificationRow
                 key={entry.notificationId}
