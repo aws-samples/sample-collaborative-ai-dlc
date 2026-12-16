@@ -71,6 +71,7 @@ import {
   validateCreateRequest,
   validateDisplayReplacement,
   validateLatestRequest,
+  validateOccurredAt,
   validateOccurrenceId,
   validateProjectDeletion,
 } from './notification-store-record.js';
@@ -165,26 +166,42 @@ export const createNotificationStore = (options = {}) => {
     return written && toNotificationRecord(written.Attributes);
   };
 
+  // `occurredAt` is the time of the event the notification is about, in epoch
+  // milliseconds. The record takes it as its creation time and starts its
+  // retention period there, so a request that is handled late is not shown as
+  // new; without it, the record takes the time of the call. An event whose
+  // retention period is already over is not written.
+  //
   // Resolves to `{ created: true, notification }` for a new notification and to
-  // `{ created: false, notification }` for a replay, where `notification` is
-  // the stored record, or `null` when that record has expired. A replay never
-  // changes what is stored.
-  const createNotification = async (request) => {
+  // `{ created: false, notification }` otherwise, where `notification` is
+  // the stored record, or `null` when there is none or it has expired. The
+  // result also holds `expired: true` when the event was not written because
+  // its retention period is over. A replay never changes what is stored.
+  const createNotification = async (request, { occurredAt } = {}) => {
     const valid = validateCreateRequest(request);
+    const eventTime = occurredAt === undefined ? undefined : validateOccurredAt(occurredAt);
     const days = await readRetentionDays();
     const now = clock();
-    const item = buildNotificationItem({ request: valid, createdAt: now, retentionDays: days });
-    const written = await send(
-      new PutCommand({
-        TableName: tableName,
-        Item: item,
-        ConditionExpression: 'attribute_not_exists(#recipientKey)',
-        ExpressionAttributeNames: { '#recipientKey': NOTIFICATION_PARTITION_KEY },
-      }),
-      'create',
-    );
+    const item = buildNotificationItem({
+      request: valid,
+      createdAt: eventTime ?? now,
+      retentionDays: days,
+    });
+    const expired = isExpired(item, now);
+    const written =
+      !expired &&
+      (await send(
+        new PutCommand({
+          TableName: tableName,
+          Item: item,
+          ConditionExpression: 'attribute_not_exists(#recipientKey)',
+          ExpressionAttributeNames: { '#recipientKey': NOTIFICATION_PARTITION_KEY },
+        }),
+        'create',
+      ));
     if (written) return { created: true, notification: toNotificationRecord(item) };
-    return { created: false, notification: await findActive(item, now, 'create') };
+    const notification = await findActive(item, now, 'create');
+    return expired ? { created: false, expired, notification } : { created: false, notification };
   };
 
   // Stores the latest occurrence of a source event as the one record of that
@@ -195,14 +212,16 @@ export const createNotificationStore = (options = {}) => {
   // that is not deleted yet is replaced as well.
   //
   // The write is refused, and changes nothing, when the stored record shows
-  // this occurrence (a replay) or a newer one. Occurrences are ordered by
-  // their time and, at the same time, by their ID, so the result does not
-  // depend on the order in which the writes arrive.
+  // this occurrence (a replay, also one that names a later time) or a newer
+  // one. Occurrences are ordered by their time and, at the same time, by
+  // their ID, so the result does not depend on the order in which the writes
+  // arrive.
   //
   // Resolves to `{ stored: true, notification }` when the record was written
   // and to `{ stored: false, notification }` when it was not, where
   // `notification` is the stored record, or `null` when there is none. An
-  // occurrence whose retention period is already over is not written.
+  // occurrence whose retention period is already over is not written, and
+  // the result also holds `expired: true`.
   const putLatestNotification = async (request) => {
     const { request: valid, occurredAt, occurrenceId } = validateLatestRequest(request);
     const days = await readRetentionDays();
@@ -213,15 +232,16 @@ export const createNotificationStore = (options = {}) => {
       occurrenceId,
       retentionDays: days,
     });
+    const expired = isExpired(item, now);
     const written =
-      !isExpired(item, now) &&
+      !expired &&
       (await send(
         new PutCommand({
           TableName: tableName,
           Item: item,
           ConditionExpression:
             'attribute_not_exists(#recipientKey) OR #expiresAt <= :now OR ' +
-            '#createdAt < :occurredAt OR ' +
+            '(#createdAt < :occurredAt AND #occurrenceId <> :occurrenceId) OR ' +
             '(#createdAt = :occurredAt AND #occurrenceId < :occurrenceId)',
           ExpressionAttributeNames: {
             '#recipientKey': NOTIFICATION_PARTITION_KEY,
@@ -238,7 +258,8 @@ export const createNotificationStore = (options = {}) => {
         'putLatest',
       ));
     if (written) return { stored: true, notification: toNotificationRecord(item) };
-    return { stored: false, notification: await findActive(item, now, 'putLatest') };
+    const notification = await findActive(item, now, 'putLatest');
+    return expired ? { stored: false, expired, notification } : { stored: false, notification };
   };
 
   // Replaces the display content of the record of a source event for one
