@@ -52,6 +52,40 @@ test('an empty object configures nothing', () => {
   assert.deepEqual(JSON.parse(toTfvarsJson(normalizeGatewayConfig({}))), {});
 });
 
+const lambdaTarget = (toolSchema) => ({
+  lambda: {
+    function_arn: 'arn:aws:lambda:eu-central-1:111122223333:function:codekb-tools',
+    tool_schema: toolSchema,
+  },
+  allow: { project_ids: ['space-1'] },
+});
+const tools = [{ name: 'get_stats', description: 'Stats', inputSchema: { type: 'object' } }];
+
+test('writes a Lambda tool schema given as an array as the JSON string Terraform expects', () => {
+  const input = {
+    mcp_gateway_custom_targets: { codekb: lambdaTarget(tools), wiki: target },
+  };
+  const parsed = JSON.parse(toTfvarsJson(normalizeGatewayConfig(input)));
+  assert.equal(parsed.mcp_gateway_custom_targets.codekb.lambda.tool_schema, JSON.stringify(tools));
+  assert.deepEqual(parsed.mcp_gateway_custom_targets.codekb.allow, {
+    project_ids: ['space-1'],
+  });
+  assert.deepEqual(parsed.mcp_gateway_custom_targets.wiki, target);
+  assert.deepEqual(input.mcp_gateway_custom_targets.codekb.lambda.tool_schema, tools);
+});
+
+test('keeps a Lambda tool schema given as a string unchanged', () => {
+  const toolSchema = JSON.stringify(tools);
+  const parsed = JSON.parse(
+    toTfvarsJson(
+      normalizeGatewayConfig({
+        mcp_gateway_custom_targets: { codekb: lambdaTarget(toolSchema) },
+      }),
+    ),
+  );
+  assert.equal(parsed.mcp_gateway_custom_targets.codekb.lambda.tool_schema, toolSchema);
+});
+
 const terraformAvailable = spawnSync('terraform', ['version'], { encoding: 'utf8' }).status === 0;
 
 test(

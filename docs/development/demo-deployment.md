@@ -98,7 +98,7 @@ For SAML, demo secrets must use `metadata.url` or inline `metadata.xml`. The wor
 
 The optional `MCP_GATEWAY_CONFIG` environment variable carries the
 [MCP Gateway](../concepts/architecture.md#agent-runtime) rollout variables as one JSON object. The workflow validates it with
-`scripts/gateway-config.mjs` and writes it as `prod.gateway.tfvars.json`, which the deployment plan includes. Strings are read literally, so tool descriptions may contain `${...}`. Only these keys are accepted:
+`scripts/gateway-config.mjs` and writes it as `prod.gateway.tfvars.json`, which the deployment plan includes. Strings are read literally, so tool descriptions may contain `${...}`. A Lambda target's `lambda.tool_schema` may be the JSON array of tools itself rather than a string; the script writes it as the JSON string Terraform expects. Only these keys are accepted:
 
 | Key                          | Terraform variable                                                                                    |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -114,7 +114,7 @@ For example, a first step that only enables the Gateway:
 { "enable_mcp_gateway": true }
 ```
 
-The value holds credential provider and secret ARNs, never credential values, so it is a variable rather than a secret. Turn the flags on one deployment at a time, in the order of the table, and drain running intents before each one: the deployment refuses a plan that moves running executions onto the Gateway. Unset the variable to keep the defaults. Release-tag deployments run the selected release's scripts, so setting the variable on a release environment requires a release that contains `scripts/gateway-config.mjs`.
+The value holds credential provider and secret ARNs, never credential values, so it is a variable rather than a secret. Turn the flags on one deployment at a time, in the order of the table, and drain running intents before each one: the deployment refuses a plan that moves running executions onto the Gateway. `enforce_runtime_grants` also requires every core and managed runtime image to run a build with the engine-data client first, until the credential broker logs no `LEGACY_RUNTIME_REQUEST` over the longest execution or park window. Leave the variable unset to keep the defaults. Once it has been used, unsetting it turns the Gateway, engine-data and the customer targets off on the next deploy, so turn them off one deployment at a time instead, in the disable order of [Architecture](../concepts/architecture.md#agent-runtime) (**Runtime role per rollout mode**): set `runtime_mcp_credentials` to `allow` before or with turning `enforce_runtime_grants` off (this lets space and platform MCP servers and their credentials reach the runtime again); then move the runtime images back to the direct path and turn `enable_engine_data` off; then remove `mcp_gateway_custom_targets` before or with turning `enable_mcp_gateway` off. Terraform refuses `gateway_only` without `enforce_runtime_grants`, and customer targets without the Gateway. Release-tag deployments run the selected release's scripts, so setting the variable on a release environment requires a release that contains `scripts/gateway-config.mjs`.
 
 `AUTH_DOMAIN` is not resolved before deployment, because its DNS record can only be created after the first apply. Its parent must have a public DNS A record; Terraform waits for that record before creating the Cognito domain. To enable SSO with a custom login domain:
 

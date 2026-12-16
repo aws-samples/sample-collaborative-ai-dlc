@@ -199,7 +199,6 @@ run "customer_targets_behind_the_gateway" {
   assert {
     condition = (
       output.runtime_environment_variables["AIDLC_MCP_GATEWAY_CUSTOM_TARGETS"] == "true" &&
-      !contains(keys(output.runtime_environment_variables), "AIDLC_MCP_GATEWAY_LAMBDA_TARGETS") &&
       !anytrue([for v in values(output.runtime_environment_variables) : strcontains(v, "mcp.confluence.example.com") || strcontains(v, "token-vault") || strcontains(v, "secretsmanager")])
     )
     error_message = "The runtime only learns that customer targets exist, never their endpoints or credential providers."
@@ -229,8 +228,7 @@ run "no_customer_targets_by_default" {
     condition = (
       length(aws_bedrockagentcore_gateway_target.custom) == 0 &&
       length(aws_iam_role_policy.mcp_gateway_custom_targets) == 0 &&
-      !contains(keys(output.runtime_environment_variables), "AIDLC_MCP_GATEWAY_CUSTOM_TARGETS") &&
-      !contains(keys(output.runtime_environment_variables), "AIDLC_MCP_GATEWAY_LAMBDA_TARGETS")
+      !contains(keys(output.runtime_environment_variables), "AIDLC_MCP_GATEWAY_CUSTOM_TARGETS")
     )
     error_message = "Without customer targets nothing changes."
   }
@@ -818,11 +816,8 @@ run "customer_lambda_target_behind_the_gateway" {
     error_message = "The interceptor enforces the Lambda target's allow rule like any customer target."
   }
   assert {
-    condition = (
-      output.runtime_environment_variables["AIDLC_MCP_GATEWAY_LAMBDA_TARGETS"] == "codekb" &&
-      !anytrue([for v in values(output.runtime_environment_variables) : strcontains(v, "arn:aws:lambda")])
-    )
-    error_message = "The runtime learns the Lambda target names, to unwrap their results, and never their function ARNs."
+    condition     = !anytrue([for v in values(output.runtime_environment_variables) : strcontains(v, "arn:aws:lambda")])
+    error_message = "The runtime never learns the Lambda function ARNs."
   }
 }
 
@@ -1101,4 +1096,124 @@ run "rejects_non_lambda_function_arn" {
     }
   }
   expect_failures = [var.mcp_gateway_custom_targets]
+}
+
+run "rejects_lambda_with_private_endpoint" {
+  command = plan
+  module {
+    source = "./modules/compute/agentcore"
+  }
+  variables {
+    mcp_gateway_custom_targets = {
+      codekb = {
+        lambda = {
+          function_arn = "arn:aws:lambda:eu-central-1:123456789012:function:codekb-tools"
+          tool_schema  = "[{\"name\":\"get_stats\",\"description\":\"Stats\",\"inputSchema\":{\"type\":\"object\"}}]"
+        }
+        private_endpoint = {
+          managed_vpc_resource = {
+            vpc_identifier           = "vpc-1"
+            subnet_ids               = ["subnet-1", "subnet-2"]
+            endpoint_ip_address_type = "IPV4"
+          }
+        }
+        allow = { project_ids = ["p-1"] }
+      }
+    }
+  }
+  expect_failures = [var.mcp_gateway_custom_targets]
+}
+
+run "rejects_target_without_endpoint_or_lambda" {
+  command = plan
+  module {
+    source = "./modules/compute/agentcore"
+  }
+  variables {
+    mcp_gateway_custom_targets = {
+      codekb = {
+        description = "Neither a remote server nor a function"
+        allow       = { project_ids = ["p-1"] }
+      }
+    }
+  }
+  expect_failures = [var.mcp_gateway_custom_targets]
+}
+
+run "rejects_object_shaped_lambda_tool_schema" {
+  command = plan
+  module {
+    source = "./modules/compute/agentcore"
+  }
+  variables {
+    mcp_gateway_custom_targets = {
+      codekb = {
+        lambda = {
+          function_arn = "arn:aws:lambda:eu-central-1:123456789012:function:codekb-tools"
+          tool_schema  = "{\"get_stats\":{\"name\":\"get_stats\",\"description\":\"Stats\",\"inputSchema\":{\"type\":\"object\"}}}"
+        }
+        allow = { project_ids = ["p-1"] }
+      }
+    }
+  }
+  expect_failures = [var.mcp_gateway_custom_targets]
+}
+
+# The Gateway invokes the function with arguments the agent chooses, so only a
+# function in the deployment's own account and region may be a target.
+run "rejects_lambda_in_another_account" {
+  command = plan
+  module {
+    source = "./modules/compute/agentcore"
+  }
+  variables {
+    mcp_gateway_custom_targets = {
+      codekb = {
+        lambda = {
+          function_arn = "arn:aws:lambda:eu-central-1:111122223333:function:codekb-tools"
+          tool_schema  = "[{\"name\":\"get_stats\",\"description\":\"Stats\",\"inputSchema\":{\"type\":\"object\"}}]"
+        }
+        allow = { project_ids = ["p-1"] }
+      }
+    }
+  }
+  expect_failures = [terraform_data.mcp_gateway_custom_targets_preconditions]
+}
+
+run "rejects_lambda_in_another_region" {
+  command = plan
+  module {
+    source = "./modules/compute/agentcore"
+  }
+  variables {
+    mcp_gateway_custom_targets = {
+      codekb = {
+        lambda = {
+          function_arn = "arn:aws:lambda:us-east-1:123456789012:function:codekb-tools"
+          tool_schema  = "[{\"name\":\"get_stats\",\"description\":\"Stats\",\"inputSchema\":{\"type\":\"object\"}}]"
+        }
+        allow = { project_ids = ["p-1"] }
+      }
+    }
+  }
+  expect_failures = [terraform_data.mcp_gateway_custom_targets_preconditions]
+}
+
+run "rejects_lambda_in_another_partition" {
+  command = plan
+  module {
+    source = "./modules/compute/agentcore"
+  }
+  variables {
+    mcp_gateway_custom_targets = {
+      codekb = {
+        lambda = {
+          function_arn = "arn:aws-cn:lambda:eu-central-1:123456789012:function:codekb-tools"
+          tool_schema  = "[{\"name\":\"get_stats\",\"description\":\"Stats\",\"inputSchema\":{\"type\":\"object\"}}]"
+        }
+        allow = { project_ids = ["p-1"] }
+      }
+    }
+  }
+  expect_failures = [terraform_data.mcp_gateway_custom_targets_preconditions]
 }

@@ -332,6 +332,8 @@ variable "mcp_gateway_custom_targets" {
     condition = alltrue([
       for t in values(var.mcp_gateway_custom_targets) :
       can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[A-Za-z0-9_-]{1,64}(:[A-Za-z0-9_$-]+)?$", t.lambda.function_arn)) &&
+      # keys() succeeds on an object, so this rejects {"<tool>": {...}}.
+      !can(keys(jsondecode(t.lambda.tool_schema))) &&
       try(length(jsondecode(t.lambda.tool_schema)) > 0 && alltrue([
         for tool in jsondecode(t.lambda.tool_schema) :
         # `x == tostring(x)` rejects numbers and booleans, which tostring,

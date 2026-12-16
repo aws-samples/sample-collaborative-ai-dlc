@@ -12,6 +12,19 @@ const KEYS = new Set([...BOOLEAN_KEYS, 'runtime_mcp_credentials', 'mcp_gateway_c
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
+// Terraform takes lambda.tool_schema as a JSON string; the configuration may
+// also give it as the array itself.
+const withToolSchemaString = (target) =>
+  isObject(target?.lambda) && Array.isArray(target.lambda.tool_schema)
+    ? {
+        ...target,
+        lambda: {
+          ...target.lambda,
+          tool_schema: JSON.stringify(target.lambda.tool_schema),
+        },
+      }
+    : target;
+
 export const normalizeGatewayConfig = (input) => {
   if (!isObject(input)) {
     throw new Error('Configuration must be a JSON object');
@@ -32,9 +45,18 @@ export const normalizeGatewayConfig = (input) => {
   if ('mcp_gateway_custom_targets' in input && !isObject(input.mcp_gateway_custom_targets)) {
     throw new Error('mcp_gateway_custom_targets must be an object keyed by target name');
   }
-  return Object.fromEntries(
+  const config = Object.fromEntries(
     [...KEYS].filter((key) => key in input).map((key) => [key, input[key]]),
   );
+  if (config.mcp_gateway_custom_targets) {
+    config.mcp_gateway_custom_targets = Object.fromEntries(
+      Object.entries(config.mcp_gateway_custom_targets).map(([name, target]) => [
+        name,
+        withToolSchemaString(target),
+      ]),
+    );
+  }
+  return config;
 };
 
 // A JSON variable file, not HCL: Terraform reads its strings literally, so

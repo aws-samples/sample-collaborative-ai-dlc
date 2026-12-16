@@ -63,6 +63,15 @@ resource "terraform_data" "mcp_gateway_custom_targets_preconditions" {
       condition     = local.mcp_gateway_custom_targets_registry_bytes <= local.mcp_gateway_custom_targets_registry_max_bytes
       error_message = "mcp_gateway_custom_targets allow rules exceed 2048 bytes once encoded for the interceptor; shorten or merge them."
     }
+    precondition {
+      # The Gateway invokes the function with arguments the agent chooses.
+      condition = alltrue([
+        for t in values(var.mcp_gateway_custom_targets) :
+        startswith(t.lambda.function_arn, "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:")
+        if t.lambda != null
+      ])
+      error_message = "mcp_gateway_custom_targets lambda.function_arn must be a function in the deployment's own account and region."
+    }
   }
 }
 
@@ -135,6 +144,9 @@ resource "aws_iam_role_policy" "mcp_gateway_custom_lambda_targets" {
       Resource = sort(distinct([for t in values(local.mcp_gateway_custom_lambda_targets) : t.lambda.function_arn]))
     }]
   })
+
+  # The account and Region check guards the invoke grant, not only the target.
+  depends_on = [terraform_data.mcp_gateway_custom_targets_preconditions]
 }
 
 resource "aws_s3_object" "mcp_gateway_custom_tool_schema" {
