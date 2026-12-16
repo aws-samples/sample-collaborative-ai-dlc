@@ -22,7 +22,6 @@ const start = async ({
   config = {},
   authorize = null,
   authorizeMessage = authorize,
-  enforceScope = true,
 } = {}) => {
   const cluster = store
     ? new ClusterCoordinator({ store, id, clock, logger, heartbeatMs: 1_000_000 })
@@ -32,7 +31,6 @@ const start = async ({
     cluster,
     authorize,
     authorizeMessage,
-    enforceScope,
     logger,
     secret: SECRET,
     allowLoopback: true,
@@ -269,6 +267,31 @@ describe('collaboration transport', () => {
     const client = await join(server, DOCUMENT, { token });
     const closed = new Promise((resolve) => client.ws.once('close', resolve));
     expect(await closed).toBe(4401);
+  });
+
+  // The enforceScope option that let an upgrade in without a scope token, and
+  // a server start without the document secret, is gone: passing it changes
+  // nothing.
+  const startIgnoringOption = (secret) =>
+    createCollaborationServer({
+      config: { ...readConfig({}), port: 0, shutdownMs: 1000, clusterEnabled: false },
+      logger,
+      secret,
+      allowLoopback: true,
+      verifyJwt: async (token) => ({ sub: token }),
+      enforceScope: false,
+    });
+
+  it('refuses to start without the document secret, whatever options it is given', () => {
+    expect(() => startIgnoringOption(undefined)).toThrow('REALTIME_DOC_SECRET is required');
+  });
+
+  it('rejects an upgrade with an invalid scope token, whatever options it is given', async () => {
+    const service = startIgnoringOption(SECRET);
+    servers.push(service);
+    await service.listen();
+
+    await expect(connectClient(service, DOCUMENT, { token: 'invalid' })).rejects.toThrow('403');
   });
 
   it('caps connections and rejects cross-scope tokens', async () => {
@@ -773,7 +796,7 @@ describe('current Viewer permissions', () => {
   });
 });
 
-it('resolves intent access with scope enforcement disabled and uses only direct membership reads for edits', async () => {
+it('resolves intent access once and uses only direct membership reads for edits', async () => {
   const g = { V: () => ({ has: () => ({ hasNext: async () => true }) }) };
   const executionStore = { getExecution: vi.fn().mockResolvedValue({ projectId: 'actual-space' }) };
   const openingMembership = vi
@@ -786,8 +809,8 @@ it('resolves intent access with scope enforcement disabled and uses only direct 
     store: createMembershipStore({ ddb, accessTable: 'access' }),
   });
   try {
-    const server = await start({ authorize, authorizeMessage, enforceScope: false });
-    const client = await join(server, DOCUMENT, { token: 'invalid' });
+    const server = await start({ authorize, authorizeMessage });
+    const client = await join(server, DOCUMENT);
     expect(authorize).toHaveBeenCalledTimes(1);
     expect(executionStore.getExecution).toHaveBeenCalledTimes(1);
     client.doc.getText('content').insert(0, 'accepted');
