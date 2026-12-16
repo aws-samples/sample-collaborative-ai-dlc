@@ -217,9 +217,9 @@ const requiredScopeForChannel = (documentId) => {
 /**
  * Send-time liveness filter for connection rows: rows whose token
  * has expired must never be fan-out targets. Rows WITHOUT a `tokenExp` are
- * allowed — they can only be pre-enforcement legacy rows (the connections
- * table TTL clears them within an hour of the cutover deploy) because
- * `$connect` always stamps `tokenExp` once enforcement is live.
+ * allowed — `$connect` always stamps `tokenExp`, so such a row can only have
+ * been written while the removed DOC_TOKEN_ENFORCE=false switch was set by
+ * hand; the connections table TTL clears it within an hour.
  *
  * @param {number|undefined|null} tokenExp epoch seconds
  * @param {number} [now] epoch milliseconds
