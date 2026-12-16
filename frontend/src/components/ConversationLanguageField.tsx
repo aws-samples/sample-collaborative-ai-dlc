@@ -1,3 +1,4 @@
+import { useUiLanguage } from '@/lib/uiLanguage';
 // Output-language picker (#784), used by the intent draft and the space's agent
 // settings. Members choose a language by name from a list; "Other" opens a
 // field for any other BCP 47 tag, with a live display-name preview. Only a
@@ -44,10 +45,12 @@ export function ConversationLanguageField({
   disabled,
   onChange,
   id = 'intent-conversation-language',
-  label = 'Output language',
+  label: suppliedLabel,
   note,
   onInvalidChange,
 }: Props) {
+  const { t } = useUiLanguage();
+  const label = suppliedLabel ?? t('Output language');
   const languages = useMemo(() => commonConversationLanguages(), []);
   const listed = value !== null && languages.some((language) => language.tag === value);
   // "Other" stays open after the member picks it, even before a tag is typed.
@@ -139,13 +142,13 @@ export function ConversationLanguageField({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={DEFAULT_OPTION}>Default (not set)</SelectItem>
+          <SelectItem value={DEFAULT_OPTION}>{t('Default (not set)')}</SelectItem>
           {languages.map((language) => (
             <SelectItem key={language.tag} value={language.tag}>
               {language.label}
             </SelectItem>
           ))}
-          <SelectItem value={OTHER_OPTION}>Other (BCP 47 tag)…</SelectItem>
+          <SelectItem value={OTHER_OPTION}>{t('Other (BCP 47 tag)…')}</SelectItem>
         </SelectContent>
       </Select>
       {showOther && (
@@ -190,7 +193,7 @@ export function ConversationLanguageField({
         <p className="text-xs text-muted-foreground">
           {preview
             ? `Agents write artifacts, questions and summaries in ${preview}; code and commit messages stay in English.${note ? ` ${note}` : ''}`
-            : 'Not set — agents keep the default behaviour.'}
+            : t('Not set — agents keep the default behaviour.')}
         </p>
       )}
     </div>

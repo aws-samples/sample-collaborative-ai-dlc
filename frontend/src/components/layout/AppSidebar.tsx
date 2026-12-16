@@ -1,3 +1,4 @@
+import { useUiLanguage } from '@/lib/uiLanguage';
 import { Link, useLocation, useParams, useNavigate } from 'react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -147,6 +148,7 @@ export interface AppSidebarProps {
 }
 
 export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProps = {}) {
+  const { t } = useUiLanguage();
   const location = useLocation();
   const params = useParams<{ projectId?: string; intentId?: string }>();
   const { projects, loading, error, refresh } = useProjectsCache();
@@ -394,7 +396,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
           <div className="flex flex-col gap-0.5 pb-1 pl-5">
             {rows.length === 0 && (
               <span className="px-3 py-1.5 text-2xs text-sidebar-foreground/60">
-                No active intents
+                {t('No active intents')}
               </span>
             )}
             {rows.map((item) => (
@@ -423,19 +425,19 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
   return (
     <TooltipProvider delayDuration={300}>
       <div className="flex h-full w-full flex-col bg-sidebar text-sidebar-foreground">
-        <nav aria-label="Primary" className="flex flex-col gap-0.5 px-3 pt-3 pb-0.5">
-          <PrimaryLink to="/my-work" icon={Inbox} label="My work" current={isOnMyWork} />
+        <nav aria-label={t('Primary')} className="flex flex-col gap-0.5 px-3 pt-3 pb-0.5">
+          <PrimaryLink to="/my-work" icon={Inbox} label={t('My work')} current={isOnMyWork} />
           <PrimaryLink
             to="/browse-spaces"
             icon={Compass}
-            label="Browse spaces"
+            label={t('Browse spaces')}
             current={isOnBrowseSpaces}
           />
           {variant === 'drawer' && (
             <PrimaryLink
               to="/dashboard"
               icon={LayoutDashboard}
-              label="Spaces"
+              label={t('Spaces')}
               current={isOnSpaces}
             />
           )}
@@ -445,14 +447,14 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
           {variant === 'drawer' ? (
             <div className="px-3 pb-3 pt-1.5">
               <div className="px-3 pb-1 text-2xs font-medium text-sidebar-foreground/60">
-                Intents
+                {t('Intents')}
               </div>
               <div className="flex flex-col gap-0.5">
                 {loading && projects.length === 0 && <RowsSkeleton />}
                 {feedFailed && <FeedFailed onRetry={() => void refresh()} />}
                 {!feedFailed && !loading && drawerItems.length === 0 && (
                   <span className="px-3 py-2 text-2xs text-sidebar-foreground/70">
-                    No active intents
+                    {t('No active intents')}
                   </span>
                 )}
                 {drawerItems.map((item) => (
@@ -473,7 +475,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                     <SectionHeader
                       id="sidebar-pinned"
                       icon={Pin}
-                      label="Pinned"
+                      label={t('Pinned')}
                       collapsed={sidebarSpaces.pinnedCollapsed}
                       onToggle={() =>
                         sidebarSpaces.setPinnedCollapsed(!sidebarSpaces.pinnedCollapsed)
@@ -493,7 +495,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                   <SectionHeader
                     id="sidebar-spaces"
                     icon={LayoutDashboard}
-                    label="Spaces"
+                    label={t('Spaces')}
                     href="/dashboard"
                     current={isOnSpaces}
                     collapsed={sidebarSpaces.spacesCollapsed}
@@ -505,7 +507,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                     <DropdownMenuTrigger asChild>
                       <button
                         title={`Sort: ${PROJECT_SORT_LABELS[projectSort]}`}
-                        aria-label="Sort spaces"
+                        aria-label={t('Sort spaces')}
                         className={cn(
                           'flex h-6 w-6 shrink-0 items-center justify-center rounded text-sidebar-foreground/40 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring',
                           REVEAL_ON_HOVER.section,
@@ -535,8 +537,8 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                             state: { returnTo: location.pathname + location.search },
                           })
                     }
-                    title="New space"
-                    aria-label="New space"
+                    title={t('New space')}
+                    aria-label={t('New space')}
                     className={cn(
                       'flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sidebar-foreground/70 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring',
                       REVEAL_ON_HOVER.section,
@@ -551,7 +553,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                     {feedFailed && <FeedFailed onRetry={() => void refresh()} />}
                     {!loading && projects.length === 0 && !feedFailed && (
                       <span className="px-3 py-2 text-2xs text-sidebar-foreground/70">
-                        No spaces yet
+                        {t('No spaces yet')}
                       </span>
                     )}
                     {otherEntries.map(renderSpace)}
@@ -566,7 +568,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
           {isPlatformAdmin && (
             <>
               <div className="px-3 pb-1 pt-1 text-2xs font-medium text-sidebar-foreground/60">
-                Authoring
+                {t('Authoring')}
               </div>
               <Link
                 to="/workflows"
@@ -578,7 +580,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                 )}
               >
                 <Workflow className="h-3.5 w-3.5 shrink-0" />
-                Workflows
+                {t('Workflows')}
               </Link>
               <Link
                 to="/blocks/stage"
@@ -590,7 +592,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                 )}
               >
                 <Blocks className="h-3.5 w-3.5 shrink-0" />
-                Block Library
+                {t('Block Library')}
               </Link>
               <div className="my-1 h-px bg-sidebar-border" />
               <Link
@@ -603,7 +605,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                 )}
               >
                 <Settings className="h-3.5 w-3.5 shrink-0" />
-                Admin & Settings
+                {t('Admin & Settings')}
               </Link>
             </>
           )}

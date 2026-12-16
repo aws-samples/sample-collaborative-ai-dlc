@@ -1,3 +1,4 @@
+import { useUiLanguage } from '@/lib/uiLanguage';
 import { createElement, useState, useMemo } from 'react';
 import { Link } from 'react-router';
 import { projectsService } from '@/services/projects';
@@ -518,6 +519,7 @@ function SpaceRowActions({
 // table, remembered per browser). A `?reopenCreateSpace=1` link is the
 // shell's to handle.
 export default function Spaces() {
+  const { t } = useUiLanguage();
   const { projects: portfolio, loading, error, refresh, invalidate } = useProjectsCache();
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -619,13 +621,13 @@ export default function Spaces() {
     <div className="@container h-full">
       <div>
         <PageHeader
-          title="Spaces"
+          title={t('Spaces')}
           className="mb-6"
           primaryAction={
             projects.length > 0 || loading || error ? (
               <Button onClick={openCreate} className="shrink-0 gap-2">
                 <Plus className="h-4 w-4" />
-                New space
+                {t('New space')}
               </Button>
             ) : undefined
           }
@@ -636,17 +638,17 @@ export default function Spaces() {
             <div className="relative min-w-36 max-w-sm flex-1">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
-                aria-label="Search spaces"
-                placeholder="Search spaces..."
+                aria-label={t('Search spaces')}
+                placeholder={t('Search spaces...')}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="h-9 pl-9"
               />
             </div>
             <Select value={sortBy} onValueChange={(v) => changeSort(v as ProjectSort)}>
-              <SelectTrigger aria-label="Sort spaces" className="h-9 w-auto gap-1.5 sm:w-60">
+              <SelectTrigger aria-label={t('Sort spaces')} className="h-9 w-auto gap-1.5 sm:w-60">
                 <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <SelectValue placeholder="Sort" />
+                <SelectValue placeholder={t('Sort')} />
               </SelectTrigger>
               <SelectContent>
                 {(Object.keys(PROJECT_SORT_LABELS) as ProjectSort[]).map((key) => (
@@ -661,7 +663,7 @@ export default function Spaces() {
                 variant={viewMode === 'list' ? 'secondary' : 'ghost'}
                 size="icon"
                 className="h-8 w-8 rounded-r-none"
-                aria-label="List view"
+                aria-label={t('List view')}
                 aria-pressed={viewMode === 'list'}
                 onClick={() => changeView('list')}
               >
@@ -671,7 +673,7 @@ export default function Spaces() {
                 variant={viewMode === 'grid' ? 'secondary' : 'ghost'}
                 size="icon"
                 className="h-8 w-8 rounded-l-none"
-                aria-label="Grid view"
+                aria-label={t('Grid view')}
                 aria-pressed={viewMode === 'grid'}
                 onClick={() => changeView('grid')}
               >
@@ -686,7 +688,7 @@ export default function Spaces() {
         ) : error && projects.length === 0 ? (
           <ErrorState
             headingLevel={2}
-            title="Couldn't load spaces"
+            title={t("Couldn't load spaces")}
             description={error}
             onRetry={() => refresh()}
           />
@@ -694,16 +696,18 @@ export default function Spaces() {
           <EmptyState
             headingLevel={2}
             icon={FolderGit2}
-            title="No spaces yet"
-            description="A space connects a repository to a workflow so your team can run intents on it."
+            title={t('No spaces yet')}
+            description={t(
+              'A space connects a repository to a workflow so your team can run intents on it.',
+            )}
             action={
               <>
                 <Button onClick={openCreate} className="gap-2">
                   <Plus className="h-4 w-4" />
-                  Create your first space
+                  {t('Create your first space')}
                 </Button>
                 <Button variant="link" asChild>
-                  <Link to="/browse-spaces">Or browse spaces you can ask to join</Link>
+                  <Link to="/browse-spaces">{t('Or browse spaces you can ask to join')}</Link>
                 </Button>
               </>
             }
@@ -715,7 +719,7 @@ export default function Spaces() {
             title={`No spaces match "${searchQuery}"`}
             action={
               <Button variant="outline" size="sm" onClick={() => setSearchQuery('')}>
-                Clear search
+                {t('Clear search')}
               </Button>
             }
           />
@@ -735,7 +739,7 @@ export default function Spaces() {
           </div>
         ) : (
           <DataTable
-            aria-label="Spaces"
+            aria-label={t('Spaces')}
             columns={columns}
             rows={filteredProjects}
             getRowId={(p) => p.id}

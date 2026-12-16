@@ -1,3 +1,4 @@
+import { useUiLanguage } from '@/lib/uiLanguage';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useId, useState, useCallback, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -117,6 +118,7 @@ export default function QuestionEditor({
   onRetry,
   hideConnectionAlert = false,
 }: Props) {
+  const { t } = useUiLanguage();
   const { readOnly } = useSpacePermissions();
   const {
     doc,
@@ -326,7 +328,7 @@ export default function QuestionEditor({
           loading={submitting}
         >
           <Send aria-hidden="true" />
-          {submitting ? 'Submitting…' : total > 1 ? 'Submit all answers' : 'Submit answer'}
+          {submitting ? t('Submitting…') : total > 1 ? t('Submit all answers') : t('Submit answer')}
         </Button>
       </div>
     </div>

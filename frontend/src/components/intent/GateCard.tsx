@@ -1,3 +1,4 @@
+import { useUiLanguage } from '@/lib/uiLanguage';
 import { useGateAttachments } from '@/hooks/useGateAttachments';
 import { GateAttachments, GateAttachmentControl, GateAttachmentFiles } from './GateAttachments';
 import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFeedback';
@@ -64,6 +65,13 @@ export function GateCard({
   onRetry,
   hideConnectionAlert,
 }: GateCardProps) {
+  const { t } = useUiLanguage();
+  const displayOption = (option: string) => {
+    const label = gateOptionLabel(option);
+    if (label === 'Approve' || label === 'Request changes' || label === 'Reject') return t(label);
+    return label;
+  };
+
   const intentContext = useIntent();
   const supportsAttachments = intentContext.detail?.intent?.gateAttachmentsSupported === true;
   const upload = useGateAttachments(
@@ -234,7 +242,7 @@ export function GateCard({
         <div className="pb-2">{notice}</div>
         <Card className="border-agent-waiting/40 bg-agent-waiting/5 shadow-none">
           <CardContent className="space-y-3 p-3">
-            <p className="text-sm font-medium">{gate.prompt || 'Review verdict required'}</p>
+            <p className="text-sm font-medium">{gate.prompt || t('Review verdict required')}</p>
             {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
             <div className="flex flex-wrap gap-2">
               {options.length > 0 ? (
@@ -251,7 +259,7 @@ export function GateCard({
                       })
                     }
                   >
-                    {gateOptionLabel(opt)}
+                    {displayOption(opt)}
                   </Button>
                 ))
               ) : (
@@ -261,7 +269,7 @@ export function GateCard({
                     size="sm"
                     onClick={() => onAnswer(gate, { answer: 'approve', status: 'approved' })}
                   >
-                    Approve
+                    {t('Approve')}
                   </Button>
                   <Button
                     disabled={readOnly}
@@ -269,7 +277,7 @@ export function GateCard({
                     variant="outline"
                     onClick={() => onAnswer(gate, { answer: 'reject', status: 'rejected' })}
                   >
-                    Reject
+                    {t('Reject')}
                   </Button>
                 </>
               )}
@@ -309,7 +317,7 @@ export function GateCard({
                 unit {gate.unitSlug}
               </Badge>
             )}
-            <p className="whitespace-pre-line text-sm">{displayPrompt || 'Approval required'}</p>
+            <p className="whitespace-pre-line text-sm">{displayPrompt || t('Approval required')}</p>
             {walkingSkeletonBranch && (
               <UnitBranchEntry
                 item={walkingSkeletonBranch}
@@ -322,17 +330,19 @@ export function GateCard({
                   htmlFor={`gate-feedback-${gate.humanTaskId}`}
                   className="text-sm font-medium"
                 >
-                  Feedback for requested changes (optional)
+                  {t('Feedback for requested changes (optional)')}
                 </Label>
                 <CollaborativeTextarea
                   yText={feedbackText}
                   awareness={awareness}
                   disabled={cannotEdit || documentReadOnly || !synced}
                   id={`gate-feedback-${gate.humanTaskId}`}
-                  aria-label="Feedback for requested changes (optional)"
+                  aria-label={t('Feedback for requested changes (optional)')}
                   value={feedback}
                   onChange={setFeedback}
-                  placeholder="Describe what should change. Sent when you choose “Request changes” so the agent can revise the work."
+                  placeholder={t(
+                    'Describe what should change. Sent when you choose “Request changes” so the agent can revise the work.',
+                  )}
                   rows={2}
                   className="w-full rounded-md border border-border bg-background px-2 py-1 text-sm"
                 />
@@ -359,7 +369,7 @@ export function GateCard({
                       })
                     }
                   >
-                    {gateOptionLabel(opt)}
+                    {displayOption(opt)}
                   </Button>
                 ))
               ) : (
@@ -368,7 +378,7 @@ export function GateCard({
                   size="sm"
                   onClick={() => onAnswer(gate, { answer: { approved: true }, status: 'approved' })}
                 >
-                  Approve
+                  {t('Approve')}
                 </Button>
               )}
             </div>

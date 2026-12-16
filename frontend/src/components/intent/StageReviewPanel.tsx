@@ -1,3 +1,4 @@
+import { useUiLanguage } from '@/lib/uiLanguage';
 import { useGateAttachments } from '@/hooks/useGateAttachments';
 import { GateAttachments, GateAttachmentHistory } from './GateAttachments';
 import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFeedback';
@@ -184,6 +185,7 @@ export function StageReviewPanel({
   onAnswer,
   onBack,
 }: StageReviewPanelProps) {
+  const { t } = useUiLanguage();
   const { readOnly: spaceReadOnly, role } = useSpacePermissions();
   const { openItemPreview, reload, gateAccess, attachmentVersion } = useIntent();
   const [sending, setSubmitting] = useState(false);
@@ -788,9 +790,9 @@ export function StageReviewPanel({
                         : 'Complete workflow'
                       : 'Continue to the next stage'}
                   </SelectItem>
-                  {skipTargets.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      Skip ahead to {t}
+                  {skipTargets.map((target) => (
+                    <SelectItem key={target} value={target}>
+                      Skip ahead to {target}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -799,7 +801,7 @@ export function StageReviewPanel({
           )}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <Button variant="outline" className="mr-auto" onClick={onBack}>
-              Back to intent
+              {t('Back to intent')}
             </Button>
             {pending && (
               <>
@@ -810,7 +812,7 @@ export function StageReviewPanel({
                   }
                   onClick={() => submit('request-changes')}
                 >
-                  Request changes
+                  {t('Request changes')}
                 </Button>
                 {loopBackTarget && (
                   <Button
@@ -827,7 +829,7 @@ export function StageReviewPanel({
                     disabled={spaceReadOnly || submitting || !synced}
                     onClick={() => setConfirming('grant-autonomy')}
                   >
-                    Approve and continue autonomously
+                    {t('Approve and continue autonomously')}
                   </Button>
                 )}
                 {canOverride && (
@@ -847,12 +849,14 @@ export function StageReviewPanel({
                     onClick={() => submit('approve')}
                   >
                     {skipTo
-                      ? `Approve — skip to ${displayStageName(skipTo)}`
+                      ? t('Approve — skip to {stage}', { stage: displayStageName(skipTo) })
                       : gate.nextStageId !== undefined
                         ? gate.nextStageId
-                          ? `Approve — continue to ${displayStageName(gate.nextStageId)}`
-                          : 'Approve — complete workflow'
-                        : 'Approve stage'}
+                          ? t('Approve — continue to {stage}', {
+                              stage: displayStageName(gate.nextStageId),
+                            })
+                          : t('Approve — complete workflow')
+                        : t('Approve stage')}
                   </Button>
                 )}
               </>
@@ -932,7 +936,7 @@ export function StageReviewPanel({
                     void submit('grant-autonomy');
                   }}
                 >
-                  Approve and run autonomously
+                  {t('Approve and run autonomously')}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </>

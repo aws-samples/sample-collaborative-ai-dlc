@@ -1,3 +1,4 @@
+import { useUiLanguage } from '@/lib/uiLanguage';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Loader2 } from 'lucide-react';
@@ -60,6 +61,7 @@ export function IntentWizardNavigation({
   onNext,
   onStart,
 }: Props) {
+  const { t } = useUiLanguage();
   const hints = navigationHints({
     wizardStep,
     starting,
@@ -90,7 +92,7 @@ export function IntentWizardNavigation({
           }
           onClick={onCancel}
         >
-          Cancel
+          {t('Cancel')}
         </Button>
       )}
       {wizardStep > 1 && (
@@ -99,7 +101,7 @@ export function IntentWizardNavigation({
           disabled={starting || advancing || savingGit}
           onClick={onPrevious}
         >
-          Previous
+          {t('Previous')}
         </Button>
       )}
       <Tooltip>
@@ -128,7 +130,7 @@ export function IntentWizardNavigation({
                 }
                 onClick={onNext}
               >
-                Next
+                {t('Next')}
               </Button>
             ) : null}
             <div hidden={wizardStep < 2}>
@@ -157,7 +159,7 @@ export function IntentWizardNavigation({
                 data-testid="start-intent"
               >
                 {starting && <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />}
-                {starting ? 'Starting…' : 'Start Intent'}
+                {starting ? t('Starting…') : t('Start Intent')}
               </Button>
             </div>
           </span>

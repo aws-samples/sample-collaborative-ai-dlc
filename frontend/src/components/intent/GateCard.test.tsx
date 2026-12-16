@@ -1,3 +1,4 @@
+import { translator, UiLanguageContext, type UiLanguage } from '@/lib/uiLanguage';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
@@ -82,7 +83,11 @@ beforeEach(() => {
   state.upload.busy = false;
 });
 
-const renderGate = (kind: IntentGate['kind'], overrides: Partial<IntentGate> = {}) => {
+const renderGate = (
+  kind: IntentGate['kind'],
+  overrides: Partial<IntentGate> = {},
+  language: UiLanguage = 'en',
+) => {
   const onAnswer = vi.fn(async (_gate: IntentGate, _answer: GateAnswer) => {});
   const gate = {
     humanTaskId: 'h1',
@@ -99,7 +104,11 @@ const renderGate = (kind: IntentGate['kind'], overrides: Partial<IntentGate> = {
   } as IntentGate;
   render(
     <MemoryRouter>
-      <GateCard gate={gate} projectId="p1" intentId="i1" userName="Ada" onAnswer={onAnswer} />
+      <UiLanguageContext.Provider
+        value={{ language, setLanguage: () => {}, t: translator(language) }}
+      >
+        <GateCard gate={gate} projectId="p1" intentId="i1" userName="Ada" onAnswer={onAnswer} />
+      </UiLanguageContext.Provider>
     </MemoryRouter>,
   );
   return onAnswer;
@@ -236,4 +245,20 @@ it('keeps stage permissions: a contributor can edit answers but cannot submit or
   expect(
     screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' }),
   ).toBeDisabled();
+});
+
+it('localizes approval controls without changing the decision recorded by the engine', async () => {
+  const prompt = 'Review the synthetic CSV export.';
+  const onAnswer = renderGate(
+    'approval',
+    { prompt, options: ['approve', 'request-changes'] },
+    'ja',
+  );
+  expect(screen.getByText(prompt)).toBeVisible();
+  expect(screen.getByRole('button', { name: '変更を依頼' })).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: '承認' }));
+  expect(onAnswer).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'approval' }),
+    expect.objectContaining({ answer: { decision: 'approve' }, status: 'approved' }),
+  );
 });

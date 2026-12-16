@@ -1,3 +1,4 @@
+import { useUiLanguage } from '@/lib/uiLanguage';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -186,6 +187,7 @@ const errorMessage = (value: string) => {
 };
 
 export default function IntentView() {
+  const { t } = useUiLanguage();
   const {
     projectId,
     intentId,
@@ -504,7 +506,7 @@ export default function IntentView() {
                     ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
               >
-                Waiting for review
+                {t('Waiting for review')}
               </Button>
             )}
             <DiscussButton entityType="intent" entityTitle={intent.title || 'Intent'} />
@@ -591,7 +593,7 @@ export default function IntentView() {
             variant="ghost"
             size="icon"
             className="h-7 w-7 shrink-0 text-destructive hover:text-destructive"
-            aria-label="Dismiss error"
+            aria-label={t('Dismiss error')}
             onClick={() => setDismissedError(error)}
           >
             <X className="h-4 w-4" />
@@ -694,7 +696,7 @@ export default function IntentView() {
       {resumeRequired && (
         <Alert
           tone="warning"
-          title="Your answer was saved but the run did not continue"
+          title={t('Your answer was saved but the run did not continue')}
           action={
             <Button
               type="button"
@@ -705,7 +707,7 @@ export default function IntentView() {
               onClick={() => void handleResume()}
             >
               <Play aria-hidden="true" />
-              Resume run
+              {t('Resume run')}
             </Button>
           }
         >
@@ -722,7 +724,7 @@ export default function IntentView() {
           title={resumeNotice.title}
           action={
             <Button type="button" size="sm" variant="ghost" onClick={() => setResumeNotice(null)}>
-              Dismiss
+              {t('Dismiss')}
             </Button>
           }
         >
