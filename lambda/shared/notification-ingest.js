@@ -7,7 +7,8 @@
 //   - a recipient who is no longer a member of the space of the notification
 //     gets no record (lambda/shared/space-membership.js): a producer names
 //     the members at the time of its request, and a request can be handled
-//     much later, from the dead-letter queue for example;
+//     much later, from the dead-letter queue for example. A message that
+//     names no space is refused, as no recipient is a member of it;
 //   - a recipient who has switched the type off gets no record
 //     (lambda/shared/notification-settings.js);
 //   - a record is kept for the retention period of the platform;
@@ -41,6 +42,7 @@ import {
   displayReplacementOf,
   parseNotificationMessage,
   recordRequestOf,
+  requireSpaceOf,
 } from './notification-message.js';
 import { NOTIFICATION_STORAGE, notificationTypes } from './notification-registry.js';
 import { createNotificationSettings } from './notification-settings.js';
@@ -130,7 +132,8 @@ export const createNotificationIngest = (options = {}) => {
   // names and the number of them a record was written for or was stored
   // already. A display replacement resolves to `{ recipients, replaced }`, the
   // number of them whose record was changed. Throws a validation error for
-  // a value that is not a message and for a type that is not registered, a
+  // a value that is not a message, for a type that is not registered and for
+  // a message that creates records and names no space, a
   // storage failure when the settings cannot be read, the error of the
   // membership store when the members cannot be read, and a
   // NotificationIngestError when a record was not written.
@@ -163,6 +166,7 @@ export const createNotificationIngest = (options = {}) => {
       return { recipients: recipients.length, replaced };
     }
 
+    requireSpaceOf(content);
     // No time is no number, and so is not fresh.
     const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
     const stored = fresh ? content : withoutExcerpt(content);
