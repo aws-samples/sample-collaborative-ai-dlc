@@ -119,6 +119,7 @@ const createBrowser = (address = 'https://fcm.googleapis.com/fcm/send/') => {
         'aes-128-gcm',
         derive(secret, salt, 'Content-Encoding: aes128gcm\0', 16),
         derive(secret, salt, 'Content-Encoding: nonce\0', 12),
+        { authTagLength: 16 },
       );
       decipher.setAuthTag(sealed.subarray(-16));
       const text = Buffer.concat([decipher.update(sealed.subarray(0, -16)), decipher.final()]);
