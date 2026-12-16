@@ -422,6 +422,15 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       environment.environmentId === 'standard'
         ? null
         : (revision.recipe?.base?.environmentId ?? environment.baseEnvironmentId);
+    // A tool-update notice is closed by a revision that moves off the version
+    // it is about. A revision that keeps that version leaves the environment
+    // behind, and the open notice is what the next recommendation finds.
+    const selectedVersionIds = new Map(
+      (revision.flattenedRecipe?.resolvedTools ?? []).map((tool) => [tool.toolId, tool.versionId]),
+    );
+    const toolUpdates = (environment.toolUpdates ?? []).filter(
+      (update) => selectedVersionIds.get(update.toolId) === update.currentVersionId,
+    );
     const environmentCondition = environment.publishedRevisionId
       ? {
           expression: 'publishedRevisionId = :previousPublished AND #status <> :retired',
@@ -457,14 +466,14 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
           Key: environmentKey(environment.environmentId),
           ConditionExpression: environmentCondition.expression,
           UpdateExpression:
-            'SET publishedRevisionId = :revision, currentRevisionId = :revision, baseEnvironmentId = :base, #status = :published, updateAvailable = :no, toolUpdates = :emptyUpdates, updatedAt = :at',
+            'SET publishedRevisionId = :revision, currentRevisionId = :revision, baseEnvironmentId = :base, #status = :published, updateAvailable = :no, toolUpdates = :toolUpdates, updatedAt = :at',
           ExpressionAttributeNames: { '#status': 'status' },
           ExpressionAttributeValues: {
             ':revision': revision.revisionId,
             ':base': baseEnvironmentId,
             ':published': 'PUBLISHED',
             ':no': false,
-            ':emptyUpdates': [],
+            ':toolUpdates': toolUpdates,
             ':at': publishedAt,
             ':retired': 'RETIRED',
             ...environmentCondition.values,

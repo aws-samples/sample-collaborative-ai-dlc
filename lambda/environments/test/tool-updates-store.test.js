@@ -3,6 +3,7 @@
 // flags the environments on the replaced version, moves a notice that is
 // still open, and leaves every other environment alone, including one of the
 // other architecture and one that selected another version of the family.
+// A notice stays open across a publication that keeps the version it is about.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   CreateTableCommand,
@@ -56,9 +57,7 @@ const javaSnapshot = (versionId, architecture) =>
     { name: 'Java JDK', category: 'language-sdk', publisher: 'Eclipse Temurin' },
   );
 
-// Creates an environment and publishes its first revision, so the published
-// revision resolves the given Java version.
-const publishedEnvironment = async ({ environmentId, architecture, versionId }) => {
+const javaRecipe = ({ architecture, versionId }) => {
   const tool = javaSnapshot(versionId, architecture);
   const recipe = {
     schemaVersion: CATALOG_RECIPE_SCHEMA_VERSION,
@@ -76,17 +75,40 @@ const publishedEnvironment = async ({ environmentId, architecture, versionId }) 
     environmentVariables: {},
     buildCommands: [],
   };
+  return { recipe, flattenedRecipe: { ...recipe, resolvedTools: [tool] } };
+};
+
+// Creates an environment and publishes its first revision, so the published
+// revision resolves the given Java version.
+const publishedEnvironment = async ({ environmentId, architecture, versionId }) => {
   const { revision } = await store.createEnvironment({
     environmentId,
     name: environmentId,
-    recipe,
-    flattenedRecipe: { ...recipe, resolvedTools: [tool] },
+    ...javaRecipe({ architecture, versionId }),
     createdBy: 'test',
     compute: architecture === 'x86_64' ? { type: 'instances', architecture: 'x86_64' } : null,
   });
   await store.updateEnvironment(environmentId, {
     status: 'PUBLISHED',
     publishedRevisionId: revision.revisionId,
+  });
+};
+
+// Saves a revision with the given Java version, takes it through the build
+// states, and publishes it the way the publish route does.
+const publishNextRevision = async ({ environmentId, architecture = 'arm64', versionId }) => {
+  const { revisionId } = await store.createRevision({
+    environment: await store.getEnvironment(environmentId),
+    ...javaRecipe({ architecture, versionId }),
+    createdBy: 'test',
+  });
+  for (const status of ['QUEUED', 'BUILDING', 'SCANNING', 'VERIFYING', 'READY']) {
+    await store.updateRevision(environmentId, revisionId, { status });
+  }
+  await store.publishRevision({
+    environment: await store.getEnvironment(environmentId),
+    revision: await store.getRevision(environmentId, revisionId),
+    actor: 'test',
   });
 };
 
@@ -281,5 +303,67 @@ describe('markToolUpdatesAvailable follows the replaced version (real store)', (
         recommendedVersionId: 'tv-java-x86-newer',
       },
     ]);
+  });
+});
+
+describe('a tool-update notice across publication (real store)', () => {
+  const recommend = (replacedVersionId, recommendedVersionId) =>
+    store.markToolUpdatesAvailable({
+      toolId: 'java',
+      replacedVersionId,
+      recommendedVersionId,
+      architecture: 'arm64',
+    });
+
+  it('stays open when the published revision keeps the version, so the next recommendation reaches it', async () => {
+    await recommend('tv-java-arm-old', 'tv-java-arm-new');
+
+    // The administrator publishes another change and stays on the old version.
+    await publishNextRevision({ environmentId: 'arm-java', versionId: 'tv-java-arm-old' });
+
+    // Still behind: the notice stays, and it no longer holds back a build.
+    expect((await flags())['arm-java']).toEqual({
+      status: 'PUBLISHED',
+      updateAvailable: false,
+      toolUpdates: [
+        {
+          toolId: 'java',
+          currentVersionId: 'tv-java-arm-old',
+          recommendedVersionId: 'tv-java-arm-new',
+        },
+      ],
+    });
+
+    const changed = await recommend('tv-java-arm-new', 'tv-java-arm-newer');
+
+    expect(changed.map((environment) => environment.environmentId)).toEqual(['arm-java']);
+    expect((await flags())['arm-java']).toEqual({
+      status: 'UPDATE_AVAILABLE',
+      updateAvailable: true,
+      toolUpdates: [
+        {
+          toolId: 'java',
+          currentVersionId: 'tv-java-arm-old',
+          recommendedVersionId: 'tv-java-arm-newer',
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ['the recommended version', 'tv-java-arm-new'],
+    ['another version of the family', 'tv-java-arm-25'],
+  ])('closes when the published revision selects %s', async (_label, versionId) => {
+    await recommend('tv-java-arm-old', 'tv-java-arm-new');
+
+    await publishNextRevision({ environmentId: 'arm-java', versionId });
+
+    expect((await flags())['arm-java']).toEqual(UNCHANGED);
+
+    // The environment chose its version: a later recommendation that replaces
+    // another one leaves it alone.
+    const changed = await recommend('tv-java-arm-newer', 'tv-java-arm-newest');
+    expect(changed).toEqual([]);
+    expect((await flags())['arm-java']).toEqual(UNCHANGED);
   });
 });

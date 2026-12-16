@@ -493,9 +493,10 @@ new version:
 - Changes the dependency version added for tools such as Maven or Gradle when
   the environment does not select a version of that dependency itself.
 - Marks the environments of the same architecture that use the version it
-  replaces with a tool-update warning. An environment that selected another
-  published version of the family, such as a second major line, is not
-  flagged, and an x86_64 recommendation never flags arm64 environments.
+  replaces with a tool-update warning, and updates a warning that is still
+  open for the tool. An environment that selected another published version
+  of the family, such as a second major line, is not flagged, and an x86_64
+  recommendation never flags arm64 environments.
 - Does not change an existing environment revision.
 - Does not change an active or completed intent.
 
@@ -1004,8 +1005,10 @@ revision.
 6. Open **Revisions**, then build, review, and publish the new revision.
 
 The warning is informational. No revision changes until the administrator
-selects versions and saves a new revision, and the warning stays until a new
-revision is published.
+selects versions and saves a new revision. The warning for a tool closes when a
+published revision selects another version of that tool. Publishing a revision
+that keeps the version keeps the warning, so the next recommendation for the
+tool reaches the environment again.
 
 #### Use a newer base revision
 
@@ -1016,8 +1019,10 @@ change only its pinned base revision.
 The rebuilt revision still requires image validation, security review when
 applicable, runtime validation, and manual publication.
 
-When both base and tool updates are available, edit the environment and use
-**Save as New Revision** so the exact tool selections are explicit.
+When both base and tool updates are available, **Rebuild on Latest Base** keeps
+the selected tool versions, so the tool warning stays. To select the
+recommended tool versions as well, edit the environment and use **Save as New
+Revision**; the saved revision uses the latest base.
 
 #### Retry a failed revision
 
