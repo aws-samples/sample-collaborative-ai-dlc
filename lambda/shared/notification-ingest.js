@@ -14,7 +14,9 @@
 //   - a record is kept for the retention period of the platform, from the
 //     time of its event: the time the bus took the message, or the time of
 //     the occurrence for a type stored as `latest`. So a message that is
-//     handled late does not show as new;
+//     handled late does not show as new. A record is never dated after the
+//     bus took its message, nor after it is written: mark all read would
+//     skip it until that time;
 //   - the type says how its records are stored: once per source event, or as
 //     the latest occurrence of it.
 //
@@ -90,6 +92,11 @@ const withoutExcerpt = ({ display, ...content }) => {
 // a later one.
 const latestRecordTime = (publishedAt, now) =>
   Number.isSafeInteger(publishedAt) ? Math.min(publishedAt, now) : now;
+
+// The time of an occurrence, or `limit` when the occurrence names a later
+// one. A value that is no time is left for the store to refuse.
+const notAfter = (occurredAt, limit) =>
+  Number.isSafeInteger(occurredAt) ? Math.min(occurredAt, limit) : occurredAt;
 
 // `ddb` is a DynamoDB document client. The two tables are the notification
 // store and the notification settings; by default the ones the environment
@@ -193,7 +200,10 @@ export const createNotificationIngest = (options = {}) => {
     await writeAll(enabled, (userId) => {
       const request = recordRequestOf(stored, userId);
       return type.storage === NOTIFICATION_STORAGE.LATEST
-        ? store.putLatestNotification(request)
+        ? store.putLatestNotification({
+            ...request,
+            occurredAt: notAfter(request.occurredAt, recordTime),
+          })
         : store.createNotification(request, { occurredAt: recordTime });
     });
     return { recipients: recipients.length, written: enabled.length };
