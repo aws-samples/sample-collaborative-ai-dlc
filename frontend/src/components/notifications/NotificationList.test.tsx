@@ -106,6 +106,38 @@ describe('NotificationList entries', () => {
     });
   });
 
+  it('has two Tab stops per entry, its link and "Mark as read", and none for its time', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    renderList();
+    const [first, second] = await rows();
+    const markAll = await screen.findByRole('button', { name: 'Mark all as read' });
+
+    await user.tab();
+    expect(markAll).toHaveFocus();
+    await user.tab();
+    expect(within(first).getByRole('link')).toHaveFocus();
+    await user.tab();
+    expect(within(first).getByRole('button', { name: /^Mark as read/ })).toHaveFocus();
+    await user.tab();
+    expect(within(second).getByRole('link')).toHaveFocus();
+    await user.tab();
+    expect(within(second).getByRole('button', { name: /^Mark as read/ })).toHaveFocus();
+    await user.tab();
+    expect(document.body).toHaveFocus();
+  });
+
+  it('describes the link of an entry with its read state, space and exact date', async () => {
+    projectsCache.projects = [{ project: { id: 'p1', name: 'Payments' } }];
+    backend.entries = [sampleNotification(1, { createdAt: Date.UTC(2026, 0, 15, 12) })];
+    renderList();
+    const [row] = await rows();
+
+    expect(within(row).getByRole('link')).toHaveAccessibleDescription(
+      /^Unread, Payments, 15 Jan 2026, \d\d:\d\d$/,
+    );
+  });
+
   it('names the space only when it is one the person has, and makes no request per entry', async () => {
     projectsCache.projects = [{ project: { id: 'p1', name: 'Payments' } }];
     backend.entries = [sampleNotification(1), sampleNotification(2, { projectId: 'space-gone' })];

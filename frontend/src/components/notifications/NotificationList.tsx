@@ -2,7 +2,7 @@
 // the bell and the Notifications page: both read the same cached list and
 // count, so an entry marked read in one is read in the other.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Link } from 'react-router';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Bell, CheckCheck } from 'lucide-react';
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { EmptyState, ErrorState, LoadingState } from '@/components/ui/empty-state';
 import { RelativeTime } from '@/components/ui/relative-time';
 import { useProjectsCache } from '@/hooks/useProjectsCache';
+import { formatAbsolute } from '@/lib/timeAgo';
 import { notificationListQuery, notificationUnreadCountQuery } from '@/lib/notificationQueries';
 import { querySessionOpen } from '@/lib/queryClient';
 import { cn } from '@/lib/utils';
@@ -228,6 +229,10 @@ function NotificationRow({
   onMarkedRead?: () => void;
 }) {
   const unread = entry.readAt == null;
+  const detailsId = useId();
+  const details = [unread ? 'Unread' : 'Read', spaceName, formatAbsolute(entry.createdAt)]
+    .filter(Boolean)
+    .join(', ');
   // The link of the entry, or its text when it leads nowhere.
   const focusTarget = useRef<HTMLElement | null>(null);
   const setFocusTarget = (node: HTMLElement | null) => {
@@ -268,6 +273,7 @@ function NotificationRow({
             <Link
               ref={setFocusTarget}
               to={entry.link}
+              aria-describedby={detailsId}
               onClick={open}
               className={cn(
                 'inline-flex min-h-6 items-center rounded-sm text-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -280,6 +286,7 @@ function NotificationRow({
             <p
               ref={setFocusTarget}
               tabIndex={-1}
+              aria-describedby={detailsId}
               className={cn(
                 'rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 unread ? 'font-semibold' : 'font-normal',
@@ -304,8 +311,13 @@ function NotificationRow({
                 <span aria-hidden="true">·</span>
               </>
             )}
-            <RelativeTime value={entry.createdAt} />
+            <RelativeTime value={entry.createdAt} focusable={false} />
           </p>
+          {/* The time is no Tab stop of its own, so the exact date it shows on
+              hover is part of what a screen reader says for the entry. */}
+          <span id={detailsId} hidden>
+            {details}
+          </span>
         </div>
         {unread && (
           <Button
