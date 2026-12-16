@@ -21,7 +21,8 @@
 # stream, a notification record, the notification settings, the devices of a
 # recipient, the private key of browser push and the connections of a channel,
 # it removes a device that is gone, reserves Slack attempts and refreshes the
-# Slack token. It cannot list notifications or write the browser-push private key.
+# Slack token, and it sends a batch it gave up to its dead-letter queue. It
+# cannot list notifications or write the browser-push private key.
 #
 # It needs no private resource, so it is placed in the VPC only when
 # lambda_vpc_scope is "public-egress" or "all". Browser push needs a way
@@ -138,6 +139,13 @@ resource "aws_iam_role_policy" "notification_delivery" {
         Action   = ["execute-api:ManageConnections"]
         Resource = "${var.websocket_execution_arn}/*"
       },
+      {
+        # Lambda sends the description of a batch the function gave up to the
+        # dead-letter queue with the role of the function.
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage"]
+        Resource = aws_sqs_queue.notification_delivery_dlq.arn
+      },
     ]
   })
 }
@@ -218,8 +226,16 @@ resource "aws_lambda_event_source_mapping" "notification_delivery" {
   # A message in the open application is of use for a short time only, so a
   # record is tried a few times, for a few minutes, and then left out.
   maximum_retry_attempts         = 3
-  maximum_record_age_in_seconds  = 300
+  maximum_record_age_in_seconds  = local.notification_delivery_record_age_seconds
   bisect_batch_on_function_error = true
+
+  # What was given up is described in the dead-letter queue, and an alarm
+  # reports it (notification-alarms.tf).
+  destination_config {
+    on_failure {
+      destination_arn = aws_sqs_queue.notification_delivery_dlq.arn
+    }
+  }
 
   # Only a new notification invokes the function: a record that was created
   # (INSERT), or replaced by a newer occurrence of its source event (a MODIFY
@@ -240,4 +256,24 @@ resource "aws_lambda_event_source_mapping" "notification_delivery" {
   }
 
   depends_on = [aws_iam_role_policy.notification_delivery]
+}
+
+locals {
+  # A record of the stream is left out once it is this old.
+  notification_delivery_record_age_seconds = 300
+}
+
+# A batch the function gave up (retries or record age) is described here: the
+# shard and the range of sequence numbers, never the records. The stream keeps
+# the records for 24 hours. Like the other dead-letter queues it is encrypted
+# with the key of SQS: a message holds no notification.
+#
+# A message cannot be replayed once the stream dropped its records. So the
+# queue keeps it for 4 days, enough to be read after a weekend, instead of
+# the 14 days of the other dead-letter queues. Its alarm counts the messages
+# sent to the queue, so it clears by itself.
+resource "aws_sqs_queue" "notification_delivery_dlq" {
+  name                      = "${var.project_name}-notification-delivery-dlq-${var.environment}"
+  message_retention_seconds = 345600
+  sqs_managed_sse_enabled   = true
 }
