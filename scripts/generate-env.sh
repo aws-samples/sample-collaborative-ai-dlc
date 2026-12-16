@@ -22,27 +22,35 @@ if ! echo " $AVAILABLE_ENVS " | grep -q " $ENVIRONMENT "; then
     exit 1
 fi
 
+# shellcheck source=lib/terraform-outputs.sh
+source "$SCRIPT_DIR/lib/terraform-outputs.sh"
+# shellcheck source=lib/ui.sh
+source "$SCRIPT_DIR/lib/ui.sh"
+ui_color_decide
+
 cd "$TF_DIR"
+tf_outputs_load
+printf '%s' "$TF_OUTPUTS_JSON" | tf_mask_outputs_in_ci
 
 # Safety: the initialized backend must match the requested environment. Reading
 # outputs from a backend initialized to a different env would emit the wrong
 # endpoints/bucket. Abort with guidance if they don't match.
-INIT_ENV=$(terraform output -raw environment 2>/dev/null || echo "")
+INIT_ENV=$(tf_output_value environment 2>/dev/null || echo "")
 if [[ -n "$INIT_ENV" && "$INIT_ENV" != "$ENVIRONMENT" ]]; then
-    echo "Error: terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
+    echo "$(ui_style '1;31' Error:) terraform is initialized for '$INIT_ENV' but you requested '$ENVIRONMENT'."
     echo "Re-init the correct backend first:"
     echo "  terraform init -backend-config=environments/$ENVIRONMENT.s3.tfbackend -reconfigure"
     exit 1
 fi
 
-REGION=$(terraform output -raw aws_region 2>/dev/null || echo "")
-USER_POOL_ID=$(terraform output -raw user_pool_id 2>/dev/null || echo "")
-USER_POOL_CLIENT_ID=$(terraform output -raw user_pool_client_id 2>/dev/null || echo "")
-APP_ORIGIN=$(terraform output -raw application_url 2>/dev/null || echo "")
-AUTH_MODE=$(terraform output -raw auth_mode 2>/dev/null || echo "local")
-COGNITO_HOSTED_UI_DOMAIN=$(terraform output -raw cognito_hosted_ui_domain 2>/dev/null || echo "")
-AUTH_CALLBACK_URL=$(terraform output -raw auth_callback_url 2>/dev/null || echo "")
-SSO_PROVIDERS=$(terraform output -json sso_providers 2>/dev/null || echo "[]")
+REGION=$(tf_output_value aws_region 2>/dev/null || echo "")
+USER_POOL_ID=$(tf_output_value user_pool_id 2>/dev/null || echo "")
+USER_POOL_CLIENT_ID=$(tf_output_value user_pool_client_id 2>/dev/null || echo "")
+APP_ORIGIN=$(tf_output_value application_url 2>/dev/null || echo "")
+AUTH_MODE=$(tf_output_value auth_mode 2>/dev/null || echo "local")
+COGNITO_HOSTED_UI_DOMAIN=$(tf_output_value cognito_hosted_ui_domain 2>/dev/null || echo "")
+AUTH_CALLBACK_URL=$(tf_output_value auth_callback_url 2>/dev/null || echo "")
+SSO_PROVIDERS=$(tf_output_value sso_providers json 2>/dev/null || echo "[]")
 SSO_PROVIDERS_ENCODED="$(
     printf '%s' "$SSO_PROVIDERS" | node -e '
       let input = "";
@@ -55,18 +63,18 @@ SSO_PROVIDERS_ENCODED="$(
 # The canonical hostname: the custom domain when one is configured, otherwise
 # the CloudFront domain. Falling back to cloudfront_domain_name keeps this script
 # working against state applied before application_domain existed.
-APP_DOMAIN=$(terraform output -raw application_domain 2>/dev/null || echo "")
+APP_DOMAIN=$(tf_output_value application_domain 2>/dev/null || echo "")
 if [[ -z "$APP_DOMAIN" ]]; then
-    APP_DOMAIN=$(terraform output -raw cloudfront_domain_name 2>/dev/null || echo "")
+    APP_DOMAIN=$(tf_output_value cloudfront_domain_name 2>/dev/null || echo "")
 fi
 
 if [[ -z "$USER_POOL_ID" ]]; then
-    echo "Error: Terraform outputs not available. Deploy infrastructure first." >&2
+    echo "$(ui_style '1;31' Error:) Terraform outputs not available. Deploy infrastructure first." >&2
     exit 1
 fi
 
 if [[ -z "$APP_DOMAIN" ]]; then
-    echo "Error: Terraform application domain not available. Deploy infrastructure first." >&2
+    echo "$(ui_style '1;31' Error:) Terraform application domain not available. Deploy infrastructure first." >&2
     exit 1
 fi
 

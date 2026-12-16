@@ -307,6 +307,11 @@ jobs:
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: '1.15.0'
+          # The wrapper is a Node process between Terraform and the scripts'
+          # output filters: it dies on a cancel, which ends Terraform on a
+          # broken pipe, and it copies all of Terraform's stdout into the
+          # step outputs. Nothing here reads those outputs.
+          terraform_wrapper: false
 
       - name: Validate deployment configuration
         run: |

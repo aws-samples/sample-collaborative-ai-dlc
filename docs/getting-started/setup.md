@@ -75,7 +75,9 @@ The installer selects the newest available release, which may be a preview relea
 
 Follow the installer's prompts. When it asks for your administrator password, type it and press **Enter**. The characters do not appear as you type, and the installer does not save the password. It passes the password to the AWS CLI on standard input, so it does not appear in the process list. For unattended runs, set `AIDLC_ADMIN_PASSWORD` instead. The installer stops exporting it at startup, so the commands it runs (Terraform, npm and the frontend build) do not inherit it. The installer's own starting environment still holds the variable while it runs, so on a shared host prefer the prompt. Set the variable from a secret store, a masked CI secret or `read -rs AIDLC_ADMIN_PASSWORD && export AIDLC_ADMIN_PASSWORD`, not inline on the command line, where it lands in your shell history. The installer cannot clear it from the shell or CI step that called it, so unset it there when the installer finishes. If you turned on AWS CLI command history (`cli_history = enabled`), the AWS CLI also records the password in its history database.
 
-When installation finishes, open the **Application URL** printed in the terminal. Sign in with the administrator email and password you supplied.
+When installation finishes, open the **Application URL**, the first line of the summary printed in the terminal. Sign in with the administrator email and password you supplied.
+
+The summary lists only what you need after an installation: the URL, the release, the authentication settings, the SSO endpoints to register with your identity provider and, when the deployment has NAT gateways, the NAT addresses to allowlist. `bash /tmp/aidlc-install.sh status` prints these values again, with the release folder on its `Checkout:` line. To see every Terraform output, run `terraform -chdir=<folder>/terraform output`, where `<folder>` is that `Checkout:` line.
 
 You can now [add users](#users-and-access) and [connect your Git and issue-tracking providers](#configure-provider-oauth-apps). The web application is already deployed; [frontend setup](#set-up-the-frontend) covers branding and local development.
 
@@ -192,6 +194,8 @@ Edit `terraform/environments/dev.tfvars`: set `aws_region` to the same Region yo
 ```
 
 The deployment takes 15-30 minutes. Neptune DB cluster creation takes the longest.
+
+`deploy-terraform.sh` ends with a short summary that starts with the **Application URL**. It does not print the list of Terraform outputs that `terraform apply` shows; run `terraform -chdir=terraform output` to see them all. The plan prints one `Refreshed <n> resources and read <m> data sources.` line in place of a line per resource; the planned changes, warnings and the `Plan:` line print as usual. On a deployed stack that refresh takes a few minutes, so a running count shows it is still working: one line every 250 resources in a log, or one line updated in place in a terminal, with a note when one data source takes 30 seconds or more. Steps that otherwise print nothing for a while (the checks of the saved plan, the deployed code check, an apply without resource changes, the baseline reseed, the frontend upload) print `  ... still <step> (30s)` every 15 seconds; set `AIDLC_HEARTBEAT_SECONDS` to another whole number of seconds, or to `0` to turn that off.
 
 Unlike the managed installer, nothing here rewrites `dev.tfvars` for you — it is yours to edit, and the scripts only read it.
 
@@ -344,7 +348,7 @@ Because these are inlined at build time, changing the domain always requires a r
 ./scripts/deploy-frontend.sh dev
 ```
 
-This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache.
+This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache. It prints one line per upload step and one when the invalidation is requested; upload errors still print.
 
 #### Branding
 
@@ -783,6 +787,10 @@ bash /tmp/aidlc-install.sh update
 
 The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources. After the apply, it [checks that AWS runs the code it built](#check-the-deployed-code).
 
+The update first says what it fetches (`Fetching AI-DLC v<version>...`, or the branch); a download error shows under that line. Once the checkout shows that the update runs, it lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt, and the time of each one. When the deployment has an OS package epoch, the summary also shows it (`OS packages: last refreshed 2026-W49`), with the refresh command when the epoch is older than the current week. Terraform's list of outputs is not printed and the summary does not point to it: run the installer's `status` command to see the summary values again.
+
+In a terminal, and in GitHub Actions, the phase headers, the `Warning:` and `Error:` prefixes and the summary title are in colour. When the output goes to a file or a pipe, or `NO_COLOR` is set, or `TERM=dumb`, the installer and the deployment scripts print plain text and run Terraform with `-no-color`. To keep the colour while you save the output with `tee`, set `FORCE_COLOR=1`.
+
 If that release is already installed, it prints `Already on AI-DLC v<version>.` and stops. To apply configuration changes without waiting for a new release, follow [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
 ### Choose a release version
@@ -841,6 +849,7 @@ By default, the installer stores these files in your home directory (`~`):
 - **Downloaded releases:** `~/.local/share/collaborative-ai-dlc/releases/`, with a separate folder for each fixed release version.
 - **Terraform settings:** `~/.config/collaborative-ai-dlc/terraform/environments/`, reused across updates.
 - **Terraform providers:** `~/.local/share/collaborative-ai-dlc/terraform-plugin-cache/`, shared by the release folders so an update does not download them again.
+- **Terraform modules:** `terraform/.terraform/modules/` inside each release folder. The installer's `terraform init` skips the modules that only the tests in `terraform/tests` use, because a deployment never runs them. A release folder then holds about 60 MB of modules instead of about 850 MB.
 
 The installer keeps a `current` shortcut to the last successfully installed release. It changes that shortcut only after the AWS infrastructure, administrator setup, and frontend deployment all succeed. If an update fails, the shortcut still points to the previous release; AWS changes already applied are not automatically rolled back.
 
@@ -856,6 +865,8 @@ mkdir -p "$data/terraform-plugin-cache"
 AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
   terraform -chdir="$(readlink "$data/current")/terraform" init
 ```
+
+The installer skips the test modules by pointing `terraform init` at the empty folder `terraform/.terraform/no-tests`; do not put files there. Because of this, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
 
 ### Update a manual installation
 
@@ -881,7 +892,7 @@ It compares:
 - **The AgentCore runtime:** the digest of its container image.
 - **The Yjs ECS service:** the image of its current task definition, and the image digest of the service's own container in its running tasks of that task definition. Tasks still starting, and the containers ECS adds by itself (such as the GuardDuty security agent), are not compared; the check says how many tasks still starting it skipped.
 
-On success it prints one line with what it checked, then how long the check took (`Deployed code check took 0m12s.`). Otherwise it prints one line per difference, with the resource address, the expected value and the actual one, and the deployment fails. Account IDs in these lines show as `<account>`. Terraform has already applied the plan at that point. The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run, and the managed installer does not record the new version, so the next `install` or `update` deploys it again.
+While it runs, it prints one progress line per batch of checks. On success it prints one line with what it checked, then how long the check took (`Deployed code check took 0m12s.`). Otherwise it prints one line per difference, with the resource address, the expected value and the actual one, and the deployment fails. Account IDs in these lines show as `<account>`. Terraform has already applied the plan at that point. The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run, and the managed installer does not record the new version, so the next `install` or `update` deploys it again.
 
 | Message                                                             | Meaning                                                                                                                                                                                                                            | What to do                                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -919,7 +930,8 @@ so later deployments, including a direct `terraform plan`, keep that value. A
 new value gives both images a new tag and reruns only their last layer, which
 upgrades the OS packages; the tool and dependency layers stay cached. A plain
 `update` never changes the value. Every deployment prints
-`OS package epoch: <value> (<source>)` and notes when the value is older than
+`OS package epoch: <value> (<source>)`, where the source is the name of the
+`.tfvars` file, `--var`, `TF_VAR_os_packages_epoch` or `default`, and notes when the value is older than
 the current week.
 
 A second refresh in the same week writes the same value and rebuilds nothing.
@@ -1165,7 +1177,7 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 | `"public-egress"` | Also routes OAuth connectors, Slack notification settings, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
 | `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                                             |
 
-Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment: one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
+Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment (the `NAT egress IPs` line of the summary and of `install.sh status`): one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
 
 #### `vpc_block_public_access_exclusion`
 

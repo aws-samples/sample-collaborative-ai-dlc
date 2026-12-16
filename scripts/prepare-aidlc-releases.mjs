@@ -1,7 +1,7 @@
 // Publish and register the official catalogs after the seed Lambda is deployed.
 // Registration does not approve a version or change an existing channel.
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { AIDLC_COMPATIBILITY_PROFILES } from '../lambda/shared/aidlc-compatibility-profiles.js';
 import { AIDLC_RELEASE_IMPORTER_REVISION } from '../lambda/shared/aidlc-release-importer.js';
@@ -17,7 +17,8 @@ export async function prepareSupportedReleases({
   onKept = () => {},
 }) {
   const prepared = [];
-  for (const profile of Object.values(AIDLC_COMPATIBILITY_PROFILES)) {
+  const profiles = Object.values(AIDLC_COMPATIBILITY_PROFILES);
+  for (const [index, profile] of profiles.entries()) {
     const response = await invoke({
       prepareRelease: true,
       profile: profile.id,
@@ -49,10 +50,16 @@ export async function prepareSupportedReleases({
       );
     }
     prepared.push(result);
+    const position = { done: index + 1, total: profiles.length };
     if (result.registration === KEPT_ON_OLDER_CLOSURE) onKept(profile, result);
-    else onPrepared(profile);
+    else onPrepared(profile, position);
   }
   return prepared;
+}
+
+// Each version takes a few seconds; the count shows how many are left.
+export function preparedMessage(profile, { done, total }) {
+  return `Prepared AI-DLC ${profile.upstreamVersion} (${done}/${total}).`;
 }
 
 async function main() {
@@ -72,7 +79,7 @@ async function main() {
           }),
           { abortSignal: AbortSignal.timeout(330_000) },
         ),
-      onPrepared: (profile) => console.log(`Prepared AI-DLC ${profile.upstreamVersion}.`),
+      onPrepared: (profile, position) => console.log(preparedMessage(profile, position)),
       onKept: (profile, result) =>
         console.warn(
           `AI-DLC ${profile.upstreamVersion} stays on importer revision ${result.registeredImporterRevision} (${result.upgradeRefusal}). Upgrade it from the admin AI-DLC releases tab.`,
@@ -83,7 +90,12 @@ async function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Real paths on both sides: Node runs a module by its real path, so a script
+// reached through a symlinked folder would otherwise never run.
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
   main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
