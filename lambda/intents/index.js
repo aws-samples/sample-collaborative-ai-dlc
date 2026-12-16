@@ -2254,6 +2254,18 @@ const decodeRoomTarget = (value) => {
   }
 };
 
+// API Gateway decodes query strings but hands a path parameter over exactly as
+// the client sent it. A malformed escape addresses nothing, so the raw value
+// is left for the lookup to answer 404.
+const decodePathParameter = (value) => {
+  if (typeof value !== 'string') return value;
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
 const methodologyRefsMatch = (planResult, expectedRef) => {
   const refs = planResult?.methodologySourceRefs ?? [];
   return refs.length === 1 && refs[0] === expectedRef;
@@ -9346,9 +9358,10 @@ export const handler = async (event, context) => {
   const humanTaskId = pathParameters?.humanTaskId;
   const unitSlug = pathParameters?.unitSlug;
   const rawSectionIndex = pathParameters?.sectionIndex;
-  // Post-hoc artifact editing routes.
-  const artifactId = pathParameters?.artifactId;
-  const versionId = pathParameters?.versionId;
+  // Post-hoc artifact editing routes. Logical keys and version ids always
+  // need percent-encoding in a URL.
+  const artifactId = decodePathParameter(pathParameters?.artifactId);
+  const versionId = decodePathParameter(pathParameters?.versionId);
   const editId = pathParameters?.editId;
   const sub = event.requestContext?.authorizer?.claims?.sub;
 
