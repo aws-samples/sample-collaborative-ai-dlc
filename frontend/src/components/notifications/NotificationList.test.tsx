@@ -44,6 +44,20 @@ const location = () => screen.getByTestId('location').textContent;
 
 let backend: NotificationBackend;
 
+// Holds every mark-read request of the backend until `release` is called.
+function holdMarkRead() {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const answer = api.post.getMockImplementation();
+  api.post.mockImplementation(async (...args: unknown[]) => {
+    await held;
+    return answer?.(...args);
+  });
+  return { release: () => release() };
+}
+
 beforeEach(() => {
   projectsCache.projects = [];
   backend = notificationBackend(api);
@@ -231,6 +245,80 @@ describe('NotificationList read state', () => {
     expect(screen.getAllByText('Unread')).toHaveLength(2);
     expect(location()).toBe('/dashboard|null');
     expect(backend.calls).toEqual({ list: 2, older: 0, count: 2 });
+  });
+
+  it('"Mark as read" moves the focus to the link of its entry, while the request is on its way and after', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    const answer = holdMarkRead();
+    renderList();
+    const [first] = await rows();
+    const link = within(first).getByRole('link', { name: 'Author 1 mentioned you' });
+
+    await user.click(within(first).getByRole('button', { name: /^Mark as read/ }));
+
+    expect(link).toHaveFocus();
+    answer.release();
+    await waitFor(() => expect(within(first).getByText('Read')).toBeInTheDocument());
+    expect(link).toHaveFocus();
+  });
+
+  it('"Mark as read" moves the focus to the text of an entry that leads nowhere', async () => {
+    const user = userEvent.setup();
+    backend.entries = [sampleNotification(1, { text: 'You have a notification', link: undefined })];
+    renderList();
+    const [row] = await rows();
+
+    await user.click(within(row).getByRole('button', { name: /^Mark as read/ }));
+
+    await waitFor(() => expect(within(row).getByText('Read')).toBeInTheDocument());
+    expect(within(row).getByText('You have a notification')).toHaveFocus();
+  });
+
+  it('"Mark as read" that fails leaves the focus on the link, with the error and the button for another try', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    backend.failing.add('markRead');
+    renderList();
+    const [first] = await rows();
+
+    await user.click(within(first).getByRole('button', { name: /^Mark as read/ }));
+
+    expect(await within(first).findByRole('alert')).toHaveTextContent(
+      "Couldn't mark this notification as read. Try again.",
+    );
+    expect(within(first).getByRole('link', { name: 'Author 1 mentioned you' })).toHaveFocus();
+    expect(within(first).getByRole('button', { name: /^Mark as read/ })).toBeEnabled();
+    expect(screen.queryByText(/^Marked as read/)).not.toBeInTheDocument();
+  });
+
+  it('"Mark as read" says that the entry was marked, as the focus is already on its link', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    renderList();
+    const [first] = await rows();
+
+    await user.click(within(first).getByRole('button', { name: /^Mark as read/ }));
+
+    const said = await screen.findByText('Marked as read: Author 1 mentioned you');
+    expect(said.closest('[aria-live]')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('"Mark as read" says it again for a second entry with the same text', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2, { text: 'Ana mentioned you' });
+    renderList();
+    const [first, second] = await rows();
+    await user.click(within(first).getByRole('button', { name: /^Mark as read/ }));
+    const firstSaid = await screen.findByText('Marked as read: Ana mentioned you');
+    const region = firstSaid.closest('[aria-live]');
+
+    await user.click(within(second).getByRole('button', { name: /^Mark as read/ }));
+
+    // A new node in the same live region is read out; an unchanged one is not.
+    await waitFor(() => expect(firstSaid).not.toBeInTheDocument());
+    const secondSaid = screen.getByText('Marked as read: Ana mentioned you');
+    expect(secondSaid.closest('[aria-live]')).toBe(region);
   });
 
   it('"Mark as read" on a reply leaves a newer reply of the thread unread', async () => {

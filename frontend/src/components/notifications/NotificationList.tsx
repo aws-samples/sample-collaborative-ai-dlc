@@ -2,7 +2,7 @@
 // the bell and the Notifications page: both read the same cached list and
 // count, so an entry marked read in one is read in the other.
 
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { Bell, CheckCheck } from 'lucide-react';
@@ -46,6 +46,12 @@ export function NotificationList({
     refetchInterval: false,
     refetchOnWindowFocus: false,
   });
+  // "Mark as read" leaves the focus on the link of its entry, whose description
+  // changes without being read out, so the result is said here. Each one is a
+  // new node, so the same text twice is said twice.
+  const [announcement, setAnnouncement] = useState({ text: '', count: 0 });
+  const announce = (text: string) => setAnnouncement(({ count }) => ({ text, count: count + 1 }));
+
   const markAll = useMutation({ mutationFn: notificationsService.markAllRead });
 
   const { projects } = useProjectsCache();
@@ -71,6 +77,9 @@ export function NotificationList({
 
   return (
     <div data-testid="notification-list" className={cn('flex min-h-0 flex-col', className)}>
+      <p aria-live="polite" className="sr-only">
+        <span key={announcement.count}>{announcement.text}</span>
+      </p>
       {(title || showMarkAll) && (
         <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
           {title}
@@ -135,6 +144,7 @@ export function NotificationList({
                 entry={entry}
                 spaceName={entry.projectId ? spaceNames.get(entry.projectId) : undefined}
                 onNavigate={onNavigate}
+                onMarkedRead={() => announce(`Marked as read: ${entry.text}`)}
               />
             ))}
           </ul>
@@ -179,17 +189,25 @@ function NotificationRow({
   entry,
   spaceName,
   onNavigate,
+  onMarkedRead,
 }: {
   entry: NotificationEntry;
   spaceName?: string;
   onNavigate?: () => void;
+  onMarkedRead?: () => void;
 }) {
   const unread = entry.readAt == null;
+  // The link of the entry, or its text when it leads nowhere.
+  const focusTarget = useRef<HTMLElement | null>(null);
+  const setFocusTarget = (node: HTMLElement | null) => {
+    focusTarget.current = node;
+  };
   // "Mark as read" is about the reply the row shows. A newer reply that
   // replaced it since the list was read stays unread, and the refresh that
   // follows shows it.
   const mark = useMutation({
     mutationFn: () => notificationsService.markRead(entry.notificationId, entry.occurrenceId),
+    onSuccess: onMarkedRead,
   });
 
   // Opening an entry shows its thread, newer replies included, so it marks
@@ -198,6 +216,13 @@ function NotificationRow({
   const open = () => {
     if (unread) void notificationsService.markRead(entry.notificationId).catch(() => {});
     onNavigate?.();
+  };
+
+  // "Mark as read" is disabled while its request is on its way and goes away
+  // once it succeeds, so the focus moves to the entry before it is sent.
+  const markRead = () => {
+    focusTarget.current?.focus();
+    mark.mutate();
   };
 
   return (
@@ -210,6 +235,7 @@ function NotificationRow({
         <div className="min-w-0 flex-1 space-y-0.5">
           {entry.link ? (
             <Link
+              ref={setFocusTarget}
               to={entry.link}
               onClick={open}
               className={cn(
@@ -220,7 +246,16 @@ function NotificationRow({
               {entry.text}
             </Link>
           ) : (
-            <p className={cn('text-sm', unread ? 'font-semibold' : 'font-normal')}>{entry.text}</p>
+            <p
+              ref={setFocusTarget}
+              tabIndex={-1}
+              className={cn(
+                'rounded-sm text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                unread ? 'font-semibold' : 'font-normal',
+              )}
+            >
+              {entry.text}
+            </p>
           )}
           {entry.excerpt && (
             <p className="line-clamp-2 break-words text-xs text-muted-foreground">
@@ -246,7 +281,7 @@ function NotificationRow({
             variant="ghost"
             size="xs"
             className="shrink-0"
-            onClick={() => mark.mutate()}
+            onClick={markRead}
             loading={mark.isPending}
             aria-label={`Mark as read: ${entry.text}`}
           >
