@@ -107,6 +107,17 @@ const singleLineKeymap = Prec.highest(
   ]),
 );
 
+// A browser moves focus away from content that stops being editable. Content
+// that is locked while it has focus stays focusable, so typing continues at
+// the same caret once the lock is lifted.
+const lockExtension = (locked: boolean, keepFocus: boolean) => [
+  EditorState.readOnly.of(locked),
+  EditorView.editable.of(!locked),
+  ...(locked && keepFocus ? [EditorView.contentAttributes.of({ tabindex: '-1' })] : []),
+];
+
+const hintExtension = (text: string | undefined) => (text ? placeholderExtension(text) : []);
+
 interface RemotePosition {
   clientId: number;
   name: string;
@@ -145,7 +156,12 @@ export function CollaborativeTextarea({
   const onFocusRef = useRef(onFocus);
   const onBlurRef = useRef(onBlur);
   const disabledRef = useRef(disabled);
+  const placeholderRef = useRef(placeholder);
+  // The lock and the placeholder change while a person is typing (saving,
+  // reconnecting). They are reconfigured on the existing view: creating a new
+  // one drops focus, selection, scroll position and undo history.
   const editable = useMemo(() => new Compartment(), []);
+  const placeholderText = useMemo(() => new Compartment(), []);
   const [focused, setFocused] = useState(false);
   const [localLine, setLocalLine] = useState(1);
   const [remotePositions, setRemotePositions] = useState<RemotePosition[]>([]);
@@ -153,6 +169,7 @@ export function CollaborativeTextarea({
   onFocusRef.current = onFocus;
   onBlurRef.current = onBlur;
   disabledRef.current = disabled;
+  placeholderRef.current = placeholder;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -187,10 +204,8 @@ export function CollaborativeTextarea({
       dropCursor(),
       EditorView.lineWrapping,
       editorTheme,
-      editable.of([
-        EditorState.readOnly.of(disabledRef.current),
-        EditorView.editable.of(!disabledRef.current),
-      ]),
+      editable.of(lockExtension(disabledRef.current, false)),
+      placeholderText.of(hintExtension(placeholderRef.current)),
       keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
       yCollab(yText, awareness, { undoManager }),
       EditorView.contentAttributes.of({
@@ -232,7 +247,6 @@ export function CollaborativeTextarea({
       }),
     ];
 
-    if (placeholder) extensions.push(placeholderExtension(placeholder));
     if (singleLine) {
       extensions.push(singleLineKeymap);
       extensions.push(EditorView.clipboardInputFilter.of((text) => text.replaceAll(/\r?\n/g, ' ')));
@@ -257,18 +271,20 @@ export function CollaborativeTextarea({
       viewRef.current = null;
       setRemotePositions([]);
     };
-  }, [ariaLabel, awareness, editable, id, placeholder, required, singleLine, yText]);
+  }, [ariaLabel, awareness, editable, id, placeholderText, required, singleLine, yText]);
 
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    view.dispatch({
-      effects: editable.reconfigure([
-        EditorState.readOnly.of(disabled),
-        EditorView.editable.of(!disabled),
-      ]),
-    });
+    const hasFocus = view.root.activeElement === view.contentDOM;
+    view.dispatch({ effects: editable.reconfigure(lockExtension(disabled, hasFocus)) });
   }, [disabled, editable]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: placeholderText.reconfigure(hintExtension(placeholder)),
+    });
+  }, [placeholder, placeholderText]);
 
   const height = singleLine ? '2.25rem' : `${Math.max(rows, 1) * 1.25 + 1}rem`;
   const shared = !!yText && !!awareness;
