@@ -44,14 +44,20 @@ const demoWorkflow = join(root, '.github/workflows/deploy-demo.yml');
 const mainDemoWorkflow = join(root, '.github/workflows/deploy-main.yml');
 const yjsDockerfile = join(root, 'lambda/yjs-server/Dockerfile');
 
-const run = (file, args, options = {}) =>
-  spawnSync(file, args, {
-    cwd: options.cwd ?? root,
+// PWD follows the working directory, even when options.env copies
+// process.env: bash keeps an inherited PWD that names the same folder, so from
+// a checkout reached through a symlink the scripts would find themselves under
+// the link instead of under root.
+const run = (file, args, options = {}) => {
+  const cwd = options.cwd ?? root;
+  return spawnSync(file, args, {
+    cwd,
     encoding: 'utf8',
-    env: { ...process.env, ...options.env },
+    env: { ...process.env, ...options.env, PWD: cwd },
     shell: false,
     input: options.input,
   });
+};
 
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 // The shell libraries the deployment scripts source.
@@ -4750,4 +4756,16 @@ test('installer in GitHub Actions masks the DNS target before the external DNS r
   assert.equal(installed.status, 0, installed.stderr);
   assert.match(installed.stdout, /DNS is managed outside this deployment/);
   assertMaskedBeforeShown(installed.stdout, ['d111111abcdef8.cloudfront.net']);
+});
+
+test('scripts started from a checkout reached through a symlink see root as their folder', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'aidlc-link-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const link = join(directory, 'checkout');
+  symlinkSync(root, link);
+
+  // The same lookup the scripts do for SCRIPT_DIR, with the PWD a shell in the link passes on.
+  const result = run('bash', ['-c', 'cd scripts && pwd'], { env: { PWD: link } });
+
+  assert.equal(result.stdout.trim(), join(root, 'scripts'));
 });
