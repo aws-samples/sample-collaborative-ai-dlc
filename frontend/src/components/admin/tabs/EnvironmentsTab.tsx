@@ -1,5 +1,6 @@
 import { Boxes, Wrench } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { EnvironmentRefreshCard } from './EnvironmentRefreshCard';
 import { EnvironmentRegistry } from './EnvironmentRegistry';
 import { ToolsRegistry } from './ToolsRegistry';
 
@@ -16,8 +17,9 @@ export function EnvironmentsTab() {
           Tools
         </TabsTrigger>
       </TabsList>
-      <TabsContent value="environments">
+      <TabsContent value="environments" className="space-y-5">
         <EnvironmentRegistry />
+        <EnvironmentRefreshCard />
       </TabsContent>
       <TabsContent value="tools">
         <ToolsRegistry />
