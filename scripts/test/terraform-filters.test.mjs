@@ -247,7 +247,7 @@ test('tf_hide_plan_refresh keeps its count across a line in the middle of the re
   );
 });
 
-test('tf_hide_plan_refresh notes a data source that reads for 30 s or more, without its address', () => {
+test('tf_hide_plan_refresh notes a data source that reads for 30 s or more, with its address', () => {
   const slow = 'module.agentcore.module.runtime_package.data.external.package';
   const result = hidePlanRefresh(
     `${[
@@ -259,8 +259,31 @@ test('tf_hide_plan_refresh notes a data source that reads for 30 s or more, with
   );
   assert.equal(
     result.stdout,
-    `${started}  Read 1 resources and data sources so far; one data source still reading after 30s...\n` +
-      '  Read 1 resources and data sources so far; one data source still reading after 60s...\n' +
+    `${started}  Read 1 resources and data sources so far; ${slow} still reading after 30s...\n` +
+      `  Read 1 resources and data sources so far; ${slow} still reading after 60s...\n` +
+      'Refreshed 1 resources and read 0 data sources.\n',
+  );
+});
+
+test('tf_hide_plan_refresh notes each data source that reads for 30 s or more', () => {
+  const first = 'module.api.module.intents_package.data.external.package';
+  const second = 'data.aws_iam_policy_document.slow["a key"]';
+  const still = (address, elapsed) =>
+    `${esc}[0m${esc}[1m${address}: Still reading... [${elapsed} elapsed]${esc}[0m`;
+  const result = hidePlanRefresh(
+    `${[
+      ...refreshing(1),
+      still(first, '30s'),
+      still(second, '30s'),
+      still(first, '40s'),
+      still(second, '1m0s'),
+    ].join('\n')}\n`,
+  );
+  assert.equal(
+    result.stdout,
+    `${started}  Read 1 resources and data sources so far; ${first} still reading after 30s...\n` +
+      `  Read 1 resources and data sources so far; ${second} still reading after 30s...\n` +
+      `  Read 1 resources and data sources so far; ${second} still reading after 60s...\n` +
       'Refreshed 1 resources and read 0 data sources.\n',
   );
 });
