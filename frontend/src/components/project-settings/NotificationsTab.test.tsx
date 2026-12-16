@@ -227,6 +227,79 @@ describe('space notifications', () => {
     expect(channelField()).toHaveValue('C123456789');
   });
 
+  describe('a destination that is not valid', () => {
+    const error = () => screen.queryByText('Enter a valid destination for Slack.');
+    const renderTab = async () => {
+      configure('');
+      render(<NotificationsTab projectId="one" canEdit />);
+      await ready();
+    };
+
+    it('is not reported while the person types', async () => {
+      const user = userEvent.setup();
+      await renderTab();
+
+      await user.type(channelField(), '#team');
+
+      expect(error()).not.toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(channelField()).not.toBeInvalid();
+      expect(channelSaveButton()).toBeDisabled();
+    });
+
+    it('is reported once the person leaves the field', async () => {
+      const user = userEvent.setup();
+      await renderTab();
+      await user.type(channelField(), '#team');
+
+      await user.tab();
+
+      expect(error()).toHaveAttribute('aria-live', 'polite');
+      expect(channelField()).toBeInvalid();
+      expect(channelField()).toHaveAccessibleDescription(
+        'Copy the channel ID from Slack. Enter a valid destination for Slack.',
+      );
+    });
+
+    it('stays reported on a click back into the field, and goes once the person types', async () => {
+      const user = userEvent.setup();
+      await renderTab();
+      await user.type(channelField(), '#team');
+      await user.tab();
+
+      await user.click(channelField());
+      expect(error()).toBeInTheDocument();
+      await user.type(channelField(), 'x');
+
+      expect(error()).not.toBeInTheDocument();
+    });
+
+    it('is not reported when the person leaves the field with a valid one', async () => {
+      const user = userEvent.setup();
+      await renderTab();
+      await user.type(channelField(), '#team');
+      await user.tab();
+
+      await user.clear(channelField());
+      await user.type(channelField(), 'C123456789');
+      await user.tab();
+
+      expect(error()).not.toBeInTheDocument();
+      expect(channelField()).not.toBeInvalid();
+      expect(channelField()).toHaveAccessibleDescription('Copy the channel ID from Slack.');
+      expect(channelSaveButton()).toBeEnabled();
+    });
+  });
+
+  it('shows at once that a saved destination is not valid', async () => {
+    configure('#old-name');
+    render(<NotificationsTab projectId="one" canEdit />);
+    await ready();
+
+    expect(screen.getByText('Enter a valid destination for Slack.')).toBeInTheDocument();
+    expect(channelField()).toBeInvalid();
+  });
+
   it('retains a failed save for retry', async () => {
     configure();
     api.put.mockRejectedValueOnce(new Error('unavailable'));
