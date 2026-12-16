@@ -367,7 +367,7 @@ describe('put latest: expiry', () => {
 
     const result = await store.putLatestNotification(t.reply('dm-late', T0));
 
-    expect(result).toEqual({ stored: false, notification: null });
+    expect(result).toEqual({ stored: false, expired: true, notification: null });
     expect(client.requests).toEqual(['GetCommand']);
     expect(await getRawItem(tableName, t)).toBeUndefined();
   });

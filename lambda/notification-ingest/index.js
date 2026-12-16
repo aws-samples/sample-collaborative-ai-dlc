@@ -46,13 +46,22 @@ const failureFields = (error) => ({
 // function handles one event of the bus and rejects when its message was not
 // written, so Lambda runs the invocation again. `time` of the event is when
 // the bus took the message from its producer; an event that names no time
-// gives none, which the writer takes for late.
+// gives none, which the writer takes for late. A message that is handled
+// after the retention period of some of its records, from the dead-letter
+// queue, writes none of those, which is logged with their count.
 export const createNotificationIngestHandler =
   ({ ingest = defaultIngest, logger: log }) =>
   async (event) => {
     let failure;
     try {
-      await ingest(event?.detail, { publishedAt: Date.parse(event?.time) });
+      const result = await ingest(event?.detail, { publishedAt: Date.parse(event?.time) });
+      if (result?.expired > 0) {
+        log.warn('Notification records not written: their retention period is over', {
+          event: 'NotificationRecordsExpired',
+          eventId: event?.id,
+          expired: result.expired,
+        });
+      }
       return;
     } catch (error) {
       failure = error;
