@@ -8,6 +8,19 @@
 #   it saved the state and released the lock;
 # - relies on the caller's pipefail, which keeps Terraform's exit code.
 
+# Runs awk in place of the calling filter. mawk, the awk of Debian and
+# Ubuntu, reads a pipe in blocks and holds Terraform's lines back until a
+# block fills or the stream ends; -W interactive makes it read line by line.
+# Other awks read a pipe line by line and reject -W interactive. The check
+# reads no input: the BSD awk of macOS ignores -W and would take "version"
+# for a program and read Terraform's lines from the pipe.
+tf_awk_by_line() {
+    if awk -W version </dev/null 2>/dev/null | grep -q '^mawk'; then
+        exec awk -W interactive "$@"
+    fi
+    exec awk "$@"
+}
+
 # terraform apply PLAN | tf_hide_apply_outputs
 # After an apply, Terraform prints every root output, over 80 on a deployed
 # stack, including internal endpoints and IDs that public CI logs must not
@@ -15,7 +28,7 @@
 # it arrives, and drops the list after it.
 tf_hide_apply_outputs() (
     trap '' INT TERM
-    exec awk '
+    tf_awk_by_line '
       BEGIN { esc = sprintf("%c", 27) }
       index($0, esc) { colored = 1 }
       {
@@ -46,7 +59,7 @@ tf_hide_apply_outputs() (
 # printed: init stopped there, and its error, on stderr, is the last line.
 tf_summarize_init() (
     trap '' INT TERM
-    exec awk '
+    tf_awk_by_line '
       BEGIN { esc = sprintf("%c", 27) }
       function report() {
         if (modules) printf "Installed %d modules (%d downloaded).\n", modules, downloads
@@ -87,7 +100,7 @@ tf_hide_plan_refresh() (
         # TERM=dumb for itself when TERM is missing, so read the exported one.
         [[ -t 1 && "$(printenv TERM)" != dumb ]] && in_place=1
     fi
-    exec awk -v in_place="$in_place" '
+    tf_awk_by_line -v in_place="$in_place" '
       BEGIN { esc = sprintf("%c", 27); every = (in_place == 1) ? 10 : 250 }
       function show(text) {
         if (in_place == 1) { printf "\r%s%s[K", text, esc; open = 1 }
