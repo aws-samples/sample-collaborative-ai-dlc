@@ -98,7 +98,10 @@ ui_heartbeat_start() {
 
 ui_heartbeat_stop() {
     [[ -n "$UI_HEARTBEAT_PID" ]] || return 0
-    kill "$UI_HEARTBEAT_PID" 2>/dev/null || true
+    # SIGKILL, not SIGTERM: a ticker just forked still holds the script's
+    # EXIT trap and stdout for a moment, and bash runs that trap on SIGTERM,
+    # so the script's own cleanup would print twice.
+    kill -KILL "$UI_HEARTBEAT_PID" 2>/dev/null || true
     wait "$UI_HEARTBEAT_PID" 2>/dev/null || true
     UI_HEARTBEAT_PID=""
 }
