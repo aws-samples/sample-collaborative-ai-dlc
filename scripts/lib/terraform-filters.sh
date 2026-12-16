@@ -87,7 +87,8 @@ tf_summarize_init() (
 # line) through as it arrives. The refresh takes minutes on a deployed stack,
 # so the filter shows it is alive: a start line, a running count every 250
 # lines, a note while one data source reads for 30 s or more (from
-# Terraform's own "Still reading" lines, without the address), and the
+# Terraform's own "Still reading" lines, with the address of the data
+# source: a configuration path, not a resource ID), and the
 # totals so far before the next line it passes. On a terminal the count is
 # one line rewritten in place, updated every 10 lines; AIDLC_UI_TTY=1 or 0
 # overrides the check.
@@ -118,8 +119,8 @@ tf_hide_plan_refresh() (
           fflush()
         }
         if ((resources + sources) % every) return
-        # A new count ends the wait the long-read note reports.
-        noted = 0
+        # A new count ends the waits the long-read notes report.
+        split("", noted)
         show(sprintf("  Read %d resources and data sources so far (Lambda packages built: %d)...", resources + sources, packages))
       }
       # "[10s elapsed]" or "[1m10s elapsed]" at the end of the line.
@@ -134,11 +135,11 @@ tf_hide_plan_refresh() (
         return minutes * 60 + text
       }
       # Lambda package builds read for 10 to 25 s each; a note marks only a
-      # longer wait, then one every 30 s.
-      function still_reading(seconds) {
-        if (seconds < 30 || seconds < noted + 30) return
-        noted = seconds
-        show(sprintf("  Read %d resources and data sources so far; one data source still reading after %ds...", resources + sources, seconds))
+      # longer wait, then one every 30 s, for each data source that reads.
+      function still_reading(address, seconds) {
+        if (seconds < 30 || seconds < noted[address] + 30) return
+        noted[address] = seconds
+        show(sprintf("  Read %d resources and data sources so far; %s still reading after %ds...", resources + sources, address, seconds))
       }
       function report() {
         end_line()
@@ -162,7 +163,12 @@ tf_hide_plan_refresh() (
         counted()
         next
       }
-      line ~ /^[^ ].*: Still reading\.\.\. \[[0-9ms]+ elapsed\]$/ { still_reading(elapsed_seconds(line)); next }
+      line ~ /^[^ ].*: Still reading\.\.\. \[[0-9ms]+ elapsed\]$/ {
+        address = line
+        sub(/: Still reading\.\.\. \[[0-9ms]+ elapsed\]$/, "", address)
+        still_reading(address, elapsed_seconds(line))
+        next
+      }
       line ~ /^[^ ].*: (Reading\.\.\.|Still reading\.\.\. \[.*\])$/ { next }
       { report(); print; fflush() }
       END { report() }

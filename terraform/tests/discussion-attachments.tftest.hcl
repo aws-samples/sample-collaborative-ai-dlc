@@ -491,7 +491,22 @@ run "gate_notices_reach_the_intents_function" {
       aws_cloudwatch_event_target.gate_notifications,
       aws_lambda_permission.gate_notifications,
       aws_sqs_queue_policy.intents_attachment_events_dlq,
+      aws_cloudwatch_metric_alarm.intents_dead_letters,
     ]
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.intents_dead_letters.namespace == "AWS/SQS" &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.metric_name == "ApproximateNumberOfMessagesVisible" &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.dimensions.QueueName == aws_sqs_queue.intents_attachment_events_dlq.name &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.statistic == "Maximum" &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.period == 300 &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.evaluation_periods == 1 &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.comparison_operator == "GreaterThanThreshold" &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.threshold == 0 &&
+      aws_cloudwatch_metric_alarm.intents_dead_letters.treat_missing_data == "notBreaching"
+    )
+    error_message = "Any message in the intents dead-letter queue (a gate notice, an attachment event or a failed scheduled run) must raise an alarm within five minutes: nothing else reads that queue."
   }
   assert {
     condition = (
