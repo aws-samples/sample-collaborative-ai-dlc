@@ -113,7 +113,7 @@ describe('notification store: create', () => {
 
     const result = await store.createNotification(request, { occurredAt: T0 - 30 * DAY });
 
-    expect(result).toEqual({ created: false, notification: null });
+    expect(result).toEqual({ created: false, expired: true, notification: null });
     expect(client.requests).toEqual(['GetCommand']);
     expect(
       await getRawItem(tableName, { ...request, notificationId: deriveNotificationId(request) }),

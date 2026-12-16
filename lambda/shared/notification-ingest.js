@@ -145,9 +145,12 @@ export const createNotificationIngest = (options = {}) => {
   // `publishedAt` is the time of that event in epoch milliseconds: a message
   // that is older than NOTIFICATION_MESSAGE_FRESH_SECONDS, or that has no
   // time, is written without its excerpt.
-  // Resolves to `{ recipients, written }`: the number of people the message
-  // names and the number of them a record was written for or was stored
-  // already. A display replacement resolves to `{ recipients, replaced }`, the
+  // Resolves to `{ recipients, written, expired }`: the number of people the
+  // message names, the number of them a record was written for or was stored
+  // already, and the number of them who got no record because its retention
+  // period is over: a message handled again from the dead-letter queue after
+  // that period, for example. A display replacement resolves to
+  // `{ recipients, replaced }`, the
   // number of them whose record was changed. Throws a validation error for
   // a value that is not a message, for a type that is not registered and for
   // a message that creates records and names no space, a
@@ -161,16 +164,18 @@ export const createNotificationIngest = (options = {}) => {
         spaceId: content.projectId,
         eventType: content.eventType,
       });
-      if (destinations.length === 0) return { recipients: 1, written: 0 };
+      if (destinations.length === 0) return { recipients: 1, written: 0, expired: 0 };
       const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
-      await store.createNotification(
+      const { expired } = await store.createNotification(
         {
           ...(fresh ? content : withoutExcerpt(content)),
           recipientKey: spaceRecipientKey(content.projectId),
         },
         { occurredAt: latestRecordTime(publishedAt, now()) },
       );
-      return { recipients: 1, written: 1 };
+      return expired
+        ? { recipients: 1, written: 0, expired: 1 }
+        : { recipients: 1, written: 1, expired: 0 };
     }
     const type = types.get(content.eventType);
     if (!type) throw notificationValidationError('eventType', 'unknown_type');
@@ -198,16 +203,19 @@ export const createNotificationIngest = (options = {}) => {
       userIds: members,
       eventType: type.id,
     });
-    await writeAll(enabled, (userId) => {
+    let expired = 0;
+    await writeAll(enabled, async (userId) => {
       const request = recordRequestOf(stored, userId);
-      return type.storage === NOTIFICATION_STORAGE.LATEST
-        ? store.putLatestNotification({
-            ...request,
-            occurredAt: notAfter(request.occurredAt, now()),
-          })
-        : store.createNotification(request, { occurredAt: recordTime });
+      const result =
+        type.storage === NOTIFICATION_STORAGE.LATEST
+          ? await store.putLatestNotification({
+              ...request,
+              occurredAt: notAfter(request.occurredAt, now()),
+            })
+          : await store.createNotification(request, { occurredAt: recordTime });
+      if (result.expired) expired += 1;
     });
-    return { recipients: recipients.length, written: enabled.length };
+    return { recipients: recipients.length, written: enabled.length - expired, expired };
   };
 
   return { ingest };

@@ -768,8 +768,8 @@ A mention, for example, is created with `projectId`, `intentId` and
 epoch milliseconds: the record takes it as its `createdAt` and starts its
 retention period there. Without it, the record takes the time of the call. An
 event whose retention period is already over is not written, and the call
-resolves to `{ created: false, notification }` with the stored record, or
-`null` when there is none.
+resolves to `{ created: false, expired: true, notification }` with the stored
+record, or `null` when there is none.
 
 ### Latest occurrence of a source event
 
@@ -797,7 +797,7 @@ when the stored record shows the same occurrence (a replay, whatever its
 `occurrenceId`, so the stored record does not depend on the order in which the
 writes arrive. An expired record that time to live has not deleted yet is
 replaced; an occurrence whose own retention period is already over is not
-written.
+written, and the call resolves with `expired: true` as well.
 
 The call resolves to `{ stored: true, notification }` when the record was
 written and to `{ stored: false, notification }` when it was not, where
@@ -1709,8 +1709,10 @@ one time besides the concurrency of the account.
 
 **Operations.** A message that was not handled logs `NotificationIngestFailed`
 with the ID of the event, an error code, and the operation and the count of the
-records that failed. No log line holds the text of a notification, an excerpt
-or a name. The alarm
+records that failed. A message that is handled after the retention period of
+its records, from the dead-letter queue for example, writes none of them and
+logs `NotificationRecordsExpired` with the ID of the event and their count. No
+log line holds the text of a notification, an excerpt or a name. The alarm
 `<project>-notification-ingest-dead-letters-<environment>` reports a message in
 the dead-letter queue: its recipients have no notification. A message of that
 queue holds the event of the request: as its body when the bus could not hand
