@@ -575,3 +575,51 @@ run "build_context_logs_and_expires_old_versions" {
     error_message = "By default the build context bucket must expire noncurrent versions after 30 days, delete markers left without versions, and incomplete multipart uploads after 7 days."
   }
 }
+
+# The scheduled refresh: Terraform provides the schedule's name and the role
+# Scheduler invokes the control lambda with; the admin API creates and changes
+# the schedule itself, so there is no schedule resource and no on/off variable.
+run "refresh_schedule_is_owned_by_the_admin_api" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  # The function name the control lambda is created with, as an ARN, since the
+  # lambda's own environment cannot refer to its module's outputs.
+  assert {
+    condition     = local.control_function_arn == "arn:aws:lambda:us-east-1:123456789012:function:test-environment-control-test"
+    error_message = "The schedule's target must be the control lambda."
+  }
+  assert {
+    condition = jsondecode(aws_iam_role_policy.refresh_scheduler.policy).Statement == [{
+      Effect   = "Allow"
+      Action   = ["lambda:InvokeFunction"]
+      Resource = "arn:aws:lambda:us-east-1:123456789012:function:test-environment-control-test"
+    }]
+    error_message = "The scheduler role may only invoke the control lambda."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.refresh_scheduler.assume_role_policy).Statement[0].Principal.Service == "scheduler.amazonaws.com" &&
+      jsondecode(aws_iam_role.refresh_scheduler.assume_role_policy).Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:scheduler:us-east-1:123456789012:schedule/default/test-environment-refresh-test"
+    )
+    error_message = "Only the refresh schedule may assume the scheduler role."
+  }
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.control_refresh_schedule.policy).Statement :
+      s.Action == ["scheduler:CreateSchedule", "scheduler:UpdateSchedule"] &&
+      s.Resource == "arn:aws:scheduler:us-east-1:123456789012:schedule/default/test-environment-refresh-test"
+    ])
+    error_message = "The control lambda may create and update only the refresh schedule."
+  }
+  assert {
+    condition = anytrue([
+      for s in jsondecode(aws_iam_role_policy.control_refresh_schedule.policy).Statement :
+      s.Action == ["iam:PassRole"] &&
+      s.Condition.StringEquals["iam:PassedToService"] == "scheduler.amazonaws.com"
+    ])
+    error_message = "The control lambda may pass the scheduler role to Scheduler only."
+  }
+}

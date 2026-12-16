@@ -415,6 +415,75 @@ resource "aws_iam_role_policy" "control" {
   })
 }
 
+# The scheduled refresh. EventBridge Scheduler owns the cron expression, time
+# zone and daylight saving; the control lambda's admin API creates the schedule
+# and changes it when an administrator saves the settings. Terraform provides
+# only its name and the role it invokes the control lambda with.
+locals {
+  control_function_name  = "${var.project_name}-environment-control-${var.environment}"
+  control_function_arn   = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${local.control_function_name}"
+  refresh_schedule_group = "default"
+  refresh_schedule_name  = "${var.project_name}-environment-refresh-${var.environment}"
+  refresh_schedule_arn   = "arn:${local.partition}:scheduler:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:schedule/${local.refresh_schedule_group}/${local.refresh_schedule_name}"
+}
+
+resource "aws_iam_role" "refresh_scheduler" {
+  path                 = var.iam_role_path
+  permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
+  name                 = "${var.project_name}-environment-refresh-${var.environment}"
+  tags                 = var.tags
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "scheduler.${local.dns_suffix}" }
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+        ArnEquals    = { "aws:SourceArn" = local.refresh_schedule_arn }
+      }
+    }]
+  })
+}
+
+# The admin API creates and updates the one schedule (refresh-schedule.js);
+# its settings are not Terraform's.
+resource "aws_iam_role_policy" "control_refresh_schedule" {
+  name = "managed-environment-refresh-schedule"
+  role = aws_iam_role.control.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateSchedule", "scheduler:UpdateSchedule"]
+        Resource = local.refresh_schedule_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["iam:PassRole"]
+        Resource = aws_iam_role.refresh_scheduler.arn
+        Condition = {
+          StringEquals = { "iam:PassedToService" = "scheduler.${local.dns_suffix}" }
+        }
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "refresh_scheduler" {
+  name = "invoke-environment-control"
+  role = aws_iam_role.refresh_scheduler.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["lambda:InvokeFunction"]
+      Resource = local.control_function_arn
+    }]
+  })
+}
+
 # One build of lambda/environments holds the entry points of the four
 # functions below; each one picks its own handler.
 module "environments_package" {
@@ -426,7 +495,7 @@ module "control_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
   version = "8.13.4"
 
-  function_name = "${var.project_name}-environment-control-${var.environment}"
+  function_name = local.control_function_name
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 60
@@ -463,6 +532,11 @@ module "control_lambda" {
     MAX_ENVIRONMENT_IMAGE_MB        = "2048"
     CORS_ALLOWED_ORIGINS            = var.cors_allowed_origins
 
+    # Scheduled refresh (refresh-schedule.js)
+    REFRESH_SCHEDULE_NAME      = local.refresh_schedule_name
+    REFRESH_SCHEDULE_GROUP     = local.refresh_schedule_group
+    REFRESH_TARGET_ARN         = local.control_function_arn
+    REFRESH_SCHEDULER_ROLE_ARN = aws_iam_role.refresh_scheduler.arn
     # amd64 core image for x86_64 environments (empty when not built)
     CORE_IMAGE_URI_AMD64    = var.core_image_uri_amd64
     CORE_IMAGE_DIGEST_AMD64 = var.core_image_digest_amd64
