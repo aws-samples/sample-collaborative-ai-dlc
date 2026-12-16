@@ -9,7 +9,8 @@ workload measurements, see [Yjs operations](yjs-operations.md#reproducible-valid
 ## Slack connection
 
 Use a separate workspace to test the admin connection without changing your
-team's app. A [free Slack workspace](https://slack.com/get-started#/createnew)
+team's app. A free Slack workspace
+([create one](https://slack.com/help/articles/206845317-Create-a-Slack-workspace))
 supports this test; the free plan allows ten custom or third-party apps. Its
 creator becomes the Workspace Primary Owner.
 
