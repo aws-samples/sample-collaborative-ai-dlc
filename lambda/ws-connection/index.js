@@ -21,10 +21,6 @@ const logger = new Logger({ persistentKeys: { component: 'ws-connection' } });
 const client = new DynamoDBClient();
 const ssm = new SSMClient();
 
-// Operational kill switch only: set to "false" to log-and-allow
-// during an incident. Default is enforcing.
-const docTokenEnforce = () => process.env.DOC_TOKEN_ENFORCE !== 'false';
-
 // Doc-secret resolution: REALTIME_DOC_SECRET env wins (test seam / local),
 // otherwise fetch the SSM SecureString named by REALTIME_SECRET_PARAM once
 // per container and cache it.
@@ -62,17 +58,11 @@ export const handler = async (event, context) => {
       sub: event.requestContext.authorizer?.userId,
     });
     if (!access.ok) {
-      if (docTokenEnforce()) {
-        logger.warn('$connect rejected: doc token for document', {
-          reason: access.reason,
-          documentId,
-        });
-        return { statusCode: 403, body: 'Forbidden' };
-      }
-      logger.warn('$connect allowed despite doc token for document (DOC_TOKEN_ENFORCE=false)', {
+      logger.warn('$connect rejected: doc token for document', {
         reason: access.reason,
         documentId,
       });
+      return { statusCode: 403, body: 'Forbidden' };
     }
 
     const item = {
@@ -82,10 +72,10 @@ export const handler = async (event, context) => {
       documentId: { S: documentId },
       connectedAt: { N: String(Date.now()) },
       expiresAt: { N: String(Math.floor(Date.now() / 1000) + 3600) },
+      // Stored so every fan-out path (and the ws-message send path) can filter
+      // out connections whose authorization has lapsed.
+      tokenExp: { N: String(access.payload.exp) },
     };
-    // Stored so every fan-out path (and the ws-message send path) can filter
-    // out connections whose authorization has lapsed.
-    if (access.ok) item.tokenExp = { N: String(access.payload.exp) };
 
     await client.send(
       new PutItemCommand({

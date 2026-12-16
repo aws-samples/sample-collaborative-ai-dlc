@@ -58,7 +58,6 @@ const service = createCollaborationServer({
   authorizeMessage: (target) =>
     parseStageDocument(target.docName) ? permissionLookup(target) : membershipLookup(target),
   secret: process.env.REALTIME_DOC_SECRET,
-  enforceScope: process.env.DOC_TOKEN_ENFORCE !== 'false',
 });
 await service.listen();
 structuredLogger.info('Yjs listening', { port: config.port, clustered: config.clusterEnabled });
