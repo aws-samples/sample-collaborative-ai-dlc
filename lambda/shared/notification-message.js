@@ -15,7 +15,7 @@
 //   sourceEventId  the event the notification is about
 //   recipients     the user IDs of the people to notify. Who that is, is the
 //                  decision of the producer.
-//   projectId      the space of the notification. Required, but in a display
+//   projectId      the space of the notification. Required, except in a display
 //                  replacement: a person gets a record only while they are a
 //                  member of that space.
 //   intentId, target, display
