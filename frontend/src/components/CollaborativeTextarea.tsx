@@ -1,3 +1,4 @@
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { defaultKeymap } from '@codemirror/commands';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
@@ -17,6 +18,7 @@ import { cn } from '@/lib/utils';
 interface Props {
   id?: string;
   'aria-label'?: string;
+  required?: boolean;
   /**
    * The shared type is the editor's source of truth. When supplied, edits are
    * applied as CodeMirror transactions directly to Y.Text instead of diffing a
@@ -66,12 +68,23 @@ const editorTheme = EditorView.theme({
   '.cm-cursor, .cm-dropCursor': {
     borderLeftColor: 'currentColor',
   },
-  '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
-    backgroundColor: 'color-mix(in oklab, var(--ring) 24%, transparent)',
-  },
+  // The focused selector repeats CodeMirror's base-theme selector so it wins on
+  // specificity; a shorter one loses to the base light-theme colour (#d7d4f0),
+  // which leaves light text unreadable in the dark theme.
+  '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground':
+    {
+      backgroundColor: 'var(--selection)',
+    },
   '.cm-placeholder': {
     color: 'var(--muted-foreground)',
     opacity: '1',
+  },
+  // CodeMirror keeps the placeholder until the document has text. Hide it as
+  // soon as the editor is focused so only the caret shows. `visibility` (not
+  // `display`) keeps its box, which the empty line's height and the caret's
+  // position are measured from.
+  '&.cm-focused .cm-placeholder': {
+    visibility: 'hidden',
   },
   '.cm-ySelectionCaret': {
     borderLeftWidth: '2px',
@@ -111,12 +124,13 @@ interface RemotePosition {
 export function CollaborativeTextarea({
   id,
   'aria-label': ariaLabel,
+  required = false,
   yText,
   awareness,
   value = '',
   onChange,
   onCursorChange,
-  disabled = false,
+  disabled: disabledProp = false,
   placeholder,
   className,
   rows = 4,
@@ -124,6 +138,8 @@ export function CollaborativeTextarea({
   onFocus,
   onBlur,
 }: Props) {
+  const { readOnly } = useSpacePermissions();
+  const disabled = disabledProp || readOnly;
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onFocusRef = useRef(onFocus);
@@ -181,6 +197,7 @@ export function CollaborativeTextarea({
         ...(id ? { id } : {}),
         role: 'textbox',
         'aria-multiline': singleLine ? 'false' : 'true',
+        'aria-required': required ? 'true' : 'false',
         ...(ariaLabel ? { 'aria-label': ariaLabel } : {}),
       }),
       EditorView.domEventHandlers({
@@ -240,7 +257,7 @@ export function CollaborativeTextarea({
       viewRef.current = null;
       setRemotePositions([]);
     };
-  }, [ariaLabel, awareness, editable, id, placeholder, singleLine, yText]);
+  }, [ariaLabel, awareness, editable, id, placeholder, required, singleLine, yText]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -272,6 +289,7 @@ export function CollaborativeTextarea({
         <input
           id={id}
           aria-label={ariaLabel}
+          required={required}
           value={value}
           onChange={(event) =>
             onChange?.(event.target.value, event.target.selectionStart ?? event.target.value.length)
@@ -287,7 +305,7 @@ export function CollaborativeTextarea({
           onBlur={onBlur}
           disabled={disabled}
           placeholder={placeholder}
-          className={cn('w-full', className)}
+          className={cn('w-full focus:placeholder:text-transparent', className)}
         />
       );
     }
@@ -295,6 +313,7 @@ export function CollaborativeTextarea({
       <textarea
         id={id}
         aria-label={ariaLabel}
+        required={required}
         value={value}
         onChange={(event) => onChange?.(event.target.value, event.target.selectionStart)}
         onSelect={(event) => {
@@ -309,7 +328,7 @@ export function CollaborativeTextarea({
         disabled={disabled}
         placeholder={placeholder}
         rows={rows}
-        className={cn('w-full', className)}
+        className={cn('w-full focus:placeholder:text-transparent', className)}
       />
     );
   }
@@ -320,7 +339,7 @@ export function CollaborativeTextarea({
         ref={hostRef}
         data-collaborative-editor
         className={cn(
-          'w-full overflow-hidden focus-within:border-ring focus-within:outline-none',
+          'w-full overflow-hidden focus-within:border-ring focus-within:outline-none focus-within:ring-1 focus-within:ring-ring',
           disabled && 'cursor-not-allowed opacity-50',
           className,
         )}

@@ -7,18 +7,30 @@ import { readConfig } from '../config.js';
 import { ClusterCoordinator, ownerFor, scopeKey, routeHeader, verifyRoute } from '../cluster.js';
 import { send } from '../protocol.js';
 import { connectClient, MemoryStore, DOCUMENT, SECRET, logger } from './helpers.js';
+import { createMembershipLookup } from '../permissions.js';
+import { createMembershipStore, membershipStore } from '../../shared/space-membership.js';
+import { realtimePermissions } from '../../shared/realtime-permissions.js';
 import { runLoad, verifyLoadDocument } from '../load.js';
-import { signRealtimeToken, requiredScopeForYjsDoc } from '../realtime-token.js';
+import { signRealtimeToken, requiredScopeForYjsDoc } from '../../shared/realtime-token.js';
 
 const servers = [];
 const clients = [];
-const start = async ({ store, id, clock, config = {} } = {}) => {
+const start = async ({
+  store,
+  id,
+  clock,
+  config = {},
+  authorize = null,
+  authorizeMessage = authorize,
+} = {}) => {
   const cluster = store
     ? new ClusterCoordinator({ store, id, clock, logger, heartbeatMs: 1_000_000 })
     : null;
   const service = createCollaborationServer({
     config: { ...readConfig({}), port: 0, shutdownMs: 1000, clusterEnabled: !!store, ...config },
     cluster,
+    authorize,
+    authorizeMessage,
     logger,
     secret: SECRET,
     allowLoopback: true,
@@ -255,6 +267,31 @@ describe('collaboration transport', () => {
     const client = await join(server, DOCUMENT, { token });
     const closed = new Promise((resolve) => client.ws.once('close', resolve));
     expect(await closed).toBe(4401);
+  });
+
+  // The enforceScope option that let an upgrade in without a scope token, and
+  // a server start without the document secret, is gone: passing it changes
+  // nothing.
+  const startIgnoringOption = (secret) =>
+    createCollaborationServer({
+      config: { ...readConfig({}), port: 0, shutdownMs: 1000, clusterEnabled: false },
+      logger,
+      secret,
+      allowLoopback: true,
+      verifyJwt: async (token) => ({ sub: token }),
+      enforceScope: false,
+    });
+
+  it('refuses to start without the document secret, whatever options it is given', () => {
+    expect(() => startIgnoringOption(undefined)).toThrow('REALTIME_DOC_SECRET is required');
+  });
+
+  it('rejects an upgrade with an invalid scope token, whatever options it is given', async () => {
+    const service = startIgnoringOption(SECRET);
+    servers.push(service);
+    await service.listen();
+
+    await expect(connectClient(service, DOCUMENT, { token: 'invalid' })).rejects.toThrow('403');
   });
 
   it('caps connections and rejects cross-scope tokens', async () => {
@@ -640,4 +677,162 @@ describe('capacity-aware ownership', () => {
     expect(server.cluster.claimsInFlight).toBe(0);
     expect(server.cluster.leases.size).toBe(1);
   });
+});
+
+it('reuses a stage edit grant for 30 seconds per connection and checks chat independently', async () => {
+  const gate = DOCUMENT.replace('intent-draft', 'intent-sq') + '-requirements';
+  const chat = DOCUMENT.replace('intent-draft', 'intent-discussion') + '-requirements';
+  let canEdit = true;
+  const authorize = vi.fn(async ({ docName }) => ({
+    read: true,
+    write: docName === chat || canEdit,
+  }));
+  const opened = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(opened);
+  try {
+    const server = await start({ authorize });
+    const editor = await join(server, gate);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    const discussion = await join(server, chat);
+    const answer = editor.doc.getText('answer');
+    const text = server.rooms.rooms.get(gate).doc.getText('answer');
+    authorize.mockClear();
+    canEdit = false;
+    clock.mockReturnValue(opened + 29_999);
+    for (const letter of 'draft') answer.insert(answer.length, letter);
+    await vi.waitFor(() => expect(text.toString()).toBe('draft'));
+    expect(authorize).not.toHaveBeenCalledWith(expect.objectContaining({ docName: gate }));
+
+    // The same user reconnecting with an offline edit gets a fresh decision.
+    const offline = new Y.Doc();
+    offline.getText('answer').insert(0, 'offline');
+    await join(server, gate, { doc: offline });
+    expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ docName: gate }));
+    authorize.mockClear();
+    clock.mockReturnValue(opened + 30_000);
+    answer.insert(0, 'stale');
+    discussion.doc.getText('message').insert(0, 'comment');
+    await vi.waitFor(() => {
+      expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ docName: gate }));
+      expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ docName: chat }));
+      expect(server.rooms.rooms.get(chat).doc.getText('message').toString()).toBe('comment');
+    });
+    expect(text.toString()).toBe('draft');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('rejects the first stage edit after expiry when permissions cannot be refreshed', async () => {
+  const authorize = vi.fn().mockResolvedValue({ read: true, write: true });
+  const server = await start({ authorize });
+  const gate = DOCUMENT.replace('intent-draft', 'intent-review') + '-review';
+  const editor = await join(server, gate);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30_000);
+  try {
+    authorize.mockRejectedValue(new Error('Unavailable'));
+    editor.doc.getText('feedback').insert(0, 'stale');
+    await vi.waitFor(() => expect(editor.ws.readyState).toBe(3));
+    expect(server.rooms.rooms.get(gate).doc.getText('feedback').toString()).toBe('');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+describe('current Viewer permissions', () => {
+  it('rejects updates and offline sync responses across demotion, reconnect, and persisted recovery', async () => {
+    const roles = new Map([
+      ['alice', true],
+      ['bob', true],
+      ['viewer', false],
+    ]);
+    const authorize = vi.fn(async ({ sub }) => ({
+      read: roles.has(sub),
+      write: roles.get(sub) === true,
+    }));
+    const store = new MemoryStore();
+    const server = await start({ store, id: 'permissions', authorize, config: { saveMs: 20 } });
+    const alice = await join(server, DOCUMENT, { user: 'alice' });
+    const bob = await join(server, DOCUMENT, { user: 'bob' });
+    const viewer = await join(server, DOCUMENT, { user: 'viewer' });
+    alice.doc.getText('content').insert(0, 'allowed');
+    await vi.waitFor(() => expect(viewer.doc.getText('content').toString()).toBe('allowed'));
+    await alice.flush();
+    const room = server.rooms.rooms.get(DOCUMENT);
+    const before = Y.encodeStateAsUpdate(room.doc);
+    const revision = room.revision;
+    roles.set('bob', false); // The connection and token are unchanged.
+    const count = authorize.mock.calls.length;
+    bob.doc.getText('content').insert(0, 'forbidden');
+    viewer.doc.getText('content').delete(0, 7); // Delete sets must also be rejected.
+    await vi.waitFor(() => expect(authorize.mock.calls.length).toBeGreaterThanOrEqual(count + 2));
+    expect(room.revision).toBe(revision);
+    expect(Y.encodeStateAsUpdate(room.doc)).toEqual(before);
+    expect(alice.doc.getText('content').toString()).toBe('allowed');
+    const offline = new Y.Doc();
+    offline.getText('content').insert(0, 'offline');
+    const reconnected = await join(server, DOCUMENT, { user: 'bob', doc: offline });
+    await vi.waitFor(() =>
+      expect(reconnected.doc.getText('content').toString()).toContain('allowed'),
+    );
+    await alice.flush();
+    expect(Y.encodeStateAsUpdate(room.doc)).toEqual(before);
+    const saved = new Y.Doc();
+    Y.applyUpdate(saved, store.snapshots.get(DOCUMENT));
+    expect(saved.getText('content').toString()).toBe('allowed');
+    saved.destroy();
+    roles.delete('bob');
+    await expect(join(server, DOCUMENT, { user: 'bob' })).rejects.toThrow('403');
+  });
+
+  it('fails closed when the membership service fails on an existing connection', async () => {
+    const authorize = vi.fn().mockResolvedValue({ read: true, write: true });
+    const server = await start({ authorize });
+    const client = await join(server);
+    authorize.mockRejectedValue(new Error('Unavailable'));
+    client.doc.getText('content').insert(0, 'must not apply');
+    await vi.waitFor(() => expect(client.ws.readyState).toBe(3));
+    expect(server.rooms.rooms.get(DOCUMENT).doc.getText('content').toString()).toBe('');
+  });
+});
+
+it('resolves intent access once and uses only direct membership reads for edits', async () => {
+  const g = { V: () => ({ has: () => ({ hasNext: async () => true }) }) };
+  const executionStore = { getExecution: vi.fn().mockResolvedValue({ projectId: 'actual-space' }) };
+  const openingMembership = vi
+    .spyOn(membershipStore, 'get')
+    .mockResolvedValue({ membershipRole: 'member' });
+  const authorize = vi.fn((target) => realtimePermissions(g, executionStore, target));
+  const ddb = { send: vi.fn().mockResolvedValue({ Item: { membershipRole: 'member' } }) };
+  const authorizeMessage = createMembershipLookup({
+    accessTable: 'access',
+    store: createMembershipStore({ ddb, accessTable: 'access' }),
+  });
+  try {
+    const server = await start({ authorize, authorizeMessage });
+    const client = await join(server, DOCUMENT);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(executionStore.getExecution).toHaveBeenCalledTimes(1);
+    client.doc.getText('content').insert(0, 'accepted');
+    await vi.waitFor(() =>
+      expect(server.rooms.rooms.get(DOCUMENT).doc.getText('content').toString()).toBe('accepted'),
+    );
+    const reads = ddb.send.mock.calls.length;
+    ddb.send.mockResolvedValue({ Item: { membershipRole: 'viewer' } });
+    client.doc.getText('content').insert(0, 'rejected');
+    await vi.waitFor(() => expect(ddb.send.mock.calls.length).toBeGreaterThan(reads));
+    expect(server.rooms.rooms.get(DOCUMENT).doc.getText('content').toString()).toBe('accepted');
+    expect(authorize).toHaveBeenCalledTimes(1);
+    for (const [command] of ddb.send.mock.calls)
+      expect(command.input).toMatchObject({
+        Key: { pk: 'SPACE#actual-space', sk: 'MEMBER#alice' },
+        ConsistentRead: true,
+      });
+    const closed = new Promise((resolve) => client.ws.once('close', resolve));
+    ddb.send.mockRejectedValue(new Error('Unavailable'));
+    client.doc.getText('content').insert(0, 'unavailable');
+    expect(await closed).toBe(1013);
+  } finally {
+    openingMembership.mockRestore();
+  }
 });

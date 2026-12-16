@@ -515,6 +515,45 @@ describe('graph authorization', () => {
     expect(context.result.recent).toEqual([]);
     expect(context.result.anchor).toEqual({ id: 'i-1', entityType: 'intent', title: '' });
   });
+
+  it('gives Quorum the selected question and its answer within a shared gate', async () => {
+    const questions = [
+      { text: 'Which database?' },
+      { text: 'Which region?', options: [{ label: 'Europe' }] },
+    ];
+    await writerFor(OWN).recordQuestion({
+      questionId: 'gate',
+      questionsJson: JSON.stringify(questions),
+    });
+    await g
+      .V()
+      .has('Question', 'id', 'gate')
+      .property(
+        gremlin.process.cardinality.single,
+        'structured_answer',
+        JSON.stringify({ answers: [{ freeText: 'Postgres' }, { selectedOptions: [0] }] }),
+      )
+      .next();
+    await seedDiscussion({ intentId: 'i-1', discussionId: 'd-1', messages: [{ id: 'm-agent' }] });
+    await g
+      .V()
+      .has('Discussion', 'id', 'd-1')
+      .property(gremlin.process.cardinality.single, 'entity_type', 'question')
+      .property('entity_id', 'gate')
+      .property('question_index', 1)
+      .next();
+    const result = await call(DISCUSSION, 'readDiscussionContext', {
+      discussionId: 'd-1',
+      messageId: 'm-agent',
+    });
+    expect(result.result.anchor).toEqual({
+      id: 'gate',
+      stageInstanceId: 'si-1',
+      questionIndex: 1,
+      question: questions[1],
+      answer: { selectedOptions: [0] },
+    });
+  });
 });
 
 describe('graph connection', () => {

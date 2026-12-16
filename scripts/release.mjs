@@ -90,7 +90,7 @@ const validate = (expectedVersion, flags) => {
   const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
   const match = changelog.match(changelogHeading(version));
   if (!match) errors.push(`CHANGELOG.md needs "## [${version}] - TBD" or an ISO release date`);
-  if (match?.[1] !== 'TBD') {
+  if (match && match[1] !== 'TBD') {
     const date = new Date(`${match[1]}T00:00:00Z`);
     if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== match[1]) {
       errors.push(`CHANGELOG.md release ${version} has an invalid date: ${match[1]}`);

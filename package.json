@@ -1,6 +1,6 @@
 {
   "name": "sample-collaborative-ai-dlc",
-  "version": "2.4.1",
+  "version": "2.6.0-dev",
   "private": true,
   "workspaces": [
     "lambda/agentcore",
@@ -19,11 +19,16 @@
     "lambda/intents",
     "lambda/gitlab",
     "lambda/bitbucket",
+    "lambda/azure-devops",
     "lambda/codecommit",
     "lambda/mcp-interceptor",
     "lambda/mcp-tools",
     "lambda/migrate-memberships",
     "lambda/migrate-tracker-fields",
+    "lambda/notification-delivery",
+    "lambda/notification-ingest",
+    "lambda/notification-settings",
+    "lambda/notifications",
     "lambda/seed-blocks",
     "lambda/sso-token",
     "lambda/source-control",
@@ -39,6 +44,7 @@
     "lambda/timeline-events",
     "lambda/trackers",
     "lambda/user-stories",
+    "lambda/user-access-cleanup",
     "lambda/users",
     "lambda/workflows",
     "lambda/ws-authorizer",
@@ -48,6 +54,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "test:git": "vitest run --project=agentcore test/git- test/lane.test.js test/resolve-conflict.test.js test/sparse-checkout.test.js --reporter=verbose",
     "test:aidlc-compatibility": "vitest run --config vitest.aidlc-compatibility.config.js",
     "aidlc:compatibility:snapshot": "node scripts/snapshot-aidlc-compatibility.mjs",
     "dev:agent-output": "npm --prefix frontend run dev:agent-output",
@@ -71,10 +78,11 @@
     "dep:reaches": "depcruise lambda --include-only \"^lambda\" --exclude \"node_modules|\\.build/|(^|/)coverage/|(^|/)\\.stryker-tmp/|(^|/)test/|\\.(test|spec)\\.(js|mjs|cjs|ts|tsx)$\" --output-type text --reaches",
     "sdk:sync": "node scripts/sync-aws-sdk.mjs",
     "sdk:check": "node scripts/sync-aws-sdk.mjs --check",
+    "agentcore:lock": "node scripts/refresh-agentcore-lockfile.mjs",
     "typecheck:frontend": "npm --prefix frontend run typecheck",
     "release:prepare": "node scripts/release.mjs prepare",
     "release:check": "node scripts/release.mjs check",
-    "test:release": "node --test scripts/test/*.test.mjs",
+    "test:release": "node scripts/run-tooling-tests.mjs scripts/test/*.test.mjs",
     "prepare": "husky"
   },
   "devDependencies": {

@@ -6,6 +6,7 @@ import {
   type PhaseNodeInput,
   type CompiledWorkflow,
   type ExecutionPreview,
+  type RuleLayer,
 } from '@/services/workflows';
 import { blocksService, type Block } from '@/services/blocks';
 import { WorkflowInsights } from '@/components/blocks/WorkflowInsights';
@@ -31,6 +32,7 @@ import { PhaseLanes } from './composer/PhaseLanes';
 import { StageEditModal } from './composer/StageEditModal';
 import { DEFAULT_PHASE_NODES } from './composer/defaultPhases';
 import { ScopeBuilder } from './composer/ScopeBuilder';
+import { RuleStack } from './composer/RuleStack';
 import { displayPhasePathForPlacement, visibleWorkflowPhases } from './composer/phaseDisplay';
 import { mergeReleaseLibraryBlocks } from '@/components/blocks/stageReferenceOptions';
 import { loadWorkflowLibraryRelease } from './composer/workflowLibraryRelease';
@@ -59,14 +61,22 @@ const releaseOrigin = (block: Block | undefined): string | null =>
   block?.source === 'release' && typeof block.releaseId === 'string' ? block.releaseId : null;
 
 async function loadComposerState(workflowId: string, requestedLibraryRelease: string | null) {
-  const [workflow, stages, scopes] = await Promise.all([
+  const [workflow, stages, scopes, rules] = await Promise.all([
     workflowsService.get(workflowId),
     blocksService.list('stage'),
     blocksService.list('scope'),
+    blocksService.list('rule'),
   ]);
   const release = await loadWorkflowLibraryRelease(workflow.readOnly, requestedLibraryRelease);
   const compiled = await compiledOver(workflowId, release?.releaseId ?? null, !release?.explicit);
-  return { workflow, stages: stages.blocks, scopes: scopes.blocks, release, compiled };
+  return {
+    workflow,
+    stages: stages.blocks,
+    scopes: scopes.blocks,
+    rules: rules.blocks,
+    release,
+    compiled,
+  };
 }
 
 function WorkflowReleaseStatus({
@@ -135,6 +145,7 @@ export default function WorkflowComposer() {
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [stageLib, setStageLib] = useState<Block[]>([]);
   const [scopeLib, setScopeLib] = useState<Block[]>([]);
+  const [ruleLib, setRuleLib] = useState<Block[]>([]);
   const [compiled, setCompiled] = useState<CompiledWorkflow | null>(null);
   const [preview, setPreview] = useState<ExecutionPreview | null>(null);
   const [previewSettled, setPreviewSettled] = useState(false);
@@ -142,12 +153,19 @@ export default function WorkflowComposer() {
   // The selected version's plan check failed. Kept apart from load and save
   // errors so the next check, failed or not, replaces it.
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [workbenchMode, setWorkbenchMode] = useState<'compose' | 'scopes' | 'validate'>('compose');
+  const [workbenchMode, setWorkbenchMode] = useState<'compose' | 'scopes' | 'rules' | 'validate'>(
+    'compose',
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  useEffect(() => {
+    if (!success) return;
+    const timer = window.setTimeout(() => setSuccess(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [success]);
   const [editingStageId, setEditingStageId] = useState<string | null>(null);
   const [editingPhasePath, setEditingPhasePath] = useState<string | null>(null);
   const [activeScope, setActiveScope] = useState<string | null>(null);
@@ -164,6 +182,7 @@ export default function WorkflowComposer() {
   // The release's scope blocks from the last load, merged under the library's
   // own scopes on every refresh.
   const releaseScopesRef = useRef<ReleaseBlock[] | null>(null);
+  const releaseRulesRef = useRef<ReleaseBlock[] | null>(null);
 
   const readOnly = workflow?.readOnly ?? false;
 
@@ -186,7 +205,10 @@ export default function WorkflowComposer() {
     setLibraryRelease(null);
     setStageLib([]);
     setScopeLib([]);
+    setSuccess(null);
+    setRuleLib([]);
     releaseScopesRef.current = null;
+    releaseRulesRef.current = null;
     if (!workflowId) return;
     setLoading(true);
     setError(null);
@@ -199,6 +221,8 @@ export default function WorkflowComposer() {
       setStageLib(mergeReleaseLibraryBlocks(result.stages, release?.stages ?? null));
       releaseScopesRef.current = release?.scopes ?? null;
       setScopeLib(mergeReleaseLibraryBlocks(result.scopes, release?.scopes ?? null));
+      releaseRulesRef.current = release?.rules ?? null;
+      setRuleLib(mergeReleaseLibraryBlocks(result.rules, release?.rules ?? null));
       setCompiled(result.compiled);
       loadedKeyRef.current = requestKey;
       setLoadedKey(requestKey);
@@ -216,10 +240,11 @@ export default function WorkflowComposer() {
     const generation = loadGeneration.current;
     if (!workflowId || loadedKeyRef.current !== requestKey) return;
     try {
-      const [wf, comp, scopes] = await Promise.all([
+      const [wf, comp, scopes, rules] = await Promise.all([
         workflowsService.get(workflowId),
         compiledOver(workflowId, libraryRelease?.releaseId ?? null, !libraryRelease?.explicit),
         blocksService.list('scope'),
+        blocksService.list('rule'),
       ]);
       if (generation !== loadGeneration.current || loadedKeyRef.current !== requestKey) return;
       setWorkflow(wf);
@@ -228,6 +253,7 @@ export default function WorkflowComposer() {
       // release's. A scope created since the load is in the library now, so a
       // later add reuses it instead of creating it again.
       setScopeLib(mergeReleaseLibraryBlocks(scopes.blocks, releaseScopesRef.current));
+      setRuleLib(mergeReleaseLibraryBlocks(rules.blocks, releaseRulesRef.current));
     } catch {
       // silent — the optimistic state is good enough for now
     }
@@ -493,21 +519,21 @@ export default function WorkflowComposer() {
 
     setSaving(true);
     try {
-      const calls: Promise<unknown>[] = [];
+      // Each placement update publishes a new workflow version, and the backend
+      // rejects a save that computed a version another save already published.
+      // Sending the updates one at a time keeps a reorder from conflicting with
+      // its own requests.
       for (const u of targetUpdates) {
-        calls.push(
-          workflowsService.updatePlacement(workflowId, u.stageId, {
-            phasePath: u.phasePath,
-            order: u.order,
-          }),
-        );
+        await workflowsService.updatePlacement(workflowId, u.stageId, {
+          phasePath: u.phasePath,
+          order: u.order,
+        });
       }
       for (const u of sourceUpdates) {
         if (!targetUpdates.some((t) => t.stageId === u.stageId)) {
-          calls.push(workflowsService.updatePlacement(workflowId, u.stageId, { order: u.order }));
+          await workflowsService.updatePlacement(workflowId, u.stageId, { order: u.order });
         }
       }
-      await Promise.all(calls);
       await refresh();
     } catch (e) {
       fail(e);
@@ -548,6 +574,51 @@ export default function WorkflowComposer() {
     setSaving(true);
     try {
       await workflowsService.removeScopeRef(workflowId, scopeId);
+      await refresh();
+    } catch (e) {
+      fail(e);
+      await refresh();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // ── Rules ──
+  const addRule = async (ruleId: string, layer: RuleLayer, ruleTenant: string) => {
+    if (!workflowId) return;
+    setSaving(true);
+    try {
+      await workflowsService.addRuleRef(
+        workflowId,
+        ruleId,
+        layer,
+        ruleTenant,
+        libraryRelease?.releaseId ?? null,
+      );
+      flash('Rule attached.');
+      await refresh();
+    } catch (e) {
+      fail(e);
+      await refresh();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeRule = async (layer: RuleLayer, ruleId: string) => {
+    if (!workflowId) return;
+    // Optimistic: remove locally
+    setWorkflow((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        ruleRefs: prev.ruleRefs.filter((r) => !(r.layer === layer && r.ruleId === ruleId)),
+      };
+    });
+    setSaving(true);
+    try {
+      await workflowsService.removeRuleRef(workflowId, layer, ruleId);
+      flash('Rule removed.');
       await refresh();
     } catch (e) {
       fail(e);
@@ -871,7 +942,7 @@ export default function WorkflowComposer() {
   }));
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="flex flex-col gap-4">
         <div className="flex items-center gap-3">
           <Button
@@ -936,9 +1007,23 @@ export default function WorkflowComposer() {
           </div>
         )}
         {success && (
-          <div className="bg-agent-success/10 border border-agent-success/20 text-agent-success px-4 py-3 rounded-md flex items-start gap-2 text-sm">
-            <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
-            <span>{success}</span>
+          <div
+            role="status"
+            className="bg-agent-success/10 border border-agent-success/20 text-agent-success px-4 py-3 rounded-md flex items-start justify-between gap-3 text-sm"
+          >
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0" />
+              <span>{success}</span>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6"
+              aria-label="Dismiss confirmation"
+              onClick={() => setSuccess(null)}
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
           </div>
         )}
 
@@ -955,14 +1040,54 @@ export default function WorkflowComposer() {
           onSaveMeta={saveMeta}
         />
 
+        {!readOnly && workflow.needsDefaultResponsibilities && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3">
+            <p className="text-sm text-muted-foreground">
+              Published workflow versions retain their stage role mappings and policies.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={saving}
+              onClick={async () => {
+                if (!workflowId) return;
+                setSaving(true);
+                try {
+                  const updated = await workflowsService.update(workflowId, {
+                    applyDefaultPermissions: true,
+                  });
+                  setWorkflow((current) =>
+                    current
+                      ? { ...current, ...updated, needsDefaultResponsibilities: false }
+                      : current,
+                  );
+                  await refresh();
+                  flash(
+                    'Default responsibilities saved in a new workflow version. Custom stages remain unmapped.',
+                  );
+                } catch (err) {
+                  fail(err);
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              Add default responsibilities
+            </Button>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-3">
           <Tabs
             value={workbenchMode}
-            onValueChange={(value) => setWorkbenchMode(value as 'compose' | 'scopes' | 'validate')}
+            onValueChange={(value) =>
+              setWorkbenchMode(value as 'compose' | 'scopes' | 'rules' | 'validate')
+            }
           >
             <TabsList className="h-9">
               <TabsTrigger value="compose">Compose</TabsTrigger>
               <TabsTrigger value="scopes">Scopes</TabsTrigger>
+              <TabsTrigger value="rules">Rules</TabsTrigger>
               <TabsTrigger value="validate">Validate</TabsTrigger>
             </TabsList>
           </Tabs>
@@ -1038,6 +1163,20 @@ export default function WorkflowComposer() {
             />
           )}
 
+          {workbenchMode === 'rules' && (
+            <RuleStack
+              workflow={workflow}
+              ruleLib={ruleLib}
+              unresolved={compiled?.rules.unresolved ?? []}
+              inapplicable={compiled?.rules.inapplicable ?? []}
+              unplaced={compiled?.rules.unplaced ?? []}
+              readOnly={readOnly}
+              saving={saving}
+              onAddRule={addRule}
+              onRemoveRule={removeRule}
+            />
+          )}
+
           {workbenchMode === 'validate' && (
             <div className="space-y-4">
               {graphCompiled && graphCompiled.graph.nodes.length > 0 ? (
@@ -1058,7 +1197,12 @@ export default function WorkflowComposer() {
                   Place stages and compile the workflow to preview execution.
                 </p>
               )}
-              <WorkflowInsights compiled={compiled} />
+              <WorkflowInsights
+                compiled={compiled}
+                notInReleaseRuleIds={ruleLib
+                  .filter((block) => block.notInRelease)
+                  .map((block) => block.id)}
+              />
             </div>
           )}
         </main>
@@ -1067,6 +1211,22 @@ export default function WorkflowComposer() {
           stageId={editingStageId}
           stageReleaseId={releaseOrigin(editingStageId ? stagesById[editingStageId] : undefined)}
           libraryReleaseId={libraryRelease?.explicit ? libraryRelease.releaseId : null}
+          responsibilities={
+            workflow.placements.some((placement) => placement.stageId === editingStageId)
+              ? {
+                  permissions:
+                    workflow.placements.find((placement) => placement.stageId === editingStageId)
+                      ?.permissions ?? null,
+                  roles: workflow.businessRoles ?? [],
+                  readOnly: workflow.readOnly,
+                  onSave: async (permissions) => {
+                    await workflowsService.updatePlacement(workflowId!, editingStageId!, {
+                      permissions,
+                    });
+                  },
+                }
+              : undefined
+          }
           onClose={() => setEditingStageId(null)}
           onSaved={refresh}
         />

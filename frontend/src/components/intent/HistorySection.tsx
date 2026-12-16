@@ -1,12 +1,16 @@
+import { GateAttachmentHistory } from './GateAttachments';
+import { artifactReference } from '@/contexts/artifactContent';
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Compass, FileQuestion } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Disclosure } from '@/components/ui/disclosure';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 import { DiscussButton } from '@/components/discussion/DiscussButton';
 import { useIntent } from '@/contexts/IntentContext';
 import { humanizeStageId } from '@/components/intent/documentHelpers';
+import { isNativeIntent, nativeChoiceText } from '@/lib/nativeIntent';
 import { formatTimelineTimestamp } from '@/lib/timeAgo';
 import { focusWorkProduct } from '@/components/intent/workProductsFocus';
 import type { IntentGate, IntentSteering } from '@/services/intents';
@@ -24,8 +28,6 @@ export function HistorySection({
   steering,
   influencedArtifactsByQuestion,
 }: HistorySectionProps) {
-  const [expanded, setExpanded] = useState(false);
-
   // Exclude currently pending gates — those are shown in PendingQuestionsTabs.
   const historicalGates = useMemo(
     () => questionGates.filter((g) => g.status !== 'pending'),
@@ -35,36 +37,24 @@ export function HistorySection({
   if (historicalGates.length === 0 && steering.length === 0) return null;
 
   return (
-    <div className="space-y-1" data-testid="history-section">
-      <button
-        type="button"
-        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-muted/50"
-        onClick={() => setExpanded(!expanded)}
-        aria-expanded={expanded}
+    <div data-testid="history-section">
+      <Disclosure
+        variant="inline"
+        title={
+          <span className="inline-flex items-center gap-1.5">
+            <FileQuestion aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            Past questions & corrections
+          </span>
+        }
+        className="block"
+        contentClassName="space-y-2"
       >
-        {expanded ? (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-        )}
-        <FileQuestion className="h-4 w-4 text-muted-foreground" />
-        <span className="text-sm font-medium text-muted-foreground">
-          Past questions & corrections
-        </span>
-        <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-          {historicalGates.length + steering.length}
-        </Badge>
-      </button>
-
-      {expanded && (
-        <div className="space-y-2 pl-5">
-          <QuestionHistoryCompact
-            gates={historicalGates}
-            influencedArtifactsByQuestion={influencedArtifactsByQuestion}
-          />
-          {steering.length > 0 && <SteeringCompact steering={steering} />}
-        </div>
-      )}
+        <QuestionHistoryCompact
+          gates={historicalGates}
+          influencedArtifactsByQuestion={influencedArtifactsByQuestion}
+        />
+        {steering.length > 0 && <SteeringCompact steering={steering} />}
+      </Disclosure>
     </div>
   );
 }
@@ -128,14 +118,7 @@ function QuestionHistoryCompact({
       {groupedByStage.map((group) => (
         <div key={group.key} className="space-y-0.5">
           {groupedByStage.length > 1 && (
-            <div className="flex items-center gap-1.5 px-2 pt-1">
-              <span className="text-[10px] uppercase font-medium tracking-wider text-muted-foreground">
-                {group.label}
-              </span>
-              <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-                {group.gates.length}
-              </Badge>
-            </div>
+            <p className="px-2 pt-1 text-xs font-medium text-muted-foreground">{group.label}</p>
           )}
           {group.gates.map((gate) => (
             <CompactQuestionRow
@@ -171,9 +154,9 @@ function CompactQuestionRow({
   onToggle: () => void;
   influencedArtifacts: { id: string; title: string }[];
 }) {
-  const { detail, steering, reviseGate } = useIntent();
+  const { detail, steering, reviseGate, gateAccess, projectId, intentId } = useIntent();
   const questions = parseGateQuestions(gate.questions);
-  const answer = formatGateAnswer(gate.answer, questions);
+  const answer = formatGateAnswer(gate.answer, questions, isNativeIntent(detail?.intent));
   const superseded = gate.status === 'superseded';
   const answered = !superseded && (gate.status !== 'pending' || Boolean(gate.answeredAt));
 
@@ -185,7 +168,10 @@ function CompactQuestionRow({
     ? (steering.find((s) => s.steerId === gate.revisionSteerId) ?? null)
     : null;
   const intentStatus = detail?.intent.status ?? '';
-  const canRevise = answered && !['SUCCEEDED', 'CANCELLED'].includes(intentStatus);
+  const canRevise =
+    gateAccess(gate).access?.decide &&
+    answered &&
+    !['SUCCEEDED', 'CANCELLED'].includes(intentStatus);
 
   const handleRevise = async () => {
     if (!revision.trim()) return;
@@ -202,7 +188,8 @@ function CompactQuestionRow({
     }
   };
 
-  const preview = questions[0]?.text || 'Question';
+  const preview =
+    questions[0]?.text || gate.prompt || (gate.kind === 'question' ? 'Question' : 'Decision');
 
   return (
     <div
@@ -225,11 +212,9 @@ function CompactQuestionRow({
           )}
           <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', statusDotClass(gate))} />
           <span className="min-w-0 flex-1 truncate text-xs">{preview}</span>
-          {superseded && (
-            <span className="shrink-0 text-[10px] text-muted-foreground/60">retired</span>
-          )}
+          {superseded && <span className="shrink-0 text-2xs text-muted-foreground">retired</span>}
           {answered && (gate.answeredByName || gate.answeredAt) && (
-            <span className="shrink-0 text-[10px] text-muted-foreground/70">
+            <span className="shrink-0 text-2xs text-muted-foreground">
               {[
                 gate.answeredByName,
                 gate.answeredAt ? formatTimelineTimestamp(gate.answeredAt) : null,
@@ -239,32 +224,53 @@ function CompactQuestionRow({
             </span>
           )}
         </button>
-        <DiscussButton
-          entityType="question"
-          entityId={gate.humanTaskId}
-          entityTitle={preview}
-          className="shrink-0"
-        />
+        {questions.length === 1 && (
+          <DiscussButton
+            entityType="question"
+            entityId={gate.humanTaskId}
+            questionIndex={0}
+            entityTitle={preview}
+            className="shrink-0"
+          />
+        )}
       </div>
 
       {expanded && (
         <div className="ml-7 mt-1 space-y-2 rounded-md border bg-card px-3 py-2">
+          {/* What the agent said when it asked, so the answer below reads against it. */}
+          {gate.message?.trim() && (
+            <div
+              data-slot="gate-message"
+              className="overflow-x-auto border-b pb-2 text-sm prose prose-sm dark:prose-invert max-w-none"
+            >
+              <ReactMarkdown remarkPlugins={[remarkGfm]}>{gate.message}</ReactMarkdown>
+            </div>
+          )}
           {questions.map((q, idx) => (
-            <div key={idx} className="text-sm prose prose-sm dark:prose-invert max-w-none">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                {questions.length > 1 ? `**Q${idx + 1}.** ${q.text || ''}` : q.text || ''}
-              </ReactMarkdown>
+            <div key={idx} className="flex items-start gap-2">
+              <div className="min-w-0 flex-1 text-sm prose prose-sm dark:prose-invert max-w-none">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                  {questions.length > 1 ? `**Q${idx + 1}.** ${q.text || ''}` : q.text || ''}
+                </ReactMarkdown>
+              </div>
+              {questions.length > 1 && (
+                <DiscussButton
+                  entityType="question"
+                  entityId={gate.humanTaskId}
+                  questionIndex={idx}
+                  entityTitle={q.text}
+                  className="shrink-0"
+                />
+              )}
             </div>
           ))}
 
           {answered && answer && (
             <div className="rounded border border-agent-success/20 bg-agent-success/[0.04] px-2 py-1.5">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                  Answer
-                </p>
+                <p className="text-xs font-medium text-muted-foreground">Answer</p>
                 {(gate.answeredByName || gate.answeredAt) && (
-                  <span className="text-[10px] text-muted-foreground/70">
+                  <span className="text-2xs text-muted-foreground">
                     {[
                       gate.answeredByName ? `by ${gate.answeredByName}` : null,
                       gate.answeredAt ? formatTimelineTimestamp(gate.answeredAt) : null,
@@ -278,11 +284,17 @@ function CompactQuestionRow({
             </div>
           )}
 
-          {superseded && <p className="text-[11px] text-muted-foreground">Retired unanswered.</p>}
+          <GateAttachmentHistory
+            files={gate.attachments}
+            projectId={projectId}
+            intentId={intentId}
+          />
+
+          {superseded && <p className="text-xs text-muted-foreground">Retired unanswered.</p>}
 
           {revisionSteer && (
             <div className="rounded border border-agent-waiting/30 bg-agent-waiting/[0.05] px-2 py-1.5">
-              <p className="text-[11px] font-medium text-muted-foreground">
+              <p className="text-2xs font-medium text-muted-foreground">
                 Correction ({revisionSteer.status === 'consumed' ? 'delivered' : 'queued'})
               </p>
               <p className="mt-0.5 text-xs">{revisionSteer.message}</p>
@@ -290,12 +302,7 @@ function CompactQuestionRow({
           )}
 
           {canRevise && !reviseOpen && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-6 gap-1 px-2 text-[11px]"
-              onClick={() => setReviseOpen(true)}
-            >
+            <Button size="xs" variant="outline" onClick={() => setReviseOpen(true)}>
               <Compass className="h-3 w-3" />
               Revise answer
             </Button>
@@ -310,20 +317,14 @@ function CompactQuestionRow({
                 rows={2}
                 className="text-xs"
               />
-              {reviseError && <p className="text-[11px] text-agent-error">{reviseError}</p>}
+              {reviseError && <p className="text-xs text-agent-error-fg">{reviseError}</p>}
               <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  className="h-6 px-2 text-[11px]"
-                  disabled={!revision.trim() || revising}
-                  onClick={handleRevise}
-                >
+                <Button size="xs" disabled={!revision.trim() || revising} onClick={handleRevise}>
                   {revising ? 'Sending…' : 'Send correction'}
                 </Button>
                 <Button
-                  size="sm"
+                  size="xs"
                   variant="ghost"
-                  className="h-6 px-2 text-[11px]"
                   disabled={revising}
                   onClick={() => {
                     setReviseOpen(false);
@@ -338,16 +339,16 @@ function CompactQuestionRow({
 
           {influencedArtifacts.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-muted-foreground">Influenced:</span>
+              <span className="text-xs text-muted-foreground">Influenced:</span>
               {influencedArtifacts.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="rounded border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
-                  onClick={() => focusWorkProduct({ kind: 'artifact', id: a.id })}
+                <Button
+                  key={artifactReference(a)}
+                  size="xs"
+                  variant="outline"
+                  onClick={() => focusWorkProduct({ kind: 'artifact', id: artifactReference(a) })}
                 >
-                  {a.title || a.id}
-                </button>
+                  {a.title || 'Document'}
+                </Button>
               ))}
             </div>
           )}
@@ -375,9 +376,6 @@ function SteeringCompact({ steering }: { steering: IntentSteering[] }) {
         )}
         <Compass className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="text-xs font-medium text-muted-foreground">Course corrections</span>
-        <Badge variant="secondary" className="h-4 px-1 text-[9px]">
-          {steering.length}
-        </Badge>
       </button>
       {expanded && (
         <div className="ml-7 space-y-1.5">
@@ -386,10 +384,10 @@ function SteeringCompact({ steering }: { steering: IntentSteering[] }) {
               <div className="flex items-center gap-1.5">
                 <Badge
                   variant="outline"
+                  size="sm"
                   className={cn(
-                    'px-1 py-0 text-[9px]',
-                    s.status === 'consumed' && 'bg-agent-success/10 text-agent-success',
-                    s.status === 'pending' && 'bg-agent-waiting/10 text-agent-waiting',
+                    s.status === 'consumed' && 'bg-agent-success/10 text-agent-success-fg',
+                    s.status === 'pending' && 'bg-agent-waiting/10 text-agent-waiting-fg',
                     s.status !== 'consumed' &&
                       s.status !== 'pending' &&
                       'bg-muted text-muted-foreground',
@@ -402,10 +400,10 @@ function SteeringCompact({ steering }: { steering: IntentSteering[] }) {
                       : 'superseded'}
                 </Badge>
                 {s.createdByName && (
-                  <span className="text-[10px] text-muted-foreground">{s.createdByName}</span>
+                  <span className="text-2xs text-muted-foreground">{s.createdByName}</span>
                 )}
                 {s.createdAt && (
-                  <span className="ml-auto text-[10px] text-muted-foreground/70">
+                  <span className="ml-auto text-2xs text-muted-foreground">
                     {formatTimelineTimestamp(s.createdAt)}
                   </span>
                 )}
@@ -419,9 +417,9 @@ function SteeringCompact({ steering }: { steering: IntentSteering[] }) {
   );
 }
 
-function parseGateQuestions(
-  raw: string | null,
-): { text?: string; options?: { label: string }[] }[] {
+type GateQuestionChoices = { text?: string; options?: { label: string; description?: string }[] };
+
+function parseGateQuestions(raw: string | null): GateQuestionChoices[] {
   try {
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
@@ -431,9 +429,13 @@ function parseGateQuestions(
   }
 }
 
+// `native`: the choices are those a run of a methodology reported. A picked
+// one reads with its description (nativeChoiceText), which can hold a comma,
+// so a semicolon stands between two of them.
 function formatGateAnswer(
   answer: unknown,
-  questions: { text?: string; options?: { label: string }[] }[],
+  questions: GateQuestionChoices[],
+  native = false,
 ): string {
   if (answer == null) return '';
   if (typeof answer === 'string') return answer;
@@ -448,11 +450,12 @@ function formatGateAnswer(
           ? a.selectedOptions
               .map((opt) => {
                 const optionIndex = typeof opt === 'number' ? opt : Number(opt);
-                return Number.isInteger(optionIndex)
-                  ? (questions[idx]?.options?.[optionIndex]?.label ?? String(opt))
-                  : String(opt);
+                const option = Number.isInteger(optionIndex)
+                  ? questions[idx]?.options?.[optionIndex]
+                  : undefined;
+                return (native && option ? nativeChoiceText(option) : option?.label) ?? String(opt);
               })
-              .join(', ')
+              .join(native ? '; ' : ', ')
           : '';
         const free = a.freeText?.trim() ?? '';
         const response = [selected, free].filter(Boolean).join(' · ');

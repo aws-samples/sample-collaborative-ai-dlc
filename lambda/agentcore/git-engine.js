@@ -9,8 +9,11 @@
 //     removed) v1 pool worker: retry + linear backoff + remote-HEAD
 //     verification, `'empty'` as a neutral no-commit sentinel,
 //   - owns credentials: the checkout's remote URL is credential-free and each
-//     network operation receives a temporary GIT_ASKPASS environment from the
-//     AgentCore-only broker,
+//     network operation receives a temporary credential environment from the
+//     AgentCore-only broker (git-auth.js). Its commands answer the remote's
+//     host only and run in a Git directory the engine makes for them, so the
+//     checkout's own configuration, which the agent can write, does not reach
+//     them,
 //   - skips the network entirely when there is nothing to push (no new commit
 //     and the remote-tracking ref already matches HEAD), so artifact-only
 //     stages on repository-free projects behave exactly as before.
@@ -181,6 +184,7 @@ const withAuthenticatedRemote = async (
     repo,
     projectId,
     executionId,
+    stageCallbackId = null,
     gitProvider,
     requiredAccess,
     urls = {},
@@ -208,6 +212,11 @@ const withAuthenticatedRemote = async (
       provider: gitProvider,
       repository: repo,
       requiredAccess,
+      // The commands run against this checkout's objects and refs, with
+      // `origin` set to this URL; the credential is released to its host only.
+      directory: dir,
+      remoteUrl: urls.clean ?? cleanRemoteUrl(repo, gitProvider),
+      ...(stageCallbackId ? { stageCallbackId } : {}),
     },
     ({ env }) => operation(env),
   );
@@ -216,6 +225,7 @@ const withAuthenticatedRemote = async (
 const resolveCommitterFor = async ({
   projectId,
   executionId,
+  stageCallbackId = null,
   gitProvider,
   repo,
   urls = {},
@@ -227,6 +237,7 @@ const resolveCommitterFor = async ({
     projectId,
     provider: gitProvider,
     repository: repo,
+    ...(stageCallbackId ? { stageCallbackId } : {}),
   });
 };
 
@@ -323,8 +334,9 @@ const readStagedEntries = async ({ dir, git }) => {
 // changes and unmerged paths). null when it cannot be read.
 export const captureStagedBaseline = ({ dir, git = runGit }) => readStagedEntries({ dir, git });
 
+const unverifiable = (detail) => ({ state: 'unverifiable', paths: [], detail });
+
 export const checkSparseSelection = async ({ dir, git = runGit, baseline, allowed = [] }) => {
-  const unverifiable = (detail) => ({ state: 'unverifiable', paths: [], detail });
   const flag = await git(['config', '--bool', 'core.sparseCheckout'], { cwd: dir });
   const flagValue = (flag.stdout ?? '').trim();
   if ((flag.exitCode === 1 && flagValue === '') || (flag.exitCode === 0 && flagValue === 'false')) {
@@ -542,6 +554,10 @@ export const commitAll = async ({
 // would wrongly make IT the default. No-op when HEAD exists (`not_empty`).
 //   { seeded: true,  sha, baseBranch }      — base seeded + intent forked off it
 //   { seeded: false, reason: 'not_empty' }  — HEAD exists; nothing to do
+//   { seeded: false, reason: 'remote_not_empty' | 'remote_unknown', detail? }
+//                                           — HEAD is unborn but the remote has
+//                                             a branch (or could not be asked);
+//                                             seeding would push unrelated history
 //   { seeded: false, reason, detail }       — a git step failed
 export const seedInitialCommit = async ({
   dir,
@@ -551,9 +567,25 @@ export const seedInitialCommit = async ({
   author = null,
   committer = null,
   git = runGit,
+  // Consulted only when HEAD does not resolve. An unborn local HEAD is a
+  // genuinely empty repository only when the remote has no branch at all: a
+  // clone killed during its fetch also leaves one, and seeding there would
+  // push a history unrelated to the repository. Returns
+  // `{ empty: true|false }`, or `{ empty: null, detail }` when it could not
+  // ask. The default refuses: a caller that wants a first commit must prove
+  // the remote has no branch.
+  remoteIsEmpty = async () => ({ empty: null }),
 }) => {
   const head = await git(['rev-parse', '--verify', 'HEAD'], { cwd: dir });
   if (head.exitCode === 0) return { seeded: false, reason: 'not_empty' };
+  const remote = await remoteIsEmpty();
+  if (remote?.empty !== true) {
+    return {
+      seeded: false,
+      reason: remote?.empty === false ? 'remote_not_empty' : 'remote_unknown',
+      ...(remote?.detail ? { detail: remote.detail } : {}),
+    };
+  }
   const base = baseBranch || 'main';
   // Root the history on the BASE branch so it — not the intent branch — becomes
   // the remote default. `checkout -B` (re)points the current unborn HEAD at the
@@ -573,7 +605,9 @@ export const seedInitialCommit = async ({
   // Fork the intent branch off the freshly-rooted base so the working state
   // matches a normal repo (intent branch = base + zero lane commits).
   if (branch && branch !== base) {
-    const onIntent = await git(['checkout', '-B', branch, base], { cwd: dir });
+    const onIntent = await git(['checkout', '-B', branch, '--end-of-options', base], {
+      cwd: dir,
+    });
     if (onIntent.exitCode !== 0) {
       return { seeded: false, reason: 'intent_checkout_failed', detail: onIntent.stderr.trim() };
     }
@@ -766,6 +800,9 @@ export const aheadFiles = async ({ dir, branch, baseBranch = null, git = runGit 
 //                                       matched; a mismatch/unreadable ls-remote
 //                                       still counts as pushed, like v1)
 //   { pushed: false, reason, detail } — real failure after retries
+// How much of a rejected push's stderr is kept for the retry's agent.
+const PUSH_OUTPUT_MAX = 4000;
+
 export const pushBranch = async ({
   dir,
   repo,
@@ -773,6 +810,7 @@ export const pushBranch = async ({
   gitProvider,
   projectId,
   executionId,
+  stageCallbackId = null,
   attempts = 3,
   urls = {},
   git = runGit,
@@ -781,6 +819,9 @@ export const pushBranch = async ({
   log = (...a) => logger.error(...a), // TODO: remove this (only used in tests)
 }) => {
   if (!branch) return { pushed: false, reason: 'no_branch' };
+  // An option-shaped name stored before branch names were validated would
+  // publish a ref named like a git option; refuse it instead.
+  if (String(branch).startsWith('-')) return { pushed: false, reason: 'invalid_branch' };
 
   // Empty-repo guard (v1: an expected no-op, not an error).
   const head = await git(['rev-parse', 'HEAD'], { cwd: dir });
@@ -794,6 +835,7 @@ export const pushBranch = async ({
         repo,
         projectId,
         executionId,
+        stageCallbackId,
         gitProvider,
         requiredAccess: 'write',
         urls,
@@ -802,6 +844,7 @@ export const pushBranch = async ({
       },
       async (env) => {
         let lastDetail = '';
+        let lastOutput = '';
         for (let attempt = 1; attempt <= attempts; attempt++) {
           // Push HEAD explicitly to the remote refspec so it works even if the
           // local branch name diverged (v1 semantics).
@@ -828,11 +871,14 @@ export const pushBranch = async ({
             log(`ls-remote failed for ${repo}#${branch}; trusting push exit code`);
             return { pushed: true, sha: localHead, verified: false };
           }
-          lastDetail = (push.stderr || '').trim().slice(-500);
+          lastOutput = (push.stderr || '').trim().slice(-PUSH_OUTPUT_MAX);
+          lastDetail = lastOutput.slice(-500);
           log(`push attempt ${attempt}/${attempts} failed for ${repo}#${branch}`);
           if (attempt < attempts) await sleep(attempt * 2000);
         }
-        return { pushed: false, reason: 'push_failed', detail: lastDetail };
+        // `output` keeps more of git's stderr than `detail`: a remote's
+        // rejection names the offending files and lines before its trailer.
+        return { pushed: false, reason: 'push_failed', detail: lastDetail, output: lastOutput };
       },
     );
   } catch (error) {
@@ -863,16 +909,17 @@ export { repoTargetDir };
 // Authenticated fetch — lane branching and merge-back need current remote refs.
 //   { fetched: true }                    — remote refs are current
 //   { fetched: false, reason, detail }   — set-url or fetch failure
-// Does <branch> exist on the remote? Authenticated `ls-remote` in the same
-// broker credential scope as fetchOrigin. Returns:
+// Authenticated `ls-remote --heads` in the same broker credential scope as
+// fetchOrigin. With `branch` it asks about that one branch; without it, about
+// any branch at all. Returns:
 //   { exists: true|false }               — definitive answer
 //   { exists: null, reason, detail }     — could not determine (set-url / ls-remote failed)
 // A null result lets the caller decide (init-ws treats "unknown" as "try the
 // push" so a genuinely-missing branch is still established).
-export const remoteBranchExists = async ({
+const queryRemoteHeads = async ({
   dir,
   repo,
-  branch,
+  branch = null,
   gitProvider,
   projectId,
   executionId,
@@ -880,7 +927,6 @@ export const remoteBranchExists = async ({
   git = runGit,
   withGitCredential = defaultWithGitCredential,
 }) => {
-  if (!branch) return { exists: null, reason: 'no_branch' };
   try {
     return await withAuthenticatedRemote(
       {
@@ -895,7 +941,9 @@ export const remoteBranchExists = async ({
         withGitCredential,
       },
       async (env) => {
-        const ls = await git(['ls-remote', '--heads', 'origin', branch], { cwd: dir, env });
+        const args = ['ls-remote', '--heads', 'origin'];
+        if (branch) args.push(branch);
+        const ls = await git(args, { cwd: dir, env });
         if (ls.exitCode !== 0) {
           return {
             exists: null,
@@ -914,6 +962,17 @@ export const remoteBranchExists = async ({
     };
   }
 };
+
+// Does <branch> exist on the remote?
+export const remoteBranchExists = async (options) => {
+  if (!options.branch) return { exists: null, reason: 'no_branch' };
+  return queryRemoteHeads(options);
+};
+
+// Does the remote have ANY branch? Used before seeding a first commit: an
+// unborn local HEAD is only a genuinely empty repository when the remote has
+// no branch at all.
+export const remoteHasBranches = async (options) => queryRemoteHeads(options);
 
 export const fetchOrigin = async ({
   dir,
@@ -1060,13 +1119,23 @@ const ensureMergeBase = (args, a, b) =>
 // exists, retry publishes that local ref without resetting its committed work.
 // Only a lane with neither a remote nor local unit ref is recreated from
 // origin/<intentBranch>. Never throws.
-//   { ready: true,  created, sha }       — checkout on the unit branch
+//
+// `restartFromIntent` is for a lane whose unit was already integrated (a
+// revision of a merged unit). A squash or rebase merge leaves the unit
+// branch's own commits off the intent branch, so resuming that branch would
+// put the already-delivered work in the next PR again. Instead, a unit
+// branch the intent branch does not contain, or one deleted on merge, is
+// restarted from origin/<intentBranch>; an existing remote branch is replaced
+// with --force-with-lease against the head just fetched. A unit branch the
+// intent branch already contains (a merge-commit merge) is resumed as before.
+//   { ready: true,  created, sha, restarted? } — checkout on the unit branch
 //   { ready: false, reason, detail? }    — fetch / missing intent branch / git failure
 export const ensureLaneBranch = async ({
   dir,
   repo,
   unitBranch,
   intentBranch,
+  restartFromIntent = false,
   gitProvider,
   projectId,
   executionId,
@@ -1095,6 +1164,24 @@ export const ensureLaneBranch = async ({
     cwd: dir,
   });
   const localUnit = await git(['rev-parse', '--verify', localUnitRef], { cwd: dir });
+  if (restartFromIntent) {
+    const restarted = await restartLaneBranch({
+      dir,
+      repo,
+      unitBranch,
+      intentBranch,
+      remoteUnitSha: remoteUnit.exitCode === 0 ? remoteUnit.stdout.trim() : null,
+      gitProvider,
+      projectId,
+      executionId,
+      urls,
+      git,
+      withGitCredential,
+      sleep,
+      log,
+    });
+    if (restarted) return restarted;
+  }
   if (remoteUnit.exitCode === 0) {
     if (localUnit.exitCode === 0 && localUnit.stdout.trim() !== remoteUnit.stdout.trim()) {
       // A shallow boundary between the two would read as "not an ancestor"
@@ -1110,7 +1197,7 @@ export const ensureLaneBranch = async ({
         { cwd: dir },
       );
       if (remoteIsAncestor.exitCode === 0) {
-        const checkout = await git(['checkout', unitBranch], { cwd: dir });
+        const checkout = await git(['checkout', '--end-of-options', unitBranch], { cwd: dir });
         if (checkout.exitCode !== 0) {
           return { ready: false, reason: 'checkout_failed', detail: checkout.stderr.trim() };
         }
@@ -1141,7 +1228,7 @@ export const ensureLaneBranch = async ({
   }
 
   if (localUnit.exitCode === 0) {
-    const checkout = await git(['checkout', unitBranch], { cwd: dir });
+    const checkout = await git(['checkout', '--end-of-options', unitBranch], { cwd: dir });
     if (checkout.exitCode !== 0) {
       return { ready: false, reason: 'checkout_failed', detail: checkout.stderr.trim() };
     }
@@ -1197,6 +1284,113 @@ export const ensureLaneBranch = async ({
     return { ready: false, reason: push.reason ?? 'push_failed', detail: push.detail };
   }
   return { ready: true, created: true, sha: remoteIntent.stdout.trim() };
+};
+
+// ensureLaneBranch's restartFromIntent. Returns null to resume the existing
+// remote unit branch (the intent branch already contains it), otherwise the
+// ensureLaneBranch result of restarting it from origin/<intentBranch>.
+const restartLaneBranch = async ({
+  dir,
+  repo,
+  unitBranch,
+  intentBranch,
+  remoteUnitSha,
+  gitProvider,
+  projectId,
+  executionId,
+  urls,
+  git,
+  withGitCredential,
+  sleep,
+  log,
+}) => {
+  const intentRef = `refs/remotes/origin/${intentBranch}`;
+  const remoteIntent = await git(['rev-parse', '--verify', intentRef], { cwd: dir });
+  if (remoteIntent.exitCode !== 0) {
+    return { ready: false, reason: 'intent_branch_missing', detail: intentBranch };
+  }
+  const intentSha = remoteIntent.stdout.trim();
+  if (remoteUnitSha) {
+    const history = await ensureMergeBase(
+      { dir, repo, projectId, executionId, gitProvider, urls, git, withGitCredential },
+      `refs/remotes/origin/${unitBranch}`,
+      intentRef,
+    );
+    if (!history.ok) return { ready: false, reason: history.reason, detail: history.detail };
+    const contained = await git(
+      ['merge-base', '--is-ancestor', `refs/remotes/origin/${unitBranch}`, intentRef],
+      { cwd: dir },
+    );
+    if (contained.exitCode === 0) return null;
+  }
+  const checkout = await git(['checkout', '-B', unitBranch, intentRef], { cwd: dir });
+  if (checkout.exitCode !== 0) {
+    return { ready: false, reason: 'checkout_failed', detail: checkout.stderr.trim() };
+  }
+  if (!remoteUnitSha) {
+    const push = await pushBranch({
+      dir,
+      repo,
+      branch: unitBranch,
+      gitProvider,
+      projectId,
+      executionId,
+      urls,
+      git,
+      withGitCredential,
+      sleep,
+      log,
+    });
+    if (push.pushed !== true && push.pushed !== 'empty') {
+      return { ready: false, reason: push.reason ?? 'push_failed', detail: push.detail };
+    }
+    return { ready: true, created: true, sha: intentSha, restarted: true };
+  }
+  // Same refusal as pushBranch: never publish a ref named like a git option.
+  if (unitBranch.startsWith('-')) return { ready: false, reason: 'invalid_branch' };
+  try {
+    return await withAuthenticatedRemote(
+      {
+        dir,
+        repo,
+        projectId,
+        executionId,
+        gitProvider,
+        requiredAccess: 'write',
+        urls,
+        git,
+        withGitCredential,
+      },
+      async (env) => {
+        const push = await git(
+          [
+            'push',
+            `--force-with-lease=refs/heads/${unitBranch}:${remoteUnitSha}`,
+            'origin',
+            `HEAD:refs/heads/${unitBranch}`,
+          ],
+          { cwd: dir, env },
+        );
+        if (push.exitCode !== 0) {
+          return {
+            ready: false,
+            reason: 'push_failed',
+            detail: (push.stderr || '').trim().slice(-500),
+          };
+        }
+        return { ready: true, created: false, sha: intentSha, restarted: true };
+      },
+    );
+  } catch (error) {
+    return {
+      ready: false,
+      reason:
+        error.message === 'remote_set_url_failed'
+          ? 'remote_set_url_failed'
+          : 'credential_unavailable',
+      detail: error.code || error.message,
+    };
+  }
 };
 
 // Serialized fan-in merge (docs/v2-parallel.md A3: lane end): merge the unit
@@ -1596,6 +1790,7 @@ const preserveRefusedState = async ({
   gitProvider,
   projectId,
   executionId,
+  stageCallbackId = null,
   urls,
   git,
   withGitCredential,
@@ -1632,6 +1827,7 @@ const preserveRefusedState = async ({
         repo,
         projectId,
         executionId,
+        stageCallbackId,
         gitProvider,
         requiredAccess: 'write',
         urls,
@@ -1668,6 +1864,9 @@ export const commitAndPushAll = async ({
   repoProviders = null,
   projectId,
   executionId,
+  // The attempt pushing. A grant-less runtime declares it so the broker can
+  // serve the park-exit push (docs/concepts/execution.md, Source control).
+  stageCallbackId = null,
   message,
   messages = null, // { [repoUrl]: message } — overrides `message` for those repos
   author = null,
@@ -1695,6 +1894,7 @@ export const commitAndPushAll = async ({
       const committer = await resolveCommitterFor({
         projectId,
         executionId,
+        stageCallbackId,
         gitProvider: provider,
         repo: url,
         urls,
@@ -1732,6 +1932,7 @@ export const commitAndPushAll = async ({
                 gitProvider: provider,
                 projectId,
                 executionId,
+                stageCallbackId,
                 urls,
                 git,
                 withGitCredential,
@@ -1770,6 +1971,7 @@ export const commitAndPushAll = async ({
         gitProvider: provider,
         projectId,
         executionId,
+        stageCallbackId,
         urls,
         git,
         withGitCredential,
@@ -1797,6 +1999,104 @@ export const commitAndPushAll = async ({
   );
   const committed = results.some((r) => r.committed === true);
   return { ok, committed, results };
+};
+
+// Undo the branch's unpushed commits, keeping their changes in the working
+// tree (`git reset --mixed` onto the fetched remote branch), so the next
+// engine commit replaces them. Used before retrying a stage whose push was
+// rejected for its content: committing on top would keep the rejected
+// content in the history the push carries. Never throws. Per repository:
+//   { discarded: true, shas }            — commits undone (oldest first)
+//   { discarded: 'none' }                — nothing unpushed
+//   { discarded: false, reason, detail } — fetch failed, or no remote branch
+//                                          or a diverged one to reset onto
+export const discardUnpushedCommits = async ({
+  repos = [],
+  workspaceDir,
+  branch,
+  gitProvider,
+  repoProviders = null,
+  projectId,
+  executionId,
+  urlsFor = null,
+  git = runGit,
+  withGitCredential = defaultWithGitCredential,
+}) => {
+  const results = [];
+  const multi = repos.length > 1;
+  for (const repo of repos) {
+    const url = typeof repo === 'string' ? repo : repo.url;
+    const provider =
+      (typeof repo === 'object' && repo?.provider) ||
+      repoProviders?.[url] ||
+      gitProvider ||
+      'github';
+    const dir = repoTargetDir({ url, workspaceDir, multi });
+    try {
+      const fetch = await fetchOrigin({
+        dir,
+        repo: url,
+        gitProvider: provider,
+        projectId,
+        executionId,
+        urls: urlsFor ? urlsFor(url) : {},
+        git,
+        withGitCredential,
+      });
+      if (!fetch.fetched) {
+        results.push({ repo: url, discarded: false, reason: fetch.reason, detail: fetch.detail });
+        continue;
+      }
+      const remoteRef = `refs/remotes/origin/${branch}`;
+      const remote = await git(['rev-parse', '--verify', remoteRef], { cwd: dir });
+      if (remote.exitCode !== 0) {
+        results.push({
+          repo: url,
+          discarded: false,
+          reason: 'remote_branch_missing',
+          detail: branch,
+        });
+        continue;
+      }
+      const ancestor = await git(['merge-base', '--is-ancestor', remoteRef, 'HEAD'], { cwd: dir });
+      if (ancestor.exitCode !== 0) {
+        results.push({ repo: url, discarded: false, reason: 'diverged', detail: branch });
+        continue;
+      }
+      const list = await git(['rev-list', '--reverse', `${remoteRef}..HEAD`], { cwd: dir });
+      if (list.exitCode !== 0) {
+        results.push({
+          repo: url,
+          discarded: false,
+          reason: 'rev_list_failed',
+          detail: list.stderr.trim(),
+        });
+        continue;
+      }
+      const shas = list.stdout
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (shas.length === 0) {
+        results.push({ repo: url, discarded: 'none' });
+        continue;
+      }
+      const reset = await git(['reset', '--mixed', '--quiet', remoteRef], { cwd: dir });
+      if (reset.exitCode !== 0) {
+        results.push({
+          repo: url,
+          discarded: false,
+          reason: 'reset_failed',
+          detail: reset.stderr.trim(),
+        });
+        continue;
+      }
+      results.push({ repo: url, discarded: true, shas });
+    } catch (err) {
+      results.push({ repo: url, discarded: false, reason: 'engine_crashed', detail: err?.message });
+    }
+  }
+  return { results };
 };
 
 // Rehydrate the complete file set for a stage that committed across one or

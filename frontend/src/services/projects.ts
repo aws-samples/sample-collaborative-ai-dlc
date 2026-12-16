@@ -1,8 +1,22 @@
-import { api } from './api';
+import { api, type ApiGetOptions } from './api';
+import { dropAfterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
 import type { GitProvider } from './gitProvider';
 import type { ProjectEnvironmentAssignment } from './environments';
+// Types only: sourceControl.ts takes `ProjectRepo` from here, also as a type.
+import type { SourceControlAuthType, SourceControlBindingState } from './sourceControl';
 
-export type ProjectRole = 'owner' | 'member';
+export type ProjectRole = 'owner' | 'member' | 'viewer';
+export interface SpaceStageRoleEnforcement {
+  platformDefault: boolean;
+  override: boolean | null;
+  enforceStageRoles: boolean;
+}
+export interface SpacePermissions {
+  read: boolean;
+  write: boolean;
+  manage: boolean;
+}
 export type AgentCli = 'kiro' | 'claude' | 'opencode' | 'codex';
 export type RuntimeModelCli = 'kiro' | 'claude' | 'opencode' | 'codex';
 export type CliModels = Partial<Record<RuntimeModelCli, string>>;
@@ -71,6 +85,7 @@ export interface Project {
   // projectLastActivityAt (useProjectsCache) for an activity-based recency.
   updatedAt?: string | null;
   userRole?: ProjectRole;
+  permissions?: SpacePermissions;
   trackers: TrackerBinding[];
   repos?: ProjectRepo[];
   // v2 discriminator + settings (absent/`'v1'` for v1 projects).
@@ -86,11 +101,124 @@ export interface Project {
   // Per-project stage-skipping override: 'default' inherits the platform
   // Admin setting; enabled/disabled override it for this project's intents.
   stageSkipping?: StageSkippingOverride;
+  // Per-project lane sync override: 'default' inherits the platform setting.
+  laneSyncPolicy?: LaneSyncPolicyOverride;
   environmentId?: string;
+  // Conversation language for agent prose (#784). Omitted when unset (agents
+  // keep the default behaviour: no language instruction).
+  conversationLanguage?: ConversationLanguage | null;
+  // The platform's native-execution flag. Only the single-space response
+  // (`projectsService.get`) reports it, and only for a v2 space; the space list
+  // omits it. It tells the browser what to offer; the backend checks the flag
+  // itself when a native intent is created.
+  nativeExecution?: 'enabled' | 'disabled';
+  // The methodology of the space's native intents, with its settings. Like
+  // `nativeExecution`, only the single-space response of a v2 space reports
+  // it. The default is filled in when the space set nothing.
+  nativeMethodology?: NativeMethodology;
+  // Space directory: a discoverable space is listed, with its description and
+  // Owners, for people who are not members so they can ask to join.
+  description?: string;
+  discoverable?: boolean;
+  // How many requests to join are waiting. Only the space list reports it, and
+  // only to an Owner of a discoverable space; absent everywhere else.
+  pendingAccessRequests?: number;
+}
+
+// A methodology and its settings. `settings` belongs to the methodology that
+// `id` names. AI-DLC is the only one; its settings are the AI-DLC source.
+export interface NativeMethodology {
+  id: 'aidlc';
+  settings: AidlcSource;
+  // The connection of each repository of the settings that has a provider, in
+  // their order: the source, then the plugins. A backend that predates the
+  // connections reports none.
+  connections?: MethodologyConnection[];
+}
+
+// What a save sends. It replaces the whole setting. `id` left out means
+// AI-DLC; `null` for the setting, or for its settings, is back to the default.
+export interface NativeMethodologyInput {
+  id?: 'aidlc';
+  settings?: AidlcSourceInput | null;
+  // How the save connects each repository of the settings that has a provider,
+  // in their order. A repository that has a valid connection made this way
+  // keeps it.
+  connections?: MethodologyConnectionInput[];
+  // The member who saves agrees that the space uses their own identity for the
+  // repositories the save connects with an OAuth `authType`.
+  confirmDelegation?: boolean;
+}
+
+// The read-only connection the space has to one repository of its methodology.
+// It belongs to the reference of the settings with the same `provider` and
+// `repository`.
+export interface MethodologyConnection {
+  provider: GitProvider;
+  repository: string;
+  // How the connection was made; `null` while there is none (`unbound`).
+  authType: SourceControlAuthType | null;
+  status: SourceControlBindingState;
+  invalidReason: string | null;
+  verifiedAt: string | null;
+  // Reported to Owners only: the member who delegated their identity (OAuth),
+  // the account of the App installation (GitHub App), the role (CodeCommit).
+  delegatedBy?: string | null;
+  installationAccount?: string | null;
+  roleArn?: string | null;
+  region?: string | null;
+}
+
+// The connection a save asks for: `provider` and `repository` as the reference
+// of the settings has them.
+export interface MethodologyConnectionInput {
+  provider: GitProvider;
+  repository: string;
+  authType: SourceControlAuthType;
+}
+
+// One Git repository and ref. With `provider`, `repository` is a repository id
+// as a space repository has it (`owner/name`, `gitlab:<host>/<path>`, a
+// CodeCommit ARN), reached through a connection the space has to it
+// (`MethodologyConnection`). Without `provider`, it is a public HTTPS URL. An
+// empty `ref` means the newest stable release tag of that repository, and its
+// default branch where it has none.
+export interface AidlcSourceReference {
+  provider?: GitProvider;
+  repository: string;
+  ref: string;
+}
+
+// The settings of the AI-DLC methodology: where the space's native intents
+// take AI-DLC from, and the plugins composed over it.
+export interface AidlcSource extends AidlcSourceReference {
+  // Neither a repository nor a ref is set: upstream AI-DLC at its newest stable
+  // release tag. The plugins do not count.
+  isDefault: boolean;
+  // Composed over AI-DLC in this order.
+  plugins: AidlcSourceReference[];
+}
+
+// The AI-DLC source as a save sends it, inside `NativeMethodologyInput`.
+// `repository` left out means upstream AI-DLC.
+export interface AidlcSourceInput {
+  provider?: GitProvider;
+  repository?: string;
+  ref?: string;
+  plugins?: AidlcSourceReference[];
 }
 
 export type PrStrategy = 'default' | 'intent-pr' | 'pr-per-unit';
 export type StageSkippingOverride = 'default' | 'enabled' | 'disabled';
+export type LaneSyncPolicyOverride = 'default' | 'none' | 'before-stage';
+
+// The resolved conversation language the backend stores: a canonical BCP 47
+// tag plus its display names, resolved at write time.
+export interface ConversationLanguage {
+  tag: string;
+  englishName: string;
+  nativeName: string;
+}
 
 export interface TrackerMigrationResult {
   dryRun: boolean;
@@ -105,6 +233,10 @@ export type TrackerMigrationStatus = TrackerMigrationResult;
 
 export interface CreateProjectInput {
   name: string;
+  // Omitted uses the platform default; explicit selections must be published.
+  environmentId?: string;
+  // Optional; what the space is for, also shown in Browse spaces.
+  description?: string;
   gitProvider: GitProvider;
   gitRepo: string;
   agentCli?: AgentCli;
@@ -138,7 +270,32 @@ export interface UpdateProjectInput {
   maxParallelUnits?: number;
   prStrategy?: PrStrategy;
   stageSkipping?: StageSkippingOverride;
+  // A raw BCP 47 tag ('ko'); the backend resolves and stores the display
+  // names. null clears the setting.
+  conversationLanguage?: string | null;
+  laneSyncPolicy?: LaneSyncPolicyOverride;
+  nativeMethodology?: NativeMethodologyInput | null;
+  description?: string;
+  discoverable?: boolean;
 }
+
+// A discoverable space as anyone signed in sees it, and where they stand.
+export interface DiscoverableSpace {
+  id: string;
+  name: string;
+  description: string;
+  owners: { email: string }[];
+  access: 'member' | 'pending' | 'none';
+}
+
+export interface AccessRequest {
+  userId: string;
+  email: string;
+  message: string;
+  createdAt: string;
+}
+
+export type AccessDecision = 'approve' | 'decline';
 
 export interface AddRepoInput {
   url: string;
@@ -194,14 +351,19 @@ export interface CustomRule {
 }
 
 // REST pages are bounded; callers that need the directory follow every token,
-// including an empty page left by stale index memberships.
-async function listPages<T>(path: string): Promise<T[]> {
+// including an empty page left by stale index memberships. The signal reaches
+// every page request and stops the loop between pages.
+async function listPages<T>(path: string, { signal }: ApiGetOptions = {}): Promise<T[]> {
   const items: T[] = [];
   let nextToken: string | null = null;
   do {
-    const page: { items: T[]; nextToken: string | null } | T[] = await api.get(
-      `${path}?paged=1${nextToken ? `&nextToken=${encodeURIComponent(nextToken)}` : ''}`,
-    );
+    if (signal?.aborted) throw new DOMException('The request was aborted.', 'AbortError');
+    const pagePath: string = `${path}?paged=1${nextToken ? `&nextToken=${encodeURIComponent(nextToken)}` : ''}`;
+    type Page = { items: T[]; nextToken: string | null } | T[];
+    // Without options the request is exactly the plain GET.
+    const page: Page = signal
+      ? await api.get<Page>(pagePath, { signal })
+      : await api.get<Page>(pagePath);
     // A rolled-back backend may still return the legacy array.
     if (Array.isArray(page)) return [...items, ...page];
     items.push(...page.items);
@@ -211,17 +373,22 @@ async function listPages<T>(path: string): Promise<T[]> {
 }
 
 export const projectsService = {
-  list: () => listPages<Project>('/projects'),
+  list: (options?: ApiGetOptions) => listPages<Project>('/projects', options),
   get: (id: string) => api.get<Project>(`/projects/${id}`),
   create: (input: CreateProjectInput) => api.post<Project>('/projects', input),
   update: (id: string, input: UpdateProjectInput) => api.put<Project>(`/projects/${id}`, input),
   delete: (id: string) => api.delete(`/projects/${id}`),
   getEnvironment: (id: string) =>
     api.get<ProjectEnvironmentAssignment>(`/projects/${id}/environment`),
+  // The environment decides which runtime answers the space's capability
+  // check, so the answer of the previous one is dropped, not shown while the
+  // next read runs (see dropAllCapabilities in agents.ts).
   assignEnvironment: (id: string, environmentId: string) =>
-    api.put<ProjectEnvironmentAssignment>(`/projects/${id}/environment`, {
-      environmentId,
-    }),
+    api
+      .put<ProjectEnvironmentAssignment>(`/projects/${id}/environment`, {
+        environmentId,
+      })
+      .finally(() => dropAfterWrite(qk.projectCapabilities(id))),
 
   // Repos
   listRepos: (projectId: string) => api.get<ProjectRepo[]>(`/projects/${projectId}/repos`),
@@ -231,6 +398,10 @@ export const projectsService = {
     api.delete(`/projects/${projectId}/repos?url=${encodeURIComponent(repoUrl)}`),
 
   // Members
+  getStageRoleEnforcement: (projectId: string) =>
+    api.get<SpaceStageRoleEnforcement>(`/projects/${projectId}?section=stageRoles`),
+  setStageRoleEnforcement: (projectId: string, override: boolean | null) =>
+    api.put<SpaceStageRoleEnforcement>(`/projects/${projectId}?section=stageRoles`, { override }),
   listMembers: (projectId: string) => listPages<Member>(`/projects/${projectId}/members`),
   listBusinessRoles: (projectId: string) =>
     api.get<BusinessRole[]>(`/projects/${projectId}/business-roles`),
@@ -248,6 +419,35 @@ export const projectsService = {
     api.put<Member>(`/projects/${projectId}/members/${userId}`, { role }),
   removeMember: (projectId: string, userId: string) =>
     api.delete(`/projects/${projectId}/members/${userId}`),
+
+  // Space directory and access requests
+  listDiscoverable: () => api.get<DiscoverableSpace[]>('/projects?discoverable=1'),
+  requestAccess: (projectId: string, message?: string) =>
+    api.post<AccessRequest>(`/projects/${projectId}/access-requests`, { message }),
+  withdrawAccessRequest: (projectId: string, userId: string) =>
+    api.delete(`/projects/${projectId}/access-requests/${userId}`),
+  listAccessRequests: async (projectId: string) => {
+    const items: AccessRequest[] = [];
+    let nextToken: string | null = null;
+    do {
+      const page: { items: AccessRequest[]; nextToken: string | null } = await api.get(
+        `/projects/${projectId}/access-requests${nextToken ? `?nextToken=${encodeURIComponent(nextToken)}` : ''}`,
+      );
+      items.push(...page.items);
+      nextToken = page.nextToken;
+    } while (nextToken);
+    return items;
+  },
+  decideAccessRequest: (
+    projectId: string,
+    userId: string,
+    decision: AccessDecision,
+    role?: ProjectRole,
+  ) =>
+    api.put<{ decision: 'approved' | 'declined'; role?: ProjectRole }>(
+      `/projects/${projectId}/access-requests/${userId}`,
+      { decision, ...(role ? { role } : {}) },
+    ),
 
   // Identities currently eligible for project assignment
   listAssignableUsers: () => api.get<AssignableUser[]>('/users'),

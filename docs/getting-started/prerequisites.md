@@ -24,18 +24,18 @@ git --version    # Expected output: 2.x
 
 To deploy AIDLC Collaborative to AWS, install the following additional tools. For detailed deployment instructions, see [Setup](setup.md).
 
-| Tool                                                                                                                  | Version        | Purpose                                                                               |
-| --------------------------------------------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------- |
-| [Terraform](https://developer.hashicorp.com/terraform/install)                                                        | 1.4 or later   | Infrastructure provisioning                                                           |
-| [AWS Command Line Interface (AWS CLI)](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) | v2             | AWS resource management and credential handling                                       |
-| curl                                                                                                                  | HTTPS support  | Authenticated Public ECR base-image manifest preflight                                |
-| [Docker](https://docs.docker.com/get-docker/) (default)                                                               | 20.10 or later | Lambda packaging and container builds; alternatives use the override documented below |
+| Tool                                                                                                                  | Version          | Purpose                                                                               |
+| --------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------- |
+| [Terraform](https://developer.hashicorp.com/terraform/install)                                                        | 1.11 or later    | Infrastructure provisioning                                                           |
+| [AWS Command Line Interface (AWS CLI)](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) | 2.27.53 or later | AWS resource management and credential handling                                       |
+| curl                                                                                                                  | HTTPS support    | Authenticated Public ECR base-image manifest preflight                                |
+| [Docker](https://docs.docker.com/get-docker/) (default)                                                               | 20.10 or later   | Lambda packaging and container builds; alternatives use the override documented below |
 
 Run the following commands to confirm the default Docker-based deployment tools are installed. If you use an alternative container runtime, follow the section below instead of the Docker verification command.
 
 ```bash
-terraform --version  # Expected output: v1.4 or later
-aws --version        # Expected output: aws-cli/2.x
+terraform --version  # Expected output: v1.11 or later
+aws --version        # Expected output: aws-cli/2.27.53 or later
 docker --version     # Expected output: Docker version 20.10 or later
 ```
 
@@ -183,6 +183,34 @@ organization policies must permit this token request. Tokens last 12 hours.
 See AWS's [authentication guide](https://docs.aws.amazon.com/AmazonECR/latest/public/public-registry-auth.html)
 and [GetAuthorizationToken permissions](https://docs.aws.amazon.com/AmazonECRPublic/latest/APIReference/API_GetAuthorizationToken.html).
 
+### Read permissions for the deployed code check
+
+After every apply, the deployment script [checks that AWS runs the code it built](setup.md#check-the-deployed-code). The deployment identity needs these read actions, which a deployment policy that manages the stack usually already grants:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetFunctionConfiguration",
+        "lambda:GetAlias",
+        "ecr:DescribeImages",
+        "ecs:DescribeServices",
+        "ecs:DescribeTaskDefinition",
+        "ecs:ListTasks",
+        "ecs:DescribeTasks",
+        "bedrock-agentcore:GetAgentRuntime"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+The check does not call `lambda:GetFunction`, which returns a download link for the function code. It reads the AgentCore runtime with the AWS CLI's `bedrock-agentcore-control` commands, available from AWS CLI 2.27.53; the deployment script stops before the plan when the AWS CLI is older.
+
 Automatic Public ECR authentication applies to the updated deployment script and
 reusable deployment workflow. Managed installations of older tagged releases still
 use their bundled deployment scripts and do not receive this authentication
@@ -190,12 +218,25 @@ automatically. On paths using this authentication, a failure stops deployment
 before apply or retired-task changes. Keep BuildKit enabled: the locked provider's
 legacy builder does not forward this auth session.
 
+### Neptune instance class
+
+The Neptune instance class defaults to `db.t3.medium` and is set with `neptune_instance_class`. The burstable `db.t3.medium` and `db.t4g.medium` classes have 2 vCPUs and 4 GiB of memory; AWS offers them for development and testing, [not for production](https://docs.aws.amazon.com/neptune/latest/userguide/instance-types.html). For production, set a memory-optimized class such as `db.r7g.large` and watch `FreeableMemory` and `BufferCacheHitRatio`.
+
+Setting `neptune_instance_class` to a different class modifies the instance in place. The cluster has a single instance, so the graph database is unavailable for several minutes while it restarts:
+
+- By default the change waits for the cluster's weekly maintenance window, and every plan shows it again until then. Set `neptune_apply_immediately = true` to restart during the apply instead, ideally when no intent is running.
+- The deployment plan check prints a warning for the class change.
+- Keep `neptune_instance_class` set once changed. Removing it returns the instance to `db.t3.medium`, which restarts it again, and does not cancel a change still pending for the maintenance window.
+- To roll back, set the previous class. That restarts the instance again.
+
+Take a manual cluster snapshot before changing the class, because Neptune stores the canonical artifact content.
+
 ### KMS permissions for infrastructure encryption
 
 The example tfvars leaves `kms_key_arn` empty. DynamoDB remains encrypted at rest with the AWS-owned key, a new Neptune cluster is encrypted with the AWS managed `aws/rds` key, and the deployment principal does not need KMS administration permissions.
 
-To use a customer-managed key for DynamoDB and a new Neptune cluster, supply its full key ARN in `kms_key_arn`. The key must be managed outside this Terraform stack. Its key policy must enable IAM authorization for the deployment account (or directly authorize the principals below); an explicit service-principal grant to DynamoDB alone is not sufficient.
+To use a customer-managed key for DynamoDB, a new Neptune cluster and Instances root and workspace volumes, supply its full key ARN in `kms_key_arn`. The key must be managed outside this Terraform stack. Its key policy must enable IAM authorization for the deployment account (or directly authorize the principals below); an explicit service-principal grant to DynamoDB alone is not sufficient.
 
 Neptune fixes encryption when a cluster is created, and changing it would replace the cluster. Terraform therefore leaves an existing cluster's encryption as it is, including a cluster created unencrypted before this setting existed. To encrypt such a cluster, [restore a snapshot of it to a new encrypted cluster](https://docs.aws.amazon.com/neptune/latest/userguide/encrypt.html#encrypt-limitations).
 
-The deployment principal needs `kms:DescribeKey`, `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncrypt*`, `kms:GenerateDataKey*`, and `kms:CreateGrant` on the key so Terraform can enable encryption and DynamoDB and Neptune can establish their resource grants. Application roles receive the same key-scoped permissions from this stack only through DynamoDB (`kms:ViaService`), with `kms:CreateGrant` additionally restricted by `kms:GrantIsForAWSResource`. For a cross-account key policy that does not delegate to account IAM, directly authorize both the deployment principal and the generated application role ARNs.
+The deployment principal needs `kms:DescribeKey`, `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncrypt*`, `kms:GenerateDataKey*`, and `kms:CreateGrant` on the key so Terraform can enable encryption and DynamoDB and Neptune can establish their resource grants. Application roles receive the same key-scoped permissions from this stack only through DynamoDB (`kms:ViaService`), and the Instances capacity provider operator role gets `kms:Decrypt`, `kms:DescribeKey`, `kms:GenerateDataKeyWithoutPlaintext`, `kms:ReEncrypt*` and `kms:CreateGrant` only through EC2, with `kms:CreateGrant` additionally restricted by `kms:GrantIsForAWSResource`; with Instances enabled, the managed environments status role also gets `kms:DescribeKey` on the key, which creating a capacity provider checks. With `kms_key_arn` empty, Instances volumes follow the account's EBS encryption settings; see [managed environments](../using-the-platform/managed-environments.md) for the permissions that adds. For a cross-account key policy that does not delegate to account IAM, directly authorize both the deployment principal and the generated application role ARNs.

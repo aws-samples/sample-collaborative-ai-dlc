@@ -1,5 +1,10 @@
 import type { ReactNode } from 'react';
-import { GitHubIcon, GitLabIcon, BitbucketIcon } from '@/components/icons/git-providers';
+import {
+  GitHubIcon,
+  GitLabIcon,
+  AzureReposIcon,
+  BitbucketIcon,
+} from '@/components/icons/git-providers';
 
 // Single source of truth for tracker-provider metadata on the frontend.
 // Replaces hardcoded `'github-issues'` / `'jira-cloud:cloud'` / callback-path
@@ -33,9 +38,12 @@ export interface TrackerProviderMeta {
   panelTitle: string;
   // Per-issue noun in copy (e.g. "GitHub issue", "Jira issue").
   resourceLabel: string;
+  hierarchy?: 'issue-type' | 'parent';
   // Frontend route the OAuth provider redirects to after the user grants
   // consent. Used by App.tsx's <Route> and any UI that surfaces the URL.
   callbackPath: string;
+  // Method used by the callback page to exchange the code with the Collab API.
+  callbackMethod?: 'GET' | 'POST';
   icon: (props: { className?: string }) => ReactNode;
   // OAuth-app registration help shown in the Admin panel.
   registration?: {
@@ -75,6 +83,7 @@ export const TRACKER_PROVIDERS: Record<string, TrackerProviderMeta> = {
     tabLabel: 'Jira',
     panelTitle: 'Start a sprint from a Jira issue',
     resourceLabel: 'Jira issue',
+    hierarchy: 'issue-type',
     callbackPath: '/trackers/callback/jira-cloud',
     icon: JiraIcon,
     registration: {
@@ -109,6 +118,39 @@ export const TRACKER_PROVIDERS: Record<string, TrackerProviderMeta> = {
       ],
       scopeNote:
         'GitLab issues reuse your GitLab connection — connecting GitLab also enables issues.',
+    },
+  },
+  'azure-boards': {
+    id: 'azure-boards',
+    instance: 'public',
+    displayName: 'Azure Boards',
+    tabLabel: 'Azure Boards',
+    panelTitle: 'Start an intent from an Azure Boards work item',
+    resourceLabel: 'work item',
+    hierarchy: 'parent',
+    callbackPath: '/azure-devops/callback',
+    icon: AzureReposIcon,
+  },
+  'azure-devops': {
+    id: 'azure-devops',
+    instance: 'public',
+    displayName: 'Azure Repos',
+    tabLabel: 'Azure Repos',
+    panelTitle: 'Azure Repos',
+    resourceLabel: 'Azure repository',
+    callbackPath: '/azure-devops/callback',
+    callbackMethod: 'POST',
+    icon: AzureReposIcon,
+    registration: {
+      url: 'https://entra.microsoft.com/',
+      label: 'Microsoft Entra admin center',
+      steps: [
+        'Open the Microsoft Entra admin center and select the tenant your Azure DevOps organization uses.',
+        'Go to Entra ID → App registrations. Open your existing Collaborative AI-DLC app or select New registration.',
+        'Add the callback URL below as a Web redirect URI. Keep the existing sign-in redirect URI if you reuse the Collaborative AI-DLC app.',
+        'Add delegated Azure DevOps permissions for vso.code_write, vso.work_write and vso.profile. Grant consent if required by your tenant.',
+        'Create a client secret. Enter its value, the application (client) ID and the directory (tenant) ID.',
+      ],
     },
   },
   'bitbucket-issues': {

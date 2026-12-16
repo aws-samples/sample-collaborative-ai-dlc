@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
+import { StatusPill } from '@/components/ui/status-pill';
+import { RelativeTime } from '@/components/ui/relative-time';
+import { intentRowTitle } from '@/components/space/IntentRow';
+import { orderIntents } from '@/components/space/intentGrouping';
 import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronRight,
-  CircleDot,
-  CornerDownRight,
-  ListTree,
-  Loader2,
-  Search,
-} from 'lucide-react';
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { AlertCircle, CheckCircle2, CircleDot, Loader2, Search } from 'lucide-react';
 import {
   trackersService,
   type IssuePageResult,
@@ -21,9 +25,12 @@ import {
   type TrackerIssueType,
 } from '@/services/trackers';
 import { ApiError } from '@/services/api';
+import { intentsService, type IntentSourceMatch } from '@/services/intents';
 import type { Project, TrackerBinding } from '@/services/projects';
 import { getTrackerProvider } from '@/lib/trackerProviders';
+import { intentEntryPath } from '@/lib/intentEntry';
 import { cn } from '@/lib/utils';
+import { TrackerIssueTree } from '@/components/TrackerIssueTree';
 
 interface Props {
   project: Project;
@@ -31,10 +38,23 @@ interface Props {
   // binding is tracked alongside because resourceIds aren't unique across
   // bindings (PROJ-1 vs OTHER-1).
   selected: { bindingId: string; resourceId: string } | null;
+  disabled?: boolean;
+  currentIntentId?: string;
   onSelect: (issue: TrackerIssue, binding: TrackerBinding) => void;
 }
 
 const PER_PAGE = 30;
+const AZURE_BOARDS_TYPES = [
+  { label: 'Epic', names: ['Epic'] },
+  { label: 'Feature', names: ['Feature'] },
+  { label: 'Story', names: ['Story', 'User Story'] },
+  { label: 'Product Backlog Item', names: ['Product Backlog Item'] },
+  { label: 'Requirement', names: ['Requirement'] },
+  { label: 'Task', names: ['Task'] },
+  { label: 'Issue', names: ['Issue'] },
+  { label: 'Bug', names: ['Bug'] },
+];
+const AZURE_BOARDS_ALL_TYPES = AZURE_BOARDS_TYPES.flatMap(({ names }) => names).join(',');
 
 // Jira projects define their own issue types (Spike, Defect, Initiative,
 // Idea, ...), so the type filter lists what the bound project has,
@@ -46,12 +66,6 @@ const levelLabel = (t: TrackerIssueType) =>
     : t.hierarchyLevel >= 1
       ? 'Parent level'
       : 'Standard';
-
-// One step of a drill-down: the issue whose children (or linked items) are shown.
-interface Crumb {
-  resourceId: string;
-  title: string;
-}
 
 const STATE_LABEL: Record<IssueStateFilter, string> = {
   open: 'open',
@@ -70,7 +84,13 @@ const formatError = (err: unknown): string => {
 // Embeddable tracker-issue picker for seeding a v2 intent. Mirrors
 // TrackerIssueListPanel's binding-tabs + search + infinite-scroll pattern but
 // returns the chosen issue via onSelect instead of starting a sprint.
-export function IntentSourcePicker({ project, selected, onSelect }: Props) {
+export function IntentSourcePicker({
+  project,
+  selected,
+  disabled = false,
+  currentIntentId,
+  onSelect,
+}: Props) {
   const trackers = project.trackers;
   const [bindingId, setBindingId] = useState(trackers[0]?.id ?? '');
   const binding = useMemo(
@@ -79,9 +99,11 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
   );
 
   const [state, setState] = useState<IssueStateFilter>('open');
-  const [jiraType, setJiraType] = useState('');
-  const isJira = binding?.provider === 'jira-cloud';
-  // Issue types and project type of the bound Jira project, keyed by binding.
+  const [issueType, setIssueType] = useState('');
+  const chrome = binding ? getTrackerProvider(binding.provider) : null;
+  const hierarchy = chrome?.hierarchy;
+  const isAzureBoards = binding?.provider === 'azure-boards';
+  // Issue types and project type of the current tracker project.
   const [projectInfo, setProjectInfo] = useState<{
     bindingId: string;
     issueTypes: TrackerIssueType[];
@@ -93,15 +115,13 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
   );
   const isDiscovery =
     projectInfo?.bindingId === binding?.id && projectInfo.projectTypeKey === 'product_discovery';
-  // Drill-down trail: [] is the whole project; the last entry is being browsed.
-  const [trail, setTrail] = useState<Crumb[]>([]);
-  const parentKey = trail.at(-1)?.resourceId;
-  // Linked items sit in other projects with their own types, so no Type filter.
-  const showTypeFilter = isJira && !(isDiscovery && trail.length > 0);
-  // 'all', types and drill-down only exist for Jira; don't send them elsewhere.
-  const effectiveState: IssueStateFilter = !isJira && state === 'all' ? 'open' : state;
-  const effectiveType = showTypeFilter && jiraType ? jiraType : undefined;
-  const effectiveParent = isJira ? parentKey : undefined;
+  const effectiveState: IssueStateFilter = !hierarchy && state === 'all' ? 'open' : state;
+  const effectiveType = isAzureBoards
+    ? (AZURE_BOARDS_TYPES.find(({ label }) => label === issueType)?.names.join(',') ??
+      AZURE_BOARDS_ALL_TYPES)
+    : hierarchy && issueType
+      ? issueType
+      : undefined;
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [issues, setIssues] = useState<TrackerIssue[]>([]);
@@ -109,6 +129,61 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [pending, setPending] = useState<{
+    issue: TrackerIssue;
+    binding: TrackerBinding;
+    intents: IntentSourceMatch[];
+  } | null>(null);
+  const selectionRequest = useRef<AbortController | null>(null);
+  const selectionTrigger = useRef<HTMLButtonElement | null>(null);
+  const onSelectRef = useRef(onSelect);
+
+  useEffect(() => {
+    // The form can change (for example, queued attachments) during the lookup.
+    onSelectRef.current = onSelect;
+  }, [onSelect]);
+
+  useEffect(() => {
+    setChecking(false);
+    setPending(null);
+    return () => {
+      selectionRequest.current?.abort();
+      selectionRequest.current = null;
+    };
+  }, [project.id, binding?.id, currentIntentId, disabled]);
+
+  const selectIssue = async (
+    issue: TrackerIssue,
+    selectedBinding: TrackerBinding,
+    trigger: HTMLButtonElement,
+  ) => {
+    if (disabled || selectionRequest.current || pending) return;
+    selectionTrigger.current = trigger;
+    const request = new AbortController();
+    selectionRequest.current = request;
+    setChecking(true);
+    try {
+      // Known matches survive partial failures in the API. A failed request
+      // with no usable result must not block import.
+      const intents = await intentsService
+        .findBySource(
+          project.id,
+          { ...issue, bindingId: selectedBinding.id },
+          { excludeIntentId: currentIntentId, signal: request.signal },
+        )
+        .catch(() => []);
+      if (request.signal.aborted) return;
+      if (intents.length)
+        setPending({ issue, binding: selectedBinding, intents: orderIntents(intents) });
+      else onSelectRef.current(issue, selectedBinding);
+    } finally {
+      if (selectionRequest.current === request) {
+        selectionRequest.current = null;
+        setChecking(false);
+      }
+    }
+  };
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   // The current request and the binding it is for. A response from any other
@@ -118,43 +193,30 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
     bindingId: string;
   } | null>(null);
 
-  // A new binding starts at the top level with no type filter.
+  // A new binding starts at the top level with its default types.
   useEffect(() => {
-    setTrail([]);
-    setJiraType('');
+    setIssueType('');
   }, [binding?.id]);
 
   const typeByName = useMemo(() => new Map(issueTypes.map((t) => [t.name, t])), [issueTypes]);
   // Software projects nest through the parent field, so anything above
   // sub-task level can have children. Discovery items are joined by links.
-  const canDrill = (issue: TrackerIssue) => {
-    if (!isJira) return false;
+  const canExpand = (issue: TrackerIssue) => {
+    if (!hierarchy) return false;
+    if (!isDiscovery && typeof issue.hasChildren === 'boolean') return issue.hasChildren;
+    if (hierarchy === 'parent') return true;
     // Foreign linked issues can be selected, but their own links are outside
     // the space's delegation. Project IDs survive Jira key renames.
-    if (isDiscovery)
-      return binding?.externalProjectId
+    if (isDiscovery) {
+      const inProject = binding?.externalProjectId
         ? issue.externalProjectId === binding.externalProjectId
         : !!binding?.externalProjectKey &&
-            issue.resourceId.startsWith(`${binding.externalProjectKey}-`);
+          issue.resourceId.startsWith(`${binding.externalProjectKey}-`);
+      return inProject && issue.hasLinkedItems !== false;
+    }
     const t = issue.entityType ? typeByName.get(issue.entityType) : undefined;
-    return !!t && !t.subtask && t.hierarchyLevel >= 0;
+    return !t || (!t.subtask && t.hierarchyLevel >= 0);
   };
-  const drillLabel = isDiscovery ? 'Linked items' : 'Children';
-  // The type and search that found the parent would hide its children
-  // (type=Epic AND parent=PROJ-5 is empty), so they are cleared.
-  const drillInto = (issue: TrackerIssue) => {
-    setTrail([...trail, { resourceId: issue.resourceId, title: issue.title }]);
-    setJiraType('');
-    setSearchInput('');
-    setDebouncedQuery('');
-  };
-
-  const chrome = useMemo(() => {
-    if (!binding) return null;
-    const meta = getTrackerProvider(binding.provider);
-    return { resourceLabel: meta.resourceLabel };
-  }, [binding]);
-
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
@@ -216,7 +278,13 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
       debouncedQuery || undefined,
       PER_PAGE,
       abortController.signal,
-      isJira ? { type: effectiveType, parent: effectiveParent, withTypes: true } : {},
+      hierarchy
+        ? {
+            type: effectiveType,
+            withTypes: true,
+            ...(binding.provider === 'jira-cloud' && { withChildren: true }),
+          }
+        : {},
     );
     const request = { iter, bindingId: binding.id };
     requestRef.current = request;
@@ -227,16 +295,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
       abortController.abort();
       if (requestRef.current === request) requestRef.current = null;
     };
-  }, [
-    project.id,
-    binding,
-    isJira,
-    effectiveState,
-    effectiveType,
-    effectiveParent,
-    debouncedQuery,
-    pullNextPage,
-  ]);
+  }, [project.id, binding, hierarchy, effectiveState, effectiveType, debouncedQuery, pullNextPage]);
 
   const loadMore = useCallback(() => {
     if (loading || loadingMore || !hasNext || !requestRef.current) return;
@@ -262,6 +321,68 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col space-y-2">
+      <AlertDialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
+        <AlertDialogContent
+          onCloseAutoFocus={(event) => {
+            // The dialog opens after a lookup, without an AlertDialogTrigger.
+            if (selectionTrigger.current?.isConnected && !selectionTrigger.current.disabled) {
+              event.preventDefault();
+              selectionTrigger.current.focus();
+            }
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {pending?.intents.length === 1 ? 'Existing intent found' : 'Existing intents found'}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              This issue already has {pending?.intents.length}{' '}
+              {pending?.intents.length === 1 ? 'intent' : 'intents'} in this space. Start a new
+              intent anyway?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
+            {pending?.intents.map((intent) => (
+              <li key={intent.id}>
+                <a
+                  className="flex flex-col gap-1 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  href={intentEntryPath(project.id, intent)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span className="text-primary underline">{intentRowTitle(intent)}</span>{' '}
+                  <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    <StatusPill kind="intent" status={intent.status} />{' '}
+                    <RelativeTime
+                      value={intent.updatedAt ?? intent.createdAt}
+                      prefix={intent.updatedAt ? 'Updated' : 'Created'}
+                      focusable={false}
+                    />
+                  </span>{' '}
+                  <span className="sr-only"> (opens in a new tab)</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={disabled}
+              onClick={() => {
+                if (pending && !disabled) onSelect(pending.issue, pending.binding);
+              }}
+            >
+              Start anyway
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      {checking && (
+        <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          Checking for existing intents…
+        </p>
+      )}
       {/* Binding tabs — only when the project has more than one tracker. */}
       {trackers.length > 1 && (
         <div className="flex items-center gap-1 border-b">
@@ -303,12 +424,12 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
             type="button"
             variant={state === 'closed' ? 'secondary' : 'ghost'}
             size="sm"
-            className={cn('h-7 gap-1', isJira ? 'rounded-none' : 'rounded-l-none')}
+            className={cn('h-7 gap-1', hierarchy ? 'rounded-none' : 'rounded-l-none')}
             onClick={() => setState('closed')}
           >
             <CheckCircle2 className="h-3 w-3" /> Closed
           </Button>
-          {isJira && (
+          {hierarchy && (
             <Button
               type="button"
               variant={state === 'all' ? 'secondary' : 'ghost'}
@@ -326,7 +447,7 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={
-              isJira
+              hierarchy
                 ? `Search ${chrome.resourceLabel}s or type a key…`
                 : `Search ${chrome.resourceLabel}s…`
             }
@@ -336,70 +457,43 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
         </div>
       </div>
 
-      {isJira && (
+      {hierarchy && (
         <div className="flex items-center gap-2 flex-wrap">
-          {showTypeFilter && (
-            <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              Type
-              <select
-                value={jiraType}
-                onChange={(e) => setJiraType(e.target.value)}
-                className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
-                aria-label="Issue type"
-              >
-                <option value="">All types</option>
-                {(['Parent level', 'Standard', 'Sub-task level'] as const).map((group) => {
-                  const inGroup = issueTypes.filter((t) => levelLabel(t) === group);
-                  return inGroup.length === 0 ? null : (
-                    <optgroup key={group} label={group}>
-                      {inGroup.map((t) => (
-                        <option key={t.name} value={t.name}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  );
-                })}
-              </select>
-            </label>
-          )}
-          {trail.length > 0 && (
-            <nav aria-label="Hierarchy" className="flex items-center gap-1 text-[11px] flex-wrap">
-              <button
-                type="button"
-                className="text-primary hover:underline"
-                onClick={() => setTrail([])}
-              >
-                All
-              </button>
-              {trail.map((c, i) => (
-                <span key={c.resourceId} className="flex items-center gap-1">
-                  <ChevronRight className="h-3 w-3 text-muted-foreground" aria-hidden />
-                  {i === trail.length - 1 ? (
-                    <span aria-current="location" className="font-medium" title={c.title}>
-                      {c.resourceId}
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="text-primary hover:underline"
-                      title={c.title}
-                      onClick={() => setTrail(trail.slice(0, i + 1))}
-                    >
-                      {c.resourceId}
-                    </button>
-                  )}
-                </span>
-              ))}
-              <span className="text-muted-foreground">
-                · {isDiscovery ? 'linked items' : 'children'}
-              </span>
-            </nav>
-          )}
+          <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            Type
+            <select
+              value={issueType}
+              onChange={(e) => setIssueType(e.target.value)}
+              className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
+              aria-label="Issue type"
+            >
+              <option value="">All types</option>
+              {isAzureBoards
+                ? AZURE_BOARDS_TYPES.filter(({ names }) =>
+                    names.some((name) => typeByName.has(name)),
+                  ).map(({ label }) => (
+                    <option key={label} value={label}>
+                      {label}
+                    </option>
+                  ))
+                : (['Parent level', 'Standard', 'Sub-task level'] as const).map((group) => {
+                    const inGroup = issueTypes.filter((t) => levelLabel(t) === group);
+                    return inGroup.length === 0 ? null : (
+                      <optgroup key={group} label={group}>
+                        {inGroup.map((t) => (
+                          <option key={t.name} value={t.name}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    );
+                  })}
+            </select>
+          </label>
         </div>
       )}
 
-      <div className="max-h-64 min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-0.5 lg:max-h-none lg:basis-0">
+      <div className="min-h-0 flex-auto space-y-1.5 overflow-y-auto pr-0.5">
         {error ? (
           <div className="flex items-start gap-2 text-xs text-destructive bg-destructive/5 border border-destructive/20 rounded-md p-2.5">
             <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
@@ -417,7 +511,11 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
         ) : issues.length === 0 ? (
           <p className="text-xs text-muted-foreground py-4 text-center">
             {(() => {
-              const noun = [STATE_LABEL[effectiveState], effectiveType, 'issues']
+              const noun = [
+                STATE_LABEL[effectiveState],
+                effectiveType,
+                hierarchy === 'parent' ? 'work items' : 'issues',
+              ]
                 .filter(Boolean)
                 .join(' ');
               return debouncedQuery ? `No ${noun} match "${debouncedQuery}".` : `No ${noun}.`;
@@ -425,67 +523,26 @@ export function IntentSourcePicker({ project, selected, onSelect }: Props) {
           </p>
         ) : (
           <>
-            {issues.map((issue) => {
-              const isSelected =
-                selected?.bindingId === binding.id && selected?.resourceId === issue.resourceId;
-              return (
-                <div
-                  key={`${binding.id}#${issue.resourceId}`}
-                  className={cn(
-                    'flex items-stretch border rounded-md transition-colors',
-                    isSelected && 'border-primary bg-primary/[0.04] ring-1 ring-primary/30',
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelect(issue, binding)}
-                    aria-pressed={isSelected}
-                    className="flex-1 min-w-0 text-left p-2.5 rounded-md hover:bg-accent/40"
-                  >
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {issue.entityIconUrl && (
-                        <img src={issue.entityIconUrl} alt="" className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      {issue.entityType && (
-                        <Badge variant="secondary" className="text-[9px] h-4 px-1.5">
-                          {issue.entityType}
-                        </Badge>
-                      )}
-                      <span className="text-sm font-medium truncate">
-                        {/^\d+$/.test(issue.resourceId) ? `#${issue.resourceId}` : issue.resourceId}{' '}
-                        {issue.title}
-                      </span>
-                      {isSelected && <CheckCircle2 className="h-3.5 w-3.5 text-primary shrink-0" />}
-                    </div>
-                    {issue.parent && !parentKey && (
-                      <p className="text-[11px] text-muted-foreground mt-0.5 flex items-center gap-1 min-w-0">
-                        <CornerDownRight className="h-3 w-3 shrink-0" aria-hidden />
-                        <span className="truncate">
-                          {issue.parent.entityType ? `${issue.parent.entityType} ` : ''}
-                          {issue.parent.resourceId} {issue.parent.title}
-                        </span>
-                      </p>
-                    )}
-                    <p className="text-[11px] text-muted-foreground mt-0.5">
-                      Opened by {issue.author.handle} ·{' '}
-                      {new Date(issue.createdAt).toLocaleDateString()}
-                    </p>
-                  </button>
-                  {canDrill(issue) && (
-                    <button
-                      type="button"
-                      onClick={() => drillInto(issue)}
-                      className="shrink-0 px-2.5 border-l text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent/40 rounded-r-md flex flex-col items-center justify-center gap-0.5"
-                      aria-label={`${drillLabel} of ${issue.resourceId}`}
-                      title={`${drillLabel} of ${issue.resourceId}`}
-                    >
-                      <ListTree className="h-3.5 w-3.5" aria-hidden />
-                      {drillLabel}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+            <TrackerIssueTree
+              key={JSON.stringify([
+                project.id,
+                binding.id,
+                effectiveState,
+                effectiveType,
+                debouncedQuery,
+              ])}
+              projectId={project.id}
+              binding={binding}
+              issues={issues}
+              state={effectiveState}
+              hierarchy={!!hierarchy}
+              linkedItems={isDiscovery}
+              canExpand={canExpand}
+              selected={selected}
+              disabled={disabled || checking}
+              onSelect={selectIssue}
+              formatError={formatError}
+            />
             {hasNext && (
               <div ref={sentinelRef} className="pt-1 flex justify-center">
                 <Button

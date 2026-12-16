@@ -1,3 +1,7 @@
+import { azureCheckoutPath } from './git-providers/azure-devops-repo.js';
+import { parseGithubRepo } from './github-instance.js';
+import { parseGitlabRepo } from './gitlab-instance.js';
+
 // Shared shell-injection guards for repo identifiers and git refs.
 //
 // These values become git clone URLs and workspace directory paths (the v2
@@ -32,6 +36,29 @@ const CODECOMMIT_REPO_ARN_PATTERN =
 // second would then be treated as a warm checkout of the first.
 const repoCheckoutPath = (value) => {
   if (typeof value !== 'string') return null;
+  if (value.startsWith('azure-devops:')) {
+    try {
+      return azureCheckoutPath(value);
+    } catch {
+      return null;
+    }
+  }
+  if (value.startsWith('github:')) {
+    try {
+      const { instance, path } = parseGithubRepo(value);
+      return `github/${instance.replace(':', '_')}/${path}`;
+    } catch {
+      return null;
+    }
+  }
+  if (value.startsWith('gitlab:')) {
+    try {
+      const { instance, path } = parseGitlabRepo(value);
+      return `gitlab/${instance.replace(':', '_')}/${path}`;
+    } catch {
+      return null;
+    }
+  }
   const arn = CODECOMMIT_REPO_ARN_PATTERN.exec(value);
   return arn ? `codecommit/${arn[1]}/${arn[2]}/${arn[3]}/${arn[4]}` : value;
 };
@@ -88,10 +115,9 @@ const GIT_REF_PATTERN = /^[A-Za-z0-9._/-]+$/;
 // both the clone URL and the "/workspace/${url}" directory interpolation.
 const isSafeRepo = (v) =>
   typeof v === 'string' &&
-  v.length > 0 &&
-  v.length <= 200 &&
-  SHELL_SAFE_REPO_PATTERN.test(v) &&
-  !v.includes('..');
+  (v.startsWith('azure-devops:')
+    ? isValidRepoPath(v)
+    : v.length > 0 && v.length <= 200 && SHELL_SAFE_REPO_PATTERN.test(v) && !v.includes('..'));
 
 const isSafeRef = (v) =>
   typeof v === 'string' &&

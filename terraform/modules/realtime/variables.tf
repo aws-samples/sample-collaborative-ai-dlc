@@ -77,12 +77,6 @@ variable "websocket_stage_name" {
   type        = string
   default     = "ws"
 }
-variable "doc_token_enforce" {
-  description = "Enforce realtime scope tokens on the app-WS connect path (operational kill switch)"
-  type        = bool
-  default     = true
-}
-
 variable "iam_role_path" {
   description = "Path for the IAM roles this module creates"
   type        = string
@@ -93,4 +87,14 @@ variable "iam_permissions_boundary_arn" {
   description = "Permissions boundary for the IAM roles this module creates; empty sets none"
   type        = string
   default     = ""
+}
+
+variable "lambda_packages" {
+  description = "Zip of each WebSocket Lambda (ws-connection, ws-message, ws-authorizer), from modules/lambda-package in the root module"
+  type        = map(string)
+
+  validation {
+    condition     = toset(keys(var.lambda_packages)) == toset(["ws-connection", "ws-message", "ws-authorizer"])
+    error_message = "lambda_packages must have exactly the keys ws-connection, ws-message and ws-authorizer."
+  }
 }

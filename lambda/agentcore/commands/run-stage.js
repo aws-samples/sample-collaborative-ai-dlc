@@ -60,7 +60,10 @@ import {
   runEnsembleSessions,
 } from '../ensemble-runner.js';
 import { fetchCustomRules as defaultFetchCustomRules } from '../custom-rules.js';
-import { materializeAttachments } from '../attachments.js';
+import {
+  materializeAttachments as defaultMaterializeAttachments,
+  attachmentPromptManifest,
+} from '../attachments.js';
 import { toMcpServerMap, validateMcpServers } from '../../shared/mcp-validator.js';
 import {
   computeSurvivors,
@@ -93,9 +96,12 @@ import {
   commitAndPushAll as defaultCommitAndPushAll,
   checkSparseSelection as defaultCheckSparseSelection,
   SPARSE_REJECTIONS,
+  discardUnpushedCommits as defaultDiscardUnpushedCommits,
   freeDiskBytes,
   gitResultForCommitRefs as defaultGitResultForCommitRefs,
 } from '../git-engine.js';
+import { laneSyncEvent, syncLaneWithIntent as defaultSyncLaneWithIntent } from '../lane-sync.js';
+import { normalizePlatformLaneSyncPolicy } from '../../shared/lane-sync-policy.js';
 import {
   consumeCommitDescription,
   createEngineCommitMessages,
@@ -123,6 +129,7 @@ import { createCliOutputSink, stripTerminalControls } from '../output-normalizer
 import {
   buildExecutionPlan,
   stageInstanceId as planStageInstanceId,
+  UNIT_DAG_ARTIFACT,
   UNIT_FOR_EACH,
 } from '../../shared/v2-execution-plan.js';
 import { humanTaskMatchesOwner, isHumanTaskAnswerStatus } from '../../shared/v2-process-keys.js';
@@ -162,6 +169,12 @@ export const IMPLEMENTED_RUNTIME_HANDLERS = Object.freeze([
   'workspace.always-restored@v1',
   'agent.max-turns@v1',
 ]);
+
+// Where a refused sparse commit was saved, for the refusal summary.
+const sparsePreservation = (r) => {
+  if (r.preserved?.sha) return ` (saved to ${r.preserved.ref})`;
+  return r.preserved ? ` (not saved to ${r.preserved.ref}: ${r.preserved.error})` : '';
+};
 
 export const verifyReviewTargets = async ({
   targets = [],
@@ -301,6 +314,26 @@ const resolveStage = ({
   return { plan, stage };
 };
 
+// The shared references for the formats the upstream engine writes: its audit
+// taxonomy, worktree info schema, and state, memory and knowledge README
+// templates. Here the runtime owns that bookkeeping and the execution annex tells
+// the agent to ignore it (prompts/mcp-execution-annex.md), so rendering these
+// ~150 KB into every prompt only adds cache writes and contradicts the annex.
+// AI-DLC itself leaves the same files out of every knowledge roster
+// (`SHIPPED_FORMAT_DOCS` in its core/tools/aidlc-inline-context.ts).
+const RUNTIME_OWNED_FORMAT_DOCS = new Set([
+  'shared-audit-format',
+  'shared-knowledge-readme-template',
+  'shared-memory-template',
+  'shared-state-template',
+  'shared-worktree-info-schema',
+]);
+
+const isPromptKnowledgeFor = (agentRef) => (block) => {
+  if (RUNTIME_OWNED_FORMAT_DOCS.has(block.id ?? block.blockId)) return false;
+  return block.agentRef === agentRef || block.agentRef === 'shared';
+};
+
 // Concatenate the methodology knowledge bodies for an agent. Release mode does
 // NOT swallow a body failure: a missing or digest-mismatched KNOWLEDGE body is
 // tampered or absent methodology, and degrading it to '' would run the agent on
@@ -313,7 +346,7 @@ const loadMethodologyKnowledge = async ({
   methodologyRelease = null,
 }) => {
   const knowledgeBlocks = Object.values(library.knowledgeById ?? {}).filter(
-    (k) => k.agentRef === agentRef || k.agentRef === 'shared',
+    isPromptKnowledgeFor(agentRef),
   );
   const readBody = methodologyRelease
     ? (block) => loadBlockBody(block)
@@ -460,15 +493,133 @@ const renderReviewerReadScope = ({ unit, contracts }) => {
   ].join('\n');
 };
 
+// PURE — a unit lane's reviewer records findings owned by other units apart, so
+// they reach the human without failing a lane whose author may not act on them
+// (its unit scope forbids modifying other units). '' outside a unit lane.
+const renderCrossUnitFindings = ({ unit }) => {
+  if (!unit?.slug) return '';
+  const deps = Array.isArray(unit.dependsOn) && unit.dependsOn.length ? unit.dependsOn : null;
+  return [
+    '## Findings for other units',
+    '',
+    `The author of this stage may change only the unit **${unit.slug}**. Other units, including`,
+    `the ones it depends on${deps ? ` (${deps.join(', ')})` : ''}, and the shared contracts are read-only to it.`,
+    'Judge it on what it can change here:',
+    '',
+    `- Put in \`findings\` only what the author can fix within **${unit.slug}**, including`,
+    '  how the unit records, works around or depends on a gap elsewhere.',
+    '- Put a finding whose required action is a change to another unit or to a shared',
+    '  contract in `crossUnitFindings` instead, naming the owner (unit or contract) of each.',
+    '  These go to the human. They do not count towards your verdict and are not sent to',
+    '  the author.',
+    '- Decide READY or NOT-READY on `findings` alone. When every finding is for another',
+    '  unit, the verdict is READY.',
+  ].join('\n');
+};
+
+// The resolved plan is the authority for scope shortcuts, including a composed
+// grid and later skip overlays. A missing graph mapping is not a defect when
+// this run deliberately omits the stage that would produce it.
+const renderReviewerScope = ({
+  scope,
+  absentInputs,
+  skippedStageIds,
+  storiesSkipped,
+  unitsSkipped,
+}) => {
+  if (!skippedStageIds.length && !absentInputs.length && !unitsSkipped) return '';
+  return [
+    '## Selected scope and review applicability',
+    '',
+    ...(scope ? [`Selected scope: ${scope}`] : []),
+    `Stages not executed in this scope: ${skippedStageIds.join(', ') || 'none'}`,
+    `Input artifacts not produced in this scope: ${absentInputs.join(', ') || 'none'}`,
+    'These omissions are by design. Do not require artifacts produced only by skipped stages,',
+    'fabricate their content, or treat their absence as a Critical/Major defect.',
+    'You may record scope-only findings as INFO (scope), with no required repair.',
+    'Exclude scope-only findings from the READY / NOT-READY evaluation. Submit READY when',
+    'no applicable defects remain, even when informational scope findings are recorded.',
+    ...(storiesSkipped
+      ? [
+          '',
+          'Story-producing stages are skipped: requirement-to-story coverage from get_coverage',
+          'is not applicable. Requirements reported as uncovered solely because there are no',
+          'stories are informational scope findings, not evidence of missing implementation.',
+          'Story-to-unit mappings that depend on those absent stories are also not applicable.',
+        ]
+      : []),
+    ...(unitsSkipped
+      ? [
+          '',
+          'This scope omits unit planning; this stage runs once for the intent without a unit.',
+          'Story-to-unit coverage and unit-scoped traceability.json evidence edges are not',
+          'applicable. Absence of those mappings and edges, including a typed traceability',
+          'graph with no such edges, must not lower the verdict.',
+        ]
+      : []),
+    ...(storiesSkipped || unitsSkipped
+      ? [
+          '',
+          'Assess traceability using the in-scope requirement IDs cited in the plan and summary,',
+          'and verify those claims against the produced artifacts, code, and tests.',
+        ]
+      : []),
+    '',
+    'Expected in-scope inputs, required stage outputs, and actual correctness, security,',
+    'and requirement-implementation defects still count toward the verdict.',
+    'Only absence caused by skipped producers is exempt; a missing or incorrect implementation',
+    'of an in-scope requirement remains an actionable finding.',
+  ].join('\n');
+};
+
 // Everything the reviewer prompt says EXCEPT the persona/knowledge tail —
 // that tail is generic across persona roles and lives in
 // composePersonaPrompt (persona-dispatch.js). Split out from
 // buildReviewerPrompt so runReviewer can hand this, alone, to dispatchPersona
 // as `brief` — the blindness seam (persona-dispatch.js) — while
 // buildReviewerPrompt keeps rendering the exact same full prompt below.
-const buildReviewerBrief = ({ stage, unit = null, reviewerAgent, round }) => {
+const buildReviewerBrief = ({
+  stage,
+  plan = null,
+  library = null,
+  unit = null,
+  reviewerAgent,
+  round,
+}) => {
   const outputs = (stage.outputArtifacts ?? []).map((o) => o.artifact ?? o).filter(Boolean);
-  const inputs = (stage.inputArtifacts ?? []).map((i) => i.artifact ?? i).filter(Boolean);
+  const skipped = new Set([
+    ...(plan?.outOfScopeStageIds ?? []),
+    ...(plan?.skippedStages ?? []).map((s) => s.stageId),
+  ]);
+  const producedArtifacts = new Set(
+    (plan?.stages ?? []).flatMap((s) => (s.outputArtifacts ?? []).map((o) => o.artifact ?? o)),
+  );
+  // The planner allows optional/gated consumes before annotating expectedAbsent.
+  // Classify their known skipped producers for review; another selected producer
+  // keeps the input applicable.
+  const skippedArtifacts = new Set(
+    [...skipped].flatMap((id) => {
+      const producer = library?.stagesById?.[id];
+      return [...(producer?.produces ?? []), ...(producer?.optionalProduces ?? [])];
+    }),
+  );
+  const absent = (artifact) => skippedArtifacts.has(artifact) && !producedArtifacts.has(artifact);
+  const notProduced = (input) => input.expectedAbsent || absent(input.artifact ?? input);
+  const inputs = (stage.inputArtifacts ?? [])
+    .filter((i) => !notProduced(i))
+    .map((i) => i.artifact ?? i)
+    .filter(Boolean);
+  const absentInputs = (stage.inputArtifacts ?? [])
+    .filter(notProduced)
+    .map((i) => i.artifact ?? i)
+    .filter(Boolean);
+  const scope = renderReviewerScope({
+    scope: plan?.scope,
+    absentInputs,
+    skippedStageIds: [...skipped],
+    storiesSkipped: absent('stories'),
+    unitsSkipped: !unit?.slug && (stage.forEachDegraded || absent(UNIT_DAG_ARTIFACT)),
+  });
   // `review_artifact` (≥2.7.0) names the ONE canonical output under review. The
   // other produced artifacts stay listed as context — narrowing the verdict
   // target must not narrow what the reviewer may read to reach it.
@@ -483,13 +634,14 @@ const buildReviewerBrief = ({ stage, unit = null, reviewerAgent, round }) => {
     unit,
     contracts: contracts.length ? contracts : inputs,
   });
+  const crossUnitBlock = renderCrossUnitFindings({ unit });
   return [
     `# Clean-room review: ${stage.stageId}`,
     '',
     `You are ${reviewerAgent}, the independent reviewer for this stage.`,
     'Do not modify artifacts. Use only read tools to inspect the intent graph, inputs, and produced artifacts.',
     'When done, call submit_review exactly once with verdict READY or NOT-READY and concrete findings.',
-    'Number every finding, starting at 1, and give each one its required action, so the human',
+    'Number every finding, starting at 1, and give each actionable finding its required action, so the human',
     'can refer to findings by number when they ask for changes.',
     // Upstream §12a identity marker: the first finding line names the reviewer
     // verbatim so the audit trail records which reviewer ran. The runtime also
@@ -523,21 +675,31 @@ const buildReviewerBrief = ({ stage, unit = null, reviewerAgent, round }) => {
         ]
       : []),
     ...(readScope ? ['', readScope] : []),
+    ...(crossUnitBlock ? ['', crossUnitBlock] : []),
+    ...(scope ? ['', scope] : []),
   ].join('\n');
 };
 
 const buildReviewerPrompt = ({
   stage,
+  plan = null,
+  library = null,
   unit = null,
   reviewerAgent,
   reviewerPersona,
   knowledge,
   round,
+  // Forwarded like runReviewer's dispatchPersona call does, so this renders
+  // the exact prompt the reviewer runs with when a language is set (#784).
+  conversationLanguage = null,
+  attachments = [],
 }) =>
   composePersonaPrompt({
-    brief: buildReviewerBrief({ stage, unit, reviewerAgent, round }),
+    brief: buildReviewerBrief({ stage, plan, library, unit, reviewerAgent, round }),
     persona: reviewerPersona,
     knowledge,
+    conversationLanguage,
+    attachments,
     role: 'reviewer',
     stageId: stage.stageId,
     // The reviewer's MCP role carries neither checkpoint tool and no
@@ -594,6 +756,8 @@ const latestReviewerVerdict = async ({ store, executionId, stageInstanceId, revi
 // the generic dispatcher.
 const runReviewer = async ({
   stage,
+  plan,
+  library,
   unit = null,
   reviewerAgent,
   reviewerBlock,
@@ -626,8 +790,12 @@ const runReviewer = async ({
   // The reviewer agent's AGENT.maxTurns, or null. Passed only for a release
   // catalog, where upstream sets it (on the two reviewer agents).
   maxTurns = null,
+  // Conversation language from the intent META (#784); review findings follow
+  // it like every other persona's prose.
+  conversationLanguage = null,
+  attachments = [],
 }) => {
-  const brief = buildReviewerBrief({ stage, unit, reviewerAgent, round });
+  const brief = buildReviewerBrief({ stage, plan, library, unit, reviewerAgent, round });
   await store
     .appendEvent({
       executionId,
@@ -652,6 +820,8 @@ const runReviewer = async ({
     persona: reviewerPersona,
     knowledge,
     brief,
+    conversationLanguage,
+    attachments,
     cli,
     cliModels,
     tierModels,
@@ -1227,6 +1397,8 @@ const reviewerRepairMessage = ({ reviewerAgent, round, reviewerFindings }) =>
     'say plainly in the output what you did not change and why.',
   ].join('\n');
 
+const multiRepo = (results) => new Set(results.map((r) => r.repo)).size > 1;
+
 // The WP2 durability rule as data: the failure a git result must turn into when
 // new work is at risk, or null. Shared by the stage commit and the repair-turn
 // commits so a repair cannot finish the stage with unpushed work.
@@ -1249,10 +1421,19 @@ const workAtRiskFailure = (gitResult) => {
     )
     .join('; ');
   const uncommitted = atRiskRepos.some((r) => r.committed !== true);
+  // The remote's fuller rejection text, for a retry's agent (pushBranch).
+  const output = atRiskRepos
+    .filter((r) => r.output)
+    .map((r) => (multiRepo(atRiskRepos) ? `${r.repo}:\n${r.output}` : r.output))
+    .join('\n\n');
   // 'push_failed' keeps its v1 meaning (commit exists, push did not land);
   // 'git_commit_failed' is the new durability failure (work never became a
   // commit at all — the loss mode the engine exists to close).
-  return { code: uncommitted ? 'git_commit_failed' : 'push_failed', detail };
+  return {
+    code: uncommitted ? 'git_commit_failed' : 'push_failed',
+    detail,
+    ...(output ? { output } : {}),
+  };
 };
 
 // The post-agent sensor pass. Release mode splits the sensors into a write pass
@@ -1470,10 +1651,19 @@ const renderStructuredAnswers = (gate) => {
       .map((choice) => options[choice]?.label ?? options[choice])
       .filter((label) => typeof label === 'string' && label);
     const note = typeof entry?.freeText === 'string' ? entry.freeText.trim() : '';
-    if (!labels.length && !note) return;
+    const hasFiles = (gate.attachments ?? []).some(
+      (file) =>
+        file.questionIndex === index || (file.questionIndex == null && questions.length === 1),
+    );
+    if (!labels.length && !note && !hasFiles) return;
     const asked = question.text ?? question.question ?? `Question ${index + 1}`;
-    const chosen = labels.length ? labels.map((label) => `"${label}"`).join(', ') : '(no option)';
-    lines.push(`- ${asked}: ${chosen}${note ? `\n  They added: ${note}` : ''}`);
+    const chosen = labels.length
+      ? labels.map((label) => `"${label}"`).join(', ')
+      : hasFiles && !note
+        ? '(see attached files)'
+        : '(no option)';
+    const prefix = hasFiles ? `Question ${index + 1}. ` : '';
+    lines.push(`- ${prefix}${asked}: ${chosen}${note ? `\n  They added: ${note}` : ''}`);
   });
   if (!lines.length) return null;
   return lines.length === 1 && gate.answer.answers.length === 1
@@ -1572,6 +1762,50 @@ const renderSteering = (rows = []) => {
     `If prior work in the working tree contradicts it, correct those files as part of this stage ` +
     `(edit or rewrite them — do NOT run git; the engine owns commits).`
   );
+};
+
+// Tell a retried stage why its last attempt failed, and pass on the human's
+// guidance. Git's output is remote text, so template tokens are neutralized.
+const RETRY_OUTPUT_MAX = 4000;
+// `undone`: how many unpushed commits this attempt undid, so the agent is only
+// told the commits were undone when they were.
+const renderRetry = (retry, { undone = 0 } = {}) => {
+  if (!retry) return '';
+  const reason = `${retry.reason || 'failed'}${retry.detail ? ` \u2014 ${retry.detail}` : ''}`;
+  const output = retry.output
+    ? neutralizeTokens(String(retry.output).slice(-RETRY_OUTPUT_MAX))
+    : '';
+  const guidance = typeof retry.guidance === 'string' ? retry.guidance.trim() : '';
+  return [
+    '## RETRY after a failed attempt',
+    '',
+    `The previous attempt of this stage failed: ${neutralizeTokens(reason)}`,
+    ...(output ? ['', 'Output from that failure:', '```', output, '```'] : []),
+    ...(retry.discardUnpushed
+      ? [
+          '',
+          ...(undone > 0
+            ? [
+                `The remote rejected the previous attempt\u2019s push, so the engine has undone its ${undone}`,
+                'unpushed commit(s). Their changes are still in the working tree, uncommitted, and',
+                'are committed again when this stage finishes.',
+              ]
+            : ['The remote rejected the previous attempt\u2019s push.']),
+          'Remove or replace whatever the remote rejected (for example a secret or credential',
+          'flagged by push protection) in the working tree, or the push is rejected again.',
+        ]
+      : []),
+    ...(guidance
+      ? [
+          '',
+          'The human team\u2019s guidance for this retry, which overrides any conflicting',
+          `earlier instruction:\n${guidance}`,
+        ]
+      : []),
+    '',
+    'Fix the cause of the failure as part of this stage, then finish the stage as normal',
+    '(edit files only \u2014 do NOT run git; the engine owns commits).',
+  ].join('\n');
 };
 
 // Deliver pending steering at this injection point: CAS each row pending →
@@ -1810,6 +2044,9 @@ const runStageAttempt = async (
     // agent's `tier` to a concrete model per CLI. A tier row wins over the flat
     // cliModels default above; the flat default covers everything tier-less.
     tierModels = null,
+    // { tag, englishName, nativeName } pinned on META (#784), forwarded by the
+    // orchestrator from its consistent META read. null states no language.
+    conversationLanguage = null,
     // Custom MCP servers — carried as TWO SEPARATE tier maps (global + project),
     // each holding only `${VAR}` references (no secret values). The runtime
     // computes survivors (project overrides global by name), resolves each tier's
@@ -1819,7 +2056,11 @@ const runStageAttempt = async (
     // Both snapshotted onto the intent and forwarded by the orchestrator.
     mcpServersByTier = null,
     customRules = [],
+    // Lane sync policy (shared/lane-sync-policy.js), snapshotted on the intent
+    // META and forwarded by the orchestrator. Absent = none.
+    laneSyncPolicy = null,
     attachments = [],
+    approvalGuidance = [],
     workspaceDir,
     // Clone inputs, forwarded by the orchestrator so a stage can self-heal a wiped
     // source checkout (see ensureWorkspaceSource). Same values init-ws used; empty
@@ -1839,6 +2080,11 @@ const runStageAttempt = async (
     // human's answer to `resumeFrom` (a humanTaskId) instead of running fresh. The
     // session's persistent /mnt/workspace mount restores the checkout + CLI store.
     resumeFrom = null,
+    // A retry of this stage after it failed (the lane retry gate): { reason,
+    // detail, output, guidance, discardUnpushed }. The agent is told why the
+    // last attempt failed and given the human's guidance, if any; with
+    // discardUnpushed the commits the remote rejected are undone first.
+    retry = null,
     // Authenticated provider review selected in the AI-DLC UI. This is review
     // DATA, never instructions from a trusted actor: the orchestrator supplies
     // a delimited, scope-constrained message and asks this stage to revise its
@@ -1874,6 +2120,7 @@ const runStageAttempt = async (
     loadBlockScript = async () => '',
     loadConductor = async () => '',
     materializeStage,
+    materializeAttachments = defaultMaterializeAttachments,
     materializeMcpConfig = defaultMaterializeMcpConfig,
     materializeKiroAgent = defaultMaterializeKiroAgent,
     materializeOpenCodeConfig = defaultMaterializeOpenCodeConfig,
@@ -1910,6 +2157,11 @@ const runStageAttempt = async (
     commitAndPushAll = defaultCommitAndPushAll,
     // Reads leftovers of an earlier refused sparse commit (prompt hint only).
     checkSparseSelection = defaultCheckSparseSelection,
+    // Merge the intent branch into a unit lane before a stage (lane-sync.js).
+    // Injected for tests.
+    syncLaneWithIntent = defaultSyncLaneWithIntent,
+    // Undo a rejected push's commits before a retry. Injected for tests.
+    discardUnpushedCommits = defaultDiscardUnpushedCommits,
     // Project committed files into Neptune after all stage gates pass. The
     // adapter detects traceability capability from a valid produced artifact,
     // never from workflowVersion, and is deliberately best-effort.
@@ -1972,6 +2224,20 @@ const runStageAttempt = async (
   // every post-commit failure persists them so a clean retry can reconstruct the
   // complete file set instead of losing traceability because Git has no new diff.
   let retainedCodeCommitRefs = null;
+  // Commits a retry undid (retry.discardUnpushed); their refs are not carried.
+  let discardedCommitShas = new Set();
+  // Set once retainedCodeCommitRefs has been filtered against an undo: a
+  // failure then persists the filtered refs, writing null when none are left,
+  // so an undone commit's ref never survives into the next retry.
+  let carriedRefsFiltered = false;
+  const carryCommitRefs = (row) => {
+    const carried = Array.isArray(row?.pendingCodeCommitRefs)
+      ? row.pendingCodeCommitRefs.filter((ref) => !discardedCommitShas.has(ref?.sha))
+      : [];
+    retainedCodeCommitRefs = carried.length ? carried : null;
+    carriedRefsFiltered = discardedCommitShas.size > 0;
+    return carried;
+  };
 
   const emitLifecycleEvent = async ({
     type,
@@ -2003,7 +2269,12 @@ const runStageAttempt = async (
     await publish(livePayload);
   };
 
-  const fail = async (stageInstanceId, reason, detail, { clearPending = false } = {}) => {
+  const fail = async (
+    stageInstanceId,
+    reason,
+    detail,
+    { clearPending = false, output = null } = {},
+  ) => {
     // Every stage failure gets ONE structured operator line. Without it the only
     // trace of a FAILED run is a DynamoDB event row, so an operator reading logs
     // cannot correlate the failure code with the execution that produced it.
@@ -2022,7 +2293,7 @@ const runStageAttempt = async (
           state: 'FAILED',
           runtimeError: reason,
           completedAt: true,
-          ...(retainedCodeCommitRefs?.length
+          ...(retainedCodeCommitRefs?.length || carriedRefsFiltered
             ? { pendingCodeCommitRefs: retainedCodeCommitRefs }
             : {}),
           ...(clearPending ? { pendingHumanTaskId: null } : {}),
@@ -2054,7 +2325,8 @@ const runStageAttempt = async (
       state: 'FAILED',
       reason,
     });
-    return { ok: false, reason, detail };
+    // `output`: the fuller git output behind a push failure, for a retry.
+    return { ok: false, reason, detail, ...(output ? { output } : {}) };
   };
 
   // Disk preflight (2026-07 ENOSPC incident): the session mount is a fixed
@@ -2362,6 +2634,102 @@ const runStageAttempt = async (
         action: 'agent.workspace',
         payload: { state: 'RESTORED', repos: heal.repos },
       });
+    }
+  }
+
+  // A retry after a rejected push: undo the unpushed commits, keeping their
+  // changes in the working tree, so this attempt's commit replaces them and the
+  // rejected content leaves the history the push carries.
+  if (retry?.discardUnpushed && repos.length > 0 && branch) {
+    const discard = await discardUnpushedCommits({
+      repos,
+      workspaceDir,
+      branch,
+      gitProvider,
+      repoProviders,
+      projectId,
+      executionId,
+    }).catch((error) => ({
+      results: [{ repo: '*', discarded: false, reason: 'engine_crashed', detail: error?.message }],
+    }));
+    const failed = discard.results.filter((r) => r.discarded === false);
+    // Record what was undone before judging the repos that were not: a partial
+    // undo still rewrote those branches, so their refs must not be carried.
+    discardedCommitShas = new Set(
+      discard.results.filter((r) => r.discarded !== false).flatMap((r) => r.shas ?? []),
+    );
+    if (discardedCommitShas.size > 0) {
+      carryCommitRefs(await store.getStage(executionId, stageInstanceId).catch(() => null));
+    }
+    if (failed.length > 0) {
+      return fail(
+        stageInstanceId,
+        'discard_unpushed_failed',
+        failed
+          .map((r) => `${r.repo}: ${r.reason ?? 'failed'}${r.detail ? ` — ${r.detail}` : ''}`)
+          .join('; '),
+      );
+    }
+    if (discardedCommitShas.size > 0) {
+      await emitLifecycleEvent({
+        type: 'v2.git.unpushed_discarded',
+        summary: `Undid ${discardedCommitShas.size} unpushed commit(s) before the retry; their changes stay in the working tree`,
+        stageInstanceId,
+        action: 'agent.workspace',
+        payload: { state: 'UNPUSHED_DISCARDED' },
+      });
+    }
+  }
+
+  // 2b. Lane sync (laneSyncPolicy 'before-stage'): merge the intent branch's
+  // latest head into the unit branch before a fresh stage, so the lane sees
+  // units merged since it was cut and changes merged into the intent branch
+  // directly. A resumed conversation keeps the tree it saw when it parked.
+  if (
+    normalizePlatformLaneSyncPolicy(laneSyncPolicy) === 'before-stage' &&
+    unitSlug &&
+    !resumeFrom &&
+    repos.length > 0 &&
+    branch &&
+    baseBranch &&
+    branch !== baseBranch
+  ) {
+    const sync = await syncLaneWithIntent(
+      {
+        projectId,
+        executionId,
+        unitSlug,
+        repos,
+        unitBranch: branch,
+        intentBranch: baseBranch,
+        gitProvider,
+        repoProviders,
+        gitAuthor,
+        workspaceDir,
+      },
+      { store, env },
+    ).catch((error) => ({
+      synced: false,
+      results: [{ repo: '*', outcome: 'failed', reason: error?.message ?? String(error) }],
+    }));
+    const event = laneSyncEvent({ unitSlug, intentBranch: baseBranch, results: sync.results });
+    if (event) {
+      logger.info('lane sync', {
+        executionId,
+        stageInstanceId,
+        unitSlug,
+        type: event.type,
+        results: sync.results.map(({ repo, outcome, reason }) => ({ repo, outcome, reason })),
+      });
+      // Best-effort like the sync itself: a lost timeline row never blocks the stage.
+      await emitLifecycleEvent({
+        ...event,
+        stageInstanceId,
+        action: 'agent.workspace',
+        payload: { state: event.type === 'v2.lane.synced' ? 'SYNCED' : 'SYNC_SKIPPED' },
+      }).catch((error) =>
+        logger.warn('lane sync event failed', { executionId, unitSlug, error: error?.message }),
+      );
     }
   }
 
@@ -2741,10 +3109,7 @@ const runStageAttempt = async (
   // stage row + threaded to the MCP scope for read-time token pricing.
   const model = resolveStageModel({ cliModels, tierModels, agentBlock, cli, env });
   const priorStageRow = await store.getStage(executionId, stageInstanceId).catch(() => null);
-  const carriedCodeCommitRefs = Array.isArray(priorStageRow?.pendingCodeCommitRefs)
-    ? priorStageRow.pendingCodeCommitRefs
-    : [];
-  retainedCodeCommitRefs = carriedCodeCommitRefs.length ? carriedCodeCommitRefs : null;
+  const carriedCodeCommitRefs = carryCommitRefs(priorStageRow);
   if (priorStageRow?.aidlcRepoRef && aidlcRepoRef && priorStageRow.aidlcRepoRef !== aidlcRepoRef) {
     return fail(
       stageInstanceId,
@@ -3372,7 +3737,12 @@ const runStageAttempt = async (
     stageInstanceId,
     publish,
   });
-  const steeringMessage = renderSteering(consumedSteering);
+  const steeringMessage = [
+    renderSteering(consumedSteering),
+    renderRetry(retry, { undone: discardedCommitShas.size }),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   // 3. Build the invocation. A fresh run materializes the full workspace (prompt +
   // rules + knowledge); a resume only re-attaches the MCP config (the parked
@@ -3497,9 +3867,31 @@ const runStageAttempt = async (
     const mcpKwargs = await materializeCliMcp();
     // The resume message = the human's answer, plus any pending steering (a
     // course correction riding the answer, or revisions queued while parked).
+    const answerFileIds = new Set((resumeGate?.attachments ?? []).map((file) => file.attachmentId));
+    const answerFiles = answerFileIds.size
+      ? [
+          attachmentPromptManifest(
+            attachmentRefs.filter((file) => answerFileIds.has(file.id)),
+            {
+              heading: 'Files supplied with this answer',
+              description:
+                'The following files accompanied this answer. questionIndex is the zero-based position in the questions just answered; null means reference material for all those questions.',
+            },
+          ),
+          attachmentPromptManifest(
+            attachmentRefs.filter((file) => !answerFileIds.has(file.id)),
+            {
+              heading: 'Other available files',
+              description: 'These additional files are available for reference.',
+            },
+          ),
+        ]
+          .filter(Boolean)
+          .join('\n\n')
+      : '';
     invocation = driver.buildResumeInvocation({
       sessionId: cliSessionId,
-      answerMessage: [resumeAnswer, steeringMessage].filter(Boolean).join('\n\n'),
+      answerMessage: [resumeAnswer, answerFiles, steeringMessage].filter(Boolean).join('\n\n'),
       model,
       ...mcpKwargs,
     });
@@ -3575,14 +3967,29 @@ const runStageAttempt = async (
     // so agents do not have to ask the human what the run is about.
     const intentMeta = await store.getExecution(executionId).catch(() => null);
     let compiledContext = '';
+    // ok | truncated | unavailable, recorded with the prompt-size sample so an
+    // incomplete pack is visible outside the prompt. Null when no pack is built.
+    let contextPack = null;
     if (openEngineGraph) {
       let contextGraph;
       try {
         contextGraph = await openEngineGraph({ projectId, intentId, executionId, stageInstanceId });
         const pack = await compileContextPack({ graph: contextGraph, stage, unit });
         compiledContext = pack.markdown ?? '';
+        // An injected compiler may predate the status fields.
+        contextPack = { status: pack.status ?? 'ok', omitted: pack.omitted ?? 0 };
+        if (contextPack.status !== 'ok') {
+          logger.warn('compiled context incomplete', {
+            stageInstanceId,
+            status: contextPack.status,
+            omitted: contextPack.omitted,
+            bytesTruncated: pack.truncated === true,
+          });
+        }
       } catch (e) {
         compiledContext = `## Compiled graph context\n\n- Context compiler unavailable: ${e.message}`;
+        contextPack = { status: 'unavailable', omitted: 0 };
+        logger.warn('compiled context unavailable', e, { stageInstanceId });
       } finally {
         await closeEngineGraph(contextGraph);
       }
@@ -3619,6 +4026,8 @@ const runStageAttempt = async (
       intent: intentMeta
         ? { title: intentMeta.title, prompt: intentMeta.prompt, scope }
         : { scope },
+      // Conversation language (#784) from the dispatch; null renders nothing.
+      conversationLanguage,
       stageBody,
       agentPersona,
       knowledge,
@@ -3642,6 +4051,22 @@ const runStageAttempt = async (
       maxTurns: methodologyRelease ? (agentBlock?.maxTurns ?? null) : null,
     });
     prompt = materialized.prompt;
+    if (approvalGuidance.length) {
+      const entries = approvalGuidance.map((entry) =>
+        [
+          `### Approved stage: ${neutralizeTokens(entry.stageId)}`,
+          `Approved by ${neutralizeTokens(entry.approvedBy)} at ${neutralizeTokens(entry.answeredAt)}`,
+          entry.feedback ? `Feedback:\n${neutralizeTokens(entry.feedback)}` : '',
+          entry.filenames?.length
+            ? `Files supplied with this approval: ${neutralizeTokens(entry.filenames.join(', '))}`
+            : '',
+          entry.truncated ? '[Approval guidance truncated]' : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+      );
+      prompt += `\n\n## Reviewer guidance from approvals\n\n${entries.join('\n\n')}`;
+    }
     // Native ensemble sessions: the lead's own role in the topology, appended so
     // a stage without one keeps its prompt untouched.
     if (ensemble) {
@@ -3699,6 +4124,10 @@ const runStageAttempt = async (
         metrics: {
           promptBytes: Buffer.byteLength(prompt, 'utf8'),
           compiledContextBytes: Buffer.byteLength(compiledContext ?? '', 'utf8'),
+          ...(contextPack && {
+            contextPackStatus: contextPack.status,
+            contextItemsOmitted: contextPack.omitted,
+          }),
         },
         resolvedModel: model ?? null,
       })
@@ -3996,18 +4425,14 @@ const runStageAttempt = async (
   // through workAtRiskFailure; nothing of that repo reached the intent branch.
   // The engine pushed the refused state to a side ref so it survives a wiped
   // workspace; say where it is, or that it could not be saved.
-  const reportSparseRefusal = async (result, label) => {
-    const refused = (result.results ?? []).filter((r) => SPARSE_REJECTIONS.has(r.reason));
+  const reportSparseRefusal = async (commitResult, label) => {
+    const refused = (commitResult.results ?? []).filter((r) => SPARSE_REJECTIONS.has(r.reason));
     if (refused.length === 0) return;
-    const scope = label ? `${stageLabel} (${label})` : stageLabel;
-    const preservation = (r) => {
-      if (r.preserved?.sha) return ` (saved to ${r.preserved.ref})`;
-      return r.preserved ? ` (not saved to ${r.preserved.ref}: ${r.preserved.error})` : '';
-    };
+    const commitScope = label ? `${stageLabel} (${label})` : stageLabel;
     const detail = refused
-      .map((r) => `${r.repo}: ${r.detail ?? r.reason}${preservation(r)}`)
+      .map((r) => `${r.repo}: ${r.detail ?? r.reason}${sparsePreservation(r)}`)
       .join('; ');
-    const summary = `Engine refused to commit ${scope}: ${detail}. The changes are left uncommitted in the workspace; while it survives, a retry is told to restore them.`;
+    const summary = `Engine refused to commit ${commitScope}: ${detail}. The changes are left uncommitted in the workspace; while it survives, a retry is told to restore them.`;
     await store
       .appendEvent({
         executionId,
@@ -4034,10 +4459,10 @@ const runStageAttempt = async (
   // whether the stage's code predates its approval, so EVERY commit of the attempt
   // must publish it — a repair commit that stayed silent left the lineage check
   // judging the stage on its pre-approval commit.
-  const publishGitEvidence = async (result, { label = null } = {}) => {
-    if (!result || (!result.committed && result.ok)) return;
-    await reportSparseRefusal(result, label);
-    const failedRepos = (result.results ?? [])
+  const publishGitEvidence = async (commitResult, { label = null } = {}) => {
+    if (!commitResult || (!commitResult.committed && commitResult.ok)) return;
+    await reportSparseRefusal(commitResult, label);
+    const failedRepos = (commitResult.results ?? [])
       .filter((r) => r.pushed !== true && r.pushed !== 'empty' && r.pushed !== 'up_to_date')
       // Carry the git stderr into the event — the 2026-07 incident's ENOSPC
       // root cause was invisible because only the reason label was recorded.
@@ -4045,17 +4470,17 @@ const runStageAttempt = async (
         (r) =>
           `${r.repo} (${r.reason ?? 'unknown'}${r.detail ? `: ${String(r.detail).slice(0, 300)}` : ''})`,
       );
-    const scope = label ? `${stageLabel} (${label})` : stageLabel;
-    const gitSummary = result.ok
-      ? `Engine committed + pushed work for ${scope} (${(result.results ?? [])
+    const commitScope = label ? `${stageLabel} (${label})` : stageLabel;
+    const gitSummary = commitResult.ok
+      ? `Engine committed + pushed work for ${commitScope} (${(commitResult.results ?? [])
           .filter((r) => r.committed)
           .map((r) => `${r.repo}@${(r.sha ?? '').slice(0, 8)}`)
           .join(', ')})`
-      : `Engine push failed for ${scope}: ${failedRepos.join(', ')}`;
+      : `Engine push failed for ${commitScope}: ${failedRepos.join(', ')}`;
     await store
       .appendEvent({
         executionId,
-        type: result.ok ? 'v2.git.pushed' : 'v2.git.push_failed',
+        type: commitResult.ok ? 'v2.git.pushed' : 'v2.git.push_failed',
         stageInstanceId,
         unitSlug,
         sectionIndex,
@@ -4066,7 +4491,7 @@ const runStageAttempt = async (
     // Surface a push failure live (agent.note is the timeline-note action the
     // UI already routes) — the user must see git trouble at stage N, not after
     // the whole run has burned its tokens.
-    if (!result.ok) {
+    if (!commitResult.ok) {
       await publish({
         action: 'agent.note',
         noteType: 'v2.git.push_failed',
@@ -4252,6 +4677,8 @@ const runStageAttempt = async (
         cli,
         cliModels,
         tierModels,
+        conversationLanguage,
+        attachments: attachmentRefs,
         env,
         redirectEnv,
         workspaceDir,
@@ -4507,6 +4934,9 @@ const runStageAttempt = async (
     repoProviders,
     projectId,
     executionId,
+    // A park exit pushes after META is WAITING; the broker serves that push
+    // only to the attempt that owns the parked gate.
+    stageCallbackId,
     author: gitAuthor,
     refusedRefPrefix,
     // Commit message carries the unit dimension on lane runs (docs/v2-parallel.md
@@ -4764,7 +5194,9 @@ const runStageAttempt = async (
   // A parked stage (above) parks regardless — the human loop must not be
   // blocked by a push outage; the resume leg retries the push.
   const gitFailure = workAtRiskFailure(gitResult);
-  if (gitFailure) return fail(stageInstanceId, gitFailure.code, gitFailure.detail);
+  if (gitFailure) {
+    return fail(stageInstanceId, gitFailure.code, gitFailure.detail, { output: gitFailure.output });
+  }
   if (releaseBodyFailure) {
     return fail(
       stageInstanceId,
@@ -4962,7 +5394,9 @@ const runStageAttempt = async (
     });
     if (ladder.parked) return parkStage(ladder.parked);
     if (repairGitFailure) {
-      return fail(stageInstanceId, repairGitFailure.code, repairGitFailure.detail);
+      return fail(stageInstanceId, repairGitFailure.code, repairGitFailure.detail, {
+        output: repairGitFailure.output,
+      });
     }
     if (ladder.failure) {
       return fail(stageInstanceId, ladder.failure.code, ladder.failure.detail);
@@ -5058,6 +5492,8 @@ const runStageAttempt = async (
     for (let round = 1; round <= maxIterations; round += 1) {
       verdict = await runReviewer({
         stage,
+        plan,
+        library,
         unit,
         reviewerAgent,
         reviewerBlock,
@@ -5065,6 +5501,8 @@ const runStageAttempt = async (
         reviewerPersona,
         knowledge: reviewerMethodology,
         round,
+        conversationLanguage,
+        attachments: attachmentRefs,
         cli,
         cliModels,
         tierModels,
@@ -5168,7 +5606,9 @@ const runStageAttempt = async (
       if (repairParked) return parkStage(repairParked);
     }
     if (repairGitFailure) {
-      return fail(stageInstanceId, repairGitFailure.code, repairGitFailure.detail);
+      return fail(stageInstanceId, repairGitFailure.code, repairGitFailure.detail, {
+        output: repairGitFailure.output,
+      });
     }
     const ready = verdict?.result === 'PASS' || verdict?.detail?.verdict === 'READY';
     const notReady = verdict?.result === 'FAIL' || verdict?.detail?.verdict === 'NOT-READY';
@@ -5564,10 +6004,12 @@ const runStageImplementation = async (payload, deps) => {
 
 // Exposed for unit tests (pure helpers; the runStage flow is integration-tested).
 export const __test = {
+  renderRetry,
   postAgentSensorPass,
   mergeLearningRules,
   composeKnowledge,
   renderTeamKnowledge,
+  RUNTIME_OWNED_FORMAT_DOCS,
   formatResumeAnswer,
   stripTerminalControls,
   createCliOutputSink,

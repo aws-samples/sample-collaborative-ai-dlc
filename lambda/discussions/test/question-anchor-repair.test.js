@@ -18,6 +18,7 @@ const LOCKS_TABLE = 'discussion-locks-question-anchor-repair';
 const MEMBER = 'member-user';
 const QUESTIONS = JSON.stringify([
   { text: 'Does this look correct?', type: 'single', options: [{ label: 'Looks correct' }] },
+  { text: 'Which region?', type: 'single', options: [{ label: 'Europe' }] },
 ]);
 
 let handler;
@@ -115,12 +116,12 @@ const openGate = (executionId, humanTaskId, kind = 'question') =>
     ...(kind === 'question' ? { questions: QUESTIONS } : { prompt: 'Approve?' }),
   });
 
-const discuss = (entityId, onIntent = intentId) =>
+const discuss = (entityId, questionIndex = 0) =>
   handler({
     httpMethod: 'POST',
     resource: '/api/projects/{projectId}/intents/{intentId}/discussions',
-    pathParameters: { projectId: 'proj-1', intentId: onIntent },
-    body: JSON.stringify({ entityType: 'question', entityId }),
+    pathParameters: { projectId: 'proj-1', intentId },
+    body: JSON.stringify({ entityType: 'question', entityId, questionIndex }),
     requestContext: { authorizer: { claims: { sub: MEMBER, email: `${MEMBER}@example.com` } } },
   });
 
@@ -293,6 +294,31 @@ describe('Discuss rebuilds a missing Question vertex from its gate', () => {
       expect((await questionsOf(intentId)).filter((q) => q.id === gateId)).toHaveLength(1);
       expect(await containsEdges(gateId)).toBe(1);
     }
+  });
+
+  it('opens two questions concurrently on a missing mirror and reopens each original thread', async () => {
+    await openGate(intentId, 'chk-siblings');
+    const openBoth = () => Promise.all([discuss('chk-siblings', 0), discuss('chk-siblings', 1)]);
+    const responses = await openBoth();
+    expect(responses.map((r) => r.statusCode)).toEqual([200, 200]);
+    const threads = responses.map((r) => JSON.parse(r.body));
+    expect(threads).toMatchObject([
+      { questionIndex: 0, entityTitle: 'Does this look correct?' },
+      { questionIndex: 1, entityTitle: 'Which region?' },
+    ]);
+    expect(threads[0].id).not.toBe(threads[1].id);
+    expect((await openBoth()).map((r) => JSON.parse(r.body).id)).toEqual(threads.map((t) => t.id));
+    expect(await containsEdges('chk-siblings')).toBe(1);
+    expect(
+      await g
+        .V()
+        .has('Intent', 'id', intentId)
+        .out('CONTAINS')
+        .hasLabel('Question')
+        .in_('DISCUSSES')
+        .values('id')
+        .toList(),
+    ).toEqual(expect.arrayContaining(threads.map((t) => t.id)));
   });
 
   // guards: contract S6

@@ -39,7 +39,7 @@ variable "application_url" {
 }
 
 variable "pr_title_tracker_key" {
-  description = "Prefix intent pull request titles with the intent's Jira issue key"
+  description = "Add the intent's Jira issue key to intent pull request titles (at the end of a Conventional Commits title, otherwise at the start)"
   type        = bool
   default     = false
 }
@@ -230,6 +230,24 @@ variable "github_redirect_uri" {
   default     = ""
 }
 
+variable "github_instance_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
+  type        = map(string)
+  default     = {}
+}
+
+variable "github_instance_app_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager GitHub App secret ARNs (app_id and private_key)."
+  type        = map(string)
+  default     = {}
+}
+
+variable "gitlab_instance_secrets" {
+  description = "Self-managed GitLab HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
+  type        = map(string)
+  default     = {}
+}
+
 variable "gitlab_oauth_secret_name" {
   description = "Secrets Manager secret name for GitLab OAuth credentials"
   type        = string
@@ -341,6 +359,31 @@ variable "discussion_locks_table_name" {
 
 variable "discussion_locks_table_arn" {
   description = "DynamoDB table ARN for discussion locks"
+  type        = string
+}
+
+variable "notification_store_table_name" {
+  description = "DynamoDB table name of the notification store: the notification-ingest Lambda writes the records, the notifications Lambda serves each person their own, and the users Lambda deletes those of a removed member"
+  type        = string
+}
+
+variable "notification_store_table_arn" {
+  description = "DynamoDB table ARN of the notification store"
+  type        = string
+}
+
+variable "notification_store_stream_arn" {
+  description = "ARN of the stream of the notification store table: the notification-delivery Lambda reads every new record from it"
+  type        = string
+}
+
+variable "notification_settings_table_name" {
+  description = "DynamoDB table name of the notification settings: the notification-settings Lambda serves them, the notification-ingest Lambda reads the retention period and who switched a type off, the notification-delivery Lambda reads the channels of a recipient, and the two user deletion paths remove the settings of a deleted person"
+  type        = string
+}
+
+variable "notification_settings_table_arn" {
+  description = "DynamoDB table ARN of the notification settings"
   type        = string
 }
 
@@ -474,13 +517,13 @@ variable "gateway_grant_key_arn" {
 }
 
 variable "notification_events_enabled" {
-  description = "Create an EventBridge bus and publish notification events to it"
+  description = "Publish notification events to the event bus of the platform"
   type        = bool
   default     = false
 }
 
 variable "notification_event_bus_name" {
-  description = "Name of the notification event bus. Empty uses <project>-<environment>-events"
+  description = "Name of the event bus of the platform. Empty uses <project>-<environment>-events"
   type        = string
   default     = ""
 }
@@ -521,6 +564,24 @@ variable "gateway_grant_retirement_table_arn" {
 
 variable "sso_token_lambda_arn" {
   description = "SSO sign-in trigger that records federated claims; the backfill runs after it is deployed. Empty without SSO."
+  type        = string
+  default     = ""
+}
+
+variable "azure_devops_oauth_secret_name" {
+  description = "Secrets Manager secret name for Azure Repos OAuth credentials"
+  type        = string
+  default     = ""
+}
+
+variable "azure_devops_oauth_secret_arn" {
+  description = "Secrets Manager secret ARN for Azure Repos OAuth credentials"
+  type        = string
+  default     = ""
+}
+
+variable "azure_devops_redirect_uri" {
+  description = "OAuth redirect URI for Azure Repos callback"
   type        = string
   default     = ""
 }

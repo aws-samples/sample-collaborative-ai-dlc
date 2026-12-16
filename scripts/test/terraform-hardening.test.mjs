@@ -1,12 +1,63 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import {
+  MESSAGE_GUARD_PENDING_SECONDS,
+  NOTIFICATION_REDACTION_REPEAT_SECONDS,
+  PENDING_NOTIFICATION_ATTRIBUTE,
+  PENDING_NOTIFICATION_DUE_ATTRIBUTE,
+  PENDING_NOTIFICATIONS_INDEX,
+} from '../../lambda/discussions/constants.js';
+import { GATE_PENDING_DETAIL_TYPE } from '../../lambda/shared/gate-pending-notice.js';
+import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
+import {
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
+} from '../../lambda/shared/notification-publisher.js';
+import {
+  NOTIFICATION_CREATED_AT_INDEX,
+  NOTIFICATION_PARTITION_KEY,
+  NOTIFICATION_SORT_KEY,
+  NOTIFICATION_TTL_ATTRIBUTE,
+  NOTIFICATION_UNREAD_ATTRIBUTE,
+  NOTIFICATION_UNREAD_INDEX,
+} from '../../lambda/shared/notification-store-record.js';
+import {
+  NOTIFICATION_SETTINGS_PARTITION_KEY,
+  NOTIFICATION_SETTINGS_SORT_KEY,
+} from '../../lambda/shared/notification-settings.js';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const read = (path) => readFileSync(join(root, path), 'utf8');
 const count = (text, pattern) => text.match(pattern)?.length ?? 0;
+
+test('application SDK IDs opt out of Powertools rewriting in every Lambda environment', () => {
+  let checked = 0;
+  for (const path of readdirSync(join(root, 'terraform/modules'), { recursive: true })) {
+    if (!path.endsWith('.tf')) continue;
+    const source = read(`terraform/modules/${path}`);
+    // Includes inline Lambda maps and the shared users/intents/cognito maps.
+    for (const [, environment] of source.matchAll(
+      /(?:environment_variables|\w+_environment)\s*=\s*(?:merge\()?\{([\s\S]*?)^\s*\}/gm,
+    )) {
+      if (!environment.includes('AWS_SDK_UA_APP_ID')) continue;
+      checked += 1;
+      assert.match(
+        environment,
+        /POWERTOOLS_SDK_UA_APP_ID_DISABLED\s*=\s*"true"/,
+        `${path} must preserve its application ID at Powertools import time`,
+      );
+    }
+  }
+  assert.ok(checked >= 40, `Expected the platform's Lambda environments, found ${checked}`);
+  assert.ok(
+    !read('terraform/main.tf').includes('/PTEnv/'),
+    'The old marker workaround must be removed',
+  );
+});
 
 test('version selection is enabled by default and explicit deployment overrides remain authoritative', () => {
   for (const path of ['terraform/variables.tf', 'terraform/modules/api/lambda/variables.tf']) {
@@ -81,10 +132,10 @@ const kmsAuthorizedRoles = (text) =>
 
 test('all DynamoDB tables support CMK encryption and durable tables are recoverable', () => {
   const applicationTables = read('terraform/modules/data/dynamodb/main.tf');
-  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 12);
-  assert.equal(count(applicationTables, /server_side_encryption \{/g), 12);
-  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 10);
-  assert.equal(count(applicationTables, /point_in_time_recovery/g), 10);
+  assert.equal(count(applicationTables, /resource "aws_dynamodb_table"/g), 14);
+  assert.equal(count(applicationTables, /server_side_encryption \{/g), 14);
+  assert.equal(count(applicationTables, /deletion_protection_enabled/g), 12);
+  assert.equal(count(applicationTables, /point_in_time_recovery/g), 12);
 
   const integrationTables = read('terraform/modules/git/main.tf');
   assert.equal(count(integrationTables, /resource "aws_dynamodb_table"/g), 4);
@@ -96,6 +147,212 @@ test('all DynamoDB tables support CMK encryption and durable tables are recovera
   assert.match(
     agentcore,
     /resource "aws_dynamodb_table" "v2_executions"[\s\S]*?deletion_protection_enabled = var\.deletion_protection[\s\S]*?server_side_encryption \{[\s\S]*?point_in_time_recovery/,
+  );
+});
+
+test('the notification store table has the key, indexes, time to live and stream the store uses', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'notification_store');
+  assert.ok(table, 'missing the notification store table');
+
+  // Arguments of the table itself are indented by two spaces, those of its
+  // blocks by four.
+  const argument = (name) => table.body.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+  const blocks = (type) =>
+    [...table.body.matchAll(new RegExp(`^  ${type} \\{([^}]*)\\}`, 'gm'))].map(([, body]) =>
+      Object.fromEntries(
+        [...body.matchAll(/^\s*(\w+)\s*=\s*(.+)$/gm)].map(([, name, value]) => [name, value]),
+      ),
+    );
+
+  assert.equal(argument('hash_key'), `"${NOTIFICATION_PARTITION_KEY}"`);
+  assert.equal(argument('range_key'), `"${NOTIFICATION_SORT_KEY}"`);
+  assert.deepEqual(blocks('local_secondary_index'), [
+    {
+      name: `"${NOTIFICATION_CREATED_AT_INDEX}"`,
+      range_key: '"createdAt"',
+      projection_type: '"ALL"',
+    },
+    {
+      name: `"${NOTIFICATION_UNREAD_INDEX}"`,
+      range_key: `"${NOTIFICATION_UNREAD_ATTRIBUTE}"`,
+      projection_type: '"INCLUDE"',
+      non_key_attributes: '["expiresAt"]',
+    },
+  ]);
+  assert.deepEqual(blocks('ttl'), [
+    { attribute_name: `"${NOTIFICATION_TTL_ATTRIBUTE}"`, enabled: 'true' },
+  ]);
+  // The delivery of new notifications reads the new content of a record.
+  assert.equal(argument('stream_enabled'), 'true');
+  assert.equal(argument('stream_view_type'), '"NEW_IMAGE"');
+});
+
+test('the notification settings table has the key the settings library uses, and keeps its items', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'notification_settings');
+  assert.ok(table, 'missing the notification settings table');
+
+  const argument = (name) => table.body.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+  assert.equal(argument('hash_key'), `"${NOTIFICATION_SETTINGS_PARTITION_KEY}"`);
+  assert.equal(argument('range_key'), `"${NOTIFICATION_SETTINGS_SORT_KEY}"`);
+  assert.equal(argument('deletion_protection_enabled'), 'var.deletion_protection');
+  // Only OAuth attempts carry this attribute. Permanent settings have no TTL.
+  assert.match(table.body, /ttl \{\s*attribute_name\s*=\s*"expiresAt"\s*enabled\s*=\s*true\s*\}/);
+});
+
+test('the discussion locks table has the index the notification recovery pass queries', () => {
+  const table = resourceBlocks(
+    read('terraform/modules/data/dynamodb/main.tf'),
+    'aws_dynamodb_table',
+  ).find(({ name }) => name === 'discussion_locks');
+  assert.ok(table, 'missing the discussion locks table');
+
+  const attributes = Object.fromEntries(
+    [
+      ...table.body.matchAll(
+        /^  attribute \{\s*name\s*=\s*"([^"]+)"\s*type\s*=\s*"([^"]+)"\s*\}/gm,
+      ),
+    ].map(([, name, type]) => [name, type]),
+  );
+  assert.deepEqual(attributes, {
+    lockId: 'S',
+    [PENDING_NOTIFICATION_ATTRIBUTE]: 'S',
+    [PENDING_NOTIFICATION_DUE_ATTRIBUTE]: 'N',
+  });
+
+  const indexes = resourceBlocks(
+    table.body.replaceAll('  global_secondary_index {', 'resource "index" "gsi" {'),
+    'index',
+  );
+  assert.equal(indexes.length, 1);
+  const [{ body: index }] = indexes;
+  assert.match(index, new RegExp(`^\\s*name\\s*=\\s*"${PENDING_NOTIFICATIONS_INDEX}"$`, 'm'));
+  // The recovery pass reads the whole marker from the index.
+  assert.match(index, /^\s*projection_type\s*=\s*"ALL"$/m);
+  assert.deepEqual(
+    [
+      ...index.matchAll(
+        /key_schema \{\s*attribute_name\s*=\s*"([^"]+)"\s*key_type\s*=\s*"([^"]+)"\s*\}/g,
+      ),
+    ].map(([, name, type]) => [name, type]),
+    [
+      [PENDING_NOTIFICATION_ATTRIBUTE, 'HASH'],
+      [PENDING_NOTIFICATION_DUE_ATTRIBUTE, 'RANGE'],
+    ],
+  );
+  // A marker has no expiry: the time to live stays on the attribute only the
+  // other record kinds carry.
+  assert.match(
+    table.body,
+    /^  ttl \{\s*attribute_name\s*=\s*"expiresAt"\s*enabled\s*=\s*true\s*\}/m,
+  );
+});
+
+test('the rule of the notification writer matches the event the publisher sends, within the time a redaction waits', () => {
+  const ingest = read('terraform/modules/api/lambda/notification-ingest.tf');
+  const local = (name) => ingest.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+
+  assert.equal(local('notification_request_source'), `"${NOTIFICATION_REQUEST_SOURCE}"`);
+  assert.equal(local('notification_request_detail_type'), `"${NOTIFICATION_REQUEST_DETAIL_TYPE}"`);
+
+  // An integration puts its rules on the source of the outbound notification
+  // events. That source is never the one of the requests: not by default, and
+  // not by the choice of a deployment.
+  const variables = read('terraform/variables.tf');
+  const source = variables.slice(variables.indexOf('variable "notification_event_source" {'));
+  const outbound = source.slice(0, source.indexOf('\n}\n'));
+  assert.notEqual(outbound.match(/^  default\s*=\s*"([^"]+)"$/m)?.[1], NOTIFICATION_REQUEST_SOURCE);
+  assert.ok(
+    outbound.includes(`var.notification_event_source != "${NOTIFICATION_REQUEST_SOURCE}"`),
+    'a deployment must not be able to give the outbound events the source of the requests',
+  );
+
+  // Three times that depend on each other. The bus and the function try a
+  // request for no longer than the writer stores it with its excerpt, so no
+  // request loses its text on the way. And the discussions function repeats
+  // the requests of a redaction later than that, so a request the writer
+  // stores with its excerpt is corrected afterwards. The room in between is
+  // for a request that is published after the redaction began, by a run that
+  // read the message before: a run of that function ends within the pending
+  // window of its message guard.
+  const seconds = [
+    'notification_ingest_delivery_seconds',
+    'notification_ingest_retry_seconds',
+    'notification_ingest_timeout_seconds',
+  ].map((name) => Number(local(name)));
+  assert.ok(seconds.every((value) => Number.isInteger(value) && value > 0));
+  assert.ok(seconds.reduce((sum, value) => sum + value) <= NOTIFICATION_MESSAGE_FRESH_SECONDS);
+  assert.ok(
+    NOTIFICATION_MESSAGE_FRESH_SECONDS + MESSAGE_GUARD_PENDING_SECONDS <=
+      NOTIFICATION_REDACTION_REPEAT_SECONDS,
+  );
+});
+
+test('the rule of the gate notices matches the event the orchestrator sends and hands it to the intents function', () => {
+  const gates = read('terraform/modules/api/lambda/gate-notifications.tf');
+  const main = read('terraform/modules/api/lambda/main.tf');
+  const block = (source, header) => {
+    const start = source.indexOf(header);
+    assert.notEqual(start, -1, `${header} is missing`);
+    return source.slice(start, source.indexOf('\n}\n', start));
+  };
+
+  // The notice has the source of the notification requests and a detail type
+  // of its own: the rule of the writer and a rule of an integration on the
+  // outbound `gate.pending` event never get it.
+  assert.equal(
+    gates.match(/^  gate_pending_detail_type\s*=\s*(.+)$/m)?.[1],
+    `"${GATE_PENDING_DETAIL_TYPE}"`,
+  );
+  assert.notEqual(GATE_PENDING_DETAIL_TYPE, NOTIFICATION_REQUEST_DETAIL_TYPE);
+  assert.notEqual(GATE_PENDING_DETAIL_TYPE, 'gate.pending');
+  const rule = block(gates, 'resource "aws_cloudwatch_event_rule" "gate_notifications" {');
+  assert.match(rule, /event_bus_name\s*=\s*aws_cloudwatch_event_bus\.notifications\.name/);
+  assert.match(rule, /source\s*=\s*\[local\.notification_request_source\]/);
+  assert.match(rule, /"detail-type"\s*=\s*\[local\.gate_pending_detail_type\]/);
+
+  // The intents function owns the rule of who may act on a gate. A notice the
+  // bus cannot hand over ends in the dead-letter queue of that function, whose
+  // policy lets the bus send from this rule.
+  const target = block(gates, 'resource "aws_cloudwatch_event_target" "gate_notifications" {');
+  assert.match(target, /arn\s*=\s*module\.intents_lambda\.lambda_function_arn/);
+  assert.match(target, /arn\s*=\s*aws_sqs_queue\.intents_attachment_events_dlq\.arn/);
+  const permission = block(gates, 'resource "aws_lambda_permission" "gate_notifications" {');
+  assert.match(permission, /function_name\s*=\s*module\.intents_lambda\.lambda_function_name/);
+  assert.match(permission, /source_arn\s*=\s*aws_cloudwatch_event_rule\.gate_notifications\.arn/);
+  assert.match(
+    block(main, 'resource "aws_sqs_queue_policy" "intents_attachment_events_dlq" {'),
+    /aws_cloudwatch_event_rule\.gate_notifications\.arn/,
+  );
+
+  // The orchestrator publishes the notice and the intents function the
+  // notification requests: each is told the bus and may put events on it, and
+  // the orchestrator still reads no membership.
+  const publishers = gates.match(/\bgate_notification_publishers\s*=\s*\{[^}]*\}/)?.[0];
+  assert.deepEqual(
+    [...publishers.matchAll(/aws_iam_role\.([^.]+)\.id/g)].map(([, role]) => role),
+    ['v2_orchestrator', 'intents'],
+  );
+  assert.match(
+    block(gates, 'resource "aws_iam_role_policy" "gate_notifications" {'),
+    /Action\s*=\s*\["events:PutEvents"\]\s*Resource\s*=\s*aws_cloudwatch_event_bus\.notifications\.arn/,
+  );
+  const busName = /NOTIFICATION_REQUEST_BUS\s*=\s*aws_cloudwatch_event_bus\.notifications\.name/;
+  assert.match(block(main, 'module "v2_orchestrator_lambda" {'), busName);
+  assert.match(block(main, '  intents_environment = merge({'), busName);
+  const membership = read('terraform/modules/api/lambda/membership.tf');
+  assert.doesNotMatch(
+    membership.match(/\bmembership_readers\s*=\s*\{[^}]*\}/)[0],
+    /v2_orchestrator/,
+  );
+  assert.doesNotMatch(
+    block(main, 'module "v2_orchestrator_lambda" {'),
+    /ACCESS_TABLE|SSO_ROLE_CONFIG/,
   );
 });
 
@@ -131,6 +388,77 @@ test('new Neptune clusters are encrypted without replacing an existing cluster',
     moduleBlock(read('terraform/main.tf'), 'neptune'),
     /kms_key_arn\s+= var\.kms_key_arn/,
   );
+});
+
+test('the Neptune instance class is configurable without changing existing instances', () => {
+  const variables = read('terraform/variables.tf');
+  assert.match(
+    variables,
+    /variable "neptune_instance_class" \{[\s\S]*?default\s+= "db\.t3\.medium"\s+validation \{/,
+  );
+  assert.match(variables, /variable "neptune_apply_immediately" \{[\s\S]*?default\s+= false\s*\}/);
+  const neptune = moduleBlock(read('terraform/main.tf'), 'neptune');
+  assert.match(neptune, /instance_class\s+= var\.neptune_instance_class/);
+  assert.match(neptune, /apply_immediately\s+= var\.neptune_apply_immediately/);
+});
+
+test('the OS package epoch reaches every image build and refreshes only the last layer', () => {
+  for (const path of [
+    'terraform/variables.tf',
+    'terraform/modules/compute/agentcore/variables.tf',
+    'terraform/modules/realtime/yjs-server/variables.tf',
+  ]) {
+    const variable = read(path).match(/variable "os_packages_epoch" \{[\s\S]*?\n\}/)?.[0];
+    assert.ok(variable, `${path} must declare os_packages_epoch`);
+    assert.match(variable, /default\s+= ""\s+nullable\s+= false/);
+    assert.ok(variable.includes('regex("^[A-Za-z0-9._:-]{0,64}$", var.os_packages_epoch)'), path);
+  }
+  const main = read('terraform/main.tf');
+  for (const name of ['agentcore', 'yjs_server']) {
+    assert.match(moduleBlock(main, name), /os_packages_epoch\s+= var\.os_packages_epoch/);
+  }
+  assert.match(
+    read('terraform/outputs.tf'),
+    /output "os_packages_epoch" \{[^}]*value\s+= var\.os_packages_epoch/,
+  );
+  assert.match(
+    read('terraform/outputs.tf'),
+    /output "prebuilt_images" \{[^}]*var\.agentcore_image_tag == null[^}]*var\.yjs_image_tag == null/,
+  );
+  // The module tests override the builds, so only this guards their inputs.
+  for (const [path, name, prefix] of [
+    ['terraform/modules/compute/agentcore/main.tf', 'agentcore_docker_build', 'agentcore'],
+    ['terraform/modules/compute/agentcore/main.tf', 'agentcore_docker_build_amd64', 'agentcore'],
+    ['terraform/modules/realtime/yjs-server/main.tf', 'yjs_docker_build', 'yjs'],
+  ]) {
+    const block = moduleBlock(read(path), name);
+    assert.match(block, new RegExp(`build_args\\s+= local\\.${prefix}_build_args\\n`), name);
+    assert.match(block, new RegExp(`dir_sha = local\\.${prefix}_build_sha\\n`), name);
+  }
+  for (const [path, upgrade] of [
+    ['lambda/agentcore/Dockerfile', 'apt-get upgrade'],
+    ['lambda/yjs-server/Dockerfile', 'apk upgrade'],
+  ]) {
+    const dockerfile = read(path);
+    const runs = dockerfile.split(/^RUN /m).slice(1);
+    const refresh = runs.at(-1);
+    // Last RUN, so a new epoch leaves the tool and dependency layers cached.
+    assert.ok(refresh.includes('${OS_PACKAGES_EPOCH}') && refresh.includes(upgrade), path);
+    // Without an epoch (CI, pre-built images) the layer must not change anything.
+    assert.ok(
+      refresh.startsWith('if [ -n "${OS_PACKAGES_EPOCH}" ]; then'),
+      `${path} must skip the refresh without an epoch`,
+    );
+    assert.ok(
+      dockerfile.search(/^ARG OS_PACKAGES_EPOCH=""$/m) < dockerfile.lastIndexOf('\nRUN '),
+      path,
+    );
+    assert.ok(
+      dockerfile.lastIndexOf('\nRUN ') < dockerfile.search(/^USER /m),
+      `${path} must refresh as root`,
+    );
+    assert.match(dockerfile, /^LABEL aidlc\.os-packages-epoch="\$\{OS_PACKAGES_EPOCH\}"$/m);
+  }
 });
 
 test('root KMS configuration accepts existing keys without owning their lifecycle', () => {
@@ -174,6 +502,10 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
 
   for (const path of [
     'terraform/modules/api/lambda/main.tf',
+    'terraform/modules/api/lambda/notifications.tf',
+    'terraform/modules/api/lambda/notification-settings.tf',
+    'terraform/modules/api/lambda/notification-ingest.tf',
+    'terraform/modules/api/lambda/notification-delivery.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',
@@ -222,10 +554,46 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
     /enable_public_egress\s+= contains\(\["public-egress", "all"\], var\.lambda_vpc_scope\)/,
   );
 
+  // The deployment summary prints the NAT addresses for every scope: with
+  // "required", source-control, trackers and the AgentCore runtime use them.
   const deploy = read('scripts/deploy-terraform.sh');
+  assert.match(deploy, /nat_ips="\$\(tf_output_value nat_egress_public_ips json /);
+  assert.doesNotMatch(deploy, /"\$lambda_vpc_scope" == "public-egress"/);
+});
+
+test('every Lambda module log group expires its events', () => {
+  const paths = readdirSync(join(root, 'terraform/modules'), { recursive: true })
+    .filter((path) => path.endsWith('.tf'))
+    .map((path) => `terraform/modules/${path}`);
+  const missing = paths.flatMap((path) =>
+    lambdaModuleBlocks(read(path))
+      .filter(
+        (block) =>
+          !/^\s*cloudwatch_logs_retention_in_days\s+= var\.environment == "prod" \? 30 : 7$/m.test(
+            block,
+          ),
+      )
+      .map((block) => `${path}: ${block.match(/^module "([^"]+)"/)[1]}`),
+  );
+  assert.ok(paths.length > 0);
+  assert.deepEqual(missing, [], 'Lambda modules without a log retention period');
+});
+
+test('VPC flow logs are opt-in and wired to the networking module', () => {
+  const variables = read('terraform/variables.tf');
+  assert.match(variables, /variable "enable_vpc_flow_logs" \{[^}]*\bdefault\s+= false\n/);
   assert.match(
-    deploy,
-    /"\$lambda_vpc_scope" == "public-egress" \|\| "\$lambda_vpc_scope" == "all"/,
+    read('terraform/modules/networking/variables.tf'),
+    /variable "enable_vpc_flow_logs" \{[^}]*\bdefault\s+= false\n/,
+  );
+  assert.match(
+    moduleBlock(read('terraform/main.tf'), 'networking'),
+    /enable_vpc_flow_logs\s+= var\.enable_vpc_flow_logs/,
+  );
+  // New managed installations start from the example tfvars.
+  assert.match(
+    read('terraform/environments/dev.tfvars.example'),
+    /^enable_vpc_flow_logs\s+= false$/m,
   );
 });
 
@@ -293,6 +661,39 @@ test('optional WAF protects CloudFront, API Gateway, and Cognito', () => {
   assert.match(example, /^enable_waf\s+= false$/m);
 });
 
+test('Azure Repos connection requests reach the Lambda under the frontend /api prefix', () => {
+  const routes = read('terraform/modules/api/routes.tf');
+  const provider = resourceBlocks(routes, 'aws_api_gateway_resource').find(
+    ({ name }) => name === 'azure_devops',
+  );
+  assert.match(provider.body, /parent_id\s+= aws_api_gateway_resource\.api\.id/);
+  assert.match(provider.body, /path_part\s+= "azure-devops"/);
+
+  const callbackPost = resourceBlocks(routes, 'aws_api_gateway_method').find(
+    ({ name }) => name === 'azure_devops_callback_post',
+  );
+  assert.ok(callbackPost, 'the frontend posts long Entra codes to the public callback');
+  assert.match(
+    callbackPost.body,
+    /resource_id\s+= aws_api_gateway_resource\.azure_devops_callback\.id/,
+  );
+  assert.match(callbackPost.body, /http_method\s+= "POST"/);
+  assert.match(callbackPost.body, /authorization\s+= "NONE"/);
+
+  const deployment = read('terraform/modules/api/main.tf');
+  assert.match(deployment, /aws_api_gateway_integration\.azure_devops_callback_post\.id,/);
+  assert.match(deployment, /aws_api_gateway_resource\.azure_devops\.parent_id,/);
+  assert.doesNotMatch(deployment, /aws_api_gateway_resource\.azure_devops\.path\b/);
+
+  const permission = resourceBlocks(routes, 'aws_lambda_permission').find(
+    ({ name }) => name === 'azure_devops',
+  );
+  assert.equal(
+    permission.body.match(/source_arn\s+= "([^"]+)"/)?.[1],
+    '${aws_api_gateway_rest_api.main.execution_arn}/*/*',
+  );
+});
+
 test('the frontend distribution sends security headers with the application shell', () => {
   const frontend = read('terraform/modules/frontend/main.tf');
   assert.match(
@@ -337,7 +738,17 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
             .join('\n')
             .replaceAll('[0]', '')
         : path === 'terraform/modules/api/lambda/main.tf'
-          ? `${read(path)}\n${read('terraform/modules/api/lambda/membership.tf')}`
+          ? [
+              'main.tf',
+              'membership.tf',
+              'notifications.tf',
+              'notification-settings.tf',
+              'notification-ingest.tf',
+              'notification-delivery.tf',
+              'user-access-cleanup.tf',
+            ]
+              .map((file) => read(`terraform/modules/api/lambda/${file}`))
+              .join('\n')
           : read(path);
     assert.deepEqual(
       kmsAuthorizedRoles(source),
@@ -356,10 +767,11 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
   ]) {
     assert.match(moduleBlock(rootMain, moduleName), /kms_key_arn\s+= var\.kms_key_arn/);
   }
+  // Standalone workers now also read the encrypted canonical access table.
   const yjsScaling = read('terraform/modules/realtime/yjs-server/scaling.tf');
   assert.match(
     moduleBlock(yjsScaling, 'dynamodb_kms_runtime_access'),
-    /kms_key_arn\s+= var\.scaling\.cluster_enabled \? var\.kms_key_arn : ""/,
+    /kms_key_arn\s+= var\.kms_key_arn/,
   );
 
   const prerequisites = read('docs/getting-started/prerequisites.md');
@@ -375,11 +787,18 @@ test('legacy history readers have membership table, KMS and migration deployment
   assert.ok(readers, 'membership reader role map is missing');
   const readerRoles = [...readers.matchAll(/aws_iam_role\.([^.]+)\.id/g)].map((match) => match[1]);
   const kmsRoles = kmsAuthorizedRoles(source);
+  // Each Lambda deploys the zip of a lambda-package call, which names the workspace.
+  const packageWorkspaces = Object.fromEntries(
+    [
+      ...source.matchAll(
+        /^module "([^"]+)" \{\n\s*source\s*=\s*"\.\.\/\.\.\/lambda-package"\n\s*source_dir\s*=\s*"lambda\/([^"]+)"/gm,
+      ),
+    ].map(([, name, workspace]) => [name, workspace]),
+  );
   let checked = 0;
   for (const block of lambdaModuleBlocks(source)) {
-    const workspace = block.match(
-      /path\s*=\s*"\$\{path\.module\}\/\.\.\/\.\.\/\.\.\/\.\.\/lambda\/([^"]+)"/,
-    )?.[1];
+    const packageName = block.match(/local_existing_package\s*=\s*module\.([a-z0-9_]+)\.filename/);
+    const workspace = packageWorkspaces[packageName?.[1]];
     if (!workspace || !read(`lambda/${workspace}/index.js`).includes('authorizeLegacy')) continue;
     const role = block.match(/lambda_role\s*=\s*aws_iam_role\.([^.]+)\.arn/)?.[1];
     assert.ok(readerRoles.includes(role), `${workspace}: ${role} needs membership read access`);
@@ -442,7 +861,10 @@ test('teardown covers every protected data store and cannot automate production'
     /terraform -chdir="\$TF_DIR" plan[\s\S]*?"\$\{EXISTING_PROTECTION_TARGETS\[@\]\}"/,
   );
   assert.match(destroy, /--deletion-protection-only/);
-  assert.match(destroy, /terraform -chdir="\$TF_DIR" apply -auto-approve "\$PREPARATION_PLAN"/);
+  assert.match(
+    destroy,
+    /terraform -chdir="\$TF_DIR" apply \$\{TF_COLOR_ARGS\[@\]\+"\$\{TF_COLOR_ARGS\[@\]\}"\} -auto-approve "\$PREPARATION_PLAN"/,
+  );
 
   const installer = read('scripts/install.sh');
   assert.match(installer, /destroy_command\(\)[\s\S]*?\[\[ "\$ENVIRONMENT" == "prod" \]\]/);
@@ -486,8 +908,16 @@ test('VPC Block Public Access exclusions are opt-in and scoped to the private an
   for (const body of Object.values(exclusions)) assert.doesNotMatch(body, /vpc_id/);
 
   const { private: privateExclusion, nat: natExclusion } = exclusions;
-  assert.match(privateExclusion, /count\s+= var\.vpc_block_public_access_exclusion \? 2 : 0/);
-  assert.match(privateExclusion, /subnet_id\s+= aws_subnet\.private\[count\.index\]\.id/);
+  // One exclusion per private subnet, created or existing.
+  assert.match(
+    privateExclusion,
+    /count\s+= var\.vpc_block_public_access_exclusion \? length\(local\.private_subnet_ids\) : 0/,
+  );
+  assert.match(privateExclusion, /subnet_id\s+= local\.private_subnet_ids\[count\.index\]/);
+  assert.match(
+    networking,
+    /private_subnet_ids\s+= local\.create_vpc \? aws_subnet\.private\[\*\]\.id : var\.existing_private_subnet_ids/,
+  );
   assert.match(privateExclusion, /internet_gateway_exclusion_mode = "allow-bidirectional"/);
 
   // Bidirectional mode also blocks the NAT gateways: their subnets get an

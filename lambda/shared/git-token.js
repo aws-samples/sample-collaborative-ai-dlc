@@ -1,9 +1,23 @@
+import { getOAuthCredentials } from './git-oauth.js';
+import { oauth as azureOAuth } from './git-providers/azure-devops-oauth.js';
+import { gitlabFetch, gitlabSecretName } from './git-providers/gitlab-instance.js';
 import crypto from 'crypto';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { GetParameterCommand, PutParameterCommand } from '@aws-sdk/client-ssm';
 import { GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { putGitConnection } from './git-connection-store.js';
-import { clearGitHubAuthConfigCache } from './github-auth-config.js';
+import {
+  clearGitHubAuthConfigCache,
+  getGitHubInstanceAppCredentials,
+  normalizeGitHubAppPrivateKey,
+  parseGitHubAppSecret,
+} from './github-auth-config.js';
+import { parseGithubRepo } from './github-instance.js';
+import {
+  githubApiBase,
+  githubAppSecretName,
+  githubFetch,
+} from './git-providers/github-instance.js';
 
 const logger = new Logger({ persistentKeys: { component: 'git-token' } });
 
@@ -38,8 +52,8 @@ const resolveGitToken = async (ssm, item) => {
   return value.accessToken;
 };
 
-const getGitlabOAuthCredentials = async (secrets) => {
-  const secretName = process.env.GITLAB_OAUTH_SECRET_NAME;
+const getGitlabOAuthCredentials = async (secrets, instance) => {
+  const secretName = gitlabSecretName(instance);
   if (!secretName) throw new Error('GITLAB_OAUTH_SECRET_NAME env var is required');
   const result = await secrets.send(new GetSecretValueCommand({ SecretId: secretName }));
   const parsed = JSON.parse(result.SecretString || '{}');
@@ -65,21 +79,26 @@ const refreshGitlabToken = async ({ ssm, secrets, ddb, item, tokens }) => {
     // No refresh token (e.g. very old row) — nothing we can do; return as-is.
     return tokens.accessToken;
   }
-  const { client_id, client_secret } = await getGitlabOAuthCredentials(secrets);
+  const { client_id, client_secret } = await getGitlabOAuthCredentials(secrets, item.instance);
   // GitLab requires redirect_uri on the refresh_token grant, matching the one
   // used at authorization time — without it GitLab returns `invalid_grant`.
   const redirectUri = process.env.GITLAB_REDIRECT_URI;
-  const res = await fetch('https://gitlab.com/oauth/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      grant_type: 'refresh_token',
-      refresh_token: tokens.refreshToken,
-      client_id,
-      client_secret,
-      ...(redirectUri ? { redirect_uri: redirectUri } : {}),
-    }),
-  });
+  const res = await gitlabFetch(
+    fetch,
+    `https://${item.instance ?? 'gitlab.com'}/oauth/token`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'refresh_token',
+        refresh_token: tokens.refreshToken,
+        client_id,
+        client_secret,
+        ...(redirectUri ? { redirect_uri: redirectUri } : {}),
+      }),
+    },
+    item.instance,
+  );
   const data = await res.json();
   if (data.error) {
     // GitLab refresh tokens are one-time-use: a concurrent request (possibly
@@ -109,6 +128,7 @@ const refreshGitlabToken = async ({ ssm, secrets, ddb, item, tokens }) => {
       status: res.status || 401,
     });
   }
+  if (!data.access_token) throw new Error('GitLab did not return an OAuth access token');
   logger.info('refresh ok', { userId: item?.userId, expiresIn: data.expires_in });
   const expiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : undefined;
   const newValue = {
@@ -183,12 +203,40 @@ const refreshBitbucketToken = async ({ ssm, secrets, ddb, item, tokens }) => {
     userId: item?.userId,
     expiresIn: data.expires_in,
   });
-  const expiresAt = data.expires_in ? Date.now() + Number(data.expires_in) * 1000 : undefined;
+  return persistRefresh(
+    { ssm, ddb, item, tokens },
+    {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token,
+      expiresIn: data.expires_in,
+      tokenType: data.token_type,
+      scope: data.scopes ?? data.scope,
+    },
+  );
+};
+
+const refreshAzureToken = async ({ ssm, secrets, ddb, item, tokens }) => {
+  const { client_id, client_secret, tenant } = await getOAuthCredentials(
+    secrets,
+    process.env[azureOAuth.secretEnvName],
+    'Azure Repos',
+  );
+  const refreshed = await azureOAuth.refreshAccessToken({
+    clientId: client_id,
+    clientSecret: client_secret,
+    tenant,
+    refreshToken: tokens.refreshToken,
+  });
+  return persistRefresh({ ssm, ddb, item, tokens }, refreshed);
+};
+
+const persistRefresh = async ({ ssm, ddb, item, tokens }, data) => {
+  const expiresAt = data.expiresIn ? Date.now() + Number(data.expiresIn) * 1000 : undefined;
   const newValue = {
-    accessToken: data.access_token,
+    accessToken: data.accessToken,
     // Bitbucket may not return a new refresh token — keep the current one.
-    refreshToken: data.refresh_token || tokens.refreshToken,
-    tokenType: data.token_type,
+    refreshToken: data.refreshToken || tokens.refreshToken,
+    tokenType: data.tokenType,
     ...(expiresAt ? { expiresAt } : {}),
   };
   await ssm.send(
@@ -205,14 +253,14 @@ const refreshBitbucketToken = async ({ ssm, secrets, ddb, item, tokens }) => {
     try {
       await putGitConnection(ddb, {
         ...item,
-        scope: data.scopes ?? data.scope ?? item.scope,
+        scope: data.scope ?? item.scope,
         updatedAt: new Date().toISOString(),
       });
     } catch (e) {
       logger.error('Failed to persist refreshed git connection metadata', e);
     }
   }
-  return data.access_token;
+  return data.accessToken;
 };
 
 // Single-flight refresh guard, keyed by SSM parameter name (one entry per
@@ -240,8 +288,12 @@ const ensureFreshGitToken = async ({ ssm, secrets, ddb, item, gitProvider, stale
   // Only GitLab and Bitbucket issue expiring OAuth tokens with refresh tokens.
   // GitHub OAuth-App tokens never expire (passthrough); a provider without a
   // stored refresh token can't be refreshed either.
-  const refreshable = gitProvider === 'gitlab' || gitProvider === 'bitbucket';
-  if (!refreshable || !tokens.refreshToken) {
+  const refresh = {
+    gitlab: refreshGitlabToken,
+    bitbucket: refreshBitbucketToken,
+    'azure-devops': refreshAzureToken,
+  }[gitProvider];
+  if (!refresh || !tokens.refreshToken) {
     return tokens.accessToken;
   }
   if (staleToken && tokens.accessToken !== staleToken) {
@@ -257,15 +309,11 @@ const ensureFreshGitToken = async ({ ssm, secrets, ddb, item, gitProvider, stale
   const key = item.parameterName;
   const inFlight = _refreshInFlight.get(key);
   if (inFlight) return inFlight;
-  const refresh = (
-    gitProvider === 'bitbucket'
-      ? refreshBitbucketToken({ ssm, secrets, ddb, item, tokens })
-      : refreshGitlabToken({ ssm, secrets, ddb, item, tokens })
-  ).finally(() => {
+  const refreshing = refresh({ ssm, secrets, ddb, item, tokens }).finally(() => {
     _refreshInFlight.delete(key);
   });
-  _refreshInFlight.set(key, refresh);
-  return refresh;
+  _refreshInFlight.set(key, refreshing);
+  return refreshing;
 };
 
 // GitHub App installation tokens (GitHub-only): used platform-wide when the
@@ -278,12 +326,12 @@ const ensureFreshGitToken = async ({ ssm, secrets, ddb, item, gitProvider, stale
 // — the orchestrator re-mints per phase on re-dispatch.
 let _appPrivateKeyPem = null;
 let _appPrivateKeyPemFetchedAt = 0;
-// Cache key = `${installationId}|${sortedRepoScope}` so a token scoped to repo A
-// is never handed to a request scoped to repo B.
+// Include host, App and repository/permission scope: installation IDs can
+// coincide across independent GHES hosts.
 const _installationTokenCache = new Map();
 
 // Installation detail cache: avoids re-fetching account + permission metadata
-// on every mint/status check. Keyed by installationId.
+// on every mint/status check. Keyed by host, App and installation.
 const _installationAccountCache = new Map();
 const PEM_CACHE_TTL_MS = 15 * 60 * 1000;
 const REQUIRED_GITHUB_APP_PERMISSIONS = Object.freeze({
@@ -338,8 +386,11 @@ const buildAppJwt = (appId, privateKeyPem) => {
 };
 
 // Secret may be a raw PEM or JSON ({ privateKey | private_key | pem }), with
-// literal or \n-escaped newlines — all tolerated.
-const getAppPrivateKey = async (secrets) => {
+// literal or escaped newlines, or line breaks flattened during paste.
+const getAppPrivateKey = async (secrets, instance) => {
+  if (instance !== undefined) {
+    return (await getGitHubInstanceAppCredentials(secrets, instance)).privateKey;
+  }
   if (_appPrivateKeyPem && Date.now() - _appPrivateKeyPemFetchedAt < PEM_CACHE_TTL_MS) {
     return _appPrivateKeyPem;
   }
@@ -349,37 +400,46 @@ const getAppPrivateKey = async (secrets) => {
   const raw = result.SecretString || '';
   let pem = raw;
   if (raw.trim().startsWith('{')) {
-    const parsed = JSON.parse(raw);
+    const parsed = parseGitHubAppSecret(raw);
     pem = parsed.privateKey || parsed.private_key || parsed.pem || '';
   }
-  pem = pem.replace(/\\n/g, '\n');
-  if (!pem.includes('BEGIN') || !pem.includes('PRIVATE KEY')) {
-    throw new Error('GitHub App private key in Secrets Manager is not a valid PEM');
-  }
-  _appPrivateKeyPem = pem;
+  _appPrivateKeyPem = normalizeGitHubAppPrivateKey(pem);
   _appPrivateKeyPemFetchedAt = Date.now();
-  return pem;
+  return _appPrivateKeyPem;
 };
 
-const getInstallationDetails = async (secrets, appId, installationId) => {
-  const cached = _installationAccountCache.get(installationId);
+const appScope = (appId, installationId, instance) =>
+  `${githubAppSecretName(instance)}|${instance ?? 'github.com'}|${appId}|${installationId}`;
+
+const appFetch = (instance, path, options, fetchImpl = fetch) => {
+  githubAppSecretName(instance);
+  return githubFetch(fetchImpl, `${githubApiBase(instance)}${path}`, options, instance);
+};
+
+const appRepositoryPath = (repository, instance) => {
+  const parsed = parseGithubRepo(repository);
+  if (parsed.instance !== instance)
+    throw new Error('GitHub App repository does not match the connection instance');
+  return parsed.path;
+};
+
+const getInstallationDetails = async (secrets, appId, installationId, instance) => {
+  const cacheKey = appScope(appId, installationId, instance);
+  const cached = _installationAccountCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < PEM_CACHE_TTL_MS) {
     return cached;
   }
-  const privateKeyPem = await getAppPrivateKey(secrets);
+  const privateKeyPem = await getAppPrivateKey(secrets, instance);
   const jwt = buildAppJwt(appId, privateKeyPem);
-  const res = await fetch(
-    `https://api.github.com/app/installations/${encodeURIComponent(installationId)}`,
-    {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${jwt}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-        'User-Agent': 'collaborative-ai-dlc',
-      },
+  const res = await appFetch(instance, `/app/installations/${encodeURIComponent(installationId)}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${jwt}`,
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'collaborative-ai-dlc',
     },
-  );
+  });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.account?.login) {
     throw Object.assign(
@@ -397,12 +457,12 @@ const getInstallationDetails = async (secrets, appId, installationId) => {
     permissions: data.permissions ?? {},
     fetchedAt: Date.now(),
   };
-  _installationAccountCache.set(installationId, details);
+  _installationAccountCache.set(cacheKey, details);
   return details;
 };
 
-const getInstallationAccountLogin = async (secrets, appId, installationId) =>
-  (await getInstallationDetails(secrets, appId, installationId)).login;
+const getInstallationAccountLogin = async (secrets, appId, installationId, instance) =>
+  (await getInstallationDetails(secrets, appId, installationId, instance)).login;
 
 const githubAppHeaders = (jwt) => ({
   Authorization: `Bearer ${jwt}`,
@@ -411,17 +471,25 @@ const githubAppHeaders = (jwt) => ({
   'User-Agent': 'collaborative-ai-dlc',
 });
 
-const discoverGitHubInstallation = async ({ secrets, appId, repository, fetchImpl = fetch }) => {
+const discoverGitHubInstallation = async ({
+  secrets,
+  appId,
+  repository,
+  instance,
+  fetchImpl = fetch,
+}) => {
   if (!appId || !repository) throw new Error('appId and repository are required');
-  const parts = String(repository).split('/');
+  const parts = String(appRepositoryPath(repository, instance)).split('/');
   if (parts.length !== 2 || parts.some((part) => !part)) {
     throw new Error(`Invalid GitHub repository "${repository}"`);
   }
-  const privateKeyPem = await getAppPrivateKey(secrets);
+  const privateKeyPem = await getAppPrivateKey(secrets, instance);
   const jwt = buildAppJwt(appId, privateKeyPem);
-  const res = await fetchImpl(
-    `https://api.github.com/repos/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/installation`,
+  const res = await appFetch(
+    instance,
+    `/repos/${encodeURIComponent(parts[0])}/${encodeURIComponent(parts[1])}/installation`,
     { headers: githubAppHeaders(jwt) },
+    fetchImpl,
   );
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.id) {
@@ -435,13 +503,18 @@ const discoverGitHubInstallation = async ({ secrets, appId, repository, fetchImp
   };
 };
 
-const getGitHubAppIdentity = async ({ secrets, appId, fetchImpl = fetch }) => {
+const getGitHubAppIdentity = async ({ secrets, appId, instance, fetchImpl = fetch }) => {
   if (!appId) throw new Error('appId is required');
-  const privateKeyPem = await getAppPrivateKey(secrets);
+  const privateKeyPem = await getAppPrivateKey(secrets, instance);
   const jwt = buildAppJwt(appId, privateKeyPem);
-  const res = await fetchImpl('https://api.github.com/app', {
-    headers: githubAppHeaders(jwt),
-  });
+  const res = await appFetch(
+    instance,
+    '/app',
+    {
+      headers: githubAppHeaders(jwt),
+    },
+    fetchImpl,
+  );
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.slug) {
     throw new Error(data.message || `Failed to resolve GitHub App identity (HTTP ${res.status})`);
@@ -449,24 +522,28 @@ const getGitHubAppIdentity = async ({ secrets, appId, fetchImpl = fetch }) => {
   return {
     login: `${data.slug}[bot]`,
     name: data.name || data.slug,
-    email: `${data.id}+${data.slug}[bot]@users.noreply.github.com`,
+    // GHES does not expose a bot email in GET /app. Let the engine use its
+    // neutral committer rather than inventing a GitHub.com identity.
+    email: instance ? null : `${data.id}+${data.slug}[bot]@users.noreply.github.com`,
   };
 };
 
 // Every installation of the configured App (paginated). Used by repo
 // DISCOVERY in the create-space flow: the App path must list candidate
 // repositories without any personal OAuth connection.
-const listAppInstallations = async ({ secrets, appId, fetchImpl = fetch }) => {
+const listAppInstallations = async ({ secrets, appId, instance, fetchImpl = fetch }) => {
   if (!appId) throw new Error('appId is required');
-  const privateKeyPem = await getAppPrivateKey(secrets);
+  const privateKeyPem = await getAppPrivateKey(secrets, instance);
   const jwt = buildAppJwt(appId, privateKeyPem);
   const installations = [];
   let page = 1;
   // Defensive page cap — mirrors listInstallationRepos.
   while (page <= 10) {
-    const res = await fetchImpl(
-      `https://api.github.com/app/installations?per_page=100&page=${page}`,
+    const res = await appFetch(
+      instance,
+      `/app/installations?per_page=100&page=${page}`,
       { headers: githubAppHeaders(jwt) },
+      fetchImpl,
     );
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !Array.isArray(data)) {
@@ -490,24 +567,32 @@ const listAppInstallations = async ({ secrets, appId, fetchImpl = fetch }) => {
 // getInstallationToken's fail-closed repo requirement: permissions are pinned
 // to metadata:read — the least GitHub grants any installation token — so this
 // token can list repos and branches but never touch contents.
-const getInstallationReadToken = async ({ secrets, appId, installationId, fetchImpl = fetch }) => {
+const getInstallationReadToken = async ({
+  secrets,
+  appId,
+  installationId,
+  instance,
+  fetchImpl = fetch,
+}) => {
   if (!appId || !installationId) {
     throw new Error('appId and installationId are required');
   }
-  const cacheKey = `${installationId}|__all__|metadata=read`;
+  const cacheKey = `${appScope(appId, installationId, instance)}|__all__|metadata=read`;
   const cached = _installationTokenCache.get(cacheKey);
   if (cached && cached.expiresAt - Date.now() > REFRESH_SAFETY_MARGIN_MS) {
     return cached.token;
   }
-  const privateKeyPem = await getAppPrivateKey(secrets);
+  const privateKeyPem = await getAppPrivateKey(secrets, instance);
   const jwt = buildAppJwt(appId, privateKeyPem);
-  const res = await fetchImpl(
-    `https://api.github.com/app/installations/${encodeURIComponent(installationId)}/access_tokens`,
+  const res = await appFetch(
+    instance,
+    `/app/installations/${encodeURIComponent(installationId)}/access_tokens`,
     {
       method: 'POST',
       headers: { ...githubAppHeaders(jwt), 'Content-Type': 'application/json' },
       body: JSON.stringify({ permissions: { metadata: 'read' } }),
     },
+    fetchImpl,
   );
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.token) {
@@ -518,8 +603,8 @@ const getInstallationReadToken = async ({ secrets, appId, installationId, fetchI
   return data.token;
 };
 
-const validateGitHubAppInstallation = async (secrets, appId, installationId) => {
-  const details = await getInstallationDetails(secrets, appId, installationId);
+const validateGitHubAppInstallation = async (secrets, appId, installationId, instance) => {
+  const details = await getInstallationDetails(secrets, appId, installationId, instance);
   const missingPermissions = permissionShortfalls(
     details.permissions,
     REQUIRED_GITHUB_APP_PERMISSIONS,
@@ -543,6 +628,7 @@ const getInstallationToken = async ({
   secrets,
   appId,
   installationId,
+  instance,
   repositories,
   permissions,
 } = {}) => {
@@ -559,7 +645,9 @@ const getInstallationToken = async ({
 
   // Normalize: callers pass full owner/repo slugs; we validate the owner below
   // and extract short names for the GitHub mint API.
-  const fullSlugs = [...new Set(repositories.filter(Boolean))];
+  const fullSlugs = [
+    ...new Set(repositories.filter(Boolean).map((repo) => appRepositoryPath(repo, instance))),
+  ];
 
   // SECURITY: bind to the installation account. Reject any slug whose
   // owner does not match the installation's account login.
@@ -567,6 +655,7 @@ const getInstallationToken = async ({
     secrets,
     resolvedAppId,
     resolvedInstallationId,
+    instance,
   );
   for (const slug of fullSlugs) {
     const owner = slug.split('/')[0];
@@ -589,18 +678,19 @@ const getInstallationToken = async ({
     .map(([k, v]) => `${k}=${v}`)
     .toSorted()
     .join(',');
-  const cacheKey = `${resolvedInstallationId}|${scopedRepos.join(',')}|${permKey}`;
+  const cacheKey = `${appScope(resolvedAppId, resolvedInstallationId, instance)}|${scopedRepos.join(',')}|${permKey}`;
 
   const cached = _installationTokenCache.get(cacheKey);
   if (cached && cached.expiresAt - Date.now() > REFRESH_SAFETY_MARGIN_MS) {
     return cached.token;
   }
 
-  const privateKeyPem = await getAppPrivateKey(secrets);
+  const privateKeyPem = await getAppPrivateKey(secrets, instance);
   const jwt = buildAppJwt(resolvedAppId, privateKeyPem);
   const mintBody = { repositories: scopedRepos, permissions: resolvedPermissions };
-  const res = await fetch(
-    `https://api.github.com/app/installations/${encodeURIComponent(resolvedInstallationId)}/access_tokens`,
+  const res = await appFetch(
+    instance,
+    `/app/installations/${encodeURIComponent(resolvedInstallationId)}/access_tokens`,
     {
       method: 'POST',
       headers: {

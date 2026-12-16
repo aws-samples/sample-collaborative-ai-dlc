@@ -4,10 +4,22 @@
 // Each op lists its positional arguments, which of them name the execution, and
 // which stage ids address a STAGE# row the call reads or writes. Unknown object
 // keys are dropped (zod's default), so a field the store would act on but the
-// runtime never sends cannot be smuggled through. `updateExecution` is the one
-// strict schema: it can rewrite META, so it accepts only what the runtime sends.
+// runtime never sends cannot be smuggled through. `updateExecution`,
+// `recordNativeWorkspace`, `recordNativeInstall` and `recordNativeConversation`
+// are the strict schemas: they write META, so they accept only what the runtime
+// sends.
 import { z } from 'zod';
-import { EXECUTION_STATUS, RECEIPT_KINDS, STAGE_STATE } from '../shared/v2-process-keys.js';
+import {
+  EXECUTION_STATUS,
+  RECEIPT_KINDS,
+  STAGE_STATE,
+  isNativeExecution,
+} from '../shared/v2-process-keys.js';
+import {
+  GIT_OBJECT_ID,
+  NATIVE_CONVERSATION_LIMITS,
+  NATIVE_INSTALL_LIMITS,
+} from '../shared/v2-process-store.js';
 import { customRuleDescriptor } from './blob-schemas.js';
 
 const id = z.string().min(1);
@@ -56,6 +68,16 @@ const patchFields = z
 
 const lane = { unitSlug: text, sectionIndex };
 
+// One usage sample of a write that records spend (recordStageUsage,
+// recordNativeConversation).
+const usageSample = z.object({
+  metrics: z.record(z.string(), z.number().nonnegative()),
+  resolvedModel: text,
+  creditRate: z.number().nullable().optional(),
+  measured: z.boolean().optional(),
+  incomplete: z.boolean().optional(),
+});
+
 // `checkMeta(args, meta, grant)` returns a denial reason (or null) for ops whose
 // arguments must also agree with the execution's META row.
 const op = ({ args, executionId, stageIds = () => [], checkMeta = () => null }) => ({
@@ -88,6 +110,89 @@ const unlistedCustomRuleRef = ([checkpoint], meta, grant) => {
   }
   return null;
 };
+
+// The start commits of a native workspace, under the store's own rules: each
+// repository once, with a full commit id or null.
+const nativeWorkspaceRepos = z
+  .array(z.strictObject({ repo: id, startCommit: z.string().regex(GIT_OBJECT_ID).nullable() }))
+  .min(1)
+  .refine((repos) => new Set(repos.map(({ repo }) => repo)).size === repos.length);
+// Only a native execution has the record, and it names exactly the execution's
+// repositories: a runtime can neither record a commit for a repository the
+// execution does not have nor leave one out. META lists a repository as its id
+// or as an object with a `url`.
+const otherThanExecutionRepos = ([{ repos }], meta) => {
+  if (!isNativeExecution(meta)) return 'scope_mismatch';
+  const owned = new Set(
+    (Array.isArray(meta.repos) ? meta.repos : []).map((repo) =>
+      typeof repo === 'string' ? repo : repo?.url,
+    ),
+  );
+  return repos.length === owned.size && repos.every(({ repo }) => owned.has(repo))
+    ? null
+    : 'scope_mismatch';
+};
+
+// What the prepare step of a native intent installed of its methodology, held
+// to the bounds of the store that writes it (recordNativeInstall).
+const nativeInstall = z.strictObject({
+  id: z.string().regex(NATIVE_INSTALL_LIMITS.id),
+  version: id
+    .max(NATIVE_INSTALL_LIMITS.versionLength)
+    .refine((version) => !NATIVE_INSTALL_LIMITS.controlCharacter.test(version)),
+  sources: z
+    .array(
+      z.strictObject({
+        provider: id.optional(),
+        repository: id.max(NATIVE_INSTALL_LIMITS.repositoryLength),
+        ref: id
+          .max(NATIVE_INSTALL_LIMITS.refLength)
+          .refine((ref) => !NATIVE_INSTALL_LIMITS.whitespaceOrControlCharacter.test(ref))
+          .nullable(),
+        commit: z.string().regex(GIT_OBJECT_ID),
+      }),
+    )
+    .min(1)
+    .max(NATIVE_INSTALL_LIMITS.sources),
+});
+// Only a native execution whose checkouts are recorded has the record, and it
+// names the methodology the intent was started with. Only the id is compared,
+// not the repositories with the ones the setting names: reading those needs
+// shared/native-methodology.js, which pulls in the Git provider adapters and an
+// AWS SDK client that this bundle does not carry.
+const otherThanCapturedMethodology = ([{ install }], meta) => {
+  const captured = meta.nativeMethodology;
+  const plain = captured !== null && typeof captured === 'object' && !Array.isArray(captured);
+  // `install.id` passed the schema, so an equal captured id is a string too.
+  return isNativeExecution(meta) && meta.nativeWorkspace && plain && captured.id === install.id
+    ? null
+    : 'scope_mismatch';
+};
+
+// The conversation of a native intent with its coding CLI, held to the bounds
+// of the store that writes it (recordNativeConversation): per model, a number
+// per metric.
+const usageName = id.max(NATIVE_CONVERSATION_LIMITS.nameLength);
+const nativeConversation = z.strictObject({
+  cli: z.string().regex(NATIVE_CONVERSATION_LIMITS.cli),
+  sessionId: z.string().regex(NATIVE_CONVERSATION_LIMITS.sessionId),
+  usageTotals: z
+    .record(
+      usageName,
+      z
+        .record(usageName, z.number().nonnegative())
+        .refine((metrics) => Object.keys(metrics).length <= NATIVE_CONVERSATION_LIMITS.metrics),
+    )
+    .refine((totals) => Object.keys(totals).length <= NATIVE_CONVERSATION_LIMITS.models),
+});
+// Only a native execution whose methodology is installed has a conversation,
+// and it is one of the CLI the execution pinned when it started: a runtime
+// cannot record the conversation of another CLI than the one the intent runs.
+const otherThanPinnedCli = ([{ conversation }], meta) =>
+  // `conversation.cli` passed the schema, so an equal pinned CLI is a string too.
+  isNativeExecution(meta) && meta.nativeInstall && conversation.cli === meta.agentCli
+    ? null
+    : 'scope_mismatch';
 
 export const STORE_OPS = Object.freeze({
   appendEvent: op({
@@ -149,6 +254,35 @@ export const STORE_OPS = Object.freeze({
     executionId: inputExecution,
     stageIds: (args) => ownedStage(args[0]),
   }),
+  // Written once by the runtime that prepared a native intent's workspace; the
+  // store refuses a second record.
+  recordNativeWorkspace: op({
+    args: [z.strictObject({ executionId: id, repos: nativeWorkspaceRepos })],
+    executionId: inputExecution,
+    checkMeta: otherThanExecutionRepos,
+  }),
+  // Written once by the runtime that installed a native intent's methodology,
+  // after the workspace record; the store refuses a second record.
+  recordNativeInstall: op({
+    args: [z.strictObject({ executionId: id, install: nativeInstall })],
+    executionId: inputExecution,
+    checkMeta: otherThanCapturedMethodology,
+  }),
+  // Written by every turn of a native intent, with the turn's usage samples;
+  // each write replaces the record of the one before.
+  recordNativeConversation: op({
+    args: [
+      z.strictObject({
+        executionId: id,
+        conversation: nativeConversation,
+        samples: z.array(usageSample).max(NATIVE_CONVERSATION_LIMITS.samples).optional(),
+        requestId: id.max(36).optional(),
+        recordedAt: z.iso.datetime().optional(),
+      }),
+    ],
+    executionId: inputExecution,
+    checkMeta: otherThanPinnedCli,
+  }),
   recordMetric: op({
     args: [
       z.object({
@@ -173,17 +307,7 @@ export const STORE_OPS = Object.freeze({
         executionId: id,
         stageInstanceId: id,
         ...lane,
-        samples: z
-          .array(
-            z.object({
-              metrics: z.record(z.string(), z.number().nonnegative()),
-              resolvedModel: text,
-              creditRate: z.number().nullable().optional(),
-              measured: z.boolean().optional(),
-              incomplete: z.boolean().optional(),
-            }),
-          )
-          .max(20),
+        samples: z.array(usageSample).max(20),
         cliUsageTotals: z
           .object({
             sessionId: id,

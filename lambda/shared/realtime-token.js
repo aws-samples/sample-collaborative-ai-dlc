@@ -14,12 +14,6 @@
 //   - `scopes` — e.g. ["sprint:<sprintId>", "project:<projectId>"].
 //   - `exp`    — epoch SECONDS; default TTL 10 minutes. Established sockets
 //                are closed / filtered out at expiry.
-//
-// IMPORTANT: `lambda/yjs-server/realtime-token.js` is a standalone ESM copy of
-// this module (the Yjs Docker build context cannot reach lambda/shared). The
-// two are pinned in sync by `lambda/yjs-server/test/realtime-token.test.js`,
-// which runs the same vector table against both implementations. If you change
-// anything here, mirror it there.
 
 import crypto from 'node:crypto';
 
@@ -147,6 +141,8 @@ const verifyRealtimeAccess = ({ token, secret, requiredScope, sub, now = Date.no
 // App-WS documentId formats:
 //   sprint:{sprintId}   useSprintEvents.ts / useObservabilityEvents.ts
 //   {projectId}         legacy server-side emitters (v1 engine, removed)
+//   user:{sub}          the personal channel of a signed-in person
+//                       (notifications that are delivered in the application)
 // -----------------------------------------------------------------------------
 
 const UUID_PATTERN = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
@@ -161,10 +157,27 @@ const PROJECT_CHANNEL_RE = new RegExp(`^${UUID_PATTERN}$`);
 // use intent-specific prefixes (`intent-sq-…`, `intent-discussion-…`) so the
 // extractor is unambiguous — sprintIds and intentIds are both bare UUIDs, so the
 // shared v1 prefixes (`sq-`, `discussion-`) can't be reused without collision.
-const INTENT_DOC_RE = new RegExp(
-  `^intent-(?:sq|discussion|presence|review|artifact|draft)-(${UUID_PATTERN})(?:-.+)?$`,
+const STAGE_DOC_RE = new RegExp(`^intent-(sq|review|artifact)-(${UUID_PATTERN})(?:-(.+))?$`);
+const SPACE_INTENT_DOC_RE = new RegExp(
+  `^intent-(?:discussion|presence|draft)-(${UUID_PATTERN})(?:-.+)?$`,
 );
 const INTENT_CHANNEL_RE = new RegExp(`^intent:(${UUID_PATTERN})$`);
+// The personal channel of a person. Its scope names that person, and the token
+// issuer signs it for the caller only, so it can be joined by nobody else.
+const USER_CHANNEL_RE = new RegExp(`^user:(${UUID_PATTERN})$`);
+
+/**
+ * The app-WS documentId of the personal channel of a person, which is also the
+ * scope a token needs to join it. `sub` is the Cognito sub.
+ */
+const personalChannel = (sub) => `user:${String(sub).toLowerCase()}`;
+
+const parseStageDocument = (docName) => {
+  const match = typeof docName === 'string' && STAGE_DOC_RE.exec(docName);
+  if (!match) return null;
+  const [, kind, intentId, target] = match;
+  return { kind, intentId, target };
+};
 
 /**
  * Yjs doc name → required scope, or null for unknown formats (deny).
@@ -173,7 +186,9 @@ const requiredScopeForYjsDoc = (docName) => {
   if (typeof docName !== 'string') return null;
   // Intent docs first — their `intent-` prefix is more specific than the v1
   // `sq-`/`discussion-` shapes and must win.
-  const intent = INTENT_DOC_RE.exec(docName);
+  const stage = parseStageDocument(docName);
+  if (stage) return `intent:${stage.intentId.toLowerCase()}`;
+  const intent = SPACE_INTENT_DOC_RE.exec(docName);
   if (intent) return `intent:${intent[1].toLowerCase()}`;
   const sprint = SPRINT_DOC_RE.exec(docName);
   if (sprint) return `sprint:${sprint[1].toLowerCase()}`;
@@ -192,15 +207,17 @@ const requiredScopeForChannel = (documentId) => {
   const sprint = SPRINT_CHANNEL_RE.exec(documentId);
   if (sprint) return `sprint:${sprint[1].toLowerCase()}`;
   if (PROJECT_CHANNEL_RE.test(documentId)) return `project:${documentId.toLowerCase()}`;
+  const user = USER_CHANNEL_RE.exec(documentId);
+  if (user) return personalChannel(user[1]);
   return null;
 };
 
 /**
  * Send-time liveness filter for connection rows: rows whose token
  * has expired must never be fan-out targets. Rows WITHOUT a `tokenExp` are
- * allowed — they can only be pre-enforcement legacy rows (the connections
- * table TTL clears them within an hour of the cutover deploy) because
- * `$connect` always stamps `tokenExp` once enforcement is live.
+ * allowed — `$connect` always stamps `tokenExp`, so such a row can only have
+ * been written while the removed DOC_TOKEN_ENFORCE=false switch was set by
+ * hand; the connections table TTL clears it within an hour.
  *
  * @param {number|undefined|null} tokenExp epoch seconds
  * @param {number} [now] epoch milliseconds
@@ -213,6 +230,8 @@ const isTokenLive = (tokenExp, now = Date.now()) => {
 };
 
 export {
+  parseStageDocument,
+  personalChannel,
   TOKEN_TTL_SECONDS,
   signRealtimeToken,
   verifyRealtimeToken,
@@ -222,6 +241,8 @@ export {
   isTokenLive,
 };
 export default {
+  parseStageDocument,
+  personalChannel,
   TOKEN_TTL_SECONDS,
   signRealtimeToken,
   verifyRealtimeToken,

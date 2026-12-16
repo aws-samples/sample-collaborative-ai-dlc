@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, beforeEach, vi } from 'vitest';
 import { LOOP_BACK_LIMIT } from '../stage-loopback.js';
 import { mockClient } from 'aws-sdk-client-mock';
 import {
@@ -51,6 +51,13 @@ import {
   TRACKER_SYNC_STATES,
 } from '../v2-process-keys.js';
 import { createProcessStore } from '../v2-process-store.js';
+import { NATIVE_ENGINE } from '../native-execution.js';
+import {
+  cleanup,
+  createAuthTable,
+  ddb as tableClient,
+  requireDynamoDbLocal,
+} from './helpers/auth-table.js';
 
 describe('stage attempt ownership transactions', () => {
   const ownership = { orchestratorRunId: 'run1', stageCallbackId: 'cb1', stageInstanceId: 's1' };
@@ -482,6 +489,62 @@ describe('stage attempt ownership transactions', () => {
       ),
     ).toBe(false);
   });
+  it('keeps what the agent said beside the questions of a gate, and writes nothing of it for any other gate', async () => {
+    const { ddb, store } = setup();
+    const gateOf = (humanTaskId) =>
+      ddb.send.mock.calls
+        .map(([cmd]) => cmd.input?.TransactItems?.[0]?.Put?.Item)
+        .find((item) => item?.humanTaskId === humanTaskId);
+    const questions = JSON.stringify([{ text: 'Which plan?', type: 'single', options: [] }]);
+
+    const created = await store.createHumanTask({
+      executionId: 'e1',
+      humanTaskId: 'eg-with',
+      orchestratorRunId: 'run1',
+      kind: 'question',
+      questions,
+      message: '# Requirements are captured\n\nThree points decide the design.',
+    });
+    expect(created.message).toBe('# Requirements are captured\n\nThree points decide the design.');
+    expect(gateOf('eg-with')).toMatchObject({
+      kind: 'question',
+      questions,
+      message: '# Requirements are captured\n\nThree points decide the design.',
+    });
+
+    await store.createHumanTask({
+      executionId: 'e1',
+      humanTaskId: 'eg-without',
+      orchestratorRunId: 'run1',
+      kind: 'question',
+      questions,
+    });
+    expect(gateOf('eg-without')).toMatchObject({ kind: 'question', questions });
+    expect(gateOf('eg-without')).not.toHaveProperty('message');
+  });
+  it('creates a lane gate under the run check without parking META', async () => {
+    const { ddb, store } = setup();
+    await store.createHumanTask({
+      executionId: 'e1',
+      humanTaskId: 'eg-lane-1',
+      unitSlug: 'billing',
+      orchestratorRunId: 'run1',
+      laneGate: true,
+    });
+    const tx = ddb.send.mock.calls.find(([cmd]) => cmd instanceof TransactWriteCommand)[0].input;
+    expect(tx.TransactItems).toHaveLength(2);
+    expect(tx.TransactItems[0].Put.Item).toMatchObject({
+      humanTaskId: 'eg-lane-1',
+      unitSlug: 'billing',
+      orchestratorRunId: 'run1',
+      laneGate: true,
+    });
+    const meta = tx.TransactItems[1].Update;
+    expect(meta.ConditionExpression).toContain('orchestratorRunId = :ifOrid');
+    expect(meta.ExpressionAttributeValues).toMatchObject({ ':ifOrid': 'run1' });
+    expect(meta.UpdateExpression).not.toContain('#status');
+    expect(meta.UpdateExpression).not.toContain('pendingHumanTaskId');
+  });
   it.each([false, true])(
     'conditions answers on the gate run and stage callback, and returns the committed row (steering: %s)',
     async (withSteering) => {
@@ -893,6 +956,34 @@ describe('createProcessStore', () => {
     expect(input.UpdateExpression).toContain('projectType = :pt');
   });
 
+  it('persists the per-CLI models of a draft and stores an empty map as null', async () => {
+    ddb.on(UpdateCommand).resolves({ Attributes: {} });
+    await store.updateExecution({ executionId: 'e1', cliModels: { claude: 'model-a' } });
+    await store.updateExecution({ executionId: 'e1', cliModels: {} });
+    await store.updateExecution({ executionId: 'e1', cliModels: null });
+    const inputs = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input);
+    expect(inputs.map((input) => input.ExpressionAttributeValues[':clm'])).toEqual([
+      { claude: 'model-a' },
+      null,
+      null,
+    ]);
+    for (const input of inputs) {
+      expect(input.UpdateExpression).toContain('cliModels = :clm');
+      // A change of the models is a draft edit: it moves the revision a
+      // browser's save is checked against, with or without a precondition.
+      expect(input.UpdateExpression).toContain(
+        'draftRevision = if_not_exists(draftRevision, :draftZero) + :draftOne',
+      );
+    }
+    await store.updateExecution({ executionId: 'e1', cliModels: null, ifDraftRevision: 4 });
+    const guarded = ddb.commandCalls(UpdateCommand).at(-1).args[0].input;
+    expect(guarded.UpdateExpression).toContain('draftRevision = :nextDraftRevision');
+    expect(guarded.ExpressionAttributeValues[':nextDraftRevision']).toBe(5);
+    await expect(
+      store.updateExecution({ executionId: 'e1', cliModels: ['model-a'] }),
+    ).rejects.toThrow('cliModels must be a {cli: model} object or null');
+  });
+
   it('removes the sparse active projection on a terminal execution state', async () => {
     ddb.on(UpdateCommand).resolves({ Attributes: { status: 'FAILED' } });
     await store.updateExecution({
@@ -1236,6 +1327,70 @@ describe('createProcessStore', () => {
     expect(ddb.commandCalls(QueryCommand)[0].args[0].input.ConsistentRead).toBe(true);
   });
 
+  it('reads only STAGE and HUMAN keys for approval guidance, without reading execution history', async () => {
+    const rows = [
+      { pk: 'EXEC#e1', sk: 'STAGE#s1' },
+      { pk: 'EXEC#e1', sk: 'HUMAN#h1' },
+      { pk: 'EXEC#e1', sk: 'EVENT#T#1' },
+      { pk: 'EXEC#e1', sk: 'READ#T#1' },
+      { pk: 'EXEC#e1', sk: 'METRIC#T#1' },
+      { pk: 'EXEC#e1', sk: 'STEER#T#1' },
+      { pk: 'EXEC#other', sk: 'STAGE#s2' },
+    ];
+    const readRows = [];
+    ddb.on(QueryCommand).callsFake((input) => {
+      const values = input.ExpressionAttributeValues;
+      const selected = rows.filter(
+        (row) => row.pk === values[':pk'] && row.sk.startsWith(values[':p'] ?? ''),
+      );
+      readRows.push(...selected);
+      return { Items: selected };
+    });
+    expect(await store.getApprovalGuidanceRecords('e1')).toEqual({
+      stages: [rows[0]],
+      humanTasks: [rows[1]],
+    });
+    expect(readRows).toEqual(expect.arrayContaining([rows[0], rows[1]]));
+    expect(readRows).toHaveLength(2);
+    const queries = ddb.commandCalls(QueryCommand).map((call) => call.args[0].input);
+    expect(queries).toHaveLength(2);
+    expect(queries.map((input) => input.ExpressionAttributeValues[':p']).toSorted()).toEqual([
+      'HUMAN#',
+      'STAGE#',
+    ]);
+    for (const input of queries) {
+      expect(input).toMatchObject({
+        TableName: 'v2-proc',
+        ConsistentRead: true,
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+        ExpressionAttributeValues: { ':pk': 'EXEC#e1' },
+      });
+      expect(input.FilterExpression).toBeUndefined();
+    }
+  });
+
+  it('paginates each approval-guidance prefix independently', async () => {
+    const firstStage = { pk: 'EXEC#e1', sk: 'STAGE#s1' };
+    const lastStage = { pk: 'EXEC#e1', sk: 'STAGE#s2' };
+    const firstGate = { pk: 'EXEC#e1', sk: 'HUMAN#h1' };
+    const lastGate = { pk: 'EXEC#e1', sk: 'HUMAN#h2' };
+    ddb.on(QueryCommand).callsFake((input) => {
+      const [first, last] =
+        input.ExpressionAttributeValues[':p'] === 'STAGE#'
+          ? [firstStage, lastStage]
+          : [firstGate, lastGate];
+      if (!input.ExclusiveStartKey) return { Items: [first], LastEvaluatedKey: first };
+      expect(input.ExclusiveStartKey).toEqual(first);
+      expect(input.ConsistentRead).toBe(true);
+      return { Items: [last] };
+    });
+    expect(await store.getApprovalGuidanceRecords('e1')).toEqual({
+      stages: [firstStage, lastStage],
+      humanTasks: [firstGate, lastGate],
+    });
+    expect(ddb.commandCalls(QueryCommand)).toHaveLength(4);
+  });
+
   it('getExecutionRecords groups rows by SK prefix', async () => {
     ddb.on(QueryCommand).resolves({
       Items: [
@@ -1528,6 +1683,36 @@ describe('createProcessStore', () => {
     expect(ddb.commandCalls(QueryCommand)).toHaveLength(1);
   });
 
+  it('listProjectExecutionsPage resumes from the four cursor keys and maps a refused key to 400', async () => {
+    const cursor = {
+      pk: 'EXEC#e1',
+      sk: 'META',
+      GSI1PK: 'PROJECT#p1',
+      GSI1SK: 'STATUS#RUNNING#STARTED#t#EXEC#e1',
+    };
+    ddb.on(QueryCommand).resolvesOnce({ Items: [{ sk: 'META', executionId: 'e2' }] });
+    const page = await store.listProjectExecutionsPage({ projectId: 'p1', limit: 50, cursor });
+    expect(page).toEqual({ items: [{ sk: 'META', executionId: 'e2' }], cursor: null });
+    const input = ddb.commandCalls(QueryCommand)[0].args[0].input;
+    expect(input).toMatchObject({ IndexName: 'GSI1', Limit: 50, ExclusiveStartKey: cursor });
+    // The same key condition as the drained list, so both read the same rows.
+    expect(input.KeyConditionExpression).toBe('GSI1PK = :pk');
+
+    ddb.reset();
+    ddb.on(QueryCommand).rejects(
+      Object.assign(new Error('The provided starting key is invalid'), {
+        name: 'ValidationException',
+      }),
+    );
+    await expect(
+      store.listProjectExecutionsPage({ projectId: 'p1', limit: 50, cursor }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    // Without a cursor the error is not the caller's and stays a 500.
+    await expect(store.listProjectExecutionsPage({ projectId: 'p1', limit: 50 })).rejects.toThrow(
+      'The provided starting key is invalid',
+    );
+  });
+
   it('listUnits drains every Query page (lanes must never be invisible to the scheduler)', async () => {
     ddb
       .on(QueryCommand)
@@ -1620,6 +1805,104 @@ describe('createProcessStore', () => {
         callbackOwner: 'stage:si-1',
       }),
     ).resolves.toBeNull();
+  });
+});
+
+describe('listRecentProjectExecutionSummaries', () => {
+  const row = (id, startedAt, extra = {}) => ({
+    intentId: id,
+    executionId: id,
+    startedAt,
+    ...extra,
+  });
+  const setup = (read) => {
+    const ddb = { send: vi.fn(({ input }) => read(input)) };
+    return { ddb, store: createProcessStore({ ddb, tableName: 't' }) };
+  };
+
+  it('selects the latest 200 across statuses, with bounded projected reads', async () => {
+    const drafts = Array.from({ length: 205 }, (_, i) =>
+      row(`draft-${i}`, new Date(Date.UTC(2026, 11, 10, 0, 205 - i)).toISOString()),
+    );
+    const { ddb, store } = setup(async (input) => ({
+      Items: input.ExpressionAttributeValues[':sk'].includes('DRAFT')
+        ? drafts.slice(0, input.Limit)
+        : [row(input.ExpressionAttributeValues[':sk'], '2025-01-01T00:00:00.000Z')],
+      // Even if more history exists, stop once the per-status limit is reached.
+      ...(input.ExpressionAttributeValues[':sk'].includes('DRAFT')
+        ? { LastEvaluatedKey: { pk: 'older', sk: 'META' } }
+        : {}),
+    }));
+    const result = await store.listRecentProjectExecutionSummaries({ projectId: 'p1' });
+    expect(result.complete).toBe(true);
+    expect(result.items.map((item) => item.intentId)).toEqual(
+      drafts.slice(0, 200).map((item) => item.intentId),
+    );
+    expect(ddb.send).toHaveBeenCalledTimes(7);
+    for (const [{ input }] of ddb.send.mock.calls) {
+      expect(input).toMatchObject({
+        IndexName: 'GSI1',
+        Limit: 200,
+        ScanIndexForward: false,
+        ExpressionAttributeValues: { ':pk': 'PROJECT#p1' },
+      });
+      expect(Object.values(input.ExpressionAttributeNames)).not.toContain('prompt');
+      expect(Object.values(input.ExpressionAttributeNames)).not.toContain('attachments');
+    }
+  });
+
+  it('keeps earlier pages and other statuses when a later page fails', async () => {
+    const known = row('known', '2026-12-10', { source: { resourceId: 'ISSUE-1' } });
+    const other = row('draft', '2026-12-09');
+    const cursor = { pk: 'known', sk: 'META' };
+    const { ddb, store } = setup(async (input) => {
+      if (input.ExpressionAttributeValues[':sk'] === 'STATUS#DRAFT#') return { Items: [other] };
+      if (input.ExpressionAttributeValues[':sk'] !== 'STATUS#RUNNING#') return { Items: [] };
+      if (input.ExclusiveStartKey) throw new Error('Later page unavailable');
+      return { Items: [known], LastEvaluatedKey: cursor };
+    });
+    expect(await store.listRecentProjectExecutionSummaries({ projectId: 'p1' })).toEqual({
+      items: [known, other],
+      complete: false,
+    });
+    const continued = ddb.send.mock.calls.find(([command]) => command.input.ExclusiveStartKey);
+    expect(continued[0].input).toMatchObject({ Limit: 199, ExclusiveStartKey: cursor });
+  });
+
+  it('returns an empty partial result when every status read fails', async () => {
+    const { store } = setup(async () => {
+      throw new Error('Unavailable');
+    });
+    expect(await store.listRecentProjectExecutionSummaries({ projectId: 'p1' })).toEqual({
+      items: [],
+      complete: false,
+    });
+  });
+
+  it('keeps the newest version when status and source changes repeat an intent', async () => {
+    const old = row('same', '2026-12-01', {
+      status: 'DRAFT',
+      updatedAt: '2026-12-01',
+      source: { resourceId: 'OLD' },
+    });
+    const current = {
+      ...old,
+      status: 'RUNNING',
+      updatedAt: '2026-12-02',
+      source: { resourceId: 'NEW' },
+    };
+    const { store } = setup(async (input) => ({
+      Items:
+        input.ExpressionAttributeValues[':sk'] === 'STATUS#DRAFT#'
+          ? [old]
+          : input.ExpressionAttributeValues[':sk'] === 'STATUS#RUNNING#'
+            ? [current]
+            : [],
+    }));
+    expect(await store.listRecentProjectExecutionSummaries({ projectId: 'p1' })).toEqual({
+      items: [current],
+      complete: true,
+    });
   });
 });
 
@@ -3203,5 +3486,849 @@ describe('createProcessStore — clearing the resume marker of one gate', () => 
     const input = ddb.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.ConditionExpression).toContain('resumeRequired.humanTaskId = :ifRrh');
     expect(input.ExpressionAttributeValues[':ifRrh']).toBe('h1');
+  });
+});
+
+describe('createProcessStore — missing execution id', () => {
+  const ddb = mockClient(DynamoDBDocumentClient);
+  let store;
+  const writes = () =>
+    [PutCommand, UpdateCommand, TransactWriteCommand, BatchWriteCommand].flatMap((command) =>
+      ddb.commandCalls(command),
+    );
+  beforeEach(() => {
+    ddb.reset();
+    ddb.on(TransactWriteCommand).resolves({});
+    ddb.on(UpdateCommand).resolves({ Attributes: {} });
+    ddb.on(PutCommand).resolves({});
+    ddb.on(GetCommand).resolves({});
+    ddb.on(QueryCommand).resolves({ Items: [] });
+    ddb.on(BatchWriteCommand).resolves({});
+    store = createProcessStore({ ddb, tableName: 'v2-proc', clock: () => 'T' });
+  });
+
+  const meta = (executionId) => ({
+    executionId,
+    projectId: 'p1',
+    intentId: 'i1',
+    status: 'CREATED',
+    workflowId: 'w',
+    workflowVersion: 1,
+  });
+  const missing = [undefined, null, '', ' ', 'undefined', 'null'];
+
+  it.each(missing)('createExecution refuses the id %j and writes nothing', async (executionId) => {
+    await expect(store.createExecution(meta(executionId))).rejects.toMatchObject({
+      name: 'InvalidExecutionIdError',
+      statusCode: 400,
+    });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)('updateExecution refuses the id %j and writes nothing', async (executionId) => {
+    await expect(store.updateExecution({ executionId, status: 'RUNNING' })).rejects.toMatchObject({
+      name: 'InvalidExecutionIdError',
+    });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)('appendEvent refuses the id %j and writes nothing', async (executionId) => {
+    await expect(
+      store.appendEvent({ executionId, type: 'STAGE_STARTED', actor: 'system', summary: 's' }),
+    ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+    expect(writes()).toHaveLength(0);
+  });
+
+  it.each(missing)(
+    'updateStageState refuses the id %j in its transaction and writes nothing',
+    async (executionId) => {
+      ddb.on(GetCommand).resolves({ Item: { projectId: 'p1', startedAt: 'T' } });
+      await expect(
+        store.updateStageState({
+          executionId,
+          stageInstanceId: 's1',
+          state: 'FAILED',
+          ownership: { orchestratorRunId: 'run1', stageCallbackId: 'cb1', stageInstanceId: 's1' },
+        }),
+      ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+      expect(writes()).toHaveLength(0);
+    },
+  );
+
+  it('still writes a real execution id', async () => {
+    await store.createExecution(meta('e1'));
+    expect(ddb.commandCalls(TransactWriteCommand)).toHaveLength(1);
+  });
+
+  it('does not block reads for an unknown id', async () => {
+    await expect(store.getExecution(undefined)).resolves.toBeNull();
+    expect(ddb.commandCalls(GetCommand)).toHaveLength(1);
+  });
+
+  it('lets deleteExecution clean up an orphan partition', async () => {
+    ddb.on(QueryCommand).resolves({
+      Items: [
+        { pk: 'EXEC#undefined', sk: 'META' },
+        { pk: 'EXEC#undefined', sk: 'EVENT#T#e1' },
+      ],
+    });
+    await store.deleteExecution('undefined');
+    const deleted = ddb
+      .commandCalls(BatchWriteCommand)
+      .flatMap((call) => Object.values(call.args[0].input.RequestItems).flat());
+    expect(deleted).toEqual([
+      { DeleteRequest: { Key: { pk: 'EXEC#undefined', sk: 'EVENT#T#e1' } } },
+    ]);
+  });
+});
+
+describe('createProcessStore — native workspace record', () => {
+  // The other suites of this file replace `send` on the DocumentClient class
+  // (mockClient), which also covers the client of the table helper. Only
+  // DynamoDB evaluates the condition of this write, so this suite sends through
+  // the base client's `send`, which the mock leaves alone.
+  const baseSend = Object.getPrototypeOf(DynamoDBDocumentClient.prototype).send;
+  const ddb = { send: vi.fn((command) => baseSend.call(tableClient, command)) };
+  const SHA1 = '0123456789abcdef0123456789abcdef01234567';
+  const SHA256 = `${SHA1}${'89abcdef'.repeat(3)}`;
+  const PREPARED = '2026-12-02T10:00:00.000Z';
+  const LATER = '2026-12-02T11:00:00.000Z';
+  const REPOS = [
+    { repo: 'acme/api', startCommit: SHA1 },
+    { repo: 'acme/web', startCommit: SHA256 },
+  ];
+  let time;
+  let store;
+  let tableName;
+
+  beforeAll(async () => {
+    requireDynamoDbLocal();
+    tableName = await createAuthTable('native-workspace');
+    store = createProcessStore({ ddb, tableName, clock: () => time });
+  });
+  afterAll(cleanup);
+  beforeEach(() => {
+    time = PREPARED;
+  });
+
+  const execution = (executionId, extra = {}) => ({
+    executionId,
+    projectId: 'p1',
+    intentId: executionId,
+    status: 'RUNNING',
+    repos: ['acme/api', 'acme/web'],
+    ...extra,
+  });
+  const native = (executionId) => execution(executionId, { engine: NATIVE_ENGINE });
+  const stored = (executionId) => store.getExecution(executionId, { consistentRead: true });
+
+  it('records the start commits of a native execution and returns the row', async () => {
+    await store.createExecution(native('e-record'));
+    time = LATER;
+    const row = await store.recordNativeWorkspace({
+      executionId: 'e-record',
+      repos: [{ ...REPOS[0], branch: 'main' }, REPOS[1]],
+    });
+    expect(row).toMatchObject({ executionId: 'e-record', engine: NATIVE_ENGINE, updatedAt: LATER });
+    expect(row.nativeWorkspace).toEqual({ repos: REPOS, preparedAt: LATER });
+    expect(await stored('e-record')).toEqual(row);
+  });
+
+  it('stores null for a repository without any commit', async () => {
+    await store.createExecution(native('e-empty'));
+    const row = await store.recordNativeWorkspace({
+      executionId: 'e-empty',
+      repos: [REPOS[0], { repo: 'acme/web', startCommit: null }],
+    });
+    expect(row.nativeWorkspace.repos[1]).toEqual({ repo: 'acme/web', startCommit: null });
+  });
+
+  it('refuses a second record and keeps the first', async () => {
+    await store.createExecution(native('e-twice'));
+    const first = await store.recordNativeWorkspace({ executionId: 'e-twice', repos: REPOS });
+    time = LATER;
+    await expect(
+      store.recordNativeWorkspace({
+        executionId: 'e-twice',
+        repos: [
+          { repo: 'acme/api', startCommit: SHA256 },
+          { repo: 'acme/web', startCommit: null },
+        ],
+      }),
+    ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+    expect(await stored('e-twice')).toEqual(first);
+  });
+
+  it('refuses a platform execution and writes nothing', async () => {
+    await store.createExecution(execution('e-platform'));
+    const before = await stored('e-platform');
+    time = LATER;
+    await expect(
+      store.recordNativeWorkspace({ executionId: 'e-platform', repos: REPOS }),
+    ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+    const after = await stored('e-platform');
+    expect(after).toEqual(before);
+    expect(after).not.toHaveProperty('nativeWorkspace');
+  });
+
+  it('refuses an execution that does not exist and creates no row', async () => {
+    await expect(
+      store.recordNativeWorkspace({ executionId: 'e-absent', repos: REPOS }),
+    ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+    expect(await stored('e-absent')).toBeNull();
+  });
+
+  it('refuses a missing execution id like every other write', async () => {
+    await expect(
+      store.recordNativeWorkspace({ executionId: undefined, repos: REPOS }),
+    ).rejects.toMatchObject({ name: 'InvalidExecutionIdError' });
+    expect(await stored(undefined)).toBeNull();
+  });
+
+  it.each([
+    ['no repository', []],
+    ['repositories that are not a list', { repo: 'acme/api', startCommit: SHA1 }],
+    ['an entry that is not an object', [null]],
+    ['an abbreviated commit id', [{ repo: 'acme/api', startCommit: SHA1.slice(0, 7) }]],
+    ['an upper-case commit id', [{ repo: 'acme/api', startCommit: SHA1.toUpperCase() }]],
+    ['a branch name for a commit id', [{ repo: 'acme/api', startCommit: 'main' }]],
+    ['no commit id', [{ repo: 'acme/api' }]],
+    ['an empty repository id', [{ repo: '', startCommit: SHA1 }]],
+    ['a repository named twice', [REPOS[0], { repo: 'acme/api', startCommit: null }]],
+  ])('throws on %s before any write', async (_label, repos) => {
+    ddb.send.mockClear();
+    await expect(store.recordNativeWorkspace({ executionId: 'e-invalid', repos })).rejects.toThrow(
+      /^(repos|repo|startCommit) /,
+    );
+    expect(ddb.send).not.toHaveBeenCalled();
+  });
+
+  describe('the methodology install record', () => {
+    const SOURCES = [
+      { repository: 'https://github.com/awslabs/aidlc-workflows', ref: 'v2.11.5', commit: SHA1 },
+      { provider: 'github', repository: 'acme/aidlc-plugin', ref: null, commit: SHA256 },
+    ];
+    const INSTALL = { id: 'aidlc', version: '2.11.5', sources: SOURCES };
+    const installWith = (source) => ({ ...INSTALL, sources: [{ ...SOURCES[0], ...source }] });
+
+    // A native execution whose checkouts are recorded: the only row the
+    // install record is written to.
+    const prepared = async (executionId) => {
+      await store.createExecution(native(executionId));
+      return store.recordNativeWorkspace({ executionId, repos: REPOS });
+    };
+
+    it('records the install once the checkouts are recorded and returns the row', async () => {
+      const before = await prepared('e-install');
+      time = LATER;
+      const row = await store.recordNativeInstall({ executionId: 'e-install', install: INSTALL });
+      expect(row).toEqual({
+        ...before,
+        updatedAt: LATER,
+        nativeInstall: { ...INSTALL, installedAt: LATER },
+      });
+      expect(await stored('e-install')).toEqual(row);
+    });
+
+    it('refuses a second record and keeps the first', async () => {
+      await prepared('e-install-twice');
+      const first = await store.recordNativeInstall({
+        executionId: 'e-install-twice',
+        install: INSTALL,
+      });
+      time = LATER;
+      await expect(
+        store.recordNativeInstall({
+          executionId: 'e-install-twice',
+          install: { ...INSTALL, version: '2.11.6', sources: [SOURCES[0]] },
+        }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      expect(await stored('e-install-twice')).toEqual(first);
+    });
+
+    it('refuses a platform execution and writes nothing', async () => {
+      await store.createExecution(execution('e-install-platform'));
+      // The store never gives a platform execution the workspace record, so it
+      // is put on the row directly: the engine alone must refuse the install.
+      await ddb.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: executionMetaKey('e-install-platform'),
+          UpdateExpression: 'SET nativeWorkspace = :workspace',
+          ExpressionAttributeValues: { ':workspace': { repos: REPOS, preparedAt: PREPARED } },
+        }),
+      );
+      const before = await stored('e-install-platform');
+      expect(before.nativeWorkspace.repos).toEqual(REPOS);
+      time = LATER;
+      await expect(
+        store.recordNativeInstall({ executionId: 'e-install-platform', install: INSTALL }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      const after = await stored('e-install-platform');
+      expect(after).toEqual(before);
+      expect(after).not.toHaveProperty('nativeInstall');
+    });
+
+    it('refuses a native execution whose checkouts are not recorded', async () => {
+      await store.createExecution(native('e-install-early'));
+      const before = await stored('e-install-early');
+      time = LATER;
+      await expect(
+        store.recordNativeInstall({ executionId: 'e-install-early', install: INSTALL }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      const after = await stored('e-install-early');
+      expect(after).toEqual(before);
+      expect(after).not.toHaveProperty('nativeInstall');
+    });
+
+    it('refuses an execution that does not exist and creates no row', async () => {
+      await expect(
+        store.recordNativeInstall({ executionId: 'e-install-absent', install: INSTALL }),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      expect(await stored('e-install-absent')).toBeNull();
+    });
+
+    it.each([
+      ['no install', undefined],
+      ['an install that is not an object', [INSTALL]],
+      ['an unknown key', { ...INSTALL, installedAt: PREPARED }],
+      ['an unknown key in a source', installWith({ branch: 'main' })],
+      ['an id with upper case', { ...INSTALL, id: 'AIDLC' }],
+      ['an empty id', { ...INSTALL, id: '' }],
+      ['an over-long id', { ...INSTALL, id: 'a'.repeat(65) }],
+      ['no version', { id: INSTALL.id, sources: SOURCES }],
+      ['an over-long version', { ...INSTALL, version: '1'.repeat(101) }],
+      ['a version with a control character', { ...INSTALL, version: '2.11.5\n' }],
+      ['no sources', { ...INSTALL, sources: [] }],
+      ['sources that are not a list', { ...INSTALL, sources: SOURCES[0] }],
+      ['too many sources', { ...INSTALL, sources: Array(51).fill(SOURCES[0]) }],
+      ['a source that is not an object', { ...INSTALL, sources: [null] }],
+      ['an empty provider', installWith({ provider: '' })],
+      ['a provider that is not a string', installWith({ provider: null })],
+      ['an empty repository', installWith({ repository: '' })],
+      ['an over-long repository', installWith({ repository: 'r'.repeat(501) })],
+      ['a ref with a space', installWith({ ref: 'release 1' })],
+      ['a ref with a control character', installWith({ ref: 'main\u0000' })],
+      ['an empty ref', installWith({ ref: '' })],
+      ['an over-long ref', installWith({ ref: 'r'.repeat(256) })],
+      ['no ref', { ...INSTALL, sources: [{ repository: 'acme/aidlc', commit: SHA1 }] }],
+      ['an abbreviated commit id', installWith({ commit: SHA1.slice(0, 7) })],
+      ['an upper-case commit id', installWith({ commit: SHA1.toUpperCase() })],
+      ['no commit id', installWith({ commit: null })],
+    ])('throws on %s before any write', async (_label, install) => {
+      ddb.send.mockClear();
+      await expect(
+        store.recordNativeInstall({ executionId: 'e-install-invalid', install }),
+      ).rejects.toThrow(
+        /^(install|id|version|sources|source|provider|repository|ref|commit) must /,
+      );
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
+
+    it('accepts every part at its limit', async () => {
+      await prepared('e-install-limits');
+      const install = {
+        id: 'a'.repeat(64),
+        version: 'v'.repeat(100),
+        sources: Array.from({ length: 50 }, (_unused, index) => ({
+          repository: `${'r'.repeat(497)}${String(index).padStart(3, '0')}`,
+          ref: 'r'.repeat(255),
+          commit: SHA256,
+        })),
+      };
+      const row = await store.recordNativeInstall({ executionId: 'e-install-limits', install });
+      expect(row.nativeInstall).toEqual({ ...install, installedAt: PREPARED });
+    });
+  });
+
+  describe('the conversation record', () => {
+    const OPUS = 'claude-opus-4-5';
+    const HAIKU = 'claude-haiku-4-5';
+    const CONVERSATION = {
+      cli: 'claude',
+      sessionId: '3f6c1a52-9d1e-4b7a-8c55-0e2f4a6b7c8d',
+      usageTotals: {
+        [OPUS]: { tokensInput: 120, tokensOutput: 40, tokensCacheRead: 900 },
+        [HAIKU]: { tokensInput: 7 },
+      },
+    };
+    const SAMPLES = [
+      { metrics: { tokensInput: 120, tokensOutput: 40 }, resolvedModel: OPUS, measured: true },
+      { metrics: { tokensInput: 7 }, resolvedModel: HAIKU, measured: true, incomplete: true },
+    ];
+    // The time the runtime measured the turn's usage at, before the write.
+    const RECORDED = '2026-12-02T09:59:30.000Z';
+    const NEXT_RECORDED = '2026-12-02T10:59:30.000Z';
+    const turn = (executionId, extra = {}) => ({
+      executionId,
+      conversation: CONVERSATION,
+      samples: SAMPLES,
+      requestId: 'req-1',
+      recordedAt: RECORDED,
+      ...extra,
+    });
+    const withTotals = (usageTotals) => ({ ...CONVERSATION, usageTotals });
+    const record = (conversation, extra = {}) =>
+      store.recordNativeConversation({ executionId: 'e-conv-invalid', conversation, ...extra });
+
+    // A native execution whose methodology is installed: the only row the
+    // conversation record is written to.
+    const installed = async (executionId) => {
+      await store.createExecution(native(executionId));
+      await store.recordNativeWorkspace({ executionId, repos: REPOS });
+      return store.recordNativeInstall({
+        executionId,
+        install: {
+          id: 'aidlc',
+          version: '2.11.5',
+          sources: [{ repository: 'acme/aidlc', ref: null, commit: SHA1 }],
+        },
+      });
+    };
+    const metricRows = async (executionId) =>
+      (await store.getExecutionRecords(executionId, { consistentRead: true })).metrics;
+
+    it('records the conversation of an installed execution with the time of the write', async () => {
+      const before = await installed('e-conv');
+      time = LATER;
+      const rows = await store.recordNativeConversation({
+        executionId: 'e-conv',
+        conversation: CONVERSATION,
+      });
+      expect(rows).toEqual([]);
+      expect(await stored('e-conv')).toEqual({
+        ...before,
+        updatedAt: LATER,
+        nativeConversation: { ...CONVERSATION, updatedAt: LATER },
+      });
+      expect(await metricRows('e-conv')).toEqual([]);
+    });
+
+    it('accepts a conversation without any usage yet', async () => {
+      await installed('e-conv-unused');
+      await store.recordNativeConversation({
+        executionId: 'e-conv-unused',
+        conversation: withTotals({}),
+      });
+      expect((await stored('e-conv-unused')).nativeConversation).toEqual({
+        ...withTotals({}),
+        updatedAt: PREPARED,
+      });
+    });
+
+    it('replaces the record on every turn and for a new conversation', async () => {
+      const before = await installed('e-conv-replaced');
+      await store.recordNativeConversation({
+        executionId: 'e-conv-replaced',
+        conversation: CONVERSATION,
+      });
+      time = LATER;
+      const next = {
+        cli: 'claude',
+        sessionId: '9b2d7e10-5a44-4f0c-b1d3-6e8f0a1c2d3e',
+        usageTotals: { [OPUS]: { tokensInput: 15 } },
+      };
+      await store.recordNativeConversation({
+        executionId: 'e-conv-replaced',
+        conversation: next,
+      });
+      // Nothing of the first conversation is kept, the other records are.
+      expect(await stored('e-conv-replaced')).toEqual({
+        ...before,
+        updatedAt: LATER,
+        nativeConversation: { ...next, updatedAt: LATER },
+      });
+    });
+
+    it('writes the samples of the turn with the totals, on no stage', async () => {
+      await installed('e-conv-usage');
+      time = LATER;
+      const rows = await store.recordNativeConversation(turn('e-conv-usage'));
+      expect(rows).toMatchObject([
+        {
+          executionId: 'e-conv-usage',
+          sk: `METRIC#${RECORDED}#req-1-0`,
+          metricId: 'req-1-0',
+          stageInstanceId: null,
+          unitSlug: null,
+          sectionIndex: null,
+          resolvedModel: OPUS,
+          creditRate: null,
+          measured: true,
+          metrics: SAMPLES[0].metrics,
+          timestamp: RECORDED,
+        },
+        {
+          sk: `METRIC#${RECORDED}#req-1-1`,
+          metricId: 'req-1-1',
+          stageInstanceId: null,
+          resolvedModel: HAIKU,
+          measured: true,
+          incomplete: true,
+          metrics: SAMPLES[1].metrics,
+          timestamp: RECORDED,
+        },
+      ]);
+      expect(rows[0]).not.toHaveProperty('incomplete');
+      expect(await metricRows('e-conv-usage')).toEqual(rows);
+      // The record carries the store's time, not the one the samples name.
+      expect(await stored('e-conv-usage')).toMatchObject({
+        updatedAt: LATER,
+        nativeConversation: { ...CONVERSATION, updatedAt: LATER },
+      });
+    });
+
+    it('stamps the samples with the time of the call when the write names none', async () => {
+      await installed('e-conv-unnamed');
+      time = LATER;
+      const rows = await store.recordNativeConversation(
+        turn('e-conv-unnamed', { recordedAt: undefined }),
+      );
+      expect(rows.map((row) => row.timestamp)).toEqual([LATER, LATER]);
+      expect(await metricRows('e-conv-unnamed')).toEqual(rows);
+    });
+
+    it('returns the rows of a repeated write and counts no sample twice', async () => {
+      await installed('e-conv-repeat');
+      const rows = await store.recordNativeConversation(turn('e-conv-repeat'));
+      const recorded = await stored('e-conv-repeat');
+      time = LATER;
+      expect(await store.recordNativeConversation(turn('e-conv-repeat'))).toEqual(rows);
+      expect(await metricRows('e-conv-repeat')).toEqual(rows);
+      expect(await stored('e-conv-repeat')).toEqual(recorded);
+    });
+
+    it('keeps the totals of a later turn when an earlier write is repeated', async () => {
+      await installed('e-conv-late');
+      const first = await store.recordNativeConversation(turn('e-conv-late'));
+      time = LATER;
+      const later = withTotals({ [OPUS]: { tokensInput: 300, tokensOutput: 90 } });
+      const second = await store.recordNativeConversation(
+        turn('e-conv-late', {
+          conversation: later,
+          samples: [{ metrics: { tokensInput: 180 }, resolvedModel: OPUS, measured: true }],
+          requestId: 'req-2',
+          recordedAt: NEXT_RECORDED,
+        }),
+      );
+      expect(await store.recordNativeConversation(turn('e-conv-late'))).toEqual(first);
+      expect(await metricRows('e-conv-late')).toEqual([...first, ...second]);
+      expect((await stored('e-conv-late')).nativeConversation).toEqual({
+        ...later,
+        updatedAt: LATER,
+      });
+    });
+
+    it('refuses a write that shares only some of its samples with one that landed', async () => {
+      await installed('e-conv-partial');
+      const rows = await store.recordNativeConversation(
+        turn('e-conv-partial', { samples: [SAMPLES[0]] }),
+      );
+      const recorded = await stored('e-conv-partial');
+      time = LATER;
+      await expect(
+        store.recordNativeConversation(
+          turn('e-conv-partial', {
+            conversation: withTotals({ [OPUS]: { tokensInput: 999 } }),
+          }),
+        ),
+      ).rejects.toMatchObject({ name: 'ConditionalCheckFailedException' });
+      expect(await metricRows('e-conv-partial')).toEqual(rows);
+      expect(await stored('e-conv-partial')).toEqual(recorded);
+    });
+
+    it.each([
+      [
+        'a platform execution',
+        'e-conv-platform',
+        async (executionId) => {
+          await store.createExecution(execution(executionId));
+          // The store never gives a platform execution the native records, so
+          // they are put on the row directly: the engine alone must refuse it.
+          await ddb.send(
+            new UpdateCommand({
+              TableName: tableName,
+              Key: executionMetaKey(executionId),
+              UpdateExpression: 'SET nativeWorkspace = :workspace, nativeInstall = :install',
+              ExpressionAttributeValues: {
+                ':workspace': { repos: REPOS, preparedAt: PREPARED },
+                ':install': { id: 'aidlc', version: '2.11.5', sources: [], installedAt: PREPARED },
+              },
+            }),
+          );
+        },
+      ],
+      [
+        'a native execution whose methodology is not installed',
+        'e-conv-early',
+        async (executionId) => {
+          await store.createExecution(native(executionId));
+          await store.recordNativeWorkspace({ executionId, repos: REPOS });
+        },
+      ],
+      ['an execution that does not exist', 'e-conv-absent', async () => {}],
+    ])('refuses %s and writes neither the record nor a sample', async (_label, id, prepare) => {
+      await prepare(id);
+      const before = await stored(id);
+      time = LATER;
+      for (const write of [turn(id), turn(id, { samples: [] })]) {
+        await expect(store.recordNativeConversation(write)).rejects.toMatchObject({
+          name: 'ConditionalCheckFailedException',
+        });
+      }
+      expect(await stored(id)).toEqual(before);
+      expect(before ?? {}).not.toHaveProperty('nativeConversation');
+      expect(await metricRows(id)).toEqual([]);
+    });
+
+    it('refuses a missing execution id like every other write', async () => {
+      await expect(store.recordNativeConversation(turn(undefined))).rejects.toMatchObject({
+        name: 'InvalidExecutionIdError',
+      });
+      expect(await stored(undefined)).toBeNull();
+    });
+
+    it('rethrows a failure that is not a refused condition', async () => {
+      ddb.send.mockRejectedValueOnce(
+        Object.assign(new Error('slow'), { name: 'ThrottlingException' }),
+      );
+      await expect(store.recordNativeConversation(turn('e-conv-throttled'))).rejects.toMatchObject({
+        name: 'ThrottlingException',
+      });
+    });
+
+    it.each([
+      ['no conversation', undefined],
+      ['a conversation that is not an object', [CONVERSATION]],
+      ['an unknown key', { ...CONVERSATION, updatedAt: PREPARED }],
+      ['no CLI', { sessionId: CONVERSATION.sessionId, usageTotals: {} }],
+      ['no session id', { cli: 'claude', usageTotals: {} }],
+      ['no usage totals', { cli: 'claude', sessionId: CONVERSATION.sessionId }],
+      ['a CLI with upper case', { ...CONVERSATION, cli: 'Claude' }],
+      ['a CLI that starts with a digit', { ...CONVERSATION, cli: '1claude' }],
+      ['an empty CLI', { ...CONVERSATION, cli: '' }],
+      ['an over-long CLI', { ...CONVERSATION, cli: 'c'.repeat(33) }],
+      ['a CLI that is not a string', { ...CONVERSATION, cli: ['claude'] }],
+      ['an empty session id', { ...CONVERSATION, sessionId: '' }],
+      ['a session id with a space', { ...CONVERSATION, sessionId: 'session 1' }],
+      ['a session id with a path', { ...CONVERSATION, sessionId: '../session' }],
+      ['a session id that starts with "-"', { ...CONVERSATION, sessionId: '-resume' }],
+      ['a session id that ends with a line break', { ...CONVERSATION, sessionId: 'session\n' }],
+      ['an over-long session id', { ...CONVERSATION, sessionId: 's'.repeat(129) }],
+      ['a session id that is not a string', { ...CONVERSATION, sessionId: 7 }],
+      ['usage totals that are a list', withTotals([{ tokensInput: 1 }])],
+      ['usage totals of null', withTotals(null)],
+      [
+        'too many models',
+        withTotals(
+          Object.fromEntries(Array.from({ length: 51 }, (_unused, index) => [`m${index}`, {}])),
+        ),
+      ],
+      ['an empty model name', withTotals({ '': { tokensInput: 1 } })],
+      ['an over-long model name', withTotals({ ['m'.repeat(201)]: { tokensInput: 1 } })],
+      ['the totals of a model as a list', withTotals({ [OPUS]: [1] })],
+      ['the totals of a model as a number', withTotals({ [OPUS]: 1 })],
+      ['the totals of a model as null', withTotals({ [OPUS]: null })],
+      ['a negative number', withTotals({ [OPUS]: { tokensInput: -1 } })],
+      ['a number that is not finite', withTotals({ [OPUS]: { tokensInput: Infinity } })],
+      ['a number that is NaN', withTotals({ [OPUS]: { tokensInput: NaN } })],
+      ['a number given as text', withTotals({ [OPUS]: { tokensInput: '1' } })],
+      [
+        'too many metrics for a model',
+        withTotals({
+          [OPUS]: Object.fromEntries(
+            Array.from({ length: 21 }, (_unused, index) => [`metric${index}`, 1]),
+          ),
+        }),
+      ],
+      ['an empty metric name', withTotals({ [OPUS]: { '': 1 } })],
+      ['an over-long metric name', withTotals({ [OPUS]: { ['t'.repeat(201)]: 1 } })],
+    ])('throws on %s before any write', async (_label, conversation) => {
+      ddb.send.mockClear();
+      await expect(record(conversation)).rejects.toThrow(
+        /^(conversation|cli|sessionId|usageTotals) must /,
+      );
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['more than 20 samples', { samples: Array(21).fill(SAMPLES[0]), requestId: 'req-1' }],
+      ['samples that are not a list', { samples: SAMPLES[0], requestId: 'req-1' }],
+      ['samples of null', { samples: null, requestId: 'req-1' }],
+      ['samples without a request id', { samples: SAMPLES }],
+      ['samples with an empty request id', { samples: SAMPLES, requestId: '' }],
+      ['samples with a request id that is not a string', { samples: SAMPLES, requestId: 7 }],
+    ])('throws on %s before any write', async (_label, extra) => {
+      ddb.send.mockClear();
+      await expect(record(CONVERSATION, { recordedAt: RECORDED, ...extra })).rejects.toThrow(
+        /^(samples|requestId) must /,
+      );
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
+
+    it('accepts every part at its limit', async () => {
+      await installed('e-conv-limits');
+      const name = (prefix, index) => `${prefix.repeat(197)}${String(index).padStart(3, '0')}`;
+      const conversation = {
+        cli: `c${'-'.repeat(31)}`,
+        sessionId: 's'.repeat(128),
+        usageTotals: Object.fromEntries(
+          Array.from({ length: 50 }, (_unused, model) => [
+            name('m', model),
+            Object.fromEntries(
+              Array.from({ length: 20 }, (_unused2, metric) => [name('t', metric), metric]),
+            ),
+          ]),
+        ),
+      };
+      const rows = await store.recordNativeConversation({
+        executionId: 'e-conv-limits',
+        conversation,
+        samples: Array(20).fill(SAMPLES[0]),
+        requestId: 'r'.repeat(36),
+        recordedAt: RECORDED,
+      });
+      expect(rows).toHaveLength(20);
+      // Read back in key order, where the sample index sorts as text.
+      expect(await metricRows('e-conv-limits')).toEqual(
+        rows.toSorted((a, b) => (a.sk < b.sk ? -1 : 1)),
+      );
+      expect((await stored('e-conv-limits')).nativeConversation).toEqual({
+        ...conversation,
+        updatedAt: PREPARED,
+      });
+    });
+  });
+
+  // Start captures the methodology of the space onto the row, as it captures
+  // the sandbox policy: in the conditional first launch, and its rollback
+  // takes it off again.
+  describe('the methodology an intent is started with', () => {
+    const DEFAULT = { id: 'aidlc', settings: null };
+    const FORK = {
+      id: 'aidlc',
+      settings: { provider: 'github', repository: 'acme/aidlc-fork', ref: 'v3', plugins: [] },
+    };
+    const draft = (executionId) =>
+      store.createExecution({ ...native(executionId), status: 'DRAFT' });
+    const launch = (executionId, nativeMethodology, more = {}) =>
+      store.updateExecution({
+        executionId,
+        projectId: 'p1',
+        status: 'CREATED',
+        fromStatus: 'DRAFT',
+        nativeMethodology,
+        ...more,
+      });
+    const rollBack = (executionId, more = {}) =>
+      store.updateExecution({
+        executionId,
+        projectId: 'p1',
+        status: 'DRAFT',
+        fromStatus: 'CREATED',
+        nativeMethodology: null,
+        ...more,
+      });
+
+    it.each([
+      ['the default of the methodology', DEFAULT],
+      ['settings of the space', FORK],
+    ])('captures %s in the first launch and returns the row', async (_label, captured) => {
+      const executionId = `e-capture-${captured.settings ? 'fork' : 'default'}`;
+      await draft(executionId);
+      time = LATER;
+      const row = await launch(executionId, captured);
+      expect(row).toMatchObject({ status: 'CREATED', updatedAt: LATER });
+      expect(row.nativeMethodology).toEqual(captured);
+      expect(await stored(executionId)).toEqual(row);
+    });
+
+    it('removes it in the rollback of that launch, so the draft follows its space again', async () => {
+      await draft('e-rollback');
+      const before = await stored('e-rollback');
+      await launch('e-rollback', FORK);
+      const row = await rollBack('e-rollback');
+      expect(row.status).toBe('DRAFT');
+      expect(row).not.toHaveProperty('nativeMethodology');
+      expect(await stored('e-rollback')).toEqual({ ...before, GSI1SK: row.GSI1SK });
+    });
+
+    // The write of Start: it pins the credential in the same update, which
+    // makes the update one item of a transaction.
+    it('is captured and removed in the transaction that pins the credential', async () => {
+      await draft('e-transaction');
+      const pinned = {
+        agentCli: 'claude',
+        credentialBinding: { provider: 'bedrock', source: 'platform' },
+        agentSandbox: { enabled: false, version: null, settings: {} },
+      };
+      const launched = await launch('e-transaction', FORK, pinned);
+      expect(launched).toMatchObject({ status: 'CREATED', ...pinned, nativeMethodology: FORK });
+      const rolledBack = await rollBack('e-transaction', {
+        agentCli: null,
+        credentialBinding: null,
+        agentSandbox: null,
+      });
+      expect(rolledBack.status).toBe('DRAFT');
+      expect(rolledBack).not.toHaveProperty('nativeMethodology');
+    });
+
+    it('captures nothing when the row is no draft any more', async () => {
+      await store.createExecution(native('e-not-draft'));
+      const before = await stored('e-not-draft');
+      await expect(launch('e-not-draft', DEFAULT)).rejects.toMatchObject({
+        name: 'ConditionalCheckFailedException',
+      });
+      expect(await stored('e-not-draft')).toEqual(before);
+    });
+
+    it.each([
+      ['a write without a status', {}],
+      ['a launch without a condition', { status: 'CREATED' }],
+      ['a relaunch of a failed run', { status: 'CREATED', fromStatus: 'FAILED' }],
+      ['a relaunch of a stranded run', { status: 'CREATED', fromStatus: 'CREATED' }],
+      ['a write of a running intent', { status: 'RUNNING', fromStatus: 'CREATED' }],
+      ['a draft that was never launched', { status: 'DRAFT', fromStatus: 'DRAFT' }],
+      ['a cancel', { status: 'CANCELLED', fromStatus: 'CREATED' }],
+    ])('throws on %s before any write', async (_label, write) => {
+      for (const nativeMethodology of [DEFAULT, null]) {
+        ddb.send.mockClear();
+        await expect(
+          store.updateExecution({
+            executionId: 'e-lifecycle',
+            projectId: 'p1',
+            startedAt: PREPARED,
+            ...write,
+            nativeMethodology,
+          }),
+        ).rejects.toThrow(/can only be captured during the first conditional launch/);
+        expect(ddb.send).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each([
+      ['a string', 'aidlc'],
+      ['a list', [DEFAULT]],
+      ['no id', { settings: null }],
+      ['an empty id', { id: '', settings: null }],
+      ['an id that is not a string', { id: 7, settings: null }],
+      ['no settings', { id: 'aidlc' }],
+      ['settings that are a string', { id: 'aidlc', settings: 'v3' }],
+      ['settings that are a list', { id: 'aidlc', settings: [] }],
+      ['another key', { ...DEFAULT, connections: [] }],
+    ])('throws on %s before any write', async (_label, nativeMethodology) => {
+      ddb.send.mockClear();
+      await expect(
+        store.updateExecution({
+          executionId: 'e-shape',
+          projectId: 'p1',
+          startedAt: PREPARED,
+          status: 'CREATED',
+          fromStatus: 'DRAFT',
+          nativeMethodology,
+        }),
+      ).rejects.toThrow(/can only be captured during the first conditional launch/);
+      expect(ddb.send).not.toHaveBeenCalled();
+    });
   });
 });

@@ -1,9 +1,30 @@
-import { useEffect } from 'react';
-import { INTENT_OUTPUT_KEY, useIntent } from '@/contexts/IntentContext';
+import { INTENT_OUTPUT_KEY, useIntent, useVisibleOutputPanes } from '@/contexts/IntentContext';
 import { formatDuration, useTick } from '@/components/intent/stageStyle';
 import { WaitingCard } from '@/components/intent/WaitingCard';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { latestProgressLine } from '@/components/agent-output/AgentOutputTranscript';
+import { displayStageName } from '@/lib/displayNames';
+import { isNativeIntent } from '@/lib/nativeIntent';
+import { statusLabel as registryStatusLabel } from '@/lib/statusModel';
+import type { IntentActivityEvent, IntentDetail } from '@/services/intents';
+
+// What the engine records while it prepares the workspace of a native intent:
+// the checkout of its repositories, and the install of its methodology.
+const isPrepareEvent = (event: IntentActivityEvent) =>
+  event.type.startsWith('v2.workspace.') || event.type === 'v2.native.installed';
+
+// A native intent prepares its workspace before its agent runs, which takes a
+// minute or two, and Work shows the card meanwhile. The card then uses the
+// word of the header pill, and quotes the newest step of the preparation as
+// the engine recorded it. Null in every other state.
+function preparingWorkspace(detail: IntentDetail | null): { label: string; line: string } | null {
+  if (!isNativeIntent(detail?.intent) || detail?.intent.status !== 'CREATED') return null;
+  return {
+    label: registryStatusLabel('intent', 'CREATED'),
+    line: detail.events.findLast(isPrepareEvent)?.summary ?? 'Preparing the workspace…',
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Live progress card — calm "agent working" presence while running with no
@@ -17,15 +38,16 @@ export function AgentProgressCard() {
     stageNameOf,
     phaseNameOf,
     gates,
-    outputBuffers,
+    outputRows,
     outputVersion,
-    ensureOutputs,
     focusOutput,
     rewindIntent,
+    mayControlStage,
   } = useIntent();
   const intent = detail?.intent;
   const isRunning = intent?.status === 'RUNNING';
   const isWaiting = intent?.status === 'WAITING';
+  const preparing = preparingWorkspace(detail);
 
   const runningRow = stageRows.findLast((s) => s.state === 'RUNNING' && s.stageInstanceId);
   const parkedRow = stageRows.findLast((s) => s.state === 'WAITING_FOR_HUMAN' && s.stageInstanceId);
@@ -35,7 +57,7 @@ export function AgentProgressCard() {
     null;
   const lifecycleStageInstanceId =
     runningRow?.stageInstanceId ?? parkedRow?.stageInstanceId ?? null;
-  const lifecycleSummary =
+  const lifecycleEvent =
     detail?.events
       .toReversed()
       .find(
@@ -50,31 +72,41 @@ export function AgentProgressCard() {
           (!lifecycleStageInstanceId ||
             !ev.stageInstanceId ||
             ev.stageInstanceId === lifecycleStageInstanceId),
-      )?.summary ?? null;
+      ) ?? null;
+  // Engine summaries name the stage by id ("Stage requirements-analysis running").
+  const lifecycleSummary =
+    lifecycleEvent?.summary?.replace(
+      /^Stage ([\w.-]+)/,
+      (_match, stageId: string) => `Stage ${displayStageName(stageId)}`,
+    ) ?? null;
   const bufferKey = runningRow?.stageInstanceId ?? INTENT_OUTPUT_KEY;
 
   useTick(isRunning ?? false);
 
-  useEffect(() => {
-    if (isRunning) ensureOutputs(bufferKey);
-  }, [isRunning, bufferKey, ensureOutputs]);
+  useVisibleOutputPanes(isRunning ? [bufferKey] : []);
 
   void outputVersion;
 
-  const content = outputBuffers.get(bufferKey) ?? '';
-  const lastLines = content
-    .trim()
-    .split('\n')
-    .filter((l) => l.trim())
-    .slice(-2)
-    .join('\n');
+  // Nothing a run printed belongs to the preparation of its workspace.
+  const lastLine = preparing ? null : latestProgressLine(outputRows.get(bufferKey) ?? []);
 
   const elapsed = runningRow?.startedAt ? formatDuration(runningRow.startedAt) : null;
-  const stageName = runningRow?.stageInstanceId ? stageNameOf(runningRow.stageInstanceId) : null;
+  const stageName = runningRow?.stageInstanceId
+    ? displayStageName(stageNameOf(runningRow.stageInstanceId))
+    : null;
   const phaseName = runningRow?.phase ? phaseNameOf(runningRow.phase) : null;
-  const statusLabel = isWaiting && !activePendingGate ? 'Resuming' : 'Running';
+  const statusLabel =
+    preparing?.label ?? (isWaiting && !activePendingGate ? 'Resuming' : 'Running');
+  // A native run has no stage event to quote. Until its agent prints, its
+  // workspace is being prepared or the agent is starting.
   const statusSummary =
-    lifecycleSummary ?? (isWaiting && !activePendingGate ? 'Resuming agent session...' : null);
+    preparing?.line ??
+    lifecycleSummary ??
+    (isWaiting && !activePendingGate
+      ? 'Resuming agent session...'
+      : isRunning && isNativeIntent(intent)
+        ? 'Starting the agent…'
+        : null);
 
   if (isWaiting && activePendingGate) {
     return (
@@ -83,6 +115,7 @@ export function AgentProgressCard() {
         gates={gates}
         stageRows={stageRows}
         stageNameOf={stageNameOf}
+        mayControlStage={mayControlStage}
         rewindIntent={rewindIntent}
       />
     );
@@ -103,18 +136,18 @@ export function AgentProgressCard() {
             <span className="text-sm font-medium">{statusLabel}</span>
             {stageName && <span className="text-xs text-muted-foreground">{stageName}</span>}
             {phaseName && (
-              <Badge variant="outline" className="h-4 text-[10px]">
+              <Badge variant="outline" size="sm">
                 {phaseName}
               </Badge>
             )}
             {elapsed && <span className="text-xs text-muted-foreground/70">{elapsed}</span>}
           </div>
-          {lastLines && (
-            <pre className="mt-2 line-clamp-2 whitespace-pre-wrap break-words font-mono text-[11px] text-muted-foreground">
-              {lastLines}
-            </pre>
+          {lastLine && (
+            <p className="mt-1 line-clamp-2 break-words text-xs text-muted-foreground">
+              {lastLine}
+            </p>
           )}
-          {!lastLines && statusSummary && (
+          {!lastLine && statusSummary && (
             <p className="mt-1 text-xs text-muted-foreground">{statusSummary}</p>
           )}
         </div>

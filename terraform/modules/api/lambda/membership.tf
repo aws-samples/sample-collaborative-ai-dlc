@@ -12,7 +12,7 @@ locals {
     source_control      = aws_iam_role.source_control.id
     intent_pin_lookup   = aws_iam_role.intent_pin_lookup.id
   }
-  sso_claim_readers = ["users"]
+  sso_claim_readers = ["users", "intents"]
   membership_writers = {
     projects = aws_iam_role.neptune_artifacts.id
     users    = aws_iam_role.users.id
@@ -46,6 +46,20 @@ resource "aws_iam_role_policy" "membership_read" {
   })
 }
 
+resource "aws_iam_role_policy" "stage_role_setting" {
+  name = "update-stage-role-enforcement"
+  role = aws_iam_role.agents_orchestrator.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = ["dynamodb:PutItem"]
+      Resource  = var.access_table_arn
+      Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["SETTINGS#STAGE_ROLES"] } }
+    }]
+  })
+}
+
 resource "aws_iam_role_policy" "membership_write" {
   for_each = local.membership_writers
   name     = "space-membership-write-and-history"
@@ -72,6 +86,8 @@ resource "aws_iam_role_policy" "membership_write" {
 
 locals {
   membership_migration_environment = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     NEPTUNE_ENDPOINT        = var.neptune_endpoint
     ACCESS_TABLE            = var.access_table_name
     AUDIT_TABLE             = var.audit_table_name
@@ -86,6 +102,7 @@ locals {
   # SSO token trigger carries a subset of these variables and of the role config.
   sso_role_config_environments = {
     users               = local.users_environment
+    intents             = local.intents_environment
     cognito-users       = local.cognito_users_environment
     migrate-memberships = local.membership_migration_environment
   }
@@ -99,7 +116,7 @@ resource "terraform_data" "sso_role_config_size" {
       condition = alltrue([
         for environment in values(local.sso_role_config_environments) : length(jsonencode(environment)) <= 4096
       ])
-      error_message = "The SSO role mappings exceed the 4 KB Lambda environment limit of the users, cognito-users, or migrate-memberships Lambda. Reduce provider mappings."
+      error_message = "The SSO role mappings exceed the 4 KB Lambda environment limit of the users, intents, cognito-users, or migrate-memberships Lambda. Reduce provider mappings."
     }
   }
 }
@@ -129,7 +146,7 @@ resource "aws_iam_role_policy" "membership_migration" {
       local.neptune_statement,
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
         Resource = [var.access_table_arn, "${var.access_table_arn}/index/by-user", var.audit_table_arn]
       },
       {
@@ -142,22 +159,21 @@ resource "aws_iam_role_policy" "membership_migration" {
   })
 }
 
+module "membership_migration_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/migrate-memberships"
+}
+
 module "membership_migration_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
-  function_name = "${var.project_name}-migrate-memberships-${var.environment}"
-  handler       = "index.handler"
-  runtime       = "nodejs24.x"
-  timeout       = 900
-  source_path = [{
-    path = "${path.module}/../../../../lambda/migrate-memberships"
-    commands = [
-      "cd ../.. && npm run build -w migrate-memberships",
-      ":zip lambda/migrate-memberships/.build",
-    ]
-  }]
-  hash_extra                        = local.shared_sources_hash
+  function_name                     = "${var.project_name}-migrate-memberships-${var.environment}"
+  handler                           = "index.handler"
+  runtime                           = "nodejs24.x"
+  timeout                           = 900
+  create_package                    = false
+  local_existing_package            = module.membership_migration_package.filename
   create_role                       = false
   lambda_role                       = aws_iam_role.membership_migration.arn
   vpc_subnet_ids                    = var.private_subnet_ids

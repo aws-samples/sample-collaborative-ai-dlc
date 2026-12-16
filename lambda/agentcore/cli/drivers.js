@@ -90,6 +90,8 @@ const claudeDriver = {
     sessionId = null,
     maxTurns = null,
     exclusiveMcp = gatewayOnlyMcp(),
+    systemPrompt = null,
+    jsonSchema = null,
   }) {
     const args = ['-p'];
     // MCP config is optional: a plain one-shot prompt (e.g. derive-time
@@ -106,6 +108,12 @@ const claudeDriver = {
     if (allowedTools.length) args.push('--allowedTools', allowedTools.join(','));
     // AGENT.maxTurns (release catalogs only): Claude's own agentic-turn cap.
     if (Number.isInteger(maxTurns) && maxTurns > 0) args.push('--max-turns', String(maxTurns));
+    // Text added to Claude Code's own system prompt. A native turn passes what
+    // the platform has to say there, so the prompt holds the member's words only.
+    if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
+    // A schema the last answer of the run has to follow. Claude Code holds the
+    // model to it, and its result carries the answer as `structured_output`.
+    if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
     args.push('--output-format', 'stream-json', '--verbose');
     return { command: 'claude', args, env: {}, prompt, promptViaStdin: true };
   },
@@ -119,13 +127,25 @@ const claudeDriver = {
     mcpConfigPath,
     model,
     exclusiveMcp = gatewayOnlyMcp(),
+    systemPrompt = null,
+    jsonSchema = null,
   }) {
     const args = ['--resume', sessionId, '-p', '--mcp-config', mcpConfigPath];
     if (exclusiveMcp) args.push('--strict-mcp-config');
     args.push('--permission-mode', 'bypassPermissions');
     if (model) args.push('--model', model);
+    // Claude Code keeps neither an appended system prompt nor a schema with a
+    // conversation, so a resumed one is given both again.
+    if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
+    if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
     args.push('--output-format', 'stream-json', '--verbose');
     return { command: 'claude', args, env: {}, prompt: answerMessage, promptViaStdin: true };
+  },
+  // Whether what a resumed run printed says that Claude Code does not have the
+  // conversation. It says so before any model call: it exits with 1, with this
+  // line on stderr and among the `errors` of its result.
+  conversationNotFound(text) {
+    return /No conversation found with session ID/i.test(String(text ?? ''));
   },
   envForAuth(env) {
     const region = env.BEDROCK_REGION || env.AWS_REGION || 'us-east-1';

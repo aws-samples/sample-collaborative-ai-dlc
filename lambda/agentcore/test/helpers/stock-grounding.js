@@ -21,7 +21,7 @@ import { buildScopeGrounding } from '../../commands/compose-plan-start.js';
 const keyById = (blocks = []) =>
   Object.fromEntries(blocks.map((block) => [block.id ?? block.blockId, block]));
 
-const bundleFor = (profileId) =>
+export const bundleFor = (profileId) =>
   buildReleaseBundle({
     profileId,
     files: filesFromCompatibilityFixture({

@@ -10,8 +10,10 @@ import {
   extractDistributionArchive,
 } from '../shared/distribution-archive.js';
 import { projectNativeWorkspace } from '../shared/native-workspace-projector.js';
-import { fetchRepoFiles } from '../shared/repo-fetch.js';
+import { fetchReleaseRuntimeFiles, fetchRepoFiles } from '../shared/repo-fetch.js';
 import { isCommitSha } from '../shared/aidlc-ref.js';
+import { normalizeAidlcFrontmatter } from '../shared/aidlc-compatibility.js';
+import { profileFor } from '../shared/aidlc-compatibility-profiles.js';
 import { releaseDistributionKeys } from '../shared/release-distributions.js';
 
 const MAX_EXPORT_BYTES = 100 * 1024 * 1024;
@@ -67,6 +69,8 @@ const isTransientFetchError = (error) => {
   // prefix -- fetch() threw before any response.
   return !message.startsWith('repo-fetch:');
 };
+// repo-fetch's answer when the commit has no files under the requested prefix.
+const NO_MATCHING_FILES_RE = /^repo-fetch: no files found for prefixes /;
 
 const safeArchivePath = (value) => {
   const path = String(value ?? '').replaceAll('\\', '/');
@@ -192,25 +196,27 @@ const validateDistribution = async ({ archive, manifest, upstreamRef, harness })
   return { files, workspaceLayout };
 };
 
-const loadCurrentCacheEntry = async ({ s3, bucket, upstreamRef, harness }) => {
+// `runtimeSha256`: the profile's pin of its release runtime asset. An entry
+// built from a release asset with another digest, or before the pin existed,
+// is a miss: the asset is fetched and checked again, and the entry
+// overwritten. An entry built from dist/ at the commit needs no pin.
+const loadCurrentCacheEntry = async ({ s3, bucket, upstreamRef, harness, runtimeSha256 }) => {
   const manifestBody = await readObjectIfPresent({
     s3,
     bucket,
     key: distributionManifestKey(upstreamRef, harness),
   });
   if (!manifestBody) return null;
+  const manifest = JSON.parse(manifestBody.toString('utf8'));
+  const fromRelease = Boolean(manifest?.source?.releaseTag);
+  if (runtimeSha256 && fromRelease && manifest.source.runtimeSha256 !== runtimeSha256) return null;
   const archive = await readObjectIfPresent({
     s3,
     bucket,
     key: distributionArchiveKey(upstreamRef, harness),
   });
   if (!archive) return null;
-  return validateDistribution({
-    archive,
-    manifest: JSON.parse(manifestBody.toString('utf8')),
-    upstreamRef,
-    harness,
-  });
+  return validateDistribution({ archive, manifest, upstreamRef, harness });
 };
 
 // Compatibility with archives warmed by the initial seed-time implementation.
@@ -246,35 +252,73 @@ const loadLegacyCacheEntry = async ({ s3, bucket, upstreamRef, harness }) => {
   });
 };
 
-const fetchAndCacheDistribution = async ({ s3, bucket, upstreamRef, harness }) => {
-  const repoPrefix = `dist/${harness}/`;
-  let fetched;
-  try {
-    fetched = await fetchRepoFiles(upstreamRef, {
-      prefixes: [repoPrefix],
-      maxFiles: MAX_DISTRIBUTION_FILES,
-      maxRetainedBytes: MAX_DISTRIBUTION_BYTES,
-    });
-  } catch (error) {
-    // repo-fetch throws on an absent/oversized distribution AND on a missing
-    // `dist/<harness>/` (it never returns an empty map), so this is the only
-    // place either can surface. Retry only the transient class.
-    if (isTransientFetchError(error)) {
-      throw sourceUnavailable(
-        `native-export: ${harness} distribution is temporarily unavailable for ${upstreamRef}: ${error.message}`,
-        { cause: error },
-      );
-    }
-    throw new Error(
-      `native-export: ${harness} distribution could not be loaded for ${upstreamRef}: ${error.message}`,
+const distributionLoadFailure = ({ error, harness, upstreamRef, detail = '' }) => {
+  // repo-fetch throws on an absent/oversized distribution AND on a missing
+  // distribution (it never returns an empty map), so this is the only place
+  // either can surface. Retry only the transient class.
+  if (isTransientFetchError(error)) {
+    return sourceUnavailable(
+      `native-export: ${harness} distribution is temporarily unavailable for ${upstreamRef}: ${error.message}`,
       { cause: error },
     );
   }
-  const files = new Map(
-    [...fetched]
-      .filter(([path]) => path.startsWith(repoPrefix))
-      .map(([path, body]) => [safeArchivePath(path.slice(repoPrefix.length)), body]),
+  return new Error(
+    `native-export: ${harness} distribution could not be loaded for ${upstreamRef}: ${error.message}${detail}`,
+    { cause: error },
   );
+};
+
+const withoutPrefix = (fetched, prefix) =>
+  new Map(
+    [...fetched]
+      .filter(([path]) => path.startsWith(prefix))
+      .map(([path, body]) => [safeArchivePath(path.slice(prefix.length)), body]),
+  );
+
+// An official distribution is read from `dist/<harness>/` at the commit, as
+// releases up to 2.7 commit it. Later releases ship it only in their runtime
+// asset, under `runtime/<harness>/`: when the commit has no `dist/<harness>/`
+// and its profile names the release that does (`runtimeReleaseTag`), it is
+// read from there instead.
+const fetchDistributionFiles = async ({ upstreamRef, harness }) => {
+  const limits = { maxFiles: MAX_DISTRIBUTION_FILES, maxRetainedBytes: MAX_DISTRIBUTION_BYTES };
+  const repoPrefix = `dist/${harness}/`;
+  let releaseTag;
+  let runtimeSha256;
+  try {
+    const fetched = await fetchRepoFiles(upstreamRef, { prefixes: [repoPrefix], ...limits });
+    return { files: withoutPrefix(fetched, repoPrefix), source: { path: repoPrefix } };
+  } catch (error) {
+    ({ runtimeReleaseTag: releaseTag, runtimeSha256 } = profileFor(upstreamRef) ?? {});
+    const noDist = NO_MATCHING_FILES_RE.test(String(error?.message ?? ''));
+    if (!noDist || !releaseTag) {
+      throw distributionLoadFailure({
+        error,
+        harness,
+        upstreamRef,
+        detail: noDist ? '; no AI-DLC release runtime is known for this commit' : '',
+      });
+    }
+  }
+  const runtimePrefix = `runtime/${harness}/`;
+  try {
+    const fetched = await fetchReleaseRuntimeFiles(releaseTag, {
+      commit: upstreamRef,
+      sha256: runtimeSha256,
+      prefixes: [runtimePrefix],
+      ...limits,
+    });
+    return {
+      files: withoutPrefix(fetched, runtimePrefix),
+      source: { releaseTag, runtimeSha256, path: runtimePrefix },
+    };
+  } catch (error) {
+    throw distributionLoadFailure({ error, harness, upstreamRef });
+  }
+};
+
+const fetchAndCacheDistribution = async ({ s3, bucket, upstreamRef, harness }) => {
+  const { files, source } = await fetchDistributionFiles({ upstreamRef, harness });
   const workspaceLayout = detectWorkspaceLayout({ files, harness });
   const archive = await buildDistributionArchive(files);
   const manifest = {
@@ -282,6 +326,7 @@ const fetchAndCacheDistribution = async ({ s3, bucket, upstreamRef, harness }) =
     ref: upstreamRef,
     harness,
     workspaceLayout,
+    source,
     archive: `${harness}.tar.gz`,
     archiveBytes: archive.length,
     archiveSha256: sha256(archive),
@@ -313,9 +358,13 @@ const loadDistribution = async ({ s3, bucket, upstreamRef, harness }) => {
   if (!HARNESS_DATA_DIRS[harness]) {
     throw new Error(`native-export: unsupported harness ${harness}`);
   }
-  const cached = await loadCurrentCacheEntry({ s3, bucket, upstreamRef, harness });
+  const runtimeSha256 = profileFor(upstreamRef)?.runtimeSha256;
+  const cached = await loadCurrentCacheEntry({ s3, bucket, upstreamRef, harness, runtimeSha256 });
   if (cached) return cached;
-  const legacy = await loadLegacyCacheEntry({ s3, bucket, upstreamRef, harness });
+  // A legacy entry records no source, so it cannot show the pinned asset.
+  const legacy = runtimeSha256
+    ? null
+    : await loadLegacyCacheEntry({ s3, bucket, upstreamRef, harness });
   if (legacy) return legacy;
   return fetchAndCacheDistribution({ s3, bucket, upstreamRef, harness });
 };
@@ -436,11 +485,31 @@ const assertNativeScopeName = (value) => {
   return scope;
 };
 
-const parseMarkdownFrontmatter = (body, path) => {
+// A stage's frontmatter is parsed as the import parses it: with the release
+// dialect's normalizations (AI-DLC 2.11.3 and 2.11.4 ship a requirements-analysis
+// `outputs` value that is not valid YAML), applied at the stage's `core/` path.
+// The normalized text is only parsed; the file keeps its own text, so a stage
+// changes only in the scopes block renderStageScopes rewrites.
+const parseMarkdownFrontmatter = (body, path, { profile = null, corePath = null } = {}) => {
   const source = body.toString('utf8');
   const match = source.match(FRONTMATTER_RE);
   if (!match) throw new Error(`native-export: stage file has no frontmatter: ${path}`);
-  const data = yaml.load(match[1]);
+  const normalized =
+    profile && corePath
+      ? normalizeAidlcFrontmatter({ profile, path: corePath, content: source })
+      : null;
+  const yamlSource =
+    normalized && !normalized.error
+      ? (normalized.content.match(FRONTMATTER_RE)?.[1] ?? match[1])
+      : match[1];
+  let data;
+  try {
+    data = yaml.load(yamlSource);
+  } catch (error) {
+    throw new Error(`native-export: stage file has invalid frontmatter: ${path}`, {
+      cause: error,
+    });
+  }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error(`native-export: stage file has invalid frontmatter: ${path}`);
   }
@@ -474,7 +543,9 @@ Its stage membership is defined by the installed stage frontmatter and compiled
 scope grid.
 `;
 
-const registerNativeScope = ({ distributionFiles, harness, stages, scope }) => {
+// `profile` is the compatibility profile whose frontmatter dialect the
+// distribution's stage files are written in (see parseMarkdownFrontmatter).
+const registerNativeScope = ({ distributionFiles, harness, stages, scope, profile = null }) => {
   const nativeScope = assertNativeScopeName(scope);
   const dataDir = HARNESS_DATA_DIRS[harness];
   const graphPath = `${dataDir}/stage-graph.json`;
@@ -531,7 +602,10 @@ const registerNativeScope = ({ distributionFiles, harness, stages, scope }) => {
       const stagePath = `${harnessDir}/aidlc-common/stages/${phase}/${slug}.md`;
       const stageBody = files.get(stagePath);
       if (!stageBody) throw new Error(`native-export: native stage file is missing: ${stagePath}`);
-      const parsed = parseMarkdownFrontmatter(stageBody, stagePath);
+      const parsed = parseMarkdownFrontmatter(stageBody, stagePath, {
+        profile,
+        corePath: `core/aidlc-common/stages/${phase}/${slug}.md`,
+      });
       files.set(stagePath, Buffer.from(renderStageScopes(parsed, scopes)));
     }
     return { ...stage, scopes };
@@ -656,6 +730,10 @@ const createNativeExport = async ({
   // A distribution the caller already loaded (a custom release's own, from
   // loadReleaseDistribution); otherwise the official one at upstreamRef.
   preloadedDistribution = null,
+  // The profile whose frontmatter dialect the distribution is written in. A
+  // custom release's own distribution is in its base profile's dialect;
+  // otherwise it is the profile of upstreamRef.
+  frontmatterProfile = null,
 }) => {
   if (!bucket) throw misconfigured('native-export: artifacts bucket is not configured');
   if (!upstreamRef) throw misconfigured('native-export: upstream ref is not configured');
@@ -679,6 +757,7 @@ const createNativeExport = async ({
     harness,
     stages: alignedProjection.stages,
     scope: alignedProjection.nativeScope,
+    profile: frontmatterProfile ?? profileFor(upstreamRef),
   });
   const distributionFiles = registeredScope.files;
   const constructionCapabilities = detectConstructionCapabilities({

@@ -47,6 +47,18 @@ variable "docker_build_args" {
   sensitive   = true
 }
 
+variable "os_packages_epoch" {
+  description = "Set to a new value to rebuild the image with current OS packages (see the root variable). Empty rebuilds only when the image sources change."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._:-]{0,64}$", var.os_packages_epoch))
+    error_message = "os_packages_epoch must be at most 64 letters, digits, dots, underscores, colons or hyphens."
+  }
+}
+
 variable "neptune_endpoint" {
   description = "Neptune cluster endpoint"
   type        = string
@@ -105,6 +117,12 @@ variable "websocket_execution_arn" {
 variable "aidlc_repo_ref" {
   description = "Pinned awslabs/aidlc-workflows ref the runtime snapshot was seeded from"
   type        = string
+}
+
+variable "lane_sync_policy" {
+  description = "Initial platform lane sync policy (\"none\" or \"before-stage\"); the Admin UI manages it afterwards"
+  type        = string
+  default     = "none"
 }
 
 variable "bedrock_model" {
@@ -185,9 +203,21 @@ variable "vpc_id" {
 }
 
 variable "vpc_cidr" {
-  description = "CIDR of the VPC, used to carve dedicated AgentCore subnets. Required when network_mode = VPC."
+  description = "CIDR of the VPC, used to carve dedicated AgentCore subnets (unless subnet_ids is set) and for in-VPC security group rules. Required when network_mode = VPC."
   type        = string
   default     = ""
+}
+
+variable "vpc_cidr_blocks" {
+  description = "All CIDRs of the VPC, including secondary ones, for in-VPC security group rules. Empty = vpc_cidr only."
+  type        = list(string)
+  default     = []
+}
+
+variable "subnet_ids" {
+  description = "Existing private subnets for the runtime ENIs, instead of dedicated subnets carved from vpc_cidr. Up to 2 in AgentCore-supported AZs are used; they need internet egress. Empty = carve dedicated subnets."
+  type        = list(string)
+  default     = []
 }
 
 variable "private_route_table_ids" {
@@ -238,6 +268,12 @@ variable "iam_permissions_boundary_arn" {
 
 variable "enable_mcp_gateway" {
   description = "Serve the built-in aidlc MCP tools through AgentCore Gateway and a grant-verifying Lambda instead of the in-runtime MCP server"
+  type        = bool
+  default     = false
+}
+
+variable "enable_native_workspace_storage" {
+  description = "Create the EFS file system for native intent workspaces and mount it on the core runtime at /mnt/aidlc (requires network_mode = VPC). Setting it back to false deletes the file system with every workspace on it, and new sessions of the runtime fail while that apply runs"
   type        = bool
   default     = false
 }

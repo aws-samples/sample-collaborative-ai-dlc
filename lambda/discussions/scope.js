@@ -31,10 +31,8 @@ export const INTENT_ANCHOR_LABELS = {
   review: 'Intent',
   // A thread per produced artifact (Intent --CONTAINS--> Artifact).
   artifact: 'Artifact',
-  // A thread per agent question (Intent --CONTAINS--> Question) — the Neptune
-  // mirror of a HUMAN# question gate, written by the graph-writer's
-  // recordQuestion with the gate's humanTaskId as the vertex id. Parity with
-  // v1's question-anchored threads (docs/v2-data-model.md).
+  // The Question vertex mirrors the HUMAN# gate. A new Discussion selects an
+  // entry in its questions array with question_index; older threads cover the set.
   question: 'Question',
   // A thread per DERIVED typed item (Story/Requirement/Persona/Component/
   // Decision/StoryMapEntry/Contract) mirrored from an artifact's structured

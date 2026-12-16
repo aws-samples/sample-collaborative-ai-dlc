@@ -1,3 +1,6 @@
+data "aws_caller_identity" "current" {}
+data "aws_partition" "current" {}
+
 resource "random_id" "bucket_suffix" {
   byte_length = 4
 }
@@ -22,6 +25,15 @@ resource "aws_s3_bucket_public_access_block" "artifacts" {
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_logging" "artifacts" {
+  bucket = aws_s3_bucket.artifacts.id
+  # PutBucketLogging checks that the target bucket accepts log delivery.
+  depends_on = [aws_s3_bucket_policy.access_logs, aws_s3_bucket_acl.access_logs]
+
+  target_bucket = aws_s3_bucket.access_logs.id
+  target_prefix = "s3/artifacts/"
 }
 
 resource "aws_s3_bucket_notification" "artifacts" {
@@ -60,6 +72,39 @@ resource "aws_s3_bucket_lifecycle_configuration" "artifacts" {
       days = 1
     }
 
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
+  rule {
+    id     = "expire_discussion_attachment_staging"
+    status = "Enabled"
+    filter {
+      prefix = "discussion-attachments/staging/"
+    }
+    expiration {
+      days = 1
+    }
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+
+  # Copies that finish after cancellation or intent deletion expire unless a
+  # durable message claim retains the exact committed version.
+  rule {
+    id     = "expire_unreferenced_discussion_files"
+    status = "Enabled"
+    filter {
+      and {
+        prefix = "discussion-attachments/committed/"
+        tags   = { retention = "temporary" }
+      }
+    }
+    expiration {
+      days = 1
+    }
     noncurrent_version_expiration {
       noncurrent_days = 1
     }
@@ -105,6 +150,15 @@ resource "aws_s3_bucket_public_access_block" "code_snapshots" {
   restrict_public_buckets = true
 }
 
+resource "aws_s3_bucket_logging" "code_snapshots" {
+  bucket = aws_s3_bucket.code_snapshots.id
+  # PutBucketLogging checks that the target bucket accepts log delivery.
+  depends_on = [aws_s3_bucket_policy.access_logs, aws_s3_bucket_acl.access_logs]
+
+  target_bucket = aws_s3_bucket.access_logs.id
+  target_prefix = "s3/code-snapshots/"
+}
+
 resource "aws_s3_bucket_lifecycle_configuration" "code_snapshots" {
   bucket = aws_s3_bucket.code_snapshots.id
 
@@ -121,7 +175,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "code_snapshots" {
   }
 }
 
-# Shared access logging bucket (CloudFront, ALB, etc.)
+# Shared access logging bucket: CloudFront standard logs under cloudfront/
+# (delivered through the log-delivery-write ACL) and S3 server access logs of
+# the project's buckets under s3/<bucket>/ (delivered through the bucket
+# policy below).
 resource "aws_s3_bucket" "access_logs" {
   bucket        = "${var.project_name}-access-logs-${var.environment}-${random_id.bucket_suffix.hex}"
   force_destroy = var.environment != "prod"
@@ -221,7 +278,7 @@ resource "aws_s3_bucket_policy" "code_snapshots" {
   policy = data.aws_iam_policy_document.deny_insecure_transport_code_snapshots.json
 }
 
-data "aws_iam_policy_document" "deny_insecure_transport_access_logs" {
+data "aws_iam_policy_document" "access_logs" {
   statement {
     sid     = "DenyInsecureTransport"
     effect  = "Deny"
@@ -240,9 +297,39 @@ data "aws_iam_policy_document" "deny_insecure_transport_access_logs" {
       values   = ["false"]
     }
   }
+
+  # S3 server access logs: the logging service may write under s3/ for the
+  # four source buckets of this installation (the frontend and build-context
+  # buckets live in other modules, so they are matched by their name pattern).
+  # The existing log-delivery-write ACL, used by CloudFront, is unchanged.
+  statement {
+    sid       = "AllowS3ServerAccessLogs"
+    effect    = "Allow"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.access_logs.arn}/s3/*"]
+    principals {
+      type        = "Service"
+      identifiers = ["logging.s3.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values = [
+        aws_s3_bucket.artifacts.arn,
+        aws_s3_bucket.code_snapshots.arn,
+        "arn:${data.aws_partition.current.partition}:s3:::${var.project_name}-${var.environment}-frontend-*",
+        "arn:${data.aws_partition.current.partition}:s3:::${var.project_name}-environment-builds-${var.environment}-*",
+      ]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "access_logs" {
   bucket = aws_s3_bucket.access_logs.id
-  policy = data.aws_iam_policy_document.deny_insecure_transport_access_logs.json
+  policy = data.aws_iam_policy_document.access_logs.json
 }

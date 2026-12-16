@@ -8,6 +8,7 @@ const createVersion = vi.fn();
 const updateVersion = vi.fn();
 const build = vi.fn();
 const retry = vi.fn();
+const publish = vi.fn();
 const acceptFindings = vi.fn();
 const recommend = vi.fn();
 const capabilities = vi.fn();
@@ -24,7 +25,7 @@ vi.mock('@/services/environments', () => ({
     build: (...args: unknown[]) => build(...args),
     retry: (...args: unknown[]) => retry(...args),
     acceptFindings: (...args: unknown[]) => acceptFindings(...args),
-    publish: vi.fn(),
+    publish: (...args: unknown[]) => publish(...args),
     recommend: (...args: unknown[]) => recommend(...args),
   },
 }));
@@ -237,6 +238,133 @@ describe('ToolsRegistry', () => {
     );
     expect(build).toHaveBeenCalledWith('java', 'tv-java-corretto');
   });
+
+  it.each([
+    { toolId: 'maven', name: 'Apache Maven', command: ['mvn', '--version'] },
+    { toolId: 'gradle', name: 'Gradle', command: ['gradle', '--version'] },
+  ] as const)(
+    'keeps the Java dependency on a new $name version',
+    async ({ toolId, name, command }) => {
+      const user = userEvent.setup();
+      const current = {
+        ...publishedVersion,
+        toolId,
+        versionId: `tv-${toolId}-current`,
+        definition: {
+          ...publishedVersion.definition,
+          version: '3.9.11',
+          executables: [{ name: command[0], path: `bin/${command[0]}` }],
+          dependencies: ['java'],
+          environmentVariables: {},
+          verification: {
+            preset: toolId,
+            versionCommand: { argv: [...command], expected: '3.9.11' },
+            script: '',
+            files: [],
+          },
+        },
+      };
+      const tool = {
+        ...goTool,
+        toolId,
+        name,
+        publisher: name,
+        recommendedVersionId: current.versionId,
+        versions: [current],
+      };
+      list.mockResolvedValue([tool]);
+      createVersion.mockResolvedValue({
+        tool,
+        version: { ...current, versionId: `tv-${toolId}-next`, status: 'DRAFT' },
+      });
+
+      render(<ToolsRegistry />);
+
+      await user.click(await screen.findByRole('button', { name: 'Add distribution or version' }));
+      await user.type(screen.getByLabelText('Publisher'), name);
+      await user.type(screen.getByLabelText('Exact version'), '3.9.16');
+      await user.type(
+        screen.getByLabelText('Linux ARM64 download URL'),
+        `https://example.com/${toolId}-3.9.16-bin.tar.gz`,
+      );
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(createVersion).toHaveBeenCalledWith(
+        toolId,
+        expect.objectContaining({
+          version: '3.9.16',
+          dependencies: ['java'],
+          verification: expect.objectContaining({ preset: toolId }),
+        }),
+      );
+    },
+  );
+
+  it.each([
+    { scenario: 'a family without versions', referenceDependencies: null },
+    { scenario: 'a reference version stored without Java', referenceDependencies: [] },
+  ])(
+    'starts a new Apache Maven version with Java from $scenario',
+    async ({ referenceDependencies }) => {
+      const user = userEvent.setup();
+      const reference = referenceDependencies && {
+        ...publishedVersion,
+        toolId: 'maven',
+        versionId: 'tv-maven-old',
+        definition: {
+          ...publishedVersion.definition,
+          version: '3.9.16',
+          executables: [{ name: 'mvn', path: 'bin/mvn' }],
+          dependencies: referenceDependencies,
+          environmentVariables: {},
+          verification: {
+            preset: 'maven' as const,
+            versionCommand: { argv: ['mvn', '--version'], expected: '3.9.16' },
+            script: '',
+            files: [],
+          },
+        },
+      };
+      const tool = {
+        ...goTool,
+        toolId: 'maven',
+        name: 'Apache Maven',
+        publisher: 'Apache Software Foundation',
+        recommendedVersionId: reference ? reference.versionId : undefined,
+        versions: reference ? [reference] : [],
+      };
+      list.mockResolvedValue([tool]);
+      createVersion.mockResolvedValue({
+        tool,
+        version: {
+          ...publishedVersion,
+          toolId: 'maven',
+          versionId: 'tv-maven-next',
+          status: 'DRAFT',
+        },
+      });
+
+      render(<ToolsRegistry />);
+
+      await user.click(await screen.findByRole('button', { name: 'Add distribution or version' }));
+      await user.type(screen.getByLabelText('Publisher'), 'Apache Software Foundation');
+      await user.type(screen.getByLabelText('Exact version'), '3.9.17');
+      await user.type(
+        screen.getByLabelText('Linux ARM64 download URL'),
+        'https://example.com/maven-3.9.17-bin.tar.gz',
+      );
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(createVersion).toHaveBeenCalledWith(
+        'maven',
+        expect.objectContaining({
+          version: '3.9.17',
+          dependencies: ['java'],
+          verification: expect.objectContaining({ preset: 'maven' }),
+        }),
+      );
+    },
+  );
 
   it('requires a publisher for an added distribution instead of inheriting the family publisher', async () => {
     const user = userEvent.setup();
@@ -546,6 +674,121 @@ describe('ToolsRegistry', () => {
     expect(recommend).toHaveBeenCalledWith('java', 'tv-java-corretto');
   });
 
+  it('asks before publishing and says what the stored scan found and when', async () => {
+    const user = userEvent.setup();
+    publish.mockResolvedValue({});
+    const readyVersion = {
+      ...publishedVersion,
+      status: 'READY' as const,
+      publishedAt: undefined,
+      scanFindings: {
+        status: 'ACTIVE',
+        severityCounts: { CRITICAL: 1, HIGH: 13 },
+        findings: [],
+        evaluatedAt: '2026-11-22T10:00:00.000Z',
+      },
+      securityFindingsAcceptedAt: '2026-11-22T11:00:00.000Z',
+      securityFindingsAcceptedBy: 'admin@example.com',
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [readyVersion] }]);
+    render(<ToolsRegistry />);
+
+    await user.click(await screen.findByRole('button', { name: 'Publish' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Publish Go SDK 1.24.6?');
+    expect(dialog).toHaveTextContent(
+      `The package scan on ${new Date('2026-11-22T10:00:00.000Z').toLocaleString()} found 1 Critical and 13 High findings, which an administrator accepted.`,
+    );
+    expect(dialog).toHaveTextContent('a published version cannot be unpublished');
+    expect(publish).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Publish' }));
+    expect(publish).toHaveBeenCalledWith('go', 'tv-go-1');
+  });
+
+  it('does not publish when the administrator cancels', async () => {
+    const user = userEvent.setup();
+    const readyVersion = { ...publishedVersion, status: 'READY' as const, publishedAt: undefined };
+    list.mockResolvedValue([{ ...goTool, versions: [readyVersion] }]);
+    render(<ToolsRegistry />);
+
+    await user.click(await screen.findByRole('button', { name: 'Publish' }));
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no stored scan', undefined, 'No stored package scan result is available for this version.'],
+    [
+      'a partial scan without a date',
+      { status: 'ACTIVE', severityCounts: { HIGH: 2 }, findings: [], incomplete: true },
+      'The package scan found at least 0 Critical and 2 High findings.',
+    ],
+    [
+      'a clean scan',
+      { status: 'COMPLETE', severityCounts: {}, findings: [], evaluatedAt: 'not a date' },
+      'The package scan found 0 Critical and 0 High findings.',
+    ],
+    [
+      'an expired scan',
+      { status: 'SCAN_ELIGIBILITY_EXPIRED', severityCounts: {}, findings: [] },
+      'ECR no longer scans this image because its scan eligibility expired. No package finding was checked.',
+    ],
+    [
+      'an image ECR could not scan, accepted',
+      { status: 'UNSUPPORTED', description: null, severityCounts: {}, findings: [] },
+      'ECR could not scan this image. No package finding was checked; an administrator continued without a scan.',
+    ],
+  ])('says what the publish decision rests on with %s', async (name, scanFindings, summary) => {
+    const user = userEvent.setup();
+    const readyVersion = {
+      ...publishedVersion,
+      status: 'READY' as const,
+      publishedAt: undefined,
+      scanFindings,
+      ...(name.endsWith('accepted')
+        ? { securityFindingsAcceptedAt: '2026-11-22T11:00:00.000Z' }
+        : {}),
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [readyVersion] }]);
+    render(<ToolsRegistry />);
+
+    await user.click(await screen.findByRole('button', { name: 'Publish' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(
+      `${summary} The scan is not checked again before publishing, and a published version cannot be unpublished.`,
+    );
+  });
+
+  it('explains why a ready version cannot be rebuilt while a dependency is missing', async () => {
+    const readyVersion = {
+      ...publishedVersion,
+      status: 'READY' as const,
+      publishedAt: undefined,
+      definition: { ...publishedVersion.definition, dependencies: ['java'] },
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [readyVersion] }]);
+    render(<ToolsRegistry />);
+
+    expect(await screen.findByRole('button', { name: 'Rebuild and re-check' })).toBeDisabled();
+    expect(screen.getByText(/before building this version/)).toBeInTheDocument();
+  });
+
+  it('rebuilds and re-checks a ready version after confirmation', async () => {
+    const user = userEvent.setup();
+    const readyVersion = { ...publishedVersion, status: 'READY' as const, publishedAt: undefined };
+    list.mockResolvedValue([{ ...goTool, versions: [readyVersion] }]);
+    render(<ToolsRegistry />);
+
+    await user.click(await screen.findByRole('button', { name: 'Rebuild and re-check' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('the current acceptance is discarded');
+    expect(dialog).toHaveTextContent('can only be partly read');
+    expect(dialog).toHaveTextContent('otherwise it returns to Ready');
+    expect(retry).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Rebuild and re-check' }));
+    expect(retry).toHaveBeenCalledWith('go', 'tv-go-1');
+  });
+
   it('requires explicit acceptance when ECR cannot scan a tool artifact', async () => {
     const user = userEvent.setup();
     const unsupportedVersion = {
@@ -558,6 +801,7 @@ describe('ToolsRegistry', () => {
           'UnsupportedImageError: The operating system and/or package manager are not supported.',
         severityCounts: {},
         findings: [],
+        evaluatedAt: '2026-11-27T10:00:00.000Z',
       },
     };
     list.mockResolvedValue([{ ...goTool, versions: [unsupportedVersion] }]);
@@ -565,18 +809,126 @@ describe('ToolsRegistry', () => {
 
     expect(await screen.findAllByText('Scan unavailable')).toHaveLength(3);
     expect(
-      screen.getByText(/This is a scan limitation, not a detected vulnerability/),
+      screen.getByText(
+        'ECR could not scan this image: the operating system and/or package manager are not supported. This is a scan limitation, not a detected vulnerability. The platform checks the scan again periodically, for example after enhanced scanning is turned on in the ECR registry settings. You can also rebuild the version or continue without a scan.',
+      ),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/image format/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Rebuild' }));
+    expect(retry).toHaveBeenCalledWith('go', 'tv-go-1');
     expect(screen.getByRole('link', { name: /Open ECR/ })).toHaveAttribute(
       'href',
       'https://eu-west-1.console.aws.amazon.com/ecr/repositories/private/123456789012/managed-tools?region=eu-west-1',
     );
     await user.click(screen.getByRole('button', { name: 'Continue without scan' }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('No package finding was checked.');
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent('periodically');
     expect(screen.getByRole('alertdialog')).toHaveTextContent(
-      'This does not mean a vulnerability was found',
+      'Continue only when you trust the publisher and download source.',
     );
     await user.click(screen.getByRole('button', { name: 'Continue after review' }));
-    expect(acceptFindings).toHaveBeenCalledWith('go', 'tv-go-1');
+    expect(acceptFindings).toHaveBeenCalledWith('go', 'tv-go-1', {
+      imageDigest: publishedVersion.imageDigest,
+      scanEvaluatedAt: '2026-11-27T10:00:00.000Z',
+    });
+  });
+
+  it('shows the new scan when it changed while the continue dialog was open', async () => {
+    const user = userEvent.setup();
+    const imageDigest = `sha256:${'d'.repeat(64)}`;
+    const unavailable = {
+      ...publishedVersion,
+      status: 'SECURITY_REVIEW' as const,
+      imageDigest,
+      scanFindings: {
+        status: 'UNSUPPORTED',
+        description: null,
+        severityCounts: {},
+        findings: [],
+        evaluatedAt: '2026-11-27T10:00:00.000Z',
+      },
+    };
+    const rescanned = {
+      ...unavailable,
+      scanFindings: {
+        status: 'ACTIVE',
+        severityCounts: { CRITICAL: 1 },
+        findings: [
+          {
+            id: 'CVE-2026-9',
+            severity: 'CRITICAL',
+            packageName: 'openssl',
+            packageVersion: '3.0.0',
+            uri: null,
+          },
+        ],
+        findingsTruncated: false,
+        evaluatedAt: '2026-11-27T10:15:00.000Z',
+      },
+    };
+    list
+      .mockResolvedValueOnce([{ ...goTool, versions: [unavailable] }])
+      .mockResolvedValue([{ ...goTool, versions: [rescanned] }]);
+    acceptFindings.mockRejectedValueOnce(
+      new ApiError(409, 'The scan changed after it was shown. Review it and decide again.', {
+        error: 'The scan changed after it was shown. Review it and decide again.',
+        code: 'TOOL_SCAN_CHANGED',
+      }),
+    );
+    render(<ToolsRegistry />);
+
+    await user.click(await screen.findByRole('button', { name: 'Continue without scan' }));
+    await user.click(screen.getByRole('button', { name: 'Continue after review' }));
+
+    expect(
+      await screen.findByText('The scan changed after it was shown. Review it and decide again.'),
+    ).toBeInTheDocument();
+    expect(await screen.findByText('CVE-2026-9')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue without scan' })).not.toBeInTheDocument();
+    expect(acceptFindings).toHaveBeenCalledOnce();
+  });
+
+  it('says ECR could not scan a tool image when it gave no reason', async () => {
+    const unsupportedVersion = {
+      ...publishedVersion,
+      status: 'SECURITY_REVIEW' as const,
+      scanFindings: { status: 'UNSUPPORTED', description: null, severityCounts: {}, findings: [] },
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [unsupportedVersion] }]);
+    render(<ToolsRegistry />);
+
+    expect(
+      await screen.findByText(/^ECR could not scan this image\. This is a scan limitation/),
+    ).toBeInTheDocument();
+  });
+
+  it('offers a rebuild when ECR no longer scans a tool image', async () => {
+    const user = userEvent.setup();
+    const expiredVersion = {
+      ...publishedVersion,
+      status: 'SECURITY_REVIEW' as const,
+      imageUri: '123456789012.dkr.ecr.eu-west-1.amazonaws.com/managed-tools',
+      scanFindings: {
+        status: 'SCAN_ELIGIBILITY_EXPIRED',
+        description: 'The image is no longer eligible for scanning.',
+        severityCounts: {},
+        findings: [],
+      },
+    };
+    list.mockResolvedValue([{ ...goTool, versions: [expiredVersion] }]);
+    render(<ToolsRegistry />);
+
+    expect((await screen.findAllByText('Scan expired')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Rebuild to scan a new image').length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(
+        'ECR no longer scans this image because its scan eligibility expired. Rebuild the version to build and scan a new image, or continue without a scan.',
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Rebuild' }));
+    expect(retry).toHaveBeenCalledWith('go', 'tv-go-1');
+    // Publishing without a scan stays possible, as for any image ECR cannot scan.
+    expect(screen.getByRole('button', { name: 'Continue without scan' })).toBeInTheDocument();
   });
 
   it('says the counts of an incomplete tool scan are partial before an admin accepts it', async () => {
@@ -621,7 +973,10 @@ describe('ToolsRegistry', () => {
       'The part it read holds 1 Critical and 0 High package findings',
     );
     await user.click(screen.getByRole('button', { name: 'Accept findings' }));
-    expect(acceptFindings).toHaveBeenCalledWith('go', 'tv-go-1');
+    expect(acceptFindings).toHaveBeenCalledWith('go', 'tv-go-1', {
+      imageDigest,
+      scanEvaluatedAt: null,
+    });
   });
 
   it('shows an accepted ECR scan limitation as resolved evidence', async () => {
@@ -706,6 +1061,106 @@ describe('ToolsRegistry', () => {
       await screen.findByText('Publish and recommend Java JDK before building this version.'),
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Build' })).toBeDisabled();
+  });
+
+  describe('cloning a version as a new tool', () => {
+    const goWithChecksum = {
+      ...goTool,
+      versions: [
+        {
+          ...publishedVersion,
+          definition: {
+            ...publishedVersion.definition,
+            distribution: 'Go',
+            publisher: 'Google',
+            source: {
+              type: 'https' as const,
+              url: 'https://go.dev/dl/go1.24.6.linux-arm64.tar.gz',
+              expectedChecksum: {
+                algorithm: 'sha256' as const,
+                value: 'c'.repeat(64),
+                evidenceUrl: 'https://go.dev/dl/?mode=json',
+              },
+            },
+            aptPackages: [{ name: 'git', version: '1:2.47.3-0+deb13u1' }],
+          },
+        },
+      ],
+    };
+
+    it('opens a new tool family prefilled from the selected version, without its identity', async () => {
+      const user = userEvent.setup();
+      list.mockResolvedValue([goWithChecksum]);
+
+      render(<ToolsRegistry />);
+      await user.click(await screen.findByRole('button', { name: 'Clone as new tool' }));
+
+      expect(
+        screen.getByRole('heading', { name: 'New tool family from Go SDK 1.24.6' }),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('Name')).toHaveValue('Go SDK copy');
+      expect(screen.getByLabelText('Publisher')).toHaveValue('The Go project');
+      expect(screen.getByLabelText('ID')).toHaveValue('');
+      expect(screen.getByLabelText('Description')).toHaveValue('Go toolchain');
+      expect(screen.getByLabelText('Exact version')).toHaveValue('');
+      expect(screen.getByLabelText('Linux ARM64 download URL')).toHaveValue(
+        'https://go.dev/dl/go1.24.6.linux-arm64.tar.gz',
+      );
+      // The copied definition is open to read.
+      expect(screen.getByLabelText('Environment variables')).toHaveValue('GOROOT=${TOOL_ROOT}');
+      expect(screen.getByLabelText('Required apt packages')).toHaveValue('git=1:2.47.3-0+deb13u1');
+      expect(screen.getByLabelText('Version command')).toHaveValue('go version');
+      expect(screen.getByLabelText('Expected output')).toHaveValue('');
+      expect(screen.getByLabelText('Publisher checksum')).toHaveValue('');
+      expect(screen.getByLabelText('Checksum evidence URL')).toHaveValue('');
+    });
+
+    it('creates the clone as a separate tool family with its first version', async () => {
+      const user = userEvent.setup();
+      list.mockResolvedValue([goWithChecksum]);
+      create.mockResolvedValueOnce({
+        ...goTool,
+        toolId: 'go-1-23',
+        name: 'Go SDK 1.23',
+        versions: [],
+      });
+
+      render(<ToolsRegistry />);
+      await user.click(await screen.findByRole('button', { name: 'Clone as new tool' }));
+      const name = screen.getByLabelText('Name');
+      await user.clear(name);
+      await user.type(name, 'Go SDK 1.23');
+      await user.type(screen.getByLabelText('ID'), 'go-1-23');
+      await user.type(screen.getByLabelText('Exact version'), '1.23.12');
+      const url = screen.getByLabelText('Linux ARM64 download URL');
+      await user.clear(url);
+      await user.type(url, 'https://go.dev/dl/go1.23.12.linux-arm64.tar.gz');
+      // The Go preset derives the expected output from the new version.
+      expect(screen.getByLabelText('Expected output')).toHaveValue('go1.23.12');
+      await user.click(screen.getByRole('button', { name: 'Create and start build' }));
+
+      expect(create).toHaveBeenCalledWith({
+        toolId: 'go-1-23',
+        name: 'Go SDK 1.23',
+        description: 'Go toolchain',
+        category: 'language-sdk',
+        publisher: 'The Go project',
+      });
+      expect(createVersion).toHaveBeenCalledWith(
+        'go-1-23',
+        expect.objectContaining({
+          version: '1.23.12',
+          distribution: 'Go',
+          source: { type: 'https', url: 'https://go.dev/dl/go1.23.12.linux-arm64.tar.gz' },
+          environmentVariables: { GOROOT: '${TOOL_ROOT}' },
+          aptPackages: [{ name: 'git', version: '1:2.47.3-0+deb13u1' }],
+          verification: expect.objectContaining({
+            versionCommand: { argv: ['go', 'version'], expected: 'go1.23.12' },
+          }),
+        }),
+      );
+      expect(createVersion).not.toHaveBeenCalledWith('go', expect.anything());
+    });
   });
 
   describe('x86_64 builds', () => {

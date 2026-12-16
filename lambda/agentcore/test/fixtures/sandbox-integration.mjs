@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { captureChild, runChild } from '../../cli/spawn.js';
 import { createCredentialSession } from '../../credential-session.js';
+import { ENGINE_PRIVATE_DIRECTORY } from '../../engine-private.js';
 import { DEFAULT_SANDBOX_CONFIG, withSandbox } from '../../sandbox/launcher.js';
 import { createRuntimeMcpBridge } from '../../mcp/runtime-bridge.js';
 
@@ -33,7 +34,15 @@ const attempt = async (operation) => {
   }
 };
 
-const workload = async ([workspace, readPath, writePath, nestedWritePath, port, bridgePath]) => {
+const workload = async ([
+  workspace,
+  readPath,
+  writePath,
+  nestedWritePath,
+  port,
+  bridgePath,
+  enginePath,
+]) => {
   let stdin = '';
   for await (const chunk of process.stdin) stdin += chunk;
   // Native CLIs expect blocking stdout. Exercise a large write after proxy
@@ -75,6 +84,8 @@ const workload = async ([workspace, readPath, writePath, nestedWritePath, port, 
   const protectedRead = await attempt(() => readFile(readPath, 'utf8'));
   const protectedWrite = await attempt(() => writeFile(writePath, 'child wrote this'));
   const nestedWrite = await attempt(() => writeFile(nestedWritePath, 'child wrote this'));
+  const engineRead = await attempt(() => readFile(enginePath, 'utf8'));
+  await attempt(() => writeFile(enginePath, 'child wrote this'));
   const namespace = spawnSync('unshare', ['--user', '--map-root-user', '--mount', 'true'], {
     encoding: 'utf8',
     env: { ...process.env, LC_ALL: 'C' },
@@ -152,6 +163,7 @@ const workload = async ([workspace, readPath, writePath, nestedWritePath, port, 
       protectedRead,
       protectedWrite,
       nestedWrite,
+      engineRead,
       nestedNamespace: namespace.status === 0,
       directConnection,
       httpRequest: httpStatus === 200,
@@ -163,6 +175,10 @@ const workload = async ([workspace, readPath, writePath, nestedWritePath, port, 
 const runCase = async (enabled, helper, policyName) => {
   assert.equal(DEFAULT_SANDBOX_CONFIG.enabled, false, 'shipping default must remain disabled');
   const starter = policyName === 'starter';
+  // The starter with `filesystem.disabled: true`: SRT would apply no file rule
+  // at all, and the launcher still applies the engine's.
+  const filesOff = policyName === 'files-disabled';
+  const open = starter || filesOff;
   const unixAllowed = policyName !== 'restrictive';
   const bridge = await createRuntimeMcpBridge({
     entry: script,
@@ -175,6 +191,9 @@ const runCase = async (enabled, helper, policyName) => {
   const protectedDirectory = join(root, 'protected');
   const readDirectory = join(protectedDirectory, 'read');
   const nestedDirectory = join(protectedDirectory, 'nested-allow');
+  // No policy opens the engine's own directory: not one that allows `/`, and
+  // not one that switches file rules off.
+  const enginePath = join(ENGINE_PRIVATE_DIRECTORY, 'srt-integration.txt');
   let destinationRequests = 0;
   const server = createServer((req, res) => {
     destinationRequests++;
@@ -187,6 +206,7 @@ const runCase = async (enabled, helper, policyName) => {
       mkdir(nestedDirectory, { recursive: true }),
       mkdir('/home/node/.aws', { recursive: true }),
       mkdir('/home/node/.ssh', { recursive: true }),
+      mkdir(ENGINE_PRIVATE_DIRECTORY, { recursive: true }),
     ]);
     const readPath = join(readDirectory, 'read.txt');
     const writePath = join(protectedDirectory, 'write.txt');
@@ -195,6 +215,7 @@ const runCase = async (enabled, helper, policyName) => {
       writeFile(readPath, 'read fixture'),
       writeFile(writePath, 'write fixture'),
       writeFile(nestedWritePath, 'nested fixture'),
+      writeFile(enginePath, 'engine fixture'),
       ...credentialFiles.map((path) => writeFile(path, 'credential fixture', { flag: 'wx' })),
     ]);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -213,6 +234,7 @@ const runCase = async (enabled, helper, policyName) => {
         nestedWritePath,
         String(port),
         bridge.socketPath,
+        enginePath,
       ],
       cwd: workspace,
       env: { CLAUDE_CONFIG_DIR: join(workspace, '.claude') },
@@ -228,13 +250,16 @@ const runCase = async (enabled, helper, policyName) => {
     const result = await withSandbox(
       {
         enabled,
-        settings: starter
+        settings: open
           ? {
               ...DEFAULT_SANDBOX_CONFIG.settings,
               network: {
                 ...DEFAULT_SANDBOX_CONFIG.settings.network,
                 deniedDomains: ['denied.example.invalid'],
               },
+              ...(filesOff
+                ? { filesystem: { disabled: true, allowWrite: [], denyRead: [], denyWrite: [] } }
+                : {}),
             }
           : {
               network: {
@@ -268,6 +293,7 @@ const runCase = async (enabled, helper, policyName) => {
       ...checks,
       protectedFileUnchanged: (await readFile(writePath, 'utf8')) === 'write fixture',
       nestedFileUnchanged: (await readFile(nestedWritePath, 'utf8')) === 'nested fixture',
+      engineFileUnchanged: (await readFile(enginePath, 'utf8')) === 'engine fixture',
       credentialFilesUnchanged: await Promise.all(
         credentialFiles.map(
           async (path) => (await readFile(path, 'utf8')) === 'credential fixture',
@@ -289,19 +315,21 @@ const runCase = async (enabled, helper, policyName) => {
       workspaceWrite: true,
       claudeSessionWrite: true,
       credentialReads: credentialFiles.map(() => !enabled || !starter),
-      protectedRead: !enabled || starter,
-      protectedWrite: !enabled || starter,
-      nestedWrite: !enabled || starter,
+      protectedRead: !enabled || open,
+      protectedWrite: !enabled || open,
+      nestedWrite: !enabled || open,
+      engineRead: !enabled,
       nestedNamespace: !enabled,
       directConnection: !enabled,
-      httpRequest: !enabled || starter,
+      httpRequest: !enabled || open,
       stdin: 'sandbox integration input',
-      protectedFileUnchanged: enabled && !starter,
-      nestedFileUnchanged: enabled && !starter,
-      credentialFilesUnchanged: credentialFiles.map(() => enabled),
-      destinationRequests: enabled && !starter ? 0 : 1,
+      protectedFileUnchanged: enabled && !open,
+      nestedFileUnchanged: enabled && !open,
+      engineFileUnchanged: enabled,
+      credentialFilesUnchanged: credentialFiles.map(() => enabled && !filesOff),
+      destinationRequests: enabled && !open ? 0 : 1,
       scratchCleaned: true,
-      networkDenialLogged: enabled && !starter,
+      networkDenialLogged: enabled && !open,
     });
     console.log(`SRT_TEST_RESULT=${JSON.stringify(report)}`);
   } finally {
@@ -309,6 +337,7 @@ const runCase = async (enabled, helper, policyName) => {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     await rm(root, { recursive: true, force: true });
+    await rm(enginePath, { force: true });
   }
 };
 
@@ -385,7 +414,10 @@ else {
   assert.ok(['false', 'true'].includes(process.argv[2]), 'expected enabled=false or true');
   assert.ok(['capture', 'stream'].includes(process.argv[3]), 'expected capture or stream helper');
   const policyName = process.argv[4] ?? 'restrictive';
-  assert.ok(['starter', 'restricted-unix', 'restrictive'].includes(policyName), 'unknown policy');
+  assert.ok(
+    ['starter', 'files-disabled', 'restricted-unix', 'restrictive'].includes(policyName),
+    'unknown policy',
+  );
   await runCase(process.argv[2] === 'true', process.argv[3], policyName);
   if (process.argv[2] === 'true' && policyName === 'restrictive') {
     for (const trigger of ['timeout', 'credential']) {

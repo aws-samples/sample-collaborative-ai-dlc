@@ -36,6 +36,7 @@ vi.mock('../mcp/graph-writer.js', () => ({
 }));
 
 import { runStage } from '../commands/run-stage.js';
+import { attachmentReferences } from '../attachments.js';
 import { renderRulesDoc } from '../stage-materializer.js';
 import { stageInstanceId as planStageInstanceId } from '../../shared/v2-execution-plan.js';
 
@@ -1192,6 +1193,52 @@ describe('runStage — native ensemble sessions: the validation feedback the lea
     );
     expect(integratorBrief).toContain(`## ${REVISION_HEADING}`);
     expect(integratorBrief).toContain(`> ${FEEDBACK}`);
+  });
+
+  it('gives the lead, supports, and integrator the files supplied with requested changes', async () => {
+    const { deps, store, prompts } = revisionHarness();
+    const file = {
+      attachmentId: 'review-file',
+      filename: 'round_number_paper.pdf',
+      mimeType: 'application/pdf',
+      s3Key: 'intent-attachments/committed/i1/review-file.pdf',
+      s3VersionId: 'v1',
+    };
+    const getHumanTask = store.getHumanTask;
+    store.getHumanTask = async (...args) => ({
+      ...(await getHumanTask(...args)),
+      status: 'rejected',
+      answer: {
+        decision: 'request-changes',
+        feedback: 'Use round_number_paper for price amounts.',
+      },
+      attachments: [file],
+    });
+    deps.materializeAttachments = vi.fn(async () => ({
+      attachments: attachmentReferences([file]),
+    }));
+
+    const result = await runStage(
+      {
+        ...baseArgs,
+        methodologyRelease: RELEASE_PIN,
+        resumeFrom: humanTaskId,
+        validationRound: 1,
+        attachments: [file],
+      },
+      deps,
+    );
+
+    expect(result).toMatchObject({ ok: true, state: 'SUCCEEDED' });
+    const supportBrief = prompts.find((text) => text.includes('You are aidlc-design-agent'));
+    const integratorBrief = prompts.find((text) =>
+      text.includes('# Integration: requirements-analysis'),
+    );
+    for (const brief of [prompts[0], supportBrief, integratorBrief]) {
+      expect(brief).toContain('Use round_number_paper for price amounts.');
+      expect(brief).toContain('.aidlc/references/review-file-round_number_paper.pdf');
+      expect(brief).toContain('markitdown "<path>"');
+    }
   });
 
   it('passes no feedback to any persona on a fresh run', async () => {

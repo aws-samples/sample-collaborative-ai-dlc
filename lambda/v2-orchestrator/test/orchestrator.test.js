@@ -181,6 +181,7 @@ beforeEach(() => {
   deps = {
     store: {
       getExecution: vi.fn(async () => META),
+      getApprovalGuidanceRecords: vi.fn(async () => ({ stages: [], humanTasks: [] })),
       updateExecution: vi.fn(async () => ({})),
       createHumanTask: vi.fn(async (args) => ({ ...args, status: 'pending' })),
       setGateCallbackId: vi.fn(async () => ({})),
@@ -212,6 +213,139 @@ beforeEach(() => {
 const stageStarts = () => invokes.filter((p) => p.command === 'run-stage-start');
 
 describe('orchestrator durable handler', () => {
+  it.each([true, false, undefined])(
+    'records gate attachment support from the initialized runtime (%s)',
+    async (gateAttachments) => {
+      deps.invokeRuntime = makeRuntime(ctx, (payload) =>
+        payload.command === 'init-ws-start'
+          ? { ok: true, ...(gateAttachments !== undefined ? { gateAttachments } : {}) }
+          : { ok: true, state: 'SUCCEEDED' },
+      );
+      const steps = [];
+      const step = ctx.step;
+      ctx.step = async (name, fn, options) => {
+        steps.push(name);
+        return step(name, fn, options);
+      };
+      expect(
+        (await __durableHandler({ action: 'start', intentId: 'i1', executionId: 'i1' }, ctx, deps))
+          .ok,
+      ).toBe(true);
+      const claim = deps.store.updateExecution.mock.calls.find(
+        ([value]) => value.orchestratorRunId,
+      )[0];
+      const running = deps.store.updateExecution.mock.calls.find(
+        ([value]) => value.status === 'RUNNING',
+      )[0];
+      expect(running).toMatchObject({
+        ifOrchestratorRunId: claim.orchestratorRunId,
+        gateAttachmentsRunId: gateAttachments === true ? claim.orchestratorRunId : null,
+      });
+      expect(steps.filter((name) => name.includes('attachment'))).toEqual([]);
+    },
+  );
+  it('dispatches approval guidance inside the existing run steps', async () => {
+    deps.store.getApprovalGuidanceRecords = vi.fn(async () => ({
+      stages: [{ stageInstanceId: 'prior', stageId: 'design', startedAt: '2026-12-01T10:00:00Z' }],
+      humanTasks: [
+        {
+          humanTaskId: 'review',
+          stageInstanceId: 'prior',
+          kind: 'validation',
+          status: 'approved',
+          createdAt: '2026-12-01T11:00:00Z',
+          answeredAt: '2026-12-01T12:00:00Z',
+          answeredByName: 'Ada',
+          answer: { feedback: 'Use the approved API' },
+        },
+      ],
+    }));
+    const steps = [];
+    const runStep = ctx.step;
+    ctx.step = async (name, fn, options) => {
+      steps.push(name);
+      return runStep(name, fn, options);
+    };
+    expect(
+      (await __durableHandler({ action: 'start', intentId: 'i1', executionId: 'i1' }, ctx, deps))
+        .ok,
+    ).toBe(true);
+    expect(stageStarts()).toHaveLength(2);
+    for (const start of stageStarts())
+      expect(start.approvalGuidance).toEqual([
+        expect.objectContaining({ feedback: 'Use the approved API', approvedBy: 'Ada' }),
+      ]);
+    expect(steps.filter((name) => name.startsWith('run-'))).toEqual(['run-a', 'run-b']);
+    expect(steps.some((name) => name.includes('guidance'))).toBe(false);
+    expect(deps.store.getApprovalGuidanceRecords).toHaveBeenCalledWith('i1');
+  });
+  it('adds answer inputs to the resumed and subsequent stage dispatches without changing creation inputs', async () => {
+    const original = { attachmentId: 'original', s3VersionId: 'v0' };
+    const added = { attachmentId: 'answer', s3VersionId: 'v1', humanTaskId: 'h1' };
+    const meta = { ...META, attachments: [original], pendingHumanTaskId: null };
+    deps.store.getExecution.mockImplementation(async () => ({ ...meta }));
+    deps.store.getApprovalGuidanceRecords.mockResolvedValue({
+      stages: [{ stageInstanceId: 'a', startedAt: '2026-12-01T10:00:00Z' }],
+      humanTasks: [{ humanTaskId: 'h1', stageInstanceId: 'a', createdAt: '2026-12-01T10:10:00Z' }],
+    });
+    deps.invokeRuntime = makeRuntime(ctx, (_payload, n) => {
+      if (n === 1) return { ok: true };
+      if (n === 2) {
+        meta.answerAttachments = [added];
+        meta.pendingGateAttachments = [{ attachmentId: 'unsent' }];
+        meta.pendingHumanTaskId = 'h1';
+        return { ok: true, state: 'WAITING_FOR_HUMAN', humanTaskId: 'h1' };
+      }
+      return { ok: true, state: 'SUCCEEDED' };
+    });
+    const result = await __durableHandler(
+      { action: 'start', intentId: 'i1', executionId: 'i1' },
+      ctx,
+      deps,
+    );
+    expect(result.ok).toBe(true);
+    const starts = stageStarts();
+    expect(starts).toHaveLength(3);
+    expect(starts[0].attachments).toEqual([original]);
+    expect(starts[1]).toMatchObject({ resumeFrom: 'h1', attachments: [original, added] });
+    expect(starts[2].attachments).toEqual([original, added]);
+    expect(meta.attachments).toEqual([original]);
+  });
+
+  it.each([null, '2026-12-01T12:00:00Z'])(
+    'does not dispatch old question or review files after resetting their stage (%s)',
+    async (startedAt) => {
+      const original = { attachmentId: 'original', s3VersionId: 'original-version' };
+      const oldQuestion = { attachmentId: 'old-question', humanTaskId: 'question' };
+      const oldReview = { attachmentId: 'old-review', humanTaskId: 'review' };
+      const otherLane = { attachmentId: 'other-lane', humanTaskId: 'sibling-question' };
+      deps.store.getExecution.mockResolvedValue({
+        ...META,
+        attachments: [original],
+        answerAttachments: [oldQuestion, oldReview, otherLane],
+      });
+      deps.store.getApprovalGuidanceRecords.mockResolvedValue({
+        stages: [
+          { stageInstanceId: 'old', startedAt },
+          { stageInstanceId: 'sibling', startedAt: '2026-12-01T10:00:00Z' },
+        ],
+        humanTasks: [
+          { humanTaskId: 'question', stageInstanceId: 'old', createdAt: '2026-12-01T10:10:00Z' },
+          { humanTaskId: 'review', stageInstanceId: 'old', createdAt: '2026-12-01T10:20:00Z' },
+          {
+            humanTaskId: 'sibling-question',
+            stageInstanceId: 'sibling',
+            createdAt: '2026-12-01T10:10:00Z',
+          },
+        ],
+      });
+      await __durableHandler({ action: 'start', intentId: 'i1', executionId: 'i1' }, ctx, deps);
+      expect(stageStarts()).toHaveLength(2);
+      for (const payload of stageStarts())
+        expect(payload.attachments).toEqual([original, otherLane]);
+    },
+  );
+
   it('ignores non-start invocations', async () => {
     const res = await __durableHandler({ action: 'answer', intentId: 'i1' }, ctx, deps);
     expect(res).toEqual({ ok: false, reason: 'not_a_start' });
@@ -641,6 +775,24 @@ describe('orchestrator durable handler', () => {
   it('request-changes validation feedback re-runs the stage through resumeFrom', async () => {
     const step = vi.fn(async (_name, fn) => fn());
     ctx.step = step;
+    const attachment = {
+      attachmentId: 'review-file',
+      humanTaskId: 'eg-validation-si-a-0',
+      filename: 'round_number_paper.pdf',
+      s3VersionId: 'v1',
+    };
+    const meta = { ...META, attachments: [] };
+    deps.store.getExecution.mockImplementation(async () => ({ ...meta }));
+    deps.store.getApprovalGuidanceRecords.mockResolvedValue({
+      stages: [{ stageInstanceId: 'si-a', startedAt: '2026-12-01T10:00:00Z' }],
+      humanTasks: [
+        {
+          humanTaskId: 'eg-validation-si-a-0',
+          stageInstanceId: 'si-a',
+          createdAt: '2026-12-01T10:10:00Z',
+        },
+      ],
+    });
     deps.loadPlan.mockResolvedValue({
       valid: true,
       plan: {
@@ -657,10 +809,14 @@ describe('orchestrator durable handler', () => {
     deps.store.getHumanTask = vi
       .fn()
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({
-        humanTaskId: 'eg-validation-si-a-0',
-        status: 'rejected',
-        answer: { decision: 'request-changes', feedback: 'tighten scope' },
+      .mockImplementationOnce(async () => {
+        meta.answerAttachments = [attachment];
+        return {
+          humanTaskId: 'eg-validation-si-a-0',
+          status: 'rejected',
+          answer: { decision: 'request-changes', feedback: 'tighten scope' },
+          attachments: [attachment],
+        };
       })
       .mockResolvedValueOnce({
         humanTaskId: 'eg-validation-si-a-0',
@@ -684,7 +840,9 @@ describe('orchestrator durable handler', () => {
     const starts = stageStarts();
     expect(starts).toHaveLength(2);
     expect(starts[0].resumeFrom).toBeNull();
+    expect(starts[0].attachments).toEqual([]);
     expect(starts[1].resumeFrom).toBe('eg-validation-si-a-0');
+    expect(starts[1].attachments).toEqual([attachment]);
     expect(step).toHaveBeenCalledWith('stage-validation-revision-a-1', expect.any(Function));
   });
 
@@ -840,6 +998,26 @@ describe('orchestrator durable handler', () => {
     expect(starts.length).toBeGreaterThan(0);
     for (const rs of starts) {
       expect(rs.requestedCli).toBeUndefined();
+    }
+  });
+
+  it('forwards the snapshotted lane sync policy to run-stage-start', async () => {
+    deps.store.getExecution = vi.fn(async () => ({ ...META, laneSyncPolicy: 'before-stage' }));
+    await __durableHandler({ action: 'start', intentId: 'i1', executionId: 'i1' }, ctx, deps);
+    const starts = stageStarts();
+    expect(starts.length).toBeGreaterThan(0);
+    for (const rs of starts) {
+      expect(rs.laneSyncPolicy).toBe('before-stage');
+    }
+  });
+
+  it.each([undefined, 'none'])('omits laneSyncPolicy when META has %j', async (laneSyncPolicy) => {
+    deps.store.getExecution = vi.fn(async () => ({ ...META, laneSyncPolicy }));
+    await __durableHandler({ action: 'start', intentId: 'i1', executionId: 'i1' }, ctx, deps);
+    const starts = stageStarts();
+    expect(starts.length).toBeGreaterThan(0);
+    for (const rs of starts) {
+      expect(rs).not.toHaveProperty('laneSyncPolicy');
     }
   });
 
@@ -2314,15 +2492,23 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
       return { ok: true, state: 'SUCCEEDED' };
     });
     const res = await start();
-    // Halt gate auto-answers with NO parseable choice → the gate RE-ASKS a
-    // bounded number of times (abort must be explicit), then the deterministic
-    // fallback is ABORT (never silent continuation).
+    // Gates auto-answer with NO parseable choice. The lane retry gate re-asks,
+    // then leaves the unit failed; the halt gate RE-ASKS a bounded number of
+    // times (abort must be explicit), then the deterministic fallback is ABORT
+    // (never silent continuation).
     expect(res).toMatchObject({ ok: false, reason: 'section_aborted' });
     expect(res.detail).toContain('auth');
     const eventCallsHalt = deps.store.appendEvent.mock.calls.map((c) => c[0]);
+    expect(eventCallsHalt.some((e) => e.type === 'v2.unit.retry_declined')).toBe(true);
     expect(eventCallsHalt.some((e) => e.type === 'v2.units.halt_reask')).toBe(true);
-    // Lane bookkeeping: auth FAILED with the failing stage recorded.
-    expect(unitStates.map((u) => `${u.slug}:${u.state}`)).toEqual(['auth:RUNNING', 'auth:FAILED']);
+    // Lane bookkeeping: auth FAILED with the failing stage recorded (waiting on
+    // its retry gate, left failed, ended).
+    expect(unitStates.map((u) => `${u.slug}:${u.state}`)).toEqual([
+      'auth:RUNNING',
+      'auth:FAILED',
+      'auth:FAILED',
+      'auth:FAILED',
+    ]);
     expect(unitStates[1].fields.failureReason).toContain('cg');
     // billing's lane never started (skeleton failed before fan-out widened).
     expect(stageStarts().some((p) => p.unitSlug === 'billing')).toBe(false);
@@ -2349,7 +2535,12 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     const res = await start();
 
     expect(res).toMatchObject({ ok: false, reason: 'section_aborted' });
-    expect(unitStates.map((u) => `${u.slug}:${u.state}`)).toEqual(['auth:RUNNING', 'auth:FAILED']);
+    expect(unitStates.map((u) => `${u.slug}:${u.state}`)).toEqual([
+      'auth:RUNNING',
+      'auth:FAILED',
+      'auth:FAILED',
+      'auth:FAILED',
+    ]);
     expect(unitStates[1].fields.failureReason).toContain('plan_approval_missing');
     expect(stageStarts().some((p) => p.command === 'merge-lane' && p.unitSlug === 'auth')).toBe(
       false,
@@ -2764,6 +2955,72 @@ describe('PR per unit delivery', () => {
     );
     expect(deps.invokeRuntime.mock.calls.map(([, , target]) => target)).toEqual(
       expect.arrayContaining([MANAGED_RUNTIME_TARGET]),
+    );
+  });
+
+  // A squash (or rebase) merge leaves a new commit on the intent branch; the
+  // promoted head itself never becomes an ancestor of it.
+  const squashMerged = ({ headSha = (number) => `head-${number}` } = {}) => {
+    const calls = new Map();
+    return async ({ number }) => {
+      const call = (calls.get(number) ?? 0) + 1;
+      calls.set(number, call);
+      const merged = call >= 3;
+      return {
+        providerId: `provider-${number}`,
+        number,
+        url: `https://example.test/pr/${number}`,
+        sourceBranch: 'aidlc/i1--s1-unit-auth',
+        targetBranch: 'aidlc/i1',
+        headSha: merged ? headSha(number) : `head-${number}`,
+        targetSha: 'intent-before',
+        state: merged ? 'merged' : 'open',
+        draft: call < 3,
+        mergeable: true,
+        mergeResultSha: merged ? `squash-${number}` : null,
+      };
+    };
+  };
+  it('integrates a squash-merged unit PR whose merge result is on the intent branch', async () => {
+    configure({ statusFor: squashMerged() });
+    deps.unitPrProvider.isAncestor.mockImplementation(async ({ ancestorSha }) =>
+      ancestorSha.startsWith('squash-'),
+    );
+    const result = await start();
+    expect(result.ok).toBe(true);
+    expect(deps.unitPrProvider.isAncestor.mock.calls.map(([args]) => args.ancestorSha)).toEqual([
+      'head-7',
+      'squash-7',
+    ]);
+    expect(unitStates.map((row) => row.state)).toContain('MERGED');
+    expect(unitStates.map((row) => row.state)).not.toContain('FAILED');
+    expect(unitPrStates).toContainEqual(
+      expect.objectContaining({
+        repository: 'owner/repo',
+        state: 'MERGED',
+        fields: expect.objectContaining({ repositoryOutcome: 'merged' }),
+      }),
+    );
+  });
+  it('fails a merged unit PR whose head moved after promotion, saying a retry will not help', async () => {
+    configure({ statusFor: squashMerged({ headSha: (number) => `pushed-after-${number}` }) });
+    deps.unitPrProvider.isAncestor.mockImplementation(async ({ ancestorSha }) =>
+      ancestorSha.startsWith('squash-'),
+    );
+    await start();
+    expect(deps.unitPrProvider.isAncestor.mock.calls.map(([args]) => args.ancestorSha)).toEqual([
+      'head-7',
+    ]);
+    expect(unitPrStates).toContainEqual(
+      expect.objectContaining({
+        repository: 'owner/repo',
+        state: 'FAILED',
+        fields: expect.objectContaining({ repositoryOutcome: 'ready_head_not_on_intent' }),
+      }),
+    );
+    const failed = unitStates.find((row) => row.slug === 'auth' && row.state === 'FAILED');
+    expect(failed.fields.failureReason).toBe(
+      "unit-pr: ready_head_not_on_intent (the merged pull request's changes are not on aidlc/i1; a retry will not change this)",
     );
   });
 
@@ -3469,7 +3726,10 @@ describe('WP5 — engine-gate decisions', () => {
 
   it('halt-and-ask RETRY re-runs the failed lane under fresh round identities and completes the run', async () => {
     let cgBillingAttempts = 0;
-    deps.store.getHumanTask = gateReads({ 'eg-halt': { answer: { decision: 'retry' } } });
+    deps.store.getHumanTask = gateReads({
+      'eg-lane-retry': { answer: { decision: 'leave-failed' } },
+      'eg-halt': { answer: { decision: 'retry' } },
+    });
     deps.invokeRuntime = makeRuntime(ctx, (payload) => {
       if (payload.command === 'init-ws-start') return { ok: true };
       if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
@@ -3493,23 +3753,352 @@ describe('WP5 — engine-gate decisions', () => {
     const billingSessionStops = deps.stopSession.mock.calls.filter(
       ([sessionId]) => sessionId === billingSessionId,
     );
-    expect(billingSessionStops).toHaveLength(2);
-    const retryReleaseOrder = deps.stopSession.mock.invocationCallOrder.find(
+    // Stops: while the lane retry gate is open, before the halt-and-ask retry,
+    // and after the merge.
+    expect(billingSessionStops).toHaveLength(3);
+    const retryReleaseOrder = deps.stopSession.mock.invocationCallOrder.filter(
       (_, index) => deps.stopSession.mock.calls[index][0] === billingSessionId,
-    );
+    )[1];
     const retryStageOrder = deps.invokeRuntime.mock.invocationCallOrder.filter((_, index) => {
       const payload = deps.invokeRuntime.mock.calls[index][0];
       return payload.stageId === 'cg' && payload.unitSlug === 'billing';
     })[1];
     expect(retryReleaseOrder).toBeLessThan(retryStageOrder);
-    // Lane states: billing FAILED (round 0) then revived RUNNING → MERGED.
+    // Lane states: billing FAILED (round 0: retry gate, left failed, ended) then
+    // revived RUNNING → MERGED.
     const billing = unitStates.filter((u) => u.slug === 'billing').map((u) => u.state);
-    expect(billing).toEqual(['RUNNING', 'FAILED', 'RUNNING', 'MERGING', 'MERGED']);
+    expect(billing).toEqual([
+      'RUNNING',
+      'FAILED',
+      'FAILED',
+      'FAILED',
+      'RUNNING',
+      'MERGING',
+      'MERGED',
+    ]);
     // The retry-round revive CAS accepts FAILED/BLOCKED lanes.
     const revive = unitStates.filter((u) => u.slug === 'billing' && u.state === 'RUNNING')[1];
     expect(revive.fromStates).toContain('FAILED');
     const eventCalls = deps.store.appendEvent.mock.calls.map((c) => c[0]);
     expect(eventCalls.find((e) => e.type === 'v2.units.halt_decision')?.summary).toContain('retry');
+  });
+
+  describe('lane retry gate: retry a failed lane stage straight away', () => {
+    // billing's cg fails `failures` times, then succeeds.
+    const failingBilling = (failures) => {
+      let attempts = 0;
+      return makeRuntime(ctx, (payload) => {
+        if (payload.command === 'init-ws-start') return { ok: true };
+        if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
+        if (payload.stageId === 'cg' && payload.unitSlug === 'billing') {
+          attempts += 1;
+          if (attempts <= failures) return { ok: false, state: 'FAILED', reason: 'sensor_blocked' };
+        }
+        return { ok: true, state: 'SUCCEEDED' };
+      });
+    };
+    const gatesCreated = () =>
+      deps.store.createHumanTask.mock.calls.map(([gate]) => gate.humanTaskId);
+    // Engine gates open first (no row yet), then read back answered.
+    const answers = (byPrefix) => {
+      const answered = gateReads(byPrefix);
+      return vi.fn(async (executionId, id) => {
+        if (
+          String(id).startsWith('eg-') &&
+          !deps.store.createHumanTask.mock.calls.some(([gate]) => gate.humanTaskId === id)
+        )
+          return null;
+        return answered(executionId, id);
+      });
+    };
+    const events = () => deps.store.appendEvent.mock.calls.map(([event]) => event);
+
+    it('asks on a gate owned by the unit and retries the stage without halt-and-ask', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res.ok).toBe(true);
+      const cgBilling = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing');
+      expect(cgBilling.map((p) => p.stageCallbackId)).toEqual([
+        'cb-stage-cb-cg-s1-u-billing',
+        'cb-stage-cb-cg-s1-u-billing-a1',
+      ]);
+      const gate = deps.store.createHumanTask.mock.calls
+        .map(([g]) => g)
+        .find((g) => g.humanTaskId.startsWith('eg-lane-retry'));
+      expect(gate).toMatchObject({ unitSlug: 'billing', sectionIndex: 1, laneGate: true });
+      // Sibling lanes need META RUNNING (credentials, pushes): the lane gate
+      // never parks it or takes its pointer, opening or unparking.
+      const metaWrites = deps.store.updateExecution.mock.calls.map(([input]) => input);
+      const laneRetry = (id) => String(id).startsWith('eg-lane-retry');
+      expect(
+        metaWrites.some(
+          (w) => laneRetry(w.pendingHumanTaskId) || laneRetry(w.ifPendingHumanTaskId),
+        ),
+      ).toBe(false);
+      expect(gate.prompt).toContain('Unit billing failed at cg: sensor_blocked');
+      expect(gate.options).toEqual(['retry', 'request-changes', 'leave-failed']);
+      expect(gatesCreated().some((id) => id.startsWith('eg-halt'))).toBe(false);
+      const billing = unitStates.filter((u) => u.slug === 'billing').map((u) => u.state);
+      expect(billing).toEqual(['RUNNING', 'FAILED', 'RUNNING', 'MERGING', 'MERGED']);
+      const waiting = unitStates.find((u) => u.slug === 'billing' && u.state === 'FAILED');
+      expect(waiting.fields.blockedReason).toContain(
+        'retry this stage, request changes, or leave it failed',
+      );
+      const revived = unitStates.filter((u) => u.slug === 'billing' && u.state === 'RUNNING')[1];
+      expect(revived).toMatchObject({
+        fromStates: ['FAILED'],
+        fields: { failureReason: null, blockedReason: null },
+      });
+      expect(events().find((e) => e.type === 'v2.unit.retry')?.summary).toContain(
+        'retrying cg (attempt 1)',
+      );
+      // The waiting lane gave up its runtime session before the retry ran.
+      const billingSessionId = 'aidlc-intent-i1-s1-billing'.padEnd(33, '0');
+      expect(deps.stopSession.mock.calls.some(([id]) => id === billingSessionId)).toBe(true);
+    });
+
+    it('asks again with a new identity when the retry fails too', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },
+        'eg-lane-retry-s1-billing-cg-a1': { answer: { decision: 'retry' } },
+      });
+      deps.invokeRuntime = failingBilling(2);
+      const res = await start();
+      expect(res.ok).toBe(true);
+      const cgBilling = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing');
+      expect(cgBilling.map((p) => p.stageCallbackId)).toEqual([
+        'cb-stage-cb-cg-s1-u-billing',
+        'cb-stage-cb-cg-s1-u-billing-a1',
+        'cb-stage-cb-cg-s1-u-billing-a2',
+      ]);
+      const retryGates = gatesCreated().filter((id) => id.startsWith('eg-lane-retry'));
+      expect(retryGates).toHaveLength(2);
+      expect(
+        deps.store.createHumanTask.mock.calls
+          .map(([g]) => g)
+          .find((g) => g.humanTaskId.startsWith('eg-lane-retry-s1-billing-cg-a1')).prompt,
+      ).toContain('(retry 1)');
+    });
+
+    it('leave-failed ends the lane as before, so halt-and-ask still decides', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'leave-failed' } },
+        'eg-halt': { answer: { decision: 'abort' } },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res).toMatchObject({ ok: false, reason: 'section_aborted' });
+      expect(gatesCreated().some((id) => id.startsWith('eg-halt'))).toBe(true);
+      expect(events().some((e) => e.type === 'v2.unit.retry_declined')).toBe(true);
+      expect(events().some((e) => e.type === 'v2.unit.failed' && e.unitSlug === 'billing')).toBe(
+        true,
+      );
+      const cgBilling = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing');
+      expect(cgBilling).toHaveLength(1);
+    });
+
+    it('re-asks an answer that is neither option', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0-q1': { answer: { decision: 'retry' } },
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'maybe' } },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res.ok).toBe(true);
+      const retryGates = gatesCreated().filter((id) => id.startsWith('eg-lane-retry'));
+      expect(retryGates).toHaveLength(2);
+      expect(
+        deps.store.createHumanTask.mock.calls
+          .map(([g]) => g)
+          .find((g) => g.humanTaskId.startsWith('eg-lane-retry-s1-billing-cg-a0-q1')).prompt,
+      ).toContain('was not retry, request-changes or leave-failed');
+    });
+
+    it('tells the retried stage why it failed, without guidance on a plain retry', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      await start();
+      const [first, second] = stageStarts().filter(
+        (p) => p.stageId === 'cg' && p.unitSlug === 'billing',
+      );
+      expect(first.retry).toBeUndefined();
+      expect(second.retry).toEqual({
+        reason: 'sensor_blocked',
+        detail: null,
+        output: null,
+        guidance: null,
+        discardUnpushed: false,
+      });
+    });
+
+    it('request-changes retries with the human guidance', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': {
+          answer: { decision: 'request-changes', feedback: 'Use the fixture helper instead' },
+        },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res.ok).toBe(true);
+      const cgBilling = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing');
+      expect(cgBilling).toHaveLength(2);
+      expect(cgBilling[1].retry).toMatchObject({ guidance: 'Use the fixture helper instead' });
+      expect(events().find((e) => e.type === 'v2.unit.retry')?.summary).toContain('with guidance');
+    });
+
+    it('a failed undo keeps the undo, and the rejection output, for the next retry', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },
+        'eg-lane-retry-s1-billing-cg-a1': { answer: { decision: 'retry' } },
+      });
+      const failures = [
+        { reason: 'push_failed', detail: 'rejected', output: 'remote: secret in a.js:1' },
+        { reason: 'discard_unpushed_failed', detail: 'acme/api: fetch_failed' },
+      ];
+      deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+        if (payload.command === 'init-ws-start') return { ok: true };
+        if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
+        if (payload.stageId === 'cg' && payload.unitSlug === 'billing' && failures.length) {
+          return { ok: false, state: 'FAILED', ...failures.shift() };
+        }
+        return { ok: true, state: 'SUCCEEDED' };
+      });
+      const res = await start();
+      expect(res.ok).toBe(true);
+      const third = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing')[2];
+      expect(third.retry).toMatchObject({
+        reason: 'discard_unpushed_failed',
+        output: 'remote: secret in a.js:1',
+        discardUnpushed: true,
+      });
+      const secondGate = deps.store.createHumanTask.mock.calls
+        .map(([g]) => g)
+        .find((g) => g.humanTaskId.startsWith('eg-lane-retry-s1-billing-cg-a1'));
+      expect(secondGate.prompt).toContain('undo the unpushed commits');
+    });
+
+    it('a rejected push retries with its output and its unpushed commits undone', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },
+      });
+      let attempts = 0;
+      deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+        if (payload.command === 'init-ws-start') return { ok: true };
+        if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
+        if (payload.stageId === 'cg' && payload.unitSlug === 'billing' && ++attempts === 1) {
+          return {
+            ok: false,
+            state: 'FAILED',
+            reason: 'push_failed',
+            detail: 'repo: push_failed — rejected',
+            output: 'remote: secret found in src/config.js:3',
+          };
+        }
+        return { ok: true, state: 'SUCCEEDED' };
+      });
+      const res = await start();
+      expect(res.ok).toBe(true);
+      const gate = deps.store.createHumanTask.mock.calls
+        .map(([g]) => g)
+        .find((g) => g.humanTaskId.startsWith('eg-lane-retry'));
+      expect(gate.prompt).toContain('undo the unpushed commits');
+      const second = stageStarts().filter((p) => p.stageId === 'cg' && p.unitSlug === 'billing')[1];
+      expect(second.retry).toMatchObject({
+        reason: 'push_failed',
+        output: 'remote: secret found in src/config.js:3',
+        discardUnpushed: true,
+      });
+    });
+
+    it('retires the run when the retry gate is superseded', async () => {
+      deps.store.getHumanTask = answers({
+        'eg-lane-retry-s1-billing-cg-a0': { status: 'superseded' },
+      });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res).toMatchObject({ ok: false, reason: 'retired' });
+      expect(gatesCreated().some((id) => id.startsWith('eg-halt'))).toBe(false);
+    });
+
+    it.each([
+      [{ stopped: true }, true],
+      [{ stopped: false, notFound: true }, true],
+      [{ stopped: false, error: 'throttled' }, false],
+    ])(
+      'an immediate retry releases a dead lane attempt after stopping %o',
+      async (stopResult, released) => {
+        deps.store.getHumanTask = answers({
+          'eg-lane-retry-s1-billing-cg-a0': { answer: { decision: 'retry' } },
+          'eg-lane-retry-s1-billing-cg-a1': { answer: { decision: 'leave-failed' } },
+          'eg-halt': { answer: { decision: 'abort' } },
+        });
+        // The failed attempt left billing's cg RUNNING under a callback the
+        // lane no longer waits on (lane crash / refused duplicate start).
+        let staleRow = true;
+        const billingCg = planStageInstanceId('aidlc-v2@1', 'cg', 'billing', 1);
+        deps.store.getStage = vi.fn(async (_e, stageInstanceId) =>
+          staleRow && stageInstanceId === billingCg
+            ? { state: 'RUNNING', stageCallbackId: 'cb-stale' }
+            : null,
+        );
+        deps.store.failRunningStageAttempt = vi.fn(async (args) => {
+          if (args.stageCallbackId === 'cb-stale') staleRow = false;
+          return null;
+        });
+        deps.stopSession = vi.fn(async () => stopResult);
+        let cgBillingAttempts = 0;
+        deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+          if (payload.command === 'init-ws-start') return { ok: true };
+          if (payload.command === 'promote-units') return { ok: true, unitCount: 2, batchCount: 2 };
+          if (payload.stageId === 'cg' && payload.unitSlug === 'billing') {
+            cgBillingAttempts += 1;
+            // The worker cannot claim a row RUNNING under another callback.
+            if (cgBillingAttempts === 1 || staleRow)
+              return { ok: false, state: 'FAILED', reason: 'stage_attempt_conflict' };
+          }
+          return { ok: true, state: 'SUCCEEDED' };
+        });
+        const res = await start();
+        const releases = deps.store.failRunningStageAttempt.mock.calls
+          .map(([args]) => args)
+          .filter((args) => args.stageCallbackId === 'cb-stale');
+        if (released) {
+          expect(releases).toEqual([
+            expect.objectContaining({ stageInstanceId: billingCg, runtimeError: 'lane_released' }),
+          ]);
+          // The first retry claims the stage; halt-and-ask is never needed.
+          expect(res.ok).toBe(true);
+          expect(cgBillingAttempts).toBe(2);
+          expect(gatesCreated().some((id) => id.startsWith('eg-halt'))).toBe(false);
+        } else {
+          // A session that may still run the old job is never released.
+          expect(releases).toEqual([]);
+          expect(cgBillingAttempts).toBe(2);
+          expect(res).toMatchObject({ ok: false, reason: 'section_aborted' });
+        }
+      },
+    );
+
+    it('keeps halting for a run whose load-meta checkpoint predates the gate', async () => {
+      // Replay a load-meta result recorded before laneFailurePolicy existed.
+      const step = ctx.step;
+      ctx.step = async (name, fn) => {
+        const result = await step(name, fn);
+        if (name !== 'load-meta' || !result) return result;
+        const { laneFailurePolicy: _marker, ...before } = result;
+        return before;
+      };
+      deps.store.getHumanTask = answers({ 'eg-halt': { answer: { decision: 'abort' } } });
+      deps.invokeRuntime = failingBilling(1);
+      const res = await start();
+      expect(res).toMatchObject({ ok: false, reason: 'section_aborted' });
+      expect(gatesCreated().some((id) => id.startsWith('eg-lane-retry'))).toBe(false);
+    });
   });
 
   it.each([
@@ -3780,6 +4369,13 @@ describe('WP5 — engine-gate decisions', () => {
     expect(invokes.filter((p) => p.command === 'merge-lane' && p.unitSlug === 'auth')).toHaveLength(
       2,
     );
+    // Only the revision restarts the integrated unit's branch from the intent
+    // branch (a squash or rebase merge leaves its commits off it).
+    expect(
+      invokes
+        .filter((p) => p.command === 'init-lane' && p.unitSlug === 'auth')
+        .map((p) => p.restartFromIntent),
+    ).toEqual([undefined, true]);
     // Revision stages resumed from the answered skeleton gate (feedback in).
     const revisionRuns = stageStarts().filter(
       (p) => p.unitSlug === 'auth' && String(p.resumeFrom ?? '').startsWith('eg-skeleton-s1'),
@@ -4067,6 +4663,43 @@ describe('WP6 — PR opened on SUCCEEDED (intent-pr)', () => {
     await start();
     expect(deps.openPr.mock.calls[0][0].title).toBe(title);
   });
+  it.each([
+    [true, 'feat(api): add the export endpoint [ABC-12]'],
+    [false, 'feat(api): add the export endpoint'],
+  ])(
+    'with a described commit and prTitleTrackerKey %s, titles the PR %s',
+    async (prTitleTrackerKey, title) => {
+      deps.store.getExecution = vi.fn(async () => ({
+        ...META,
+        title: 'Bookstore API',
+        prStrategy: 'intent-pr',
+        repos: ['o/r'],
+        source: {
+          bindingId: 'b1',
+          provider: 'jira-cloud',
+          resourceType: 'issue',
+          resourceId: 'ABC-12',
+        },
+      }));
+      deps.store.listStages = vi.fn(async () => [
+        {
+          sk: 'STAGE#si-code',
+          commitDescription: {
+            descriptionId: 'd1',
+            type: 'feat',
+            scope: 'api',
+            summary: 'add the export endpoint',
+            breaking: false,
+            committedRepos: ['o/r'],
+          },
+        },
+      ]);
+      deps.prTitleTrackerKey = prTitleTrackerKey;
+      deps.openPr = vi.fn(async () => ({ prUrl: 'https://example.test/pr/1', prNumber: 1 }));
+      await start();
+      expect(deps.openPr.mock.calls[0][0].title).toBe(title);
+    },
+  );
 
   it('a relaunch of the same intent is a new PR creation attempt', async () => {
     // Rewind/repair relaunch the SAME execution id under a new run id. The PR
@@ -4167,6 +4800,24 @@ describe('WP6 — PR opened on SUCCEEDED (intent-pr)', () => {
     await start();
 
     expect(deps.openPr.mock.calls[0][0].body.trim().endsWith('Closes #42')).toBe(true);
+  });
+
+  it.each([
+    ['git.example.org', 'Closes #42'],
+    ['gitlab.com', 'Related issue: [#42](https://gitlab.com/group/web/-/issues/42)'],
+  ])('references an issue on %s from a self-managed merge request', async (host, reference) => {
+    deps.store.getExecution = vi.fn(async () => ({
+      ...META,
+      repos: ['gitlab:git.example.org/group/web'],
+      gitProvider: 'gitlab',
+      source: {
+        provider: 'gitlab-issues',
+        resourceId: '42',
+        resourceUrl: `https://${host}/group/web/-/issues/42`,
+      },
+    }));
+    await start();
+    expect(deps.openPr.mock.calls[0][0].body.trim().endsWith(reference)).toBe(true);
   });
 
   it('links Jira tasks without claiming the PR will close them', async () => {

@@ -22,7 +22,9 @@ import {
 import { LOOP_BACK_LIMIT } from './stage-loopback.js';
 import {
   META,
+  NATIVE_ENGINE,
   deliveryKey,
+  maintenanceCursorKey,
   executionMetaKey,
   outputKey,
   workflowCheckpointKey,
@@ -76,9 +78,51 @@ import {
   RECEIPT_KINDS,
   CONSTRUCTION_AUTONOMY_MODES,
   ACTIVE_EXECUTION_STATUSES,
+  EXECUTION_STATUS,
 } from './v2-process-keys.js';
 
 const bySk = (a, b) => a.sk.localeCompare(b.sk);
+
+// Only the explicit DRAFT configuration operation can write these coordinates.
+// Business content, attachments, credentials and execution ownership stay out.
+const DRAFT_CONFIGURATION_FIELDS = new Set([
+  'configurationPending',
+  'engine',
+  'primaryRepo',
+  'workflowId',
+  'workflowVersion',
+  'aidlcRepoRef',
+  'methodologyPins',
+  'methodologyRelease',
+  'methodologyReleaseTest',
+  'scope',
+  'branch',
+  'baseBranch',
+  'baseBranches',
+  'sparseCheckout',
+  'repos',
+  'repoProviders',
+  'gitProvider',
+  'cliModels',
+  'tierModels',
+  'mcpServersByTier',
+  'customRules',
+  'conversationLanguage',
+  'environment',
+  'deriveEnrichment',
+  'parkReleaseSeconds',
+  'maxParallelUnits',
+  'prStrategy',
+  'laneSyncPolicy',
+  'constructionGateAutonomy',
+  'constructionGateAutonomyGrant',
+  'stageSkipping',
+  'skipStageIds',
+  'composedGrid',
+  'policyScope',
+  'aidlcSettings',
+  'planWarnings',
+]);
 
 // A DynamoDB Query returns at most 1MB per page; a long run's partition (agent
 // output chunks alone can exceed that) silently truncates without this loop.
@@ -153,6 +197,41 @@ const retryTransactionConflicts = (client) => ({
   },
 });
 
+// A write whose execution id is missing builds the partition `EXEC#undefined`
+// (or `EXEC#`, `EXEC#null`). An UpdateItem or PutItem on that key creates a real
+// row, and the row is picked up by the ACTIVE_EXECUTIONS index like any other, so
+// a single bad caller leaves an orphan execution that blocks deployments until it
+// is deleted by hand. Every command this store sends goes through the client
+// below, and the store builds those commands from its own imports, so the checks
+// can use `instanceof`. Covered: Put, Update and the Put/Update items of a
+// TransactWrite (the store has no BatchWrite Put). Deletes and condition checks
+// stay allowed so an orphan can still be cleaned up.
+const PHANTOM_EXECUTION_PK = /^EXEC#(undefined|null)?$/;
+const phantomExecutionPk = (key) =>
+  typeof key?.pk === 'string' && PHANTOM_EXECUTION_PK.test(key.pk.trim());
+const writesPhantomExecution = (command) => {
+  const input = command?.input ?? {};
+  if (command instanceof PutCommand) return phantomExecutionPk(input.Item);
+  if (command instanceof UpdateCommand) return phantomExecutionPk(input.Key);
+  if (command instanceof TransactWriteCommand) {
+    return (input.TransactItems ?? []).some(
+      (item) => phantomExecutionPk(item.Put?.Item) || phantomExecutionPk(item.Update?.Key),
+    );
+  }
+  return false;
+};
+const rejectPhantomExecutionWrites = (client) => ({
+  send: async (command, ...rest) => {
+    if (writesPhantomExecution(command)) {
+      throw Object.assign(new Error('executionId is required to write execution state'), {
+        name: 'InvalidExecutionIdError',
+        statusCode: 400,
+      });
+    }
+    return client.send(command, ...rest);
+  },
+});
+
 const snapshotCondition = (row, fields) => {
   if (!row) return { ConditionExpression: 'attribute_not_exists(pk)' };
   const names = {};
@@ -176,9 +255,493 @@ const pendingGrantIdSet = (grantIds) => {
   return unique.length ? new Set(unique) : null;
 };
 
+const laneIdOf = (row) => unitLaneId(row.sectionIndex ?? null, row.slug);
+
+// Key condition for one sparse GSI3 maintenance partition, optionally starting
+// strictly after a GSI3SK. The range condition does not need the row at `after`
+// to still exist, so a sweep resumes past a row that has since left the index.
+// A sweep cursor relies on each GSI3SK being unique within its partition.
+// DynamoDB caps a sort key at 1024 bytes; a longer stored cursor is invalid.
+const MAX_CURSOR_KEY_BYTES = 1024;
+const maintenanceIndexQuery = (partition, after) =>
+  after
+    ? {
+        KeyConditionExpression: 'GSI3PK = :pk AND GSI3SK > :after',
+        ExpressionAttributeValues: { ':pk': partition, ':after': after },
+      }
+    : {
+        KeyConditionExpression: 'GSI3PK = :pk',
+        ExpressionAttributeValues: { ':pk': partition },
+      };
+
+// Paged intents list cursor: GSI1's LastEvaluatedKey, nothing else.
+const LIST_CURSOR_KEYS = ['GSI1PK', 'GSI1SK', 'pk', 'sk'];
+const invalidListCursor = () =>
+  Object.assign(new Error('Intent list cursor is outside its project/status scope'), {
+    statusCode: 400,
+  });
+
+// A full Git object id in lower-case hex: 40 characters (SHA-1) or 64 (SHA-256).
+const GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+// The record of a native intent's methodology install (recordNativeInstall).
+// The row keeps it for the life of the intent and members are shown the
+// version, so every part is bounded and the shown text holds no control
+// character.
+const NATIVE_INSTALL_KEYS = ['id', 'version', 'sources'];
+const NATIVE_INSTALL_SOURCE_KEYS = ['provider', 'repository', 'ref', 'commit'];
+// The bounds, which the engine-data gateway holds a call to as well.
+const NATIVE_INSTALL_LIMITS = Object.freeze({
+  id: /^[a-z0-9-]{1,64}$/,
+  versionLength: 100,
+  sources: 50,
+  repositoryLength: 500,
+  refLength: 255,
+  controlCharacter: /\p{Cc}/u,
+  whitespaceOrControlCharacter: /[\s\p{Cc}]/u,
+});
+
+// The record of a native intent's conversation with its coding CLI
+// (recordNativeConversation). Every turn writes it to the row again, so every
+// part is bounded here as well.
+const NATIVE_CONVERSATION_KEYS = ['cli', 'sessionId', 'usageTotals'];
+// The bounds, which the engine-data gateway holds a call to as well. The usage
+// totals are per model, a number per metric: `models` and `metrics` bound how
+// many of each, `nameLength` the name of either.
+const NATIVE_CONVERSATION_LIMITS = Object.freeze({
+  cli: /^[a-z][a-z0-9-]{0,31}$/,
+  sessionId: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
+  models: 50,
+  metrics: 20,
+  nameLength: 200,
+  samples: 20,
+});
+
+// An object that is neither null nor a list.
+const isPlainObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// An object whose keys are all among `keys`. A record that is written once is
+// not given a key nobody reads.
+const hasOnlyKeys = (value, keys) =>
+  isPlainObject(value) && Object.keys(value).every((key) => keys.includes(key));
+
+// The first launch of an intent (DRAFT to CREATED) and the rollback of that
+// launch: the only writes that capture a setting of the platform or the space
+// onto the row.
+const isFirstLaunchOrItsRollback = (status, fromStatus) =>
+  (status === 'CREATED' && fromStatus === 'DRAFT') ||
+  (status === 'DRAFT' && fromStatus === 'CREATED');
+
+// The methodology a native intent is started with, as the row holds it:
+// `{ id, settings }` with `settings: null` for the default of the methodology,
+// or null for none. Shape only; the rules are parseCapturedNativeMethodology
+// (native-methodology.js).
+const NATIVE_METHODOLOGY_KEYS = ['id', 'settings'];
+const isCapturedMethodologyShape = (value) =>
+  value === null ||
+  (hasOnlyKeys(value, NATIVE_METHODOLOGY_KEYS) &&
+    typeof value.id === 'string' &&
+    value.id !== '' &&
+    (value.settings === null || isPlainObject(value.settings)));
+
+// The part of an execution update that writes `nativeMethodology`, added to
+// the clauses of that update: SET for a value, and REMOVE for null, so that a
+// row without the field is a draft that follows its space. Throws for a write
+// that is not the first launch or its rollback, and for a value of another
+// shape, before anything is sent.
+const writeCapturedMethodology = (
+  { nativeMethodology, status, fromStatus },
+  { sets, values, removes },
+) => {
+  if (
+    !isFirstLaunchOrItsRollback(status, fromStatus) ||
+    !isCapturedMethodologyShape(nativeMethodology)
+  ) {
+    throw new Error(
+      'The methodology of a native intent can only be captured during the first conditional launch',
+    );
+  }
+  if (nativeMethodology === null) {
+    removes.push('nativeMethodology');
+    return;
+  }
+  sets.push('nativeMethodology = :nativeMethodology');
+  values[':nativeMethodology'] = {
+    id: nativeMethodology.id,
+    settings: nativeMethodology.settings,
+  };
+};
+
+// ── The update of an execution row ───────────────────────────────────────────
+// updateExecution collects one update of the META row in an `expr`: the `sets`
+// and `removes` of the expression, the `names` and `values` it refers to, and
+// the `conditions` of the write. What follows adds to it.
+
+// SET a field of the row.
+const setField = ({ sets, values }, field, placeholder, value) => {
+  sets.push(`${field} = ${placeholder}`);
+  values[placeholder] = value;
+};
+
+// SET a field whose name is a reserved word of DynamoDB.
+const setReservedField = (expr, field, placeholder, value) => {
+  expr.names[`#${field}`] = field;
+  setField(expr, `#${field}`, placeholder, value);
+};
+
+// SET a field, or REMOVE it for null.
+const setOrRemoveField = (expr, field, placeholder, value) => {
+  if (value === null) expr.removes.push(field);
+  else setField(expr, field, placeholder, value);
+};
+
+// What the row stores of a map or of a list: null for one that holds nothing.
+const filledMap = (value) => (value && Object.keys(value).length ? value : null);
+const filledList = (value) => (Array.isArray(value) && value.length ? value : null);
+
+const isMapOrNull = (value) => value === null || isPlainObject(value);
+
+// A revision that a caller read of the row: a whole number from zero.
+const isRevision = (value) => Number.isSafeInteger(value) && value >= 0;
+
+// The writer of one field, `(input, expr)`: it runs when the caller gave the
+// field.
+const whenGiven = (field, write) => (input, expr) => {
+  if (input[field] !== undefined) write(input, expr);
+};
+
+// A field that is stored as it was given.
+const asGiven = (field, placeholder) =>
+  whenGiven(field, (input, expr) => setField(expr, field, placeholder, input[field]));
+
+// A field that takes a string or null.
+const stringOrNull = (field, placeholder) =>
+  whenGiven(field, (input, expr) => {
+    const value = input[field];
+    if (value !== null && typeof value !== 'string') {
+      throw new Error(`${field} must be a string or null`);
+    }
+    setField(expr, field, placeholder, value);
+  });
+
+// A field that takes a list.
+const listOf = (field, placeholder) =>
+  whenGiven(field, (input, expr) => {
+    if (!Array.isArray(input[field])) throw new Error(`${field} must be an array`);
+    setField(expr, field, placeholder, input[field]);
+  });
+
+// A field that null REMOVEs rather than sets, so a row that never had the
+// field keeps the shape it always had.
+const removedByNull = (field, placeholder) =>
+  whenGiven(field, (input, expr) => setOrRemoveField(expr, field, placeholder, input[field]));
+
+// A field that takes a construction autonomy mode or null. Validated at the
+// write so a malformed answer can never poison the scheduling mode.
+const autonomyModeOrNull = (field, placeholder) =>
+  whenGiven(field, (input, expr) => {
+    const mode = input[field];
+    if (mode !== null && !CONSTRUCTION_AUTONOMY_MODES.includes(mode)) {
+      throw new Error(`invalid ${field}: ${mode}`);
+    }
+    setField(expr, field, placeholder, mode);
+  });
+
+// The explicit DRAFT configuration operation: the coordinates of a draft, on
+// the revision of the draft that the caller read.
+const writeDraftConfiguration = whenGiven(
+  'draftConfiguration',
+  ({ draftConfiguration, fromStatus, status, ifDraftRevision }, { sets, names, values }) => {
+    if (
+      fromStatus !== 'DRAFT' ||
+      status !== undefined ||
+      !isRevision(ifDraftRevision) ||
+      !isPlainObject(draftConfiguration)
+    ) {
+      throw new Error('Draft configuration requires a DRAFT revision precondition');
+    }
+    for (const [field, value] of Object.entries(draftConfiguration)) {
+      if (!DRAFT_CONFIGURATION_FIELDS.has(field))
+        throw new Error(`Not a draft configuration field: ${field}`);
+      const key = `draftConfig${field}`;
+      names[`#${key}`] = field;
+      values[`:${key}`] = value;
+      sets.push(`#${key} = :${key}`);
+    }
+  },
+);
+
+const isFailureShape = (value) =>
+  isPlainObject(value) &&
+  typeof value.code === 'string' &&
+  value.code !== '' &&
+  typeof value.message === 'string' &&
+  value.message !== '';
+
+const isLanguageShape = (value) =>
+  isPlainObject(value) && typeof value.tag === 'string' && value.tag !== '';
+
+// The lists of attachments of the row. A write to one of them moves the
+// revision of the attachments on from the one the caller read.
+const ATTACHMENT_LISTS = ['attachments', 'answerAttachments', 'pendingGateAttachments'];
+const writeAttachmentRevision = (input, expr) => {
+  if (ATTACHMENT_LISTS.every((field) => input[field] === undefined)) return;
+  const { ifAttachmentRevision } = input;
+  if (!Number.isInteger(ifAttachmentRevision) || ifAttachmentRevision < 0) {
+    throw new Error(
+      'ifAttachmentRevision must be a non-negative integer when updating attachments',
+    );
+  }
+  setField(expr, 'attachmentRevision', ':nextAttachmentRevision', ifAttachmentRevision + 1);
+};
+
+// The fields that a browser's preflight of a draft reads. A write to one of
+// them moves the revision of the draft on: from the one the caller read, or by
+// one for a writer that read none.
+const DRAFT_REVISION_FIELDS = [
+  'title',
+  'prompt',
+  'scope',
+  'composedGrid',
+  'policyScope',
+  'skipStageIds',
+  'aidlcSettings',
+  'conversationLanguage',
+  'cliModels',
+];
+const writeDraftRevision = (input, expr) => {
+  const { ifDraftRevision = null } = input;
+  if (ifDraftRevision !== null) {
+    if (!isRevision(ifDraftRevision))
+      throw new Error('ifDraftRevision must be a non-negative integer');
+    setField(expr, 'draftRevision', ':nextDraftRevision', ifDraftRevision + 1);
+  } else if (DRAFT_REVISION_FIELDS.some((field) => input[field] !== undefined)) {
+    // Composer/orchestrator changes invalidate a browser's preflight too.
+    expr.sets.push('draftRevision = if_not_exists(draftRevision, :draftZero) + :draftOne');
+    expr.values[':draftZero'] = 0;
+    expr.values[':draftOne'] = 1;
+  }
+};
+
+// What a caller may write of an execution row besides its status and the
+// configuration of a draft, one entry per field, in the order the clauses stand
+// in the expression. An entry runs when the caller gave its field: it throws
+// for a value the row does not take, before anything is sent, and adds its
+// clause. The store validates shape; the callers own the lifecycle rules,
+// unless an entry says otherwise. A new field is a new entry.
+const EXECUTION_FIELDS = [
+  asGiven('currentPhase', ':cp'),
+  asGiven('currentStage', ':cs'),
+  asGiven('pendingHumanTaskId', ':ph'),
+  asGiven('completedAt', ':ca'),
+  asGiven('completionValidation', ':completionValidation'),
+  asGiven('failureReason', ':fr'),
+  whenGiven('failure', ({ failure }, expr) => {
+    if (failure !== null && !isFailureShape(failure)) {
+      throw new Error('failure must be {code, message} or null');
+    }
+    const stored = failure === null ? null : { code: failure.code, message: failure.message };
+    setReservedField(expr, 'failure', ':failure', stored);
+  }),
+  asGiven('startedBy', ':sby'),
+  asGiven('starterName', ':snm'),
+  asGiven('starterEmail', ':sem'),
+  stringOrNull('agentCli', ':acl'),
+  whenGiven('credentialBinding', ({ credentialBinding }, expr) => {
+    if (!isMapOrNull(credentialBinding)) {
+      throw new Error('credentialBinding must be an object or null');
+    }
+    setField(expr, 'credentialBinding', ':acb', credentialBinding);
+  }),
+  whenGiven('agentSandbox', ({ agentSandbox, status, fromStatus }, expr) => {
+    if (
+      !isFirstLaunchOrItsRollback(status, fromStatus) ||
+      (agentSandbox !== null &&
+        (typeof agentSandbox !== 'object' || typeof agentSandbox.enabled !== 'boolean'))
+    ) {
+      throw new Error('Sandbox settings can only be captured during the first conditional launch');
+    }
+    setField(expr, 'agentSandbox', ':sandbox', agentSandbox);
+  }),
+  // The methodology a native intent is started with, `{ id, settings }`
+  // (shared/native-methodology.js, which owns the rules; the store validates
+  // shape). Captured with the sandbox policy, under the same lifecycle rule.
+  // null REMOVEs it.
+  whenGiven('nativeMethodology', writeCapturedMethodology),
+  whenGiven('mcpServersByTier', ({ mcpServersByTier, status, fromStatus }, expr) => {
+    if (status !== 'CREATED' || !fromStatus) {
+      throw new Error('MCP settings can only be replaced during a conditional launch');
+    }
+    setField(expr, 'mcpServersByTier', ':mcp', mcpServersByTier);
+    expr.removes.push('customMcpServers');
+  }),
+  asGiven('orchestratorRunId', ':orid'),
+  asGiven('gateAttachmentsRunId', ':garid'),
+  asGiven('durableExecutionName', ':den'),
+  asGiven('durableExecutionArn', ':dea'),
+  asGiven('orchestratorStartedAt', ':osa'),
+  asGiven('orchestratorExpiresAt', ':oea'),
+  asGiven('rewindFromStageId', ':rwf'),
+  // A lane repair's recorded relaunch ({ repairId, retiredRunId, sectionIndex,
+  // fromStageId, laneSlugs }): written with the repair's retired-run write,
+  // before any destructive cleanup, so a refused relaunch can be resumed.
+  removedByNull('repairRelaunch', ':rrl'),
+  removedByNull('resumeRequired', ':rsr'),
+  // The autonomy-ladder decision (docs/v2-parallel.md A2 rule 9), stamped by
+  // the orchestrator when the human answers the ladder prompt.
+  autonomyModeOrNull('constructionAutonomyMode', ':cam'),
+  // The sequential construction-gate grant. Validated against the same two-value
+  // vocabulary, but kept as its own attribute: the field above is the unit-lane
+  // ladder's decision and must not be overwritten by this grant (or vice versa).
+  autonomyModeOrNull('constructionGateAutonomy', ':cga'),
+  // Written in the same update as the grant it describes, so the row can never
+  // carry a grant with no recorded author.
+  asGiven('constructionGateAutonomyGrant', ':cgag'),
+  whenGiven('projectType', ({ projectType }, expr) => {
+    if (projectType !== 'greenfield' && projectType !== 'brownfield') {
+      throw new Error(`invalid projectType: ${projectType}`);
+    }
+    setField(expr, 'projectType', ':pt', projectType);
+  }),
+  // Per-intent skip overlay (stage-skip.js). Only the rewind endpoint writes
+  // this: rewinding TO a skipped stage UN-skips it (list shrinks, or null).
+  // Validated shape only — the plan resolver owns the policy.
+  whenGiven('skipStageIds', ({ skipStageIds }, expr) => {
+    if (skipStageIds !== null && !Array.isArray(skipStageIds)) {
+      throw new Error('skipStageIds must be an array of stage ids or null');
+    }
+    setField(expr, 'skipStageIds', ':ssi', filledList(skipStageIds));
+  }),
+  // Per-intent composed EXECUTE/SKIP grid. Written at DRAFT start (launch
+  // override) and by the recompose path (which retires + relaunches the
+  // run). Validated shape only — the plan resolver owns grid policy.
+  whenGiven('composedGrid', ({ composedGrid }, expr) => {
+    if (!isMapOrNull(composedGrid)) {
+      throw new Error('composedGrid must be a {stageId: EXECUTE|SKIP} object or null');
+    }
+    setField(expr, 'composedGrid', ':cgr', filledMap(composedGrid));
+  }),
+  // The stock scope a composed grid runs on (see buildExecutionMeta). DRAFT
+  // only, routed by the intents API, which verifies it against the pinned
+  // workflow's scope vocabulary; the store validates shape, like every field
+  // here. None REMOVEs it.
+  whenGiven('policyScope', ({ policyScope }, expr) => {
+    if (policyScope !== null && typeof policyScope !== 'string') {
+      throw new Error('policyScope must be a scope name or null');
+    }
+    setOrRemoveField(expr, 'policyScope', ':pscope', policyScope || null);
+  }),
+  // Per-intent AI-DLC settings (shared/intent-aidlc-settings.js). DRAFT-only,
+  // routed by the intents API, which owns the lifecycle rule and the value
+  // normalisation; the store validates shape, like every field here. None
+  // REMOVEs them.
+  whenGiven('aidlcSettings', ({ aidlcSettings }, expr) => {
+    if (!isMapOrNull(aidlcSettings)) {
+      throw new Error('aidlcSettings must be a {setting: value} object or null');
+    }
+    setOrRemoveField(expr, 'aidlcSettings', ':ads', filledMap(aidlcSettings));
+  }),
+  // Conversation language (#784): the resolved { tag, englishName,
+  // nativeName }. DRAFT-only, routed by the intents API, which normalises
+  // the value; the store validates shape. null REMOVEs it.
+  whenGiven('conversationLanguage', ({ conversationLanguage }, expr) => {
+    if (conversationLanguage !== null && !isLanguageShape(conversationLanguage)) {
+      throw new Error('conversationLanguage must be a { tag, ... } object or null');
+    }
+    setOrRemoveField(expr, 'conversationLanguage', ':clang', conversationLanguage);
+  }),
+  // The per-CLI model snapshot (shared/cli-models.js). DRAFT-only, routed by
+  // the intents API for a native draft, which validates the values; the store
+  // validates shape. An empty map is stored as null, as create stores it.
+  whenGiven('cliModels', ({ cliModels }, expr) => {
+    if (!isMapOrNull(cliModels)) {
+      throw new Error('cliModels must be a {cli: model} object or null');
+    }
+    setField(expr, 'cliModels', ':clm', filledMap(cliModels));
+  }),
+  // DRAFT-phase editable header fields (the collaborative draft page's
+  // auto-save writes these). The intents API only routes them while the
+  // intent is DRAFT; the store validates shape, not lifecycle.
+  stringOrNull('title', ':ttl'),
+  stringOrNull('prompt', ':prm'),
+  whenGiven('source', ({ source, fromStatus, ifDraftRevision }, expr) => {
+    if (fromStatus !== 'DRAFT' || !isRevision(ifDraftRevision)) {
+      throw new Error('Draft source changes require a DRAFT revision precondition');
+    }
+    if (!isPlainObject(source)) throw new Error('source must be an object');
+    setReservedField(expr, 'source', ':source', source);
+  }),
+  whenGiven('scope', ({ scope }, expr) => {
+    if (typeof scope !== 'string' || !scope) {
+      throw new Error('scope must be a non-empty string');
+    }
+    setReservedField(expr, 'scope', ':scp', scope);
+  }),
+  whenGiven('planWarnings', ({ planWarnings }, expr) =>
+    setField(expr, 'planWarnings', ':pwn', filledList(planWarnings)),
+  ),
+  listOf('attachments', ':att'),
+  listOf('answerAttachments', ':answerAttachments'),
+  listOf('pendingGateAttachments', ':pendingGateAttachments'),
+  writeAttachmentRevision,
+  listOf('pendingAttachmentUploads', ':pau'),
+  listOf('pendingAttachmentDeletions', ':pad'),
+  writeDraftRevision,
+];
+
+// The conditions on what the caller read of the row before this write.
+const addReadConditions = (
+  {
+    ifUpdatedAt,
+    ifResumeRequiredFor = null,
+    ifPendingHumanTaskId,
+    ifAttachmentRevision = null,
+    ifDraftRevision = null,
+    ifNoPendingGrantRetirements = false,
+  },
+  { conditions, values },
+) => {
+  if (ifUpdatedAt !== undefined) {
+    conditions.push('updatedAt = :ifUpdatedAt');
+    values[':ifUpdatedAt'] = ifUpdatedAt;
+  }
+  // Apply the write only while META's resume marker names this gate, so
+  // clearing a resolved marker never drops a newer one for another gate.
+  if (ifResumeRequiredFor !== null) {
+    conditions.push('resumeRequired.humanTaskId = :ifRrh');
+    values[':ifRrh'] = ifResumeRequiredFor;
+  }
+  if (ifPendingHumanTaskId !== undefined) {
+    conditions.push('pendingHumanTaskId = :ifPendingHumanTaskId');
+    values[':ifPendingHumanTaskId'] = ifPendingHumanTaskId;
+  }
+  if (ifAttachmentRevision !== null) {
+    conditions.push(
+      'attribute_exists(pk)',
+      '(attribute_not_exists(attachmentRevision) OR attachmentRevision = :ifAttachmentRevision)',
+    );
+    values[':ifAttachmentRevision'] = ifAttachmentRevision;
+  }
+  if (ifDraftRevision !== null) {
+    conditions.push(
+      ifDraftRevision === 0
+        ? '(attribute_not_exists(draftRevision) OR draftRevision = :ifDraftRevision)'
+        : 'draftRevision = :ifDraftRevision',
+    );
+    values[':ifDraftRevision'] = ifDraftRevision;
+  }
+  // A relaunch requires META to owe no Gateway grant retirement: the jti set
+  // is removed once emptied (DynamoDB drops an empty set), so absence means
+  // every recorded jti was retired.
+  if (ifNoPendingGrantRetirements) {
+    conditions.push('attribute_not_exists(pendingGrantRetirements)');
+  }
+};
+
 const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   if (!client) throw new Error('createProcessStore requires a DynamoDB DocumentClient');
-  const ddb = retryTransactionConflicts(client);
+  const ddb = rejectPhantomExecutionWrites(retryTransactionConflicts(client));
   const table = () => tableName ?? process.env.V2_PROCESS_TABLE;
   const now = () => (clock ? clock() : new Date().toISOString());
   const nextId = () => (ids ? ids() : randomUUID());
@@ -640,415 +1203,88 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes ?? null;
   };
 
-  // Update the execution-level status + current phase/stage + pending gate, and
-  // re-stamp the GSI projections. `fromStatus` (optional) makes it a CAS.
-  // `ifOrchestratorRunId` (optional) additionally requires META to still carry
-  // that ownership token — a retired orchestrator run (cancel/rewind relaunch)
-  // fails the condition instead of clobbering the new run's state.
-  const updateExecution = async ({
-    executionId,
-    projectId,
-    status,
-    fromStatus = null,
-    ifOrchestratorRunId = null,
-    ifUpdatedAt,
-    ifUnitPlan,
-    ifPendingHumanTaskId,
-    ownership = null,
-    additionalWrites = [],
-    orchestratorRunId,
-    durableExecutionName,
-    durableExecutionArn,
-    orchestratorStartedAt,
-    orchestratorExpiresAt,
-    rewindFromStageId,
-    resumeRequired,
-    // A lane repair's recorded relaunch ({ repairId, retiredRunId, sectionIndex,
-    // fromStageId, laneSlugs }): written with the repair's retired-run write,
-    // before any destructive cleanup, so a refused relaunch can be resumed.
-    // null REMOVEs it.
-    repairRelaunch,
-    currentPhase,
-    currentStage,
-    pendingHumanTaskId,
-    startedAt,
-    completedAt,
-    failureReason,
-    completionValidation,
-    failure,
-    startedBy,
-    starterName,
-    starterEmail,
-    agentCli,
-    credentialBinding,
-    agentSandbox,
-    mcpServersByTier,
-    constructionAutonomyMode,
-    constructionGateAutonomy,
-    constructionGateAutonomyGrant,
-    projectType,
-    // Per-intent skip overlay (stage-skip.js). Only the rewind endpoint writes
-    // this: rewinding TO a skipped stage UN-skips it (list shrinks, or null).
-    skipStageIds,
-    // Per-intent composed EXECUTE/SKIP grid. Written at DRAFT start (launch
-    // override) and by the recompose path (which retires + relaunches the
-    // run). Validated shape only — the plan resolver owns grid policy.
-    composedGrid,
-    // The stock scope a composed grid runs on (see buildExecutionMeta). DRAFT
-    // only, routed by the intents API, which verifies it against the pinned
-    // workflow's scope vocabulary; the store validates shape, like every field
-    // here.
-    policyScope,
-    // Per-intent AI-DLC settings (shared/intent-aidlc-settings.js). DRAFT-only,
-    // routed by the intents API, which owns the lifecycle rule and the value
-    // normalisation; the store validates shape, like every field here.
-    aidlcSettings,
-    // DRAFT-phase editable header fields (the collaborative draft page's
-    // auto-save writes these). The intents API only routes them while the
-    // intent is DRAFT; the store validates shape, not lifecycle.
-    title,
-    prompt,
-    scope,
-    planWarnings,
-    attachments,
-    pendingAttachmentUploads,
-    pendingAttachmentDeletions,
-    ifAttachmentRevision = null,
-    // Apply the write only while META's resume marker names this gate, so
-    // clearing a resolved marker never drops a newer one for another gate.
-    ifResumeRequiredFor = null,
-    ifDraftRevision = null,
-    // A relaunch requires META to owe no Gateway grant retirement: the jti set
-    // is removed once emptied (DynamoDB drops an empty set), so absence means
-    // every recorded jti was retired.
-    ifNoPendingGrantRetirements = false,
-  }) => {
-    const ts = now();
-    const sets = ['updatedAt = :ts'];
-    const removes = [];
-    const names = {};
-    const values = { ':ts': ts };
-    if (status !== undefined) {
-      // The GSI1 projection (a project's executions by status) must be re-stamped
-      // whenever status changes. It is built from projectId + startedAt, both of
-      // which are IMMUTABLE on the META row. Runtime callers (run-stage,
-      // process-bridge park/un-park) only have executionId in scope and omit them —
-      // so back-fill from the existing row rather than writing PROJECT#undefined /
-      // STARTED#undefined, which would orphan the intent from the list query.
-      let projId = projectId;
-      let started = startedAt;
-      if (projId === undefined || started === undefined) {
-        const existing = await getExecution(executionId);
-        projId = projId ?? existing?.projectId;
-        started = started ?? existing?.startedAt;
-      }
-      sets.push('#status = :status', 'GSI1PK = :g1pk', 'GSI1SK = :g1sk', 'GSI2SK = :g2sk');
+  // The status of the row, with the index entries that follow it.
+  const writeStatus = async ({ executionId, status, projectId, startedAt }, expr) => {
+    if (status === undefined) return;
+    // The GSI1 projection (a project's executions by status) must be re-stamped
+    // whenever status changes. It is built from projectId + startedAt, both of
+    // which are IMMUTABLE on the META row. Runtime callers (run-stage,
+    // process-bridge park/un-park) only have executionId in scope and omit them —
+    // so back-fill from the existing row rather than writing PROJECT#undefined /
+    // STARTED#undefined, which would orphan the intent from the list query.
+    let projId = projectId;
+    let started = startedAt;
+    if (projId === undefined || started === undefined) {
+      const existing = await getExecution(executionId);
+      projId = projId ?? existing?.projectId;
+      started = started ?? existing?.startedAt;
+    }
+    setReservedField(expr, 'status', ':status', status);
+    setField(expr, 'GSI1PK', ':g1pk', projectPk(projId));
+    setField(
+      expr,
+      'GSI1SK',
+      ':g1sk',
+      projectStatusIndex({ projectId: projId, status, startedAt: started, executionId }).GSI1SK,
+    );
+    setField(
+      expr,
+      'GSI2SK',
+      ':g2sk',
+      executionTypeStateIndex({ executionId, type: 'EXECUTION', state: status, id: META }).GSI2SK,
+    );
+    if (ACTIVE_EXECUTION_STATUSES.includes(status)) {
+      const maintenance = activeExecutionIndex({ executionId });
+      setField(expr, 'GSI3PK', ':g3pk', maintenance.GSI3PK);
+      setField(expr, 'GSI3SK', ':g3sk', maintenance.GSI3SK);
+    } else {
+      expr.removes.push('GSI3PK', 'GSI3SK');
+    }
+  };
+
+  // The conditions on who may write, and from which state of the run.
+  const addOwnerConditions = (
+    {
+      executionId,
+      status,
+      orchestratorRunId,
+      fromStatus,
+      ifOrchestratorRunId,
+      ifActiveOrchestratorRunId,
+    },
+    { conditions, names, values },
+  ) => {
+    if (status !== undefined || orchestratorRunId !== undefined) {
+      // A delivery or a branch cleanup in progress holds the run: no relaunch,
+      // rewind, cancel or repair until it releases (or its lease expires).
+      conditions.push(
+        '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
+        '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
+      );
+      values[':deliveryNow'] = values[':ts'];
+    }
+    if (fromStatus) {
+      conditions.push('#status = :fromStatus');
       names['#status'] = 'status';
-      values[':status'] = status;
-      values[':g1pk'] = projectPk(projId);
-      values[':g1sk'] = projectStatusIndex({
-        projectId: projId,
-        status,
-        startedAt: started,
+      values[':fromStatus'] = fromStatus;
+    }
+    if (ifOrchestratorRunId) {
+      conditions.push('orchestratorRunId = :ifOrid');
+      values[':ifOrid'] = ifOrchestratorRunId;
+    }
+    if (ifActiveOrchestratorRunId) {
+      const { ownsRun } = ownershipConditions({
         executionId,
-      }).GSI1SK;
-      values[':g2sk'] = executionTypeStateIndex({
-        executionId,
-        type: 'EXECUTION',
-        state: status,
-        id: META,
-      }).GSI2SK;
-      if (ACTIVE_EXECUTION_STATUSES.includes(status)) {
-        const maintenance = activeExecutionIndex({ executionId });
-        sets.push('GSI3PK = :g3pk', 'GSI3SK = :g3sk');
-        values[':g3pk'] = maintenance.GSI3PK;
-        values[':g3sk'] = maintenance.GSI3SK;
-      } else {
-        removes.push('GSI3PK', 'GSI3SK');
-      }
+        orchestratorRunId: ifActiveOrchestratorRunId,
+      });
+      conditions.push(ownsRun.ConditionExpression);
+      Object.assign(names, ownsRun.ExpressionAttributeNames);
+      Object.assign(values, ownsRun.ExpressionAttributeValues);
     }
-    if (currentPhase !== undefined) {
-      sets.push('currentPhase = :cp');
-      values[':cp'] = currentPhase;
-    }
-    if (currentStage !== undefined) {
-      sets.push('currentStage = :cs');
-      values[':cs'] = currentStage;
-    }
-    if (pendingHumanTaskId !== undefined) {
-      sets.push('pendingHumanTaskId = :ph');
-      values[':ph'] = pendingHumanTaskId;
-    }
-    if (completedAt !== undefined) {
-      sets.push('completedAt = :ca');
-      values[':ca'] = completedAt;
-    }
-    if (completionValidation !== undefined) {
-      sets.push('completionValidation = :completionValidation');
-      values[':completionValidation'] = completionValidation;
-    }
-    if (failureReason !== undefined) {
-      sets.push('failureReason = :fr');
-      values[':fr'] = failureReason;
-    }
-    if (failure !== undefined) {
-      if (
-        failure !== null &&
-        (typeof failure !== 'object' ||
-          Array.isArray(failure) ||
-          typeof failure.code !== 'string' ||
-          !failure.code ||
-          typeof failure.message !== 'string' ||
-          !failure.message)
-      ) {
-        throw new Error('failure must be {code, message} or null');
-      }
-      sets.push('#failure = :failure');
-      names['#failure'] = 'failure';
-      values[':failure'] =
-        failure === null ? null : { code: failure.code, message: failure.message };
-    }
-    if (startedBy !== undefined) {
-      sets.push('startedBy = :sby');
-      values[':sby'] = startedBy;
-    }
-    if (starterName !== undefined) {
-      sets.push('starterName = :snm');
-      values[':snm'] = starterName;
-    }
-    if (starterEmail !== undefined) {
-      sets.push('starterEmail = :sem');
-      values[':sem'] = starterEmail;
-    }
-    if (agentCli !== undefined) {
-      if (agentCli !== null && typeof agentCli !== 'string') {
-        throw new Error('agentCli must be a string or null');
-      }
-      sets.push('agentCli = :acl');
-      values[':acl'] = agentCli;
-    }
-    if (credentialBinding !== undefined) {
-      if (
-        credentialBinding !== null &&
-        (typeof credentialBinding !== 'object' || Array.isArray(credentialBinding))
-      ) {
-        throw new Error('credentialBinding must be an object or null');
-      }
-      sets.push('credentialBinding = :acb');
-      values[':acb'] = credentialBinding;
-    }
-    if (agentSandbox !== undefined) {
-      if (
-        !(
-          (status === 'CREATED' && fromStatus === 'DRAFT') ||
-          (status === 'DRAFT' && fromStatus === 'CREATED')
-        ) ||
-        (agentSandbox !== null &&
-          (typeof agentSandbox !== 'object' || typeof agentSandbox.enabled !== 'boolean'))
-      ) {
-        throw new Error(
-          'Sandbox settings can only be captured during the first conditional launch',
-        );
-      }
-      sets.push('agentSandbox = :sandbox');
-      values[':sandbox'] = agentSandbox;
-    }
-    if (mcpServersByTier !== undefined) {
-      if (status !== 'CREATED' || !fromStatus) {
-        throw new Error('MCP settings can only be replaced during a conditional launch');
-      }
-      sets.push('mcpServersByTier = :mcp');
-      values[':mcp'] = mcpServersByTier;
-      removes.push('customMcpServers');
-    }
-    if (orchestratorRunId !== undefined) {
-      sets.push('orchestratorRunId = :orid');
-      values[':orid'] = orchestratorRunId;
-    }
-    if (durableExecutionName !== undefined) {
-      sets.push('durableExecutionName = :den');
-      values[':den'] = durableExecutionName;
-    }
-    if (durableExecutionArn !== undefined) {
-      sets.push('durableExecutionArn = :dea');
-      values[':dea'] = durableExecutionArn;
-    }
-    if (orchestratorStartedAt !== undefined) {
-      sets.push('orchestratorStartedAt = :osa');
-      values[':osa'] = orchestratorStartedAt;
-    }
-    if (orchestratorExpiresAt !== undefined) {
-      sets.push('orchestratorExpiresAt = :oea');
-      values[':oea'] = orchestratorExpiresAt;
-    }
-    if (rewindFromStageId !== undefined) {
-      sets.push('rewindFromStageId = :rwf');
-      values[':rwf'] = rewindFromStageId;
-    }
-    // Clearing REMOVEs the marker rather than writing null, so a run that never
-    // needed a resume keeps the row shape it always had.
-    if (repairRelaunch === null) {
-      removes.push('repairRelaunch');
-    } else if (repairRelaunch !== undefined) {
-      sets.push('repairRelaunch = :rrl');
-      values[':rrl'] = repairRelaunch;
-    }
-    if (resumeRequired === null) {
-      removes.push('resumeRequired');
-    } else if (resumeRequired !== undefined) {
-      sets.push('resumeRequired = :rsr');
-      values[':rsr'] = resumeRequired;
-    }
-    // The autonomy-ladder decision (docs/v2-parallel.md A2 rule 9), stamped by
-    // the orchestrator when the human answers the ladder prompt. Validated at
-    // the write so a malformed answer can never poison the scheduling mode.
-    if (constructionAutonomyMode !== undefined) {
-      if (
-        constructionAutonomyMode !== null &&
-        !CONSTRUCTION_AUTONOMY_MODES.includes(constructionAutonomyMode)
-      ) {
-        throw new Error(`invalid constructionAutonomyMode: ${constructionAutonomyMode}`);
-      }
-      sets.push('constructionAutonomyMode = :cam');
-      values[':cam'] = constructionAutonomyMode;
-    }
-    // The sequential construction-gate grant. Validated against the same two-value
-    // vocabulary, but kept as its own attribute: the field above is the unit-lane
-    // ladder's decision and must not be overwritten by this grant (or vice versa).
-    if (constructionGateAutonomy !== undefined) {
-      if (
-        constructionGateAutonomy !== null &&
-        !CONSTRUCTION_AUTONOMY_MODES.includes(constructionGateAutonomy)
-      ) {
-        throw new Error(`invalid constructionGateAutonomy: ${constructionGateAutonomy}`);
-      }
-      sets.push('constructionGateAutonomy = :cga');
-      values[':cga'] = constructionGateAutonomy;
-    }
-    // Written in the same update as the grant it describes, so the row can never
-    // carry a grant with no recorded author.
-    if (constructionGateAutonomyGrant !== undefined) {
-      sets.push('constructionGateAutonomyGrant = :cgag');
-      values[':cgag'] = constructionGateAutonomyGrant;
-    }
-    if (projectType !== undefined) {
-      if (projectType !== 'greenfield' && projectType !== 'brownfield') {
-        throw new Error(`invalid projectType: ${projectType}`);
-      }
-      sets.push('projectType = :pt');
-      values[':pt'] = projectType;
-    }
-    // Per-intent skip overlay (stage-skip.js): a rewind to a skipped stage
-    // un-skips it. Validated shape only — the plan resolver owns the policy.
-    if (skipStageIds !== undefined) {
-      if (skipStageIds !== null && !Array.isArray(skipStageIds)) {
-        throw new Error('skipStageIds must be an array of stage ids or null');
-      }
-      sets.push('skipStageIds = :ssi');
-      values[':ssi'] = skipStageIds && skipStageIds.length ? skipStageIds : null;
-    }
-    if (composedGrid !== undefined) {
-      if (
-        composedGrid !== null &&
-        (typeof composedGrid !== 'object' || Array.isArray(composedGrid))
-      ) {
-        throw new Error('composedGrid must be a {stageId: EXECUTE|SKIP} object or null');
-      }
-      sets.push('composedGrid = :cgr');
-      values[':cgr'] = composedGrid && Object.keys(composedGrid).length ? composedGrid : null;
-    }
-    if (policyScope !== undefined) {
-      if (policyScope !== null && typeof policyScope !== 'string') {
-        throw new Error('policyScope must be a scope name or null');
-      }
-      if (policyScope) {
-        sets.push('policyScope = :pscope');
-        values[':pscope'] = policyScope;
-      } else {
-        removes.push('policyScope');
-      }
-    }
-    if (aidlcSettings !== undefined) {
-      if (
-        aidlcSettings !== null &&
-        (typeof aidlcSettings !== 'object' || Array.isArray(aidlcSettings))
-      ) {
-        throw new Error('aidlcSettings must be a {setting: value} object or null');
-      }
-      if (aidlcSettings && Object.keys(aidlcSettings).length) {
-        sets.push('aidlcSettings = :ads');
-        values[':ads'] = aidlcSettings;
-      } else {
-        removes.push('aidlcSettings');
-      }
-    }
-    if (title !== undefined) {
-      if (title !== null && typeof title !== 'string') {
-        throw new Error('title must be a string or null');
-      }
-      sets.push('title = :ttl');
-      values[':ttl'] = title;
-    }
-    if (prompt !== undefined) {
-      if (prompt !== null && typeof prompt !== 'string') {
-        throw new Error('prompt must be a string or null');
-      }
-      sets.push('prompt = :prm');
-      values[':prm'] = prompt;
-    }
-    if (scope !== undefined) {
-      if (typeof scope !== 'string' || !scope) {
-        throw new Error('scope must be a non-empty string');
-      }
-      sets.push('#scope = :scp');
-      names['#scope'] = 'scope';
-      values[':scp'] = scope;
-    }
-    if (planWarnings !== undefined) {
-      sets.push('planWarnings = :pwn');
-      values[':pwn'] = Array.isArray(planWarnings) && planWarnings.length ? planWarnings : null;
-    }
-    if (attachments !== undefined) {
-      if (!Array.isArray(attachments)) throw new Error('attachments must be an array');
-      sets.push('attachments = :att');
-      values[':att'] = attachments;
-      if (!Number.isInteger(ifAttachmentRevision) || ifAttachmentRevision < 0) {
-        throw new Error(
-          'ifAttachmentRevision must be a non-negative integer when updating attachments',
-        );
-      }
-      sets.push('attachmentRevision = :nextAttachmentRevision');
-      values[':nextAttachmentRevision'] = ifAttachmentRevision + 1;
-    }
-    if (pendingAttachmentUploads !== undefined) {
-      if (!Array.isArray(pendingAttachmentUploads)) {
-        throw new Error('pendingAttachmentUploads must be an array');
-      }
-      sets.push('pendingAttachmentUploads = :pau');
-      values[':pau'] = pendingAttachmentUploads;
-    }
-    if (pendingAttachmentDeletions !== undefined) {
-      if (!Array.isArray(pendingAttachmentDeletions)) {
-        throw new Error('pendingAttachmentDeletions must be an array');
-      }
-      sets.push('pendingAttachmentDeletions = :pad');
-      values[':pad'] = pendingAttachmentDeletions;
-    }
-    if (ifDraftRevision !== null) {
-      if (!Number.isSafeInteger(ifDraftRevision) || ifDraftRevision < 0)
-        throw new Error('ifDraftRevision must be a non-negative integer');
-      sets.push('draftRevision = :nextDraftRevision');
-      values[':nextDraftRevision'] = ifDraftRevision + 1;
-    } else if (
-      [title, prompt, scope, composedGrid, policyScope, skipStageIds, aidlcSettings].some(
-        (value) => value !== undefined,
-      )
-    ) {
-      // Composer/orchestrator changes invalidate a browser's preflight too.
-      sets.push('draftRevision = if_not_exists(draftRevision, :draftZero) + :draftOne');
-      values[':draftZero'] = 0;
-      values[':draftOne'] = 1;
-    }
+  };
+
+  // The update of the META row that an `expr` stands for.
+  const executionUpdateParams = (executionId, { sets, removes, names, values, conditions }) => {
     const params = {
       TableName: table(),
       Key: executionMetaKey(executionId),
@@ -1057,85 +1293,52 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       ReturnValues: 'ALL_NEW',
     };
     if (Object.keys(names).length) params.ExpressionAttributeNames = names;
-    const conditions = [];
-    if (status !== undefined || orchestratorRunId !== undefined) {
-      // A delivery or a branch cleanup in progress holds the run: no relaunch,
-      // rewind, cancel or repair until it releases (or its lease expires).
-      conditions.push(
-        '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
-        '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
-      );
-      values[':deliveryNow'] = ts;
-    }
-    if (fromStatus) {
-      conditions.push('#status = :fromStatus');
-      params.ExpressionAttributeNames = { ...params.ExpressionAttributeNames, '#status': 'status' };
-      params.ExpressionAttributeValues[':fromStatus'] = fromStatus;
-    }
-    if (ifOrchestratorRunId) {
-      conditions.push('orchestratorRunId = :ifOrid');
-      params.ExpressionAttributeValues[':ifOrid'] = ifOrchestratorRunId;
-    }
-    if (ifUpdatedAt !== undefined) {
-      conditions.push('updatedAt = :ifUpdatedAt');
-      params.ExpressionAttributeValues[':ifUpdatedAt'] = ifUpdatedAt;
-    }
-    if (ifResumeRequiredFor !== null) {
-      conditions.push('resumeRequired.humanTaskId = :ifRrh');
-      params.ExpressionAttributeValues[':ifRrh'] = ifResumeRequiredFor;
-    }
-    if (ifPendingHumanTaskId !== undefined) {
-      conditions.push('pendingHumanTaskId = :ifPendingHumanTaskId');
-      params.ExpressionAttributeValues[':ifPendingHumanTaskId'] = ifPendingHumanTaskId;
-    }
-    if (ifAttachmentRevision !== null) {
-      conditions.push(
-        '(attribute_not_exists(attachmentRevision) OR attachmentRevision = :ifAttachmentRevision)',
-      );
-      params.ExpressionAttributeValues[':ifAttachmentRevision'] = ifAttachmentRevision;
-    }
-    if (ifDraftRevision !== null) {
-      conditions.push(
-        ifDraftRevision === 0
-          ? '(attribute_not_exists(draftRevision) OR draftRevision = :ifDraftRevision)'
-          : 'draftRevision = :ifDraftRevision',
-      );
-      values[':ifDraftRevision'] = ifDraftRevision;
-    }
-    if (ifNoPendingGrantRetirements) {
-      conditions.push('attribute_not_exists(pendingGrantRetirements)');
-    }
     if (conditions.length) params.ConditionExpression = conditions.join(' AND ');
-    const credentialWrites = [];
-    if (credentialBinding !== undefined) {
-      const row = { ...executionMetaKey(executionId), projectId, credentialBinding };
-      credentialWrites.push(
-        ...inventoryReferenceWrites(table(), row),
-        ...scopeActivityWrites(table(), [row], { includePlatform: true }),
-      );
-    }
-    const planWrites =
-      ifUnitPlan === undefined
-        ? []
-        : [
-            {
-              ConditionCheck: {
-                TableName: table(),
-                Key: unitPlanKey(executionId),
-                ...snapshotCondition(ifUnitPlan, [
-                  'units',
-                  'batches',
-                  'sourceArtifactId',
-                  'producedByStageInstanceId',
-                  'walkingSkeleton',
-                  'skipMatrix',
-                  'autonomyMode',
-                  'promotedAt',
-                  'updatedAt',
-                ]),
-              },
+    return params;
+  };
+
+  // The inventory reference and the scope activity that a credential binding
+  // on the row brings with it.
+  const credentialBindingWrites = ({ executionId, projectId, credentialBinding }) => {
+    if (credentialBinding === undefined) return [];
+    const row = { ...executionMetaKey(executionId), projectId, credentialBinding };
+    return [
+      ...inventoryReferenceWrites(table(), row),
+      ...scopeActivityWrites(table(), [row], { includePlatform: true }),
+    ];
+  };
+
+  // The check that the unit plan is still the one the caller read.
+  const unitPlanChecks = ({ executionId, ifUnitPlan }) =>
+    ifUnitPlan === undefined
+      ? []
+      : [
+          {
+            ConditionCheck: {
+              TableName: table(),
+              Key: unitPlanKey(executionId),
+              ...snapshotCondition(ifUnitPlan, [
+                'units',
+                'batches',
+                'sourceArtifactId',
+                'producedByStageInstanceId',
+                'walkingSkeleton',
+                'skipMatrix',
+                'autonomyMode',
+                'promotedAt',
+                'updatedAt',
+              ]),
             },
-          ];
+          },
+        ];
+
+  // Send the update of the META row and answer with the row it leaves. A write
+  // of a stage attempt (`ownership`) and a write that takes other items with it
+  // go as one transaction.
+  const sendExecutionUpdate = async (input, params) => {
+    const { executionId, credentialBinding, ownership = null, additionalWrites = [] } = input;
+    const credentialWrites = credentialBindingWrites(input);
+    const planWrites = unitPlanChecks(input);
     if (ownership) {
       await writeStageAttempt({
         executionId,
@@ -1145,17 +1348,16 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       // Transactions cannot return ALL_NEW; read the committed row instead.
       return getExecution(executionId, { consistentRead: true });
     }
+    const { ReturnValues: _returnValues, ...update } = params;
     if (additionalWrites.length || planWrites.length) {
-      const { ReturnValues: _returnValues, ...update } = params;
       await transact([...additionalWrites, ...planWrites, ...credentialWrites, { Update: update }]);
       return getExecution(executionId, { consistentRead: true });
     }
     if (credentialBinding !== undefined) {
-      const { ReturnValues: _returnValues, ...write } = params;
       try {
         await ddb.send(
           new TransactWriteCommand({
-            TransactItems: [{ Update: write }, ...credentialWrites],
+            TransactItems: [{ Update: update }, ...credentialWrites],
           }),
         );
       } catch (error) {
@@ -1165,6 +1367,33 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     const { Attributes } = await ddb.send(new UpdateCommand(params));
     return Attributes;
+  };
+
+  // Update the execution-level status + current phase/stage + pending gate, and
+  // re-stamp the GSI projections. `fromStatus` (optional) makes it a CAS.
+  // `ifOrchestratorRunId` (optional) additionally requires META to still carry
+  // that ownership token — a retired orchestrator run (cancel/rewind relaunch)
+  // fails the condition instead of clobbering the new run's state.
+  // `ifActiveOrchestratorRunId` also applies the worker ownership status check:
+  // the run must still be RUNNING or WAITING.
+  // `input` holds what to write (`status`, `draftConfiguration` and the fields
+  // of EXECUTION_FIELDS), the conditions of the write (`fromStatus` and the
+  // `if...` of addOwnerConditions and addReadConditions), and what goes into the
+  // same transaction (`ownership`, `additionalWrites`, `ifUnitPlan`).
+  const updateExecution = async (input) => {
+    const expr = {
+      sets: ['updatedAt = :ts'],
+      removes: [],
+      names: {},
+      values: { ':ts': now() },
+      conditions: [],
+    };
+    writeDraftConfiguration(input, expr);
+    await writeStatus(input, expr);
+    for (const write of EXECUTION_FIELDS) write(input, expr);
+    addOwnerConditions(input, expr);
+    addReadConditions(input, expr);
+    return sendExecutionUpdate(input, executionUpdateParams(input.executionId, expr));
   };
 
   // Upsert a stage row in a given state (the container marks RUNNING at start and
@@ -1561,10 +1790,12 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     loopBackReason,
     loopBackStatus,
     loopBackNote,
+    message,
     humanTaskId,
     ownership = null,
     orchestratorRunId = null,
     ifOrchestratorRunId = null,
+    laneGate = false,
   }) => {
     const id = humanTaskId ?? nextId();
     const item = buildHumanTaskRow({
@@ -1587,6 +1818,8 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       loopBackReason,
       loopBackStatus,
       loopBackNote,
+      message,
+      ...(laneGate ? { laneGate: true } : {}),
       now: now(),
     });
     if (ownership) {
@@ -1657,10 +1890,11 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
     if (orchestratorRunId) {
       item.orchestratorRunId = orchestratorRunId;
+      // A lane gate parks only its unit: sibling lanes keep running on META's
+      // RUNNING status, so it checks run ownership without parking META.
       await updateExecution({
         executionId,
-        status: 'WAITING',
-        pendingHumanTaskId: id,
+        ...(laneGate ? {} : { status: 'WAITING', pendingHumanTaskId: id }),
         ifOrchestratorRunId: orchestratorRunId,
         additionalWrites: [
           {
@@ -1767,6 +2001,36 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
   };
 
+  // Save an unsubmitted answer on a pending gate, so it survives the
+  // collaboration document being evicted. CAS on pending: a draft that arrives
+  // after the answer is dropped. Returns null when the gate is no longer pending.
+  const saveHumanTaskDraft = async ({ executionId, humanTaskId, draft, savedBy, savedByName }) => {
+    try {
+      const { Attributes } = await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: humanTaskKey(executionId, humanTaskId),
+          ConditionExpression: 'attribute_exists(pk) AND #status = :pending',
+          UpdateExpression:
+            'SET draftAnswer = :draft, draftSavedBy = :by, draftSavedByName = :byName, draftSavedAt = :ts',
+          ExpressionAttributeNames: { '#status': 'status' },
+          ExpressionAttributeValues: {
+            ':pending': 'pending',
+            ':draft': draft,
+            ':by': savedBy ?? null,
+            ':byName': savedByName ?? null,
+            ':ts': now(),
+          },
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return Attributes ?? null;
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return null;
+      throw error;
+    }
+  };
+
   const humanTaskAnswerUpdate = ({
     executionId,
     humanTaskId,
@@ -1775,12 +2039,14 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     answeredBy,
     answeredByName,
     answeredAt,
+    attachments,
   }) => ({
     TableName: table(),
     Key: humanTaskKey(executionId, humanTaskId),
     ConditionExpression: '#status = :pending',
     UpdateExpression:
-      'SET #status = :status, answer = :answer, answeredBy = :by, answeredByName = :byName, answeredAt = :ts, GSI2SK = :g2sk',
+      'SET #status = :status, answer = :answer, answeredBy = :by, answeredByName = :byName, answeredAt = :ts, GSI2SK = :g2sk' +
+      (attachments?.length ? ', attachments = :attachments' : ''),
     ExpressionAttributeNames: { '#status': 'status' },
     ExpressionAttributeValues: {
       ':pending': 'pending',
@@ -1789,6 +2055,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       ':by': answeredBy ?? null,
       ':byName': answeredByName ?? null,
       ':ts': answeredAt,
+      ...(attachments?.length ? { ':attachments': attachments } : {}),
       ':g2sk': executionTypeStateIndex({
         executionId,
         type: 'HUMAN',
@@ -1798,22 +2065,35 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     },
   });
 
-  const humanTaskAnswerOwnershipChecks = ({
-    executionId,
-    ifOrchestratorRunId,
-    ifStageCallbackId,
-    stageInstanceId,
-  }) => {
-    if (!ifOrchestratorRunId) return [];
+  const humanTaskAnswerOwnershipChecks = (
+    { executionId, ifOrchestratorRunId, ifStageCallbackId, ifStageAttempt, stageInstanceId },
+    { includeRun = true } = {},
+  ) => {
+    if (!ifOrchestratorRunId && ifStageAttempt === undefined) return [];
     const { ownsRun, ownsStage } = ownershipConditions({
       executionId,
       orchestratorRunId: ifOrchestratorRunId,
       stageInstanceId,
       stageCallbackId: ifStageCallbackId,
     });
+    if (ifStageAttempt !== undefined && stageInstanceId) {
+      const attemptCondition =
+        ifStageAttempt === 0
+          ? '(attribute_not_exists(attempt) OR attempt = :ownedAttempt)'
+          : 'attempt = :ownedAttempt';
+      ownsStage.ConditionExpression = ifStageCallbackId
+        ? `${ownsStage.ConditionExpression} AND ${attemptCondition}`
+        : `attribute_exists(pk) AND ${attemptCondition}`;
+      ownsStage.ExpressionAttributeValues = {
+        ...(ifStageCallbackId ? ownsStage.ExpressionAttributeValues : {}),
+        ':ownedAttempt': ifStageAttempt,
+      };
+    }
     return [
-      { ConditionCheck: ownsRun },
-      ...(ifStageCallbackId && stageInstanceId ? [{ ConditionCheck: ownsStage }] : []),
+      ...(ifOrchestratorRunId && includeRun ? [{ ConditionCheck: ownsRun }] : []),
+      ...((ifStageCallbackId || ifStageAttempt !== undefined) && stageInstanceId
+        ? [{ ConditionCheck: ownsStage }]
+        : []),
     ];
   };
 
@@ -1822,6 +2102,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   const answerHumanTask = async (input) => {
     try {
       const update = humanTaskAnswerUpdate({ ...input, answeredAt: now() });
+      if (input.attachmentUpdate) {
+        // The META update checks active run ownership; retain only the
+        // stage check so the transaction never targets META twice.
+        await updateExecution({
+          executionId: input.executionId,
+          ...input.attachmentUpdate,
+          ifActiveOrchestratorRunId: input.ifOrchestratorRunId,
+          additionalWrites: [
+            ...humanTaskAnswerOwnershipChecks(input, { includeRun: false }),
+            { Update: update },
+          ],
+        });
+        return getHumanTask(input.executionId, input.humanTaskId, { consistentRead: true });
+      }
       if (input.ifOrchestratorRunId) {
         await transact([...humanTaskAnswerOwnershipChecks(input), { Update: update }]);
         // Transactions have no ALL_NEW. Read the committed callback, which may
@@ -1853,8 +2147,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       now: ts,
     });
     try {
-      await transact([
-        ...humanTaskAnswerOwnershipChecks(answerInput),
+      const writes = [
         { Update: humanTaskAnswerUpdate({ ...answerInput, answeredAt: ts }) },
         {
           Put: {
@@ -1863,7 +2156,20 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
             ConditionExpression: 'attribute_not_exists(pk) AND attribute_not_exists(sk)',
           },
         },
-      ]);
+      ];
+      if (answerInput.attachmentUpdate) {
+        await updateExecution({
+          executionId: answerInput.executionId,
+          ...answerInput.attachmentUpdate,
+          ifActiveOrchestratorRunId: answerInput.ifOrchestratorRunId,
+          additionalWrites: [
+            ...humanTaskAnswerOwnershipChecks(answerInput, { includeRun: false }),
+            ...writes,
+          ],
+        });
+      } else {
+        await transact([...humanTaskAnswerOwnershipChecks(answerInput), ...writes]);
+      }
       return {
         answered: await getHumanTask(answerInput.executionId, answerInput.humanTaskId, {
           consistentRead: true,
@@ -2781,6 +3087,19 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return input ? queryUntilBytes(ddb, input, maxBytes) : { items: [], more: false };
   };
 
+  // A project's executions on GSI1, optionally one status. Shared by the
+  // drained and the paged list so both read the same rows.
+  const projectExecutionsQuery = (projectId, status) => ({
+    TableName: table(),
+    IndexName: 'GSI1',
+    KeyConditionExpression: status ? 'GSI1PK = :pk AND begins_with(GSI1SK, :sk)' : 'GSI1PK = :pk',
+    ExpressionAttributeValues: {
+      ':pk': projectPk(projectId),
+      ...(status ? { ':sk': `STATUS#${status}#` } : {}),
+    },
+    ScanIndexForward: false, // newest first within a status
+  });
+
   // List a project's executions (intents) newest-first via GSI1. Optionally
   // filter to a single status. Returns the META rows only — the intents list
   // view doesn't need the full per-execution record set. Paginated up to
@@ -2788,30 +3107,115 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   // unbounded user prompt — without the drain, a project with large prompts
   // would silently list fewer intents than exist.
   const listProjectExecutions = async ({ projectId, status = null, limit = 100 } = {}) => {
-    const values = { ':pk': projectPk(projectId) };
-    let keyCond = 'GSI1PK = :pk';
-    if (status) {
-      keyCond += ' AND begins_with(GSI1SK, :sk)';
-      values[':sk'] = `STATUS#${status}#`;
-    }
+    const query = projectExecutionsQuery(projectId, status);
     const items = [];
     let ExclusiveStartKey;
     do {
       const page = await ddb.send(
-        new QueryCommand({
-          TableName: table(),
-          IndexName: 'GSI1',
-          KeyConditionExpression: keyCond,
-          ExpressionAttributeValues: values,
-          ScanIndexForward: false, // newest first
-          Limit: limit - items.length,
-          ExclusiveStartKey,
-        }),
+        new QueryCommand({ ...query, Limit: limit - items.length, ExclusiveStartKey }),
       );
       items.push(...(page.Items ?? []));
       ExclusiveStartKey = page.LastEvaluatedKey;
     } while (ExclusiveStartKey && items.length < limit);
     return items;
+  };
+
+  // GSI1 orders by status before date. The newest `limit` of each status
+  // contain the newest `limit` overall, without draining the project's history.
+  // This advisory read keeps successful pages when another page/status fails.
+  const listRecentProjectExecutionSummaries = async ({ projectId, limit = 200 }) => {
+    const fields = [
+      'intentId',
+      'executionId',
+      'status',
+      'source',
+      'title',
+      'startedAt',
+      'updatedAt',
+      'completedAt',
+      'currentStage',
+      'pendingHumanTaskId',
+      'resumeRequired',
+    ];
+    const pages = await Promise.all(
+      EXECUTION_STATUS.map(async (status) => {
+        const items = [];
+        let cursor;
+        try {
+          do {
+            const page = await ddb.send(
+              new QueryCommand({
+                ...projectExecutionsQuery(projectId, status),
+                Limit: limit - items.length,
+                ExclusiveStartKey: cursor,
+                ProjectionExpression: fields.map((field) => `#${field}`).join(', '),
+                ExpressionAttributeNames: Object.fromEntries(
+                  fields.map((field) => [`#${field}`, field]),
+                ),
+              }),
+            );
+            items.push(...(page.Items ?? []));
+            cursor = page.LastEvaluatedKey;
+          } while (cursor && items.length < limit);
+          return { items, complete: true };
+        } catch {
+          return { items, complete: false };
+        }
+      }),
+    );
+    // A status change can repeat a row across queries. Keep its newest observed
+    // version before applying the window or matching a source.
+    const unique = new Map();
+    for (const item of pages.flatMap((page) => page.items)) {
+      const id = item.intentId ?? item.executionId;
+      const previous = unique.get(id);
+      if (!previous || (item.updatedAt ?? '') >= (previous.updatedAt ?? '')) unique.set(id, item);
+    }
+    const items = [...unique.values()]
+      .sort(
+        (a, b) =>
+          (b.startedAt ?? '').localeCompare(a.startedAt ?? '') ||
+          (b.executionId ?? b.intentId).localeCompare(a.executionId ?? a.intentId),
+      )
+      .slice(0, limit);
+    return { items, complete: pages.every((page) => page.complete) };
+  };
+
+  // One page of listProjectExecutions: a single Query, so a request reads at
+  // most `limit` rows and 1MB however many intents the project has. `cursor`
+  // is the previous page's LastEvaluatedKey. Only its four key attributes are
+  // accepted, and one from another project or status filter is refused
+  // instead of being handed to DynamoDB.
+  const listProjectExecutionsPage = async ({ projectId, status = null, limit = 50, cursor }) => {
+    let ExclusiveStartKey;
+    if (cursor) {
+      const keys = Object.keys(cursor).toSorted();
+      if (
+        keys.length !== LIST_CURSOR_KEYS.length ||
+        !LIST_CURSOR_KEYS.every((key, i) => keys[i] === key) ||
+        !LIST_CURSOR_KEYS.every((key) => typeof cursor[key] === 'string' && cursor[key]) ||
+        cursor.GSI1PK !== projectPk(projectId) ||
+        !cursor.GSI1SK.startsWith(status ? `STATUS#${status}#` : 'STATUS#')
+      ) {
+        throw invalidListCursor();
+      }
+      ExclusiveStartKey = Object.fromEntries(LIST_CURSOR_KEYS.map((key) => [key, cursor[key]]));
+    }
+    let page;
+    try {
+      page = await ddb.send(
+        new QueryCommand({
+          ...projectExecutionsQuery(projectId, status),
+          Limit: limit,
+          ExclusiveStartKey,
+        }),
+      );
+    } catch (err) {
+      // A well-formed key DynamoDB still refuses (an invalid starting key).
+      if (ExclusiveStartKey && err?.name === 'ValidationException') throw invalidListCursor();
+      throw err;
+    }
+    return { items: page.Items ?? [], cursor: page.LastEvaluatedKey ?? null };
   };
 
   const listCompletionAuditPage = async ({
@@ -2919,7 +3323,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return records;
   };
 
-  const listActiveExecutions = async ({ limit = Infinity } = {}) => {
+  const listActiveExecutions = async ({ limit = Infinity, after = null } = {}) => {
     const items = [];
     let ExclusiveStartKey;
     do {
@@ -2927,8 +3331,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         new QueryCommand({
           TableName: table(),
           IndexName: 'GSI3',
-          KeyConditionExpression: 'GSI3PK = :pk',
-          ExpressionAttributeValues: { ':pk': ACTIVE_EXECUTIONS_INDEX_PK },
+          ...maintenanceIndexQuery(ACTIVE_EXECUTIONS_INDEX_PK, after),
           ...(Number.isFinite(limit) ? { Limit: limit - items.length } : {}),
           ExclusiveStartKey,
         }),
@@ -2939,27 +3342,74 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return items;
   };
 
-  const listStaleActiveExecutions = async ({
-    statuses = ['WAITING', 'RUNNING'],
-    nowIso,
-    timeoutSeconds,
-    limit = 100,
-  } = {}) => {
-    const nowMs = Date.parse(nowIso ?? now());
-    const timeoutMs = Number(timeoutSeconds) * 1000;
-    const legacyCutoff =
-      Number.isFinite(nowMs) && Number.isFinite(timeoutMs)
-        ? new Date(nowMs - timeoutMs).toISOString()
-        : null;
-    const statusSet = new Set(statuses);
-    const rows = await listActiveExecutions({ limit });
-    return rows
-      .filter((row) => statusSet.has(row.status))
-      .filter((row) => {
-        if (row.orchestratorExpiresAt) return row.orchestratorExpiresAt <= (nowIso ?? now());
-        return legacyCutoff ? (row.orchestratorStartedAt ?? row.startedAt) <= legacyCutoff : false;
-      })
-      .slice(0, limit);
+  // Where a scheduled sweep resumes: the last GSI3SK it claimed (null = start
+  // of the partition), the write version, and when the current lap began.
+  // version 0 means the cursor was never written. A stored cursor this code
+  // could not have written (a non-integer version, an `after` that is not a
+  // key) comes back as `invalid` from the start of the partition, so the
+  // caller replaces it instead of failing its version check on every tick.
+  const getMaintenanceCursor = async (sweep) => {
+    const { Item } = await ddb.send(
+      new GetCommand({
+        TableName: table(),
+        Key: maintenanceCursorKey(sweep),
+        ConsistentRead: true,
+      }),
+    );
+    if (!Item) return { after: null, version: 0, lapStartedAt: null };
+    const after = Item.after ?? null;
+    const valid =
+      Number.isInteger(Item.version) &&
+      Item.version > 0 &&
+      (after === null ||
+        (typeof after === 'string' && Buffer.byteLength(after) <= MAX_CURSOR_KEY_BYTES));
+    if (!valid) return { after: null, version: 0, lapStartedAt: null, invalid: true };
+    return {
+      after,
+      version: Item.version,
+      lapStartedAt: Number.isFinite(Date.parse(Item.lapStartedAt)) ? Item.lapStartedAt : null,
+    };
+  };
+
+  // Moves the cursor only if no other sweep moved it since `version` was read.
+  // Returns false when another sweep won; the caller then leaves the rows alone.
+  // `replaceInvalid` overwrites a cursor read as invalid without a condition:
+  // its stored version cannot be matched, and at worst two ticks both start
+  // the lap over.
+  const moveMaintenanceCursor = async ({
+    sweep,
+    after = null,
+    version,
+    lapStartedAt = null,
+    replaceInvalid = false,
+  }) => {
+    const condition = replaceInvalid
+      ? {}
+      : version === 0
+        ? { ConditionExpression: 'attribute_not_exists(pk)' }
+        : {
+            ConditionExpression: 'version = :version',
+            ExpressionAttributeValues: { ':version': version },
+          };
+    try {
+      await ddb.send(
+        new PutCommand({
+          TableName: table(),
+          Item: {
+            ...maintenanceCursorKey(sweep),
+            after,
+            version: version + 1,
+            lapStartedAt,
+            updatedAt: now(),
+          },
+          ...condition,
+        }),
+      );
+      return true;
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return false;
+      throw error;
+    }
   };
 
   // Patch the intent-config fields on an existing META row (prompt/branch/etc.)
@@ -3001,6 +3451,253 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       }),
     );
     return Attributes;
+  };
+
+  // The commit each repository of a native intent starts on, recorded when its
+  // workspace has been prepared. Delivery counts the intent's local work from
+  // these commits, and the record is the mark that the checkout is complete.
+  // It is written once: a second preparation must not move a starting point
+  // that work was already counted from. `startCommit` is null for a repository
+  // without any commit. Refused with ConditionalCheckFailedException when the
+  // execution is missing, is not native, or already has the record.
+  const recordNativeWorkspace = async ({ executionId, repos }) => {
+    if (!Array.isArray(repos) || repos.length === 0) {
+      throw new Error('repos must be a non-empty array of { repo, startCommit }');
+    }
+    const named = new Set();
+    const recorded = repos.map((entry) => {
+      const { repo, startCommit } = entry ?? {};
+      if (typeof repo !== 'string' || !repo) throw new Error('repo must be a non-empty string');
+      if (named.has(repo)) throw new Error(`repo ${repo} must be named once`);
+      named.add(repo);
+      if (
+        startCommit !== null &&
+        (typeof startCommit !== 'string' || !GIT_OBJECT_ID.test(startCommit))
+      ) {
+        throw new Error('startCommit must be a full lower-case Git object id or null');
+      }
+      return { repo, startCommit };
+    });
+    const ts = now();
+    const { Attributes } = await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: executionMetaKey(executionId),
+        UpdateExpression: 'SET nativeWorkspace = :workspace, updatedAt = :ts',
+        ConditionExpression:
+          'attribute_exists(pk) AND #engine = :native AND attribute_not_exists(nativeWorkspace)',
+        ExpressionAttributeNames: { '#engine': 'engine' },
+        ExpressionAttributeValues: {
+          ':workspace': { repos: recorded, preparedAt: ts },
+          ':native': NATIVE_ENGINE,
+          ':ts': ts,
+        },
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return Attributes;
+  };
+
+  // What the prepare step of a native intent installed of its methodology:
+  // the methodology, what it calls its version, and the commit each repository
+  // was taken at, the methodology's own first. `ref` is null where the setting
+  // named a commit. The record is the mark that the install is complete:
+  // prepare installs when it is absent and touches nothing when it is present,
+  // so it is written once. The install comes after the checkouts, so the row
+  // must already hold `nativeWorkspace`. Refused with
+  // ConditionalCheckFailedException when the execution is missing, is not
+  // native, has no `nativeWorkspace`, or already has the record.
+  const recordNativeInstall = async ({ executionId, install }) => {
+    if (!hasOnlyKeys(install, NATIVE_INSTALL_KEYS)) {
+      throw new Error('install must be { id, version, sources } and nothing else');
+    }
+    const { id, version, sources } = install;
+    if (typeof id !== 'string' || !NATIVE_INSTALL_LIMITS.id.test(id)) {
+      throw new Error('id must be 1 to 64 lower-case letters, digits or "-"');
+    }
+    if (
+      typeof version !== 'string' ||
+      !version ||
+      version.length > NATIVE_INSTALL_LIMITS.versionLength ||
+      NATIVE_INSTALL_LIMITS.controlCharacter.test(version)
+    ) {
+      throw new Error(
+        `version must be 1 to ${NATIVE_INSTALL_LIMITS.versionLength} characters, none a control character`,
+      );
+    }
+    if (
+      !Array.isArray(sources) ||
+      sources.length === 0 ||
+      sources.length > NATIVE_INSTALL_LIMITS.sources
+    ) {
+      throw new Error(`sources must be a list of 1 to ${NATIVE_INSTALL_LIMITS.sources} entries`);
+    }
+    const recorded = sources.map((entry) => {
+      if (!hasOnlyKeys(entry, NATIVE_INSTALL_SOURCE_KEYS)) {
+        throw new Error('source must be { provider?, repository, ref, commit } and nothing else');
+      }
+      const { provider, repository, ref, commit } = entry;
+      if (provider !== undefined && (typeof provider !== 'string' || !provider)) {
+        throw new Error('provider must be a non-empty string or absent');
+      }
+      if (
+        typeof repository !== 'string' ||
+        !repository ||
+        repository.length > NATIVE_INSTALL_LIMITS.repositoryLength
+      ) {
+        throw new Error(
+          `repository must be 1 to ${NATIVE_INSTALL_LIMITS.repositoryLength} characters`,
+        );
+      }
+      if (
+        ref !== null &&
+        (typeof ref !== 'string' ||
+          !ref ||
+          ref.length > NATIVE_INSTALL_LIMITS.refLength ||
+          NATIVE_INSTALL_LIMITS.whitespaceOrControlCharacter.test(ref))
+      ) {
+        throw new Error(
+          `ref must be null or 1 to ${NATIVE_INSTALL_LIMITS.refLength} characters, none whitespace or a control character`,
+        );
+      }
+      if (typeof commit !== 'string' || !GIT_OBJECT_ID.test(commit)) {
+        throw new Error('commit must be a full lower-case Git object id');
+      }
+      return { ...(provider === undefined ? {} : { provider }), repository, ref, commit };
+    });
+    const ts = now();
+    const { Attributes } = await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: executionMetaKey(executionId),
+        UpdateExpression: 'SET nativeInstall = :install, updatedAt = :ts',
+        ConditionExpression:
+          'attribute_exists(pk) AND #engine = :native AND attribute_exists(nativeWorkspace) AND attribute_not_exists(nativeInstall)',
+        ExpressionAttributeNames: { '#engine': 'engine' },
+        ExpressionAttributeValues: {
+          ':install': { id, version, sources: recorded, installedAt: ts },
+          ':native': NATIVE_ENGINE,
+          ':ts': ts,
+        },
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return Attributes;
+  };
+
+  // The conversation a native intent has with its coding CLI: the CLI it
+  // belongs to, the id a later turn continues, and the usage totals the CLI
+  // has reported for that conversation so far (`usageTotals`: per model, a
+  // number per metric). Unlike the two records above it is not written once:
+  // every turn replaces it, and so does a new conversation, whose totals start
+  // again. Claude Code reports usage as a running total per conversation, so a
+  // later turn subtracts the saved totals (cli/claude-usage.js). The turn's
+  // usage samples are therefore written in the same transaction: the totals
+  // must be those of the spend recorded, or a turn is counted twice or not at
+  // all. The samples belong to no stage. `requestId` and `recordedAt` name the
+  // write: the samples' keys derive from them and each is written only if
+  // absent, so repeating a write that already landed returns its rows without
+  // counting them twice, and leaves the record as the row has it. Without
+  // `recordedAt` the samples carry the time of the call, so a repeat of that
+  // write is not recognised. The record itself carries the store's time.
+  // Returns the metric rows. Refused with ConditionalCheckFailedException when
+  // the execution is missing, is not native, or has no `nativeInstall`: a turn
+  // runs in a prepared intent only.
+  const recordNativeConversation = async ({
+    executionId,
+    conversation,
+    samples = [],
+    requestId,
+    recordedAt,
+  }) => {
+    if (!hasOnlyKeys(conversation, NATIVE_CONVERSATION_KEYS)) {
+      throw new Error('conversation must be { cli, sessionId, usageTotals } and nothing else');
+    }
+    const { cli, sessionId, usageTotals } = conversation;
+    if (typeof cli !== 'string' || !NATIVE_CONVERSATION_LIMITS.cli.test(cli)) {
+      throw new Error('cli must be 1 to 32 lower-case letters, digits or "-", a letter first');
+    }
+    if (typeof sessionId !== 'string' || !NATIVE_CONVERSATION_LIMITS.sessionId.test(sessionId)) {
+      throw new Error(
+        'sessionId must be 1 to 128 letters, digits, ".", "_" or "-", a letter or digit first',
+      );
+    }
+    const named = (name) => name.length > 0 && name.length <= NATIVE_CONVERSATION_LIMITS.nameLength;
+    if (
+      !isPlainObject(usageTotals) ||
+      Object.keys(usageTotals).length > NATIVE_CONVERSATION_LIMITS.models ||
+      !Object.keys(usageTotals).every(named)
+    ) {
+      throw new Error(
+        `usageTotals must be an object of at most ${NATIVE_CONVERSATION_LIMITS.models} models, each named in 1 to ${NATIVE_CONVERSATION_LIMITS.nameLength} characters`,
+      );
+    }
+    for (const metrics of Object.values(usageTotals)) {
+      if (
+        !isPlainObject(metrics) ||
+        Object.keys(metrics).length > NATIVE_CONVERSATION_LIMITS.metrics ||
+        !Object.entries(metrics).every(
+          ([name, value]) =>
+            named(name) && typeof value === 'number' && Number.isFinite(value) && value >= 0,
+        )
+      ) {
+        throw new Error(
+          `usageTotals must hold for each model at most ${NATIVE_CONVERSATION_LIMITS.metrics} finite numbers of 0 or more, each named in 1 to ${NATIVE_CONVERSATION_LIMITS.nameLength} characters`,
+        );
+      }
+    }
+    if (!Array.isArray(samples) || samples.length > NATIVE_CONVERSATION_LIMITS.samples) {
+      throw new Error(
+        `samples must be a list of at most ${NATIVE_CONVERSATION_LIMITS.samples} entries`,
+      );
+    }
+    if (samples.length && (typeof requestId !== 'string' || !requestId)) {
+      throw new Error('requestId must be a non-empty string when there are samples');
+    }
+    const ts = now();
+    const rows = samples.map((sample, index) =>
+      buildMetricRow({
+        executionId,
+        stageInstanceId: null,
+        unitSlug: null,
+        sectionIndex: null,
+        metricId: `${requestId}-${index}`,
+        metrics: sample.metrics,
+        resolvedModel: sample.resolvedModel ?? null,
+        creditRate: sample.creditRate ?? null,
+        measured: sample.measured === true,
+        incomplete: sample.incomplete === true,
+        now: recordedAt ?? ts,
+      }),
+    );
+    try {
+      await transact([
+        ...rows.map((Item) => ({
+          Put: { TableName: table(), Item, ConditionExpression: 'attribute_not_exists(pk)' },
+        })),
+        {
+          Update: {
+            TableName: table(),
+            Key: executionMetaKey(executionId),
+            UpdateExpression: 'SET nativeConversation = :conversation, updatedAt = :ts',
+            ConditionExpression:
+              'attribute_exists(pk) AND #engine = :native AND attribute_exists(nativeInstall)',
+            ExpressionAttributeNames: { '#engine': 'engine' },
+            ExpressionAttributeValues: {
+              ':conversation': { cli, sessionId, usageTotals, updatedAt: ts },
+              ':native': NATIVE_ENGINE,
+              ':ts': ts,
+            },
+          },
+        },
+      ]);
+    } catch (error) {
+      const reasons = error?.cause?.CancellationReasons;
+      if (error?.name !== 'ConditionalCheckFailedException' || !Array.isArray(reasons)) throw error;
+      const failed = (index) => reasons[index]?.Code === 'ConditionalCheckFailed';
+      if (!rows.length || !rows.every((_, index) => failed(index))) throw error;
+    }
+    return rows;
   };
 
   // ── Unit-of-work promotion (docs/v2-parallel.md WP3) ──
@@ -3089,7 +3786,6 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
       return i < 0 ? 0 : i;
     };
     const existing = await listUnits(executionId);
-    const laneIdOf = (row) => unitLaneId(row.sectionIndex ?? null, row.slug);
     const byLane = new Map(existing.map((r) => [laneIdOf(r), r]));
     const created = [];
     const updated = [];
@@ -3385,7 +4081,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
   };
 
-  const listUnitPrWaits = async ({ limit = 100 } = {}) => {
+  const listUnitPrWaits = async ({ limit = 100, after = null } = {}) => {
     const items = [];
     let ExclusiveStartKey;
     do {
@@ -3393,8 +4089,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
         new QueryCommand({
           TableName: table(),
           IndexName: 'GSI3',
-          KeyConditionExpression: 'GSI3PK = :pk',
-          ExpressionAttributeValues: { ':pk': PR_WAITS_INDEX_PK },
+          ...maintenanceIndexQuery(PR_WAITS_INDEX_PK, after),
           Limit: limit - items.length,
           ExclusiveStartKey,
         }),
@@ -3993,6 +4688,29 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return Attributes ?? null;
   };
 
+  // Every stage row of an execution (consistent, all pages): the intent pull
+  // request title reads the agents' change descriptions from them.
+  const listStages = (executionId) =>
+    queryAll(ddb, {
+      TableName: table(),
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+      ExpressionAttributeValues: { ':pk': executionPk(executionId), ':p': 'STAGE#' },
+      ConsistentRead: true,
+    });
+  // Approval guidance needs only stage lifetimes and gate decisions. Bound the
+  // reads by key so dispatch cost does not grow with tool reads or event history.
+  const getApprovalGuidanceRecords = async (executionId) => {
+    const read = (prefix) =>
+      queryAll(ddb, {
+        TableName: table(),
+        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :p)',
+        ExpressionAttributeValues: { ':pk': executionPk(executionId), ':p': prefix },
+        ConsistentRead: true,
+      });
+    const [stages, humanTasks] = await Promise.all([read('STAGE#'), read('HUMAN#')]);
+    return { stages, humanTasks };
+  };
+
   // Read every record for an execution, grouped by type (for the resume lambda /
   // admin / restore-on-reload). Fully paginated — see queryAll.
   //
@@ -4137,6 +4855,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     getHumanTask,
     markGateCallbackConsumed,
     setGateCallbackId,
+    saveHumanTaskDraft,
     answerHumanTask,
     answerHumanTaskWithSteering,
     supersedeHumanTask,
@@ -4164,11 +4883,17 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     getOutputs,
     getOutputsPage,
     listProjectExecutions,
+    listRecentProjectExecutionSummaries,
+    listProjectExecutionsPage,
     getCompletionRecords,
     listCompletionAuditPage,
     listActiveExecutions,
-    listStaleActiveExecutions,
+    getMaintenanceCursor,
+    moveMaintenanceCursor,
     patchExecutionConfig,
+    recordNativeWorkspace,
+    recordNativeInstall,
+    recordNativeConversation,
     putUnitPlan,
     getUnitPlan,
     getUnit,
@@ -4203,8 +4928,17 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     claimTrackerSync,
     updateTrackerSync,
     getExecutionRecords,
+    getApprovalGuidanceRecords,
+    listStages,
   };
 };
 
-export { createProcessStore, isTransactionConflict };
+export {
+  createProcessStore,
+  isTransactionConflict,
+  GIT_OBJECT_ID,
+  NATIVE_INSTALL_LIMITS,
+  DRAFT_CONFIGURATION_FIELDS,
+  NATIVE_CONVERSATION_LIMITS,
+};
 export default { createProcessStore };

@@ -62,7 +62,9 @@ export const readCredentialScopeStatusViaBroker = async (request, deps) => {
   };
 };
 
-export const resolveEffectiveCredentialBindingsViaBroker = async (request, deps) => {
+// The effective bindings and, per provider with a legacy key binding, the
+// revision of the stored key (absent from a broker that predates it).
+export const resolveEffectiveCredentialsViaBroker = async (request, deps) => {
   const result = await invokeMetadataBroker(
     {
       action: AGENT_CREDENTIAL_METADATA_ACTIONS.RESOLVE_EFFECTIVE_BINDINGS,
@@ -73,9 +75,11 @@ export const resolveEffectiveCredentialBindingsViaBroker = async (request, deps)
   if (!result.bindings || typeof result.bindings !== 'object' || Array.isArray(result.bindings)) {
     throw invalidMetadata('Agent credential metadata broker returned invalid bindings');
   }
+  const providers = normalizeRequestedProviders(request?.providers);
+  let bindings;
   try {
-    return Object.fromEntries(
-      normalizeRequestedProviders(request?.providers).map((provider) => [
+    bindings = Object.fromEntries(
+      providers.map((provider) => [
         provider,
         result.bindings[provider] ? normalizeCredentialBinding(result.bindings[provider]) : null,
       ]),
@@ -83,7 +87,22 @@ export const resolveEffectiveCredentialBindingsViaBroker = async (request, deps)
   } catch {
     throw invalidMetadata('Agent credential metadata broker returned invalid bindings');
   }
+  const reported =
+    result.revisions && typeof result.revisions === 'object' && !Array.isArray(result.revisions)
+      ? result.revisions
+      : {};
+  return {
+    bindings,
+    revisions: Object.fromEntries(
+      providers
+        .filter((provider) => typeof reported[provider] === 'string' && reported[provider])
+        .map((provider) => [provider, reported[provider]]),
+    ),
+  };
 };
+
+export const resolveEffectiveCredentialBindingsViaBroker = async (request, deps) =>
+  (await resolveEffectiveCredentialsViaBroker(request, deps)).bindings;
 
 export { invokeMetadataBroker };
 
@@ -91,4 +110,5 @@ export default {
   invokeMetadataBroker,
   readCredentialScopeStatusViaBroker,
   resolveEffectiveCredentialBindingsViaBroker,
+  resolveEffectiveCredentialsViaBroker,
 };

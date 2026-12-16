@@ -6,19 +6,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { PutCommand, GetCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
-import { signRealtimeToken } from '../shared/realtime-token.js';
+import { personalChannel, signRealtimeToken } from '../shared/realtime-token.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import { credentialProviderForCli } from '../shared/agent-credentials.js';
+import { createProcessStore } from '../shared/v2-process-store.js';
+import { ensureIntentVertex } from '../shared/engine-graph-ops.js';
+import { legacyQuestionAnchors } from '../shared/question-discussion.js';
 import {
   resolveSelectedAgentCredential,
   executionCredentialBinding,
   prepareAgentInvocation,
 } from '../shared/agent-credential-service.js';
-import {
-  executionMetaKey,
-  humanTaskKey,
-  isHumanTaskAnswerStatus,
-} from '../shared/v2-process-keys.js';
+import { executionMetaKey, isHumanTaskAnswerStatus } from '../shared/v2-process-keys.js';
 import { ddb, ssm, query, cardinality, TextP, __, locksTable } from './clients.js';
 import {
   MESSAGE_ID_RE,
@@ -28,7 +27,6 @@ import {
   SEARCH_MIN_QUERY,
   SEARCH_MAX_LIMIT,
   REDACTION_PLACEHOLDER,
-  MENTION_EXCERPT_LENGTH,
   CREATION_GUARD_SECONDS,
   MESSAGE_GUARD_PENDING_SECONDS,
   MESSAGE_GUARD_COMPLETE_SECONDS,
@@ -67,22 +65,30 @@ import {
   fetchProjectMemberIds,
   completeGuard,
 } from './data-access.js';
-import {
-  authorizeScope,
-  broadcastToScope,
-  broadcastToUser,
-  getSecret,
-  invokeDiscussionAssist,
-} from './services.js';
+import { authorizeScope, broadcastToScope, getSecret, invokeDiscussionAssist } from './services.js';
 import { resolveScope } from './scope.js';
 import { gatewayGrantIssuerFromEnv } from '../shared/gateway-grant-issuer.js';
 import { DISCUSSION_GRANT_TTL_SECONDS } from '../shared/gateway-grant.js';
+import {
+  attachmentScopeFor,
+  attachmentStore,
+  cleanupDiscussionAttachments,
+  filesForDiscussionAssist,
+  resolveMessageAttachments,
+  retainMessageFiles,
+} from './attachments.js';
 
 let issueGatewayGrant = gatewayGrantIssuerFromEnv();
-export const __setGatewayGrantIssuer = (issuer) => {
+export const setGatewayGrantIssuer = (issuer) => {
   issueGatewayGrant = issuer;
 };
 import { publishNotificationEvent } from '../shared/notification-events.js';
+import {
+  markPendingNotification,
+  markPendingRedaction,
+  publishPostedMessageNotifications,
+  withdrawRedactedMessageText,
+} from './notifications.js';
 
 const logger = new Logger({ persistentKeys: { component: 'discussions' } });
 
@@ -91,6 +97,19 @@ const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{8,160}$/;
 const MAX_ASSIST_INSTRUCTIONS = 2000;
 const MAX_SELECTED_MESSAGES = 40;
 const processTable = () => process.env.V2_PROCESS_TABLE || '';
+const processStore = createProcessStore({ ddb });
+
+// Only enrich the outgoing DTOs. Historical threads keep their original IDs,
+// stored titles and messages.
+const resolveLegacyQuestionAnchors = async (scope, discussions) => {
+  if (scope.kind !== 'intent') return;
+  const sets = discussions.filter((d) => d.entityType === 'question' && d.questionIndex == null);
+  if (!sets.length) return;
+  const anchors = await query((g) =>
+    legacyQuestionAnchors(g, processTable() ? processStore : null, scope.rootId, sets),
+  );
+  for (const d of sets) Object.assign(d, anchors.get(d.id));
+};
 const pinnedAgentCli = (execution) =>
   execution?.status === 'DRAFT' ? null : (execution?.agentCli ?? null);
 
@@ -107,9 +126,21 @@ const pendingAssistContent = (command) => {
   return 'Quorum is brainstorming options...';
 };
 
+// The route of the token for the personal channel of the caller.
+const PERSONAL_REALTIME_TOKEN_ROUTE = '/users/me/realtime-token';
+
 export const issueRealtimeToken = async (event, res) => {
   const { sub } = getCaller(event);
   if (!sub) return res(401, { error: 'Unauthorized' });
+
+  // The personal channel carries the notifications of one person to their
+  // open applications. Its scope names the caller: no request can name
+  // another person, and there is no membership to check.
+  if ((event.resource || event.path || '').endsWith(PERSONAL_REALTIME_TOKEN_ROUTE)) {
+    const scopes = [personalChannel(sub)];
+    const { token, exp } = signRealtimeToken({ sub, scopes }, await getSecret());
+    return res(200, { token, exp, scopes });
+  }
 
   const { sprintId, intentId, projectId: pathProjectId } = event.pathParameters || {};
 
@@ -176,28 +207,48 @@ export const listDiscussions = async (event, res) => {
       if (a.lastMessageAt !== b.lastMessageAt) return a.lastMessageAt < b.lastMessageAt ? 1 : -1;
       return a.id < b.id ? 1 : -1;
     });
+  await resolveLegacyQuestionAnchors(scope, discussions);
   return res(200, discussions);
 };
 
 // The gate row behind a question anchor, read from the process table (the
 // handler already reads its META row). Null when the table is unwired or the
 // row is gone; the caller decides whether that is a 404.
-const fetchGateRow = async (executionId, humanTaskId) => {
-  if (!processTable()) return null;
-  const { Item } = await ddb.send(
-    new GetCommand({
-      TableName: processTable(),
-      Key: humanTaskKey(executionId, humanTaskId),
-      ConsistentRead: true,
-    }),
-  );
-  return Item ?? null;
-};
+const fetchGateRow = (executionId, humanTaskId) =>
+  processTable()
+    ? processStore.getHumanTask(executionId, humanTaskId, { consistentRead: true })
+    : null;
 
 // Drop a creation guard; a failed release only costs the early-retry shortcut —
 // the guard row's TTL still expires it.
 const releaseGuard = (lockId) =>
   ddb.send(new DeleteCommand({ TableName: locksTable(), Key: { lockId } })).catch(() => {});
+
+// Business-only drafts have no graph projection until it is needed. Opening
+// their description discussion creates just its anchor, never run configuration.
+const ensureDraftIntentAnchor = async (scope) => {
+  if (await query((g) => g.V().has('Intent', 'id', scope.rootId).hasNext())) return true;
+  const meta = processTable()
+    ? await processStore.getExecution(scope.rootId, { consistentRead: true })
+    : null;
+  if (
+    meta?.status !== 'DRAFT' ||
+    meta.projectId !== scope.projectId ||
+    meta.discussionAttachmentsClosed
+  ) {
+    return false;
+  }
+  await query((g) =>
+    ensureIntentVertex({
+      g,
+      projectId: meta.projectId,
+      intentId: scope.rootId,
+      title: meta.title,
+      now: meta.startedAt ?? new Date().toISOString(),
+    }),
+  );
+  return true;
+};
 
 // The gate row is authoritative and the Question vertex is a projection of it, so a
 // missing vertex is rebuilt from the gate; opening Discuss never answers the gate.
@@ -241,116 +292,137 @@ const acquireGuard = async (guardKey) => {
   }
 };
 
-export const getOrCreateDiscussion = async (event, res) => {
-  const scope = resolveScope(event.pathParameters);
-  const caller = getCaller(event);
-  const auth = await authorizeScope(scope, caller.sub, res);
-  if (auth.res) return auth.res;
-
+const parseDiscussionAnchor = (scope, rawBody) => {
   let body;
   try {
-    body = JSON.parse(event.body || '{}');
+    body = JSON.parse(rawBody || '{}');
   } catch {
-    return res(400, { error: 'Invalid JSON body' });
+    return { error: 'Invalid JSON body' };
   }
 
   const entityType = body.entityType;
   if (!scope.entityTypes.includes(entityType)) {
-    return res(400, {
-      error: `Invalid entityType — must be one of ${scope.entityTypes.join(', ')}`,
-    });
+    return { error: `Invalid entityType — must be one of ${scope.entityTypes.join(', ')}` };
   }
   // A self-anchored type (sprint/inception, or intent) targets the scope root.
   const entityId = scope.selfTypes.includes(entityType)
     ? scope.rootId
     : String(body.entityId || '');
-  if (!entityId) return res(400, { error: 'Missing entityId' });
+  if (!entityId) return { error: 'Missing entityId' };
 
-  const anchorLabel = scope.anchorLabels[entityType];
+  const questionIndex = body.questionIndex;
+  const intentQuestion = scope.kind === 'intent' && entityType === 'question';
+  if (
+    questionIndex !== undefined &&
+    (!intentQuestion || !Number.isSafeInteger(questionIndex) || questionIndex < 0)
+  ) {
+    return { error: 'questionIndex must be a non-negative integer on an intent question' };
+  }
+  return { entityType, entityId, questionIndex, intentQuestion, requestedTitle: body.entityTitle };
+};
 
-  // Fast path: thread already exists — no lock.
-  const existing = await query((g) =>
-    findDiscussionByAnchor(g, anchorLabel, entityId, entityType, scope),
-  );
-  if (existing) return res(200, existing);
-
-  // Validate the anchor lives in this scope before creating anything. A missing
-  // Question vertex is the one repairable anchor: a checkpoint parks its gate
-  // without a mirror, so the graph can be rebuilt from the gate row below.
-  const anchorOk = await query((g) => anchorExistsInScope(g, scope, entityType, entityId));
-  const repairableGate = entityType === 'question' && scope.kind === 'intent';
-  if (!anchorOk && !repairableGate)
-    return res(404, { error: `${entityType} "${entityId}" not found in ${scope.kind}` });
-
-  const guardKey = `create:${scope.rootId}:${entityType}:${entityId}`;
-
-  // Two iterations max: a crashed-winner takeover re-runs the acquire once.
+// Return null when the caller owns the guard. While a competing creator holds it,
+// return its thread if visible, or ask the client to retry.
+const acquireCreationGuardOrRespond = async (guardKey, findThread, res) => {
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (await acquireGuard(guardKey)) {
-      // Winner: re-check the anchor (guard against a just-finished creator),
-      // create vertex + edges, delete the guard.
-      const recheck = await query((g) =>
-        findDiscussionByAnchor(g, anchorLabel, entityId, entityType, scope),
-      );
-      if (recheck) {
-        await releaseGuard(guardKey);
-        return res(200, recheck);
-      }
+    if (await acquireGuard(guardKey)) return null;
 
-      if (!anchorOk && !(await repairQuestionAnchor(scope, entityId))) {
-        await releaseGuard(guardKey);
-        return res(404, { error: `${entityType} "${entityId}" not found in ${scope.kind}` });
-      }
-
-      const id = `disc-${randomUUID()}`;
-      const createdAt = new Date().toISOString();
-      const fetchedTitle =
-        entityType === 'review'
-          ? ''
-          : await query((g) => fetchAnchorTitle(g, anchorLabel, entityId, scope, entityType));
-      const entityTitle = fetchedTitle || String(body.entityTitle || '');
-
-      await query((g) =>
-        createDiscussionVertex(g, {
-          id,
-          scope,
-          entityType,
-          entityId,
-          entityTitle,
-          createdAt,
-          sub: caller.sub,
-          displayName: caller.displayName,
-        }),
-      );
-
-      await releaseGuard(guardKey);
-
-      const created = await query((g) =>
-        findDiscussionByAnchor(g, anchorLabel, entityId, entityType, scope),
-      );
-      return res(200, created);
-    }
-
-    // Loser: short retry loop on the anchor lookup.
     for (let poll = 0; poll < POLL_ATTEMPTS; poll++) {
       await sleep(POLL_INTERVAL_MS);
-      const found = await query((g) =>
-        findDiscussionByAnchor(g, anchorLabel, entityId, entityType, scope),
-      );
+      const found = await findThread();
       if (found) return res(200, found);
     }
 
     const guard = await ddb.send(
       new GetCommand({ TableName: locksTable(), Key: { lockId: guardKey } }),
     );
-    if (guard.Item && guard.Item.expiresAt >= nowSeconds()) {
-      // Slow but healthy winner — the frontend retries transparently.
-      return res(409, { reason: 'creation_in_progress', retryAfter: 1 });
-    }
-    // Guard expired (crashed winner) or already deleted — loop and become
-    // the winner via the in-condition expiry check.
+    if (guard.Item && guard.Item.expiresAt >= nowSeconds()) break;
+    // A released or expired guard allows one more acquisition attempt.
   }
   return res(409, { reason: 'creation_in_progress', retryAfter: 1 });
+};
+
+export const getOrCreateDiscussion = async (event, res) => {
+  const scope = resolveScope(event.pathParameters);
+  const caller = getCaller(event);
+  const auth = await authorizeScope(scope, caller.sub, res);
+  if (auth.res) return auth.res;
+
+  const anchor = parseDiscussionAnchor(scope, event.body);
+  if (anchor.error) return res(400, { error: anchor.error });
+  const { entityType, entityId, questionIndex, intentQuestion, requestedTitle } = anchor;
+  const findThread = () =>
+    query((g) => findDiscussionByAnchor(g, scope, entityType, entityId, questionIndex));
+
+  // Fast path: thread already exists — no lock.
+  const existing = await findThread();
+  if (existing) {
+    await resolveLegacyQuestionAnchors(scope, [existing]);
+    return res(200, existing);
+  }
+  if (intentQuestion && questionIndex === undefined) {
+    return res(400, { error: 'Choose a questionIndex to start a question discussion' });
+  }
+
+  // Validate child anchors before creating anything. Missing question and draft
+  // intent projections are rebuilt from their authoritative rows under the guard.
+  const anchorOk = await query((g) => anchorExistsInScope(g, scope, entityType, entityId));
+  const missingAnchor = { error: `${entityType} "${entityId}" not found in ${scope.kind}` };
+  if (!anchorOk && !intentQuestion) return res(404, missingAnchor);
+
+  // Sibling questions share the lock because they can repair the same gate vertex.
+  const guardKey = `create:${scope.rootId}:${entityType}:${entityId}`;
+
+  const otherCreatorResponse = await acquireCreationGuardOrRespond(guardKey, findThread, res);
+  if (otherCreatorResponse) return otherCreatorResponse;
+
+  // A previous creator may have finished just before we acquired the guard.
+  const recheck = await findThread();
+  if (recheck) {
+    await releaseGuard(guardKey);
+    return res(200, recheck);
+  }
+
+  if (
+    scope.kind === 'intent' &&
+    entityType === 'intent' &&
+    !(await ensureDraftIntentAnchor(scope))
+  ) {
+    await releaseGuard(guardKey);
+    return res(404, missingAnchor);
+  }
+
+  if (!anchorOk && !(await repairQuestionAnchor(scope, entityId))) {
+    await releaseGuard(guardKey);
+    return res(404, missingAnchor);
+  }
+
+  const fetchedTitle =
+    entityType === 'review'
+      ? ''
+      : await query((g) => fetchAnchorTitle(g, scope, entityType, entityId, questionIndex));
+  if (fetchedTitle === null) {
+    await releaseGuard(guardKey);
+    return res(404, { error: 'Question not found in this gate' });
+  }
+
+  const id = `disc-${randomUUID()}`;
+  const createdAt = new Date().toISOString();
+  await query((g) =>
+    createDiscussionVertex(g, {
+      id,
+      scope,
+      entityType,
+      entityId,
+      entityTitle: fetchedTitle || String(requestedTitle || ''),
+      questionIndex,
+      createdAt,
+      sub: caller.sub,
+      displayName: caller.displayName,
+    }),
+  );
+  await releaseGuard(guardKey);
+  return res(200, await findThread());
 };
 
 export const listMessages = async (event, res) => {
@@ -363,6 +435,14 @@ export const listMessages = async (event, res) => {
   if (!discussion) return res(404, { error: 'Discussion not found' });
 
   const params = event.queryStringParameters || {};
+  if (params.messageId) {
+    if (!MESSAGE_ID_RE.test(params.messageId) || params.before || params.after) {
+      return res(400, { error: 'Provide a valid messageId without pagination cursors' });
+    }
+    const vertex = await query((g) => fetchMessageInDiscussion(g, discussionId, params.messageId));
+    if (!vertex) return res(404, { error: 'Message not found' });
+    return res(200, { messages: [mapMessage(vertex)], hasMore: false });
+  }
   let limit = Number(params.limit ?? DEFAULT_PAGE_SIZE);
   if (!Number.isFinite(limit) || limit < 1) limit = DEFAULT_PAGE_SIZE;
   limit = Math.min(limit, MAX_PAGE_SIZE);
@@ -417,6 +497,129 @@ export const listMessages = async (event, res) => {
   return res(200, { messages, hasMore });
 };
 
+const publishPostedMessage = async (scope, discussion, projectId, message) => {
+  const {
+    id: messageId,
+    discussionId,
+    content,
+    attachments,
+    mentions,
+    authorId,
+    authorName,
+    createdAt,
+  } = message;
+  // Server-driven fanout with the FULL persisted message — sender
+  // included; delivery never depends on the sender's tab surviving.
+  await broadcastToScope(scope, {
+    action: 'discussion.message',
+    sprintId: scope.rootId,
+    discussionId,
+    message,
+  });
+
+  // Notification event for integrations (best-effort, never throws).
+  if (scope.kind === 'intent') {
+    const previewContent =
+      content || attachments.map((attachment) => attachment.filename).join(', ');
+    await publishNotificationEvent('discussion.message', {
+      // The intent's own project, checked by authorizeScope, not the URL's.
+      projectId,
+      intentId: scope.rootId,
+      // Message ids are unique within a thread only.
+      eventId: `${discussionId}:${messageId}`,
+      discussionId,
+      entityType: getVal(discussion, 'entity_type'),
+      messageId,
+      authorId,
+      authorName,
+      excerpt: previewContent.slice(0, 1000),
+      mentions,
+      createdAt,
+    });
+  }
+
+  // Auto-advance the author's read cursor — your own message is read.
+  // Best-effort: a failure only leaves a stale badge.
+  await upsertReadCursor(authorId, discussionId, scope.rootId, createdAt, messageId).catch((err) =>
+    logger.error('Read-cursor auto-advance failed', err),
+  );
+};
+
+const persistPostedMessage = async (
+  {
+    scope,
+    discussion,
+    projectId,
+    caller,
+    messageId,
+    discussionId,
+    content,
+    mentions,
+    attachments,
+    payloadHash,
+    guardKey,
+    ownerToken,
+  },
+  res,
+) => {
+  const storageScope = attachmentScopeFor(scope, discussionId);
+  // Winner. Idempotent re-check first: the vertex may already exist after
+  // a takeover from a winner that crashed AFTER the Neptune write but
+  // before marking complete, or after a complete-row TTL cleanup (≥1 h).
+  const existingVertex = await query((g) => fetchMessageInDiscussion(g, discussionId, messageId));
+  if (existingVertex) {
+    const existing = mapMessage(existingVertex);
+    const existingHash = payloadHashOf(existing.content, existing.mentions, existing.attachments);
+    if (existing.authorId !== caller.sub || existingHash !== payloadHash) {
+      // Different message reusing the id — restore prior guard state
+      // (delete ours) and conflict.
+      await ddb
+        .send(new DeleteCommand({ TableName: locksTable(), Key: { lockId: guardKey } }))
+        .catch(() => {});
+      return res(409, { reason: 'duplicate_message_id' });
+    }
+    // Idempotent echo: skip the write, mark complete.
+    await completeGuard(guardKey, ownerToken);
+    if (attachments.some((attachment) => attachment.kind === 'file')) {
+      await attachmentStore.complete(storageScope, messageId);
+    }
+    return res(200, existing);
+  }
+
+  const createdAt = new Date().toISOString();
+  const message = {
+    id: messageId,
+    content,
+    authorId: caller.sub,
+    authorName: caller.displayName,
+    authorType: 'user',
+    mentions,
+    attachments,
+    redacted: false,
+    createdAt,
+    updatedAt: createdAt, // = created_at on create; bumped on redact
+    discussionId,
+    // DTO field is `sprintId` for the v1 wire contract; carries the scope
+    // root id (sprintId or intentId).
+    sprintId: scope.rootId,
+  };
+
+  // The marker precedes the message: a message that is saved always has the
+  // marker that makes the recovery pass publish its notifications.
+  const notificationMarker = await markPendingNotification(scope, discussionId, messageId);
+  await retainMessageFiles(storageScope, messageId, caller.sub, payloadHash, attachments);
+  await query((g) => createMessageVertex(g, { discussionId, scope, message }));
+  if (attachments.some((attachment) => attachment.kind === 'file')) {
+    await attachmentStore.complete(storageScope, messageId);
+  }
+  await completeGuard(guardKey, ownerToken);
+
+  await publishPostedMessage(scope, discussion, projectId, message);
+  await publishPostedMessageNotifications(notificationMarker, { projectId, discussion });
+
+  return res(201, message);
+};
+
 export const postMessage = async (event, res) => {
   const { discussionId } = event.pathParameters || {};
   const scope = resolveScope(event.pathParameters);
@@ -439,7 +642,10 @@ export const postMessage = async (event, res) => {
     return res(400, { error: 'Invalid message id — expected dm-{ts}-{rand}' });
   }
   const content = typeof body.content === 'string' ? body.content : '';
-  if (!content.trim()) return res(400, { error: 'Message content is required' });
+  const attachments = await resolveMessageAttachments(scope, discussionId, body.attachments);
+  if (!content.trim() && !attachments.length) {
+    return res(400, { error: 'Message content or attachments are required' });
+  }
   if (content.length > MAX_CONTENT_LENGTH) {
     return res(400, { error: `Message content exceeds ${MAX_CONTENT_LENGTH} characters` });
   }
@@ -456,7 +662,7 @@ export const postMessage = async (event, res) => {
   }
   mentions = canonicalMentions(mentions);
 
-  const payloadHash = payloadHashOf(content, mentions);
+  const payloadHash = payloadHashOf(content, mentions, attachments);
   const guardKey = `msg:${discussionId}:${messageId}`;
   const ownerToken = randomUUID();
 
@@ -497,105 +703,23 @@ export const postMessage = async (event, res) => {
     }
 
     if (acquired) {
-      // Winner. Idempotent re-check first: the vertex may already exist after
-      // a takeover from a winner that crashed AFTER the Neptune write but
-      // before marking complete, or after a complete-row TTL cleanup (≥1 h).
-      const existingVertex = await query((g) =>
-        fetchMessageInDiscussion(g, discussionId, messageId),
-      );
-      if (existingVertex) {
-        const existing = mapMessage(existingVertex);
-        const existingHash = payloadHashOf(existing.content, existing.mentions);
-        if (existing.authorId !== caller.sub || existingHash !== payloadHash) {
-          // Different message reusing the id — restore prior guard state
-          // (delete ours) and conflict.
-          await ddb
-            .send(new DeleteCommand({ TableName: locksTable(), Key: { lockId: guardKey } }))
-            .catch(() => {});
-          return res(409, { reason: 'duplicate_message_id' });
-        }
-        // Idempotent echo: skip the write, mark complete.
-        await completeGuard(guardKey, ownerToken);
-        return res(200, existing);
-      }
-
-      const createdAt = new Date().toISOString();
-      const message = {
-        id: messageId,
-        content,
-        authorId: caller.sub,
-        authorName: caller.displayName,
-        authorType: 'user',
-        mentions,
-        redacted: false,
-        createdAt,
-        updatedAt: createdAt, // = created_at on create; bumped on redact
-        discussionId,
-        // DTO field is `sprintId` for the v1 wire contract; carries the scope
-        // root id (sprintId or intentId).
-        sprintId: scope.rootId,
-      };
-
-      await query((g) => createMessageVertex(g, { discussionId, scope, message }));
-      await completeGuard(guardKey, ownerToken);
-
-      // Server-driven fanout with the FULL persisted message — sender
-      // included; delivery never depends on the sender's tab surviving.
-      await broadcastToScope(scope, {
-        action: 'discussion.message',
-        sprintId: scope.rootId,
-        discussionId,
-        message,
-      });
-
-      // Per-user mention notifications (online, in-app only; self-mention
-      // makes no sense to notify).
-      const excerpt =
-        content.length > MENTION_EXCERPT_LENGTH
-          ? `${content.slice(0, MENTION_EXCERPT_LENGTH)}…`
-          : content;
-      await Promise.all(
-        mentions
-          .filter((userId) => userId !== caller.sub)
-          .map((userId) =>
-            broadcastToUser(userId, {
-              action: 'notification',
-              type: 'discussion.mention',
-              sprintId: scope.rootId,
-              discussionId,
-              messageId,
-              byName: caller.displayName,
-              excerpt,
-            }),
-          ),
-      );
-
-      // Notification event for integrations (best-effort, never throws).
-      if (scope.kind === 'intent') {
-        await publishNotificationEvent('discussion.message', {
-          // The intent's own project, checked by authorizeScope, not the URL's.
+      return persistPostedMessage(
+        {
+          scope,
+          discussion,
           projectId: auth.projectId,
-          intentId: scope.rootId,
-          // Message ids are unique within a thread only.
-          eventId: `${discussionId}:${messageId}`,
-          discussionId,
-          entityType: getVal(discussion, 'entity_type'),
+          caller,
           messageId,
-          authorId: caller.sub,
-          authorName: caller.displayName,
-          excerpt: content.slice(0, 1000),
+          discussionId,
+          content,
           mentions,
-          createdAt,
-        });
-      }
-
-      // Auto-advance the author's read cursor — your own message is read.
-      // Best-effort: a failure only leaves a stale badge.
-      await upsertReadCursor(caller.sub, discussionId, scope.rootId, createdAt, messageId).catch(
-        (err) => logger.error('Read-cursor auto-advance failed', err),
+          attachments,
+          payloadHash,
+          guardKey,
+          ownerToken,
+        },
+        res,
       );
-
-      return res(201, message);
     }
 
     // Condition failure → inspect the guard and branch.
@@ -635,6 +759,23 @@ export const postMessage = async (event, res) => {
     // the PutItem condition lets this caller become the new winner.
   }
   return res(409, { reason: 'message_in_progress', retryAfter: 1 });
+};
+
+const unsupportedFilesMessage =
+  'The selected runtime cannot read discussion attachments. Use an updated runtime environment that supports discussion files.';
+
+const assistFailureDetail = (error, requiresFileSupport) => {
+  if (
+    requiresFileSupport &&
+    (/unknown command/i.test(String(error?.message ?? '')) ||
+      (error?.name === 'RuntimeClientError' && /\(400\)/.test(String(error?.message ?? ''))))
+  ) {
+    return unsupportedFilesMessage;
+  }
+  if (error?.code === 'agent_credential_required' || error?.code === 'agent_cli_disabled') {
+    return `Reason: ${error.message}`;
+  }
+  return '';
 };
 
 export const assistDiscussion = async (event, res) => {
@@ -773,6 +914,7 @@ export const assistDiscussion = async (event, res) => {
   };
 
   const invokeAssist = async () => {
+    let requiresFileSupport = false;
     try {
       const {
         requestedCli: effectiveRequestedCli,
@@ -789,6 +931,17 @@ export const assistDiscussion = async (event, res) => {
         },
         { ssm },
       );
+      const discussionFileContext = await filesForDiscussionAssist(scope, discussionId);
+      requiresFileSupport = Boolean(
+        discussionFileContext.files.length ||
+        discussionFileContext.omitted.length ||
+        discussionFileContext.hasArtifactReferences,
+      );
+      if (requiresFileSupport && (await loadExecution())?.discussionAttachmentsClosed) {
+        return await failMessage(
+          'Discussion files are unavailable because this intent is being deleted.',
+        );
+      }
       const gatewayGrant = issueGatewayGrant
         ? await issueGatewayGrant(
             {
@@ -803,7 +956,9 @@ export const assistDiscussion = async (event, res) => {
       const out = await invokeDiscussionAssist({
         intentId: scope.rootId,
         payload: {
-          command: 'discussion-assist-start',
+          command: requiresFileSupport
+            ? 'discussion-assist-files-start'
+            : 'discussion-assist-start',
           projectId: auth.projectId,
           intentId: scope.rootId,
           discussionId,
@@ -812,6 +967,7 @@ export const assistDiscussion = async (event, res) => {
           assistCommand: command,
           instructions,
           selectedMessageIds,
+          discussionFileContext,
           requestedBy: caller.sub,
           requestedByName: caller.displayName,
           dispatchedAt: new Date().toISOString(),
@@ -823,16 +979,15 @@ export const assistDiscussion = async (event, res) => {
           ...(gatewayGrant ? { gatewayGrant } : {}),
         },
       });
-      if (out?.ok === false) {
+      if (requiresFileSupport && /unknown command/i.test(String(out?.error ?? ''))) {
+        return await failMessage(unsupportedFilesMessage);
+      }
+      if (out?.ok === false || out?.error) {
         return await failMessage(out.reason ? `Reason: ${out.reason}` : '');
       }
     } catch (err) {
       logger.error('discussion assist invoke failed', err);
-      return await failMessage(
-        err?.code === 'agent_credential_required' || err?.code === 'agent_cli_disabled'
-          ? `Reason: ${err.message}`
-          : '',
-      );
+      return await failMessage(assistFailureDetail(err, requiresFileSupport));
     }
     return null;
   };
@@ -854,6 +1009,7 @@ export const assistDiscussion = async (event, res) => {
 
   if (existing) {
     const updatedAt = new Date().toISOString();
+    await markPendingNotification(scope, discussionId, messageId);
     await query((g) =>
       updateAssistMessageVertex(g, {
         discussionId,
@@ -928,6 +1084,9 @@ export const assistDiscussion = async (event, res) => {
     sprintId: scope.rootId,
   };
 
+  // The answer is completed outside this service. The marker makes the
+  // recovery pass publish its notifications once it is complete.
+  await markPendingNotification(scope, discussionId, messageId);
   await query((g) => createMessageVertex(g, { discussionId, scope, message }));
 
   await broadcastToScope(scope, {
@@ -1042,7 +1201,9 @@ export const updateDiscussion = async (event, res) => {
   });
 
   const updated = await query((g) => fetchDiscussionInScope(g, scope, discussionId));
-  return res(200, mapDiscussion(updated));
+  const dto = mapDiscussion(updated);
+  await resolveLegacyQuestionAnchors(scope, [dto]);
+  return res(200, dto);
 };
 
 export const redactMessage = async (event, res) => {
@@ -1063,6 +1224,14 @@ export const redactMessage = async (event, res) => {
 
   const now = new Date().toISOString();
   const replacement = REDACTION_PLACEHOLDER(caller.displayName);
+  const original = mapMessage(vertex);
+  const hasFiles = original.attachments.some((attachment) => attachment.kind === 'file');
+  const storageScope = attachmentScopeFor(scope, discussionId);
+  if (hasFiles) await attachmentStore.beginRedaction(storageScope, messageId);
+  // The marker precedes the redaction: a message that is redacted always has
+  // the marker that makes the recovery pass take its text out of the
+  // notification records.
+  const redactionMarker = await markPendingRedaction(scope, discussionId, messageId);
 
   // The original content is REPLACED (purged from Neptune); the audit trail
   // is preserved. `updated_at` is bumped so the redaction propagates through
@@ -1074,6 +1243,7 @@ export const redactMessage = async (event, res) => {
       .out('HAS_MESSAGE')
       .has('DiscussionMessage', 'id', messageId)
       .property(cardinality.single, 'content', replacement)
+      .property(cardinality.single, 'attachments', '[]')
       .property(cardinality.single, 'redacted', 'true')
       .property(cardinality.single, 'redacted_by', caller.sub)
       .property(cardinality.single, 'redacted_by_name', caller.displayName)
@@ -1081,6 +1251,14 @@ export const redactMessage = async (event, res) => {
       .property(cardinality.single, 'updated_at', now)
       .next(),
   );
+
+  if (hasFiles) {
+    await attachmentStore.release(storageScope, messageId).catch((error) =>
+      logger.error('Redacted discussion file claims await cleanup retry', error, {
+        discussionId,
+      }),
+    );
+  }
 
   if (scope.timeline) {
     await query((g) =>
@@ -1115,7 +1293,13 @@ export const redactMessage = async (event, res) => {
     redactedBy: caller.displayName,
     updatedAt: now,
   });
+  await withdrawRedactedMessageText(redactionMarker, { projectId: auth.projectId, discussion });
 
+  if (hasFiles) {
+    await cleanupDiscussionAttachments(storageScope).catch((error) =>
+      logger.error('Redacted discussion files await cleanup retry', error, { discussionId }),
+    );
+  }
   const updated = await query((g) => fetchMessageInDiscussion(g, discussionId, messageId));
   return res(200, mapMessage(updated));
 };
@@ -1170,8 +1354,7 @@ export const searchDiscussions = async (event, res) => {
     return res(400, { error: 'Invalid entityType filter' });
   }
 
-  // Message-content matches, each with its parent thread.
-  const messageRows = await query((g) => {
+  const scopedThreads = (g) => {
     let t = g
       .V()
       .has(scope.rootLabel, 'id', scope.rootId)
@@ -1179,7 +1362,12 @@ export const searchDiscussions = async (event, res) => {
       .hasLabel('Discussion');
     if (status) t = t.has('status', status);
     if (entityType) t = t.has('entity_type', entityType);
-    t = t.as('d').out('HAS_MESSAGE').has('content', TextP.containing(q));
+    return t;
+  };
+
+  // Message-content matches, each with its parent thread.
+  const messageRows = await query((g) => {
+    let t = scopedThreads(g).as('d').out('HAS_MESSAGE').has('content', TextP.containing(q));
     if (author) t = t.has('author_id', author);
     return t
       .project('message', 'discussion')
@@ -1189,28 +1377,43 @@ export const searchDiscussions = async (event, res) => {
       .toList();
   });
 
-  // Thread matches on the denormalized entity title (no author filter — the
-  // title has no author).
   const threadRows = author
     ? []
-    : await query((g) => {
-        let t = g
-          .V()
-          .has(scope.rootLabel, 'id', scope.rootId)
-          .out('HAS_DISCUSSION')
-          .hasLabel('Discussion')
-          .has('entity_title', TextP.containing(q));
-        if (status) t = t.has('status', status);
-        if (entityType) t = t.has('entity_type', entityType);
-        return t.valueMap().limit(limit).toList();
-      });
-
+    : await query((g) =>
+        scopedThreads(g).has('entity_title', TextP.containing(q)).limit(limit).valueMap().toList(),
+      );
+  // Historical sets have the first question stored as their title. Search both
+  // that text and the stage title shown in the UI.
+  const setRows =
+    !author && scope.kind === 'intent' && (!entityType || entityType === 'question')
+      ? await query((g) =>
+          scopedThreads(g)
+            .has('entity_type', 'question')
+            .hasNot('question_index')
+            .valueMap()
+            .toList(),
+        )
+      : [];
+  const threadHits = threadRows.map((row) => mapDiscussion(row));
+  const matchedIds = new Set(threadHits.map((d) => d.id));
+  const stageCandidates = setRows
+    .map((row) => mapDiscussion(row))
+    .filter((d) => !matchedIds.has(d.id));
+  const messageHits = messageRows.map((r) => ({
+    discussion: mapDiscussion(r.get('discussion')),
+    message: mapMessage(r.get('message')),
+  }));
+  await resolveLegacyQuestionAnchors(scope, [
+    ...messageHits.map((r) => r.discussion),
+    ...threadHits,
+    ...stageCandidates,
+  ]);
+  const stageHits = stageCandidates.filter((d) =>
+    d.entityTitle.toLowerCase().includes(q.toLowerCase()),
+  );
   const results = [
-    ...messageRows.map((r) => ({
-      discussion: mapDiscussion(r.get('discussion')),
-      message: mapMessage(r.get('message')),
-    })),
-    ...threadRows.map((v) => ({ discussion: mapDiscussion(v) })),
+    ...messageHits,
+    ...[...threadHits, ...stageHits].map((discussion) => ({ discussion })),
   ];
 
   // Deduplicate thread-only hits whose thread already appears via a message

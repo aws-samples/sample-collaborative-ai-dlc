@@ -1,3 +1,4 @@
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import * as Y from 'yjs';
 import * as encoding from 'lib0/encoding';
@@ -21,6 +22,20 @@ const useDocumentRef = <T>(document: Y.Doc, initial: T) =>
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useMemo(() => ({ current: initial }), [document]);
 
+/** How long a (re)connect may stay unsynchronized before it is reported as unavailable. */
+export const UNAVAILABLE_AFTER_MS = 5000;
+
+/**
+ * Live-collaboration state of the current document.
+ * - `connecting`: an attempt is in flight and still within `UNAVAILABLE_AFTER_MS`.
+ *   Also the resting value when there is no document to connect.
+ * - `synced`: the initial sync completed.
+ * - `unavailable`: the attempt failed or outlived the deadline. Background
+ *   retries continue, but the state only leaves `unavailable` when one of them
+ *   syncs or `retryNow()` starts a fresh attempt, so the UI does not flicker.
+ */
+export type YjsConnection = 'connecting' | 'synced' | 'unavailable';
+
 export interface AwarenessUser {
   name: string;
   color: string;
@@ -42,10 +57,20 @@ export function useYjsDocument(
   // name via scopeTargetForYjsDoc (the v1 sprint/project path).
   scopeTarget?: RealtimeScopeTarget,
 ) {
+  const { readOnly, loading, documentEpoch, denyWrites, refresh } = useSpacePermissions();
+  const spaceReadOnlyRef = useRef(readOnly);
+  spaceReadOnlyRef.current = readOnly;
+  const readOnlyRef = useRef(readOnly);
+  const [documentAccess, setDocumentAccess] = useState({ id: documentId, denied: false, epoch: 0 });
+  const documentDenied = documentAccess.id === documentId && documentAccess.denied;
+  const stageDocument = /^intent-(?:sq|review|artifact)-/.test(documentId ?? '');
+  readOnlyRef.current = readOnly || documentDenied;
+  // Recreate only on a confirmed revocation so rejected offline edits never reappear
+  // in a Viewer document or get replayed following a later promotion.
   // Intentionally keyed on documentId: a new document must get a FRESH Y.Doc even
   // though the factory doesn't read documentId (the rule flags it as unnecessary).
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const doc = useMemo(() => new Y.Doc(), [documentId]);
+  const doc = useMemo(() => new Y.Doc(), [documentId, documentEpoch, documentAccess.epoch]);
   const currentDocRef = useRef(doc);
   currentDocRef.current = doc;
   const awareness = useMemo(() => new awarenessProtocol.Awareness(doc), [doc]);
@@ -60,8 +85,20 @@ export function useYjsDocument(
       ),
     [doc],
   );
+  const [unavailableState, setUnavailableState] = useState({ doc, unavailable: false });
+  const unavailable = unavailableState.doc === doc && unavailableState.unavailable;
+  const setUnavailable = useCallback(
+    (value: boolean) =>
+      setUnavailableState((previous) =>
+        currentDocRef.current !== doc || (previous.doc === doc && previous.unavailable === value)
+          ? previous
+          : { doc, unavailable: value },
+      ),
+    [doc],
+  );
   const [remoteUsers, setRemoteUsers] = useState<Map<number, AwarenessUser>>(new Map());
   const [localChange, setLocalChange] = useState({ doc, revision: 0 });
+  const retryRef = useDocumentRef<(() => void) | null>(doc, null);
   const wsRef = useDocumentRef<WebSocket | null>(doc, null);
   const readySocketRef = useDocumentRef<WebSocket | null>(doc, null);
   const reconnectTimeoutRef = useDocumentRef<number | null>(doc, null);
@@ -117,8 +154,9 @@ export function useYjsDocument(
   }, [awareness, userName, userColor]);
 
   useEffect(() => {
-    if (!documentId) {
+    if (!documentId || loading) {
       setSynced(false);
+      setUnavailable(false);
       setRemoteUsers(new Map());
       return;
     }
@@ -127,7 +165,9 @@ export function useYjsDocument(
     let retiring = false;
     lifetime.closing = false;
     let reconnectAttempts = 0;
+    let connectAttempt = 0;
     let awarenessTimer: ReturnType<typeof setTimeout> | null = null;
+    let syncDeadline: ReturnType<typeof setTimeout> | null = null;
     const awarenessProt = awareness;
     setSynced(false);
     setRemoteUsers(new Map());
@@ -139,8 +179,37 @@ export function useYjsDocument(
     const target = scopeTarget ?? scopeTargetForYjsDoc(documentId);
     if (!target) {
       console.error('Yjs: unknown doc-name format, cannot authorize:', documentId);
+      setUnavailable(true);
       return;
     }
+
+    const clearSyncDeadline = () => {
+      if (syncDeadline === null) return;
+      clearTimeout(syncDeadline);
+      syncDeadline = null;
+    };
+    // Reports 'connecting' and gives the attempt UNAVAILABLE_AFTER_MS to finish
+    // its initial sync before the document is reported as unavailable.
+    const startSyncDeadline = () => {
+      clearSyncDeadline();
+      setUnavailable(false);
+      syncDeadline = setTimeout(() => {
+        syncDeadline = null;
+        if (!cancelled && !retiring) setUnavailable(true);
+      }, UNAVAILABLE_AFTER_MS);
+    };
+    const reportUnavailable = () => {
+      clearSyncDeadline();
+      setUnavailable(true);
+    };
+    const forgetRemotePresence = (origin: WebSocket) => {
+      const remoteClientIds = [...awarenessProt.getStates().keys()].filter(
+        (clientId) => clientId !== doc.clientID,
+      );
+      if (remoteClientIds.length) {
+        awarenessProtocol.removeAwarenessStates(awarenessProt, remoteClientIds, origin);
+      }
+    };
 
     let connect: () => Promise<void>;
     const scheduleReconnect = () => {
@@ -161,6 +230,10 @@ export function useYjsDocument(
 
     connect = async () => {
       if (cancelled || retiring) return;
+      // retryNow() can start an attempt while an older one still awaits its
+      // session or token. Only the newest may open a socket or schedule a retry.
+      const attempt = ++connectAttempt;
+      const superseded = () => cancelled || retiring || attempt !== connectAttempt;
 
       // Fetch a fresh Cognito ID token on every (re)connect. Cognito ID
       // tokens expire after 1 hour, so reusing a captured token across
@@ -174,10 +247,10 @@ export function useYjsDocument(
         if (resolution.expired) notifySessionExpired(epoch);
       } catch (error) {
         console.error('Yjs: failed to refresh Cognito session:', error);
-        scheduleReconnect();
+        if (!superseded()) scheduleReconnect();
         return;
       }
-      if (cancelled || retiring) return;
+      if (superseded()) return;
       if (!session?.idToken) {
         console.error('Yjs: no Cognito session, cannot connect');
         scheduleReconnect();
@@ -189,10 +262,10 @@ export function useYjsDocument(
         docToken = await getRealtimeToken(target);
       } catch (e) {
         console.error('Yjs: failed to fetch realtime token:', e);
-        scheduleReconnect();
+        if (!superseded()) scheduleReconnect();
         return;
       }
-      if (cancelled || retiring) return;
+      if (superseded()) return;
 
       const yjsUrl = realtimeService.getYjsUrl(documentId, session.idToken, docToken.token);
       let ws;
@@ -284,7 +357,11 @@ export function useYjsDocument(
             const encoder = encoding.createEncoder();
             encoding.writeVarUint(encoder, 0);
             const syncMessageType = syncProtocol.readSyncMessage(decoder, encoder, doc, ws);
-            if (encoding.length(encoder) > 1 && ws.readyState === WebSocket.OPEN) {
+            if (
+              !readOnlyRef.current &&
+              encoding.length(encoder) > 1 &&
+              ws.readyState === WebSocket.OPEN
+            ) {
               ws.send(encoding.toUint8Array(encoder));
             }
             // Only mark synced after receiving sync step 2 (document state),
@@ -294,6 +371,8 @@ export function useYjsDocument(
               initialSyncDone = true;
               reconnectAttempts = 0;
               readySocketRef.current = ws;
+              clearSyncDeadline();
+              setUnavailable(false);
               setSynced(true);
             }
           } else if (messageType === 1) {
@@ -305,7 +384,20 @@ export function useYjsDocument(
           } else if (messageType === 4) {
             const subtype = decoding.readVarUint(decoder);
             const value = decoding.readVarUint(decoder);
-            if (subtype === 0) persistenceRef.current = value === 1;
+            if (subtype === 3) {
+              if (stageDocument) {
+                if (currentDocRef.current !== doc) return;
+                const denied = value === 0;
+                readOnlyRef.current = spaceReadOnlyRef.current || denied;
+                setDocumentAccess((previous) => {
+                  if (previous.id === documentId && previous.denied === denied) return previous;
+                  return { id: documentId, denied, epoch: previous.epoch + 1 };
+                });
+              } else if (value === 0) {
+                readOnlyRef.current = true;
+                denyWrites();
+              } else if (readOnlyRef.current) refresh();
+            } else if (subtype === 0) persistenceRef.current = value === 1;
             else if (subtype === 2 && pendingFlushRef.current?.id === value) {
               const pending = pendingFlushRef.current;
               clearTimeout(pending.timer);
@@ -323,12 +415,7 @@ export function useYjsDocument(
         if (import.meta.env.DEV) console.log('Yjs WebSocket closed:', event.code, event.reason);
         setSynced(false);
         readySocketRef.current = null;
-        const remoteClientIds = [...awarenessProt.getStates().keys()].filter(
-          (clientId) => clientId !== doc.clientID,
-        );
-        if (remoteClientIds.length) {
-          awarenessProtocol.removeAwarenessStates(awarenessProt, remoteClientIds, ws);
-        }
+        forgetRemotePresence(ws);
         if (handshakeTimerRef.current) {
           clearTimeout(handshakeTimerRef.current);
           handshakeTimerRef.current = null;
@@ -348,10 +435,63 @@ export function useYjsDocument(
         // fresh token instead of replaying the cached one.
         if (event.code === 4401) invalidateRealtimeToken(target);
 
+        // A connection that had synchronized gets a fresh deadline for its
+        // replacement (token refresh, server restart); one that never did is a
+        // failed attempt already.
+        if (!retiring) {
+          if (initialSyncDone) startSyncDeadline();
+          else reportUnavailable();
+        }
+
         scheduleReconnect();
       };
 
-      ws.onerror = (event) => console.error('Yjs WebSocket error:', event);
+      ws.onerror = (event) => {
+        console.error('Yjs WebSocket error:', event);
+        if (!cancelled && !retiring && wsRef.current === ws && !initialSyncDone) {
+          reportUnavailable();
+        }
+      };
+    };
+
+    // "Retry now": abandon the attempt in flight (a silent socket, or a pending
+    // backoff delay) and start a fresh one with a full deadline.
+    const retry = () => {
+      if (cancelled || retiring) return;
+      const stale = wsRef.current;
+      // Cycling a synchronized connection would only lock the editors again.
+      if (stale && readySocketRef.current === stale && stale.readyState === WebSocket.OPEN) return;
+      if (reconnectTimeoutRef.current !== null) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
+      if (handshakeTimerRef.current) {
+        clearTimeout(handshakeTimerRef.current);
+        handshakeTimerRef.current = null;
+      }
+      if (tokenRefreshRef.current) {
+        clearTimeout(tokenRefreshRef.current);
+        tokenRefreshRef.current = null;
+      }
+      tokenExpRef.current = null;
+      wsRef.current = null;
+      readySocketRef.current = null;
+      if (stale) {
+        // Detached before closing: the abandoned socket must neither schedule
+        // a second reconnect nor report the fresh attempt as unavailable.
+        stale.onopen = null;
+        stale.onmessage = null;
+        stale.onclose = null;
+        stale.onerror = null;
+        forgetRemotePresence(stale);
+        stale.close();
+      }
+      reconnectAttempts = 0;
+      startSyncDeadline();
+      connect().catch((error) => {
+        console.error('Yjs reconnect failed:', error);
+        scheduleReconnect();
+      });
     };
 
     const updateHandler = (
@@ -367,7 +507,7 @@ export function useYjsDocument(
         }));
       }
       const ws = wsRef.current;
-      if (ws && origin !== ws && ws.readyState === WebSocket.OPEN) {
+      if (!readOnlyRef.current && ws && origin !== ws && ws.readyState === WebSocket.OPEN) {
         const encoder = encoding.createEncoder();
         encoding.writeVarUint(encoder, 0);
         syncProtocol.writeUpdate(encoder, update);
@@ -404,6 +544,18 @@ export function useYjsDocument(
       setRemoteUsers(users);
     };
 
+    // A read-only editor sends no edits, so request state periodically to let
+    // the server recheck its cached stage permission.
+    const refreshStagePermission = () => {
+      const ws = wsRef.current;
+      if (!stageDocument || !readOnlyRef.current || ws?.readyState !== WebSocket.OPEN) return;
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, 0);
+      syncProtocol.writeSyncStep1(encoder, doc);
+      ws.send(encoding.toUint8Array(encoder));
+    };
+    const permissionTimer = stageDocument ? setInterval(refreshStagePermission, 30_000) : null;
+
     // Backstop for the proactive-refresh timer above: timers are throttled in
     // hidden tabs and frozen across machine sleep, so a tab that was backgrounded
     // past the token's expiry can wake holding a socket whose refresh never fired.
@@ -413,6 +565,7 @@ export function useYjsDocument(
     // lead window (or past it) — the same threshold the timer uses.
     const refreshIfStale = () => {
       if (cancelled || document.visibilityState !== 'visible') return;
+      refreshStagePermission();
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       if (tokenExpRef.current === null || msUntilRefresh(tokenExpRef.current) > 0) return;
@@ -430,11 +583,15 @@ export function useYjsDocument(
     awarenessProt.on('update', awarenessUpdateHandler);
     window.addEventListener('focus', refreshIfStale);
     document.addEventListener('visibilitychange', refreshIfStale);
+    retryRef.current = retry;
+    startSyncDeadline();
     connect().catch((e) => console.error('Yjs initial connect failed:', e));
 
     return () => {
       retiring = true;
       lifetime.closing = true;
+      clearSyncDeadline();
+      if (retryRef.current === retry) retryRef.current = null;
       const retiringSocket = wsRef.current;
       // Start registered saves while this connection can still acknowledge them.
       // Keeping their entire REST promise alive also keeps the source Y.Doc alive.
@@ -449,6 +606,7 @@ export function useYjsDocument(
       awarenessProt.off('change', awarenessHandler);
       awarenessProt.off('update', awarenessUpdateHandler);
       if (awarenessTimer) clearTimeout(awarenessTimer);
+      if (permissionTimer) clearInterval(permissionTimer);
       window.removeEventListener('focus', refreshIfStale);
       document.removeEventListener('visibilitychange', refreshIfStale);
       awarenessProtocol.removeAwarenessStates(awarenessProt, [doc.clientID], 'disconnect');
@@ -488,7 +646,7 @@ export function useYjsDocument(
     // (same identity across renders for a given doc) and re-running on a new
     // object reference would needlessly recycle the socket.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [documentId, doc, awareness, setSynced]);
+  }, [documentId, doc, awareness, setSynced, setUnavailable, loading]);
 
   // Registered after the connection effect so its cleanup runs only after the
   // socket listeners have released the old document and awareness instance.
@@ -528,6 +686,9 @@ export function useYjsDocument(
   );
 
   const flushDocument = useCallback((): Promise<void> => {
+    if (readOnlyRef.current && stageDocument)
+      return Promise.reject(new Error('This stage document is read-only.'));
+    if (readOnlyRef.current) return Promise.resolve();
     const expectedDoc = doc;
     const operation = flushQueueRef.current
       .catch(() => {})
@@ -566,16 +727,25 @@ export function useYjsDocument(
     flushSequenceRef,
     flushQueueRef,
     pendingFlushRef,
+    stageDocument,
   ]);
 
+  const retryNow = useCallback(() => {
+    retryRef.current?.();
+  }, [retryRef]);
+
+  const connection: YjsConnection = synced ? 'synced' : unavailable ? 'unavailable' : 'connecting';
   const localRevision = localChange.doc === doc ? localChange.revision : 0;
   return {
     doc,
     synced,
+    connection,
+    retryNow,
     awareness,
     remoteUsers,
     setCursor,
     localRevision,
+    documentReadOnly: readOnly || documentDenied,
     flushDocument,
     beforeDisconnect,
   };

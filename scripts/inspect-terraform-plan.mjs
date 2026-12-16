@@ -27,6 +27,19 @@ const protectedTypes = new Set([
   'aws_dynamodb_table',
 ]);
 
+// Set by an operator who has decided to remove protected resources: the
+// comma-separated addresses of the resources this plan may destroy. Naming them
+// binds the decision to what the operator read, so a later plan that destroys
+// one more resource is refused again. An address with a comma in an instance
+// key cannot be named and stays refused.
+const OVERRIDE = 'AIDLC_ALLOW_DESTROY';
+const named = new Set(
+  (process.env[OVERRIDE] || '')
+    .split(',')
+    .map((address) => address.trim())
+    .filter(Boolean),
+);
+
 const expectedRetirement = (change) => {
   if (change.type !== 'aws_dynamodb_table') return false;
   return /agent[_-]?pool/i.test(change.address);
@@ -107,11 +120,36 @@ for (const change of expected) {
   console.log(`Allowed retired v1 resource removal: ${change.address}`);
 }
 if (rejected.length) {
-  console.error('Refusing Terraform plan: protected persistent resources would be destroyed:');
+  const allowed = rejected.every((change) => named.has(change.address));
+  const log = allowed ? console.log : console.error;
+  log(
+    allowed
+      ? `${OVERRIDE} names these protected persistent resources; they will be destroyed:`
+      : 'Refusing Terraform plan: protected persistent resources would be destroyed:',
+  );
   for (const change of rejected) {
-    console.error(`  - ${change.address} (${change.change.actions.join(', ')})`);
+    const unnamed = named.size && !named.has(change.address) ? `, not named in ${OVERRIDE}` : '';
+    log(`  - ${change.address} (${change.change.actions.join(', ')}${unnamed})`);
   }
-  process.exit(1);
+  if (!allowed) {
+    const addresses = [...new Set(rejected.map((change) => change.address))].join(',');
+    console.error(`To destroy them on purpose, set ${OVERRIDE}='${addresses}' for this run.`);
+    process.exit(1);
+  }
 }
 
-console.log('Terraform plan destruction check passed.');
+// A class change on the cluster's only instance restarts it, during the apply
+// or at the next maintenance window, and every plan repeats it until then.
+for (const change of plan.resource_changes || []) {
+  if (change.type !== 'aws_neptune_cluster_instance') continue;
+  if (!isDeepStrictEqual(change.change?.actions, ['update'])) continue;
+  const { before, after, after_unknown: afterUnknown } = change.change;
+  if (!afterUnknown?.instance_class && before?.instance_class === after?.instance_class) continue;
+  const target = afterUnknown?.instance_class ? 'a class known after apply' : after?.instance_class;
+  const when = after?.apply_immediately ? 'during this apply' : 'at the next maintenance window';
+  console.warn(
+    `Warning: ${change.address} changes from ${before?.instance_class} to ${target}; the graph database restarts ${when} and is unavailable for several minutes.`,
+  );
+}
+
+if (!rejected.length) console.log('Terraform plan destruction check passed.');

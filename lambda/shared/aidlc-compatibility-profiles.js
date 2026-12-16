@@ -5,6 +5,14 @@ const OFFICIAL_AIDLC_REPOSITORY = 'awslabs/aidlc-workflows';
 
 // Exact source commits are the compatibility identity. Tags and human-readable
 // versions are labels only and must never be followed dynamically.
+//
+// `runtimeReleaseTag` names the official release whose runtime asset carries
+// this commit's native harness distributions, for releases that no longer
+// commit them at `dist/` (2.8.2 onwards). It only locates the asset: a native
+// export refuses one whose release was not built from `upstreamRef`.
+// `runtimeSha256` is the SHA-256 of that asset (aidlc-runtime-<version>.tar.gz),
+// reviewed with the profile: the export refuses any other asset, even one
+// whose release checksums.txt was replaced with it.
 const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
   'current-stable': Object.freeze({
     id: 'current-stable',
@@ -52,6 +60,8 @@ const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
     label: 'AI-DLC 2.8.2',
     upstreamVersion: '2.8.2',
     upstreamRef: '355903d6dc8eb07d3c77180be5d40ed679d6a40f',
+    runtimeReleaseTag: 'v2.8.2',
+    runtimeSha256: '6d020cd60a66673dd20149e6155c99bba77930e829265e531c11eba6f71eb572',
     upstreamChannel: 'stable',
     compatibilityStatus: 'candidate',
     frontmatterDialect: 'invoke-template-v1',
@@ -65,6 +75,8 @@ const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
     label: 'AI-DLC 2.9.0',
     upstreamVersion: '2.9.0',
     upstreamRef: '22f5d1b15a064c9ae80046e5b1761d5877e2f69f',
+    runtimeReleaseTag: 'v2.9.0',
+    runtimeSha256: 'e66e864ac4c29f30024c32cab579eea3e0142a303596d2192b1c88b4ad69b25b',
     upstreamChannel: 'stable',
     compatibilityStatus: 'candidate',
     frontmatterDialect: 'invoke-template-v1',
@@ -86,6 +98,8 @@ const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
     label: 'AI-DLC 2.11.0',
     upstreamVersion: '2.11.0',
     upstreamRef: '6a378b53c0a4fe0641ed7d8de8dfff94264d5b6a',
+    runtimeReleaseTag: 'v2.11.0',
+    runtimeSha256: '68906435223b47d6dfda59d79def78974d7b37e38b5649a56402a0007a41fad4',
     upstreamChannel: 'stable',
     compatibilityStatus: 'candidate',
     frontmatterDialect: 'invoke-template-v1',
@@ -105,6 +119,8 @@ const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
     label: 'AI-DLC 2.11.1',
     upstreamVersion: '2.11.1',
     upstreamRef: '895a35d86d20336d9b7bc4aedc9440e4a12c83ab',
+    runtimeReleaseTag: 'v2.11.1',
+    runtimeSha256: '9f213c8254e646123b3f4bcefe347a61c95c72fee9fda4bf9afab42ccb20f44a',
     upstreamChannel: 'stable',
     compatibilityStatus: 'candidate',
     frontmatterDialect: 'invoke-template-v1',
@@ -115,7 +131,9 @@ const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
   // 2.11.1's frontmatter dialect, scope settings and sensor declarations; its
   // sensor-on-request and dispatcher changes are not reproduced (see the
   // compatibility guide). The compatibility matrix verifies its full imported
-  // catalog and command fidelity before administrators can promote it.
+  // catalog and command fidelity before administrators can promote it. Its
+  // runtime is published by the preview release built from this commit; the
+  // later v2.11.3 tag names a different commit.
   'v2.11.3': Object.freeze({
     id: 'v2.11.3',
     releaseId: 'aidlc:63fd2901947ece8c5ad0cd831cdf5934a9666d47',
@@ -123,6 +141,8 @@ const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
     label: 'AI-DLC 2.11.3',
     upstreamVersion: '2.11.3',
     upstreamRef: '63fd2901947ece8c5ad0cd831cdf5934a9666d47',
+    runtimeReleaseTag: 'v2.11.3-preview.20261103.1',
+    runtimeSha256: 'c45402ec491a9b7b899a5b6082e55f89ee132241e589ecc507f8337550b71d35',
     upstreamChannel: 'stable',
     compatibilityStatus: 'candidate',
     frontmatterDialect: 'invoke-template-v1',
@@ -139,6 +159,45 @@ const AIDLC_COMPATIBILITY_PROFILES = Object.freeze({
     label: 'AI-DLC 2.11.4',
     upstreamVersion: '2.11.4',
     upstreamRef: '61fdb122428d86b56b7e8d598787095f2c97d3e1',
+    runtimeReleaseTag: 'v2.11.4',
+    runtimeSha256: '7ce9fff012b50a88730bac76d45e8509a269a5385968fdf2f4fcf33f30696335',
+    upstreamChannel: 'stable',
+    compatibilityStatus: 'candidate',
+    frontmatterDialect: 'invoke-template-v1',
+    trustTier: 'T1',
+    currentPlatformBaseline: false,
+  }),
+  // 2.11.5 keeps 2.11.4's frontmatter dialect, engine commands and sensors,
+  // including the requirements-analysis outputs value that needs quoting; its
+  // Units Generation consumes the Refined Mockups artifacts as optional inputs.
+  'v2.11.5': Object.freeze({
+    id: 'v2.11.5',
+    releaseId: 'aidlc:30d674ed196c7051222130ce344bf513c82eff2b',
+    fixtureDigest: '869bcb164c0b6e3683106e488529db6bface354cff3dfb68231ad13811fce9ab',
+    label: 'AI-DLC 2.11.5',
+    upstreamVersion: '2.11.5',
+    upstreamRef: '30d674ed196c7051222130ce344bf513c82eff2b',
+    runtimeReleaseTag: 'v2.11.5',
+    runtimeSha256: '5812f60f263b6b41d555bc57040c33c803100476a8378075bcd1568b48f69bed',
+    upstreamChannel: 'stable',
+    compatibilityStatus: 'candidate',
+    frontmatterDialect: 'invoke-template-v1',
+    trustTier: 'T1',
+    currentPlatformBaseline: false,
+  }),
+  // 2.12.0 keeps 2.11.5's frontmatter dialect, engine commands and sensor
+  // commands, including the requirements-analysis outputs value that needs
+  // quoting; its Units Generation may give each Unit its likely repos in the
+  // edge block.
+  'v2.12.0': Object.freeze({
+    id: 'v2.12.0',
+    releaseId: 'aidlc:a278ff752ef08068e491adaebd191767e4e203d9',
+    fixtureDigest: 'bb4d6e5306253276384d0f78fe66787a7b607609dbbd5ce7c5644cd34987ad94',
+    label: 'AI-DLC 2.12.0',
+    upstreamVersion: '2.12.0',
+    upstreamRef: 'a278ff752ef08068e491adaebd191767e4e203d9',
+    runtimeReleaseTag: 'v2.12.0',
+    runtimeSha256: '8d860e5e4bc367d13590442e9a615a2e42016a21eff68d25e5f759c5e34ff2cc',
     upstreamChannel: 'stable',
     compatibilityStatus: 'candidate',
     frontmatterDialect: 'invoke-template-v1',

@@ -85,6 +85,52 @@ const harness = ({ meta = {}, stage = {}, values = {} } = {}) => {
   };
 };
 const paths = (deps) => deps.ssmClient.send.mock.calls.map(([command]) => command.input.Name);
+// A native intent has no workflow and no stages. Its row says what runs it
+// and, once prepare is through, what it checked out and what it installed.
+const nativeInstall = {
+  id: 'aidlc',
+  version: '2.11.5',
+  sources: [{ repository: 'awslabs/aidlc-workflows', ref: 'v2.11.5', commit: 'b'.repeat(40) }],
+  installedAt: '2026-10-19T11:30:00.000Z',
+};
+const nativeHarness = ({ meta = {}, values } = {}) => {
+  const deps = harness({
+    meta: {
+      engine: 'native',
+      workflowId: null,
+      workflowVersion: null,
+      nativeWorkspace: {
+        repos: [{ repo: 'acme/api', startCommit: 'a'.repeat(40) }],
+        preparedAt: '2026-10-19T11:00:00.000Z',
+      },
+      nativeInstall,
+      ...meta,
+    },
+    values,
+  });
+  delete deps.rows[`EXEC#e/STAGE#${instanceId}`];
+  return deps;
+};
+// A turn runs under the grant of its execution, which names no stage.
+const executionToken = (claims = {}) => token({ mode: 'execution', stageId: null, ...claims });
+const ask = async (deps, { gatewayGrant, ...fields } = {}) =>
+  authorizeMcpSecretRequest(
+    {
+      action: 'resolve-mcp-secrets',
+      gatewayGrant: gatewayGrant ?? (await executionToken()),
+      ...fields,
+    },
+    deps,
+  );
+// A refusal reads no secret. `metaReads` is how often the execution was read:
+// not at all where the request or the grant alone is the reason.
+const expectRefused = async (promise, deps, code, metaReads = 1) => {
+  await expect(promise).rejects.toMatchObject({ code });
+  expect(deps.ssmClient.send).not.toHaveBeenCalled();
+  expect(deps.ddbClient.send.mock.calls.map(([command]) => command.input.Key)).toEqual(
+    Array.from({ length: metaReads }, () => ({ pk: 'EXEC#e', sk: 'META' })),
+  );
+};
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -187,20 +233,17 @@ describe('MCP broker stage security matrix', () => {
     stageId: null,
     ...(mode === 'conflict' ? { unitSlug: 'auth', sectionIndex: 0 } : {}),
   });
-  it.each(['execution', 'conflict', 'discussion'])(
-    'denies %s authority before META',
-    async (mode) => {
-      const deps = harness();
-      await expect(
-        authorizeMcpSecretRequest(
-          { action: 'resolve-mcp-secrets', gatewayGrant: await token(laneOf(mode)) },
-          deps,
-        ),
-      ).rejects.toMatchObject({ code: 'GATEWAY_GRANT_SCOPE_MISMATCH' });
-      expect(deps.ddbClient.send).not.toHaveBeenCalled();
-      expect(deps.ssmClient.send).not.toHaveBeenCalled();
-    },
-  );
+  it.each(['conflict', 'discussion'])('denies %s authority before META', async (mode) => {
+    const deps = harness();
+    await expect(
+      authorizeMcpSecretRequest(
+        { action: 'resolve-mcp-secrets', gatewayGrant: await token(laneOf(mode)) },
+        deps,
+      ),
+    ).rejects.toMatchObject({ code: 'GATEWAY_GRANT_SCOPE_MISMATCH' });
+    expect(deps.ddbClient.send).not.toHaveBeenCalled();
+    expect(deps.ssmClient.send).not.toHaveBeenCalled();
+  });
   it.each([
     { executionId: 'other' },
     { projectId: 'other' },
@@ -293,6 +336,264 @@ describe('MCP broker stage security matrix', () => {
       ),
     ).rejects.toMatchObject({ code: 'MCP_SECRET_MISSING' });
     expect(paths(deps)).toEqual(['/app/dev/projects/p/mcp-secrets/GK']);
+  });
+});
+
+describe('MCP broker native execution security matrix', () => {
+  it.each([
+    ['as the runtime sends it', { projectId: 'p', mcpServersByTier: config }],
+    ['without the fields a request may leave out', {}],
+  ])(
+    'gives a prepared native execution the secrets its row names, asked %s',
+    async (_name, fields) => {
+      // The space holds more secrets than the captured servers name.
+      const deps = nativeHarness({
+        values: {
+          '/app/dev/mcp-secrets/UNNAMED': 'other-global-value',
+          '/app/dev/projects/p/mcp-secrets/UNNAMED': 'other-project-value',
+        },
+      });
+      expect(await ask(deps, fields)).toEqual({
+        ok: true,
+        secretEnv: { GK: 'global-value', PK: 'project-value' },
+      });
+      // The execution, read consistently, and no stage: it has none.
+      expect(deps.ddbClient.send.mock.calls.map(([command]) => command.input)).toEqual([
+        { TableName: 'process', Key: { pk: 'EXEC#e', sk: 'META' }, ConsistentRead: true },
+      ]);
+      expect(paths(deps)).toEqual([
+        '/app/dev/mcp-secrets/GK',
+        '/app/dev/projects/p/mcp-secrets/PK',
+      ]);
+      expect(
+        deps.ssmClient.send.mock.calls.every(([command]) => command.input.WithDecryption === true),
+      ).toBe(true);
+    },
+  );
+
+  it('reads only the servers that survive, and nothing for a row without servers', async () => {
+    const overridden = nativeHarness({
+      meta: { mcpServersByTier: { global: { p: server('GK') }, project: { p: server('PK') } } },
+    });
+    expect(await ask(overridden)).toEqual({ ok: true, secretEnv: { PK: 'project-value' } });
+    expect(paths(overridden)).toEqual(['/app/dev/projects/p/mcp-secrets/PK']);
+    const none = nativeHarness({ meta: { mcpServersByTier: null } });
+    expect(await ask(none)).toEqual({ ok: true, secretEnv: {} });
+    expect(none.ssmClient.send).not.toHaveBeenCalled();
+  });
+
+  // Platform intents get MCP secrets under stage grants only. The row here has
+  // its workflow pin and its STAGE row, which is all a stage grant needs.
+  it.each([
+    ['a platform execution', {}],
+    ['a platform execution that holds an install record', { nativeInstall }],
+    ['an execution of an engine that is not known', { engine: 'Native', nativeInstall }],
+    ['an execution whose engine is not a name', { engine: true, nativeInstall }],
+  ])('refuses %s under an execution grant', async (_name, meta) => {
+    const deps = harness({ meta });
+    await expectRefused(ask(deps), deps, 'GATEWAY_GRANT_SCOPE_MISMATCH');
+  });
+
+  // Prepare runs under a grant of the same execution, and installs what the
+  // methodology names. Nothing of the intent gets a secret before it is through.
+  it.each([
+    ['that prepare has not reached', { nativeWorkspace: undefined, nativeInstall: undefined }],
+    ['with its checkouts and no install', { nativeInstall: undefined }],
+    ['whose install record is null', { nativeInstall: null }],
+    ['whose install record is not a record', { nativeInstall: 'aidlc' }],
+    ['whose install record is a list', { nativeInstall: [nativeInstall] }],
+  ])('refuses a native execution %s', async (_name, meta) => {
+    const deps = nativeHarness({ meta });
+    await expectRefused(ask(deps), deps, 'GATEWAY_GRANT_SCOPE_MISMATCH');
+  });
+
+  it('refuses a grant whose execution has no row', async () => {
+    const deps = nativeHarness();
+    delete deps.rows['EXEC#e/META'];
+    await expectRefused(ask(deps), deps, 'GATEWAY_GRANT_SCOPE_MISMATCH');
+  });
+
+  it.each([{ projectId: 'other' }, { intentId: 'other' }, { executionId: 'other' }])(
+    'refuses a row that names another owner than the grant %j',
+    async (meta) => {
+      const deps = nativeHarness({ meta });
+      await expectRefused(ask(deps), deps, 'GATEWAY_GRANT_SCOPE_MISMATCH');
+    },
+  );
+
+  it.each([{ projectId: 'other' }, { intentId: 'other' }])(
+    'refuses a grant signed for another owner than the row %j',
+    async (claims) => {
+      const deps = nativeHarness();
+      await expectRefused(
+        ask(deps, { gatewayGrant: await executionToken(claims) }),
+        deps,
+        'GATEWAY_GRANT_SCOPE_MISMATCH',
+      );
+    },
+  );
+
+  // The grant says which execution is asked about; a request cannot. A space
+  // with a prepared native execution lends nothing to its other executions.
+  it.each([
+    ['that has no row', undefined],
+    ['that is a platform execution of the same intent', { workflowId: 'workflow' }],
+    ['that is a native execution not yet prepared', { engine: 'native' }],
+    [
+      'that is a prepared native execution of another space',
+      { engine: 'native', nativeInstall, projectId: 'other' },
+    ],
+  ])('refuses the grant of another execution %s', async (_name, other) => {
+    const deps = nativeHarness();
+    if (other) {
+      deps.rows['EXEC#other/META'] = {
+        executionId: 'other',
+        projectId: 'p',
+        intentId: 'i',
+        mcpServersByTier: config,
+        ...other,
+      };
+    }
+    await expect(
+      ask(deps, { gatewayGrant: await executionToken({ executionId: 'other' }) }),
+    ).rejects.toMatchObject({ code: 'GATEWAY_GRANT_SCOPE_MISMATCH' });
+    expect(deps.ssmClient.send).not.toHaveBeenCalled();
+    expect(deps.ddbClient.send.mock.calls.map(([command]) => command.input.Key)).toEqual([
+      { pk: 'EXEC#other', sk: 'META' },
+    ]);
+  });
+
+  it('refuses a space id that is no part of a parameter path, before any read', async () => {
+    // The row agrees with the grant, so the id alone is the reason.
+    const deps = nativeHarness({ meta: { projectId: '..' } });
+    await expectRefused(
+      ask(deps, { gatewayGrant: await executionToken({ projectId: '..' }) }),
+      deps,
+      'GATEWAY_GRANT_SCOPE_MISMATCH',
+      0,
+    );
+  });
+
+  it.each([
+    [{ projectId: 'other' }, 'GATEWAY_GRANT_SCOPE_MISMATCH', 0],
+    [{ projectId: null }, 'GATEWAY_GRANT_SCOPE_MISMATCH', 0],
+    [{ mcpServersByTier: { global: {}, project: {} } }, 'MCP_SECRET_SCOPE_MISMATCH', 1],
+    [
+      { mcpServersByTier: { global: { g: server('FORGED_GLOBAL') }, project: config.project } },
+      'MCP_SECRET_SCOPE_MISMATCH',
+      1,
+    ],
+    [
+      { mcpServersByTier: { global: config.global, project: { p: server('GK') } } },
+      'MCP_SECRET_SCOPE_MISMATCH',
+      1,
+    ],
+    [{ unsavedSecrets: {} }, 'MCP_SECRET_REQUEST_INVALID', 0],
+    [{ unsavedSecrets: { PK: 'override' } }, 'MCP_SECRET_REQUEST_INVALID', 0],
+  ])('denies request overrides %j', async (fields, code, metaReads) => {
+    const deps = nativeHarness();
+    await expectRefused(ask(deps, fields), deps, code, metaReads);
+  });
+
+  it('does not verify the grant of a request that brings a secret of its own', async () => {
+    const deps = nativeHarness();
+    const verifyGrant = vi.fn(deps.verifyGrant);
+    await expectRefused(
+      ask({ ...deps, verifyGrant }, { unsavedSecrets: { PK: 'override' } }),
+      deps,
+      'MCP_SECRET_REQUEST_INVALID',
+      0,
+    );
+    expect(verifyGrant).not.toHaveBeenCalled();
+  });
+
+  // The resolution of a conflict and a discussion start no MCP server of the
+  // space, for a native execution as for any other.
+  it.each([
+    ['a conflict grant', { mode: 'conflict', stageId: null, unitSlug: 'auth', sectionIndex: 0 }],
+    ['a discussion grant', { mode: 'discussion', stageId: null }],
+    [
+      'a discussion grant without an execution',
+      { mode: 'discussion', stageId: null, executionId: null },
+    ],
+  ])('refuses %s for a prepared native execution, before any read', async (_name, claims) => {
+    const deps = nativeHarness();
+    await expectRefused(
+      ask(deps, { gatewayGrant: await token(claims) }),
+      deps,
+      'GATEWAY_GRANT_SCOPE_MISMATCH',
+      0,
+    );
+  });
+
+  it('refuses a mode no grant is signed with, should a verifier ever pass one', async () => {
+    const deps = nativeHarness();
+    const verifyGrant = async (grant) => ({ ...(await deps.verifyGrant(grant)), mode: 'turn' });
+    await expectRefused(ask({ ...deps, verifyGrant }), deps, 'GATEWAY_GRANT_SCOPE_MISMATCH', 0);
+  });
+
+  // A native execution has no workflow pin, which a stage grant is held to.
+  it('refuses a stage grant for a native execution, also one that has a STAGE row', async () => {
+    const deps = nativeHarness();
+    await expectRefused(
+      ask(deps, { gatewayGrant: await token() }),
+      deps,
+      'GATEWAY_GRANT_SCOPE_MISMATCH',
+    );
+    const withStage = nativeHarness();
+    withStage.rows[`EXEC#e/STAGE#${instanceId}`] = {
+      executionId: 'e',
+      stageId: 's',
+      stageInstanceId: instanceId,
+    };
+    await expectRefused(
+      ask(withStage, { gatewayGrant: await token() }),
+      withStage,
+      'GATEWAY_GRANT_SCOPE_MISMATCH',
+    );
+  });
+
+  it.each(['GATEWAY_GRANT_INVALID', 'GATEWAY_GRANT_EXPIRED', 'GATEWAY_GRANT_RETIRED'])(
+    'refuses a grant the verifier refuses with %s, before any read',
+    async (code) => {
+      const deps = nativeHarness();
+      const verifyGrant = async () => {
+        throw Object.assign(new Error(code), { code });
+      };
+      await expectRefused(ask({ ...deps, verifyGrant }), deps, code, 0);
+    },
+  );
+
+  it.each([
+    [{ global: {}, project: { p: server('AWS_SECRET_ACCESS_KEY') } }, 'MCP_SECRET_RESERVED'],
+    [{ global: { g: server('SHARED') }, project: { p: server('SHARED') } }, 'MCP_SECRET_COLLISION'],
+  ])('rejects policy failures before any secret read', async (mcpServersByTier, code) => {
+    const deps = nativeHarness({ meta: { mcpServersByTier } });
+    await expectRefused(ask(deps), deps, code);
+  });
+
+  it('fails the whole request for one missing secret, and reads no other tier for it', async () => {
+    const deps = nativeHarness({
+      meta: { mcpServersByTier: { global: config.global, project: { p: server('ABSENT') } } },
+      values: { '/app/dev/mcp-secrets/ABSENT': 'global-namesake' },
+    });
+    await expect(ask(deps)).rejects.toMatchObject({ code: 'MCP_SECRET_MISSING' });
+    expect(paths(deps)).toEqual([
+      '/app/dev/mcp-secrets/GK',
+      '/app/dev/projects/p/mcp-secrets/ABSENT',
+    ]);
+  });
+
+  it('fails closed without engine data or a server prefix', async () => {
+    const deps = nativeHarness();
+    await expect(
+      ask({ ...deps, env: { ...env, ENGINE_DATA_ENABLED: 'false' } }),
+    ).rejects.toMatchObject({ code: 'MCP_SECRETS_DISABLED' });
+    expect(deps.ddbClient.send).not.toHaveBeenCalled();
+    await expect(
+      ask({ ...deps, env: { ...env, AGENT_SETTINGS_SSM_PREFIX: '' } }),
+    ).rejects.toMatchObject({ code: 'MCP_SECRET_NOT_CONFIGURED' });
+    expect(deps.ssmClient.send).not.toHaveBeenCalled();
   });
 });
 
@@ -523,6 +824,34 @@ describe('runtime_mcp_credentials = gateway_only', () => {
         deps,
       ),
     ).toEqual({ ok: true, secretEnv: {} });
+    expect(deps.ssmClient.send).not.toHaveBeenCalled();
+  });
+
+  it('refuses a native request for a pinned config before any secret read', async () => {
+    const deps = gatewayOnly(nativeHarness());
+    await expectRefused(ask(deps), deps, 'MCP_SECRETS_GATEWAY_ONLY');
+  });
+
+  it('refuses a native request naming servers before reading the execution', async () => {
+    const deps = gatewayOnly(nativeHarness());
+    await expectRefused(
+      ask(deps, { projectId: 'p', mcpServersByTier: config }),
+      deps,
+      'MCP_SECRETS_GATEWAY_ONLY',
+      0,
+    );
+  });
+
+  it('resolves nothing, and reads nothing, for a native execution without servers', async () => {
+    const deps = gatewayOnly(
+      nativeHarness({ meta: { mcpServersByTier: { global: {}, project: {} } } }),
+    );
+    expect(
+      await ask(deps, { projectId: 'p', mcpServersByTier: { global: {}, project: {} } }),
+    ).toEqual({
+      ok: true,
+      secretEnv: {},
+    });
     expect(deps.ssmClient.send).not.toHaveBeenCalled();
   });
 

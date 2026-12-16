@@ -2,11 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useYjsDocument } from './useYjsDocument';
 import { realtimeService } from '../services/realtime';
 import { discussionsService } from '../services/discussions';
-import type { AssistCommand, DiscussionMessage, DiscussionScope } from '../services/discussions';
+import type {
+  AssistCommand,
+  DiscussionAttachment,
+  DiscussionMessage,
+  DiscussionScope,
+} from '../services/discussions';
 import type { AgentCli } from '../services/projects';
 import {
   changeCursorOf,
   displayCursorOf,
+  discussionSlashCommand,
   makeMessageId,
   newerOf,
   quorumMention,
@@ -30,7 +36,9 @@ export interface PendingMessage {
   content: string;
   status: 'sending' | 'failed';
   mentions: string[];
+  attachments?: DiscussionAttachment[];
   assistInstructions?: string;
+  assistCommand?: AssistCommand;
 }
 
 interface UseDiscussionArgs {
@@ -91,6 +99,11 @@ export function useDiscussion({
   const changeCursorRef = useRef<string | null>(null);
 
   const messagesMap = useMemo(() => doc.getMap<DiscussionMessage>('messages'), [doc]);
+  const redactionsMap = useMemo(
+    () =>
+      doc.getMap<Pick<DiscussionMessage, 'content' | 'redactedByName' | 'updatedAt'>>('redactions'),
+    [doc],
+  );
 
   // ── Single render path: mirror Y.Map('messages') → sorted state ──
   useEffect(() => {
@@ -121,15 +134,18 @@ export function useDiscussion({
         if (scope?.kind === 'intent') {
           for (const m of all) {
             if (m.authorType !== 'user' || m.authorId !== user.id || m.redacted) continue;
-            const instructions = quorumMention(m.content);
+            const slash = m.attachments?.length ? discussionSlashCommand(m.content) : null;
+            const instructions = slash?.instructions ?? quorumMention(m.content);
             if (instructions === null || requests.has(askRequestId(m.id))) continue;
             if (!next.some((p) => p.id === m.id)) {
               next.push({
                 id: m.id,
                 content: m.content,
                 mentions: m.mentions,
+                ...(m.attachments?.length ? { attachments: m.attachments } : {}),
                 status: 'failed',
                 assistInstructions: instructions,
+                ...(slash ? { assistCommand: slash.command } : {}),
               });
             }
           }
@@ -148,12 +164,17 @@ export function useDiscussion({
       if (incoming.length === 0) return;
       doc.transact(() => {
         for (const m of incoming) {
-          const next = newerOf(messagesMap.get(m.id), toPlain(m));
+          const redaction = redactionsMap.get(m.id);
+          const incomingMessage =
+            redaction && redaction.updatedAt >= m.updatedAt
+              ? { ...m, ...redaction, redacted: true, attachments: [] }
+              : toPlain(m);
+          const next = newerOf(messagesMap.get(m.id), incomingMessage);
           if (next !== messagesMap.get(m.id)) messagesMap.set(m.id, next);
         }
       });
     },
-    [doc, messagesMap],
+    [doc, messagesMap, redactionsMap],
   );
 
   // ── Seeding: the latest page on sync (Yjs docs evaporate 60 s after the
@@ -227,31 +248,45 @@ export function useDiscussion({
     };
   }, [docId, reconcile]);
 
-  // ── Server-driven fanout: full payloads pushed by the backend ──
+  // ── Server-driven fanout, with scoped REST hydration for large messages ──
   useEffect(() => {
-    if (!docId || !discussionId) return;
+    if (!docId || !discussionId || !scope) return;
+    let cancelled = false;
     const unsubs = [
       realtimeService.on('discussion.message', (data) => {
-        if (data.discussionId !== discussionId || !data.message) return;
-        upsertMessages([data.message as DiscussionMessage]);
+        if (data.discussionId !== discussionId) return;
+        if (data.message) {
+          upsertMessages([data.message as DiscussionMessage]);
+        } else if (data.refresh && data.messageId) {
+          discussionsService
+            .listMessages(scope, discussionId, { messageId: data.messageId })
+            .then((page) => {
+              if (!cancelled) upsertMessages(page.messages);
+            })
+            .catch((error) => console.error('Discussion message refresh failed:', error));
+        }
       }),
       realtimeService.on('discussion.message.redacted', (data) => {
         if (data.discussionId !== discussionId) return;
-        const existing = messagesMap.get(data.messageId);
-        if (!existing) return;
-        upsertMessages([
-          {
-            ...existing,
+        // Retain the tombstone even when an older REST response has not arrived.
+        // Every hydration path applies it before writing message content to Yjs.
+        const previous = redactionsMap.get(data.messageId);
+        if (!previous || previous.updatedAt < data.updatedAt) {
+          redactionsMap.set(data.messageId, {
             content: data.content,
-            redacted: true,
             redactedByName: data.redactedBy,
             updatedAt: data.updatedAt,
-          },
-        ]);
+          });
+        }
+        const existing = messagesMap.get(data.messageId);
+        if (existing) upsertMessages([existing]);
       }),
     ];
-    return () => unsubs.forEach((unsub) => unsub());
-  }, [docId, discussionId, messagesMap, upsertMessages]);
+    return () => {
+      cancelled = true;
+      unsubs.forEach((unsub) => unsub());
+    };
+  }, [docId, discussionId, scope, messagesMap, redactionsMap, upsertMessages]);
 
   const requestAssist = useCallback(
     async (
@@ -282,17 +317,18 @@ export function useDiscussion({
   const submitMessage = useCallback(
     async (message: PendingMessage) => {
       if (!discussionId || !scope) return;
-      const { id, content, mentions, assistInstructions } = message;
+      const { id, content, mentions, attachments, assistInstructions } = message;
       try {
         const persisted = await discussionsService.postMessage(scope, discussionId, {
           id,
           content,
           mentions,
+          ...(attachments?.length ? { attachments } : {}),
         });
         upsertMessages([persisted]);
         // A lost response can be retried with the same message AND assist IDs.
         if (assistInstructions !== undefined) {
-          const accepted = await requestAssist('ask', assistInstructions, {
+          const accepted = await requestAssist(message.assistCommand ?? 'ask', assistInstructions, {
             requestId: askRequestId(id),
           });
           if (!accepted) {
@@ -315,17 +351,22 @@ export function useDiscussion({
 
   // ── Send ──
   const sendMessage = useCallback(
-    async (content: string, mentions: string[] = []) => {
+    async (content: string, mentions: string[] = [], attachments: DiscussionAttachment[] = []) => {
       if (!discussionId || !scope) return;
       const trimmed = content.trim();
-      if (!trimmed) return;
+      if (!trimmed && !attachments.length) return;
+      const slash = attachments.length ? discussionSlashCommand(trimmed) : null;
       const message: PendingMessage = {
         id: makeMessageId(),
         content: trimmed,
         mentions: [...mentions],
+        ...(attachments.length ? { attachments: [...attachments] } : {}),
         status: 'sending',
         assistInstructions:
-          scope.kind === 'intent' ? (quorumMention(trimmed) ?? undefined) : undefined,
+          scope.kind === 'intent'
+            ? (slash?.instructions ?? quorumMention(trimmed) ?? undefined)
+            : undefined,
+        ...(slash ? { assistCommand: slash.command } : {}),
       };
       setPending((prev) => [...prev, message]);
       await submitMessage(message);

@@ -11,10 +11,12 @@ import {
   AdminGetUserCommand,
   AdminAddUserToGroupCommand,
   AdminRemoveUserFromGroupCommand,
+  AdminDeleteUserCommand,
 } from '@aws-sdk/client-cognito-identity-provider';
 
 import { handler } from '../index.js';
 import { membershipStore } from '../../shared/space-membership.js';
+import * as deletionClients from '../../shared/user-deletion-clients.js';
 
 const cognitoMock = mockClient(CognitoIdentityProviderClient);
 
@@ -47,12 +49,13 @@ const federatedUser = (providerName, providerType, username, sub, email, claimVa
 const makeEvent = (
   httpMethod,
   path,
-  { admin = false, username, body = null, claims = {} } = {},
+  { admin = false, username, body = null, claims = {}, queryStringParameters = null } = {},
 ) => ({
   httpMethod,
   path,
   headers: { origin: 'https://app.example.com' },
   pathParameters: username ? { username } : null,
+  queryStringParameters,
   requestContext: {
     authorizer: {
       claims: {
@@ -71,6 +74,7 @@ beforeEach(() => {
   vi.stubEnv('COGNITO_USER_POOL_ID', POOL_ID);
   vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://app.example.com');
   vi.stubEnv('SSO_ROLE_CONFIG', '{}');
+  vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', 'notification-settings-test');
   cognitoMock.on(ListUsersCommand).resolves({
     Users: [cognitoUser('alice', 'sub-alice', 'alice@x'), cognitoUser('bob', 'sub-bob', 'bob@x')],
   });
@@ -88,6 +92,222 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+describe('admin user deletion API', () => {
+  it('requires platform administration before opening any backing connection', async () => {
+    const graph = vi.spyOn(deletionClients, 'openUserDeletionGraph');
+    const res = await handler(
+      makeEvent('DELETE', '/admin/users/bob', {
+        username: 'bob',
+        body: JSON.stringify({ userId: 'sub-bob' }),
+      }),
+    );
+    expect(res.statusCode).toBe(403);
+    expect(graph).not.toHaveBeenCalled();
+    expect(cognitoMock.commandCalls(AdminDeleteUserCommand)).toHaveLength(0);
+  });
+
+  it('rejects self deletion and invalid input before accessing the graph', async () => {
+    const graph = vi.spyOn(deletionClients, 'openUserDeletionGraph');
+    const request = (body) =>
+      handler(
+        makeEvent('DELETE', '/admin/users/caller', {
+          admin: true,
+          username: 'caller',
+          body,
+        }),
+      );
+    expect((await request(JSON.stringify({ userId: 'caller-sub' }))).statusCode).toBe(409);
+    expect((await request('{}')).statusCode).toBe(400);
+    expect((await request('{')).statusCode).toBe(400);
+    expect(graph).not.toHaveBeenCalled();
+  });
+
+  it('deletes with admin authority and closes the graph connection', async () => {
+    const close = vi.fn().mockResolvedValue();
+    vi.spyOn(deletionClients, 'openUserDeletionGraph').mockResolvedValue({ g: {}, close });
+    vi.spyOn(membershipStore, 'scanUserAccess').mockResolvedValue([]);
+    vi.spyOn(membershipStore, 'beginUserDeletion').mockResolvedValue(true);
+    vi.spyOn(membershipStore, 'activateUserDeletion').mockResolvedValue();
+    vi.spyOn(membershipStore, 'recordUserDeletion').mockResolvedValue();
+    // What the notification settings table holds for the person: what they
+    // chose, and a device of browser push.
+    const stored = [
+      { pk: 'user#sub-bob', sk: 'settings' },
+      { pk: 'user#sub-bob', sk: 'device#one' },
+    ];
+    const tableRequest = vi
+      .spyOn(deletionClients.deletionDdb, 'send')
+      .mockImplementation(async (command) =>
+        command.input.KeyConditionExpression ? { Items: stored } : {},
+      );
+    cognitoMock.on(AdminDeleteUserCommand).resolves({});
+    const res = await handler(
+      makeEvent('DELETE', '/admin/users/bob', {
+        admin: true,
+        username: 'bob',
+        body: JSON.stringify({ userId: 'sub-bob' }),
+      }),
+    );
+    expect(res.statusCode).toBe(204);
+    // Everything of the person in that table goes with the account, and
+    // nothing of anybody else is asked for.
+    const [query, ...deletes] = tableRequest.mock.calls.map(([command]) => command.input);
+    expect(query).toMatchObject({
+      TableName: 'notification-settings-test',
+      KeyConditionExpression: '#pk = :pk',
+      ExpressionAttributeValues: { ':pk': 'user#sub-bob' },
+    });
+    expect(deletes).toEqual(
+      stored.map((Key) => ({ TableName: 'notification-settings-test', Key })),
+    );
+    expect(cognitoMock.commandCalls(AdminDeleteUserCommand)).toHaveLength(1);
+    expect(membershipStore.recordUserDeletion).toHaveBeenCalledWith(
+      expect.objectContaining({ actorId: 'caller-sub', userId: 'sub-bob' }),
+    );
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('returns 409 before changing access when a missing username targets an existing userId', async () => {
+    const close = vi.fn().mockResolvedValue();
+    vi.spyOn(deletionClients, 'openUserDeletionGraph').mockResolvedValue({ g: {}, close });
+    const begin = vi.spyOn(membershipStore, 'beginUserDeletion');
+    cognitoMock
+      .on(AdminGetUserCommand)
+      .rejects(Object.assign(new Error('Gone'), { name: 'UserNotFoundException' }));
+    cognitoMock
+      .on(ListUsersCommand, { UserPoolId: POOL_ID, Filter: 'sub = "sub-alice"' })
+      .resolves({ Users: [cognitoUser('alice', 'sub-alice', 'alice@x')] });
+
+    const res = await handler(
+      makeEvent('DELETE', '/admin/users/typo', {
+        admin: true,
+        username: 'typo',
+        body: JSON.stringify({ userId: 'sub-alice' }),
+      }),
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body)).toMatchObject({ code: 'USER_IDENTITY_CHANGED' });
+    expect(begin).not.toHaveBeenCalled();
+    expect(cognitoMock.commandCalls(AdminDeleteUserCommand)).toHaveLength(0);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('returns blocking spaces in the response and closes the connection on failure', async () => {
+    const close = vi.fn().mockResolvedValue();
+    const traversal = {
+      has: () => traversal,
+      values: () => traversal,
+      toList: async () => ['Payments'],
+    };
+    vi.spyOn(deletionClients, 'openUserDeletionGraph').mockResolvedValue({
+      g: { V: () => traversal },
+      close,
+    });
+    vi.spyOn(membershipStore, 'scanUserAccess').mockResolvedValue([
+      { pk: 'SPACE#a', sk: 'MEMBER#sub-bob', userId: 'sub-bob', membershipRole: 'owner' },
+    ]);
+    vi.spyOn(membershipStore, 'findOtherOwner').mockResolvedValue(null);
+    const res = await handler(
+      makeEvent('DELETE', '/admin/users/bob', {
+        admin: true,
+        username: 'bob',
+        body: JSON.stringify({ userId: 'sub-bob' }),
+      }),
+    );
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body)).toMatchObject({
+      code: 'LAST_SPACE_OWNER',
+      spaces: [{ id: 'a', name: 'Payments' }],
+    });
+    expect(cognitoMock.commandCalls(AdminDeleteUserCommand)).toHaveLength(0);
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('GET /admin/users/{username}/spaces', () => {
+  const request = (options = {}) =>
+    handler(
+      makeEvent('GET', '/admin/users/bob/spaces', {
+        admin: true,
+        username: 'bob',
+        queryStringParameters: { userId: 'sub-bob' },
+        ...options,
+      }),
+    );
+  let close;
+  let scan;
+  let names;
+  beforeEach(() => {
+    close = vi.fn().mockResolvedValue();
+    names = vi.fn().mockResolvedValue(['Payments']);
+    const traversal = {
+      has: () => traversal,
+      values: () => traversal,
+      toList: names,
+    };
+    vi.spyOn(deletionClients, 'openUserDeletionGraph').mockResolvedValue({
+      g: { V: () => traversal },
+      close,
+    });
+    scan = vi
+      .spyOn(membershipStore, 'scanUserAccess')
+      .mockResolvedValue([
+        { pk: 'SPACE#a', sk: 'MEMBER#sub-bob', userId: 'sub-bob', membershipRole: 'member' },
+      ]);
+  });
+
+  it('requires platform administration before reading memberships', async () => {
+    expect((await request({ admin: false })).statusCode).toBe(403);
+    expect(deletionClients.openUserDeletionGraph).not.toHaveBeenCalled();
+    expect(scan).not.toHaveBeenCalled();
+    expect(cognitoMock.calls()).toHaveLength(0);
+  });
+
+  it.each([
+    { username: undefined },
+    { queryStringParameters: null },
+    { queryStringParameters: { userId: '' } },
+  ])('rejects missing target identity %j before opening the graph', async (options) => {
+    expect((await request(options)).statusCode).toBe(400);
+    expect(deletionClients.openUserDeletionGraph).not.toHaveBeenCalled();
+  });
+
+  it('returns the target’s spaces without requiring caller membership or changing access', async () => {
+    const begin = vi.spyOn(membershipStore, 'beginUserDeletion');
+    const res = await request();
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual([{ id: 'a', name: 'Payments' }]);
+    expect(scan).toHaveBeenCalledWith('sub-bob');
+    expect(begin).not.toHaveBeenCalled();
+    expect(cognitoMock.commandCalls(AdminDeleteUserCommand)).toHaveLength(0);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('rejects an account replaced since the directory was loaded', async () => {
+    cognitoMock.on(AdminGetUserCommand).resolves({
+      Username: 'bob',
+      UserAttributes: [{ Name: 'sub', Value: 'replacement' }],
+    });
+    const res = await request();
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body).code).toBe('USER_IDENTITY_CHANGED');
+    expect(scan).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('returns a failure instead of an empty or partial list when a name lookup fails', async () => {
+    scan.mockResolvedValue([
+      { pk: 'SPACE#a', userId: 'sub-bob' },
+      { pk: 'SPACE#b', userId: 'sub-bob' },
+    ]);
+    names.mockResolvedValueOnce(['Payments']).mockRejectedValueOnce(new Error('Graph unavailable'));
+    const res = await request();
+    expect(res.statusCode).toBe(500);
+    expect(close).toHaveBeenCalledOnce();
+  });
 });
 
 describe('directory request guards', () => {

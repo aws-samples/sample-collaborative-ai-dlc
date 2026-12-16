@@ -124,6 +124,16 @@ const sensitiveRouteEvents = [
 ];
 
 describe('redactEventForLogging', () => {
+  it.each([
+    'code=example-code&state=example-state',
+    JSON.stringify({ code: 'example-code', state: 'example-state' }),
+  ])('redacts the authorization code and signed state in a callback body', (body) => {
+    const event = { httpMethod: 'POST', resource: '/api/azure-devops/callback', body };
+    const logged = redactEventForLogging(event).body;
+    expect(logged).not.toContain('example-code');
+    expect(logged).not.toContain('example-state');
+  });
+
   it('does not log sandbox editor content, including rejected credentials', () => {
     const proxy = new URL('https://proxy.example.com');
     proxy.username = 'user';
@@ -139,6 +149,35 @@ describe('redactEventForLogging', () => {
     };
     const redacted = redactEventForLogging(event);
     expect(JSON.parse(redacted.body)).toEqual({ sandbox: '[REDACTED]' });
+    expect(event.body).toContain('private');
+  });
+  it('does not log the methodology setting of a space, including a refused URL with a credential', () => {
+    const repository = new URL('https://github.com/acme/aidlc-fork');
+    repository.username = 'x-access-token';
+    repository.password = 'private';
+    const plugin = new URL('https://github.com/acme/plugin');
+    plugin.username = 'private';
+    const event = {
+      httpMethod: 'PUT',
+      path: '/projects/p1',
+      body: JSON.stringify({
+        name: 'Space',
+        nativeMethodology: {
+          id: 'aidlc',
+          settings: {
+            repository: repository.toString(),
+            ref: 'v2.11.5',
+            plugins: [{ repository: plugin.toString() }],
+          },
+        },
+      }),
+    };
+    const redacted = redactEventForLogging(event);
+    expect(JSON.parse(redacted.body)).toEqual({
+      name: 'Space',
+      nativeMethodology: '[REDACTED]',
+    });
+    expect(JSON.stringify(redacted)).not.toContain('private');
     expect(event.body).toContain('private');
   });
   it.each(sensitiveRouteEvents)('redacts values for $name', ({ event }) => {
@@ -317,6 +356,16 @@ describe('redactEventForLogging', () => {
       accessToken: '[REDACTED]',
       state: 'open',
     });
+  });
+  it('redacts a paged list continuation token in any case', () => {
+    const redacted = redactEventForLogging({
+      path: '/projects/p1/intents',
+      queryStringParameters: { paged: '1', nextToken: 'eyJwayI6IkVYRUMjeCJ9' },
+      multiValueQueryStringParameters: { NEXTTOKEN: ['eyJwayI6IkVYRUMjeCJ9'] },
+    });
+
+    expect(redacted.queryStringParameters).toEqual({ paged: '1', nextToken: '[REDACTED]' });
+    expect(redacted.multiValueQueryStringParameters).toEqual({ NEXTTOKEN: ['[REDACTED]'] });
   });
 });
 

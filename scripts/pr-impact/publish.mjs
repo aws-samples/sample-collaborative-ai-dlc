@@ -255,6 +255,36 @@ function identity(context) {
   return { owner, repo, repository };
 }
 
+// On a rerun of only the publish job, the jobs API lists analyze again under the new
+// attempt, so only the artifact name says which attempt produced the signals. Take the
+// newest one up to this attempt and bind the publication to the attempt that uploaded it.
+export async function reviewSignalsArtifact({ github, repo, runId, attempt, warn = console.warn }) {
+  const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+    ...repo,
+    run_id: runId,
+    per_page: 100,
+  });
+  const signals = artifacts
+    .map((artifact) => ({
+      producer: Number(/^review-signals-([1-9]\d*)$/.exec(artifact.name)?.[1]),
+      expired: artifact.expired !== false,
+    }))
+    .filter(({ producer }) => Number.isSafeInteger(producer) && producer <= attempt);
+  const producers = signals.filter(({ expired }) => !expired).map(({ producer }) => producer);
+  if (producers.length === 0)
+    throw new Error(
+      'No review signals artifact in this run. Re-run all jobs to compute them again.',
+    );
+  const producer = Math.max(...producers);
+  const expired = signals.filter((signal) => signal.expired && signal.producer > producer);
+  if (expired.length > 0)
+    warn(
+      `review-signals-${Math.max(...expired.map((signal) => signal.producer))} has expired; ` +
+        `publishing the review signals of attempt ${producer}.`,
+    );
+  return { name: `review-signals-${producer}`, attempt: producer };
+}
+
 // The publisher recovers JSON from a legacy bot report under the shared lock.
 // Comment Markdown never supplies measurements or a publication destination.
 export async function legacyQualityArtifact({ github, context }) {
@@ -674,7 +704,8 @@ export async function publishReviewSignals({
   github,
   context,
   reportDirectory,
-  attempt = Number(process.env.GITHUB_RUN_ATTEMPT),
+  // The attempt that uploaded the artifact, from reviewSignalsArtifact; no default.
+  attempt,
   warn = console.warn,
   now = () => new Date().toISOString(),
   loadLegacyQuality,

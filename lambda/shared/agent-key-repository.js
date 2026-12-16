@@ -107,7 +107,7 @@ const deleteParameterIfPresent = async (ssm, path) => {
 
 // Broker-only read path. API Lambdas call the metadata broker and deliberately
 // have no ssm:GetParameter(s) permission on agent credential paths.
-const fetchValues = async (ssm, paths) => {
+const fetchParameters = async (ssm, paths) => {
   const names = [...new Set(Object.values(paths))];
   if (names.length === 0) return {};
   const result = await ssm.send(
@@ -117,9 +117,25 @@ const fetchValues = async (ssm, paths) => {
     }),
   );
   return Object.fromEntries(
-    (result.Parameters || []).map((parameter) => [parameter.Name, parameter.Value || '']),
+    (result.Parameters || []).map((parameter) => [parameter.Name, parameter]),
   );
 };
+
+const fetchValues = async (ssm, paths) =>
+  Object.fromEntries(
+    Object.entries(await fetchParameters(ssm, paths)).map(([name, parameter]) => [
+      name,
+      parameter.Value || '',
+    ]),
+  );
+
+// Identifies one stored value of a key without revealing it. The version alone
+// restarts at 1 when a parameter is deleted and created again, so the time of
+// the write is part of it.
+const parameterRevision = (parameter) =>
+  parameter?.Version === undefined
+    ? null
+    : `${parameter.Version}:${new Date(parameter.LastModifiedDate ?? 0).getTime()}`;
 
 export const readCredentialScopeStatus = async (
   ssm,
@@ -200,38 +216,44 @@ export const deleteCredentialScope = async (
   return { deleted, missing };
 };
 
-export const resolveEffectiveCredentialBindings = async (
-  ssm,
-  { base, projectId, userId, providers },
-) => {
+// The effective binding per provider and, for each binding found, the revision
+// of the key it selects (see parameterRevision). A provider with no key has a
+// null binding and no revision.
+export const resolveEffectiveCredentials = async (ssm, { base, projectId, userId, providers }) => {
   const sources = {
     user: userId ? scopePaths({ base, source: 'user', userId }) : null,
     space: projectId ? scopePaths({ base, source: 'space', projectId }) : null,
     platform: scopePaths({ base, source: 'platform' }),
   };
   const bindings = {};
+  const revisions = {};
   const unresolved = new Set(normalizeRequestedProviders(providers));
   for (const source of AGENT_CREDENTIAL_SOURCES) {
     if (!sources[source]) continue;
     const paths = Object.fromEntries(
       [...unresolved].map((provider) => [provider, sources[source][provider]]),
     );
-    const values = await fetchValues(ssm, paths);
+    const parameters = await fetchParameters(ssm, paths);
     for (const provider of unresolved) {
-      const path = sources[source][provider];
-      if (!isConfiguredCredentialValue(values[path])) continue;
+      const parameter = parameters[sources[source][provider]];
+      if (!isConfiguredCredentialValue(parameter?.Value || '')) continue;
       bindings[provider] = {
         provider,
         source,
         ...(source === 'user' ? { userId: assertIdentifier(userId, 'userId') } : {}),
       };
+      const revision = parameterRevision(parameter);
+      if (revision) revisions[provider] = revision;
       unresolved.delete(provider);
     }
     if (unresolved.size === 0) break;
   }
   for (const provider of unresolved) bindings[provider] = null;
-  return bindings;
+  return { bindings, revisions };
 };
+
+export const resolveEffectiveCredentialBindings = async (ssm, request) =>
+  (await resolveEffectiveCredentials(ssm, request)).bindings;
 
 export const readCredentialBindingValue = async (ssm, { base, binding, projectId = null }) => {
   const normalized = normalizeCredentialBinding(binding);

@@ -18,6 +18,31 @@ output "notifications_table_arn" {
   value       = aws_dynamodb_table.notifications.arn
 }
 
+output "notification_store_table_name" {
+  description = "Name of the notification store table"
+  value       = aws_dynamodb_table.notification_store.name
+}
+
+output "notification_store_table_arn" {
+  description = "ARN of the notification store table"
+  value       = aws_dynamodb_table.notification_store.arn
+}
+
+output "notification_store_stream_arn" {
+  description = "ARN of the stream of the notification store table"
+  value       = aws_dynamodb_table.notification_store.stream_arn
+}
+
+output "notification_settings_table_name" {
+  description = "Name of the notification settings table"
+  value       = aws_dynamodb_table.notification_settings.name
+}
+
+output "notification_settings_table_arn" {
+  description = "ARN of the notification settings table"
+  value       = aws_dynamodb_table.notification_settings.arn
+}
+
 output "agent_questions_table_name" {
   description = "Name of the agent questions table"
   value       = aws_dynamodb_table.agent_questions.name
@@ -96,7 +121,8 @@ output "environment_registry_table_arn" {
 }
 
 output "access_table_name" {
-  value = aws_dynamodb_table.access.name
+  value      = aws_dynamodb_table.access.name
+  depends_on = [aws_dynamodb_table_item.stage_role_enforcement]
 }
 
 output "access_table_arn" {

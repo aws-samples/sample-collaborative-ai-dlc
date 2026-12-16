@@ -1,4 +1,7 @@
-import { api } from './api';
+import { api, type ApiGetOptions } from './api';
+import type { BusinessRole } from './projects';
+import { afterWrite } from '../lib/afterWrite';
+import { qk } from '../lib/queryKeys';
 
 // Workflows — the composition roots that reference and arrange library blocks.
 // A workflow has a phase tree (define-your-own, nestable, inline) and stage
@@ -9,6 +12,7 @@ export interface WorkflowSummary {
   workflowId: string;
   name: string;
   objective: string;
+  cedarPolicies?: string | null;
   owner: string;
   basedOn: string | null;
   defaultScope: string | null;
@@ -39,6 +43,12 @@ export interface PhaseNodeInput {
   kind?: string;
 }
 
+export interface StagePermissions {
+  decisionMakerRoles: string[];
+  contributorRoles: string[];
+  automatic?: boolean;
+}
+
 export interface Placement {
   stageId: string;
   stageTenant: string;
@@ -46,6 +56,7 @@ export interface Placement {
   phasePath: string | null;
   order: number;
   scopeMembership: Record<string, 'EXECUTE' | 'SKIP'>;
+  permissions?: StagePermissions | null;
 }
 
 export interface PlacementInput {
@@ -55,6 +66,7 @@ export interface PlacementInput {
   phasePath?: string | null;
   order?: number;
   scopeMembership?: Record<string, 'EXECUTE' | 'SKIP'>;
+  permissions?: StagePermissions | null;
 }
 
 export interface ScopeRef {
@@ -84,6 +96,9 @@ export interface RuleRef {
 
 // The full composition returned by GET /workflows/{id}.
 export interface Workflow extends WorkflowSummary {
+  businessRoles?: BusinessRole[];
+  /** Whether default mappings or a saved responsibilities policy still need initialization. */
+  needsDefaultResponsibilities?: boolean;
   phases: PhaseNode[];
   placements: Placement[];
   scopeRefs: ScopeRef[];
@@ -109,6 +124,9 @@ export interface CompiledWorkflow {
       order: number;
       forEach?: string | null;
       execution?: string | null;
+      // stageSkipBlockReason (null = skippable); recompose enforces it only
+      // when the run's stage skipping is off.
+      skipBlockReason?: string | null;
       branch?: { forEach: string; supported: boolean; section: number | null } | null;
       section?: number | null;
     }[];
@@ -127,7 +145,25 @@ export interface CompiledWorkflow {
     pairings: { ruleId: string; sensor: string }[];
     perStage: Record<string, { universal: string[]; phase: string[] }>;
     unresolved: string[];
+    // Refs whose block exists but that no run applies. Absent from older backends.
+    inapplicable?: RuleInapplicable[];
+    // Phase rules whose phase no placed stage has, so no run loads them yet.
+    unplaced?: RuleUnplaced[];
   };
+}
+
+// A phase rule that applies, but to a phase no stage of the workflow is placed in.
+export interface RuleUnplaced {
+  ruleId: string;
+  layer: RuleLayer;
+  phase: string;
+}
+
+// A ref that resolves to a rule runs never load, and why (shared/compile.js).
+export interface RuleInapplicable {
+  ruleId: string;
+  layer: RuleLayer;
+  reason: 'stage_layer' | 'layer_unset' | 'phase_unset' | 'layer_unsupported';
 }
 
 export interface ExecutionPreviewIssue {
@@ -193,6 +229,7 @@ export interface CreateWorkflowInput {
 }
 
 export interface UpdateWorkflowInput {
+  applyDefaultPermissions?: boolean;
   name?: string;
   objective?: string;
   defaultScope?: string;
@@ -231,39 +268,72 @@ const setIntentParams = (params: URLSearchParams, intent?: ExistingIntentContext
   params.set('intentId', intent.intentId);
 };
 
+// Unpinned compiled views (qk.compiled with no version) follow the live draft,
+// so every workflow write drops that workflow's cached views (detail, compiled,
+// phases) and the list, whose summaries carry name, status and updatedAt.
+const workflowWrite = <T>(id: string, request: Promise<T>): Promise<T> =>
+  afterWrite(request, ['workflow', id], qk.workflows());
+
 export const workflowsService = {
-  list: () => api.get<{ workflows: WorkflowSummary[] }>('/workflows'),
-  get: (id: string, version?: number) =>
-    api.get<Workflow>(`/workflows/${id}${version ? `?version=${version}` : ''}`),
-  create: (input: CreateWorkflowInput) => api.post<WorkflowSummary>('/workflows', input),
+  // Raw reads: cached callers go through lib/authoringQueries.ts, which uses
+  // these as fetchers (a cached read here would deadlock a same-key fetcher).
+  list: (options?: ApiGetOptions) =>
+    api.get<{ workflows: WorkflowSummary[] }>('/workflows', options),
+  get: (id: string, version?: number, options?: ApiGetOptions) =>
+    api.get<Workflow>(`/workflows/${id}${version ? `?version=${version}` : ''}`, options),
+  create: (input: CreateWorkflowInput) =>
+    workflowWrite(input.id, api.post<WorkflowSummary>('/workflows', input)),
   update: (id: string, input: UpdateWorkflowInput) =>
-    api.put<WorkflowSummary>(`/workflows/${id}`, input),
-  delete: (id: string) => api.delete(`/workflows/${id}`),
+    workflowWrite(id, api.put<WorkflowSummary>(`/workflows/${id}`, input)),
+  delete: (id: string) => workflowWrite(id, api.delete(`/workflows/${id}`)),
 
   // Whole-tree replace — send the full ordered, nestable node list.
   putPhases: (id: string, phases: PhaseNodeInput[]) =>
-    api.put<Workflow>(`/workflows/${id}/phases`, { phases }),
+    workflowWrite(id, api.put<Workflow>(`/workflows/${id}/phases`, { phases })),
 
   addPlacement: (id: string, input: PlacementInput) =>
-    api.post<Placement>(`/workflows/${id}/placements`, input),
+    workflowWrite(id, api.post<Placement>(`/workflows/${id}/placements`, input)),
   updatePlacement: (id: string, stageId: string, input: Partial<PlacementInput>) =>
-    api.put<Placement>(`/workflows/${id}/placements/${stageId}`, input),
+    workflowWrite(id, api.put<Placement>(`/workflows/${id}/placements/${stageId}`, input)),
   removePlacement: (id: string, stageId: string) =>
-    api.delete(`/workflows/${id}/placements/${stageId}`),
+    workflowWrite(id, api.delete(`/workflows/${id}/placements/${stageId}`)),
 
   addScopeRef: (id: string, scopeId: string, scopeTenant?: string) =>
-    api.post<ScopeRef>(`/workflows/${id}/scopes`, { scopeId, scopeTenant }),
-  removeScopeRef: (id: string, scopeId: string) => api.delete(`/workflows/${id}/scopes/${scopeId}`),
+    workflowWrite(id, api.post<ScopeRef>(`/workflows/${id}/scopes`, { scopeId, scopeTenant })),
+  removeScopeRef: (id: string, scopeId: string) =>
+    workflowWrite(id, api.delete(`/workflows/${id}/scopes/${scopeId}`)),
   putScopeMembership: (id: string, scopeId: string, stageIds: string[], scopeTenant?: string) =>
-    api.put<Workflow>(`/workflows/${id}/scopes/${scopeId}/membership`, {
-      stageIds,
-      scopeTenant,
-    }),
+    workflowWrite(
+      id,
+      api.put<Workflow>(`/workflows/${id}/scopes/${scopeId}/membership`, {
+        stageIds,
+        scopeTenant,
+      }),
+    ),
 
-  addRuleRef: (id: string, ruleId: string, layer: RuleLayer, ruleTenant?: string) =>
-    api.post<RuleRef>(`/workflows/${id}/rules`, { ruleId, layer, ruleTenant }),
+  // `libraryRelease` checks the rule against that release's library, the one
+  // the composer previews and new intents run (see `compiled`).
+  addRuleRef: (
+    id: string,
+    ruleId: string,
+    layer: RuleLayer,
+    ruleTenant?: string,
+    libraryRelease?: string | null,
+  ) => {
+    const params = new URLSearchParams();
+    setLibraryReleaseParam(params, libraryRelease);
+    const qs = params.toString();
+    return workflowWrite(
+      id,
+      api.post<RuleRef>(`/workflows/${id}/rules${qs ? `?${qs}` : ''}`, {
+        ruleId,
+        layer,
+        ruleTenant,
+      }),
+    );
+  },
   removeRuleRef: (id: string, layer: RuleLayer, ruleId: string) =>
-    api.delete(`/workflows/${id}/rules/${layer}/${ruleId}`),
+    workflowWrite(id, api.delete(`/workflows/${id}/rules/${layer}/${ruleId}`)),
 
   // The derived scope-grid + autonomy + stage-graph for this workflow.
   //
@@ -285,6 +355,7 @@ export const workflowsService = {
     releaseImporterRevision?: number | null,
     intent?: ExistingIntentContext,
     libraryRelease?: string | null,
+    options?: ApiGetOptions,
   ) => {
     const params = new URLSearchParams();
     if (version) params.set('version', String(version));
@@ -292,9 +363,10 @@ export const workflowsService = {
     setIntentParams(params, intent);
     setLibraryReleaseParam(params, libraryRelease);
     const qs = params.toString();
-    return api.get<CompiledWorkflow & { phases?: PhaseNode[] }>(
-      `/workflows/${id}/compiled${qs ? `?${qs}` : ''}`,
-    );
+    const path = `/workflows/${id}/compiled${qs ? `?${qs}` : ''}`;
+    return options
+      ? api.get<CompiledWorkflow & { phases?: PhaseNode[] }>(path, options)
+      : api.get<CompiledWorkflow & { phases?: PhaseNode[] }>(path);
   },
   executionPreview: (
     id: string,

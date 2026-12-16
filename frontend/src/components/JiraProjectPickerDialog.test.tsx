@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiError } from '@/services/api';
@@ -11,7 +12,7 @@ vi.mock('@/services/trackers', async (importOriginal) => {
   return { ...actual, trackersService: { listExternalProjects } };
 });
 
-import { JiraProjectPickerDialog } from './JiraProjectPickerDialog';
+import { JiraProjectPickerDialog, type JiraProjectSelection } from './JiraProjectPickerDialog';
 
 const PROJECTS = [
   { key: 'ENG', name: 'Engineering', displayKey: 'ENG', projectTypeKey: 'software' },
@@ -111,10 +112,145 @@ describe('JiraProjectPickerDialog', () => {
 const project = { key: 'CAREER', name: 'Career Compass' };
 const expiredGrant = () => new ApiError(401, 'Jira authorization required', { reconnect: true });
 
+describe('optional inline Jira picker', () => {
+  it.each([{ projects: PROJECTS }, { projects: [] }])(
+    'does not offer to connect when projects load successfully: %j',
+    async ({ projects }) => {
+      listExternalProjects.mockResolvedValue(projects);
+      const onAuthorize = vi.fn();
+      render(
+        <JiraProjectPickerDialog
+          inline
+          open
+          selection={{ project: null, confirmed: false }}
+          onSelectionChange={vi.fn()}
+          onAuthorize={onAuthorize}
+        />,
+      );
+      expect(screen.queryByRole('button', { name: 'Connect Jira' })).not.toBeInTheDocument();
+      if (projects.length) await screen.findByRole('radio', { name: /Engineering/ });
+      else await screen.findByText(/No Jira projects accessible/);
+      expect(screen.queryByRole('button', { name: 'Connect Jira' })).not.toBeInTheDocument();
+      expect(onAuthorize).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requests delegation only for a selected project and clears consent when the project changes', async () => {
+    function Picker() {
+      const [selection, setSelection] = useState<JiraProjectSelection>({
+        project: null,
+        confirmed: false,
+      });
+      return (
+        <JiraProjectPickerDialog
+          inline
+          open
+          selection={selection}
+          onSelectionChange={setSelection}
+        />
+      );
+    }
+    render(<Picker />);
+    await screen.findByRole('radio', { name: /Engineering/ });
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('radio', { name: /Engineering/ }));
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    await userEvent.click(screen.getByRole('checkbox'));
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    await userEvent.click(screen.getByRole('radio', { name: /Operations/ }));
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    await userEvent.click(screen.getByRole('checkbox'));
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Search Jira projects' }), 'eng');
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
+  it('offers Connect Jira when the returned connection still needs authorization', async () => {
+    listExternalProjects.mockRejectedValue(expiredGrant());
+    const onAuthorize = vi.fn().mockResolvedValue(undefined);
+    render(
+      <JiraProjectPickerDialog
+        inline
+        open
+        autoAuthorize={false}
+        selection={{ project: null, confirmed: false }}
+        onSelectionChange={vi.fn()}
+        onAuthorize={onAuthorize}
+      />,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Connect Jira' }));
+    expect(onAuthorize).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+  });
+
+  it('does not offer to connect for an unrelated loading error', async () => {
+    listExternalProjects.mockRejectedValue(new ApiError(503, 'Jira unavailable'));
+    render(
+      <JiraProjectPickerDialog
+        inline
+        open
+        selection={{ project: null, confirmed: false }}
+        onSelectionChange={vi.fn()}
+        onAuthorize={vi.fn()}
+      />,
+    );
+    await screen.findByText('Jira unavailable');
+    expect(screen.queryByRole('button', { name: 'Connect Jira' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument();
+  });
+});
+
 describe('Jira project picker authorization', () => {
   beforeEach(() => {
     vi.mocked(trackersService.listExternalProjects).mockReset().mockResolvedValue([project]);
   });
+  it('preserves dialog choices when the authorization callback changes and uses the latest callback', async () => {
+    const user = userEvent.setup();
+    const onAuthorize = vi.fn().mockResolvedValue(undefined);
+    const nextOnAuthorize = vi.fn().mockResolvedValue(undefined);
+    const props = { open: true, onOpenChange: vi.fn(), onConfirm: vi.fn() };
+    const view = render(<JiraProjectPickerDialog {...props} onAuthorize={onAuthorize} />);
+    await user.type(await screen.findByRole('textbox', { name: 'Search Jira projects' }), 'career');
+    await user.click(screen.getByRole('radio', { name: /Career Compass/ }));
+    await user.click(screen.getByRole('checkbox'));
+
+    view.rerender(<JiraProjectPickerDialog {...props} onAuthorize={nextOnAuthorize} />);
+    expect(trackersService.listExternalProjects).toHaveBeenCalledOnce();
+    expect(screen.getByRole('textbox', { name: 'Search Jira projects' })).toHaveValue('career');
+    expect(screen.getByRole('radio', { name: /Career Compass/ })).toBeChecked();
+    expect(screen.getByRole('checkbox')).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Add' })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: 'Connect another Jira account' }));
+    expect(nextOnAuthorize).toHaveBeenCalledOnce();
+    expect(onAuthorize).not.toHaveBeenCalled();
+  });
+
+  it('uses the latest authorization callback if an in-flight project request requires a new grant', async () => {
+    let rejectProjects!: (error: Error) => void;
+    vi.mocked(trackersService.listExternalProjects).mockReturnValue(
+      new Promise((_, reject) => {
+        rejectProjects = reject;
+      }),
+    );
+    const onAuthorize = vi.fn().mockResolvedValue(undefined);
+    const nextOnAuthorize = vi.fn().mockResolvedValue(undefined);
+    const props = { open: true, onOpenChange: vi.fn(), onConfirm: vi.fn() };
+    const view = render(<JiraProjectPickerDialog {...props} onAuthorize={onAuthorize} />);
+    view.rerender(<JiraProjectPickerDialog {...props} onAuthorize={nextOnAuthorize} />);
+    expect(trackersService.listExternalProjects).toHaveBeenCalledOnce();
+
+    await act(async () => rejectProjects(expiredGrant()));
+    expect(nextOnAuthorize).toHaveBeenCalledOnce();
+    expect(nextOnAuthorize.mock.calls[0][0].aborted).toBe(false);
+    expect(onAuthorize).not.toHaveBeenCalled();
+    expect(screen.getByText('Connecting to Jira…')).toBeInTheDocument();
+    view.unmount();
+    expect(nextOnAuthorize.mock.calls[0][0].aborted).toBe(true);
+  });
+
   it('authorizes automatically when listing projects requires a new grant', async () => {
     vi.mocked(trackersService.listExternalProjects).mockRejectedValue(expiredGrant());
     const onAuthorize = vi.fn().mockResolvedValue(undefined);
@@ -209,6 +345,7 @@ describe('Jira project picker authorization', () => {
       />,
     );
     await screen.findByText(project.name);
+    expect(screen.getByRole('button', { name: 'Connect another Jira account' })).toBeEnabled();
     fireEvent.click(screen.getByRole('radio'));
     expect(screen.getByRole('button', { name: 'Add' })).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox'));

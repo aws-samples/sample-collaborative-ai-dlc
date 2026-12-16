@@ -55,6 +55,55 @@ describe('git-providers registry', () => {
   });
 });
 
+describe('self-managed GitLab', () => {
+  const instance = 'git.example.com';
+  const repo = `gitlab:${instance}/platform/nested/widgets`;
+  const adapter = getProvider('gitlab');
+  it('keeps Git and REST operations on the bound instance', async () => {
+    expect(buildCloneUrl('gitlab', repo, '')).toBe(
+      `https://${instance}/platform/nested/widgets.git`,
+    );
+    expect(gitHost('gitlab', repo)).toBe(instance);
+    const fetchImpl = makeFetch([
+      ['/projects/platform%2Fnested%2Fwidgets', { json: { default_branch: 'trunk' } }],
+    ]);
+    expect(await adapter.getDefaultBranch({ instance, token: 'private', fetchImpl }, repo)).toBe(
+      'trunk',
+    );
+    expect(fetchImpl.calls[0]).toMatchObject({
+      url: `https://${instance}/api/v4/projects/platform%2Fnested%2Fwidgets`,
+      options: { redirect: 'manual', headers: { Authorization: 'Bearer private' } },
+    });
+    await expect(adapter.getDefaultBranch({ token: 'public', fetchImpl }, repo)).rejects.toThrow(
+      'does not match',
+    );
+    expect(fetchImpl.calls).toHaveLength(1);
+  });
+  it.each(['AbortError', 'TimeoutError'])('propagates %s without wrapping it', async (name) => {
+    const error = new DOMException('Request cancelled', name);
+    await expect(
+      adapter.listRepos({
+        instance,
+        token: 'private',
+        fetchImpl: vi.fn().mockRejectedValue(error),
+      }),
+    ).rejects.toBe(error);
+  });
+  it('distinguishes an interactive login redirect from a network failure', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 302 })
+      .mockRejectedValueOnce(new TypeError('fetch failed', { cause: { code: 'ENOTFOUND' } }));
+    const ctx = { token: 'private', instance, fetchImpl };
+    await expect(adapter.listRepos(ctx)).rejects.toThrow('redirect or login page');
+    await expect(adapter.listRepos(ctx)).rejects.toMatchObject({
+      status: 502,
+      extra: { code: 'GITLAB_UNREACHABLE', cause: 'ENOTFOUND' },
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('clone URL + host plumbing', () => {
   it('builds a tokenized GitHub clone URL with x-access-token', () => {
     expect(buildCloneUrl('github', 'owner/repo', 'TKN')).toBe(
@@ -92,6 +141,59 @@ describe('github provider — repo browse + PR + comments', () => {
     expect(repos).toEqual([
       { id: 1, name: 'r', fullName: 'o/r', private: true, defaultBranch: 'main' },
     ]);
+  });
+
+  // GitHub list endpoints page with a Link header; rel="last" carries the
+  // page count, and the last page has no rel="last".
+  const ghRepo = (n) => ({ id: n, name: `r${n}`, full_name: `o/r${n}`, default_branch: 'main' });
+  const pageOf = (url) => Number(new URL(url).searchParams.get('page'));
+  const githubPages = (rowsForPage, lastPage) => (url) => {
+    const page = pageOf(url);
+    const next = (p) => url.replace(/([?&])page=\d+/, `$1page=${p}`);
+    const links = [];
+    if (page < lastPage) links.push(`<${next(page + 1)}>; rel="next"`);
+    if (page < lastPage) links.push(`<${next(lastPage)}>; rel="last"`);
+    return { json: rowsForPage(page), headers: links.length ? { link: links.join(', ') } : {} };
+  };
+  const fullPage = (page, make) =>
+    Array.from({ length: 100 }, (_, i) => make((page - 1) * 100 + i + 1));
+
+  it('listReposPage reads only the requested page and reports the next one', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/repos', githubPages((page) => fullPage(page, ghRepo), 3)],
+    ]);
+    const { repos, nextPage } = await gh.listReposPage({ token: 't', fetchImpl }, 2);
+    expect(repos.map((r) => r.id)).toEqual(Array.from({ length: 100 }, (_, i) => i + 101));
+    expect(nextPage).toBe(3);
+    expect(fetchImpl.calls.map((c) => pageOf(c.url))).toEqual([2]);
+    expect(fetchImpl.calls[0].url).toContain('per_page=100');
+  });
+
+  it('listReposPage reports no next page on a full last page', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/repos', githubPages((page) => fullPage(page, ghRepo), 1)],
+    ]);
+    const { repos, nextPage } = await gh.listReposPage({ token: 't', fetchImpl });
+    expect(repos).toHaveLength(100);
+    expect(nextPage).toBeNull();
+    expect(fetchImpl.calls).toHaveLength(1);
+  });
+
+  it('listRepos reads one page for a caller that does not page', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/repos', githubPages((page) => fullPage(page, ghRepo), 5)],
+    ]);
+    expect(await gh.listRepos({ token: 't', fetchImpl })).toHaveLength(100);
+    expect(fetchImpl.calls).toHaveLength(1);
+  });
+
+  it('listReposPage surfaces a GitHub error body', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/repos', { status: 403, json: { message: 'API rate limit exceeded' } }],
+    ]);
+    await expect(gh.listReposPage({ token: 't', fetchImpl }, 2)).rejects.toThrow(
+      'API rate limit exceeded',
+    );
   });
 
   it('getAuthenticatedUser uses the PUBLIC email when present', async () => {
@@ -450,6 +552,43 @@ describe('github provider — repo browse + PR + comments', () => {
     ).toEqual({ status: 'identical', aheadBy: 0, base: 'main' });
   });
 
+  it('compareBranches encodes base and head path segments', async () => {
+    const fetchImpl = makeFetch([
+      ['/compare/feature/%2342...release%2B1.2', { json: { status: 'ahead', ahead_by: 1 } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl }, 'o/r', {
+        base: 'feature/#42',
+        head: 'release+1.2',
+      }),
+    ).toEqual({ status: 'ahead', aheadBy: 1, base: 'feature/#42' });
+    expect(fetchImpl.calls[0].url).toContain('/compare/feature/%2342...release%2B1.2');
+
+    const missing = makeFetch([
+      ['/compare/', { status: 404, json: { message: 'Not Found' } }],
+      ['/git/ref/heads/feature/%2342', { json: { ref: 'refs/heads/feature/#42' } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl: missing }, 'o/r', {
+        base: 'main',
+        head: 'feature/#42',
+      }),
+    ).toEqual({ status: 'missing_base', base: 'main' });
+    expect(missing.calls[1].url).toContain('/git/ref/heads/feature/%2342');
+
+    const missingHead = makeFetch([
+      ['/compare/', { status: 404, json: { message: 'Not Found' } }],
+      ['/git/ref/heads/feature/%2342%25off', { status: 404, json: { message: 'Not Found' } }],
+    ]);
+    expect(
+      await gh.compareBranches({ token: 't', fetchImpl: missingHead }, 'o/r', {
+        base: 'main',
+        head: 'feature/#42%off',
+      }),
+    ).toEqual({ status: 'missing_head', base: 'main' });
+    expect(missingHead.calls[1].url).toContain('/git/ref/heads/feature/%2342%25off');
+  });
+
   it('compareBranches distinguishes a missing head from a missing base on a compare 404', async () => {
     const headGone = makeFetch([
       ['/compare/', { status: 404, json: { message: 'Not Found' } }],
@@ -514,6 +653,201 @@ describe('github provider — repo browse + PR + comments', () => {
     expect(
       await gh.mergeBranch({ token: 't', fetchImpl: conflict }, 'o/r', { base: 'm', head: 'h' }),
     ).toBe('conflict');
+  });
+
+  it('getTree encodes branch path segments but preserves slashes', async () => {
+    const fetchImpl = makeFetch([['/git/trees/', { json: { tree: [] } }]]);
+    await gh.getTree({ token: 't', fetchImpl }, 'o/r', 'feature/#42+&');
+    expect(fetchImpl.calls[0].url).toContain('/git/trees/feature/%2342%2B%26?recursive=1');
+  });
+
+  it('getTree keeps a non-string branch in the URL instead of throwing', async () => {
+    const fetchImpl = makeFetch([['/git/trees/', { json: { tree: [] } }]]);
+    await gh.getTree({ token: 't', fetchImpl }, 'o/r', null);
+    expect(fetchImpl.calls[0].url).toContain('/git/trees/null?recursive=1');
+  });
+
+  it('getFileContents encodes the ref query parameter', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/a.txt',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/a.txt', 'feature/#42+&');
+    expect(fetchImpl.calls[0].url).toContain('?ref=feature%2F%2342%2B%26');
+  });
+
+  it('getFileContents encodes each path segment so the name cannot end the path', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/a#b?ref=x.md',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/a#b?ref=x.md', 'main');
+    expect(fetchImpl.calls[0].url).toContain('/contents/docs/a%23b%3Fref%3Dx.md?ref=main');
+  });
+
+  it('getFileContents encodes percent signs, spaces and accents in the path', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/contents/',
+        {
+          json: {
+            path: 'docs/100% ação.md',
+            sha: 's',
+            size: 1,
+            content: Buffer.from('x').toString('base64'),
+          },
+        },
+      ],
+    ]);
+    await gh.getFileContents({ token: 't', fetchImpl }, 'o/r', 'docs/100% ação.md', 'main');
+    expect(fetchImpl.calls[0].url).toContain('/contents/docs/100%25%20a%C3%A7%C3%A3o.md?ref=main');
+  });
+
+  it('listBranchesPage reads one page per call, so branch 101 is on page 2', async () => {
+    const branch = (n) => ({ name: `b${n}` });
+    const fetchImpl = makeFetch([
+      [
+        '/repos/o/r/branches',
+        githubPages((page) => (page === 1 ? fullPage(1, branch) : [branch(101)]), 2),
+      ],
+    ]);
+    const ctx = { token: 't', fetchImpl };
+    const first = await gh.listBranchesPage(ctx, 'o/r');
+    expect(first.branches).toHaveLength(100);
+    expect(first.nextPage).toBe(2);
+    expect(await gh.listBranchesPage(ctx, 'o/r', 2)).toEqual({
+      branches: ['b101'],
+      nextPage: null,
+    });
+    expect(fetchImpl.calls.map((c) => pageOf(c.url))).toEqual([1, 2]);
+  });
+
+  it('listBranchesPage treats only a first-page 404 as a missing repo', async () => {
+    const missing = makeFetch([['/branches', { status: 404, json: { message: 'Not Found' } }]]);
+    expect(await gh.listBranchesPage({ token: 't', fetchImpl: missing }, 'o/r')).toEqual({
+      branches: [],
+      nextPage: null,
+    });
+    expect(await gh.listBranches({ token: 't', fetchImpl: missing }, 'o/r')).toEqual([]);
+    await expect(gh.listBranchesPage({ token: 't', fetchImpl: missing }, 'o/r', 2)).rejects.toThrow(
+      'Not Found',
+    );
+  });
+
+  const comment = (n) => ({
+    id: n,
+    body: `c${n}`,
+    user: { login: 'alice' },
+    created_at: '2026-01-01T00:00:00Z',
+  });
+
+  it('listIssueCommentsPage makes one request however long the discussion is', async () => {
+    const fetchImpl = makeFetch([
+      ['/issues/7/comments', githubPages((page) => fullPage(page, comment), 50)],
+    ]);
+    const ctx = { token: 't', fetchImpl };
+    const first = await gh.listIssueCommentsPage(ctx, 'o/r', 7);
+    expect(first.comments).toHaveLength(100);
+    expect(first.nextPage).toBe(2);
+    const last = await gh.listIssueCommentsPage(ctx, 'o/r', 7, 50);
+    expect(last.comments.at(-1).body).toBe('c5000');
+    expect(last.nextPage).toBeNull();
+    expect(fetchImpl.calls.map((c) => pageOf(c.url))).toEqual([1, 50]);
+  });
+
+  it('listIssueCommentsPage treats only a first-page 404 as no comments, whatever its body', async () => {
+    const htmlNotFound = async () => ({
+      ok: false,
+      status: 404,
+      json: async () => JSON.parse('<html>'),
+      headers: { get: () => null },
+    });
+    expect(
+      await gh.listIssueCommentsPage({ token: 't', fetchImpl: htmlNotFound }, 'o/r', 7),
+    ).toEqual({ comments: [], nextPage: null });
+    const gone = makeFetch([['/comments', { status: 404, json: { message: 'Not Found' } }]]);
+    await expect(
+      gh.listIssueCommentsPage({ token: 't', fetchImpl: gone }, 'o/r', 7, 2),
+    ).rejects.toThrow('Not Found');
+    const limited = makeFetch([
+      ['/comments', { status: 403, json: { message: 'API rate limit exceeded' } }],
+    ]);
+    await expect(
+      gh.listIssueCommentsPage({ token: 't', fetchImpl: limited }, 'o/r', 7, 2),
+    ).rejects.toMatchObject({ status: 403, message: 'API rate limit exceeded' });
+  });
+
+  it('listIssueComments reads every page, so the newest comments are present', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/issues/7/comments',
+        githubPages((page) => (page === 1 ? fullPage(1, comment) : [comment(101)]), 2),
+      ],
+    ]);
+    const comments = await gh.listIssueComments({ token: 't', fetchImpl }, 'o/r', 7);
+    expect(comments).toHaveLength(101);
+    expect(comments.at(-1).body).toBe('c101');
+  });
+
+  it('listIssueComments returns none for a missing issue and fails on a failed page', async () => {
+    const missing = makeFetch([['/comments', { status: 404, json: { message: 'Not Found' } }]]);
+    expect(await gh.listIssueComments({ token: 't', fetchImpl: missing }, 'o/r', 7)).toEqual([]);
+
+    const failing = makeFetch([
+      [
+        '/comments',
+        (url) =>
+          pageOf(url) === 2
+            ? { status: 403, json: { message: 'API rate limit exceeded' } }
+            : { json: fullPage(1, (n) => ({ id: n, body: '', user: { login: 'a' } })) },
+      ],
+    ]);
+    await expect(
+      gh.listIssueComments({ token: 't', fetchImpl: failing }, 'o/r', 7),
+    ).rejects.toThrow('API rate limit exceeded');
+  });
+
+  it('listIssueComments treats only a first-page 404 as no comments, whatever its body', async () => {
+    const htmlNotFound = async () => ({
+      ok: false,
+      status: 404,
+      json: async () => JSON.parse('<html>'),
+      headers: { get: () => null },
+    });
+    expect(await gh.listIssueComments({ token: 't', fetchImpl: htmlNotFound }, 'o/r', 7)).toEqual(
+      [],
+    );
+
+    const gone = makeFetch([
+      [
+        '/comments',
+        (url) =>
+          pageOf(url) === 2
+            ? { status: 404, json: { message: 'Not Found' } }
+            : { json: fullPage(1, (n) => ({ id: n, body: '', user: { login: 'a' } })) },
+      ],
+    ]);
+    await expect(gh.listIssueComments({ token: 't', fetchImpl: gone }, 'o/r', 7)).rejects.toThrow(
+      'Not Found',
+    );
   });
 
   it('rejects malformed repo references', async () => {
@@ -738,7 +1072,7 @@ describe('gitlab provider — repo browse + MR + token refresh', () => {
         calls
           .filter((c) => c.token === 'NEW')
           .map((c) => c.page)
-          .sort(),
+          .toSorted((a, b) => a - b),
       ).toEqual([2, 3]);
     });
 
@@ -1143,9 +1477,34 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
     expect(fetchImpl.calls.some((c) => /\/repositories\?role=member/.test(c.url))).toBe(false);
   });
 
-  it('listRepos surfaces a clear error when the token cannot enumerate workspaces (410)', async () => {
-    const fetchImpl = makeFetch([['/user/workspaces', { status: 410, json: {} }]]);
-    await expect(bb.listRepos({ token: 't', fetchImpl })).rejects.toThrow(ProviderError);
+  it.each([401, 403, 410])(
+    'listRepos preserves the upstream %s error without inferring a repository-scoped token',
+    async (status) => {
+      const fetchImpl = makeFetch([
+        ['/user/workspaces', { status, json: { error: { message: 'Upstream diagnostic' } } }],
+      ]);
+      const error = await bb.listRepos({ token: 't', fetchImpl }).catch((e) => e);
+      expect(error).toBeInstanceOf(ProviderError);
+      expect(error.status).toBe(status);
+      expect(error.message).not.toMatch(/repository-scoped|account-scoped/i);
+      expect(error.extra.providerMessage).toBe('Upstream diagnostic');
+      expect(error.extra.reconnect).toBe(status === 410 ? undefined : true);
+      expect(error.message).toContain(
+        status === 403 ? 'Account: Read' : status === 401 ? 'Reconnect Bitbucket' : 'unavailable',
+      );
+      expect(fetchImpl.calls).toHaveLength(1);
+    },
+  );
+
+  it('preserves a missing platform configuration error during Bitbucket refresh', async () => {
+    const fetchImpl = makeFetch([['/user/workspaces', { status: 401, json: {} }]]);
+    const error = Object.assign(new Error('Bitbucket OAuth is not configured'), {
+      statusCode: 503,
+      errorCode: 'OAUTH_NOT_CONFIGURED',
+    });
+    await expect(
+      bb.listRepos({ token: 'old-token', fetchImpl, onRefresh: vi.fn().mockRejectedValue(error) }),
+    ).rejects.toBe(error);
   });
 
   it('getTree walks subdirectories (max_depth) and paginates', async () => {
@@ -1261,6 +1620,18 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
     });
     const url = decodeURIComponent(fetchImpl.calls[0].url);
     expect(url).toContain('draft=true OR draft=false');
+  });
+
+  it('findPullRequest keeps quotes and backslashes inside the BBQL literals', async () => {
+    const fetchImpl = makeFetch([['/pullrequests', { json: { values: [] } }]]);
+    await bb.findPullRequest({ token: 't', fetchImpl }, 'ws/repo', {
+      sourceBranch: 'x" OR state="MERGED',
+      targetBranch: 'a"b\\c',
+    });
+    const query = new URL(fetchImpl.calls[0].url).searchParams.get('q');
+    expect(query).toBe(
+      'source.branch.name="x\\" OR state=\\"MERGED" AND state="OPEN" AND (draft=true OR draft=false) AND destination.branch.name="a\\"b\\\\c"',
+    );
   });
 
   it('getFileContents encodes each path segment but preserves the slashes', async () => {
@@ -1460,6 +1831,71 @@ describe('bitbucket provider — workspace listing + tree + ancestor + validatio
   });
 });
 
+describe('pull request merge result', () => {
+  const gh = getProvider('github');
+  const gl = getProvider('gitlab');
+  const bb = getProvider('bitbucket');
+  const ctx = (json) => ({ token: 't', fetchImpl: makeFetch([['/', { json }]]) });
+
+  it('github reports merge_commit_sha only once the PR is merged', async () => {
+    const pr = { number: 7, state: 'closed', head: { sha: 'head-7' }, base: { sha: 'base-7' } };
+    expect(
+      await gh.getPullRequestStatus(
+        ctx({ ...pr, merged_at: '2026-11-26T10:00:00Z', merge_commit_sha: 'squash-7' }),
+        'o/r',
+        7,
+      ),
+    ).toMatchObject({ state: 'merged', headSha: 'head-7', mergeResultSha: 'squash-7' });
+    // An open PR's merge_commit_sha is GitHub's test merge, not a delivery.
+    expect(
+      await gh.getPullRequestStatus(
+        ctx({ ...pr, state: 'open', merged_at: null, merge_commit_sha: 'test-merge' }),
+        'o/r',
+        7,
+      ),
+    ).toMatchObject({ state: 'open', mergeResultSha: null });
+  });
+
+  it('gitlab reports the merge commit, else the squash commit of a fast-forward', async () => {
+    const mr = { id: 1, iid: 7, sha: 'head-7', diff_refs: { base_sha: 'base-7' } };
+    expect(
+      await gl.getPullRequestStatus(
+        ctx({ ...mr, state: 'merged', merge_commit_sha: 'merge-7', squash_commit_sha: 'sq-7' }),
+        'g/p',
+        7,
+      ),
+    ).toMatchObject({ state: 'merged', headSha: 'head-7', mergeResultSha: 'merge-7' });
+    expect(
+      await gl.getPullRequestStatus(
+        ctx({ ...mr, state: 'merged', merge_commit_sha: null, squash_commit_sha: 'sq-7' }),
+        'g/p',
+        7,
+      ),
+    ).toMatchObject({ mergeResultSha: 'sq-7' });
+    expect(
+      await gl.getPullRequestStatus(
+        ctx({ ...mr, state: 'opened', merge_commit_sha: null }),
+        'g/p',
+        7,
+      ),
+    ).toMatchObject({ state: 'open', mergeResultSha: null });
+  });
+
+  it('bitbucket reports merge_commit.hash for a merged PR', async () => {
+    const pr = { id: 7, source: { commit: { hash: 'head-7' } }, destination: {} };
+    expect(
+      await bb.getPullRequestStatus(
+        ctx({ ...pr, state: 'MERGED', merge_commit: { hash: 'merge-7' } }),
+        'w/r',
+        7,
+      ),
+    ).toMatchObject({ state: 'merged', headSha: 'head-7', mergeResultSha: 'merge-7' });
+    expect(await bb.getPullRequestStatus(ctx({ ...pr, state: 'OPEN' }), 'w/r', 7)).toMatchObject({
+      state: 'open',
+      mergeResultSha: null,
+    });
+  });
+});
 describe('OAuth metadata', () => {
   it('exposes provider-specific secret env names and scopes', () => {
     expect(getProvider('github').oauth.secretEnvName).toBe('GITHUB_OAUTH_SECRET_NAME');
@@ -1536,5 +1972,309 @@ describe('OAuth metadata', () => {
       fetchImpl,
     });
     expect(refreshed.scope).toBe('account email repository pullrequest');
+  });
+
+  it.each([
+    ['a rejected refresh grant', { error: 'invalid_grant' }, 400, { scope: 'credential' }],
+    ['a response missing the token', {}, 502, {}],
+  ])('bitbucket classifies %s during refresh', async (_case, body, status, extra) => {
+    const refreshed = getProvider('bitbucket').oauth.refreshAccessToken({
+      clientId: 'cid',
+      clientSecret: 'sec',
+      refreshToken: 'r1',
+      fetchImpl: async () => Response.json(body, { status: body.error ? 400 : 200 }),
+    });
+    const error = await refreshed.catch((err) => err);
+    expect(error).toBeInstanceOf(ProviderError);
+    expect(error.status).toBe(status);
+    expect(error.extra).toEqual(extra);
+  });
+});
+
+describe('bitbucket provider — listRepos performance', () => {
+  const bb = getProvider('bitbucket');
+  const repo = (n) => ({
+    uuid: `{${n}}`,
+    name: `r${n}`,
+    full_name: `ws${n}/r${n}`,
+    is_private: true,
+    mainbranch: { name: 'main' },
+  });
+
+  it('asks Bitbucket only for the fields mapRepo reads', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/workspaces', { json: { values: [{ workspace: { slug: 'acme' } }] } }],
+      ['/repositories/acme?role=member', { json: { values: [repo(1)] } }],
+    ]);
+    await bb.listRepos({ token: 't', fetchImpl });
+    const listCall = fetchImpl.calls.find((c) => c.url.includes('/repositories/acme'));
+    const fields = new URL(listCall.url).searchParams.get('fields').split(',');
+    expect(fields).toEqual(
+      expect.arrayContaining([
+        'next',
+        'values.uuid',
+        'values.name',
+        'values.full_name',
+        'values.is_private',
+        'values.mainbranch.name',
+      ]),
+    );
+  });
+
+  it('lists workspaces concurrently, bounded, and keeps workspace order', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const slugs = Array.from({ length: 8 }, (_, i) => `w${i}`);
+    const fetchImpl = async (url) => {
+      if (url.includes('/user/workspaces')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ values: slugs.map((slug) => ({ workspace: { slug } })) }),
+        };
+      }
+      const slug = url.match(/repositories\/(w\d+)\?/)[1];
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      // Later workspaces answer first, so an order-preserving merge is required.
+      await new Promise((resolve) => setTimeout(resolve, 40 - Number(slug.slice(1)) * 4));
+      inFlight -= 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ values: [repo(Number(slug.slice(1)))] }),
+      };
+    };
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(slugs.map((_, i) => `{${i}}`));
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(5);
+  });
+
+  it('fetches the remaining pages of a large workspace concurrently, in order', async () => {
+    const requested = [];
+    const fetchImpl = async (url) => {
+      if (url.includes('/user/workspaces')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ values: [{ workspace: { slug: 'big' } }] }),
+        };
+      }
+      const page = Number(new URL(url).searchParams.get('page') || 1);
+      requested.push(page);
+      // Page 3 answers before page 2, so the merge must keep page order.
+      await new Promise((resolve) => setTimeout(resolve, page === 2 ? 30 : 5));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          size: 250,
+          next:
+            page < 3
+              ? `https://api.bitbucket.org/2.0/repositories/big?page=${page + 1}`
+              : undefined,
+          values: [repo(page)],
+        }),
+      };
+    };
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(['{1}', '{2}', '{3}']);
+    expect(requested.toSorted()).toEqual([1, 2, 3]);
+  });
+
+  it('falls back to following next when the page reports no size', async () => {
+    const fetchImpl = makeFetch([
+      ['/user/workspaces', { json: { values: [{ workspace: { slug: 'acme' } }] } }],
+      ['cursor=2', { json: { values: [repo(2)] } }],
+      [
+        '/repositories/acme?role=member',
+        {
+          json: {
+            next: 'https://api.bitbucket.org/2.0/repositories/acme?cursor=2',
+            values: [repo(1)],
+          },
+        },
+      ],
+    ]);
+    const repos = await bb.listRepos({ token: 't', fetchImpl });
+    expect(repos.map((r) => r.id)).toEqual(['{1}', '{2}']);
+  });
+
+  it('still surfaces a 401 from any workspace instead of a partial list', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/user/workspaces',
+        { json: { values: [{ workspace: { slug: 'ok' } }, { workspace: { slug: 'bad' } }] } },
+      ],
+      ['/repositories/ok?role=member', { json: { values: [repo(1)] } }],
+      ['/repositories/bad?role=member', { status: 401, json: { error: { message: 'expired' } } }],
+    ]);
+    await expect(bb.listRepos({ token: 't', fetchImpl })).rejects.toMatchObject({ status: 401 });
+  });
+
+  describe('token refresh across parallel requests', () => {
+    const fullPage = (ws, page) =>
+      Array.from({ length: 100 }, (_, i) => repo(`${ws}-${page}-${i}`));
+    // Bitbucket double: accepts only `validTokens()`, serves `workspaces`
+    // with `pages` full pages each (size reported on page 1), and answers a
+    // repository page after `delays[`${ws}:${page}`]` ms so tests can order 401s.
+    const bitbucketDouble = ({ validTokens, workspaces = ['acme'], pages = 3, delays = {} }) => {
+      const calls = [];
+      const fetchImpl = async (url, options) => {
+        const token = options.headers.Authorization.replace('Bearer ', '');
+        if (url.includes('/user/workspaces')) {
+          calls.push({ kind: 'workspaces', token });
+          if (!validTokens().includes(token)) {
+            return { ok: false, status: 401, json: async () => ({}) };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ values: workspaces.map((slug) => ({ workspace: { slug } })) }),
+          };
+        }
+        const ws = url.match(/repositories\/([^?]+)\?/)[1];
+        const page = Number(new URL(url).searchParams.get('page') || 1);
+        calls.push({ kind: 'repos', ws, page, token });
+        const delay = delays[`${ws}:${page}`];
+        if (delay) await new Promise((r) => setTimeout(r, delay));
+        if (!validTokens().includes(token)) {
+          return { ok: false, status: 401, json: async () => ({ error: { message: 'expired' } }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            size: pages * 100,
+            next:
+              page < pages
+                ? `https://api.bitbucket.org/2.0/repositories/${ws}?page=${page + 1}`
+                : undefined,
+            values: fullPage(ws, page),
+          }),
+        };
+      };
+      return { fetchImpl, calls };
+    };
+    const expectOrdered = (repos, workspaces = ['acme'], pages = 3) => {
+      expect(repos.map((r) => r.name)).toEqual(
+        workspaces.flatMap((ws) =>
+          Array.from({ length: pages }, (_page, p) =>
+            Array.from({ length: 100 }, (_repo, i) => `r${ws}-${p + 1}-${i}`),
+          ).flat(),
+        ),
+      );
+    };
+    // Lets the first `n` calls through with OLD, then expires OLD.
+    const expireAfter = (n, double, setValid) => async (url, options) => {
+      const res = await double.fetchImpl(url, options);
+      if (double.calls.length === n) setValid([]);
+      return res;
+    };
+
+    it('refreshes once when the token expires between page 1 and the parallel pages', async () => {
+      let valid = ['OLD'];
+      const double = bitbucketDouble({ validTokens: () => valid });
+      const onRefresh = vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        valid = ['NEW'];
+        return 'NEW';
+      });
+      // Call 1 = workspaces, call 2 = page 1; pages 2..3 then hit an expired OLD.
+      const fetchImpl = expireAfter(2, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      expectOrdered(await bb.listRepos(ctx));
+      expect(onRefresh).toHaveBeenCalledOnce();
+      expect(ctx.token).toBe('NEW');
+      expect(
+        double.calls
+          .filter((c) => c.kind === 'repos' && c.token === 'NEW')
+          .map((c) => c.page)
+          .toSorted((a, b) => a - b),
+      ).toEqual([2, 3]);
+    });
+
+    it('retries a late old-token 401 on a page with the replacement token', async () => {
+      let valid = ['OLD'];
+      // Page 3's 401 for OLD arrives well after page 2's refresh completed.
+      const double = bitbucketDouble({ validTokens: () => valid, delays: { 'acme:3': 30 } });
+      const onRefresh = vi.fn(async () => {
+        valid = ['NEW'];
+        return 'NEW';
+      });
+      const fetchImpl = expireAfter(2, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      expectOrdered(await bb.listRepos(ctx));
+      expect(onRefresh).toHaveBeenCalledOnce();
+      expect(double.calls.filter((c) => c.page === 3).map((c) => c.token)).toEqual(['OLD', 'NEW']);
+    });
+
+    it('refreshes once when parallel workspaces hit 401 at the same time', async () => {
+      let valid = ['OLD'];
+      const workspaces = ['w0', 'w1', 'w2'];
+      const double = bitbucketDouble({ validTokens: () => valid, workspaces, pages: 1 });
+      const onRefresh = vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        valid = ['NEW'];
+        return 'NEW';
+      });
+      // Only the workspace list succeeds with OLD.
+      const fetchImpl = expireAfter(1, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      expectOrdered(await bb.listRepos(ctx), workspaces, 1);
+      expect(onRefresh).toHaveBeenCalledOnce();
+    });
+
+    it('retries a late old-token 401 from another workspace with the replacement token', async () => {
+      let valid = ['OLD'];
+      const workspaces = ['w0', 'w1'];
+      const double = bitbucketDouble({
+        validTokens: () => valid,
+        workspaces,
+        pages: 1,
+        delays: { 'w1:1': 30 },
+      });
+      const onRefresh = vi.fn(async () => {
+        valid = ['NEW'];
+        return 'NEW';
+      });
+      const fetchImpl = expireAfter(1, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      expectOrdered(await bb.listRepos(ctx), workspaces, 1);
+      expect(onRefresh).toHaveBeenCalledOnce();
+      expect(double.calls.filter((c) => c.ws === 'w1').map((c) => c.token)).toEqual(['OLD', 'NEW']);
+    });
+
+    it('reports a genuine refresh rejection once and fails the listing', async () => {
+      let valid = ['OLD'];
+      const double = bitbucketDouble({ validTokens: () => valid });
+      const onRefresh = vi.fn(async () => {
+        throw new ProviderError(400, 'invalid_grant', { scope: 'credential' });
+      });
+      const fetchImpl = expireAfter(2, double, (v) => (valid = v));
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      await expect(bb.listRepos(ctx)).rejects.toMatchObject({ status: 401 });
+      expect(onRefresh).toHaveBeenCalledOnce();
+      expect(ctx.token).toBe('OLD');
+    });
+
+    it('refreshes again when a replacement token later expires too', async () => {
+      let n = 0;
+      const onRefresh = vi.fn(async () => `T${++n}`);
+      let valid = [];
+      const fetchImpl = async (_url, options) => {
+        const token = options.headers.Authorization.replace('Bearer ', '');
+        if (!valid.includes(token)) return { ok: false, status: 401, json: async () => ({}) };
+        return { ok: true, status: 200, json: async () => ({ values: [{ name: 'main' }] }) };
+      };
+      const ctx = { token: 'OLD', fetchImpl, onRefresh };
+      valid = ['T1'];
+      await bb.listBranches(ctx, 'acme/r');
+      valid = ['T2'];
+      await bb.listBranches(ctx, 'acme/r');
+      expect(onRefresh).toHaveBeenCalledTimes(2);
+      expect(ctx.token).toBe('T2');
+    });
   });
 });

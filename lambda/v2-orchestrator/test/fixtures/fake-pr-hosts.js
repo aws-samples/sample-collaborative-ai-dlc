@@ -8,6 +8,7 @@ export const REPOS = {
   github: 'owner/api',
   gitlab: 'group/api',
   bitbucket: 'ws/api',
+  'azure-devops': 'azure-devops:example/team/api',
   codecommit: 'arn:aws:codecommit:eu-west-1:123456789012:api',
 };
 
@@ -235,6 +236,70 @@ export const createFakeHost = (name, { order = 'newest', pageSize } = {}) => {
           return json(page(rows, size, Number(u.searchParams.get('page') ?? 1)).map(shape));
         }
         throw new Error(`fake GitLab: unexpected ${options.method ?? 'GET'} ${url}`);
+      },
+    };
+  } else if (name === 'azure-devops') {
+    const shape = (pr) => ({
+      pullRequestId: pr.number,
+      title: pr.title,
+      status: { open: 'active', closed: 'abandoned', merged: 'completed' }[pr.state],
+      description: pr.body,
+      sourceRefName: `refs/heads/${pr.source}`,
+      targetRefName: `refs/heads/${pr.target}`,
+      lastMergeSourceCommit: { commitId: pr.headSha },
+      lastMergeTargetCommit: { commitId: 'base1' },
+      closedDate: pr.state !== 'open' ? new Date(pr.createdAt).toISOString() : null,
+    });
+    host.ctx = {
+      token: 'test',
+      fetchImpl: async (url, options = {}) => {
+        const u = new URL(url),
+          q = u.searchParams;
+        const path = u.pathname.replace('/example/team/_apis/git/repositories/api', '');
+        if (path === '') return json({ defaultBranch: 'refs/heads/develop' });
+        if (path === '/refs')
+          return json({
+            value: [...host.branches]
+              .filter(([branch]) => `heads/${branch}`.startsWith(q.get('filter')))
+              .map(([branch, objectId]) => ({ name: `refs/heads/${branch}`, objectId })),
+          });
+        if (path === '/diffs/commits') return json({ aheadCount: 1 });
+        if (path === '/pullrequests' && options.method === 'POST') {
+          const input = JSON.parse(options.body);
+          return json(
+            shape(
+              create({
+                source: input.sourceRefName.slice(11),
+                target: input.targetRefName.slice(11),
+                body: input.description,
+                title: input.title,
+              }),
+            ),
+            201,
+          );
+        }
+        if (path === '/pullrequests') {
+          const filtered = listed(host.prs)
+            .map(shape)
+            .filter(
+              (p) =>
+                p.sourceRefName === q.get('searchCriteria.sourceRefName') &&
+                (!q.has('searchCriteria.targetRefName') ||
+                  p.targetRefName === q.get('searchCriteria.targetRefName')) &&
+                (q.get('searchCriteria.status') === 'all' ||
+                  p.status === q.get('searchCriteria.status')),
+            );
+          const offset = Number(q.get('$skip')),
+            size = Math.min(Number(q.get('$top')), pageSize ?? 100);
+          return json({
+            value: filtered
+              .slice(offset, offset + size)
+              .map((p) => ({ ...p, description: p.description.slice(0, 400) })),
+          });
+        }
+        const one = path.match(/^\/pullrequests\/(\d+)$/);
+        if (one) return host.get(one[1]) ? json(shape(host.get(one[1]))) : json({}, 404);
+        throw new Error(`fake Azure Repos: unexpected ${options.method} ${url}`);
       },
     };
   } else if (name === 'bitbucket') {

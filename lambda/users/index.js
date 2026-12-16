@@ -1,11 +1,8 @@
+import { spacePermissions } from '../shared/space-permissions.js';
 import gremlin from 'gremlin';
-import {
-  BUSINESS_ROLES,
-  businessRoleMappingView,
-  combineMemberRoles,
-  computeSsoBusinessRoles,
-} from '../shared/business-roles.js';
-import { evaluateSsoClaims, parseRoleConfig } from '../shared/sso-roles.js';
+import { BUSINESS_ROLES, combineMemberRoles } from '../shared/business-roles.js';
+import { createSsoRoleResolver } from '../shared/member-role-resolver.js';
+import { getStageResponsibilities } from './stage-responsibilities.js';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
 import {
   membershipStore,
@@ -19,68 +16,15 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { buildResponse } from '../shared/response.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
-import { invalidateTrackerBindingsByDelegator } from '../shared/tracker-binding-delegation.js';
-import { invalidateProjectBindingsByDelegator } from '../shared/source-control-bindings.js';
+import { removeSpaceMember } from '../shared/remove-space-member.js';
+import { createNotificationStore } from '../shared/notification-store.js';
+import { handleAccessRequests } from './access-requests.js';
+import { notifySpaceMemberAdded } from './member-notifications.js';
 import { Logger } from '@aws-lambda-powertools/logger';
 
 const DriverRemoteConnection = gremlin.driver.DriverRemoteConnection;
 const traversal = gremlin.process.AnonymousTraversalSource.traversal;
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-
-// SSO business roles come from the claims recorded at each member's latest
-// federated sign-in, plus the infrastructure baseline and saved additions for
-// the provider. Admission uses the current configuration, like the sign-in
-// trigger. Claim and mapping reads are memoized across members within one
-// request; read failures propagate as errors instead of degrading to empty
-// role lists.
-const createSsoRoleResolver = () => {
-  const config = parseRoleConfig();
-  const ssoEnabled = Object.keys(config.providers || {}).length > 0;
-  const mappings = new Map();
-  const claims = new Map();
-  const mappingFor = async (providerId) => {
-    if (!mappings.has(providerId)) {
-      const additions = await membershipStore.getRoleMappings(providerId);
-      mappings.set(
-        providerId,
-        businessRoleMappingView(config.providers[providerId], additions).effectiveRoleMappings,
-      );
-    }
-    return mappings.get(providerId);
-  };
-  const forUser = async (userId) => {
-    if (!ssoEnabled) return [];
-    if (!claims.has(userId)) claims.set(userId, await membershipStore.getSsoClaims(userId));
-    const recorded = claims.get(userId);
-    // No copy: the member has not signed in through SSO, so no SSO roles.
-    if (!recorded) return [];
-    // Values only count under the source attribute they were mapped from. A
-    // removed or changed source invalidates the copy until the next sign-in,
-    // so values from the old attribute never match the current mappings.
-    const sourceAttribute = config.providers?.[recorded.providerName]?.roleClaim;
-    if (!sourceAttribute || recorded.sourceAttribute !== sourceAttribute) return [];
-    const result = evaluateSsoClaims(
-      {
-        identity: { providerName: recorded.providerName },
-        claimValues: recorded.claimValues || [],
-      },
-      config,
-    );
-    if (!result.admitted) return [];
-    return computeSsoBusinessRoles(
-      result.claimValues,
-      await mappingFor(result.identity.providerName),
-    );
-  };
-  return {
-    forUser,
-    forMembers: async (userIds) => {
-      const roles = new Map();
-      for (const id of userIds) roles.set(id, await forUser(id));
-      return roles;
-    },
-  };
-};
 
 const memberRoleView = (member, ssoRoles = []) => ({
   userId: member.userId,
@@ -96,6 +40,11 @@ const memberRoleView = (member, ssoRoles = []) => ({
 });
 
 const logger = new Logger({ persistentKeys: { component: 'users' } });
+
+// The store a removed member's notification records of the space are deleted
+// from. Without the table name no record is stored, and none is deleted.
+const notificationStore = () =>
+  process.env.NOTIFICATION_STORE_TABLE ? createNotificationStore({ ddb }) : undefined;
 
 const getConnection = async () => {
   const host = process.env.NEPTUNE_ENDPOINT;
@@ -138,9 +87,26 @@ export const handler = async (event, context) => {
     const actorId = event.requestContext?.authorizer?.claims?.sub;
     if (!actorId) return response(401, { error: 'Unauthorized' });
     const actorRole = await fetchMembershipRole(g, projectId, actorId);
+    const route = event.resource || event.path || '';
+    // Non-members may ask to join, so this is answered before the member check.
+    if (/\/access-requests(\/|$)/.test(route))
+      return await handleAccessRequests({ g, event, response, projectId, actorId, actorRole });
     if (!actorRole) return response(403, { error: 'Access denied' });
 
-    const route = event.resource || event.path || '';
+    if (route.endsWith('/stage-responsibilities')) {
+      if (httpMethod !== 'GET') return response(405, { error: 'Method not allowed' });
+      return response(
+        200,
+        await getStageResponsibilities({
+          actorRole,
+          event,
+          g,
+          ddb,
+          store: membershipStore,
+          resolveRoles: createSsoRoleResolver(),
+        }),
+      );
+    }
     const businessRolesRoute = route.endsWith('/business-roles');
     const excludedRolesRoute = route.endsWith('/excluded-roles');
     const historyRoute = route.endsWith('/membership-history');
@@ -185,7 +151,8 @@ export const handler = async (event, context) => {
     }
     if (!['POST', 'PUT', 'DELETE'].includes(httpMethod))
       return response(405, { error: 'Method not allowed' });
-    if (actorRole !== 'owner') return response(403, { error: 'Space Owner access required' });
+    if (!spacePermissions(actorRole).manage)
+      return response(403, { error: 'Space Owner access required' });
     let data = {};
     if (httpMethod !== 'DELETE') {
       try {
@@ -228,17 +195,17 @@ export const handler = async (event, context) => {
       httpMethod === 'DELETE'
         ? null
         : normalizeMembershipRole(data.role || (httpMethod === 'POST' ? 'member' : undefined));
-    if (role !== null && !['owner', 'member'].includes(role))
-      return response(400, { error: 'Invalid role. Must be owner or member' });
+    if (role !== null && !['owner', 'member', 'viewer'].includes(role))
+      return response(400, { error: 'Invalid role. Must be owner, member, or viewer' });
     const before = await membershipStore.get(projectId, userId);
     if (httpMethod === 'POST' && before)
       return response(409, { error: 'User is already a member of this space' });
     if (httpMethod !== 'POST' && !before) return response(404, { error: 'Member not found' });
-    if (
-      before?.membershipRole === 'owner' &&
-      role !== 'owner' &&
-      !(await membershipStore.hasOtherOwner(projectId, userId))
-    ) {
+    const removingOwner = before?.membershipRole === 'owner' && role !== 'owner';
+    const remainingOwner = removingOwner
+      ? await membershipStore.findOtherOwner(projectId, userId)
+      : null;
+    if (removingOwner && !remainingOwner) {
       return response(400, {
         error: 'Cannot remove or demote the last owner. Transfer ownership first.',
       });
@@ -253,22 +220,33 @@ export const handler = async (event, context) => {
           .next();
     }
     if (httpMethod === 'DELETE') {
-      await invalidateTrackerBindingsByDelegator(g, userId, 'delegator_removed', projectId);
-      await invalidateProjectBindingsByDelegator(ddb, projectId, userId, 'delegator_removed', {
-        actor: actorId,
+      await removeSpaceMember({
+        g,
+        ddb,
+        store: membershipStore,
+        notifications: notificationStore(),
+        spaceId: projectId,
+        userId,
+        actorId,
+        before,
+        remainingOwner,
       });
+      return response(204, null);
     }
-    await membershipStore.change({
+    const member = await membershipStore.change({
       spaceId: projectId,
       userId,
       actorId,
       role,
       before,
-      action: { POST: 'member-added', PUT: 'role-changed', DELETE: 'member-removed' }[httpMethod],
+      remainingOwner,
+      action: httpMethod === 'POST' ? 'member-added' : 'role-changed',
+      // Adding someone directly settles any request they had open.
+      ...(httpMethod === 'POST' ? { accessRequest: 'clear' } : {}),
     });
-    return httpMethod === 'DELETE'
-      ? response(204, null)
-      : response(httpMethod === 'POST' ? 201 : 200, { projectId, userId, role });
+    if (httpMethod === 'POST')
+      await notifySpaceMemberAdded({ g, projectId, userId, revision: member.revision });
+    return response(httpMethod === 'POST' ? 201 : 200, { projectId, userId, role });
   } catch (err) {
     logger.error('Unhandled error', err);
     return response(err.statusCode || 500, {

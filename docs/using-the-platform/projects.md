@@ -4,7 +4,7 @@ A space is the workspace where intents run. It represents a product, service, or
 
 - One or more **git repositories** (the code host backing the agents' workspace)
 - **Members** with space-level roles
-- **Tracker bindings** (GitHub Issues, GitLab Issues, Jira Cloud)
+- **Tracker bindings** (GitHub Issues, GitLab Issues, Azure Boards, Jira Cloud)
 - A published **managed environment** for new intents
 - **Runtime settings** — which agent CLI runs, which models, how parallel construction behaves
 - The space's **intents** and their history
@@ -13,9 +13,38 @@ A space is the workspace where intents run. It represents a product, service, or
 
     Spaces were called projects in earlier releases. API routes and stored identifiers keep that name, for example `/projects/{projectId}/…` and the `projectId` field, so you will still see it in API calls, logs, and the [data model](../concepts/data-model.md). Old `/project/…` links in the application redirect to the matching `/space/…` page.
 
+## Finding your way
+
+You land on the **Spaces** dashboard after signing in. Each card shows what needs someone and puts the activity date beside the expandable list of active intents. A space you own also shows how many people asked to join it, for example **2 access requests**, with a link to the space's Members settings. Switch to the table to see repositories. The dashboard remembers your chosen view. Space owners delete a space from the card's menu.
+
+On large screens the sidebar has a **My work** entry and two sections:
+
+- **My work** lists every intent that needs you, across your spaces: questions and resumes first, then failed runs, then runs that have stalled. Each row says what it waits on and in which space, and opens the intent where you are needed. Spaces where you are a Viewer are not listed.
+- **Pinned** appears once you **Pin** a space from its row; the pin is remembered for your account in this browser.
+- **Spaces** lists the rest of your spaces. Its label opens the Spaces dashboard; click it again there to fold or unfold the list. The chevron next to the label folds or unfolds the list without leaving the page you are on. The right end of the row holds the sort menu and **New space**. Expand a space to see its active intents and its failed runs, most recent first, five at a time with **Show more**; completed and cancelled intents stay on the space page. Hover a space for its work status counts.
+
+To hide the sidebar, click the grip next to its right edge, or press **⌘B** (**Ctrl+B** on Windows and Linux). A slim strip stays on the screen edge: click it or the grip to bring the sidebar back. Drag the edge to resize the sidebar.
+
+On narrow screens the sidebar is a drawer that offers **My work**, **Spaces**, and the intents that need you or are running. Tap the grip on the left screen edge, or swipe it towards the page, to open the drawer. The grip on the drawer's edge, a tap outside the drawer, or **Esc** closes it.
+
+Open a space to see its intents in one list ordered by what to do next: failures come first, then decisions and runs that need resuming, then running work, then finished intents. The list shows 20 at a time. Select anywhere on an intent row to open it; **New intent** sits by the list. Use the filters or the search for a narrower list; the filter, the search and the page are kept in the address, so Back returns to them and a link shares them. An intent in an automatic wait does not ask for your input. **Activity & cost** counts the intents and the average time to completion from the list; owners can compute the total and average tokens and cost, a read of every run that can take up to a minute.
+
+When the space returns 100 intents, the page also checks for additional waiting runs. Loaded intents stay visible while the check runs. If it fails, select **Retry** to check again.
+
 ## Creating a space
 
-From the dashboard, choose **New Space**. Enter a name, pick the code host (**GitHub**, **GitLab**, **Bitbucket** or **AWS CodeCommit**), connect your account if prompted, and select the repository. CodeCommit needs no connection step: once a platform admin has set the CodeCommit connection, you pick repositories from the usual list; if it is not configured yet, you can still select it, but a note asks you to contact a platform admin and **Next** stays disabled. You can optionally enable the provider's issue tracker in the same step. See [Git and Tracker Integration](git-integration.md) for details on connections and auth modes.
+Choose **New space** on the Spaces dashboard or at the end of the sidebar's **Spaces** row. Creation opens a page with three or four steps, depending on the available integrations:
+
+1. **Git Provider** — choose a configured provider and connect if prompted. Available choices can include GitHub, GitLab, Bitbucket, Azure Repos, and AWS CodeCommit. GitHub and GitLab show their configured public or self-managed instances. GitHub.com and GitHub Enterprise Server offer the GitHub App and OAuth options configured for the selected host. CodeCommit uses the connection configured by a platform admin.
+2. **Git Repositories** — select one or more repositories. The first selection becomes the primary repository; you can choose another when selecting multiple repositories. Its name supplies the initial space name, and its issues are used for GitHub or GitLab issue integration. Under **Access**, confirm delegation when using your OAuth identity. Changing the selected repositories requires confirmation again.
+3. **Issue Trackers**, when available — optionally enable GitHub Issues, GitLab Issues, or available Azure Boards projects for the selected provider. When Jira is configured in Platform Admin, select **Enable Jira issue integration** to use a Jira project with any Git provider, including Bitbucket and CodeCommit. Search for the Jira project and check **Allow all space members…** to confirm account delegation, then choose **Next**. There is no separate Add action. Uncheck **Enable Jira issue integration** to remove the Jira selection. **Connect Jira** appears only when authorization is needed and preserves your wizard choices while you authorize; on return, select the project and confirm Jira delegation. Choose **Next** without enabling a tracker to continue.
+4. **Details** — enter the space name and an optional description (up to 500 characters). Under **Workflow settings**, choose the workflow and a published environment, or keep the environment marked **(default)**. An explicit environment must still be published and compatible when you create the space; an unavailable choice leaves the form open so you can choose another.
+
+If no tracker is available, the wizard omits **Issue Trackers** and **Details** becomes step 3. For example, Bitbucket without configured Jira goes directly from repositories to details. A configuration-loading failure offers **Retry** before you can continue.
+
+**Cancel** is available on every step and returns to the page you came from. **Back** and completed step labels or circles let you review earlier choices without losing the form. No space is created until you choose **Create space** on the final step. See [Git and Tracker Integration](git-integration.md) for connection and authentication details.
+
+Repository lists are reused for five minutes when you move between steps. Use the **Refresh repositories** icon beside search to reload immediately, for example after creating a repository or changing its access. The current list stays visible while it refreshes. Each provider, GitHub or GitLab instance, and GitHub App or OAuth connection has its own cached results; reconnecting clears the affected personal connection's list.
 
 ## Roles and permissions
 
@@ -23,14 +52,20 @@ Two independent layers govern access:
 
 ### Space roles
 
-Every space has members with one of two roles, managed in **Space Settings → Members**:
+Every space has members with one of three roles, managed in **Space Settings → Members**:
 
-| Role       | Can do                                                                           |
-| ---------- | -------------------------------------------------------------------------------- |
-| **Owner**  | Everything, including managing all members, all settings, and deleting the space |
-| **Member** | Create and start intents, answer gates, steer runs, participate in discussions   |
+| Role       | Can do                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------ |
+| **Owner**  | Everything, including managing all members, all settings, and deleting the space           |
+| **Member** | Create and start intents, answer gates, steer runs, participate in discussions             |
+| **Viewer** | Read content, questions, reviews, discussions, and history; cannot change work or settings |
 
 Non-members have no access to a space's intents, discussions, or real-time channels.
+Viewers see “You have view-only access to this space.” Editing and execution
+controls are disabled.
+
+An Owner can make a space [discoverable](#browse-spaces-and-access-requests) so
+other people can find it and ask to join.
 
 Existing space Admins become Owners during update. Space Owner and Platform Admin
 remain separate roles. Several Owners are allowed; removing or demoting an Owner
@@ -51,64 +86,153 @@ The first platform admin is bootstrapped via the CLI during [setup](../getting-s
 
 ### General
 
-- **Space Name** — rename the space.
+- **Space Name** and **Description** — rename the space and say what it is for (up to 500 characters). Spaces created before descriptions existed start with none.
+- **Discovery** — **Discoverable** lists the space, with its description, in [Browse spaces](#browse-spaces-and-access-requests). Off by default. Turning it off cancels any pending access requests.
 - **Runtime** — the space's execution profile. A badge shows the pinned workflow (default `aidlc-v2`). Settings:
   - **Park release (seconds)** — how long an agent session stays warm after parking on a human question before it is stopped (0–900, default 300). Lower values save compute; higher values make near-instant answers resume faster.
   - **Max parallel units** — concurrency cap for parallel construction lanes (0 = unbounded, limited only by the unit dependency graph).
   - **PR strategy** — **Platform default**, **Intent PR**, or **PR per unit**. Existing spaces remain on explicit Intent PR until changed; new spaces inherit the platform default.
+  - **Lane sync** — **Platform default**, **At merge-back only**, or **Before each stage**. With **Before each stage**, the engine merges the intent branch into a unit lane before each fresh stage, so the lane sees work that reached the intent branch after it started. See [Execution → Engine-owned git](../concepts/execution.md).
+
+### Notifications
+
+The **Notifications** tab shows shared-channel settings for **Gates**,
+**Questions** and **New space members**. All three start off. These choices are
+separate from [personal notification settings](notifications.md#notification-settings)
+and do not depend on whether business roles are assigned.
+
+Each kind has an on/off switch and a choice of delivery channels, like personal
+notification settings. Only providers configured by a platform administrator
+appear as choices and destination cards. The page reads the provider list and
+destination fields from the API. Slack is the first supported provider; its
+channel ID belongs to the space.
+
+First, a Platform Admin connects a workspace in
+[Platform Admin → Notifications → Slack](platform-settings.md#notifications).
+Saving app credentials alone does not enable space settings: the administrator
+must complete **Add to Slack**. Until a provider is connected, all three kinds
+stay visible with their switches and **Save notifications** disabled. No
+provider option or destination card is shown.
+
+Once Slack is configured, a Space Owner can turn on notification kinds, select
+Slack for each kind and select **Save notifications**. In the separate Slack
+card, they enter the channel ID from its details in Slack and select
+**Save Slack channel**. Delivery needs a saved destination. Each card saves
+independently.
+
+Add the Slack app to each destination channel, whether public or private:
+
+1. Open the channel in Slack and click its name to open **Channel information**.
+2. Select **Agents and applications → Add**.
+3. Find the app connected by your Platform Admin and add it to the channel.
+
+Connecting the workspace does not add the app to individual channels. Without
+this step, personal messages can work while channel messages fail with
+`channel_not_found` or `not_in_channel`. After adding the app, trigger a new
+question or gate to test delivery; failed messages are not sent again automatically.
+
+Other members can view the settings; Platform Admin access alone does not grant
+permission to change a space's choices.
+
+Disconnecting Slack or detecting a revoked token hides the Slack choices and
+destination card. Saved choices and channel IDs remain, and return when the
+administrator reconnects Slack. The page refreshes after admin connection
+changes and when you return to it.
+
+Selected gates, questions and new members post a short summary and a link to
+the saved channel. The channel receives one post per event, independently of
+assigned roles and personal notification choices. New members include people
+added directly and people whose access request is approved. The app must be a
+member of the Slack channel.
 
 ### Members
 
-Add or remove members and assign their space access (Owner / Member).
-The picker includes enabled, confirmed Cognito accounts and enabled enterprise
-identities that pass their provider's access gate. An enterprise user appears
-after their first successful sign-in, when Cognito creates the broker identity.
-Entries are labeled **Cognito account** or with the enterprise provider name so
-separate identities that share an email address remain distinguishable.
+Add or remove members and assign their space access (Owner / Member / Viewer).
+Enterprise users appear after their first successful sign-in. The picker labels
+accounts by provider and includes only enabled accounts that can sign in.
 
-Removal revokes REST access and new realtime tokens immediately; an existing
-realtime session expires within ten minutes. Delegated integration access is
-removed and must be configured again if the person is re-added.
+Removing a member revokes API access immediately. An open stage editor can accept
+edits for up to 30 more seconds. Reconnecting checks access again, including
+before syncing offline edits. Existing notification sessions expire within ten
+minutes. Re-adding someone does not restore their locally assigned roles or
+delegated integration access.
+
+Owners see an **Access requests** card above the member list while anyone is
+waiting. Pick the role (Member by default) and choose **Approve** to add the
+person, or **Decline**. Adding someone directly also settles their request.
+The Spaces dashboard and the space page also show Owners how many requests are
+waiting, for example **2 access requests** next to the space name. Both
+link to this tab, and **Needs attention first** sorts such a space with the
+spaces that wait for a decision. The number is read with the list of spaces,
+which is refreshed every 30 seconds.
 
 #### Business roles
 
-Each member can hold one or more business roles in a space: Product Owner /
-Product Manager, Business Analyst, Architect, UX/UI Designer, Developer,
-QA / Tester, Security / Compliance, Operations / DevOps, and Delivery Manager.
-Roles are assigned per space, so the same person can be Architect in one space
-and Developer in another.
+Business roles describe responsibilities, such as Developer, Architect, or
+Product Owner. A stage uses these roles to determine who can edit and decide
+among the space's Owners and Members. The same person can have different roles
+in each space.
 
-Every member can see the role chips in the member list. Only Owners can change
-them: select a member's roles to open the editor, add or remove roles, and save.
-Business roles are separate from space access. **Product Owner** does not make
-someone a space Owner, and a business role never grants access to a space.
-Removing a member clears their roles; a re-added member starts with none.
+Everyone can see roles in the member list. Owners can select a member's roles
+to edit them:
 
-With enterprise SSO, members can also inherit business roles from the central
-mapping configured through Terraform and Platform admin (see
-[enterprise SSO](../getting-started/enterprise-sso.md)). The role editor shows
-three groups: company roles received through SSO, roles added in this space, and
-the resulting roles. In a space:
+- Add or **Remove** roles assigned in this space.
+- **Exclude** a role inherited from [enterprise SSO](../getting-started/enterprise-sso.md#business-role-mappings),
+  or **Restore** it later. Exclusions apply only to this space and survive sign-in.
+  A role added locally stays active even if the same SSO role is excluded.
 
-`roles in this space = (SSO roles − excluded SSO roles) + roles added in this space`
+The editor shows inherited roles, local assignments, and the resulting roles.
 
-- Owners can **Exclude** an inherited company role in their space and **Restore**
-  it later. Exclusions are per space: excluding Developer in Space A leaves the
-  person a Developer in Space B, and the company groups and central mapping stay
-  unchanged. Exclusions survive the member signing in again.
-- Roles added in the space have a **Remove** action instead; a local assignment
-  stays active even when the same role is excluded from SSO.
-- A company group never grants space membership by itself; membership is still
-  managed in this screen.
+#### Stage responsibilities
 
-Business roles currently describe responsibilities only. Gates and execution do
-not check them yet.
+The **Stage responsibilities** table below **Members** shows **Decision Makers**
+and **Contributors** for the space's workflow. It updates when you save member
+roles. Click the crossed-out user icon or unassigned-role count to see missing
+assignments.
+
+**Enforce business roles** follows the [platform default](platform-settings.md#users) until a Space Owner
+turns the switch on or off in this space. That choice applies to new and in-progress intents and
+persists when the platform default changes. Select **Use platform default** to follow it again.
+With enforcement off, Owners and Members can edit and decide.
+Viewers retain read-only access, and Owner-only actions still require an Owner.
+
+With enforcement on, when no Decision Makers are assigned, Contributors decide; if neither group is
+assigned, Owners decide. Viewers are excluded.
+
+Decision Makers and Contributors can edit the shared draft. The people who can
+decide can also submit answers, revise a previous answer, and change saved
+documents for that stage. Other Members can still participate in discussions.
+Open **Who can act?** on a question or stage review to see who can help.
+
+When a stage has no role mapping, including on older intents, Owners and Members
+can edit and decide. Only an Owner can grant autonomy or accept an option to
+override a blocking finding when the workflow offers it.
+
+Owners and Members can start a new intent with any selected stages, even if
+they have no business roles. If several units fail and Collab asks whether
+to retry, skip, or stop the section, an Owner or someone who can decide for
+all affected stages can answer. A question from a single stage uses that
+stage’s own responsibilities.
+
+Owners and Members can also recover failed work without a business role:
+**Resume run** for an answer that was saved, **Retry** or **Restart workflow**
+on a failed run, **Retry** when Collab asks about failed units, **Repair
+execution**, and retrying or checking pull requests. Retrying with guidance,
+Skip, Abort, approvals and other decisions keep their stage permissions.
+
+With enforcement on, rewinding or reshaping a run needs decide on every stage
+it resets or reshapes. All three of rewind, reshape and cancel also need decide
+on the stage the run is parked on and on every pending question, because the
+run's open questions are withdrawn. A **Retry** of a
+failed run without guidance still needs decide on every pending question. An
+Owner is not affected.
 
 ### Agent
 
 - **Space Agent Credentials** — optional shared Bedrock and Kiro credentials for members without personal credentials. Personal credentials take precedence; platform credentials remain the fallback.
 - **Recommended CLI** — marks **Kiro**, **Claude Code**, **OpenCode**, or **Codex** as the space recommendation on the intent compose page. Each user still explicitly selects an available CLI for every new intent. CLIs a platform admin disabled in [Admin → Agents → Agent CLIs](platform-settings.md#agents) cannot be chosen. A new space recommends Kiro, or the first enabled CLI when Kiro is disabled.
 - **Model Override** — pin a specific model per CLI for this space. When unset, the platform-wide default model from **Admin → Agents → Default Models** applies. Space overrides take precedence over the stage/agent-level model hints in the workflow.
+- **Output Language** — the natural language agents use for prose: artifact content, gate questions and answer options, summaries and review findings. Pick a language from the list (each is shown in English and in itself, for example `Korean — 한국어`; a regional variant names the region in both, for example `Portuguese (Brazil) — português (Brasil)`), or choose **Other** to enter any other BCP 47 tag (for example `ca` or `pt-AO`); the field previews the resolved name the same way, and the intent timeline uses that name when an intent overrides the language. Code, identifiers, file paths, branch names, commit messages, keys and ids in structured YAML/JSON blocks, and upstream's preserved literals (answer tags and options, sentinels, the headings sensors and templates match, register tags, reviewer verdicts) stay in English so machine-parsed structure is unchanged. Unset (the default) keeps the current behaviour — no language instruction, so agents infer the language from the intent text (releases from v2.6.18 also consult project memory first). The value is snapshotted when a business draft is first configured in the AI-DLC step (or when an API request creates a configured draft) and can be overridden per intent on the compose page while the intent is a draft; it locks when the run starts. Release-authored script sensors that match English prose may need checking before adopting a non-English language for a space.
 
 ### Environment
 
@@ -120,8 +244,9 @@ not check them yet.
 - **Standard fallback** — spaces without an explicit assignment use the
   protected Standard Node.js/Python environment.
 
-Choose **Assign Environment** before creating the intent that should use it.
-Changing the assignment does not move an existing intent to another runtime.
+Choose **Assign Environment** before completing the intent's initial AI-DLC
+configuration. Changing the assignment does not move an already configured
+intent to another runtime.
 See [Managed tools and environments](managed-environments.md#select-an-environment-for-a-space)
 for publication, selection, and snapshot behavior.
 
@@ -132,13 +257,32 @@ for publication, selection, and snapshot behavior.
 
 ### Trackers
 
-- **Tracker bindings** — bind GitHub Issues, GitLab Issues, or one or more Jira Cloud projects so intents can be started from issues. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
+- **Tracker bindings** — connect GitHub Issues, GitLab Issues, Azure Boards, or Jira Cloud to start intents from issues and work items. Azure Boards uses the delegated connection of a repository attached to the space. See [Binding a tracker to a space](git-integration.md#binding-a-tracker-to-a-space).
+
+## Browse spaces and access requests
+
+**Browse spaces** in the sidebar lists every discoverable space, for anyone
+signed in. Each entry shows the space's name, description and Owners' email
+addresses, and nothing else: its intents, workflows, knowledge and discussions
+stay members-only. Spaces you belong to are marked **Joined**.
+
+Choose **Request access** to ask the Owners to add you, with an optional
+message of up to 500 characters. They see your email address and message in
+**Space Settings → Members**, and the Spaces dashboard and the space page show
+them how many requests are waiting. You can have one open request per space,
+and you can withdraw it while it is pending. If it is declined, you can ask
+again.
+
+With [notification events](notification-events.md) on, a request publishes
+`space.access.requested` and a decision publishes `space.access.decided`.
 
 ## Settings snapshots
 
 Runtime-relevant settings (CLI, models, environment revision, park release,
-max parallel units, and PR strategy) are **snapshotted onto each intent when it
-is created**. Changing a setting affects the next intent, never a run already
+max parallel units, PR strategy, lane sync, and output language) are
+**snapshotted when a business draft is first configured in the AI-DLC step**.
+API requests that create an already configured draft capture them at creation.
+Changing a setting affects the next intent to be configured, never a run already
 in flight.
 
 ## Deleting

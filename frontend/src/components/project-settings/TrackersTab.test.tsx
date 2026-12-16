@@ -21,6 +21,7 @@ vi.mock('@/services/trackers', async (importOriginal) => {
       removeFromProject: vi.fn(),
       getAuthUrl: vi.fn(),
       listExternalProjects: vi.fn(),
+      listAvailableAzureBoardsProjects: vi.fn(),
     },
   };
 });
@@ -107,7 +108,9 @@ describe('TrackersTab — adding Jira projects', () => {
     async (action) => {
       listConnections.mockResolvedValue([{ provider: 'jira-cloud', instance: 'cloud' }]);
       vi.mocked(trackersService.listExternalProjects).mockRejectedValue(
-        new ApiError(401, 'Jira account authorization required', { reconnect: true }),
+        new ApiError(401, 'Jira account authorization required', {
+          reconnect: true,
+        }),
       );
       let resolveAuth!: (value: { url: string }) => void;
       vi.mocked(trackersService.getAuthUrl).mockReturnValue(
@@ -126,7 +129,9 @@ describe('TrackersTab — adding Jira projects', () => {
       } else {
         if (action === 'close' || action === 'cancel') {
           fireEvent.click(
-            screen.getByRole('button', { name: action === 'close' ? 'Close' : 'Cancel' }),
+            screen.getByRole('button', {
+              name: action === 'close' ? 'Close' : 'Cancel',
+            }),
           );
         } else fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -147,10 +152,14 @@ describe('TrackersTab — adding Jira projects', () => {
   it('starts authorization automatically for an old account in a new space', async () => {
     listConnections.mockResolvedValue([{ provider: 'jira-cloud', instance: 'cloud' }]);
     vi.mocked(trackersService.listExternalProjects).mockRejectedValue(
-      new ApiError(401, 'Jira account authorization required', { reconnect: true }),
+      new ApiError(401, 'Jira account authorization required', {
+        reconnect: true,
+      }),
     );
     // Keep the redirect on this page so jsdom does not need external navigation.
-    vi.mocked(trackersService.getAuthUrl).mockResolvedValue({ url: window.location.href });
+    vi.mocked(trackersService.getAuthUrl).mockResolvedValue({
+      url: window.location.href,
+    });
     render(<TrackersTab project={makeProject({ trackers: [] })} canEdit reload={vi.fn()} />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add Jira project' }));
@@ -184,7 +193,9 @@ describe('TrackersTab — adding Jira projects', () => {
 
   it('shows a persistent authorization error after returning instead of redirecting in a loop', async () => {
     vi.mocked(trackersService.listExternalProjects).mockRejectedValue(
-      new ApiError(401, 'Jira authorization still unavailable', { reconnect: true }),
+      new ApiError(401, 'Jira authorization still unavailable', {
+        reconnect: true,
+      }),
     );
     render(
       <TrackersTab project={makeProject({ trackers: [] })} canEdit reload={vi.fn()} />,
@@ -206,6 +217,59 @@ describe('TrackersTab — adding Jira projects', () => {
 });
 
 describe('TrackersTab — git tracker CTA', () => {
+  it('offers eligible, unbound Azure Boards projects from attached repositories', async () => {
+    vi.mocked(trackersService.listAvailableAzureBoardsProjects).mockResolvedValue([
+      { key: 'acme/existing', name: 'acme/Existing' },
+      { key: 'acme/new', name: 'acme/New' },
+    ]);
+    const project = makeProject({
+      gitProvider: 'github',
+      repos: [
+        {
+          provider: 'azure-devops',
+          url: 'azure-devops:acme/New/repo',
+          role: 'secondary',
+          detectedStack: '',
+          addedAt: '',
+        },
+      ],
+      trackers: [
+        makeTracker({
+          provider: 'azure-boards',
+          externalProjectKey: 'acme/existing',
+        }),
+      ],
+    });
+    render(<TrackersTab project={project} canEdit reload={vi.fn()} />);
+    const addBoards = await screen.findByRole('button', { name: 'Add Azure Boards' });
+    expect(addBoards.parentElement).toHaveTextContent(
+      'Start sprints from Azure Boards on acme/New',
+    );
+    fireEvent.click(addBoards);
+    await waitFor(() =>
+      expect(trackersService.addToProject).toHaveBeenCalledWith(project.id, {
+        provider: 'azure-boards',
+        instance: 'public',
+        externalProjectKey: 'acme/new',
+      }),
+    );
+  });
+
+  it('links to Source Control when discovery finds no Azure Boards project', async () => {
+    vi.mocked(trackersService.listAvailableAzureBoardsProjects).mockResolvedValue([]);
+    const project = makeProject({
+      gitProvider: 'azure-devops',
+      gitRepo: 'azure-devops:acme/Project/repo',
+    });
+    render(<TrackersTab project={project} canEdit reload={vi.fn()} />);
+
+    expect(await screen.findByRole('link', { name: 'Source Control' })).toHaveAttribute(
+      'href',
+      '/space/project-1/settings?tab=source-control',
+    );
+    expect(screen.queryByRole('button', { name: /^Add Azure Boards/ })).not.toBeInTheDocument();
+  });
+
   // Bitbucket is code-host-only: there is no bitbucket-issues tracker provider,
   // so offering "Add Bitbucket" would 400 with "Unknown or missing provider".
   // Guard against a regression that re-adds Bitbucket to the CTA.
@@ -220,17 +284,27 @@ describe('TrackersTab — git tracker CTA', () => {
     expect(screen.queryByText(/Start sprints from/i)).not.toBeInTheDocument();
   });
 
-  // Counter-proof: GitHub has a real issue tracker (github-issues), so the CTA
-  // must still render for a GitHub project.
-  it('offers the "Add GitHub Issues" CTA for a GitHub project', async () => {
-    render(
-      <TrackersTab project={makeProject({ gitProvider: 'github' })} canEdit reload={vi.fn()} />,
-    );
+  it.each([
+    ['github', 'GitHub Issues'],
+    ['gitlab', 'GitLab Issues'],
+  ] as const)(
+    'offers the issues tracker for the primary %s repository',
+    async (gitProvider, name) => {
+      render(<TrackersTab project={makeProject({ gitProvider })} canEdit reload={vi.fn()} />);
 
-    expect(await screen.findByText('Trackers')).toBeInTheDocument();
-    expect(screen.getByText(/Start sprints from/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^Add GitHub Issues/i })).toBeInTheDocument();
-  });
+      const addIssues = await screen.findByRole('button', { name: `Add ${name}` });
+      expect(addIssues.parentElement).toHaveTextContent(`Start sprints from ${name} on acme/api`);
+      fireEvent.click(addIssues);
+      await waitFor(() =>
+        expect(trackersService.addToProject).toHaveBeenCalledWith('project-1', {
+          provider: `${gitProvider}-issues`,
+          instance: 'public',
+          externalProjectKey: 'acme/api',
+          displayName: 'acme/api',
+        }),
+      );
+    },
+  );
 });
 
 describe('TrackersTab — tracker reconnection', () => {

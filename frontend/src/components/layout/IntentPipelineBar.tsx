@@ -1,14 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Circle, LoaderCircle, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useIntent } from '@/contexts/IntentContext';
-import { ScopeBadge } from '@/components/intent/ScopeBadge';
+import { useIntent, type IntentStageRow } from '@/contexts/IntentContext';
 import { humanizeStageId } from '@/components/intent/documentHelpers';
+import { withInferredFailure } from '@/components/intent/inferredFailure';
+import { displayStageName } from '@/lib/displayNames';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import type { IntentSection } from '@/lib/intentSectionPreference';
-import type { IntentStage } from '@/services/intents';
 
 export function detectSection(pathname: string): IntentSection {
   if (pathname.endsWith('/graph')) return 'graph';
@@ -16,14 +17,14 @@ export function detectSection(pathname: string): IntentSection {
   return 'work';
 }
 
-type StepState = 'done' | 'running' | 'failed' | 'pending';
+type StepState = 'done' | 'running' | 'failed' | 'stopped' | 'pending';
 
-function stepState(rows: IntentStage[]): StepState {
+function stepState(rows: Pick<IntentStageRow, 'state'>[], terminal: boolean): StepState {
   if (rows.length === 0) return 'pending';
-  if (rows.some((row) => row.state === 'RUNNING' || row.state === 'WAITING_FOR_HUMAN')) {
-    return 'running';
-  }
+  const active = rows.some((row) => row.state === 'RUNNING' || row.state === 'WAITING_FOR_HUMAN');
+  if (active && !terminal) return 'running';
   if (rows.some((row) => row.state === 'FAILED')) return 'failed';
+  if (active) return 'stopped';
   if (rows.every((row) => row.state === 'SUCCEEDED' || row.state === 'SKIPPED')) return 'done';
   return 'pending';
 }
@@ -36,19 +37,26 @@ export function IntentPhaseBreadcrumb({
   const {
     detail,
     compiled,
+    stageRows,
     phaseNameOf,
     initializationPhasePaths,
     workflowPhases,
     currentPhasePath,
   } = useIntent();
   const [openPhase, setOpenPhase] = useState<string | null>(null);
+  const terminal =
+    detail?.intent.status === 'SUCCEEDED' ||
+    detail?.intent.status === 'FAILED' ||
+    detail?.intent.status === 'CANCELLED';
 
   const phases = useMemo(() => {
     if (!detail || !compiled || !workflowPhases) return [];
     const intent = detail.intent;
-    const rowsByStage = new Map<string, IntentStage[]>();
-    for (const row of detail.stages) {
-      if (!row.stageId) continue;
+    // Same rows, same inferred failure as the stage list: a run that failed
+    // before its stage got a row still paints that stage (and its phase) red.
+    const liveRows = withInferredFailure(stageRows, intent, detail.events ?? []);
+    const rowsByStage = new Map<string, IntentStageRow[]>();
+    for (const row of liveRows) {
       const rows = rowsByStage.get(row.stageId) ?? [];
       rows.push(row);
       rowsByStage.set(row.stageId, rows);
@@ -66,16 +74,20 @@ export function IntentPhaseBreadcrumb({
       string,
       {
         phase: string;
-        steps: { stageId: string; state: StepState }[];
+        steps: { stageId: string; state: StepState; runs: StepState[] }[];
         excluded: number;
       }
     >();
     for (const node of selected) {
       const phase = node.phasePath ?? '(ungrouped)';
       const group = groups.get(phase) ?? { phase, steps: [], excluded: 0 };
+      const rows = rowsByStage.get(node.stageId) ?? [];
       group.steps.push({
         stageId: node.stageId,
-        state: stepState(rowsByStage.get(node.stageId) ?? []),
+        state: stepState(rows, terminal),
+        // A stage that runs once per unit has one row per lane. Each is a run
+        // of its own; a stage without a row yet is one run still to come.
+        runs: rows.length > 0 ? rows.map((row) => stepState([row], terminal)) : ['pending'],
       });
       groups.set(phase, group);
     }
@@ -86,44 +98,108 @@ export function IntentPhaseBreadcrumb({
       );
     }
     return [...groups.values()];
-  }, [compiled, detail, initializationPhasePaths, workflowPhases]);
+  }, [compiled, detail, initializationPhasePaths, stageRows, terminal, workflowPhases]);
+
+  // Below `sm` the chevrons overflow a 390 px screen: bring the phase that
+  // matters into view once, and fade whichever edge still hides phases.
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [fade, setFade] = useState({ start: false, end: false });
+  const phaseKey = phases.map((group) => group.phase).join('\u0000');
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const update = () => {
+      const start = scroller.scrollLeft > 8;
+      const end = scroller.scrollWidth - scroller.clientWidth - scroller.scrollLeft > 8;
+      setFade((prev) => (prev.start === start && prev.end === end ? prev : { start, end }));
+    };
+    const active = scroller.querySelector<HTMLElement>('[data-active="true"]');
+    if (active && scroller.scrollWidth > scroller.clientWidth) {
+      // Horizontal only: scrollIntoView would also drag the page vertically.
+      const offset =
+        active.getBoundingClientRect().left -
+        scroller.getBoundingClientRect().left +
+        scroller.scrollLeft;
+      scroller.scrollLeft = Math.max(
+        0,
+        offset - (scroller.clientWidth - active.getBoundingClientRect().width) / 2,
+      );
+    }
+    update();
+    scroller.addEventListener('scroll', update, { passive: true });
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => update());
+    observer?.observe(scroller);
+    return () => {
+      scroller.removeEventListener('scroll', update);
+      observer?.disconnect();
+    };
+  }, [phaseKey]);
 
   const intent = detail?.intent;
+  // A native intent has no workflow, so no plan ever arrives to end the
+  // placeholder below. Its phases are shown once its stages are synced.
+  if (isNativeIntent(intent)) return null;
   if (intent && (!compiled || !workflowPhases)) {
     return (
-      <div
-        className="space-y-2"
+      <Skeleton
+        className="h-12 w-full rounded-none"
         data-testid="intent-phase-breadcrumb-placeholder"
-        aria-hidden="true"
-      >
-        {intent.scope && <Skeleton className="h-4 w-24 rounded-full" />}
-        <Skeleton className="h-12 w-full rounded-none" />
-      </div>
+      />
     );
   }
   if (!intent || phases.length === 0) return null;
 
   return (
-    <div className="space-y-2" data-testid="intent-phase-breadcrumb">
-      {intent.scope && (
-        <div className="flex items-center">
-          <ScopeBadge scope={intent.scope} className="px-2 py-0 text-[10px]" />
-        </div>
-      )}
+    <div data-testid="intent-phase-breadcrumb">
       <div
-        className="flex w-full overflow-x-auto pr-4"
+        ref={scrollerRef}
+        className={cn(
+          'flex w-full overflow-x-auto pr-4',
+          fade.start &&
+            fade.end &&
+            '[mask-image:linear-gradient(to_right,transparent,black_2.5rem,black_calc(100%-2.5rem),transparent)]',
+          fade.start &&
+            !fade.end &&
+            '[mask-image:linear-gradient(to_right,transparent,black_2.5rem)]',
+          !fade.start &&
+            fade.end &&
+            '[mask-image:linear-gradient(to_right,black_calc(100%-2.5rem),transparent)]',
+        )}
         data-testid="intent-phase-breadcrumb-scroll"
+        data-fade-start={fade.start || undefined}
+        data-fade-end={fade.end || undefined}
       >
         {phases.map((group, index) => {
-          const done = group.steps.filter((step) => step.state === 'done').length;
+          // Progress counts runs, not stages: units build in waves, so a stage
+          // is finished for every unit only late in the phase, and a count of
+          // such stages stays at zero while whole units are already done.
+          const runs = group.steps.flatMap((step) => step.runs);
+          const runCount = (state: StepState) => runs.filter((run) => run === state).length;
+          const done = runCount('done');
+          const perUnit = runs.length > group.steps.length;
+          // The tone of the phase follows its stages, as before.
           const running = group.steps.filter((step) => step.state === 'running').length;
           const failed = group.steps.filter((step) => step.state === 'failed').length;
-          const pending = group.steps.filter((step) => step.state === 'pending').length;
-          const active =
+          const stoppedSteps = group.steps.filter((step) => step.state === 'stopped').length;
+          const failedStage = group.steps.find((step) => step.state === 'failed') ?? null;
+          const complete = done === runs.length && runs.length > 0;
+          const current =
             group.steps.length > 0 &&
-            (group.phase === currentPhasePath || running > 0 || failed > 0);
-          const complete = done === group.steps.length && group.steps.length > 0;
+            (group.phase === currentPhasePath || running > 0 || failed > 0 || stoppedSteps > 0);
+          // A finished run has no phase "in progress": its unfinished phases
+          // read neutral — "stopped" where work started, "not run" otherwise.
+          const active = current && (!terminal || failed > 0);
+          const halted = terminal && !complete && failed === 0;
+          const stopped = halted && (done > 0 || stoppedSteps > 0);
           const open = openPhase === group.phase;
+          const progress = `${done} of ${runs.length} ${runs.length === 1 ? 'stage' : 'stages'}`;
+          const subtitle =
+            failedStage && !complete
+              ? `Failed at ${displayStageName(failedStage.stageId)}`
+              : halted
+                ? `${progress} · ${stopped ? 'stopped' : 'not run'}`
+                : `${progress} done`;
 
           return (
             <Popover
@@ -134,12 +210,27 @@ export function IntentPhaseBreadcrumb({
               <PopoverTrigger asChild>
                 <button
                   type="button"
+                  data-active={current || undefined}
+                  data-state={
+                    complete
+                      ? 'done'
+                      : failed > 0
+                        ? 'failed'
+                        : stopped
+                          ? 'stopped'
+                          : active
+                            ? 'active'
+                            : 'pending'
+                  }
                   className={cn(
-                    'group relative flex min-h-12 min-w-48 flex-1 items-center gap-2.5 px-8 py-2 text-left transition-[filter] focus-visible:outline-none',
+                    'group relative flex min-h-12 min-w-52 flex-1 items-center gap-2.5 px-8 py-2 text-left transition-[filter] focus-visible:outline-none',
                     index > 0 && '-ml-4',
-                    complete && 'bg-agent-success/10 text-agent-success',
-                    failed > 0 && !complete && 'bg-destructive/10 text-destructive',
-                    active && failed === 0 && !complete && 'bg-agent-running/10 text-agent-running',
+                    complete && 'bg-agent-success/10 text-agent-success-fg',
+                    failed > 0 && !complete && 'bg-agent-error/15 text-agent-error-fg',
+                    active &&
+                      failed === 0 &&
+                      !complete &&
+                      'bg-agent-running/10 text-agent-running-fg',
                     !active && !complete && 'bg-muted text-muted-foreground',
                     open && 'brightness-[0.97]',
                   )}
@@ -171,8 +262,20 @@ export function IntentPhaseBreadcrumb({
                     <span className="block truncate text-xs font-bold">
                       {phaseNameOf(group.phase)}
                     </span>
-                    <span className="block text-[10px] font-medium opacity-80">
-                      {done}/{group.steps.length} selected stages
+                    {/* One line: the bar scrolls before a count wraps mid-phrase ("0 of 7 stages / done"). */}
+                    <span
+                      className="block truncate whitespace-nowrap text-2xs font-medium"
+                      title={
+                        failedStage && !complete
+                          ? subtitle
+                          : `${done} of ${runs.length} stages in scope ${done === 1 ? 'is' : 'are'} done${
+                              perUnit
+                                ? '. A stage that runs per unit counts once for each unit.'
+                                : ''
+                            }`
+                      }
+                    >
+                      {subtitle}
                     </span>
                   </span>
                 </button>
@@ -181,8 +284,10 @@ export function IntentPhaseBreadcrumb({
                 <div className="border-b px-4 py-3">
                   <h3 className="text-sm font-semibold">{phaseNameOf(group.phase)}</h3>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {done} resolved · {running} running
-                    {failed > 0 && ` · ${failed} failed`} · {pending} pending
+                    {done} resolved · {runCount('running')} running
+                    {runCount('failed') > 0 && ` · ${runCount('failed')} failed`}
+                    {runCount('stopped') > 0 && ` · ${runCount('stopped')} stopped`} ·{' '}
+                    {runCount('pending')} pending
                   </p>
                 </div>
                 <div className="space-y-1 bg-muted/30 p-2">
@@ -196,17 +301,23 @@ export function IntentPhaseBreadcrumb({
                       ) : step.state === 'running' ? (
                         <LoaderCircle className="h-3.5 w-3.5 animate-spin text-agent-running" />
                       ) : step.state === 'failed' ? (
-                        <XCircle className="h-3.5 w-3.5 text-destructive" />
+                        <XCircle className="h-3.5 w-3.5 text-agent-error-fg" />
                       ) : (
                         <Circle className="h-3.5 w-3.5 text-muted-foreground" />
                       )}
                       <span className="min-w-0 flex-1 truncate font-medium">
                         {humanizeStageId(step.stageId)}
                       </span>
+                      {step.runs.length > 1 && (
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          {step.runs.filter((run) => run === 'done').length} of {step.runs.length}{' '}
+                          units done
+                        </span>
+                      )}
                       <span
                         className={cn(
                           'capitalize text-muted-foreground',
-                          step.state === 'failed' && 'text-destructive',
+                          step.state === 'failed' && 'text-agent-error-fg',
                         )}
                       >
                         {step.state}

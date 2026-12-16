@@ -13,7 +13,10 @@ concurrency:
 
 jobs:
   revisions:
-    runs-on: ubuntu-latest
+    # The CodeBuild runner; a fork or a bot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 5
     outputs:
       merge-base: ${{ steps.refs.outputs.merge-base }}
       coverage-needed: ${{ steps.refs.outputs.coverage-needed }}
@@ -50,7 +53,7 @@ jobs:
     name: coverage-${{ matrix.revision }}
     needs: revisions
     if: needs.revisions.outputs.coverage-needed == 'true' || needs.revisions.outputs.frontend-needed == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -84,6 +87,16 @@ jobs:
         run: |
           npm ci
           npm ci --prefix lambda/yjs-server --ignore-scripts
+      # Docker Hub limits pulls per address, and CodeBuild shares its addresses
+      # between users. On the CodeBuild runner, Testcontainers gets its images
+      # through the Docker Hub cache in ECR of the runner's account
+      # (docs/development/ci-runners.md).
+      - name: Use the Docker Hub cache of the CodeBuild runner
+        if: runner.environment == 'self-hosted' && steps.install.outcome == 'success'
+        run: |
+          registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com"
+          aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin "$registry"
+          echo "TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX=$registry/docker-hub/" >> "$GITHUB_ENV"
       - name: Measure backend coverage
         id: tests
         if: steps.install.outcome == 'success'
@@ -129,7 +142,7 @@ jobs:
           node tooling/scripts/complexity-coverage.mjs --cwd "$PWD/source" --scope frontend \
             --input "$PWD/source/frontend/coverage/coverage-final.json" \
             --output "$PWD/coverage-frontend.json" "${args[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: coverage-${{ matrix.revision }}-${{ github.run_attempt }}
@@ -145,7 +158,7 @@ jobs:
       always() &&
       github.event.pull_request.head.repo.id == github.event.repository.id &&
       github.actor != 'dependabot[bot]'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: write
@@ -168,7 +181,7 @@ jobs:
             /scripts/complexity-report.mjs
             /scripts/pr-impact/comment.mjs
             /scripts/pr-impact/publish.mjs
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         id: artifacts
         with:
           script: |
@@ -186,7 +199,7 @@ jobs:
         with:
           name: ${{ steps.artifacts.outputs.report }}
           path: quality-report
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { publishComplexityComment } = await import(
@@ -201,7 +214,7 @@ jobs:
   report:
     needs: [revisions, coverage]
     if: always() && needs.revisions.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -214,7 +227,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         id: artifacts
         with:
           script: |
@@ -262,19 +275,19 @@ jobs:
           fi
           npm run complexity:compare -- --base "$BASE_SHA" --base-ref "$BASE_REF" --pr "$PR_SHA" "${args[@]}"
           cat reports/complexity/comparison.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pr-quality-${{ github.run_attempt }}
           path: reports/complexity/comparison.json
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: complexity-${{ github.run_attempt }}
           path: reports/complexity/complexity.*
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependencies-${{ github.run_attempt }}
           path: reports/complexity/dependencies.*

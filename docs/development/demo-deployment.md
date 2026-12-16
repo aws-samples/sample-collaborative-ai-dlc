@@ -135,12 +135,54 @@ for protected-resource destruction, and applies that plan without an interactive
 prompt. The frontend script uses the resulting Terraform outputs to build and
 publish the frontend.
 
-The Terraform Lambda module owns bundling and ZIP creation through its normal
-resource graph. Missing local archives are recreated on clean runners using the
-module defaults; do not set `TF_RECREATE_MISSING_LAMBDA_PACKAGE=false`. Package
-filenames may remain unknown until apply when an upstream resource is changing.
-The workflow does not prebuild archives or require these filenames to be known
-before apply. This can rebuild local packages on each clean runner.
+The Terraform script does not print the list of outputs that `terraform apply`
+shows, nor the line per resource that `terraform plan` prints while it
+refreshes the state (one count line replaces them), so the internal endpoints
+and resource IDs in them stay out of the public log. The plan still prints its
+planned changes, which can name resources. The log keeps the apply progress,
+the deployed code check, one line per frontend upload step, a line when the
+CloudFront invalidation is requested, and the deployment summary.
+
+The workflow masks the configured domains, the certificate ARNs and the
+account ID. In GitHub Actions the deployment scripts also register with
+`::add-mask::` the values that identify the stack: the OIDC callback, the SAML
+ACS URL and entity ID (and in them the Cognito domain and user pool ID), the
+CloudFront hostname that DNS records point at, and the NAT egress addresses.
+`deploy-terraform.sh` masks the deployed values before the plan and the new
+ones right after the apply, and `generate-env.sh`, `deploy-frontend.sh` and
+the installer mask what they read. The log shows `***` in their place for the
+rest of the job, including the summary, so read them with `terraform output`
+(for example `terraform -chdir=terraform output -raw oidc_idp_callback_url`)
+from a machine with access to the state. Without a custom domain the
+application URL is the CloudFront hostname, so it shows as `https://***` too.
+Values a first deployment creates can appear in the apply progress before they
+are masked, and a release whose scripts predate this masking prints them.
+Outside GitHub Actions nothing is masked.
+
+Terraform builds every Lambda package while it plans. For each Lambda
+workspace, `terraform/modules/lambda-package` runs
+`scripts/package-lambda.mjs`, which empties the workspace's `.build` folder,
+runs its `npm run build`, and writes `terraform/builds/<sha256>.zip`. The name
+is the sha256 of the files the zip ships: the relative path, the mode and the
+sha256 of each file, with every mode written as 0644 or 0755. A change to any
+shipped byte gives a new name, so the function is updated in the same apply.
+A build that ships the same bytes keeps the name and the function is left
+alone, whatever input changed. The name is the same on any runner. The zip
+bytes also depend on the zlib of Node.js: they were identical with Node.js
+22.22 and 24.21, and a runner whose zlib compresses differently updates each
+function once with the same code. A zip already in `terraform/builds` is
+reused only when the file list recorded next to it and its bytes still match.
+One packager at a time builds a workspace, and a packaging fails if the build
+output changes while it is read. Planning therefore needs Node.js and the root
+`node_modules` (the deployment and destroy scripts run `npm ci` first), and a
+failing build fails the plan.
+
+In GitHub Actions and in a managed install, the Terraform script's `init`
+passes `-test-directory=.terraform/no-tests`, an empty folder it creates, so
+it skips the modules that only `terraform/tests` uses: about 670 of the 720
+module downloads. An empty folder, unlike a missing one, does not make
+Terraform warn "Test directory does not exist". The deployment never runs
+those tests; `terraform.yml` runs them with its own full `init`.
 
 Current deployment scripts also own Public ECR authentication. For older release
 scripts, the workflow loads only the authentication helper from the immutable

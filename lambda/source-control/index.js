@@ -1,3 +1,4 @@
+import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import gremlin from 'gremlin';
 import { inspectDelivery } from '../shared/delivery-provider.js';
@@ -37,6 +38,12 @@ import {
   handleRuntimeOperation,
   isRuntimeAliasInvocation,
 } from './runtime-alias.js';
+import { INVALID_PAGE_ERROR, parsePageParam } from '../shared/list-page.js';
+import { mapWithConcurrency } from '../shared/concurrency.js';
+import { parseAzureBoardsProject } from '../shared/git-providers/azure-boards-project.js';
+import { parseAzureRepo } from '../shared/git-providers/azure-devops-repo.js';
+import { isAzureBoardsOperation, operateAzureBoards } from './azure-boards.js';
+import { serveMethodologyEntry } from './methodology-connections.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
@@ -75,6 +82,7 @@ const SOURCE_CONTROL_OPERATIONS = Object.freeze({
   'issue-attachments': 'read',
   'add-issue-comment': 'write',
   'close-issue': 'write',
+  'azure-boards-project': 'read',
   'merge-branch': 'write',
   'delete-unused-branches': 'write',
 });
@@ -249,8 +257,10 @@ const validateProjectBindings = async ({
         binding,
         requiredAccess: 'write',
       });
-      const access = await getProvider(repo.provider).getRepositoryAccess(
+      const adapter = getProvider(repo.provider);
+      const access = await adapter.getRepositoryAccess(
         {
+          instance: adapter.instanceFor(binding.repo),
           token: credential.token,
           ...(credential.refresh ? { onRefresh: credential.refresh } : {}),
         },
@@ -300,16 +310,41 @@ const validateProjectBindings = async ({
   return { ready, repositories: results };
 };
 
+// With a page, one provider page comes back with nextPage; a provider that
+// lists everything in one call answers with nextPage null. Only page 1 looks
+// up the default branch, which the picker preselects.
+const invalidPage = () =>
+  Object.assign(new Error(INVALID_PAGE_ERROR), { status: 400, code: 'INVALID_PAGE' });
+
+const listBranchesResult = async (provider, ctx, repo, page) => {
+  if (page === null) throw invalidPage();
+  const [listing, defaultBranch] = await Promise.all([
+    page !== undefined && provider.listBranchesPage
+      ? provider.listBranchesPage(ctx, repo, page)
+      : provider.listBranches(ctx, repo).then((branches) => ({
+          branches,
+          ...(page === undefined ? {} : { nextPage: null }),
+        })),
+    page === undefined || page === 1
+      ? provider.getDefaultBranch(ctx, repo).catch(() => null)
+      : null,
+  ]);
+  return { ...listing, ...(defaultBranch ? { defaultBranch } : {}) };
+};
+
+const listIssueCommentsResult = async (provider, ctx, repo, number, page) => {
+  if (page === null) throw invalidPage();
+  if (page === undefined) return provider.listIssueComments(ctx, repo, number);
+  if (provider.listIssueCommentsPage) {
+    return provider.listIssueCommentsPage(ctx, repo, number, page);
+  }
+  return { comments: await provider.listIssueComments(ctx, repo, number), nextPage: null };
+};
+
 const callProvider = async (provider, operation, ctx, repo, args = {}) => {
   switch (operation) {
     case 'branches':
-      return Promise.all([
-        provider.listBranches(ctx, repo),
-        provider.getDefaultBranch(ctx, repo).catch(() => null),
-      ]).then(([branches, defaultBranch]) => ({
-        branches,
-        ...(defaultBranch ? { defaultBranch } : {}),
-      }));
+      return listBranchesResult(provider, ctx, repo, parsePageParam(args.page));
     case 'tree':
       return provider.getTree(ctx, repo, args.branch);
     case 'contents':
@@ -351,7 +386,7 @@ const callProvider = async (provider, operation, ctx, repo, args = {}) => {
     case 'get-issue':
       return provider.getIssue(ctx, repo, args.number);
     case 'list-issue-comments':
-      return provider.listIssueComments(ctx, repo, args.number);
+      return listIssueCommentsResult(provider, ctx, repo, args.number, parsePageParam(args.page));
     case 'issue-attachments':
       return provider.issueAttachments(ctx, repo, args);
     case 'add-issue-comment':
@@ -380,6 +415,7 @@ const executeSourceControlOperation = async ({
   operation,
   args = {},
   repos,
+  probeBoardsProject = false,
   ddbClient = ddb,
   ssmClient = ssm,
   secretsClient = secrets,
@@ -413,17 +449,19 @@ const executeSourceControlOperation = async ({
     // onRefresh restores the personal git handler's 401 refresh-and-retry on
     // this project-bound path: without it a transiently-rejected GitLab token
     // (clock skew, near-expiry) invalidates the binding as provider_unauthorized.
-    return await callProvider(
-      getProvider(provider),
-      operation,
-      {
-        token: credential.token,
-        ...(credential.refresh ? { onRefresh: credential.refresh } : {}),
-      },
-      repo,
-      args,
-    );
+    const adapter = getProvider(provider);
+    const ctx = {
+      instance: adapter.instanceFor(binding.repo),
+      token: credential.token,
+      ...(credential.refresh ? { onRefresh: credential.refresh } : {}),
+    };
+    if (provider === 'azure-devops' && isAzureBoardsOperation(operation)) {
+      return await operateAzureBoards(ctx, binding.repo, operation, args);
+    }
+    return await callProvider(adapter, operation, ctx, repo, args);
   } catch (error) {
+    // Repository searches expect other Azure projects in the same organization.
+    if (probeBoardsProject && error.code === 'BOARDS_PROJECT_MISMATCH') throw error;
     await invalidateBindingsForError(ddbClient, binding, error).catch(() => {});
     logger.error('provider operation failed', {
       provider,
@@ -434,6 +472,61 @@ const executeSourceControlOperation = async ({
     throw error;
   }
 };
+
+const unavailableBoardsRepository = (error) =>
+  ['SOURCE_CONTROL_NOT_READY', 'BOARDS_REPOSITORY_UNAVAILABLE', 'BOARDS_PROJECT_MISMATCH'].includes(
+    error.code,
+  ) || [401, 403].includes(error.status);
+
+async function operateForProject(event, repos) {
+  if (event.provider !== 'azure-devops' || event.repo) {
+    return executeSourceControlOperation({ ...event, repos });
+  }
+  const repositories = repos.filter(({ provider }) => provider === 'azure-devops');
+
+  if (event.operation === 'list-azure-boards-projects') {
+    const projects = await mapWithConcurrency(repositories, 4, async ({ repo }) => {
+      try {
+        return await executeSourceControlOperation({
+          ...event,
+          repos,
+          repo,
+          operation: 'azure-boards-project',
+        });
+      } catch (error) {
+        if (unavailableBoardsRepository(error) || error.code === 'BOARDS_DISABLED') return null;
+        throw error;
+      }
+    });
+    return [...new Map(projects.filter(Boolean).map((project) => [project.key, project])).values()];
+  }
+
+  if (!isAzureBoardsOperation(event.operation)) {
+    return executeSourceControlOperation({ ...event, repos });
+  }
+  const [organization] = parseAzureBoardsProject(event.args?.projectKey);
+  let accessError;
+  for (const { repo } of repositories) {
+    if (parseAzureRepo(repo)[0].toLowerCase() !== organization) continue;
+    try {
+      return await executeSourceControlOperation({
+        ...event,
+        repos,
+        repo,
+        probeBoardsProject: true,
+      });
+    } catch (error) {
+      if (!unavailableBoardsRepository(error)) throw error;
+      if (error.code === 'BOARDS_ACCESS_DENIED') accessError = error;
+    }
+  }
+  throw (
+    accessError ??
+    Object.assign(new Error('No attached repository can access this Boards project'), {
+      code: 'BOARDS_PROJECT_MISMATCH',
+    })
+  );
+}
 
 const apiOperation = (path) => {
   if (path.endsWith('/source-control/branches')) return 'branches';
@@ -464,6 +557,15 @@ export const handler = async (event, context) => {
       return { ok: false, code };
     }
   }
+  // The connections of a space's methodology: made and removed for the
+  // projects service when the methodology setting is saved, and reported to
+  // the intents service before a native intent starts. They have an entry of
+  // their own (methodology-connections.js), and open no graph connection.
+  const methodology = await serveMethodologyEntry(event, context, {
+    clients: { ddb, ssm, secrets, sts },
+    logger,
+  });
+  if (methodology) return methodology;
   // Internal Lambda-only API. IAM is the authentication boundary.
   if (event?.action === 'validate-project' || event?.action === 'operate') {
     let conn;
@@ -474,7 +576,7 @@ export const handler = async (event, context) => {
       if (event.action === 'validate-project') {
         return await validateProjectBindings({ projectId: event.projectId, repos });
       }
-      const result = await executeSourceControlOperation({ ...event, repos });
+      const result = await operateForProject(event, repos);
       return { ok: true, result };
     } catch (error) {
       const code = loggableErrorCode(error, 'SOURCE_CONTROL_OPERATION_FAILED');
@@ -507,6 +609,8 @@ export const handler = async (event, context) => {
       fetchProjectRepositories(g, projectId),
     ]);
     if (!role) return response(403, { error: 'Access denied' });
+    if (event.httpMethod !== 'GET' && !spacePermissions(role).write)
+      return response(403, VIEWER_DENIED);
     const privileged = role === 'owner';
     if (path.endsWith('/source-control')) {
       if (event.httpMethod === 'GET') {
@@ -623,6 +727,9 @@ export const handler = async (event, context) => {
     if (!provider || !repo) {
       return response(400, { error: 'provider and repository query parameters are required' });
     }
+    if (parsePageParam(event.queryStringParameters?.page) === null) {
+      return response(400, { error: INVALID_PAGE_ERROR });
+    }
     let resolvedOperation = operation;
     const args = { ...event.queryStringParameters };
     if (reviewNumber) {
@@ -670,4 +777,5 @@ export {
   bindingStatusForProject,
   validateProjectBindings,
   executeSourceControlOperation,
+  operateForProject,
 };

@@ -14,6 +14,7 @@ import {
 import { issueGatewayGrant, verifyGatewayGrant } from '../../shared/gateway-grant.js';
 import { createProcessStore, isTransactionConflict } from '../../shared/v2-process-store.js';
 import { ENGINE_DATA_STORE_METHODS } from '../../shared/engine-data-ops.js';
+import { NATIVE_ENGINE } from '../../shared/native-execution.js';
 import { createRemoteProcessStore } from '../../agentcore/engine-data-client.js';
 import { scopeStageAttempt } from '../../shared/stage-attempt.js';
 import { stageInstanceId as planStageInstanceId } from '../../shared/v2-execution-plan.js';
@@ -56,6 +57,57 @@ const STAGE = {
   orchestratorRunId: 'run-1',
 };
 const OWNERSHIP = { orchestratorRunId: 'run-1', stageCallbackId: 'cb-1', stageInstanceId: 'si-1' };
+// recordNativeWorkspace is refused on a platform execution, so its calls run
+// on a native one.
+const NATIVE_META = { ...META, engine: NATIVE_ENGINE, repos: ['acme/api', 'acme/web'] };
+const NATIVE_REPOS = [
+  { repo: 'acme/api', startCommit: 'a'.repeat(40) },
+  { repo: 'acme/web', startCommit: null },
+];
+// recordNativeInstall is refused until the workspace is recorded, and names
+// the methodology the row was started with.
+const PREPARED_META = {
+  ...NATIVE_META,
+  nativeWorkspace: { repos: NATIVE_REPOS, preparedAt: '2026-10-18T11:00:00.000Z' },
+  nativeMethodology: { id: 'aidlc', settings: null },
+};
+const NATIVE_INSTALL = {
+  id: 'aidlc',
+  version: '2.11.5',
+  sources: [
+    {
+      repository: 'https://github.com/awslabs/aidlc-workflows',
+      ref: 'v2.11.5',
+      commit: 'b'.repeat(40),
+    },
+    { provider: 'github', repository: 'acme/aidlc-plugin', ref: null, commit: 'c'.repeat(64) },
+  ],
+};
+// recordNativeConversation is refused until the methodology is installed, and
+// names the CLI the row pinned.
+const INSTALLED_META = {
+  ...PREPARED_META,
+  agentCli: 'claude',
+  nativeInstall: { ...NATIVE_INSTALL, installedAt: '2026-10-18T11:30:00.000Z' },
+};
+const NATIVE_CONVERSATION = {
+  cli: 'claude',
+  sessionId: '3f6c1a52-9d1e-4b7a-8c55-0e2f4a6b7c8d',
+  usageTotals: { 'claude-opus-4-5': { tokensInput: 30, tokensCacheRead: 10 } },
+};
+const NATIVE_TURN = {
+  executionId: 'e-1',
+  conversation: NATIVE_CONVERSATION,
+  samples: [{ metrics: { tokensCacheRead: 10 }, resolvedModel: 'claude-opus-4-5', measured: true }],
+  requestId: '7b0a3f0e-4f5c-4c49-9b8a-0d6f2c1e9a10',
+  recordedAt: '2026-11-23T12:00:00.000Z',
+};
+const metaFor = (method) => {
+  if (method === 'recordNativeWorkspace') return NATIVE_META;
+  if (method === 'recordNativeInstall') return PREPARED_META;
+  if (method === 'recordNativeConversation') return INSTALLED_META;
+  return META;
+};
 
 const ddb = mockClient(DynamoDBDocumentClient);
 const items = (overrides = {}) => ({ META, 'STAGE#si-1': STAGE, ...overrides });
@@ -195,6 +247,9 @@ const CALLS = {
       recordedAt: '2026-11-23T12:00:00.000Z',
     },
   ],
+  recordNativeWorkspace: [{ executionId: 'e-1', repos: NATIVE_REPOS }],
+  recordNativeInstall: [{ executionId: 'e-1', install: NATIVE_INSTALL }],
+  recordNativeConversation: [NATIVE_TURN],
 };
 
 // The scope reads engine-data adds before running the op: META, then each
@@ -235,7 +290,10 @@ describe('engine-data transport equivalence', () => {
   it.each(ENGINE_DATA_STORE_METHODS)(
     '%s issues the same DynamoDB calls and returns the same value',
     async (method) => {
-      const rows = method === 'createExecution' ? items({ META: undefined }) : items();
+      const rows =
+        method === 'createExecution'
+          ? items({ META: undefined })
+          : items({ META: metaFor(method) });
       seed(rows);
       const local = await outcome(() => newStore()[method](...CALLS[method]));
       const localCalls = commandInputs();
@@ -294,7 +352,8 @@ describe('engine-data authorization', () => {
 
   it.each([
     'listActiveExecutions',
-    'listStaleActiveExecutions',
+    'getMaintenanceCursor',
+    'moveMaintenanceCursor',
     'listProjectExecutions',
     'deleteExecution',
     'answerHumanTask',
@@ -587,6 +646,494 @@ describe('engine-data authorization', () => {
       grantId: 'grant-1',
       mode: 'execution',
     });
+  });
+});
+
+describe('the native workspace record', () => {
+  const record = (repos = NATIVE_REPOS) => ({ executionId: 'e-1', repos });
+  const denied = async (promise, code) => {
+    await expect(promise).rejects.toMatchObject({ name: 'EngineDataAccessDenied', code });
+  };
+  beforeEach(() => seed(items({ META: NATIVE_META })));
+
+  it.each([
+    ['ids', NATIVE_META.repos],
+    ['objects with a url', [{ url: 'acme/api' }, { url: 'acme/web', provider: 'gitlab' }]],
+  ])(
+    'is written under an execution grant when META lists its repositories as %s',
+    async (_label, repos) => {
+      seed(items({ META: { ...NATIVE_META, repos } }));
+      const store = await remoteStore();
+      await expect(store.recordNativeWorkspace(record())).resolves.toMatchObject({
+        executionId: 'e-1',
+      });
+      expect(ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input)).toMatchObject([
+        {
+          Key: { pk: 'EXEC#e-1', sk: 'META' },
+          ExpressionAttributeValues: {
+            ':workspace': { repos: NATIVE_REPOS, preparedAt: '2026-10-18T12:00:00.000Z' },
+          },
+        },
+      ]);
+    },
+  );
+
+  it('is denied on a platform execution', async () => {
+    seed(items({ META: { ...META, repos: NATIVE_META.repos } }));
+    const store = await remoteStore();
+    await denied(store.recordNativeWorkspace(record()), 'scope_mismatch');
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      'names a repository the execution does not have',
+      [...NATIVE_REPOS, { repo: 'acme/other', startCommit: null }],
+    ],
+    [
+      'names another repository in place of one',
+      [NATIVE_REPOS[0], { repo: 'acme/other', startCommit: null }],
+    ],
+    ['leaves a repository out', [NATIVE_REPOS[0]]],
+  ])('is denied when it %s', async (_label, repos) => {
+    const store = await remoteStore();
+    await denied(store.recordNativeWorkspace(record(repos)), 'scope_mismatch');
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it.each([
+    ['an unknown key', { ...record(), preparedAt: '2020-01-01T00:00:00.000Z' }],
+    [
+      'an unknown key in a repository entry',
+      record([{ ...NATIVE_REPOS[0], branch: 'main' }, NATIVE_REPOS[1]]),
+    ],
+    [
+      'an abbreviated commit id',
+      record([{ repo: 'acme/api', startCommit: 'abc1234' }, NATIVE_REPOS[1]]),
+    ],
+    [
+      'an upper-case commit id',
+      record([{ repo: 'acme/api', startCommit: 'A'.repeat(40) }, NATIVE_REPOS[1]]),
+    ],
+    ['no commit id', record([{ repo: 'acme/api' }, NATIVE_REPOS[1]])],
+    ['an empty repository id', record([{ repo: '', startCommit: null }, NATIVE_REPOS[1]])],
+    ['a repository named twice', record([NATIVE_REPOS[0], NATIVE_REPOS[0]])],
+    ['no repository', record([])],
+  ])('refuses %s', async (_label, input) => {
+    const store = await remoteStore();
+    await denied(store.recordNativeWorkspace(input), 'invalid_arguments');
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      'stage',
+      {
+        mode: 'stage',
+        stageId: 'requirements-analysis',
+        stageCallbackId: 'cb-1',
+        orchestratorRunId: 'run-1',
+      },
+    ],
+    ['conflict', { mode: 'conflict', unitSlug: 'api', sectionIndex: 0 }],
+    ['discussion', { mode: 'discussion', intentId: 'e-1' }],
+  ])('is not callable with a %s grant', async (_label, scope) => {
+    const store = await remoteStore({ scope: { ...EXECUTION, ...scope } });
+    await denied(store.recordNativeWorkspace(record()), 'op_not_allowed');
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('is denied with a grant for another execution', async () => {
+    const store = await remoteStore({ scope: { ...EXECUTION, executionId: 'e-2' } });
+    await denied(store.recordNativeWorkspace(record()), 'scope_mismatch');
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('reports a second record as the store does', async () => {
+    ddb.on(UpdateCommand).rejects(
+      Object.assign(new Error('The conditional request failed'), {
+        name: 'ConditionalCheckFailedException',
+      }),
+    );
+    const store = await remoteStore();
+    await expect(store.recordNativeWorkspace(record())).rejects.toMatchObject({
+      name: 'ConditionalCheckFailedException',
+      message: 'The conditional request failed',
+    });
+  });
+});
+
+describe('the native install record', () => {
+  const record = (install = NATIVE_INSTALL) => ({ executionId: 'e-1', install });
+  const withSource = (source) => ({
+    ...NATIVE_INSTALL,
+    sources: [{ ...NATIVE_INSTALL.sources[0], ...source }],
+  });
+  const denied = async (promise, code) => {
+    await expect(promise).rejects.toMatchObject({ name: 'EngineDataAccessDenied', code });
+  };
+  beforeEach(() => seed(items({ META: PREPARED_META })));
+
+  it('reaches the store with exactly the arguments given under an execution grant', async () => {
+    const local = newStore();
+    const recordNativeInstall = vi.spyOn(local, 'recordNativeInstall');
+    const token = await grantFor(EXECUTION);
+    const store = createRemoteProcessStore({
+      invoke: wire(createStoreGateway({ verifyGrant, createStore: () => local })),
+      grant: () => token,
+    });
+    await expect(store.recordNativeInstall(record())).resolves.toMatchObject({
+      executionId: 'e-1',
+    });
+    expect(recordNativeInstall).toHaveBeenCalledExactlyOnceWith(record());
+    const writes = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].Key).toEqual({ pk: 'EXEC#e-1', sk: 'META' });
+    expect(writes[0].ExpressionAttributeValues[':install']).toEqual({
+      ...NATIVE_INSTALL,
+      installedAt: '2026-10-18T12:00:00.000Z',
+    });
+  });
+
+  it('accepts every part at the limit the store sets', async () => {
+    const install = {
+      id: 'a'.repeat(64),
+      version: 'v'.repeat(100),
+      sources: Array.from({ length: 50 }, () => ({
+        repository: 'r'.repeat(500),
+        ref: 'r'.repeat(255),
+        commit: 'c'.repeat(64),
+      })),
+    };
+    seed(items({ META: { ...PREPARED_META, nativeMethodology: { id: install.id } } }));
+    const store = await remoteStore();
+    await store.recordNativeInstall(record(install));
+    expect(
+      ddb.commandCalls(UpdateCommand)[0].args[0].input.ExpressionAttributeValues[':install'],
+    ).toMatchObject(install);
+  });
+
+  it.each([
+    ['a platform execution', { ...PREPARED_META, engine: undefined }],
+    [
+      'a native execution whose workspace is not recorded',
+      { ...PREPARED_META, nativeWorkspace: undefined },
+    ],
+    ['a row without a captured methodology', { ...PREPARED_META, nativeMethodology: undefined }],
+    ['a captured methodology of null', { ...PREPARED_META, nativeMethodology: null }],
+    ['a captured methodology that is a string', { ...PREPARED_META, nativeMethodology: 'aidlc' }],
+    [
+      'a captured methodology that is a list',
+      { ...PREPARED_META, nativeMethodology: Object.assign([], { id: 'aidlc' }) },
+    ],
+    [
+      'a captured methodology without an id',
+      { ...PREPARED_META, nativeMethodology: { settings: null } },
+    ],
+    [
+      'a captured methodology whose id is not a string',
+      { ...PREPARED_META, nativeMethodology: { id: 7, settings: null } },
+    ],
+  ])('is denied on %s', async (_label, meta) => {
+    seed(items({ META: meta }));
+    const store = await remoteStore();
+    await denied(store.recordNativeInstall(record()), 'scope_mismatch');
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it('is denied when it names another methodology than the captured one', async () => {
+    const store = await remoteStore();
+    await denied(
+      store.recordNativeInstall(record({ ...NATIVE_INSTALL, id: 'other' })),
+      'scope_mismatch',
+    );
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it.each([
+    ['an unknown key', { ...record(), installedAt: '2020-01-01T00:00:00.000Z' }],
+    [
+      'an unknown key in the install',
+      record({ ...NATIVE_INSTALL, installedAt: '2020-01-01T00:00:00.000Z' }),
+    ],
+    ['an unknown key in a source', record(withSource({ branch: 'main' }))],
+    ['no source', record({ ...NATIVE_INSTALL, sources: [] })],
+    [
+      '51 sources',
+      record({
+        ...NATIVE_INSTALL,
+        sources: Array.from({ length: 51 }, () => NATIVE_INSTALL.sources[0]),
+      }),
+    ],
+    ['an abbreviated commit id', record(withSource({ commit: 'abc1234' }))],
+    ['an upper-case commit id', record(withSource({ commit: 'B'.repeat(40) }))],
+    ['a ref with a space', record(withSource({ ref: 'release 1' }))],
+    ['a ref with a control character', record(withSource({ ref: 'main\u0000' }))],
+    ['an empty ref', record(withSource({ ref: '' }))],
+    ['a 256-character ref', record(withSource({ ref: 'r'.repeat(256) }))],
+    [
+      'no ref',
+      record({
+        ...NATIVE_INSTALL,
+        sources: [{ repository: 'acme/aidlc', commit: 'b'.repeat(40) }],
+      }),
+    ],
+    ['a provider of null', record(withSource({ provider: null }))],
+    ['an empty provider', record(withSource({ provider: '' }))],
+    ['an empty repository', record(withSource({ repository: '' }))],
+    ['a 501-character repository', record(withSource({ repository: 'r'.repeat(501) }))],
+    ['an empty version', record({ ...NATIVE_INSTALL, version: '' })],
+    ['a 101-character version', record({ ...NATIVE_INSTALL, version: '1'.repeat(101) })],
+    ['a version with a control character', record({ ...NATIVE_INSTALL, version: '2.11.5\n' })],
+    ['an id with an upper-case letter', record({ ...NATIVE_INSTALL, id: 'Aidlc' })],
+    ['a 65-character id', record({ ...NATIVE_INSTALL, id: 'a'.repeat(65) })],
+  ])('refuses %s', async (_label, input) => {
+    const store = await remoteStore();
+    await denied(store.recordNativeInstall(input), 'invalid_arguments');
+    // The shape is refused before the row is read.
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      'stage',
+      {
+        mode: 'stage',
+        stageId: 'requirements-analysis',
+        stageCallbackId: 'cb-1',
+        orchestratorRunId: 'run-1',
+      },
+    ],
+    ['conflict', { mode: 'conflict', unitSlug: 'api', sectionIndex: 0 }],
+    ['discussion', { mode: 'discussion', intentId: 'e-1' }],
+  ])('is not callable with a %s grant', async (_label, scope) => {
+    const store = await remoteStore({ scope: { ...EXECUTION, ...scope } });
+    await denied(store.recordNativeInstall(record()), 'op_not_allowed');
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('is denied with a grant for another execution', async () => {
+    const store = await remoteStore({ scope: { ...EXECUTION, executionId: 'e-2' } });
+    await denied(store.recordNativeInstall(record()), 'scope_mismatch');
+    expect(ddb.calls()).toHaveLength(0);
+  });
+});
+
+describe('the native conversation record', () => {
+  const record = (extra = {}) => ({
+    executionId: 'e-1',
+    conversation: NATIVE_CONVERSATION,
+    ...extra,
+  });
+  const withConversation = (change) =>
+    record({ conversation: { ...NATIVE_CONVERSATION, ...change } });
+  const withTotals = (usageTotals) => withConversation({ usageTotals });
+  const withSample = (sample) => ({ ...NATIVE_TURN, samples: [sample] });
+  const entries = (length, prefix, value) =>
+    Object.fromEntries(Array.from({ length }, (_unused, index) => [`${prefix}${index}`, value]));
+  const transactions = () =>
+    ddb.commandCalls(TransactWriteCommand).map((call) => call.args[0].input.TransactItems);
+  const denied = async (promise, code) => {
+    await expect(promise).rejects.toMatchObject({ name: 'EngineDataAccessDenied', code });
+  };
+  beforeEach(() => seed(items({ META: INSTALLED_META })));
+
+  it('reaches the store with exactly the arguments given under an execution grant', async () => {
+    const local = newStore();
+    const recordNativeConversation = vi.spyOn(local, 'recordNativeConversation');
+    const token = await grantFor(EXECUTION);
+    const store = createRemoteProcessStore({
+      invoke: wire(createStoreGateway({ verifyGrant, createStore: () => local })),
+      grant: () => token,
+    });
+    await expect(store.recordNativeConversation(NATIVE_TURN)).resolves.toMatchObject([
+      {
+        executionId: 'e-1',
+        stageInstanceId: null,
+        metricId: `${NATIVE_TURN.requestId}-0`,
+        resolvedModel: 'claude-opus-4-5',
+        measured: true,
+        metrics: { tokensCacheRead: 10 },
+        timestamp: NATIVE_TURN.recordedAt,
+      },
+    ]);
+    expect(recordNativeConversation).toHaveBeenCalledExactlyOnceWith(NATIVE_TURN);
+    // The samples and the record are one write.
+    expect(transactions()).toHaveLength(1);
+    const [[sample, row]] = transactions();
+    expect(sample.Put.Item.sk).toBe(`METRIC#${NATIVE_TURN.recordedAt}#${NATIVE_TURN.requestId}-0`);
+    expect(row.Update.Key).toEqual({ pk: 'EXEC#e-1', sk: 'META' });
+    expect(row.Update.ExpressionAttributeValues[':conversation']).toEqual({
+      ...NATIVE_CONVERSATION,
+      updatedAt: '2026-10-18T12:00:00.000Z',
+    });
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+    expect(ddb.commandCalls(PutCommand)).toHaveLength(0);
+  });
+
+  it('is written without samples, and then without a request id', async () => {
+    const store = await remoteStore();
+    await expect(store.recordNativeConversation(record())).resolves.toEqual([]);
+    expect(transactions()).toHaveLength(1);
+    expect(transactions()[0].map((item) => Object.keys(item)[0])).toEqual(['Update']);
+  });
+
+  it('accepts every part at the limit the store sets', async () => {
+    const name = (prefix, index) => `${prefix.repeat(197)}${String(index).padStart(3, '0')}`;
+    const conversation = {
+      cli: `c${'-'.repeat(31)}`,
+      sessionId: 's'.repeat(128),
+      usageTotals: Object.fromEntries(
+        Array.from({ length: 50 }, (_unused, model) => [
+          name('m', model),
+          Object.fromEntries(
+            Array.from({ length: 20 }, (_unused2, metric) => [name('t', metric), metric]),
+          ),
+        ]),
+      ),
+    };
+    seed(items({ META: { ...INSTALLED_META, agentCli: conversation.cli } }));
+    const store = await remoteStore();
+    const rows = await store.recordNativeConversation({
+      ...NATIVE_TURN,
+      conversation,
+      samples: Array.from({ length: 20 }, () => NATIVE_TURN.samples[0]),
+      requestId: 'r'.repeat(36),
+    });
+    expect(rows).toHaveLength(20);
+    expect(
+      transactions()[0].at(-1).Update.ExpressionAttributeValues[':conversation'],
+    ).toMatchObject(conversation);
+  });
+
+  it.each([
+    ['a platform execution', { ...INSTALLED_META, engine: undefined }],
+    [
+      'a native execution whose methodology is not installed',
+      { ...INSTALLED_META, nativeInstall: undefined },
+    ],
+    ['a row that pinned no CLI', { ...INSTALLED_META, agentCli: undefined }],
+    ['a row whose pinned CLI is null', { ...INSTALLED_META, agentCli: null }],
+    ['a row that pinned another CLI', { ...INSTALLED_META, agentCli: 'codex' }],
+  ])('is denied on %s', async (_label, meta) => {
+    seed(items({ META: meta }));
+    const store = await remoteStore();
+    await denied(store.recordNativeConversation(NATIVE_TURN), 'scope_mismatch');
+    expect(transactions()).toHaveLength(0);
+  });
+
+  it('is denied when it names another CLI than the one the execution pinned', async () => {
+    const store = await remoteStore();
+    await denied(
+      store.recordNativeConversation(withConversation({ cli: 'codex' })),
+      'scope_mismatch',
+    );
+    expect(transactions()).toHaveLength(0);
+  });
+
+  it.each([
+    ['an unknown key', record({ updatedAt: '2020-01-01T00:00:00.000Z' })],
+    ['a stage', { ...NATIVE_TURN, stageInstanceId: 'si-1' }],
+    ['attempt ownership', { ...NATIVE_TURN, ownership: OWNERSHIP }],
+    [
+      'an unknown key in the conversation',
+      withConversation({ updatedAt: '2020-01-01T00:00:00.000Z' }),
+    ],
+    ['no conversation', { executionId: 'e-1' }],
+    ['no CLI', withConversation({ cli: undefined })],
+    ['no session id', withConversation({ sessionId: undefined })],
+    ['no usage totals', withTotals(undefined)],
+    ['a CLI with an upper-case letter', withConversation({ cli: 'Claude' })],
+    ['a CLI that starts with a digit', withConversation({ cli: '1claude' })],
+    ['a 33-character CLI', withConversation({ cli: 'c'.repeat(33) })],
+    ['an empty session id', withConversation({ sessionId: '' })],
+    ['a session id with a path', withConversation({ sessionId: '../session' })],
+    ['a session id that starts with "-"', withConversation({ sessionId: '-resume' })],
+    ['a session id that ends with a line break', withConversation({ sessionId: 'session\n' })],
+    ['a 129-character session id', withConversation({ sessionId: 's'.repeat(129) })],
+    ['usage totals that are a list', withTotals([{ tokensInput: 1 }])],
+    ['usage totals of null', withTotals(null)],
+    ['51 models', withTotals(entries(51, 'm', {}))],
+    ['an empty model name', withTotals({ '': { tokensInput: 1 } })],
+    ['a 201-character model name', withTotals({ ['m'.repeat(201)]: { tokensInput: 1 } })],
+    ['the totals of a model as a list', withTotals({ m: [1] })],
+    ['the totals of a model as a number', withTotals({ m: 1 })],
+    ['a negative number', withTotals({ m: { tokensInput: -1 } })],
+    // JSON carries a number that is not finite as null.
+    ['a number that is not finite', withTotals({ m: { tokensInput: Infinity } })],
+    ['a number given as text', withTotals({ m: { tokensInput: '1' } })],
+    ['21 metrics for a model', withTotals({ m: entries(21, 'metric', 1) })],
+    ['an empty metric name', withTotals({ m: { '': 1 } })],
+    ['a 201-character metric name', withTotals({ m: { ['t'.repeat(201)]: 1 } })],
+    [
+      '21 samples',
+      { ...NATIVE_TURN, samples: Array.from({ length: 21 }, () => NATIVE_TURN.samples[0]) },
+    ],
+    ['samples that are not a list', { ...NATIVE_TURN, samples: NATIVE_TURN.samples[0] }],
+    ['a sample without metrics', withSample({ resolvedModel: 'm' })],
+    ['a sample with a negative metric', withSample({ metrics: { tokensInput: -1 } })],
+    ['an empty request id', { ...NATIVE_TURN, requestId: '' }],
+    ['a 37-character request id', { ...NATIVE_TURN, requestId: 'r'.repeat(37) }],
+    ['a time that is not an ISO timestamp', { ...NATIVE_TURN, recordedAt: 'yesterday' }],
+  ])('refuses %s', async (_label, input) => {
+    const store = await remoteStore();
+    await denied(store.recordNativeConversation(input), 'invalid_arguments');
+    // The shape is refused before the row is read.
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('answers samples without a request id as the store does, and writes nothing', async () => {
+    const store = await remoteStore();
+    await expect(
+      store.recordNativeConversation({ ...NATIVE_TURN, requestId: undefined }),
+    ).rejects.toThrow('requestId must be a non-empty string when there are samples');
+    expect(transactions()).toHaveLength(0);
+  });
+
+  it.each([
+    [
+      'stage',
+      {
+        mode: 'stage',
+        stageId: 'requirements-analysis',
+        stageCallbackId: 'cb-1',
+        orchestratorRunId: 'run-1',
+      },
+    ],
+    ['conflict', { mode: 'conflict', unitSlug: 'api', sectionIndex: 0 }],
+    ['discussion', { mode: 'discussion', intentId: 'e-1' }],
+  ])('is not callable with a %s grant', async (_label, scope) => {
+    const store = await remoteStore({ scope: { ...EXECUTION, ...scope } });
+    await denied(store.recordNativeConversation(NATIVE_TURN), 'op_not_allowed');
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('is denied with a grant for another execution', async () => {
+    const store = await remoteStore({ scope: { ...EXECUTION, executionId: 'e-2' } });
+    await denied(store.recordNativeConversation(NATIVE_TURN), 'scope_mismatch');
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  const cancelled = (...codes) =>
+    Object.assign(new Error('Transaction cancelled'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: codes.map((Code) => ({ Code })),
+    });
+
+  it('reports a row the store refuses by the name a caller checks', async () => {
+    ddb.on(TransactWriteCommand).rejects(cancelled('None', 'ConditionalCheckFailed'));
+    const store = await remoteStore();
+    await expect(store.recordNativeConversation(NATIVE_TURN)).rejects.toMatchObject({
+      name: 'ConditionalCheckFailedException',
+    });
+  });
+
+  it('returns the rows of a repeated write that already landed', async () => {
+    ddb.on(TransactWriteCommand).rejects(cancelled('ConditionalCheckFailed', 'None'));
+    const store = await remoteStore();
+    await expect(store.recordNativeConversation(NATIVE_TURN)).resolves.toMatchObject([
+      { metricId: `${NATIVE_TURN.requestId}-0` },
+    ]);
   });
 });
 
@@ -1045,7 +1592,7 @@ describe('runtime_mcp_credentials = gateway_only', () => {
     '%s never returns the stored credentials to an execution grant',
     async (method) => {
       if (method === 'createExecution') seed(items({ META: undefined }));
-      else seedStoredCredentials(META);
+      else seedStoredCredentials(metaFor(method));
       const response = await call(EXECUTION, method, CALLS[method]);
       expect(response.error?.name, method).not.toBe('EngineDataAccessDenied');
       expect(JSON.stringify(response)).not.toContain(SENTINEL);

@@ -20,7 +20,6 @@ locals {
   # holds no Neptune, DynamoDB, S3, SSM or websocket access of its own, and
   # reaches source-control only through the `runtime` alias.
   runtime_direct_data_access = !(var.enable_engine_data && var.enforce_runtime_grants)
-  engine_data_dir            = "${path.module}/../../../../lambda/engine-data"
   artifacts_objects          = "${var.artifacts_bucket_arn}/"
 
   # The S3 IAM grammar is looser than the handlers' key grammar; both apply.
@@ -137,20 +136,29 @@ resource "aws_iam_role_policy" "engine_data" {
         Resource = local.engine_data_catalog_objects
       },
       {
-        Sid      = "IntentAttachments"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:GetObjectVersion"]
-        Resource = "${local.artifacts_objects}intent-attachments/committed/*"
+        Sid    = "IntentAttachments"
+        Effect = "Allow"
+        Action = ["s3:GetObject", "s3:GetObjectVersion"]
+        Resource = [
+          "${local.artifacts_objects}intent-attachments/committed/*",
+          "${local.artifacts_objects}discussion-attachments/committed/*",
+        ]
       },
     ], local.engine_data_optional_statements)
   })
+}
+
+module "engine_data_package" {
+  count      = local.engine_data_enabled ? 1 : 0
+  source     = "../../lambda-package"
+  source_dir = "lambda/engine-data"
 }
 
 module "engine_data_lambda" {
   count = local.engine_data_enabled ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-engine-data-${var.environment}"
   description   = "Grant-verified process-state access for the AgentCore engine"
@@ -159,16 +167,8 @@ module "engine_data_lambda" {
   timeout       = 120
   memory_size   = 512
 
-  source_path = [
-    {
-      path = local.engine_data_dir
-      commands = [
-        "cd ../.. && npm run build -w engine-data",
-        ":zip lambda/engine-data/.build",
-      ]
-    }
-  ]
-  hash_extra = local.mcp_shared_sources_hash
+  create_package         = false
+  local_existing_package = module.engine_data_package[0].filename
 
   create_role = false
   lambda_role = aws_iam_role.engine_data[0].arn
@@ -176,12 +176,14 @@ module "engine_data_lambda" {
   # Neptune is VPC-only. The tools Lambda's security group already allows the
   # same egress (Neptune port inside the VPC, HTTPS for AWS APIs), and the
   # Gateway is a precondition of engine-data, so it is reused.
-  vpc_subnet_ids         = aws_subnet.agentcore[*].id
+  vpc_subnet_ids         = local.runtime_subnet_ids
   vpc_security_group_ids = [aws_security_group.mcp_tools[0].id]
 
   # runtime_mcp_credentials = gateway_only: responses carrying execution META
   # omit its stored direct MCP configuration (lambda/shared/runtime-mcp-policy.js).
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level

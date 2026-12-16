@@ -16,7 +16,16 @@ Standard does not build an image of its own: it uses the core AgentCore image.
 Its **Image check** shows that image's ECR scan, read when the environments
 service starts, on the published revision and on a core update that is waiting
 to be published. Basic scanning scans the image once, on push; with ECR enhanced
-scanning, later rescans show up as well.
+scanning, later rescans show up as well, with the counts of up to five pages of
+the scan result. A larger result, or one whose later pages are not read within
+about ten seconds, is shown as partial counts; if the first page is not read in
+that time, the check shows no scan.
+
+A deployment update that rebuilds the core image, including an
+[OS package refresh](../getting-started/setup.md#refresh-os-packages), stages a
+core update for Standard; new intents use it only after it is published.
+Environments built from an earlier core image keep its OS packages until a new
+revision is built and published.
 
 Java, Go, Rust, Maven, and Gradle are shipped as tool definitions, not as
 predefined JVM, Go, Rust, or Polyglot environments. Administrators can add other
@@ -32,7 +41,7 @@ Choose the path that matches your task:
 | Create a Java, Go, Rust, Maven, or Gradle runtime | [Publish the required shipped tool versions](#publish-and-recommend-tools), [create an environment](#create-an-environment), then [publish it](#publish-an-environment). |
 | Add another SDK or CLI                            | [Add and verify a tool](#add-a-new-tool), publish its exact version, then include it in an environment.                                                                  |
 | Upgrade a tool without changing existing runs     | [Add the new tool version](#add-or-update-a-tool-version), create and publish a new environment revision, then create new intents.                                       |
-| Make an environment available to a space          | [Assign the published environment](#select-an-environment-for-a-space) before creating the intent.                                                                       |
+| Make an environment available to a space          | [Assign the published environment](#select-an-environment-for-a-space) before configuring the intent's AI-DLC step.                                                      |
 | Diagnose a failed or blocked build                | Review [tool failures and security findings](#review-failures-and-security-findings) or [environment build evidence](#what-an-environment-build-verifies).               |
 
 The normal flow is:
@@ -43,12 +52,12 @@ flowchart LR
     S["Standard<br/>Node.js + Python"] --> E
     E --> P["Publish the environment"]
     P --> A["Assign it to a space"]
-    A --> I["Create an intent<br/>runtime snapshot is pinned"]
+    A --> I["Configure an intent<br/>runtime snapshot is pinned"]
 ```
 
-Publishing a newer tool or environment revision never changes an existing
-intent. New intents snapshot the currently published revision of the
-space-assigned environment.
+Publishing a newer tool or environment revision never changes a configured
+intent. The AI-DLC step captures the currently published revision of the
+space-assigned environment when configuring a business draft for the first time.
 
 ## Detailed guide
 
@@ -66,15 +75,15 @@ change it.
 
 ### The object model
 
-| Object                   | Meaning                                                                                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Standard**             | The protected AgentCore base, Node.js, Python, runtime files, user, entrypoint, port, and health behavior.                                       |
-| **Tool family**          | A stable capability such as `java`, `go`, `rust`, `maven`, `gradle`, or `dotnet-sdk`.                                                            |
-| **Tool version**         | An immutable, verified tool artifact for one exact version and one architecture (arm64 or x86_64).                                               |
-| **Environment**          | A named toolchain based on one published environment.                                                                                            |
-| **Environment revision** | An immutable image recipe and runtime created from exact tool-version and base-revision snapshots.                                               |
-| **Space assignment**     | The environment whose current published revision will be used by new intents.                                                                    |
-| **Intent snapshot**      | The exact environment revision, image digest, runtime target, compatibility version, and verification result captured when an intent is created. |
+| Object                   | Meaning                                                                                                                                                |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Standard**             | The protected AgentCore base, Node.js, Python, runtime files, user, entrypoint, port, and health behavior.                                             |
+| **Tool family**          | A stable capability such as `java`, `go`, `rust`, `maven`, `gradle`, or `dotnet-sdk`.                                                                  |
+| **Tool version**         | An immutable, verified tool artifact for one exact version and one architecture (arm64 or x86_64).                                                     |
+| **Environment**          | A named toolchain based on one published environment.                                                                                                  |
+| **Environment revision** | An immutable image recipe and runtime created from exact tool-version and base-revision snapshots.                                                     |
+| **Space assignment**     | The environment whose current published revision will be used by new intents.                                                                          |
+| **Intent snapshot**      | The exact environment revision, image digest, runtime target, compatibility version, and verification result captured at initial AI-DLC configuration. |
 
 The important invariants are:
 
@@ -96,8 +105,8 @@ definitions:
 | Java JDK       | `21.0.8`        | None             |
 | Go SDK         | `1.27.4`        | None             |
 | Rust Toolchain | `1.100.0`       | None             |
-| Apache Maven   | `3.9.11`        | Recommended Java |
-| Gradle         | `9.0.0`         | Recommended Java |
+| Apache Maven   | `3.9.16`        | Recommended Java |
+| Gradle         | `9.9.3`         | Recommended Java |
 
 The scheduled bootstrap queues independent initial versions for import. Maven
 and Gradle remain drafts until Java has a published recommended version because
@@ -130,7 +139,7 @@ URL, and **Open ECR** is available after the image exists.
 | `QUEUED`          | CodeBuild has been requested.                                                                | Wait or open **CodeBuild logs**                    |
 | `BUILDING`        | Source import, installation, normalization, and functional checks are running.               | Open **CodeBuild logs**                            |
 | `SCANNING`        | The immutable OCI artifact exists and ECR scan results are being evaluated.                  | Wait or open **ECR**                               |
-| `SECURITY_REVIEW` | Critical or High findings, or a scan limitation, require an explicit administrator decision. | Review the findings or scan limitation             |
+| `SECURITY_REVIEW` | Critical or High findings, or a scan limitation, require an explicit administrator decision. | Review the findings or the scan limitation         |
 | `READY`           | Source, artifact, scan decision, and verification evidence are complete.                     | **Publish**                                        |
 | `PUBLISHED`       | The immutable version can be selected by environments.                                       | **Make recommended** when it should be the default |
 | `FAILED`          | Import, installation, scan processing, or verification failed.                               | Inspect the error, edit, or retry                  |
@@ -309,7 +318,11 @@ a published recommended version of that architecture
 (`TOOL_RECOMMENDED_DEPENDENCY_MISSING`), and a dependency of the other
 architecture is rejected (`TOOL_ARCHITECTURE_MISMATCH`). The platform rejects missing families, self-dependencies,
 dependency cycles, executable collisions, package-version conflicts, and
-environment-variable conflicts.
+environment-variable conflicts. Versions that use the Maven or Gradle
+verification preset must depend on the `java` family. A version without it is
+rejected when it is created, edited, built, or retried: edit a draft or failed
+version to add the dependency, or add a new version. Add other JDK
+distributions as versions of that family rather than as a separate family.
 
 #### Custom verification
 
@@ -421,9 +434,26 @@ The administrator can:
 - Choose **Review package findings** when Critical or High package findings
   were detected, then explicitly continue to record the decision and move the
   version to `READY`.
-- Choose **Continue without scan** when ECR cannot inspect the artifact format.
-  The dialog explains that this is a scanner limitation, not a detected
-  vulnerability.
+- Choose **Continue without scan** when ECR cannot scan the artifact. The
+  status shows the reason ECR gave, and the dialog explains that no package
+  finding was checked.
+- Choose **Rebuild** when the scan is unavailable. **Scan unavailable** means
+  ECR could not scan the image, for example a `FROM scratch` artifact with
+  basic scanning. **Scan expired** means ECR no longer scans the image because
+  its scan eligibility expired. Rebuild builds and scans a new image of the
+  same version.
+
+While a version shows **Scan unavailable**, the status function reads its ECR
+scan again periodically. After enhanced scanning is turned on, a scan ECR can
+run goes through the same gate as a new build: Critical or High findings, or a
+result too large to read completely, wait for review, and anything else makes
+the version `READY`. A decision an
+administrator takes in the meantime is kept. A decision covers the image and
+scan shown when its dialog opened: if a recheck or a rebuild replaces them
+before the administrator confirms, the platform refuses the decision, shows the
+new scan, and asks for a new decision. If the image was deleted from the
+repository, the version moves to **Needs attention** (`tool_image_not_found`)
+and offers **Retry**, which rebuilds the image.
 
 Acceptance does not publish the version. The findings and acceptance record
 remain visible after publication and in every environment revision that
@@ -437,6 +467,14 @@ Publishing and recommending are separate decisions:
 | -------------------- | ------------------------------------------------------------------------------------- |
 | **Publish**          | Makes one exact immutable version available for explicit environment selection.       |
 | **Make recommended** | Makes one published version the default for new selections and dependency resolution. |
+
+**Publish** asks for confirmation and shows what the stored scan found, when it
+was checked, and whether an administrator accepted it. The scan is not checked
+again at that point and a published version cannot be unpublished, so to
+decide on a current scan, choose **Rebuild and re-check** first. The version is
+built and scanned again and its acceptance is discarded: Critical or High
+findings, a scan that could only be partly read, or an image ECR cannot scan
+send it back to review, and anything else returns it to `READY`.
 
 Multiple versions of the same tool can remain published. Each architecture has
 its own recommendation: one arm64 version and one x86_64 version per tool
@@ -489,6 +527,29 @@ become the default. Both distributions remain selectable.
 
 To correct an unpublished version, use **Edit** while its status is `DRAFT` or
 `FAILED`. Published versions cannot be edited; create another version instead.
+
+### Clone a version as a new tool family
+
+A family has one recommended version per architecture, and recommending a
+version flags every environment using the family to move to it. To keep two
+major lines up to date side by side, for example the current and previous Java
+major, give each line its own family.
+
+1. Select a version in the tool family to copy.
+2. Choose **Clone as new tool**. The **New tool family** form opens with the
+   version's family details, download URL, installer, executables,
+   dependencies, apt packages, environment variables, and verification. The
+   name is set to `<name> copy`, and the family ID, exact version, expected
+   version output, and publisher checksum and evidence URL are cleared.
+3. Enter the new name, ID (optional), exact version, and download URL, and
+   review the copied definition.
+4. Choose **Create and start build**, then review, publish, and recommend the
+   version as usual.
+
+The original family is unchanged. A cloned family has its own tool ID, so it
+does not satisfy another tool's dependency on the original family, such as
+Maven's on Java, and one environment cannot select two families that provide
+the same executable.
 
 ### x86_64 tool versions
 
@@ -646,11 +707,11 @@ only offers microVMs, and the API rejects Instances drafts with
 
 Turning the flag **off again** after Instances environments have been used
 does not destroy anything that live runtimes depend on: the capacity-provider
-operator role is created unconditionally (capacity providers are retained and
-keep referencing it), and existing capacity providers, runtimes, and published
-revisions are left in place. New Instances drafts are refused, and no new
-image build of an existing Instances environment is admitted until the flag is
-re-enabled (see below).
+operator role, the instance role and profile, and the operator role's
+PassRole and KMS permissions are kept (capacity providers are retained and
+keep referencing them), and existing capacity providers, runtimes, and
+published revisions are left in place. New Instances drafts are refused, and no new image build of an existing
+Instances environment is admitted until the flag is re-enabled (see below).
 Workspace cleanup is not gated by the flag: the poller keeps its
 `DeleteCapacityProviderSession` permission, so queued releases still complete
 and intents on retained Instances runtimes can still be deleted.
@@ -661,6 +722,41 @@ be selected.
 Changing an allowlist or `instances_workspace_gib`
 produces a new capacity provider on the next runtime creation; runtimes
 created earlier keep the provider they were built with.
+
+**Instance role and volume encryption.** Capacity providers launch
+instances with an instance role and profile the deployment creates,
+`<project>-instances-instance-<env>`, under `iam_role_path` and with
+`iam_permissions_boundary_arn`, so accounts that only allow roles under a set
+path don't need AgentCore's default
+`AmazonBedrockAgentCoreCapacityProviderDefaultInstanceRole`. The role carries
+the AWS managed `BedrockAgentCoreRuntimeInstancesInstanceRolePolicy`, as the
+default role does.
+
+Workspace and root volumes are encrypted with `kms_key_arn` when it is set.
+Otherwise they follow the account's EBS encryption settings: with encryption by default
+on, EBS uses the account's default key. When that default key is customer
+managed, the deployment resolves it and grants the capacity provider operator
+role, which creates the volumes, use of it through EC2. The key's policy must
+let IAM policies in the account grant its use (the default key policy does). A
+default key in another account needs a key policy that authorizes both the
+operator role and the deployment principal.
+The deployment principal needs `ec2:GetEbsDefaultKmsKeyId` on every plan, and
+`kms:DescribeKey` on the default key when `kms_key_arn` is empty and the
+default is not `alias/aws/ebs`. It also needs the instance profile actions (`iam:CreateInstanceProfile`,
+`iam:GetInstanceProfile`, `iam:AddRoleToInstanceProfile`,
+`iam:TagInstanceProfile` and their removal counterparts) under `iam_role_path`. The lookup runs, and the role and profile
+are created, even when `enable_instances_compute` is `false`.
+
+Like any other change to the capacity provider configuration, the instance
+profile and the key produce new capacity providers on the next runtime
+creation; runtimes created earlier keep theirs. On an existing deployment with
+Instances enabled, the first update after this change does the same, and a
+deployment that already sets `kms_key_arn` starts encrypting new root and
+workspace volumes with it. Changing `kms_key_arn` or the
+account's default EBS key removes the operator role's access to the old key,
+while existing volumes keep the old key: grant the operator role access to it
+outside this deployment until no runtime uses it, or those runtimes cannot
+attach their volumes.
 
 **Build admission.** Every new image build of an existing environment —
 **Build**, **Retry**, **Rebuild** and the bulk rebuild — is checked against
@@ -725,15 +821,19 @@ compute ends, the workspace is retained and re-attached by the next invocation
 of the same session id) from **releasing** it (the workspace is deleted). The
 volume retention policy is explicit and bound to the intent's lifetime:
 
-| Event                                                      | Operation    | Workspace volume                                     |
-| ---------------------------------------------------------- | ------------ | ---------------------------------------------------- |
-| A stage is parked / a unit lane finishes                   | stop         | retained — resume re-attaches it                     |
-| A run ends (`SUCCEEDED` / `CANCELLED`)                     | stop         | retained — rewind relaunches into the same workspace |
-| Rewind / relaunch                                          | stop         | retained — re-attached by session id                 |
-| Compose, discussion assist, Quorum edit                    | stop at most | retained with the intent — the ids are reused        |
-| The intent is permanently deleted                          | **release**  | deleted with the intent                              |
-| Environment runtime validation ends                        | **release**  | deleted (disposable session)                         |
-| A space probe ends (capabilities, MCP or connection check) | **release**  | deleted right after the probe                        |
+| Event                                                                                  | Operation                                                                       | Workspace volume                                     |
+| -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| A stage is parked / a unit lane finishes                                               | stop                                                                            | retained — resume re-attaches it                     |
+| A run ends `SUCCEEDED`                                                                 | none — the idle timeout ends the session                                        | retained — rewind relaunches into the same workspace |
+| A run ends `FAILED`                                                                    | none — the idle timeout ends the session (stop when the init-ws callback fails) | retained — rewind relaunches into the same workspace |
+| A run is `CANCELLED`                                                                   | stop                                                                            | retained — rewind relaunches into the same workspace |
+| Rewind, relaunch, repair or recompose                                                  | stop                                                                            | retained — re-attached by session id                 |
+| Compose, discussion assist                                                             | none — the idle timeout ends the session                                        | retained with the intent — the ids are reused        |
+| A Quorum edit's apply step returns a result (applied or failed)                        | stop                                                                            | retained with the intent — the ids are reused        |
+| A Quorum edit is rejected, its decision times out, or it fails before the apply result | none — the idle timeout ends the session                                        | retained with the intent — the ids are reused        |
+| The intent is permanently deleted                                                      | **release**                                                                     | deleted with the intent                              |
+| Environment runtime validation ends                                                    | **release**                                                                     | deleted (disposable session)                         |
+| A space probe ends (capabilities, MCP or connection check)                             | stop (microVM) or **release** (Instances)                                       | stopped or deleted right after the probe             |
 
 A workspace is part of the intent's state for as long as the intent exists:
 a finished run can be rewound and a parked stage resumed, and both rely on
@@ -755,7 +855,8 @@ the record stays and the poller deletes the session after the deferral. If
 the record cannot be written, the probe does not run. The fallback
 authentication qualification never opens a session on Instances: it uses the
 authentication support the revision's validation recorded, and asks to
-republish the environment if none was recorded. A release that
+republish the environment if none was recorded. On microVM it opens a fresh
+session and stops it once the probe answers. A release that
 fails for any reason other than the session already being gone is queued as
 durable cleanup work (`SESSION_CLEANUP#` records on the environment registry
 table) and retried by the environments status poller until the volume is gone
@@ -899,12 +1000,16 @@ changes space assignments.
 Compatibility warnings compare detected repository stacks with the tools in
 the selected environment. They are advisory; assignment is still allowed.
 
-New spaces are assigned the [default environment](#set-the-default-environment-for-new-spaces),
-which is Standard unless a platform administrator has chosen another.
+In the **Details** step of [space creation](projects.md#creating-a-space), choose
+a published environment under **Workflow settings**, or keep the environment marked **(default)**.
+The [default environment](#set-the-default-environment-for-new-spaces) is Standard
+unless a platform administrator has chosen another. An explicit choice must pass
+the published-runtime compatibility check when the space is created; if it no
+longer does, creation stops so you can select another environment.
 
 The assignment stores the environment ID, not a mutable container reference.
-When an intent is created, the platform resolves that environment's current
-published revision and snapshots:
+When a business draft is first configured in the AI-DLC step, the platform
+resolves that environment's current published revision and snapshots:
 
 - Environment ID and name.
 - Revision ID.
@@ -915,16 +1020,19 @@ published revision and snapshots:
 - Verification result.
 - Resolved tool versions.
 
-Changing the space assignment affects only intents created afterward.
+API requests that create an already configured draft capture the same snapshot
+at creation. Merely saving a business draft does not capture an environment yet.
+
+Changing the space assignment affects only intents configured afterward.
 Running, waiting, rewound, cancelled, and resumed intents continue to target
 their original snapshotted runtime and endpoint.
 
-Choose the environment before creating the intent that should use it.
+Choose the environment before configuring the intent that should use it.
 
 ### Set the default environment for new spaces
 
-New spaces use Standard unless a platform administrator chooses
-another default:
+Spaces created with the environment marked **(default)** use Standard unless a platform
+administrator chooses another default:
 
 1. Open **Admin -> Environments -> Environments**.
 2. Select a published environment and choose **Set as default**. A star marks
@@ -941,17 +1049,20 @@ The default is read when a space is created and stored as that space's
 assignment, so:
 
 - Existing spaces keep their environment when the default changes.
-- Space owners can still assign another environment afterwards.
+- Space creators can choose another environment during creation, and space
+  owners can change the assignment afterwards.
 - If the default stops passing the check later, for example after a platform
   upgrade raises the runtime compatibility version, new spaces use Standard and
-  the projects Lambda logs a warning. Space creation is never blocked.
+  the projects Lambda logs a warning. Creation with the default environment is never
+  blocked by an unavailable default.
 
 The default environment cannot be retired: retiring it returns
 `DEFAULT_ENVIRONMENT`. Choose another default first.
 
-Platform administrators can also read and change the setting with `GET` and
-`PUT /environments/settings/default`, using a body of
-`{ "environmentId": "<id>" }`.
+Signed-in users can read the default environment ID with
+`GET /environments/settings/default`. Platform administrators can also read its
+audit details and change the setting with `PUT /environments/settings/default`,
+using a body of `{ "environmentId": "<id>" }`.
 
 ### Audit an intent's environment
 

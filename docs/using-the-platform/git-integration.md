@@ -2,18 +2,22 @@
 
 AIDLC Collaborative integrates with external systems on two independent axes:
 
-- **Code host** — GitHub, GitLab, Bitbucket or AWS CodeCommit. The repository is cloned into the agent workspace and all code changes flow back as a pull request (GitHub / Bitbucket / CodeCommit) or merge request (GitLab).
-- **Issue trackers** — GitHub Issues, GitLab Issues, and Jira Cloud. An intent can be started from any tracker issue; the issue's title, body, and comments become the intent's brief for the agent.
+- **Code host** — GitHub, GitLab, Bitbucket, Azure Repos or AWS CodeCommit. The repository is cloned into the agent workspace and all code changes flow back as a pull request (GitHub / Bitbucket / Azure Repos / CodeCommit) or merge request (GitLab).
+- **Issue trackers** — GitHub Issues, GitLab Issues, Azure Boards, and Jira Cloud. The title, body, and comments of an imported issue or work item become the intent's brief for the agent.
 
 A space can attach one or more repositories and zero or more trackers. Repository authorization is configured explicitly per space in **Space Settings**.
 
-GitHub and GitLab each span both axes: a single connection serves as the code host **and** backs that provider's issue tracker (GitHub Issues / GitLab Issues), so you authenticate once per provider. Bitbucket and CodeCommit are code hosts only. Jira Cloud is a tracker only.
+GitHub and GitLab each use one connection for code hosting and issue tracking. Azure Boards uses the delegated Azure Repos connection from a repository attached to the space. Bitbucket and AWS CodeCommit provide repository hosting. Jira Cloud provides issue tracking.
 
 ## Operator setup (one time per deployment)
 
 Before users can connect their accounts, an administrator registers OAuth apps with each provider and pastes the credentials into the platform. See [Setup → Configure provider OAuth apps](../getting-started/setup.md#configure-provider-oauth-apps) for the full walkthrough. Admin pages require the Cognito `platform-admin` group.
 
-The status of each provider is visible in **Admin → Trackers**. Until a provider shows **Configured**, the corresponding **Connect** button in Space Settings stays disabled with a hint pointing back to the admin panel.
+Git provider configuration is visible in **Platform Admin → Source Control**; Jira configuration is in **Platform Admin → Trackers**. Until a provider shows **Configured**, the corresponding **Connect** button in Space Settings stays disabled with a hint pointing back to the admin panel.
+
+New space creation shows only configured Git providers and authentication methods. Jira is offered only when its platform OAuth app is configured. If the selected Git provider has no available issue tracker and Jira is not configured, the wizard goes directly from **Git Repositories** to **Details** as step 3.
+
+A saved personal OAuth connection does not replace the platform OAuth app configuration. If its credentials are missing or incomplete, connection status reports the provider as unconfigured and space creation blocks the OAuth path. Existing personal connection records are preserved. Ordinary personal Git requests use the stored access token without reading the platform app secret; they need that secret only when refreshing an expired token. Bitbucket reports `OAUTH_NOT_CONFIGURED` if a refresh needs missing app credentials. Restore the platform app credentials first, then reauthorize the personal connection if necessary. Removing the app credentials does not revoke existing access tokens; revoke them at the Git provider to stop their use. GitHub App access is configured independently and remains available when GitHub OAuth is not configured.
 
 ### Static egress IPs
 
@@ -23,13 +27,106 @@ Deployments that require provider IP allow-listing can set it to `"public-egress
 
 Set it to `"all"` to place every Lambda function in the private subnets. This includes the `"public-egress"` functions, so all outbound Lambda traffic uses the NAT gateways. Use this only when your network policy requires it: every Lambda then depends on NAT availability, and VPC attachment can increase cold-start latency.
 
-Development environments have one address; production environments have two, and both must be allow-listed to avoid intermittent provider failures. These addresses are printed after applying the Terraform configuration.
+Development environments have one address; production environments have two, and both must be allow-listed to avoid intermittent provider failures. The deployment summary prints these addresses on its `NAT egress IPs` line, and so does `install.sh status` for a managed installation; `terraform output nat_egress_public_ips` lists them too.
+
+### Register a GitHub Enterprise Server instance
+
+GitHub Enterprise Server (GHES) uses the GitHub provider and supports **personal OAuth**, **GitHub Apps**, or both. Each host has its own credentials. GitHub.com keeps its existing OAuth connections and App configuration; registering a private host does not change them.
+
+Register credentials through the deployment `.tfvars`. The two maps are independent and default to `{}`. Use one secret per host and authentication method, in the **Collab deployment account and Region**. Terraform references existing secret ARNs; credential values stay in Secrets Manager.
+
+#### OAuth setup
+
+1. Register an **OAuth app on the GHES instance**, with homepage `https://<your-collab-domain>` and authorization callback URL `https://<your-collab-domain>/github/callback`. See GitHub's [OAuth authorization documentation](https://docs.github.com/en/enterprise-server@3.19/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps).
+2. Store the application's credentials as a Secrets Manager JSON secret:
+
+   ```json
+   {
+     "client_id": "<OAuth app client ID>",
+     "client_secret": "<OAuth app client secret>"
+   }
+   ```
+
+3. Add its ARN to `.tfvars`:
+
+   ```hcl
+   github_instance_secrets = {
+     "github.example.com" = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:collab/ghes-oauth-AbCdEf"
+   }
+   ```
+
+The connection requests `repo`, `workflow`, `read:user`, and `user:email`. The last scope lets the engine use the account's verified primary email when its profile has no public email, rather than constructing a GitHub.com noreply address. See GitHub's [OAuth scopes](https://docs.github.com/en/enterprise-server@3.19/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps) and [email API](https://docs.github.com/en/enterprise-server@3.19/rest/users/emails).
+
+Before connecting, set a verified primary email in the GHES account's **Settings → Emails**. The Connect control links to that host's email settings. Collab reads the account after OAuth authorization and requires an email for commit attribution; it cannot check the account's email before authorization.
+
+#### GitHub App setup
+
+1. On the GHES instance, open your account or organization's **Settings → Developer settings → GitHub Apps → New GitHub App**. Follow GitHub's [registration guide](https://docs.github.com/en/enterprise-server@3.23/apps/creating-github-apps/setting-up-a-github-app/creating-a-github-app).
+2. Set repository permissions to **Contents: Read & write**, **Pull requests: Read & write**, **Issues: Read & write**, and metadata read access. **Workflows: Read & write** is optional; without it, the agent cannot modify `.github/workflows/` files.
+3. Leave user authorization disabled and the callback URL empty. Deselect **Active** under webhooks; this integration does not require a webhook.
+4. Generate a private key and note the **App ID**. GitHub downloads a `.pem` file; keep the complete file, including its `BEGIN` and `END` lines. See GitHub's [private-key guide](https://docs.github.com/en/enterprise-server@3.23/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps). Install the App on the personal account or organization that owns your test repositories, granting access to those repositories.
+5. In Secrets Manager, create a separate **Other type of secret**. Use **Key/value** entries: set `app_id` to the numeric App ID and paste the **entire contents** of the downloaded `.pem` file into `private_key`. Collab accepts real line breaks, literal `\n`, and spaces introduced by a single-line paste. It restores PEM formatting and validates the RSA key before using it. The secret has this JSON structure:
+
+   ```json
+   {
+     "app_id": "<numeric App ID>",
+     "private_key": "<paste the complete PEM file, including BEGIN and END lines>"
+   }
+   ```
+
+6. Add its ARN to `.tfvars`:
+
+   ```hcl
+   github_instance_app_secrets = {
+     "github.example.com" = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:collab/ghes-app-GhIjKl"
+   }
+   ```
+
+Use the App ID, not its OAuth client ID. No client secret or personal OAuth connection is needed for this mode. Collab discovers installation IDs and mints repository-scoped installation tokens. GitHub documents this flow, including REST, GraphQL and HTTPS Git access, in [authentication as an App installation](https://docs.github.com/en/enterprise-server@3.23/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation). API actions appear as the App; GHES Git commits use the engine's neutral committer because the App API does not supply a bot email address.
+
+If repository discovery reports an invalid private key, replace `private_key` with the complete downloaded file. A client secret, public key, or incomplete PEM cannot sign App requests. Allow up to 60 seconds for a corrected GHES secret to leave the cache, then retry; changing the secret value does not require redeploying Collab.
+
+#### Deploy and test each method
+
+Use a lowercase HTTPS hostname, optionally with a non-default port, with GHES at the site root. Omit `https://`, `:443`, and any path from map keys.
+
+For a private endpoint or an IP allowlist, set `lambda_vpc_scope = "public-egress"` (or use an existing `"all"` deployment). Supply DNS and routes from the platform's private subnets to the instance. The user's browser needs access for OAuth consent; the OAuth connector, source-control API and credential broker need API access; the agent runtime needs HTTPS Git access. Use a TLS chain trusted by those clients. Private CA distribution, SSH-only Git, and proxies requiring interactive login for every API request are outside this integration.
+
+Deploy the frontend, updated Lambdas and Terraform together. Existing GitHub.com records need no migration or reauthorization for this change.
+
+| Configuration                                        | GHES choices in **New space → GitHub → GitHub instance**                    |
+| ---------------------------------------------------- | --------------------------------------------------------------------------- |
+| Only `github_instance_secrets` contains the host     | **My GitHub OAuth identity**; connect and confirm delegation                |
+| Only `github_instance_app_secrets` contains the host | **GitHub App**; select an installed repository, with no personal connection |
+| Both maps contain the host                           | Both methods; choose one for the space                                      |
+
+To test independently, set the unused GHES map to `{}` and deploy, or configure both and create a separate test space for each method. Keep the existing GitHub.com settings throughout. For each method, select a private repository, enable GitHub Issues, import an issue with a file in its description and an image in a comment, and verify both attachments arrive in the intent. Run an intent that pushes a branch, opens a pull request and posts a delivery comment. For the App test, verify that a repository excluded from the installation is not listed. Also open an existing GitHub.com OAuth space and an existing GitHub.com App space to verify repository access.
+
+GitHub.com does not need to be configured to use GHES. Repository identities include the host (`github:github.example.com/owner/repo`), so same-name repositories and installation IDs on different hosts remain separate. A space uses one GitHub authentication type for its code repositories; methodology and plugin repositories can select their own method.
+
+During space creation, only authentication methods configured for the selected GitHub host are offered.
+
+Disconnecting one OAuth host invalidates only bindings delegated to that connection, including when an App is configured on the same host. Disconnect OAuth users before removing their host from `github_instance_secrets`. Removing an App host or changing its App ID requires rebinding its spaces; it does not retarget them to the public App.
+
+### Register a self-managed GitLab instance
+
+Register a confidential OAuth application on your GitLab instance with the `api` and `read_user` scopes and redirect URI `https://<your-collab-domain>/gitlab/callback`. Create a Secrets Manager secret in the deployment account and Region containing the application's `client_id` and `client_secret` as JSON strings. Use one secret per instance. In the deployment `.tfvars`, map each lowercase hostname to its secret ARN, then apply Terraform:
+
+```hcl
+gitlab_instance_secrets = {
+  "gitlab.example.com" = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:collab/gitlab-example-AbCdEf"
+}
+```
+
+For a private endpoint or an IP allowlist, also set `lambda_vpc_scope = "public-egress"` (or use an existing `"all"` deployment). Supply DNS and routes from the platform's private subnets to GitLab, including any VPN or Transit Gateway connections your network requires. The user's browser must reach GitLab for consent. The OAuth connector, source-control Lambda, and credential broker need HTTPS access for the API and token exchanges. The agent runtime needs HTTPS Git access for clone and push. Use an HTTPS hostname with GitLab at the site root. Include the port when it differs from 443. Use a TLS chain trusted by the browser and workloads. Browser SSO is supported when subsequent requests accept GitLab tokens. SSH-only Git, per-request proxy credentials, and private CA distribution are outside this integration.
+
+In **Create New Space**, select **GitLab**, select the instance, then connect and delegate access. Existing GitLab.com spaces continue to use their original connection. Disconnecting an instance affects spaces delegated to that connection. Disconnect users before removing an instance from the Terraform map. To verify the setup, select a private subgroup repository, enable its issue tracker, and run an intent that pushes a branch and opens a merge request. The release import setting `AIDLC_GITLAB_URL` configures workflow imports separately.
 
 ### Space-bound authentication
 
 GitHub OAuth and GitHub App configuration remain available at the same time. There is no platform-wide runtime mode:
 
-- A space owner or admin selects **GitHub OAuth** or **GitHub App** for that space's GitHub repositories.
+- A Space Owner selects **GitHub OAuth** or **GitHub App** for that space's GitHub.com or GHES repositories, from the methods configured for the selected host.
 - A space may use only one GitHub authentication type, but different spaces may choose differently.
 - OAuth delegation is explicit. The Owner can delegate only their own connected identity and must confirm that the space may act through it.
 - For GitHub App bindings, the platform discovers and stores the installation for each repository. No global installation ID is configured.
@@ -40,22 +137,25 @@ Every repository is verified before any binding is written. Existing repository-
 
 ## Connecting your account
 
-Each user connects their own GitHub / GitLab / Atlassian account once. A personal connection is available for repository discovery, but a space uses it only after an Owner explicitly delegates it.
+Each user connects their own account on each provider instance they use. A personal connection is available for repository discovery, but a space uses it only after an Owner explicitly delegates it.
 
-- **GitHub**: from the dashboard (or the space-creation flow), click **Connect GitHub** and approve the OAuth flow. The connection requests `repo`, `workflow`, and `read:user` so the engine can also push workflow-file changes. After upgrading an older connection that lacks `workflow`, click **Reauthorize GitHub** when prompted. The button stays disabled if your administrator hasn't configured GitHub OAuth credentials yet.
+During space creation, connecting and reauthorizing happen in **Git Provider** (step 1). A repository authorization error in step 2 offers **Review connection** to return there. Successful authorization resumes **Git Repositories** with your choices preserved; confirm repository delegation again before continuing. Cancelling authorization returns to the Git Provider step with your choices retained. Saved choices expire after ten minutes.
+
+- **GitHub**: in the space-creation flow, choose GitHub and the configured instance, then click **Connect GitHub** and approve the OAuth flow. The connection requests `repo`, `workflow`, and `read:user` so the engine can also push workflow-file changes. GHES also requests `user:email` for commit attribution. After upgrading an older connection that lacks `workflow`, click **Reauthorize GitHub** when prompted. The button stays disabled if your administrator hasn't configured OAuth credentials for that host yet.
 - **GitLab**: choose **GitLab** as the provider in the space-creation flow, then click **Connect GitLab** and approve the OAuth flow. The required `api` scope covers repository writes, including `.gitlab-ci.yml`; GitLab has no separate workflow-file scope. The button stays disabled until your administrator has configured GitLab OAuth credentials. GitLab access tokens are short-lived; the platform refreshes them automatically using the stored refresh token, so you don't need to reconnect periodically.
 - **Bitbucket**: choose **Bitbucket** as the provider in the space-creation flow, then click **Connect Bitbucket** and approve the OAuth flow. The connection requests the `account`, `email`, `repository`, `repository:write`, `pullrequest` and `pullrequest:write` scopes (the `email` scope is used for commit attribution). The button stays disabled until your administrator has configured Bitbucket OAuth credentials. Bitbucket access tokens are short-lived (~2h); the platform refreshes them automatically from the stored refresh token, so you don't need to reconnect periodically.
+- **Azure Repos**: choose **Connect Azure Repos** and authorize the Entra application. Select an `organization/project/repository` and confirm personal delegation. The connection requires repository write access. Pull requests, drafts and review threads appear in Azure DevOps Services. The platform periodically checks pull request state. [Entra app setup](../getting-started/setup.md#azure-repos-code-host)
 - **AWS CodeCommit**: there is nothing to connect on your account, and no role to supply. Once a platform admin has set the CodeCommit connection, choose **AWS CodeCommit** in the space-creation flow and pick repositories from the usual list, like any other provider. See [CodeCommit](#codecommit).
-- **Jira Cloud**: open **Space Settings → Trackers → Connect Jira Cloud**. After the Atlassian consent screen, if your account has access to multiple Atlassian sites you'll be asked to pick one. The chosen site is remembered; you can disconnect and reconnect later to change it.
+- **Jira Cloud**: add a Jira project in the **Issue Trackers** step when creating a space, or open **Space Settings → Trackers → Connect Jira Cloud**. After the Atlassian consent screen, if your account has access to multiple Atlassian sites you'll be asked to pick one. The chosen site is remembered; you can disconnect and reconnect later to change it.
 
-A connection is scoped to its provider: connecting GitHub does not satisfy a GitLab-backed space (and vice versa). Each space uses the connection matching its selected code host.
+A connection is scoped to its provider and instance: connecting GitHub does not satisfy a GitLab-backed space (and vice versa). Each space uses the connection matching its selected code host.
 
 ## Selecting a code repository
 
-1. Click **New Space** on the dashboard.
-2. Choose the code host — **GitHub**, **GitLab**, **Bitbucket** or **AWS CodeCommit**.
-3. For GitHub, choose the authentication type: **GitHub App** (uses the platform App's installations — no personal connection needed) or **My GitHub OAuth identity** (delegates your own connection). GitLab and Bitbucket always delegate your OAuth identity. On the OAuth paths the platform prompts you to connect if no active connection exists. CodeCommit needs no connection step from you: it uses the shared platform connection a platform admin configured (see below).
-4. Pick the repository (GitHub / Bitbucket / CodeCommit) or project (GitLab) that should back the space. On the App path the picker lists the repositories the App is installed on; on the OAuth paths it lists your own; on the CodeCommit path it lists the repositories the platform role can read (the ones an AWS admin has shared), in the connection's region — the same generic repository picker as every other provider.
+1. Click **New space** on the **Spaces** page.
+2. Choose the code host — **GitHub**, **GitLab**, **Bitbucket**, **Azure Repos** or **AWS CodeCommit**.
+3. For GitHub.com or GHES, choose a configured authentication type: **GitHub App** (uses that host's App installations — no personal connection needed) or **My GitHub OAuth identity** (delegates your own connection). GitLab, Bitbucket and Azure Repos delegate your OAuth identity. On the OAuth paths the platform prompts you to connect if no active connection exists. CodeCommit needs no connection step from you: it uses the shared platform connection a platform admin configured (see below).
+4. Pick the repository (GitHub / Bitbucket / Azure Repos / CodeCommit) or project (GitLab) that should back the space. On the App path the picker lists the repositories the App is installed on; on the OAuth paths it lists your own (on GitHub, the 1,000 most recently updated, loaded one page of 100 at a time; an older repository beyond that is not listed, and the base branch list of a new intent holds the first 1,000 branches); on the CodeCommit path it lists the repositories the platform role can read (the ones an AWS admin has shared), in the connection's region — the same generic repository picker as every other provider.
 5. Confirm the binding (OAuth delegation requires an explicit confirmation). If verification fails, the space is created unbound — rebind it in **Space Settings → Repositories** before starting intents.
 
 The repository is cloned into the agent workspace and becomes available to the agents while an intent executes. Additional repositories can be added later in **Space Settings → Repositories**; the space binding must then be reverified.
@@ -85,7 +185,7 @@ All git operations are owned by the engine — agents never run git and never ho
 - The branch is created off the **base branch** — by default each repository's own default branch, overridable per repository at intent creation (see [Creating intents → Base branch](creating-intents.md#base-branch)).
 - During parallel construction, each unit of work gets a section-specific per-unit branch. Intent PR delivery merges it through the engine; PR-per-unit delivery opens draft unit-to-intent reviews and serializes readiness in dependency order.
 - The engine commits and pushes after every stage, so work is durable even if a run is cancelled. Its commit messages are Conventional Commits (see [Engine-owned git](../concepts/execution.md#engine-owned-git)).
-- On success, the pull/merge request opens from the intent branch onto the base branch.
+- On success, the pull/merge request opens from the intent branch onto the base branch. Its title is a Conventional Commits header built from the agents' descriptions of the branch's commits, such as `feat(billing)!: add invoice export`, so squash-merging keeps the type and breaking marker release tooling reads (see [Engine-owned git](../concepts/execution.md#engine-owned-git)).
 - The intent branch is pushed to every repository of the space when the workspace is set up, and each unit branch to every repository when its lane starts, so a repository the intent never changes keeps branches that point only at commits already on its base branch. The engine deletes them when a run ends, whether it succeeded, failed or was cancelled. A repository keeps all of the intent's branches (`aidlc/<title-slug>` and every `aidlc/<title-slug>--…`) if any of them has a commit its base branch lacks or an open pull/merge request. A rewind or restart creates the intent branch again; while the cleanup runs, which usually takes seconds, a restart, rewind or cancel of that intent is refused with `branch_cleanup_in_progress` so a new run's branches can't be deleted. Deleting needs a credential that may delete branches; a refused deletion, for example of a protected branch, leaves the branch where it is.
 
 ## Binding a tracker to a space
@@ -96,30 +196,33 @@ In **Space Settings → Trackers**:
 
 - **GitHub Issues**: click **Add GitHub Issues for `<owner>/<repo>`**. The repository name comes from the space's code-host setting. Shown for GitHub-backed spaces.
 - **GitLab Issues**: click **Add GitLab Issues for `<group>/<project>`**. The project path comes from the space's code-host setting. Shown for GitLab-backed spaces.
+- **Azure Boards** — click **Add Azure Boards** next to the Azure DevOps project you want to connect. The option appears once per project with Boards enabled and an attached Azure Repos repository with an active source-control connection. The binding uses that connection and follows the Azure project GUID across renames. If a rename requires updating a space's repository reference, update it in **Space Settings → Repositories**.
 - **Jira Cloud**: click **Add Jira project**, pick the Jira project, and confirm that the space may use your Jira account. All space members then use that binding to read issues and post comments, without connecting their own accounts. Automated delivery uses the same account. You can bind multiple Jira projects to the same space.
 
-Jira bindings belong to the space. An owner or admin delegates an account to each bound Jira project; ordinary members never need a personal Jira connection. Reads and comments are limited to that project and, for Product Discovery, its directly linked issues. Comments appear in Jira under the delegating account.
+Jira bindings belong to the space. A Space Owner delegates an account to each bound Jira project; ordinary members never need a personal Jira connection. Reads and comments are limited to that project and, for Product Discovery, its directly linked issues. Comments appear in Jira under the delegating account.
 
-The binding records the Jira site and stable project ID. Renaming a Jira project key preserves access and reconnection to the same project. Reconnecting an account to another site cannot silently redirect existing intents. Disconnecting the account or removing its owner from the space invalidates its bindings. An owner or admin can use **Reconnect**, select the same Jira project, and confirm delegation using their account. Use **Connect another Jira account** in the dialog if a different account or site is needed. Reconnection preserves the binding ID and existing intent references. A different site requires a new binding.
+The binding records the Jira site and stable project ID. Renaming a Jira project key preserves access and reconnection to the same project. Reconnecting an account to another site cannot silently redirect existing intents. Disconnecting the account or removing its owner from the space invalidates its bindings. A Space Owner can use **Reconnect**, select the same Jira project, and confirm delegation using their account. Use **Connect another Jira account** in the dialog if a different account or site is needed. Reconnection preserves the binding ID and existing intent references. A different site requires a new binding.
 
-Bindings created before space delegation was introduced show **Needs reconnection**. An owner or admin must confirm delegation once through **Reconnect**; the platform does not infer consent from the old binding creator. Until then, browsing requires reconnection and delivery synchronization stays queued without consuming write retries. After an owner or admin reconnects, the next scheduled run resumes delivery, including comments for intents already in progress. Missing Jira write scope also pauses delivery without disabling reads. Deploy the projects, trackers, and users Lambdas together with the frontend; there is no table migration.
+Bindings created before space delegation was introduced show **Needs reconnection**. A Space Owner must confirm delegation once through **Reconnect**; the platform does not infer consent from the old binding creator. Until then, browsing requires reconnection and delivery synchronization stays queued without consuming write retries. After a Space Owner reconnects, the next scheduled run resumes delivery, including comments for intents already in progress. Missing Jira write scope also pauses delivery without disabling reads. Deploy the projects, trackers, and users Lambdas together with the frontend; there is no table migration.
 
 Personal Jira account authorization is shared across your spaces. **Add Jira project** refreshes expired access tokens automatically. If an administrator has changed the OAuth client ID, or your authorization has been revoked, this action starts Atlassian authorization and returns you to the same space with the project picker open. Atlassian may require consent or site selection.
 
-Cancelling Atlassian site selection returns you to the originating space and clears the saved OAuth return path. If that path is missing or invalid, you return to the dashboard.
+Cancelling Atlassian site selection returns you to the originating space and clears the saved OAuth return path. If that path is missing or invalid, you return to the **Spaces** page.
 
 When using **Add Jira project**, connections created before the platform recorded their OAuth client ID require this authorization once per user, even if their access token has not expired. Bindings that already have explicit delegation continue using and refreshing these older connections without requiring the OAuth-client migration. The new authorization records the issuing client ID for future reuse. Rotating only the client secret keeps the existing connection and uses the new secret on the next token refresh. Existing project bindings are preserved. An authorization already in progress when the app credentials change may need to be started again.
 
 You can also enable the matching git-issues tracker in one step at space creation by checking **Enable GitHub/GitLab issue integration**.
+For Azure Repos, choose **Enable Azure Boards issues** to add a tracker for each eligible project among the selected repositories.
 
 When a space has more than one tracker bound, the space page renders a tab strip above the issue list — one tab per binding, labeled with the provider and external project key.
 
 ## Starting an intent from an issue
 
-On the **New Intent** page, use the **Import from tracker** panel to browse open issues from the bound tracker(s). Selecting an issue seeds the intent:
+On the **New Intent** page, use the **Import from tracker** panel to browse open issues and import one into your intent. Selecting an issue clears the prompt and shows a spinner next to **Prompt** until the import finishes. You can then edit the imported text and continue to compose.
 
 - The issue title becomes the intent title
 - The issue body and any comments are imported into the intent prompt (Jira's ADF body is converted to Markdown server-side; comments are appended in chronological order)
+- Azure Boards imports the work item description, acceptance criteria, reproduction steps, and comments as Markdown. **All types** includes the project's available Epic, Feature, Story (including User Story), Product Backlog Item, Requirement, Task, Issue, and Bug work items. Filter by type and state, search by title or ID, and use the chevron before a card to expand or collapse its children in place. Select the card itself to import that work item. Expanded children keep the state filter but ignore the search and type filters. **Open** includes every state outside the Completed and Removed categories.
 - A polymorphic link back to the originating tracker resource is stored so the intent can reference it
 - Supported issue attachments are imported when the draft opens, with a result
   for each file and a retry control. See [tracker attachment support and
@@ -131,6 +234,8 @@ Issues that were already linked to a read-only v1 sprint keep their **Open sprin
 
 When an intent imported from a tracker completes and opens final delivery pull/merge requests, the platform comments on the originating GitHub issue, GitLab issue, or Jira task with links to the intent, branches, and delivery requests. After every final delivery request has merged, it adds a merge confirmation and closes GitHub or GitLab issues. Jira receives the comments without changing the task's status.
 
+Azure Boards receives the delivery links and merge confirmation on the originating work item. Its state stays the same. The delegated Azure Repos identity needs permission to read work items and add comments in the Azure project.
+
 Synchronization waits until all delivery requests have merged. Closing a delivery request without merging blocks synchronization; authorization failures and exhausted write retries are recorded in the intent's activity. Tracker write failures do not change a successfully completed intent to failed.
 
 Jira delivery comments require `write:jira-work`. For connections created before v2.1.0, add that scope to the Atlassian OAuth application and reconnect Jira to grant it. The existing `read:jira-work`, `read:jira-user`, and `offline_access` scopes remain required.
@@ -139,7 +244,9 @@ Jira delivery comments require `write:jira-work`. For connections created before
 
 If an OAuth token or refresh token is revoked, every dependent space source-control binding is marked invalid. Reconnect the personal account, then have a Space Owner explicitly rebind the affected repositories. Removing the delegating member or uninstalling a GitHub App installation also invalidates dependent bindings.
 
-For GitLab and Bitbucket specifically, routine token expiry does **not** require reconnecting: their short-lived access tokens are refreshed automatically from the stored refresh token. A reconnect is only needed if that refresh token itself is revoked.
+For GitLab, Bitbucket and Azure Repos, the platform automatically refreshes expired access tokens. If personal Git repository discovery reports that authorization is required, use **Review connection** in the wizard to return to **Git Provider**, then **Reauthorize** for that provider. Repository pickers in Space Settings offer reauthorization for GitHub OAuth, GitLab, Bitbucket, and Azure Repos beside the error. Authorization returns to the **Source Control** settings tab, or **General** when choosing an AI-DLC source or plugin repository. GitHub App and CodeCommit access are managed by the platform administrator and do not use personal OAuth reauthorization.
+
+A 403 from Bitbucket means workspace access was denied; if reauthorization does not resolve it, ask an administrator to check **Account: Read** on the OAuth consumer. These responses do not establish that a repository-scoped token was used. **Retry loading repositories** retries discovery without leaving the picker. If Microsoft Entra requires you to sign in again or renew consent during an Azure Repos refresh, reconnect your personal account and have a Space Owner rebind the affected repositories.
 
 ## Migrating from legacy issue integration
 
@@ -167,18 +274,19 @@ Why nothing is removed: this is open source. Downstream forks are on their own u
 
 The platform supports two delivery strategies:
 
-- **Intent PR** — completed unit branches are engine-merged into the intent branch. After shared stages pass, one pull request (GitHub / Bitbucket / CodeCommit) or merge request (GitLab) opens from intent to base.
+- **Intent PR** — completed unit branches are engine-merged into the intent branch. After shared stages pass, one pull request (GitHub / Bitbucket / Azure Repos / CodeCommit) or merge request (GitLab) opens from intent to base.
 - **PR per unit** — every changed repository gets a draft unit-to-intent PR/MR. Draft reviews may happen concurrently, but the platform promotes one dependency-ready unit at a time after reconciling it with the latest intent branch. The final intent-to-base PR/MR still opens after all units and shared stages complete.
 
 In the intent view, each unit card shows repository-specific review state and links. Space members can open **Address feedback**, select up to 20 current human-authored comments, and queue a targeted revision. The backend refetches selected comments by provider ID, records their versions, and ignores provider comments unless a member explicitly selects them. The agent does not automatically resolve discussion threads.
 
+Unit PRs can be merged with a merge commit or a squash, or on GitHub with a rebase. A merged unit integrates once its merge result is on the intent branch and the PR still points at the head the platform promoted. A fast-forward merge works when the PR is up to date with the intent branch. Rebasing the PR on the provider before merging (GitLab's **Rebase**) changes that head, so the platform reconciles the unit again; if the rebased PR merges before the platform sees the change, or the merged changes can't be found on the intent branch, the unit fails with `ready_head_not_on_intent`, which a retry can't change.
 If a unit PR closes without merging, or only part of a multi-repository unit merges, the run enters halt-and-ask with retry, skip, and abort outcomes. Already merged work is preserved.
 
 ## Check for pull requests
 
 After the work finishes, the intent shows a pull request link for each repository with a recorded request. When the app knows a request was closed or merged, it shows that beside the link. A repository with no changes shows **No code changes to review**.
 
-If a pull request is missing or its status is unclear, a project owner can choose **Check for pull requests**. Ready branches offer **Open pull request**. After a retryable failure, **Retry opening pull request** checks the repository before opening a request from the existing changes.
+If a pull request is missing or its status is unclear, a Space Owner can choose **Check for pull requests**. Ready branches offer **Open pull request**. After a retryable failure, **Retry opening pull request** checks the repository before opening a request from the existing changes.
 
 An uncertain previous create request is reconciled with the code host before
 another request is made. Successfully published repositories are preserved.

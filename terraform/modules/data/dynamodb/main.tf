@@ -1,4 +1,5 @@
 locals {
+  sessions_table_name = "${var.project_name}-sessions-${var.environment}"
   # Keep billing independent from the environment name. Capacity attributes set to
   # null are omitted by Terraform when PAY_PER_REQUEST is active.
   billing_mode   = "PAY_PER_REQUEST"
@@ -7,7 +8,8 @@ locals {
 }
 
 resource "aws_dynamodb_table" "sessions" {
-  name                        = "${var.project_name}-sessions-${var.environment}"
+  depends_on                  = [aws_dynamodb_table_item.stage_role_enforcement]
+  name                        = local.sessions_table_name
   billing_mode                = local.billing_mode
   hash_key                    = "sessionId"
   read_capacity               = local.read_capacity
@@ -53,6 +55,115 @@ resource "aws_dynamodb_table" "notifications" {
   attribute {
     name = "timestamp"
     type = "N"
+  }
+
+  server_side_encryption {
+    enabled     = var.kms_key_arn != ""
+    kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  tags = var.tags
+}
+
+# Durable notification records: one item per recipient and notification. The
+# key, index and attribute names are the ones that
+# lambda/shared/notification-store-record.js exports. A local secondary index
+# can only be created together with its table.
+resource "aws_dynamodb_table" "notification_store" {
+  name                        = "${var.project_name}-notification-store-${var.environment}"
+  billing_mode                = local.billing_mode
+  hash_key                    = "recipientKey"
+  range_key                   = "notificationId"
+  read_capacity               = local.read_capacity
+  write_capacity              = local.write_capacity
+  deletion_protection_enabled = var.deletion_protection
+
+  # Every change of a record with its new content, for the delivery of new
+  # notifications to their channels.
+  stream_enabled   = true
+  stream_view_type = "NEW_IMAGE"
+
+  attribute {
+    name = "recipientKey"
+    type = "S"
+  }
+
+  attribute {
+    name = "notificationId"
+    type = "S"
+  }
+
+  attribute {
+    name = "createdAt"
+    type = "N"
+  }
+
+  attribute {
+    name = "unreadCreatedAt"
+    type = "N"
+  }
+
+  # Every record of a recipient by creation time: the listing.
+  local_secondary_index {
+    name            = "by-created-at"
+    range_key       = "createdAt"
+    projection_type = "ALL"
+  }
+
+  # The unread records of a recipient only: the unread count.
+  local_secondary_index {
+    name               = "unread-by-created-at"
+    range_key          = "unreadCreatedAt"
+    projection_type    = "INCLUDE"
+    non_key_attributes = ["expiresAt"]
+  }
+
+  ttl {
+    attribute_name = "ttl"
+    enabled        = true
+  }
+
+  server_side_encryption {
+    enabled     = var.kms_key_arn != ""
+    kms_key_arn = var.kms_key_arn != "" ? var.kms_key_arn : null
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  tags = var.tags
+}
+
+# Notification settings: one item for the platform and one per person. The
+# key names are the ones that lambda/shared/notification-settings.js exports.
+# Only Slack OAuth attempt items carry expiresAt; permanent settings do not.
+resource "aws_dynamodb_table" "notification_settings" {
+  name                        = "${var.project_name}-notification-settings-${var.environment}"
+  billing_mode                = local.billing_mode
+  hash_key                    = "pk"
+  range_key                   = "sk"
+  read_capacity               = local.read_capacity
+  write_capacity              = local.write_capacity
+  deletion_protection_enabled = var.deletion_protection
+
+  ttl {
+    attribute_name = "expiresAt"
+    enabled        = true
+  }
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
   }
 
   server_side_encryption {
@@ -254,12 +365,15 @@ resource "aws_dynamodb_table" "agent_outputs" {
   tags = var.tags
 }
 
-# Discussions feature: one table, three record kinds —
+# Discussions feature: one table, four record kinds —
 # assist locks (`assist:{discussionId}`), creation guards
-# (`create:{sprintId}:{entityType}:{entityId}`), and stateful message guards
-# (`msg:{discussionId}:{messageId}`, pending|complete). All access is via
+# (`create:{sprintId}:{entityType}:{entityId}`), stateful message guards
+# (`msg:{discussionId}:{messageId}`, pending|complete), and the markers of
+# messages whose notification records are not written yet
+# (`notify:{discussionId}:{messageId}`). All access is via
 # conditional writes with in-condition expiry checks — lazy TTL deletion is
-# never trusted.
+# never trusted. A marker has no expiry: it is deleted when its records are
+# written.
 resource "aws_dynamodb_table" "discussion_locks" {
   name           = "${var.project_name}-discussion-locks-${var.environment}"
   billing_mode   = local.billing_mode
@@ -270,6 +384,35 @@ resource "aws_dynamodb_table" "discussion_locks" {
   attribute {
     name = "lockId"
     type = "S"
+  }
+
+  attribute {
+    name = "pendingNotification"
+    type = "S"
+  }
+
+  attribute {
+    name = "dueAt"
+    type = "N"
+  }
+
+  # The markers by the time they are due, for the recovery pass. Only a marker
+  # has these two attributes, so the index holds nothing else. The names are
+  # the ones lambda/discussions/constants.js exports.
+  global_secondary_index {
+    name            = "pending-notifications"
+    projection_type = "ALL"
+    read_capacity   = local.read_capacity
+    write_capacity  = local.write_capacity
+
+    key_schema {
+      attribute_name = "pendingNotification"
+      key_type       = "HASH"
+    }
+    key_schema {
+      attribute_name = "dueAt"
+      key_type       = "RANGE"
+    }
   }
 
   ttl {
@@ -440,6 +583,24 @@ resource "aws_dynamodb_table" "discussion_read_state" {
   }
 
   tags = var.tags
+}
+
+# Sessions exist on every supported release, including v1. Read their table name
+# before creating it so a new instance is recognizable even on a split plan/apply.
+data "aws_dynamodb_tables" "before_deployment" {}
+
+resource "aws_dynamodb_table_item" "stage_role_enforcement" {
+  table_name = aws_dynamodb_table.access.name
+  hash_key   = "pk"
+  range_key  = "sk"
+  item = jsonencode({
+    pk      = { S = "SETTINGS#STAGE_ROLES" }
+    sk      = { S = "CURRENT" }
+    enabled = { BOOL = !contains(coalesce(data.aws_dynamodb_tables.before_deployment.names, []), local.sessions_table_name) }
+  })
+
+  # After initialization the platform admin owns the value.
+  lifecycle { ignore_changes = [item] }
 }
 
 # Current access and append-only permission history. Neither uses TTL.

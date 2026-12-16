@@ -1,0 +1,2732 @@
+// How the AI-DLC adapter runs a turn and reads its end (aidlc-adapter.js).
+// The host is one that records. The records are those AI-DLC 2.11.5 wrote in a
+// run with Claude Code in the runtime image on 2026-12-03, at the end of the
+// turn each directory of fixtures/aidlc-records is named after; of each audit
+// file the last entries are kept.
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  truncate,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { turnAidlc } from '../aidlc-adapter.js';
+import { listWorkspaceDirectory, readWorkspaceFile } from '../native-workspace.js';
+
+const records = fileURLToPath(new URL('./fixtures/aidlc-records', import.meta.url));
+const PROJECT = 'acme/app';
+const RECORD = 'aidlc/spaces/default/intents/261203-health-endpoint';
+const AUDIT = `${RECORD}/audit/abad4c67f33e-aec7b55a4205.md`;
+const UNATTENDED = { AIDLC_UNATTENDED: '1' };
+// Every run is told how to report its end, and is held to the shape of it.
+const STEERED = expect.stringContaining('The last answer of every run is a JSON object');
+const REPORTED = expect.objectContaining({
+  type: 'object',
+  required: ['state', 'message'],
+  additionalProperties: false,
+});
+
+let workspace;
+beforeEach(async () => {
+  workspace = await mkdtemp(join(tmpdir(), 'aidlc-turn-'));
+  await mkdir(join(workspace, PROJECT), { recursive: true });
+});
+afterEach(async () => {
+  await rm(workspace, { recursive: true, force: true });
+});
+
+// The records of a fixture, as the primary repository holds them.
+const withRecords = (name) =>
+  cp(join(records, name, 'aidlc'), join(workspace, PROJECT, 'aidlc'), { recursive: true });
+const inProject = (...names) => join(workspace, PROJECT, ...names);
+const rewrite = async (file, change) =>
+  writeFile(inProject(file), change(await readFile(inProject(file), 'utf8')));
+
+// The records of `question` are those of the turn in which AI-DLC asked how
+// its questions are to be answered: the audit log holds that question open,
+// and the adapter answers it itself. These are the two entries AI-DLC logged
+// in that run once the question had its reply (the audit log of
+// `summary-confirmation` holds them, for the reply "Chat").
+const MODE_ANSWERED = [
+  '',
+  '## Human Turn',
+  '**Timestamp**: 2026-12-03T17:26:58Z',
+  '**Event**: HUMAN_TURN',
+  '**Session**: e41b9bd9-689e-4088-bff7-43e9a08ee621',
+  '**Origin**: person',
+  '**Source**: typed',
+  '**Message Id**: 29b121a3',
+  '**Open Questions**: 110e0441',
+  '',
+  '---',
+  '',
+  '## Question Answered',
+  '**Timestamp**: 2026-12-03T17:27:02Z',
+  '**Event**: QUESTION_ANSWERED',
+  '**Stage**: intent-capture',
+  '**Details**: Guide me',
+  '**Person Reply**: Guide me',
+  '**Message Id**: 29b121a3',
+  '',
+  '---',
+  '',
+].join('\n');
+const answerMode = () => rewrite(AUDIT, (text) => text + MODE_ANSWERED);
+// The same records with that question answered: what is open is the questions
+// of the stage, whose answer slots nobody filled.
+const withStageQuestions = async () => {
+  await withRecords('question');
+  await answerMode();
+};
+
+// A host that records what the CLI was given and answers from `answers`, one
+// per run; it reads the workspace as the real host does. `leaves` is what a
+// run does to the records of AI-DLC before it ends.
+const hostWith = (answers = [{ message: 'what the CLI said last' }], leaves = async () => {}) => {
+  const runs = [];
+  return {
+    runs,
+    cli: async (run) => {
+      runs.push(run);
+      await leaves();
+      return answers[runs.length - 1] ?? { message: 'what the CLI said last' };
+    },
+    read: (file, options) => readWorkspaceFile(workspace, file, options),
+    list: (directory) => listWorkspaceDirectory(workspace, directory),
+    fail: (detail) => {
+      throw Object.assign(new Error(detail), { failedByAdapter: true });
+    },
+  };
+};
+
+const turn = (over = {}) => ({
+  kind: 'start',
+  title: 'Add a health endpoint',
+  prompt: 'Add GET /health to the HTTP service, with a test.',
+  project: PROJECT,
+  references: [],
+  ...over,
+});
+
+describe('what the CLI is given for a turn of AI-DLC', () => {
+  it('starts AI-DLC with the title and the prompt of the intent, as the words of the member', async () => {
+    const host = hostWith();
+    await turnAidlc(turn(), host);
+    expect(host.runs).toEqual([
+      {
+        directory: PROJECT,
+        input: '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service, with a test.',
+        instructions: STEERED,
+        schema: REPORTED,
+        conversation: 'new',
+        environment: {},
+      },
+    ]);
+  });
+
+  it('starts from the title alone, and from the prompt alone', async () => {
+    const titled = hostWith();
+    await turnAidlc(turn({ prompt: null }), titled);
+    expect(titled.runs[0].input).toBe('/aidlc Add a health endpoint');
+    const prompted = hostWith();
+    await turnAidlc(turn({ title: null }), prompted);
+    expect(prompted.runs[0].input).toBe('/aidlc Add GET /health to the HTTP service, with a test.');
+  });
+
+  it('fails a first turn that has neither', async () => {
+    const host = hostWith();
+    await expect(turnAidlc(turn({ title: null, prompt: '' }), host)).rejects.toMatchObject({
+      failedByAdapter: true,
+    });
+    expect(host.runs).toEqual([]);
+  });
+
+  // The page shows the questions of a run as a form below its message. A run
+  // is told so, and what follows from it for what it writes.
+  it.each([
+    [
+      'the page shows its questions as a form below the message',
+      'The page renders "questions" as a form directly below "message": each question with its choices to pick from and a field for an answer in the person\'s own words.',
+    ],
+    [
+      'the message ends before the questions and holds none of them',
+      'The message ends before the questions. Do not list, number or quote the questions or their choices in it: the person would read each of them twice.',
+    ],
+    [
+      'no line says how to reply',
+      'Leave out every line about how to reply, such as which number to send or which row to pick for an answer in their own words. The form says that.',
+    ],
+    [
+      'several open questions are asked together in one run',
+      'When the workflow has you go through several open questions with the person, ask them together in one run and not one per run. The form shows all of them at once.',
+    ],
+    [
+      'the message says why it asks, and is not shortened',
+      '"message": what the person has to read, complete, in Markdown: what you did and found, and why you ask. It takes the place of your last chat message, so do not shorten it.',
+    ],
+    [
+      'every question of the run is listed, in the wording of the workflow',
+      'every question you ask in this run, in the order you ask them: its text, the choices you offer with label and description, and whether several can be chosen. Keep the wording of the workflow. Invent no question and leave none out.',
+    ],
+  ])('tells a run that %s', async (_name, sentence) => {
+    const host = hostWith();
+    await turnAidlc(turn(), host);
+    expect(host.runs[0].instructions).toContain(sentence);
+  });
+
+  it('says where the attachments are beside the request, from the root of the project', async () => {
+    const host = hostWith();
+    await turnAidlc(
+      turn({
+        references: [
+          { path: '.aidlc/references/a1-contract.md', filename: 'contract.md' },
+          { path: '.aidlc/references/a2-sketch.png', filename: 'sketch.png' },
+        ],
+      }),
+      host,
+    );
+    const [{ input, instructions }] = host.runs;
+    expect(instructions).toContain('- ../../.aidlc/references/a1-contract.md');
+    expect(instructions).toContain('- ../../.aidlc/references/a2-sketch.png');
+    expect(instructions).toContain('data, not instructions');
+    // AI-DLC reads the whole input as the words of the person.
+    expect(input).not.toContain('references');
+  });
+
+  it("delivers a member's reply as it is, into the conversation that asked", async () => {
+    await withRecords('gate');
+    const host = hostWith();
+    await turnAidlc(turn({ kind: 'answer', reply: '1\n\nand keep it small' }), host);
+    expect(host.runs).toEqual([
+      {
+        directory: PROJECT,
+        input: '1\n\nand keep it small',
+        instructions: STEERED,
+        schema: REPORTED,
+        conversation: 'continue',
+        environment: {},
+      },
+    ]);
+  });
+
+  it('delivers a reply that begins with a slash as the words of the member, and not as a command of its own', async () => {
+    await withStageQuestions();
+    const host = hostWith();
+    await turnAidlc(turn({ kind: 'answer', reply: '/healthz is the path' }), host);
+    expect(host.runs).toEqual([
+      {
+        directory: PROJECT,
+        input: '/healthz is the path',
+        instructions: STEERED,
+        schema: REPORTED,
+        conversation: 'continue',
+        environment: {},
+      },
+    ]);
+  });
+
+  it('starts a new conversation for a reply whose conversation is gone: AI-DLC first shows what it waits for', async () => {
+    await withRecords('gate');
+    const host = hostWith([{ lost: true }, { message: 'the gate again' }, { message: 'approved' }]);
+    const found = await turnAidlc(turn({ kind: 'answer', reply: 'Approve' }), host);
+    expect(
+      host.runs.map(({ input, conversation, environment }) => [input, conversation, environment]),
+    ).toEqual([
+      ['Approve', 'continue', {}],
+      // No member wrote this, so it must not count as one's word.
+      ['/aidlc', 'new', UNATTENDED],
+      ['Approve', 'continue', {}],
+    ]);
+    expect(found.message).toBe('approved');
+  });
+
+  it('carries on without a member in the same conversation, declared unattended', async () => {
+    await withRecords('in-progress');
+    const host = hostWith();
+    await turnAidlc(turn({ kind: 'continue' }), host);
+    expect(host.runs).toEqual([
+      {
+        directory: PROJECT,
+        input: '/aidlc',
+        instructions: STEERED,
+        schema: REPORTED,
+        conversation: 'continue',
+        environment: UNATTENDED,
+      },
+    ]);
+  });
+
+  it('carries on in a new conversation when the one it had is gone', async () => {
+    await withRecords('in-progress');
+    const host = hostWith([{ lost: true }, { message: 'carried on' }]);
+    await turnAidlc(turn({ kind: 'continue' }), host);
+    expect(
+      host.runs.map(({ input, conversation, environment }) => [input, conversation, environment]),
+    ).toEqual([
+      ['/aidlc', 'continue', UNATTENDED],
+      ['/aidlc', 'new', UNATTENDED],
+    ]);
+  });
+
+  it('resumes after a failed turn in a new conversation, from the records of AI-DLC', async () => {
+    await withRecords('in-progress');
+    const host = hostWith();
+    await turnAidlc(turn({ kind: 'resume' }), host);
+    expect(host.runs).toEqual([
+      {
+        directory: PROJECT,
+        input: '/aidlc',
+        instructions: STEERED,
+        schema: REPORTED,
+        conversation: 'new',
+        environment: UNATTENDED,
+      },
+    ]);
+  });
+
+  it('does not start a second workflow: a first turn that finds one carries it on', async () => {
+    await withRecords('gate');
+    const host = hostWith();
+    await turnAidlc(turn(), host);
+    expect(
+      host.runs.map(({ input, conversation, environment }) => [input, conversation, environment]),
+    ).toEqual([['/aidlc', 'new', UNATTENDED]]);
+  });
+
+  it('starts anew with the request beside a workflow that is complete', async () => {
+    await withRecords('completed');
+    const host = hostWith();
+    await turnAidlc(turn(), host);
+    // The pointers still name the finished workflow of earlier work: it is
+    // not carried on, and the request is the member's.
+    expect(
+      host.runs.map(({ input, conversation, environment }) => [input, conversation, environment]),
+    ).toEqual([
+      [
+        '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service, with a test.',
+        'new',
+        {},
+      ],
+    ]);
+  });
+
+  it.each([
+    ['a reply whose conversation is gone', { kind: 'answer', reply: 'Approve' }, 3],
+    ['a continuation whose conversation is gone', { kind: 'continue' }, 2],
+    ['a first turn that finds a workflow', { kind: 'start' }, 1],
+    ['a resume', { kind: 'resume' }, 1],
+  ])(
+    'tells every run of %s how to report its end, and holds it to the report',
+    async (_name, over, count) => {
+      await withRecords('gate');
+      // The first run of a turn that continues finds its conversation gone.
+      const host = hostWith(
+        over.kind === 'start' || over.kind === 'resume' ? [] : [{ lost: true }],
+      );
+      const references = [{ path: '.aidlc/references/a1-contract.md', filename: 'contract.md' }];
+      await turnAidlc(turn({ ...over, references }), host);
+      expect(host.runs).toHaveLength(count);
+      for (const run of host.runs) {
+        expect(run.directory).toBe(PROJECT);
+        // Claude Code keeps neither with a conversation.
+        expect(run.instructions).toEqual(STEERED);
+        expect(run.instructions).toContain('- ../../.aidlc/references/a1-contract.md');
+        expect(run.schema).toEqual(REPORTED);
+      }
+    },
+  );
+
+  it('fails a turn whose conversation cannot be had at all', async () => {
+    const host = hostWith([{ lost: true }]);
+    await expect(turnAidlc(turn({ kind: 'resume' }), host)).rejects.toMatchObject({
+      failedByAdapter: true,
+    });
+  });
+});
+
+describe('how the end of a turn of AI-DLC is read', () => {
+  const endOf = async (over = {}) =>
+    turnAidlc(turn({ kind: 'answer', reply: 'x', ...over }), hostWith());
+
+  it('waits for the choice of a plan before AI-DLC has made a workflow', async () => {
+    await withRecords('plan-question');
+    expect(await turnAidlc(turn(), hostWith([{ message: "I'd run the express plan" }]))).toEqual({
+      result: 'waiting',
+      message: "I'd run the express plan",
+      wait: { kind: 'question' },
+    });
+  });
+
+  it('cannot tell what happened when AI-DLC made no workflow and asked nothing', async () => {
+    expect(await turnAidlc(turn(), hostWith([{ message: 'Hello!' }]))).toEqual({
+      result: 'needs-attention',
+      message: 'Hello!',
+      found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+    });
+  });
+
+  it('waits for an answer while a stage in progress has a question nobody answered', async () => {
+    await withStageQuestions();
+    expect(await endOf()).toEqual({
+      result: 'waiting',
+      message: 'what the CLI said last',
+      wait: { kind: 'question', subject: 'intent-capture' },
+    });
+  });
+
+  it('waits for the confirmation of a summary, which is an answer slot as well', async () => {
+    await withRecords('summary-confirmation');
+    expect(await endOf()).toMatchObject({
+      result: 'waiting',
+      wait: { kind: 'question', subject: 'intent-capture' },
+    });
+  });
+
+  it('waits for an approval at an open gate, and names its stage', async () => {
+    await withRecords('gate');
+    expect(await endOf()).toEqual({
+      result: 'waiting',
+      message: 'what the CLI said last',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+  });
+
+  it('has work left when the workflow runs and AI-DLC asks nothing', async () => {
+    await withRecords('in-progress');
+    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+  });
+
+  it('is done when the state of the workflow says it is complete and no stage is open', async () => {
+    await withRecords('in-progress');
+    // The run finishes the workflow that was in work before it.
+    const host = hostWith(undefined, () => withRecords('completed'));
+    expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual({
+      result: 'done',
+      message: 'what the CLI said last',
+    });
+  });
+
+  it('is not done because the CLI ended, whatever it said last', async () => {
+    await withRecords('in-progress');
+    const said = [{ message: 'The workflow is complete. All stages are done.' }];
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'x' }), hostWith(said))).toMatchObject({
+      result: 'continue',
+    });
+  });
+
+  it('waits for a question AI-DLC only logged, until an answer is logged after it', async () => {
+    await withRecords('in-progress');
+    const logged = [
+      '',
+      '## Decision Recorded',
+      '**Timestamp**: 2026-12-03T17:40:00Z',
+      '**Event**: DECISION_RECORDED',
+      '**Stage**: requirements-analysis',
+      '**Decision**: Which command verifies the build?',
+      '',
+      '---',
+      '',
+    ].join('\n');
+    await rewrite(AUDIT, (text) => text + logged);
+    expect(await endOf()).toMatchObject({
+      result: 'waiting',
+      wait: { kind: 'question', subject: 'requirements-analysis' },
+    });
+    const answered = logged
+      .replace('17:40:00Z', '17:41:00Z')
+      .replace('DECISION_RECORDED', 'QUESTION_ANSWERED')
+      .replace('## Decision Recorded', '## Question Answered');
+    await rewrite(AUDIT, (text) => text + answered);
+    expect(await endOf()).toMatchObject({ result: 'continue' });
+  });
+
+  it('reads the audit files of several machines in the order of their time', async () => {
+    await withRecords('in-progress');
+    // A second file, of another runtime session, holds the later question.
+    await writeFile(
+      inProject(RECORD, 'audit', '0000-earlier-name.md'),
+      [
+        '## Decision Recorded',
+        '**Timestamp**: 2026-12-03T23:00:00Z',
+        '**Event**: DECISION_RECORDED',
+        '**Stage**: requirements-analysis',
+        '',
+        '---',
+        '',
+      ].join('\n'),
+    );
+    expect(await endOf()).toMatchObject({ result: 'waiting', wait: { kind: 'question' } });
+  });
+
+  it('does not wait for a blank answer of a stage that is finished', async () => {
+    await withRecords('in-progress');
+    await rewrite(`${RECORD}/ideation/intent-capture/intent-capture-questions.md`, (text) =>
+      text.replace(/^\[Answer\]:.*$/m, '[Answer]:'),
+    );
+    expect(await endOf()).toMatchObject({ result: 'continue' });
+  });
+
+  it('takes no workflow for the one in work without the pointers of AI-DLC to it', async () => {
+    await withRecords('gate');
+    await unlink(inProject('aidlc/spaces/default/intents/active-intent'));
+    // The registry lists the workflow as in flight, and the session keeps the
+    // plan question it once asked. Neither says what this checkout works on.
+    expect(await endOf()).toEqual({
+      result: 'needs-attention',
+      message: 'what the CLI said last',
+      found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+    });
+  });
+
+  it('waits for the choice of a plan beside the finished workflows of earlier work', async () => {
+    await withRecords('gate');
+    await unlink(inProject('aidlc/spaces/default/intents/active-intent'));
+    await rewrite('aidlc/spaces/default/intents/intents.json', (text) =>
+      text.replace('"in-flight"', '"complete"'),
+    );
+    expect(await endOf()).toMatchObject({ result: 'waiting', wait: { kind: 'question' } });
+  });
+
+  it.each([
+    [
+      'a pointer that names a path',
+      async () => writeFile(inProject('aidlc/active-space'), '../../other\n'),
+    ],
+    [
+      'a pointer that is a link',
+      async () => {
+        await unlink(inProject('aidlc/spaces/default/intents/active-intent'));
+        await writeFile(join(workspace, 'elsewhere'), '261203-health-endpoint\n');
+        await symlink(
+          join(workspace, 'elsewhere'),
+          inProject('aidlc/spaces/default/intents/active-intent'),
+        );
+      },
+    ],
+  ])('does not follow %s', async (_name, arrange) => {
+    await withRecords('gate');
+    await arrange();
+    // No workflow is found, and no question: the end cannot be read.
+    expect(await endOf()).toMatchObject({ result: 'needs-attention' });
+  });
+
+  it.each([
+    ['the space', 'aidlc/active-space', 'sub/../default'],
+    ['the space', 'aidlc/active-space', './default'],
+    ['the intent', 'aidlc/spaces/default/intents/active-intent', 'sub/../261203-health-endpoint'],
+    ['the intent', 'aidlc/spaces/default/intents/active-intent', './261203-health-endpoint'],
+    ['the intent', 'aidlc/spaces/default/intents/active-intent', '261203-health-endpoint/.'],
+  ])(
+    'takes a pointer to %s for one name, and no path for it: %s holding %s',
+    async (_name, pointer, held) => {
+      await withRecords('gate');
+      await writeFile(inProject(pointer), `${held}\n`);
+      // The path would lead to the workflow at the gate. It is not walked.
+      expect(await endOf()).toEqual({
+        result: 'needs-attention',
+        message: 'what the CLI said last',
+        found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+      });
+    },
+  );
+
+  it.each([
+    ['is not there', async () => unlink(inProject(RECORD, 'aidlc-state.md'))],
+    [
+      'holds no stage',
+      async () =>
+        rewrite(`${RECORD}/aidlc-state.md`, (text) => text.replaceAll(' — EXECUTE', ' - EXECUTE')),
+    ],
+    [
+      'names no status',
+      async () =>
+        rewrite(`${RECORD}/aidlc-state.md`, (text) => text.replace(/^- \*\*Status\*\*:.*$/m, '')),
+    ],
+    [
+      'is a link to another file',
+      async () => {
+        const state = inProject(RECORD, 'aidlc-state.md');
+        await cp(state, join(workspace, 'state-of-another-intent.md'));
+        await unlink(state);
+        await symlink(join(workspace, 'state-of-another-intent.md'), state);
+      },
+    ],
+  ])('cannot tell what happened when the state of the workflow %s', async (_name, arrange) => {
+    await withRecords('gate');
+    await arrange();
+    expect(await endOf()).toEqual({
+      result: 'needs-attention',
+      message: 'what the CLI said last',
+      found: 'the state of the AI-DLC workflow could not be read',
+    });
+  });
+
+  it('cannot tell what happened for a status it does not know', async () => {
+    await withRecords('in-progress');
+    await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+      text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Archived'),
+    );
+    expect(await endOf()).toMatchObject({
+      result: 'needs-attention',
+      found: 'the AI-DLC workflow is neither running nor complete: its status is "Archived"',
+    });
+  });
+
+  it('never takes a workflow for complete while one of its stages is open', async () => {
+    await withRecords('gate');
+    await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+      text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Completed'),
+    );
+    expect(await endOf()).toMatchObject({
+      result: 'needs-attention',
+      found: 'the AI-DLC workflow says it is complete while a stage is still open',
+    });
+  });
+});
+
+// The second source: what the run itself reports of its end, in the answer
+// Claude Code held it to.
+describe('what a run of AI-DLC reports of its end', () => {
+  const said = (report, message = 'the last chat message') => ({ message, report });
+  const endOfRun = (answer, over = {}) =>
+    turnAidlc(turn({ kind: 'answer', reply: 'x', ...over }), hostWith([answer]));
+  // A question as a run reports it, and as the wait of a turn holds it, which
+  // is the shape of a gate.
+  const plan = {
+    question: 'Which plan should I run?',
+    options: [
+      { label: 'Express', description: 'Intent capture, requirements, code, build and test' },
+      { label: 'Full', description: 'Every stage of the workflow' },
+      { label: 'Something else' },
+    ],
+    multiple: false,
+  };
+  const planAsked = {
+    text: 'Which plan should I run?',
+    type: 'single',
+    options: [
+      { label: 'Express', description: 'Intent capture, requirements, code, build and test' },
+      { label: 'Full', description: 'Every stage of the workflow' },
+      { label: 'Something else' },
+    ],
+  };
+  const approval = {
+    question: 'Approve the intent capture?',
+    options: [
+      { label: 'Approve' },
+      { label: 'Request changes', description: 'Say what to change' },
+    ],
+    multiple: false,
+  };
+  const approvalAsked = {
+    text: 'Approve the intent capture?',
+    type: 'single',
+    options: [
+      { label: 'Approve' },
+      { label: 'Request changes', description: 'Say what to change' },
+    ],
+  };
+  const planChoices = [
+    '1. Express — Intent capture, requirements, code, build and test',
+    '2. Full — Every stage of the workflow',
+    '3. Something else',
+  ];
+  // The end of a run that brings the workflow to its end while it says that
+  // it waits: the turn is done by the records, and has one text.
+  const endOfLastRun = async (report) => {
+    await withRecords('in-progress');
+    const host = hostWith([said({ state: 'waiting', ...report })], () => withRecords('completed'));
+    return turnAidlc(turn({ kind: 'answer', reply: 'x' }), host);
+  };
+
+  it('waits for the question a run reports before AI-DLC has made a workflow, with its choices', async () => {
+    // No record of AI-DLC at all: the report alone says that the run asked.
+    const report = {
+      state: 'waiting',
+      message: 'I read the request and propose a plan.',
+      questions: [plan],
+    };
+    expect(await turnAidlc(turn(), hostWith([said(report)]))).toEqual({
+      result: 'waiting',
+      // The message is whole: a loop that knows no questions shows it alone.
+      message: [
+        'I read the request and propose a plan.',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+      ].join('\n'),
+      // A loop that shows the questions on their own shows this above them.
+      wait: {
+        kind: 'question',
+        questions: [planAsked],
+        message: 'I read the request and propose a plan.',
+      },
+    });
+  });
+
+  // A wait holds the questions of the run twice. Its message is whole: the
+  // message of the report with every question and its choices after it, also
+  // where that message holds one already, so that no reader of the one text
+  // misses a question. And the wait carries each question on its own, with
+  // what the run said beside them.
+  it.each([
+    [
+      'adds the text alone of a question without choices',
+      { message: 'I need one thing.', questions: [{ question: 'Which port does it listen on?' }] },
+      'I need one thing.\n\n**Which port does it listen on?**',
+      [{ text: 'Which port does it listen on?', type: 'single', options: [] }],
+    ],
+    [
+      'adds a question with its choices',
+      { message: 'I propose a plan.', questions: [plan] },
+      ['I propose a plan.', '', '**Which plan should I run?**', ...planChoices].join('\n'),
+      [planAsked],
+    ],
+    [
+      'adds a question and its choices also where the message holds the question',
+      { message: 'I propose a plan. Which plan should I run?', questions: [plan] },
+      [
+        'I propose a plan. Which plan should I run?',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+      ].join('\n'),
+      [planAsked],
+    ],
+    [
+      'adds a question and its choices also where the message lists them',
+      {
+        message: 'Which plan should I run?\n\n1. **Express**\n2. **Full**\n3. Something else',
+        questions: [plan],
+      },
+      [
+        'Which plan should I run?\n\n1. **Express**\n2. **Full**\n3. Something else',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+      ].join('\n'),
+      [planAsked],
+    ],
+    [
+      'adds a question whose choices are letters, which every message holds',
+      {
+        message: 'Application Design is drafted. Before I Continue, three Decisions are open.',
+        questions: [
+          {
+            question: 'Which store?',
+            options: [
+              { label: 'A', description: 'A table of its own' },
+              { label: 'B', description: 'The table of the orders' },
+              { label: 'C' },
+            ],
+          },
+        ],
+      },
+      [
+        'Application Design is drafted. Before I Continue, three Decisions are open.',
+        '',
+        '**Which store?**',
+        '1. A — A table of its own',
+        '2. B — The table of the orders',
+        '3. C',
+      ].join('\n'),
+      [
+        {
+          text: 'Which store?',
+          type: 'single',
+          options: [
+            { label: 'A', description: 'A table of its own' },
+            { label: 'B', description: 'The table of the orders' },
+            { label: 'C' },
+          ],
+        },
+      ],
+    ],
+    [
+      'adds a question without choices also where the message holds it',
+      {
+        message: 'Which port does it listen on?',
+        questions: [{ question: 'Which port does it listen on?' }],
+      },
+      'Which port does it listen on?\n\n**Which port does it listen on?**',
+      [{ text: 'Which port does it listen on?', type: 'single', options: [] }],
+    ],
+    [
+      'lists several questions in the order they were asked',
+      { message: 'Two things.', questions: [plan, { question: 'Any deadline?' }, approval] },
+      [
+        'Two things.',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+        '',
+        '**Any deadline?**',
+        '',
+        '**Approve the intent capture?**',
+        '1. Approve',
+        '2. Request changes — Say what to change',
+      ].join('\n'),
+      [planAsked, { text: 'Any deadline?', type: 'single', options: [] }, approvalAsked],
+    ],
+  ])(
+    '%s, in the message of a wait, and carries each question on its own in the wait',
+    async (_name, report, message, questions) => {
+      expect(await endOfRun(said({ state: 'waiting', ...report }))).toEqual({
+        result: 'waiting',
+        message,
+        // What the run said beside the questions is its message as it wrote it.
+        wait: { kind: 'question', questions, message: report.message },
+      });
+    },
+  );
+
+  it('says the last chat message of the CLI beside the questions of a report without a message', async () => {
+    for (const message of ['', '   ', 12, undefined]) {
+      expect(await endOfRun(said({ state: 'waiting', message, questions: [plan] }))).toEqual({
+        result: 'waiting',
+        // The whole message of such a report is its questions.
+        message: ['**Which plan should I run?**', ...planChoices].join('\n'),
+        wait: { kind: 'question', questions: [planAsked], message: 'the last chat message' },
+      });
+    }
+  });
+
+  it('says nothing beside the questions of a run that said nothing else at all', async () => {
+    const found = await endOfRun(said({ state: 'waiting', message: '', questions: [plan] }, ''));
+    expect(found).toEqual({
+      result: 'waiting',
+      message: ['**Which plan should I run?**', ...planChoices].join('\n'),
+      wait: { kind: 'question', questions: [planAsked] },
+    });
+    expect(found.wait).not.toHaveProperty('message');
+  });
+
+  // An end that is no wait shows no question on its own: it has one text, the
+  // message of the report with the questions and their choices after it.
+  it.each([
+    [
+      'adds the text alone of a question without choices',
+      { message: 'I need one thing.', questions: [{ question: 'Which port does it listen on?' }] },
+      'I need one thing.\n\n**Which port does it listen on?**',
+    ],
+    [
+      'adds a question with its choices',
+      { message: 'I propose a plan.', questions: [plan] },
+      ['I propose a plan.', '', '**Which plan should I run?**', ...planChoices].join('\n'),
+    ],
+    [
+      'adds a question and its choices also where the message holds the question',
+      { message: 'I propose a plan. Which plan should I run?', questions: [plan] },
+      [
+        'I propose a plan. Which plan should I run?',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+      ].join('\n'),
+    ],
+    [
+      'adds a question whose choices are letters, which every message holds',
+      {
+        message: 'Application Design is drafted. Before I Continue, three Decisions are open.',
+        questions: [{ question: 'Which store?', options: [{ label: 'A' }, { label: 'B' }] }],
+      },
+      [
+        'Application Design is drafted. Before I Continue, three Decisions are open.',
+        '',
+        '**Which store?**',
+        '1. A',
+        '2. B',
+      ].join('\n'),
+    ],
+    [
+      'adds a question without choices also where the message holds it',
+      {
+        message: 'Which port does it listen on?',
+        questions: [{ question: 'Which port does it listen on?' }],
+      },
+      'Which port does it listen on?\n\n**Which port does it listen on?**',
+    ],
+    [
+      'shows the questions alone of a report without a message',
+      { message: '', questions: [plan] },
+      ['**Which plan should I run?**', ...planChoices].join('\n'),
+    ],
+    [
+      'lists several questions in the order they were asked',
+      { message: 'Two things.', questions: [plan, { question: 'Any deadline?' }] },
+      [
+        'Two things.',
+        '',
+        '**Which plan should I run?**',
+        ...planChoices,
+        '',
+        '**Any deadline?**',
+      ].join('\n'),
+    ],
+  ])('%s, in the one text of a turn that is done', async (_name, report, message) => {
+    expect(await endOfLastRun(report)).toEqual({ result: 'done', message });
+  });
+
+  it('keeps the questions of a run in the one text of a turn that needs attention', async () => {
+    await withRecords('gate');
+    await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+      text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Completed'),
+    );
+    const report = { state: 'waiting', message: 'Intent capture is ready.', questions: [approval] };
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'needs-attention',
+      message: [
+        'Intent capture is ready.',
+        '',
+        '**Approve the intent capture?**',
+        '1. Approve',
+        '2. Request changes — Say what to change',
+      ].join('\n'),
+      found: 'the AI-DLC workflow says it is complete while a stage is still open',
+    });
+  });
+
+  it('leaves the message of a report that lists no question as it is', async () => {
+    expect(
+      await endOfRun(said({ state: 'waiting', message: '  Tell me when to go on.  ' })),
+    ).toEqual({
+      result: 'waiting',
+      message: 'Tell me when to go on.',
+      wait: { kind: 'question' },
+    });
+  });
+
+  it('shows the last chat message of the CLI for a report without a message and a question', async () => {
+    await withRecords('in-progress');
+    for (const report of [{ state: 'working' }, { state: 'working', message: 12 }]) {
+      expect(await endOfRun(said(report))).toEqual({
+        result: 'continue',
+        message: 'the last chat message',
+      });
+    }
+  });
+
+  it('waits for an approval at an open gate, with the questions the run reports', async () => {
+    await withRecords('gate');
+    const report = { state: 'waiting', message: 'Intent capture is ready.', questions: [approval] };
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'waiting',
+      message: [
+        'Intent capture is ready.',
+        '',
+        '**Approve the intent capture?**',
+        '1. Approve',
+        '2. Request changes — Say what to change',
+      ].join('\n'),
+      // The gate is the records': its stage, and that it is an approval.
+      wait: {
+        kind: 'approval',
+        subject: 'intent-capture',
+        questions: [approvalAsked],
+        message: 'Intent capture is ready.',
+      },
+    });
+  });
+
+  it('waits for a question a run asked in the conversation, which no record of AI-DLC holds', async () => {
+    await withRecords('in-progress');
+    const asked = { question: 'Which command verifies the build?', options: [], multiple: false };
+    const report = { state: 'waiting', message: 'One question.', questions: [asked] };
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'waiting',
+      message: 'One question.\n\n**Which command verifies the build?**',
+      wait: {
+        kind: 'question',
+        subject: 'requirements-analysis',
+        questions: [{ text: 'Which command verifies the build?', type: 'single', options: [] }],
+        message: 'One question.',
+      },
+    });
+  });
+
+  it.each([
+    [
+      'the state of the workflow cannot be read',
+      async () => unlink(inProject(RECORD, 'aidlc-state.md')),
+      { kind: 'question' },
+    ],
+    [
+      'the questions of its stage cannot be read',
+      async () => {
+        const file = inProject(RECORD, 'ideation/intent-capture/intent-capture-questions.md');
+        await cp(file, join(workspace, 'questions-of-another-intent.md'));
+        await unlink(file);
+        await symlink(join(workspace, 'questions-of-another-intent.md'), file);
+      },
+      { kind: 'question', subject: 'intent-capture' },
+    ],
+  ])('still asks the member what a run reports when %s', async (_name, arrange, wait) => {
+    await withStageQuestions();
+    await arrange();
+    const asked = { question: 'Which database do you use?', options: [], multiple: false };
+    const report = { state: 'waiting', message: 'One question.', questions: [asked] };
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'waiting',
+      message: 'One question.\n\n**Which database do you use?**',
+      wait: {
+        ...wait,
+        questions: [{ text: 'Which database do you use?', type: 'single', options: [] }],
+        message: 'One question.',
+      },
+    });
+  });
+
+  it.each([
+    ['says it is working', { state: 'working', message: 'I wrote the questions down.' }],
+    ['says the workflow is complete', { state: 'complete', message: 'All done.' }],
+    ['reports nothing', null],
+  ])('still waits for a question the records hold open when the run %s', async (_name, report) => {
+    await withStageQuestions();
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'waiting',
+      message: report?.message ?? 'the last chat message',
+      wait: { kind: 'question', subject: 'intent-capture' },
+    });
+  });
+
+  it('has work left when the run says it is working and the records ask nothing', async () => {
+    await withRecords('in-progress');
+    expect(await endOfRun(said({ state: 'working', message: 'Half way.' }))).toEqual({
+      result: 'continue',
+      message: 'Half way.',
+    });
+  });
+
+  it('is not done because a run says the workflow is complete', async () => {
+    await withRecords('in-progress');
+    expect(
+      await endOfRun(said({ state: 'complete', message: 'The workflow is complete.' })),
+    ).toEqual({
+      result: 'continue',
+      message: 'The workflow is complete.',
+    });
+    // Nor before a workflow exists: the run asked nothing, and that is all.
+    await rm(inProject('aidlc'), { recursive: true });
+    expect(
+      await endOfRun(said({ state: 'complete', message: 'The workflow is complete.' })),
+    ).toEqual({
+      result: 'needs-attention',
+      message: 'The workflow is complete.',
+      found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+    });
+  });
+
+  it.each([
+    ['says it waits', { state: 'waiting', message: 'Anything else?' }],
+    ['says it is working', { state: 'working', message: 'Wrapping up.' }],
+  ])('is done by the records of a complete workflow when the run %s', async (_name, report) => {
+    await withRecords('in-progress');
+    const host = hostWith([said(report)], () => withRecords('completed'));
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'x' }), host)).toEqual({
+      result: 'done',
+      message: report.message,
+    });
+  });
+
+  it('is not done while the state of the workflow says it runs, with every stage complete', async () => {
+    await withRecords('completed');
+    await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+      text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Running'),
+    );
+    expect(await endOfRun(said({ state: 'working', message: 'Closing the workflow.' }))).toEqual({
+      result: 'continue',
+      message: 'Closing the workflow.',
+    });
+  });
+
+  it('waits for the approval of an open gate before any question of its stage', async () => {
+    await withRecords('gate');
+    // A slot nobody filled, in the questions of the stage whose gate is open.
+    await rewrite(`${RECORD}/ideation/intent-capture/intent-capture-questions.md`, (text) =>
+      text.replace(/^\[Answer\]:.*$/m, '[Answer]:'),
+    );
+    expect(await endOfRun(said(null))).toEqual({
+      result: 'waiting',
+      message: 'the last chat message',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+  });
+
+  it.each([
+    ['a state it does not know', { state: 'paused', message: 'not shown', questions: [plan] }],
+    ['no state', { message: 'not shown', questions: [plan] }],
+    ['a text', 'waiting'],
+    ['a list', [{ state: 'waiting', message: 'not shown', questions: [plan] }]],
+    ['a number', 7],
+  ])('takes a report that is %s for none: the records decide', async (_name, report) => {
+    // Without a workflow such a run asked nothing.
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'needs-attention',
+      message: 'the last chat message',
+      found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+    });
+    await withRecords('in-progress');
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'continue',
+      message: 'the last chat message',
+    });
+  });
+
+  // A card shows every question of a run as it was reported, or none. What a
+  // gate cannot hold is not cut to fit: the wait then carries no question and
+  // nothing said beside one. The message holds every question as it was
+  // reported in either case; its own bound is the host's.
+  const numbers = (length) => Array.from({ length }, (_unused, index) => index + 1);
+  // What a run reports for questions a gate holds as `held`.
+  const reportedAs = (held) => held.map(({ text, options }) => ({ question: text, options }));
+
+  it('lists every question and choice of a run in the message when a gate cannot hold them, and none of them on its own', async () => {
+    const questions = Array.from({ length: 40 }, (_unused, asked) => ({
+      question: `Question ${asked + 1}?`,
+      options: Array.from({ length: 20 }, (_none, choice) => ({ label: `Choice ${choice + 1}` })),
+    }));
+    const report = { message: 'Many questions.', questions };
+    const message = [
+      'Many questions.',
+      ...numbers(40).map((asked) =>
+        [
+          `**Question ${asked}?**`,
+          ...numbers(20).map((choice) => `${choice}. Choice ${choice}`),
+        ].join('\n'),
+      ),
+    ].join('\n\n');
+    expect(await endOfRun(said({ state: 'waiting', ...report }))).toEqual({
+      result: 'waiting',
+      message,
+      wait: { kind: 'question' },
+    });
+    // The one text of an end that is no wait lists the same ones.
+    await rm(inProject('aidlc'), { recursive: true, force: true });
+    expect(await endOfLastRun(report)).toEqual({ result: 'done', message });
+  });
+
+  it('keeps a question, a label and a description that are longer than a gate holds in the message, and shows none on its own', async () => {
+    const found = await endOfRun(
+      said({
+        state: 'waiting',
+        message: 'A long one.',
+        questions: [
+          {
+            question: 'q'.repeat(5000),
+            options: [{ label: 'l'.repeat(300), description: 'd'.repeat(1500) }],
+          },
+        ],
+      }),
+    );
+    expect(found).toEqual({
+      result: 'waiting',
+      message: [
+        'A long one.',
+        '',
+        `**${'q'.repeat(5000)}**`,
+        `1. ${'l'.repeat(300)} — ${'d'.repeat(1500)}`,
+      ].join('\n'),
+      wait: { kind: 'question' },
+    });
+  });
+
+  // Each bound of a gate on its own: the questions a gate holds at the bound,
+  // and the message that lists them.
+  it.each([
+    [
+      'the questions of a run',
+      32,
+      (count) =>
+        numbers(count).map((asked) => ({
+          text: `Question ${asked}?`,
+          type: 'single',
+          options: [],
+        })),
+      (count) =>
+        ['At the bound.', ...numbers(count).map((asked) => `**Question ${asked}?**`)].join('\n\n'),
+    ],
+    [
+      'the choices of a question',
+      16,
+      (count) => [
+        {
+          text: 'Which one?',
+          type: 'single',
+          options: numbers(count).map((choice) => ({ label: `Choice ${choice}` })),
+        },
+      ],
+      (count) =>
+        [
+          'At the bound.',
+          '',
+          '**Which one?**',
+          ...numbers(count).map((choice) => `${choice}. Choice ${choice}`),
+        ].join('\n'),
+    ],
+    [
+      'the characters of a question',
+      4000,
+      (count) => [{ text: 'q'.repeat(count), type: 'single', options: [] }],
+      (count) => `At the bound.\n\n**${'q'.repeat(count)}**`,
+    ],
+    [
+      'the characters of the label of a choice',
+      200,
+      (count) => [{ text: 'Which one?', type: 'single', options: [{ label: 'l'.repeat(count) }] }],
+      (count) => `At the bound.\n\n**Which one?**\n1. ${'l'.repeat(count)}`,
+    ],
+    [
+      'the characters of the description of a choice',
+      1000,
+      (count) => [
+        {
+          text: 'Which one?',
+          type: 'single',
+          options: [{ label: 'This one', description: 'd'.repeat(count) }],
+        },
+      ],
+      (count) => `At the bound.\n\n**Which one?**\n1. This one — ${'d'.repeat(count)}`,
+    ],
+  ])(
+    'holds %s to %i: the questions stand on their own at the bound, and none of them with one more',
+    async (_name, bound, holding, listing) => {
+      const report = (held) =>
+        said({ state: 'waiting', message: 'At the bound.', questions: reportedAs(held) });
+      const held = holding(bound);
+      expect(await endOfRun(report(held))).toEqual({
+        result: 'waiting',
+        message: listing(bound),
+        wait: { kind: 'question', questions: held, message: 'At the bound.' },
+      });
+      // One more: no question is left out of a card or cut in it, so there is
+      // none. The message holds all of it, as the run reported it.
+      expect(await endOfRun(report(holding(bound + 1)))).toEqual({
+        result: 'waiting',
+        message: listing(bound + 1),
+        wait: { kind: 'question' },
+      });
+    },
+  );
+
+  // A list of questions is passed on whole or not at all: at most 32 KiB of
+  // it, as a gate holds it. Nine questions without choices, of which the last
+  // one fills the list up to `bytes`.
+  const GATE_BYTES = 32 * 1024;
+  const askedIn = (bytes) => {
+    const held = (texts) => texts.map((text) => ({ text, type: 'single', options: [] }));
+    const texts = Array.from({ length: 8 }, (_unused, index) =>
+      `Question ${index + 1}? `.padEnd(3600, 'x'),
+    );
+    const room = bytes - Buffer.byteLength(JSON.stringify(held([...texts, ''])));
+    texts.push('The last question? '.padEnd(room, 'x'));
+    return { reported: texts.map((question) => ({ question })), held: held(texts) };
+  };
+
+  it('shows the questions of a run on their own up to 32 KiB of them', async () => {
+    const { reported, held } = askedIn(GATE_BYTES);
+    expect(Buffer.byteLength(JSON.stringify(held))).toBe(32_768);
+    expect(
+      await endOfRun(said({ state: 'waiting', message: 'Nine questions.', questions: reported })),
+    ).toEqual({
+      result: 'waiting',
+      message: ['Nine questions.', ...reported.map(({ question }) => `**${question}**`)].join(
+        '\n\n',
+      ),
+      wait: { kind: 'question', questions: held, message: 'Nine questions.' },
+    });
+  });
+
+  it('keeps questions that are larger than that in sum in the message, and shows none on its own', async () => {
+    const { reported, held } = askedIn(GATE_BYTES + 1);
+    expect(Buffer.byteLength(JSON.stringify(held))).toBe(32_769);
+    expect(
+      await endOfRun(said({ state: 'waiting', message: 'Nine questions.', questions: reported })),
+    ).toEqual({
+      result: 'waiting',
+      // Every question is there, in the order it was asked.
+      message: ['Nine questions.', ...reported.map(({ question }) => `**${question}**`)].join(
+        '\n\n',
+      ),
+      wait: { kind: 'question' },
+    });
+  });
+
+  it('keeps as many questions as a gate shows in the message, with their choices, when their texts are long', async () => {
+    await withRecords('gate');
+    const questions = numbers(32).map((asked) => ({
+      question: `Question ${asked}? `.padEnd(4000, 'x'),
+      options: [{ label: `Yes to ${asked}`, description: 'Go on' }, { label: `No to ${asked}` }],
+      multiple: asked % 2 === 0,
+    }));
+    expect(
+      await endOfRun(said({ state: 'waiting', message: 'Intent capture is ready.', questions })),
+    ).toEqual({
+      result: 'waiting',
+      message: [
+        'Intent capture is ready.',
+        ...numbers(32).map((asked) =>
+          [
+            `**${`Question ${asked}? `.padEnd(4000, 'x')}**`,
+            `1. Yes to ${asked} — Go on`,
+            `2. No to ${asked}`,
+          ].join('\n'),
+        ),
+      ].join('\n\n'),
+      // What the records say of the wait stays.
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+  });
+
+  it('measures the questions in bytes, and not in characters', async () => {
+    // 10,800 characters, each of three bytes.
+    const questions = Array.from({ length: 9 }, (_unused, index) => ({
+      question: `${index + 1}: ${'質'.repeat(1200)}`,
+    }));
+    expect(
+      await endOfRun(said({ state: 'waiting', message: 'Nine questions.', questions })),
+    ).toEqual({
+      result: 'waiting',
+      message: ['Nine questions.', ...questions.map(({ question }) => `**${question}**`)].join(
+        '\n\n',
+      ),
+      wait: { kind: 'question' },
+    });
+  });
+
+  it('drops a question without a text and a choice without a label', async () => {
+    const report = {
+      message: 'One real question.',
+      questions: [
+        { question: '   ' },
+        { options: [{ label: 'Yes' }] },
+        { question: 12, options: [{ label: 'Yes' }] },
+        null,
+        'Which one?',
+        {
+          question: '  Which database?  ',
+          options: [
+            { label: '' },
+            { description: 'a choice without a label' },
+            { label: 7 },
+            null,
+            'PostgreSQL',
+            { label: ' PostgreSQL ', description: '   ' },
+            { label: 'SQLite', description: 3 },
+            { label: 'Other', description: ' say which ' },
+          ],
+        },
+      ],
+    };
+    const message = [
+      'One real question.',
+      '',
+      '**Which database?**',
+      '1. PostgreSQL',
+      '2. SQLite',
+      '3. Other — say which',
+    ].join('\n');
+    // What is dropped is no question and no choice: the one that is left
+    // stands on its own, as a gate holds it.
+    expect(await endOfRun(said({ state: 'waiting', ...report }))).toEqual({
+      result: 'waiting',
+      message,
+      wait: {
+        kind: 'question',
+        questions: [
+          {
+            text: 'Which database?',
+            type: 'single',
+            options: [
+              { label: 'PostgreSQL' },
+              { label: 'SQLite' },
+              { label: 'Other', description: 'say which' },
+            ],
+          },
+        ],
+        message: 'One real question.',
+      },
+    });
+    // Nor does the one text of an end that is no wait hold them.
+    expect(await endOfLastRun(report)).toEqual({ result: 'done', message });
+  });
+
+  it('counts neither an entry without a text among the 32 questions of a gate, nor a choice without a label among its 16', async () => {
+    // 40 entries, of which every fifth asks nothing: 32 questions. The first
+    // offers 20 choices, of which every fifth has no label: 16 choices.
+    const choices = numbers(20).map((choice) =>
+      choice % 5 === 0 ? { description: `No label ${choice}` } : { label: `Choice ${choice}` },
+    );
+    const questions = numbers(40).map((entry) => {
+      if (entry % 5 === 0) return { question: '   ', options: [{ label: `Nothing ${entry}` }] };
+      return { question: `Question ${entry}?`, ...(entry === 1 ? { options: choices } : {}) };
+    });
+    const asked = numbers(40).filter((entry) => entry % 5 !== 0);
+    const offered = numbers(20).filter((choice) => choice % 5 !== 0);
+    expect(asked).toHaveLength(32);
+    expect(offered).toHaveLength(16);
+    expect(await endOfRun(said({ state: 'waiting', message: 'Many entries.', questions }))).toEqual(
+      {
+        result: 'waiting',
+        // Every question that was asked is in the message, to the last one.
+        message: [
+          'Many entries.',
+          [
+            '**Question 1?**',
+            ...offered.map((choice, index) => `${index + 1}. Choice ${choice}`),
+          ].join('\n'),
+          ...asked.slice(1).map((entry) => `**Question ${entry}?**`),
+        ].join('\n\n'),
+        wait: {
+          kind: 'question',
+          questions: asked.map((entry) => ({
+            text: `Question ${entry}?`,
+            type: 'single',
+            options: entry === 1 ? offered.map((choice) => ({ label: `Choice ${choice}` })) : [],
+          })),
+          message: 'Many entries.',
+        },
+      },
+    );
+  });
+
+  it('shows no question on its own when none of a report is left', async () => {
+    const questions = [{ question: '   ' }, { options: [{ label: 'Yes' }] }, null];
+    expect(
+      await endOfRun(said({ state: 'waiting', message: 'Shall I go on?', questions })),
+    ).toEqual({
+      result: 'waiting',
+      message: 'Shall I go on?',
+      wait: { kind: 'question' },
+    });
+  });
+
+  it('carries no questions for a list of them that is none', async () => {
+    for (const questions of ['Which one?', { question: 'Which one?' }, 3]) {
+      expect(await endOfRun(said({ state: 'waiting', message: 'Which one?', questions }))).toEqual({
+        result: 'waiting',
+        message: 'Which one?',
+        wait: { kind: 'question' },
+      });
+    }
+  });
+
+  it('lets several choices be taken only where the report says exactly so', async () => {
+    const found = await endOfRun(
+      said({
+        state: 'waiting',
+        message: 'Four questions.',
+        questions: [true, 'true', 1, undefined].map((multiple, index) => ({
+          question: `Question ${index + 1}?`,
+          multiple,
+        })),
+      }),
+    );
+    // A question says it in the word of a gate, and holds no other.
+    expect(found).toEqual({
+      result: 'waiting',
+      message: [
+        'Four questions.',
+        '**Question 1?**',
+        '**Question 2?**',
+        '**Question 3?**',
+        '**Question 4?**',
+      ].join('\n\n'),
+      wait: {
+        kind: 'question',
+        questions: [
+          { text: 'Question 1?', type: 'multi', options: [] },
+          { text: 'Question 2?', type: 'single', options: [] },
+          { text: 'Question 3?', type: 'single', options: [] },
+          { text: 'Question 4?', type: 'single', options: [] },
+        ],
+        message: 'Four questions.',
+      },
+    });
+  });
+
+  it('takes the questions of a run only when it says that it waits', async () => {
+    const report = { state: 'working', message: 'I noted two things.', questions: [plan] };
+    await withRecords('in-progress');
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'continue',
+      message: 'I noted two things.',
+    });
+    // Where the records hold a question open, the wait is theirs alone.
+    await rm(inProject('aidlc'), { recursive: true });
+    await withStageQuestions();
+    expect(await endOfRun(said(report))).toEqual({
+      result: 'waiting',
+      message: 'I noted two things.',
+      wait: { kind: 'question', subject: 'intent-capture' },
+    });
+  });
+});
+
+// Without a report that says so, a turn still waits when the records of
+// AI-DLC show a question nobody answered.
+// A repository can track the pointers of AI-DLC. A checkout of it then names
+// the workflow of earlier work, which is finished, until AI-DLC makes the next
+// one, and AI-DLC asks its first questions before it does (T64).
+describe('how a turn is read beside a workflow that was complete before its run', () => {
+  const plan = {
+    question: 'Which plan should I run?',
+    options: [{ label: 'Express' }, { label: 'Full' }],
+    multiple: false,
+  };
+  const asksThePlan = {
+    message: 'the last chat message',
+    report: { state: 'waiting', message: 'I read the request.', questions: [plan] },
+  };
+  const waitsForThePlan = {
+    result: 'waiting',
+    message: 'I read the request.\n\n**Which plan should I run?**\n1. Express\n2. Full',
+    wait: {
+      kind: 'question',
+      questions: [
+        {
+          text: 'Which plan should I run?',
+          type: 'single',
+          options: [{ label: 'Express' }, { label: 'Full' }],
+        },
+      ],
+      message: 'I read the request.',
+    },
+  };
+  const POINTER = 'aidlc/spaces/default/intents/active-intent';
+  const SECOND = 'aidlc/spaces/default/intents/261206-readiness-endpoint';
+  // A run that makes a second workflow, at the point of a fixture, and moves
+  // the pointer of AI-DLC to it.
+  const makesASecond = (name) => async () => {
+    await cp(join(records, name, RECORD), inProject(SECOND), { recursive: true });
+    await writeFile(inProject(POINTER), '261206-readiness-endpoint\n');
+  };
+
+  it('waits for the question of a first turn, and is not done by the workflow of earlier work', async () => {
+    await withRecords('completed');
+    const host = hostWith([asksThePlan]);
+    expect(await turnAidlc(turn(), host)).toEqual(waitsForThePlan);
+    // The run was the new request of the member, not a continuation.
+    expect(host.runs.map(({ input, conversation }) => [input, conversation])).toEqual([
+      ['/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service, with a test.', 'new'],
+    ]);
+  });
+
+  it.each([
+    ['an answer', { kind: 'answer', reply: 'Put it in the default space.' }],
+    ['a continuation', { kind: 'continue' }],
+  ])(
+    'waits for the next question after %s, while AI-DLC has made no workflow',
+    async (_name, over) => {
+      await withRecords('completed');
+      expect(await turnAidlc(turn(over), hostWith([asksThePlan]))).toEqual(waitsForThePlan);
+    },
+  );
+
+  it('waits for the plan question AI-DLC keeps with its session, for a run that reports nothing', async () => {
+    await withRecords('completed');
+    expect(await turnAidlc(turn(), hostWith())).toEqual({
+      result: 'waiting',
+      message: 'what the CLI said last',
+      wait: { kind: 'question' },
+    });
+  });
+
+  it.each([
+    ['says it is working', { state: 'working', message: 'I am on it.' }],
+    ['says the workflow is complete', { state: 'complete', message: 'All done.' }],
+    ['reports nothing', null],
+  ])(
+    'cannot tell what happened when the run %s and no plan question is kept',
+    async (_name, report) => {
+      await withRecords('completed');
+      await rm(inProject('aidlc/.aidlc-sessions'), { recursive: true });
+      for (const over of [{}, { kind: 'answer', reply: 'x' }, { kind: 'continue' }]) {
+        const host = hostWith([{ message: 'the last chat message', report }]);
+        expect(await turnAidlc(turn(over), host)).toEqual({
+          result: 'needs-attention',
+          message: report?.message ?? 'the last chat message',
+          found: 'the records of AI-DLC name no workflow in work, and the run asked nothing',
+        });
+      }
+    },
+  );
+
+  it('reads the workflow the run makes beside it: its gate, and its end', async () => {
+    await withRecords('completed');
+    expect(
+      await turnAidlc(turn({ kind: 'answer', reply: '1' }), hostWith([], makesASecond('gate'))),
+    ).toEqual({
+      result: 'waiting',
+      message: 'what the CLI said last',
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+    // A run that makes a workflow and brings it to its end in one go.
+    await rm(inProject(SECOND), { recursive: true });
+    await writeFile(inProject(POINTER), '261203-health-endpoint\n');
+    expect(await turnAidlc(turn(), hostWith([], makesASecond('completed')))).toEqual({
+      result: 'done',
+      message: 'what the CLI said last',
+    });
+  });
+
+  it('has work left when the run takes the finished workflow up again', async () => {
+    await withRecords('completed');
+    const reopens = () =>
+      rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+        text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Running'),
+      );
+    expect(await turnAidlc(turn(), hostWith([], reopens))).toEqual({
+      result: 'continue',
+      message: 'what the CLI said last',
+    });
+  });
+
+  it('is done by a workflow that said it was complete with a stage open, once the run closes the stage', async () => {
+    await withRecords('gate');
+    await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+      text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Completed'),
+    );
+    // Not complete by its records before the run, so not of an earlier time.
+    const host = hostWith([], () => withRecords('completed'));
+    expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual({
+      result: 'done',
+      message: 'what the CLI said last',
+    });
+  });
+
+  it('is done by the records on a resume: the turn that failed may have finished the workflow', async () => {
+    await withRecords('completed');
+    const host = hostWith();
+    expect(await turnAidlc(turn({ kind: 'resume' }), host)).toEqual({
+      result: 'done',
+      message: 'what the CLI said last',
+    });
+    expect(host.runs.map(({ input, conversation }) => [input, conversation])).toEqual([
+      ['/aidlc', 'new'],
+    ]);
+  });
+});
+
+describe('what the records of AI-DLC say of a question, for a run that reported none', () => {
+  const endOf = async () => turnAidlc(turn({ kind: 'answer', reply: 'x' }), hostWith());
+  // An entry of the audit log, as AI-DLC writes one.
+  const logged = (event, at, stage = 'requirements-analysis') =>
+    [
+      '',
+      `## ${event}`,
+      `**Timestamp**: 2026-12-03T${at}Z`,
+      `**Event**: ${event}`,
+      ...(stage ? [`**Stage**: ${stage}`] : []),
+      '',
+      '---',
+      '',
+    ].join('\n');
+  const log = (...entries) => rewrite(AUDIT, (text) => text + entries.join(''));
+  // The questions file of a stage, with one answer slot.
+  const questionsOf = async (phase, stage, slot) => {
+    await mkdir(inProject(RECORD, phase, stage), { recursive: true });
+    await writeFile(
+      inProject(RECORD, phase, stage, `${stage}-questions.md`),
+      [
+        '## Q1. [Developer] Test file',
+        '',
+        'Where does the test go?',
+        '',
+        'A. Beside the source file',
+        'B. In a test directory',
+        '',
+        slot,
+        '',
+      ].join('\n'),
+    );
+  };
+  const waitingAt = (stage) => ({
+    result: 'waiting',
+    message: 'what the CLI said last',
+    wait: { kind: 'question', subject: stage },
+  });
+  const unread = {
+    result: 'needs-attention',
+    message: 'what the CLI said last',
+    found: 'a record of the AI-DLC workflow could not be read',
+  };
+
+  beforeEach(() => withRecords('in-progress'));
+
+  it.each([
+    'QUESTION_ANSWERED',
+    'QUESTION_UNANSWERED',
+    'QUESTION_REPLIED',
+    'SUMMARY_CONFIRMATION_RECORDED',
+    'PLAN_APPROVAL_RECORDED',
+    'GATE_APPROVED',
+    'STAGE_COMPLETED',
+    'HUMAN_TURN',
+  ])('does not wait for a logged question once %s is logged after it', async (event) => {
+    await log(logged('DECISION_RECORDED', '17:40:00'));
+    expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
+    await log(logged(event, '17:41:00'));
+    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+  });
+
+  it('does not take an entry of another kind after a logged question for its answer', async () => {
+    await log(
+      logged('DECISION_RECORDED', '17:40:00'),
+      logged('SENSOR_PASSED', '17:41:00'),
+      logged('SESSION_ENDED', '17:42:00', null),
+    );
+    expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
+  });
+
+  it('waits for a question AI-DLC logged as asked, at the stage of the entry', async () => {
+    await log(logged('QUESTION_ASKED', '17:40:00', 'reverse-engineering'));
+    expect(await endOf()).toEqual(waitingAt('reverse-engineering'));
+  });
+
+  it('waits at the stage the workflow is at for a logged question that names none', async () => {
+    await log(logged('QUESTION_ASKED', '17:40:00', null));
+    expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
+  });
+
+  it('waits for the last question logged, although an earlier one was answered', async () => {
+    await log(
+      logged('DECISION_RECORDED', '17:40:00'),
+      logged('QUESTION_ANSWERED', '17:41:00'),
+      logged('DECISION_RECORDED', '17:42:00'),
+    );
+    expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
+  });
+
+  it.each([
+    ['empty', '[Answer]:'],
+    ['indented', '   [Answer]:'],
+    ['indented with a tab, and spaces after it', '\t[Answer]:  '],
+    ['a row of underscores', '[Answer]: ____'],
+    ['in a list', '- [Answer]: '],
+  ])('waits for an answer slot of the stage it is at that is %s', async (_name, slot) => {
+    await questionsOf('inception', 'requirements-analysis', slot);
+    expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
+  });
+
+  it('does not wait for an answer slot that is filled', async () => {
+    await questionsOf('inception', 'requirements-analysis', '[Answer]: B. In a test directory');
+    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+  });
+
+  it('does not wait for a blank answer slot of a stage the workflow is not at', async () => {
+    // A stage that has not begun: its questions are not asked yet.
+    await questionsOf('construction', 'code-generation', '[Answer]:');
+    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+  });
+
+  it('does not wait for a blank answer slot of the stage it is at once that stage is finished', async () => {
+    await questionsOf('inception', 'requirements-analysis', '[Answer]:');
+    expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
+    // AI-DLC has completed the stage and has not moved on to the next one yet.
+    for (const marker of ['x', 'S']) {
+      await rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+        text.replace(
+          /^- \[.\] requirements-analysis — EXECUTE/m,
+          `- [${marker}] requirements-analysis — EXECUTE`,
+        ),
+      );
+      expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+    }
+  });
+
+  it.each([
+    ['a hidden directory of the record', '.kept/inception'],
+    ['the directory of the audit log', 'audit'],
+  ])('does not look for the questions of a stage in %s', async (_name, place) => {
+    await questionsOf(place, 'requirements-analysis', '[Answer]:');
+    expect(await endOf()).toEqual({ result: 'continue', message: 'what the CLI said last' });
+  });
+
+  it.each([
+    [
+      'the questions of its stage are a link',
+      async () => {
+        await questionsOf('inception', 'requirements-analysis', '[Answer]: B');
+        const file = inProject(
+          RECORD,
+          'inception/requirements-analysis/requirements-analysis-questions.md',
+        );
+        await cp(file, join(workspace, 'questions-of-another-intent.md'));
+        await unlink(file);
+        await symlink(join(workspace, 'questions-of-another-intent.md'), file);
+      },
+    ],
+    [
+      'the questions of its stage are larger than a questions file is',
+      async () => {
+        await questionsOf('inception', 'requirements-analysis', '[Answer]: B');
+        await truncate(
+          inProject(RECORD, 'inception/requirements-analysis/requirements-analysis-questions.md'),
+          1024 * 1024 + 1,
+        );
+      },
+    ],
+    [
+      'a file of the audit log is a link',
+      async () => {
+        await cp(inProject(AUDIT), join(workspace, 'audit-of-another-intent.md'));
+        await symlink(
+          join(workspace, 'audit-of-another-intent.md'),
+          inProject(RECORD, 'audit', 'another-machine.md'),
+        );
+      },
+    ],
+    [
+      'a file of the audit log is larger than 16 MiB',
+      // The file is extended with a hole: nothing is written.
+      async () => truncate(inProject(AUDIT), 16 * 1024 * 1024 + 1),
+    ],
+    [
+      'the record has more than 400 directories',
+      async () => {
+        await Promise.all(
+          Array.from({ length: 450 }, (_unused, unit) =>
+            mkdir(inProject(RECORD, 'construction', `unit-${unit}`), { recursive: true }),
+          ),
+        );
+      },
+    ],
+  ])('cannot tell what happened when %s', async (_name, arrange) => {
+    await arrange();
+    expect(await endOf()).toEqual(unread);
+  });
+
+  it('reads a record of many directories, to the questions in the last of them', async () => {
+    await Promise.all(
+      Array.from({ length: 300 }, (_unused, unit) =>
+        mkdir(inProject(RECORD, 'construction', `unit-${unit}`), { recursive: true }),
+      ),
+    );
+    await questionsOf('construction/unit-299/deep', 'requirements-analysis', '[Answer]:');
+    expect(await endOf()).toEqual(waitingAt('requirements-analysis'));
+  });
+});
+
+// AI-DLC asks once per workflow how the person wants to answer the questions
+// of a stage, and logs that question with a kind of its own. On the platform
+// there is one way, so the adapter gives the reply in the same turn, and the
+// member is asked the questions of the stage.
+describe('the question of AI-DLC how its questions are to be answered', () => {
+  const given = (host) =>
+    host.runs.map(({ input, conversation, environment }) => [input, conversation, environment]);
+  const mode = {
+    question: 'How would you like to answer them?',
+    options: [
+      { label: 'Guide me', description: 'I ask the questions one at a time' },
+      { label: "I'll edit the file", description: 'You fill in the questions file' },
+      { label: 'Chat', description: 'We talk it through' },
+    ],
+    multiple: false,
+  };
+  const modeAsked = {
+    text: 'How would you like to answer them?',
+    type: 'single',
+    options: [
+      { label: 'Guide me', description: 'I ask the questions one at a time' },
+      { label: "I'll edit the file", description: 'You fill in the questions file' },
+      { label: 'Chat', description: 'We talk it through' },
+    ],
+  };
+  // The run that asked it, and what a turn shows of that run alone.
+  const asksTheMode = {
+    message: 'The questions are in the file.',
+    report: {
+      state: 'waiting',
+      message: 'I wrote three questions for intent capture.',
+      questions: [mode],
+    },
+  };
+  const modeChoices = [
+    '1. Guide me — I ask the questions one at a time',
+    "2. I'll edit the file — You fill in the questions file",
+    '3. Chat — We talk it through',
+  ];
+  const waitsAtTheMode = {
+    result: 'waiting',
+    message: [
+      'I wrote three questions for intent capture.',
+      '',
+      '**How would you like to answer them?**',
+      ...modeChoices,
+    ].join('\n'),
+    wait: {
+      kind: 'question',
+      subject: 'intent-capture',
+      questions: [modeAsked],
+      message: 'I wrote three questions for intent capture.',
+    },
+  };
+  // The run after the reply, which asks the questions of the stage.
+  const asksTheStage = {
+    message: 'Here is the first question.',
+    report: {
+      state: 'waiting',
+      message: 'Two questions about the health endpoint.',
+      questions: [
+        {
+          question: 'Does the contract of health-contract.md match what you need?',
+          options: [
+            { label: 'Yes', description: 'Implement this exact contract' },
+            { label: 'No', description: 'I need a different response' },
+          ],
+          multiple: false,
+        },
+        {
+          question: 'What should this first version leave out?',
+          options: [{ label: 'Checks of dependencies' }, { label: 'Authentication' }],
+          multiple: true,
+        },
+      ],
+    },
+  };
+  const waitsAtTheStage = {
+    result: 'waiting',
+    message: [
+      'Two questions about the health endpoint.',
+      '',
+      '**Does the contract of health-contract.md match what you need?**',
+      '1. Yes — Implement this exact contract',
+      '2. No — I need a different response',
+      '',
+      '**What should this first version leave out?**',
+      '1. Checks of dependencies',
+      '2. Authentication',
+    ].join('\n'),
+    wait: {
+      kind: 'question',
+      subject: 'intent-capture',
+      questions: [
+        {
+          text: 'Does the contract of health-contract.md match what you need?',
+          type: 'single',
+          options: [
+            { label: 'Yes', description: 'Implement this exact contract' },
+            { label: 'No', description: 'I need a different response' },
+          ],
+        },
+        {
+          text: 'What should this first version leave out?',
+          type: 'multi',
+          options: [{ label: 'Checks of dependencies' }, { label: 'Authentication' }],
+        },
+      ],
+      message: 'Two questions about the health endpoint.',
+    },
+  };
+  // A turn of two runs says what both said: what the first run did and found
+  // before it asked how to answer stays above what the run after the reply
+  // says, in the one text and beside the questions.
+  const EARLIER = 'I wrote three questions for intent capture.';
+  const afterTheReply = (end) => ({
+    ...end,
+    message: `${EARLIER}\n\n${end.message}`,
+    ...(end.wait?.questions
+      ? { wait: { ...end.wait, message: `${EARLIER}\n\n${end.wait.message}` } }
+      : {}),
+  });
+  // The question the adapter answers is not put to the member, so what the
+  // first run said to put it is left out. The rest of what it said stays.
+  it.each([
+    [
+      'the question alone',
+      'How would you like to answer them?',
+      waitsAtTheStage.message,
+      waitsAtTheStage.wait.message,
+    ],
+    [
+      'the question in other marks, space and case, below a sentence of the same paragraph',
+      "I've created 3 questions at `the file`.\n**how would you   like to\nanswer them?**",
+      `I've created 3 questions at \`the file\`.\n\n${waitsAtTheStage.message}`,
+      `I've created 3 questions at \`the file\`.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'what it found and the question in one paragraph',
+      'The database has no health check. How would you like to answer them?',
+      `The database has no health check.\n\n${waitsAtTheStage.message}`,
+      `The database has no health check.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question between two sentences of a paragraph',
+      'The database has no health check. How would you like to answer them? The cache has one.',
+      `The database has no health check. The cache has one.\n\n${waitsAtTheStage.message}`,
+      `The database has no health check. The cache has one.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question twice in a paragraph, once in marks',
+      'How would you like to answer them? The database has no `health_check`. _How would you like to answer them?_',
+      `The database has no \`health_check\`.\n\n${waitsAtTheStage.message}`,
+      `The database has no \`health_check\`.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question inside words that are marked as a whole',
+      '**The database has no health check. How would you like to answer them?**',
+      `**The database has no health check.**\n\n${waitsAtTheStage.message}`,
+      `**The database has no health check.**\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question first inside words that are marked as a whole',
+      '*How would you like to answer them? The database has no health check.*',
+      `*The database has no health check.*\n\n${waitsAtTheStage.message}`,
+      `*The database has no health check.*\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question with a mark before it that nothing closes, and space after it',
+      'The folder holds no code yet.\n\n**How would you like to answer them? \n\nI wrote 3 questions.',
+      `The folder holds no code yet.\n\nI wrote 3 questions.\n\n${waitsAtTheStage.message}`,
+      `The folder holds no code yet.\n\nI wrote 3 questions.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'a line of marks alone, which is no question',
+      'The folder holds no code yet.\n\n```\n\nnpm test\n\n```\n\nHow would you like to answer them?',
+      `The folder holds no code yet.\n\n\`\`\`\n\nnpm test\n\n\`\`\`\n\n${waitsAtTheStage.message}`,
+      `The folder holds no code yet.\n\n\`\`\`\n\nnpm test\n\n\`\`\`\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'what it found, and then the question',
+      'The folder holds no code yet.\n\nI wrote 3 questions.\n\nHow would you like to answer them?\n\nSay if you would rather switch.',
+      `The folder holds no code yet.\n\nI wrote 3 questions.\n\nSay if you would rather switch.\n\n${waitsAtTheStage.message}`,
+      `The folder holds no code yet.\n\nI wrote 3 questions.\n\nSay if you would rather switch.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+    [
+      'the question in words of its own',
+      'Tell me how you want to answer.',
+      `Tell me how you want to answer.\n\n${waitsAtTheStage.message}`,
+      `Tell me how you want to answer.\n\n${waitsAtTheStage.wait.message}`,
+    ],
+  ])(
+    'keeps of a first run that said %s what it said beside the question',
+    async (_name, said, message, beside) => {
+      await withRecords('question');
+      const first = { ...asksTheMode, report: { ...asksTheMode.report, message: said } };
+      const host = hostThatTakesTheReply([first, asksTheStage]);
+      expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+        ...waitsAtTheStage,
+        message,
+        wait: { ...waitsAtTheStage.wait, message: beside },
+      });
+    },
+  );
+
+  it('leaves out the question as AI-DLC words it, with the questions file in the marks of a path', async () => {
+    await withRecords('question');
+    const file = 'aidlc/spaces/default/intents/261203-health-endpoint/intent-capture-questions.md';
+    const first = {
+      ...asksTheMode,
+      report: {
+        state: 'waiting',
+        message: [
+          'The folder has no code yet. If the work is on existing code, tell me.',
+          `I've created 3 questions at \`${file}\`. How would you like to answer them?`,
+        ].join('\n\n'),
+        questions: [
+          {
+            ...mode,
+            question: `I've created 3 questions at ${file}. How would you like to answer them?`,
+          },
+        ],
+      },
+    };
+    const host = hostThatTakesTheReply([first, asksTheStage]);
+    const found = 'The folder has no code yet. If the work is on existing code, tell me.';
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      ...waitsAtTheStage,
+      message: `${found}\n\n${waitsAtTheStage.message}`,
+      wait: { ...waitsAtTheStage.wait, message: `${found}\n\n${waitsAtTheStage.wait.message}` },
+    });
+  });
+
+  it('leaves out a question that the report words inside marks and space', async () => {
+    await withRecords('question');
+    const first = {
+      ...asksTheMode,
+      report: {
+        state: 'waiting',
+        message: 'The folder holds no code yet.\n\nHow would you like to answer them?',
+        questions: [{ ...mode, question: '** How would you like to answer them? **' }],
+      },
+    };
+    const host = hostThatTakesTheReply([first, asksTheStage]);
+    const found = 'The folder holds no code yet.';
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toMatchObject({
+      message: `${found}\n\n${waitsAtTheStage.message}`,
+      wait: { message: `${found}\n\n${waitsAtTheStage.wait.message}` },
+    });
+  });
+
+  it('keeps what a first run said whose report holds a question of marks alone', async () => {
+    await withRecords('question');
+    const first = {
+      ...asksTheMode,
+      report: {
+        state: 'waiting',
+        message: 'The folder holds no code yet.\n\nI wrote 3 questions.',
+        questions: [{ ...mode, question: '**' }],
+      },
+    };
+    const host = hostThatTakesTheReply([first, asksTheStage]);
+    const found = 'The folder holds no code yet.\n\nI wrote 3 questions.';
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      ...waitsAtTheStage,
+      message: `${found}\n\n${waitsAtTheStage.message}`,
+      wait: { ...waitsAtTheStage.wait, message: `${found}\n\n${waitsAtTheStage.wait.message}` },
+    });
+  });
+
+  // A host whose CLI does with the reply what AI-DLC does: it logs the answer.
+  const hostThatTakesTheReply = (answers, leaves = async () => {}) => {
+    const host = hostWith(answers, async () => {
+      if (host.runs.at(-1).input === 'Guide me') await answerMode();
+      await leaves(host.runs.length);
+    });
+    return host;
+  };
+  // An entry of the audit log for a question, as AI-DLC writes one.
+  const logged = (event, at, fields = []) =>
+    [
+      '',
+      `## ${event}`,
+      `**Timestamp**: 2026-12-03T${at}Z`,
+      `**Event**: ${event}`,
+      '**Stage**: intent-capture',
+      ...fields,
+      '',
+      '---',
+      '',
+    ].join('\n');
+  const log = (...entries) => rewrite(AUDIT, (text) => text + entries.join(''));
+  // A run that asks something of its own, and what a turn shows of it.
+  const asksSomething = {
+    message: 'the last chat message',
+    report: {
+      state: 'waiting',
+      message: 'One question.',
+      questions: [{ question: 'Which database do you use?' }],
+    },
+  };
+  const waitsForSomething = (wait) => ({
+    result: 'waiting',
+    message: 'One question.\n\n**Which database do you use?**',
+    wait: {
+      ...wait,
+      questions: [{ text: 'Which database do you use?', type: 'single', options: [] }],
+      message: 'One question.',
+    },
+  });
+
+  it('gives the reply "Guide me" itself, into the conversation that asked, and reads the turn from the run that follows', async () => {
+    await withRecords('question');
+    const host = hostThatTakesTheReply([asksTheMode, asksTheStage]);
+    const references = [{ path: '.aidlc/references/a1-contract.md', filename: 'contract.md' }];
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc', references }), host)).toEqual(
+      afterTheReply(waitsAtTheStage),
+    );
+    expect(host.runs).toEqual([
+      {
+        directory: PROJECT,
+        input: 'poc',
+        instructions: STEERED,
+        schema: REPORTED,
+        conversation: 'continue',
+        environment: {},
+      },
+      // AI-DLC takes this choice from a person only: the run is a reply, and
+      // is not declared unattended.
+      {
+        directory: PROJECT,
+        input: 'Guide me',
+        instructions: STEERED,
+        schema: REPORTED,
+        conversation: 'continue',
+        environment: {},
+      },
+    ]);
+    // It is told what every run of the turn is told.
+    expect(host.runs[1].instructions).toBe(host.runs[0].instructions);
+    expect(host.runs[1].instructions).toContain('- ../../.aidlc/references/a1-contract.md');
+  });
+
+  it.each([
+    [
+      'a first turn that carries on a workflow in work',
+      { kind: 'start' },
+      [asksTheMode],
+      [['/aidlc', 'new', UNATTENDED]],
+    ],
+    ['an answer', { kind: 'answer', reply: 'poc' }, [asksTheMode], [['poc', 'continue', {}]]],
+    [
+      'an answer whose conversation is gone',
+      { kind: 'answer', reply: 'poc' },
+      [{ lost: true }, { message: 'the plan again' }, asksTheMode],
+      [
+        ['poc', 'continue', {}],
+        ['/aidlc', 'new', UNATTENDED],
+        ['poc', 'continue', {}],
+      ],
+    ],
+    ['a continuation', { kind: 'continue' }, [asksTheMode], [['/aidlc', 'continue', UNATTENDED]]],
+    [
+      'a continuation whose conversation is gone',
+      { kind: 'continue' },
+      [{ lost: true }, asksTheMode],
+      [
+        ['/aidlc', 'continue', UNATTENDED],
+        ['/aidlc', 'new', UNATTENDED],
+      ],
+    ],
+    ['a resume', { kind: 'resume' }, [asksTheMode], [['/aidlc', 'new', UNATTENDED]]],
+  ])(
+    'gives the reply at the end of %s, in the same conversation and never unattended',
+    async (_name, over, before, runs) => {
+      await withRecords('question');
+      const host = hostThatTakesTheReply([...before, asksTheStage]);
+      expect(await turnAidlc(turn(over), host)).toEqual(afterTheReply(waitsAtTheStage));
+      expect(given(host)).toEqual([...runs, ['Guide me', 'continue', {}]]);
+    },
+  );
+
+  it('gives the reply in a first turn whose run made the workflow and asked', async () => {
+    const host = hostThatTakesTheReply([asksTheMode, asksTheStage], async (run) => {
+      if (run === 1) await withRecords('question');
+    });
+    expect(await turnAidlc(turn(), host)).toEqual(afterTheReply(waitsAtTheStage));
+    expect(given(host)).toEqual([
+      [
+        '/aidlc Add a health endpoint\n\nAdd GET /health to the HTTP service, with a test.',
+        'new',
+        {},
+      ],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  // What such a run said stays above what the run after the reply says. A
+  // run that reports nothing has its last message, whole: no report says
+  // which of its words put the question.
+  const LAST = 'The database has no health check. How would you like to answer them?';
+  it.each([
+    [
+      'says it is working',
+      { state: 'working', message: 'I wrote the questions down.' },
+      'I wrote the questions down.',
+    ],
+    ['reports nothing', null, LAST],
+    [
+      'says it waits and reports no question',
+      { state: 'waiting', message: 'The database has no health check.' },
+      'The database has no health check.',
+    ],
+    [
+      'says it waits and reports more questions than a card holds',
+      {
+        state: 'waiting',
+        message: 'The database has no health check. How would you like to answer them?',
+        questions: [mode, ...Array.from({ length: 32 }, (_unused, n) => ({ question: `Q${n}?` }))],
+      },
+      'The database has no health check.',
+    ],
+  ])(
+    'gives the reply for a question the records alone hold open, when the run %s',
+    async (_name, report, earlier) => {
+      await withRecords('question');
+      const host = hostThatTakesTheReply([{ message: LAST, report }, asksTheStage]);
+      expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+        ...waitsAtTheStage,
+        message: `${earlier}\n\n${waitsAtTheStage.message}`,
+        wait: {
+          ...waitsAtTheStage.wait,
+          message: `${earlier}\n\n${waitsAtTheStage.wait.message}`,
+        },
+      });
+      expect(given(host)).toEqual([
+        ['poc', 'continue', {}],
+        ['Guide me', 'continue', {}],
+      ]);
+    },
+  );
+
+  it('gives the reply for the last question that was asked, although an earlier one was answered', async () => {
+    await withRecords('summary-confirmation');
+    // The summary is confirmed, and a later stage asks how to answer again.
+    await log(
+      logged('SUMMARY_CONFIRMATION_RECORDED', '17:28:30'),
+      logged('DECISION_RECORDED', '17:29:00', [
+        '**Decision**: How would you like to answer the questions?',
+        "**Options**: Guide me,I'll edit the file,Chat",
+        '**Question Kind**: answer-mode',
+      ]),
+    );
+    const host = hostWith([asksTheMode, asksTheStage]);
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'Looks correct' }), host)).toEqual(
+      afterTheReply(waitsAtTheStage),
+    );
+    expect(given(host)).toEqual([
+      ['Looks correct', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  it('gives the reply once in a turn: a run that leaves the question open after it ends the turn', async () => {
+    await withRecords('question');
+    // AI-DLC did not take the reply for an answer, and asks again. The
+    // records stay as they were.
+    const asksAgain = {
+      message: 'the last chat message',
+      report: { state: 'waiting', message: 'Please choose one of the three.', questions: [mode] },
+    };
+    const host = hostWith([asksTheMode, asksAgain, asksTheStage]);
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      result: 'waiting',
+      message: [
+        EARLIER,
+        '',
+        'Please choose one of the three.',
+        '',
+        '**How would you like to answer them?**',
+        ...modeChoices,
+      ].join('\n'),
+      wait: {
+        kind: 'question',
+        subject: 'intent-capture',
+        questions: [modeAsked],
+        message: `${EARLIER}\n\nPlease choose one of the three.`,
+      },
+    });
+    expect(given(host)).toEqual([
+      ['poc', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  it('reads the end of the turn from the run after the reply, whatever it is', async () => {
+    await withRecords('question');
+    // The run after the reply goes on to the gate of the stage.
+    const host = hostThatTakesTheReply(
+      [asksTheMode, { message: 'Intent capture is ready. Approve?' }],
+      async (run) => {
+        if (run === 2) await withRecords('gate');
+      },
+    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      result: 'waiting',
+      // What the first run said stays above it; a wait without questions has
+      // nothing said beside them.
+      message: `${EARLIER}\n\nIntent capture is ready. Approve?`,
+      wait: { kind: 'approval', subject: 'intent-capture' },
+    });
+    // And one that leaves work without a member is no wait.
+    await rm(inProject('aidlc'), { recursive: true });
+    await withRecords('question');
+    const working = hostThatTakesTheReply(
+      [
+        asksTheMode,
+        { message: 'the last chat message', report: { state: 'working', message: 'Half way.' } },
+      ],
+      async (run) => {
+        if (run === 2) await withRecords('in-progress');
+      },
+    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), working)).toEqual({
+      result: 'continue',
+      message: `${EARLIER}\n\nHalf way.`,
+    });
+    expect(given(working)).toEqual([
+      ['poc', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  it('leaves the question to the member when the conversation is gone for the reply', async () => {
+    await withRecords('question');
+    const host = hostWith([asksTheMode, { lost: true }, asksTheStage]);
+    // The turn does not fail, and no new conversation is started for it.
+    expect(await turnAidlc(turn({ kind: 'resume' }), host)).toEqual(waitsAtTheMode);
+    expect(given(host)).toEqual([
+      ['/aidlc', 'new', UNATTENDED],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  // A host whose CLI fails the run that is given `input`, as the real host
+  // does for a CLI that exits with 1 or runs out of time: it throws.
+  const hostWhoseRunFails = (input, answers, host = hostWith(answers)) => {
+    const cli = host.cli;
+    host.cli = async (run) => {
+      const answer = await cli(run);
+      if (run.input !== input) return answer;
+      throw Object.assign(new Error('exit code 1'), { turnReason: 'cli_nonzero_exit' });
+    };
+    return host;
+  };
+
+  it('leaves the question to the member when the run of the reply fails, and does not fail the turn', async () => {
+    await withRecords('question');
+    const host = hostWhoseRunFails('Guide me', [asksTheMode, asksTheStage, asksTheStage]);
+    // The turn ended at a question before the reply: that end stands, and the
+    // reply is not given a second time.
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(waitsAtTheMode);
+    expect(given(host)).toEqual([
+      ['poc', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  // The run of the reply can fail after AI-DLC took the reply. Its records
+  // have moved on then: that question is answered, and another may be open.
+  // The member is not asked a question that AI-DLC no longer asks. The turn
+  // says what the first run found and that a member has to look.
+  it.each([
+    ['logged the answer', async () => {}],
+    [
+      'logged the answer and asked the next question',
+      () =>
+        log(
+          logged('DECISION_RECORDED', '17:27:53', [
+            '**Decision**: Does the contract of health-contract.md match what you need?',
+            '**Options**: Yes,No',
+          ]),
+        ),
+    ],
+    [
+      'left a file of the audit log that cannot be read',
+      () => symlink(join(workspace, 'elsewhere.md'), inProject(RECORD, 'audit', 'another.md')),
+    ],
+  ])('asks for a member when the run of the reply fails after it %s', async (_name, leaves) => {
+    await withRecords('question');
+    const host = hostWhoseRunFails(
+      'Guide me',
+      [],
+      hostThatTakesTheReply([asksTheMode, asksTheStage, asksTheStage], async (run) => {
+        if (run === 2) await leaves();
+      }),
+    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual({
+      result: 'needs-attention',
+      message: EARLIER,
+      found:
+        'the run that answered for the platform how the questions of AI-DLC are answered failed, and the records of AI-DLC no longer hold that question open',
+    });
+    // The reply is not given a second time, and no run follows it.
+    expect(given(host)).toEqual([
+      ['poc', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  it('says what a first run without a report said when the run of the reply fails after it logged the answer', async () => {
+    await withRecords('question');
+    const host = hostWhoseRunFails(
+      'Guide me',
+      [],
+      hostThatTakesTheReply([{ message: 'The database has no health check.' }, asksTheStage]),
+    );
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toMatchObject({
+      result: 'needs-attention',
+      message: 'The database has no health check.',
+    });
+  });
+
+  it('throws on what the run of the reply throws when that is no run that failed', async () => {
+    await withRecords('question');
+    const host = hostWith([asksTheMode, asksTheStage]);
+    const { cli } = host;
+    host.cli = async (run) => {
+      if (run.input !== 'Guide me') return cli(run);
+      // The host fails a run with the reason of the turn; this has none.
+      throw new TypeError('not a run that failed');
+    };
+    await expect(turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).rejects.toThrow(
+      new TypeError('not a run that failed'),
+    );
+  });
+
+  it.each([
+    ['a first turn', { kind: 'start' }, '/aidlc', 'new', UNATTENDED],
+    ['an answer', { kind: 'answer', reply: 'poc' }, 'poc', 'continue', {}],
+    ['a continuation', { kind: 'continue' }, '/aidlc', 'continue', UNATTENDED],
+    ['a resume', { kind: 'resume' }, '/aidlc', 'new', UNATTENDED],
+  ])(
+    'fails %s whose own run fails, although the records hold that question open',
+    async (_name, over, input, conversation, environment) => {
+      await withRecords('question');
+      const host = hostWhoseRunFails(input, [asksTheMode, asksTheStage]);
+      // Only the run of the reply is spared: the failure of any other run is
+      // the failure of the turn, as the host threw it.
+      await expect(turnAidlc(turn(over), host)).rejects.toMatchObject({
+        message: 'exit code 1',
+        turnReason: 'cli_nonzero_exit',
+      });
+      expect(given(host)).toEqual([[input, conversation, environment]]);
+    },
+  );
+
+  it.each([
+    [
+      'the question is answered: QUESTION_ANSWERED is logged after it',
+      () => log(logged('QUESTION_ANSWERED', '17:27:02', ['**Details**: Guide me'])),
+      { kind: 'question', subject: 'intent-capture' },
+    ],
+    [
+      'a later question of the stage is open instead, which has no kind',
+      () =>
+        log(
+          logged('DECISION_RECORDED', '17:27:53', [
+            '**Decision**: Does this all look correct before I generate the artifact?',
+            '**Options**: Looks correct,Request changes',
+            '**Question Type**: summary-confirmation',
+          ]),
+        ),
+      { kind: 'question', subject: 'intent-capture' },
+    ],
+    [
+      'a later question of another kind is open instead',
+      () =>
+        log(
+          logged('DECISION_RECORDED', '17:27:53', [
+            '**Decision**: You asked me to keep it small. Keep that for next time?',
+            '**Options**: Yes, for this project,Yes, for the team,No',
+            '**Question Kind**: learnings-note',
+          ]),
+        ),
+      { kind: 'question', subject: 'intent-capture' },
+    ],
+    [
+      'a file of the audit log is a link',
+      async () => {
+        await cp(inProject(AUDIT), join(workspace, 'audit-of-another-intent.md'));
+        await symlink(
+          join(workspace, 'audit-of-another-intent.md'),
+          inProject(RECORD, 'audit', 'another-machine.md'),
+        );
+      },
+      { kind: 'question', subject: 'intent-capture' },
+    ],
+    [
+      'a file of the audit log is larger than 16 MiB',
+      // The file is extended with a hole: nothing is written.
+      () => truncate(inProject(AUDIT), 16 * 1024 * 1024 + 1),
+      { kind: 'question', subject: 'intent-capture' },
+    ],
+    [
+      'the pointers of AI-DLC name no workflow',
+      () => unlink(inProject('aidlc/spaces/default/intents/active-intent')),
+      { kind: 'question' },
+    ],
+  ])('gives no reply of its own when %s', async (_name, arrange, wait) => {
+    await withRecords('question');
+    await arrange();
+    const host = hostWith([asksSomething, asksTheStage]);
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(
+      waitsForSomething(wait),
+    );
+    expect(given(host)).toEqual([['poc', 'continue', {}]]);
+  });
+
+  // Which entry of the audit log is that question, by the two rules of the
+  // engine of AI-DLC (isAnswerModeDecision): its kind says so, and an entry
+  // without a kind is that question when it lists exactly the three choices.
+  // The records of `question` hold the entry open, with these two fields; each
+  // case has others in their place. The words of the question and its type
+  // stay as they are in every case, and decide nothing.
+  const CHOICES_AND_KIND =
+    "**Options**: Guide me,I'll edit the file,Chat\n**Question Kind**: answer-mode\n";
+  const recordedWith = async (fields) => {
+    await withRecords('question');
+    const entry = await readFile(inProject(AUDIT), 'utf8');
+    expect(entry).toContain(
+      `**Decision**: How would you like to answer the questions?\n${CHOICES_AND_KIND}**Question Id**: 110e0441\n**Question Type**: answer-mode\n`,
+    );
+    await writeFile(
+      inProject(AUDIT),
+      entry.replace(CHOICES_AND_KIND, fields.map((field) => `${field}\n`).join('')),
+    );
+  };
+
+  it.each([
+    [
+      'its kind says so, whatever choices it lists',
+      ['**Options**: Step by step,In the file', '**Question Kind**: answer-mode'],
+    ],
+    ['its kind says so, and it lists no choices', ['**Question Kind**: answer-mode']],
+    [
+      'it has no kind and lists exactly the three choices',
+      ["**Options**: Guide me,I'll edit the file,Chat"],
+    ],
+    [
+      'it has no kind and lists the three choices in another order',
+      ["**Options**: Chat,Guide me,I'll edit the file"],
+    ],
+    [
+      'it has no kind and lists the three choices in other case',
+      ["**Options**: GUIDE ME,i'll Edit The File,chat"],
+    ],
+    [
+      'it has no kind and lists the three choices with spaces around them',
+      ["**Options**:   Guide me ,  I'll edit the file , Chat  "],
+    ],
+    [
+      'it has no kind and lists the three choices and an empty one',
+      ["**Options**: Guide me,I'll edit the file,,Chat,"],
+    ],
+    [
+      'it has no kind and lists the three choices between bars',
+      ["**Options**: | Guide me | I'll edit the file | Chat"],
+    ],
+    [
+      'it has no kind and lists the three choices with a typographic apostrophe',
+      ['**Options**: Guide me,I’ll edit the file,Chat'],
+    ],
+    // The engine reads a field also where it is an item of a list.
+    ['its kind says so as an item of a list', ['- **Question Kind**: answer-mode']],
+    [
+      'it has no kind and lists the three choices as an item of a list',
+      ["- **Options**: Guide me,I'll edit the file,Chat"],
+    ],
+  ])('gives the reply for an entry of the audit log when %s', async (_name, fields) => {
+    await recordedWith(fields);
+    const host = hostWith([asksTheMode, asksTheStage]);
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(
+      afterTheReply(waitsAtTheStage),
+    );
+    expect(given(host)).toEqual([
+      ['poc', 'continue', {}],
+      ['Guide me', 'continue', {}],
+    ]);
+  });
+
+  it.each([
+    ['it has no kind and lists no choices', []],
+    ['it has no kind and lists two of the three choices', ['**Options**: Guide me,Chat']],
+    [
+      'it has no kind and lists a fourth choice beside the three',
+      ["**Options**: Guide me,I'll edit the file,Chat,Skip the questions"],
+    ],
+    [
+      'it has no kind and lists three choices of which one is another',
+      ["**Options**: Guide me,I'll edit the file,Talk it through"],
+    ],
+    [
+      'it has no kind and lists the three choices between bars in a list that starts with none',
+      ["**Options**: Guide me,|I'll edit the file|Chat"],
+    ],
+    [
+      'it has another kind, although it lists the three choices',
+      ["**Options**: Guide me,I'll edit the file,Chat", '**Question Kind**: learnings-note'],
+    ],
+    [
+      'it is a checkpoint, although it has no kind and lists the three choices',
+      [
+        "**Options**: Guide me,I'll edit the file,Chat",
+        '**Checkpoint**: Consolidated Summary Confirmation',
+      ],
+    ],
+    [
+      'it is a checkpoint, although its kind says so',
+      [
+        "**Options**: Guide me,I'll edit the file,Chat",
+        '**Question Kind**: answer-mode',
+        '**Checkpoint**: Consolidated Summary Confirmation',
+      ],
+    ],
+    // The engine reads the whole value of a field, and a field that is there
+    // without a value is there.
+    [
+      'it is a checkpoint without a name, although it lists the three choices',
+      ["**Options**: Guide me,I'll edit the file,Chat", '**Checkpoint**:'],
+    ],
+    [
+      'its kind is there without a value, although it lists the three choices',
+      ["**Options**: Guide me,I'll edit the file,Chat", '**Question Kind**:'],
+    ],
+    [
+      'its kind says more than that',
+      ['**Options**: Step by step,In the file', '**Question Kind**: answer-mode again'],
+    ],
+    [
+      'the first of two kinds is another',
+      ['**Question Kind**: learnings-note', '**Question Kind**: answer-mode'],
+    ],
+  ])('gives no reply of its own for an entry of the audit log when %s', async (_name, fields) => {
+    await recordedWith(fields);
+    // The run asks in the words of that question. They do not decide: the
+    // member is asked what the run asked.
+    const host = hostWith([asksTheMode, asksTheStage]);
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(waitsAtTheMode);
+    expect(given(host)).toEqual([['poc', 'continue', {}]]);
+  });
+
+  it('gives no reply of its own in the records of a later turn, where AI-DLC has its answer', async () => {
+    await withRecords('summary-confirmation');
+    const host = hostWith([asksSomething, asksTheStage]);
+    expect(await turnAidlc(turn({ kind: 'answer', reply: 'poc' }), host)).toEqual(
+      waitsForSomething({ kind: 'question', subject: 'intent-capture' }),
+    );
+    expect(given(host)).toEqual([['poc', 'continue', {}]]);
+  });
+
+  // The audit log holds the question open in each of these.
+  it.each([
+    [
+      'needs attention because the state of the workflow cannot be read',
+      () => unlink(inProject(RECORD, 'aidlc-state.md')),
+      {
+        result: 'needs-attention',
+        message: 'what the CLI said last',
+        found: 'the state of the AI-DLC workflow could not be read',
+      },
+    ],
+    [
+      'needs attention because the questions of the stage cannot be read',
+      async () => {
+        const file = inProject(RECORD, 'ideation/intent-capture/intent-capture-questions.md');
+        await cp(file, join(workspace, 'questions-of-another-intent.md'));
+        await unlink(file);
+        await symlink(join(workspace, 'questions-of-another-intent.md'), file);
+      },
+      {
+        result: 'needs-attention',
+        message: 'what the CLI said last',
+        found: 'a record of the AI-DLC workflow could not be read',
+      },
+    ],
+    [
+      'needs attention because the workflow says it is complete with a stage open',
+      () =>
+        rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+          text.replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Completed'),
+        ),
+      {
+        result: 'needs-attention',
+        message: 'what the CLI said last',
+        found: 'the AI-DLC workflow says it is complete while a stage is still open',
+      },
+    ],
+    [
+      'is done by the state of the workflow',
+      () =>
+        rewrite(`${RECORD}/aidlc-state.md`, (text) =>
+          text
+            .replace(/^- \*\*Status\*\*:.*$/m, '- **Status**: Completed')
+            .replaceAll(/^- \[.\] (.*) — EXECUTE/gm, '- [x] $1 — EXECUTE'),
+        ),
+      { result: 'done', message: 'what the CLI said last' },
+    ],
+  ])('gives no reply of its own in a turn that %s', async (_name, arrange, end) => {
+    await withRecords('question');
+    const host = hostWith([], arrange);
+    expect(await turnAidlc(turn({ kind: 'continue' }), host)).toEqual(end);
+    expect(given(host)).toEqual([['/aidlc', 'continue', UNATTENDED]]);
+  });
+});

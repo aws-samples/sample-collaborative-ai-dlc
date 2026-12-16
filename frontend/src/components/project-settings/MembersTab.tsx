@@ -1,3 +1,4 @@
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 // Project Settings → Members tab: member list with role management and the
 // add-member flow. Self-contained — loads members and the Cognito user
 // directory itself; the page only provides projectId and the viewer's role.
@@ -33,7 +34,17 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Building2, Pencil, Plus, Trash2, UserRound, Users, X, XCircle } from 'lucide-react';
+import {
+  Building2,
+  Pencil,
+  Plus,
+  Trash2,
+  UserKey,
+  UserRound,
+  Users,
+  X,
+  XCircle,
+} from 'lucide-react';
 import {
   projectsService,
   type AssignableUser,
@@ -43,15 +54,20 @@ import {
 } from '@/services/projects';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { businessRoleIcon } from './businessRoleIcons';
+import { SpaceStageRoleSwitch } from './SpaceStageRoleSwitch';
+import { AccessRequestsCard } from './AccessRequestsCard';
+import { StageResponsibilitiesTable } from '@/components/stage-responsibilities/StageResponsibilitiesTable';
 
 const ROLE_LABELS: Record<ProjectRole, string> = {
   owner: 'Owner',
   member: 'Member',
+  viewer: 'Viewer',
 };
 
 const ROLE_DESCRIPTIONS: Record<ProjectRole, string> = {
   owner: 'Full control: manage space, members, and settings',
   member: 'Create intents, answer questions, and collaborate',
+  viewer: 'Read space content, questions, discussions, and history',
 };
 
 const BusinessRoleIcon = ({ id }: { id: string }) => {
@@ -87,7 +103,8 @@ export function MembersTab({ projectId, userRole }: Props) {
 }
 
 function MembersTabContent({ projectId, userRole }: Props) {
-  const canManageMembers = userRole === 'owner';
+  const { canManage } = useSpacePermissions();
+  const canManageMembers = canManage ?? userRole === 'owner';
 
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
@@ -98,6 +115,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
   const [draftExcluded, setDraftExcluded] = useState<string[]>([]);
   const [savingRoles, setSavingRoles] = useState(false);
   const [rolesError, setRolesError] = useState<string | null>(null);
+  const [responsibilitiesVersion, setResponsibilitiesVersion] = useState(0);
 
   // Add member dialog
   const [showAddMember, setShowAddMember] = useState(false);
@@ -106,7 +124,8 @@ function MembersTabContent({ projectId, userRole }: Props) {
   const [assignableUsers, setAssignableUsers] = useState<AssignableUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [userSearch, setUserSearch] = useState('');
-  const [selectedUser, setSelectedUser] = useState<AssignableUser | null>(null);
+  const [selectedUsers, setSelectedUsers] = useState<AssignableUser[]>([]);
+  const [addMemberError, setAddMemberError] = useState<string | null>(null);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const userDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -163,36 +182,71 @@ function MembersTabContent({ projectId, userRole }: Props) {
 
   const openAddMemberModal = () => {
     setShowAddMember(true);
-    setSelectedUser(null);
+    setSelectedUsers([]);
+    setAddMemberError(null);
     setUserSearch('');
     setNewMemberRole('member');
     loadAssignableUsers();
   };
 
+  const selectedUserIds = new Set(selectedUsers.map((u) => u.userId));
   const filteredUsers = assignableUsers.filter((u) => {
+    if (selectedUserIds.has(u.userId)) return false;
     if (!userSearch) return true;
     const q = userSearch.toLowerCase();
     return u.email.toLowerCase().includes(q) || u.displayName.toLowerCase().includes(q);
   });
+  // Nothing typed and nothing left to offer: every available identity is selected.
+  const allUsersSelected = !userSearch && assignableUsers.length > 0 && filteredUsers.length === 0;
 
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedUser) return;
+    if (selectedUsers.length === 0) return;
     setError(null);
+    setAddMemberError(null);
     setAddingMember(true);
+    // The API adds one member per request. Each selected identity is added in
+    // turn; any that fail stay selected so the Owner can see why and retry.
+    const failed: { user: AssignableUser; message: string }[] = [];
     try {
-      await projectsService.addMember(projectId, {
-        userId: selectedUser.userId,
-        email: selectedUser.email,
-        role: newMemberRole,
-      });
-      setShowAddMember(false);
-      setSelectedUser(null);
-      setUserSearch('');
-      setNewMemberRole('member');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add member');
+      for (const user of selectedUsers) {
+        try {
+          const added = await projectsService.addMember(projectId, {
+            userId: user.userId,
+            email: user.email,
+            role: newMemberRole,
+          });
+          setMembers((current) => [...current, added]);
+        } catch (err) {
+          failed.push({
+            user,
+            message: err instanceof Error ? err.message : 'Failed to add member',
+          });
+        }
+      }
+      const failedIds = new Set(failed.map(({ user }) => user.userId));
+      if (failed.length < selectedUsers.length) {
+        setResponsibilitiesVersion((version) => version + 1);
+        setAssignableUsers((current) =>
+          current.filter((u) => !selectedUserIds.has(u.userId) || failedIds.has(u.userId)),
+        );
+      }
+      if (failed.length === 0) {
+        setShowAddMember(false);
+        setSelectedUsers([]);
+        setUserSearch('');
+        setNewMemberRole('member');
+      } else {
+        setSelectedUsers(failed.map(({ user }) => user));
+        setAddMemberError(
+          selectedUsers.length === 1
+            ? failed[0].message
+            : `Could not add ${failed.length} of ${selectedUsers.length}: ${failed
+                .map(({ user, message }) => `${user.email} (${message})`)
+                .join('; ')}`,
+        );
+      }
+      if (failed.length < selectedUsers.length) await load();
     } finally {
       setAddingMember(false);
     }
@@ -202,6 +256,10 @@ function MembersTabContent({ projectId, userRole }: Props) {
     setError(null);
     try {
       await projectsService.updateMemberRole(projectId, userId, newRole);
+      setMembers((current) =>
+        current.map((member) => (member.userId === userId ? { ...member, role: newRole } : member)),
+      );
+      setResponsibilitiesVersion((version) => version + 1);
       setConfirmRoleChange(null);
       await load();
     } catch (err) {
@@ -213,6 +271,8 @@ function MembersTabContent({ projectId, userRole }: Props) {
     setError(null);
     try {
       await projectsService.removeMember(projectId, userId);
+      setMembers((current) => current.filter((member) => member.userId !== userId));
+      setResponsibilitiesVersion((version) => version + 1);
       setConfirmRemove(null);
       await load();
     } catch (err) {
@@ -231,6 +291,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
     if (!editingMember || !canManageMembers || savingRoles) return;
     setSavingRoles(true);
     setRolesError(null);
+    let memberChanged = false;
     // Local additions and SSO exclusions are separate contracts with separate
     // audit entries, so the save issues one request per changed list.
     try {
@@ -242,6 +303,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
             draftRoles,
           ),
         );
+        memberChanged = true;
       }
       if (!sameRoles(draftExcluded, editingMember.excludedRoles || [])) {
         applyUpdatedMember(
@@ -251,31 +313,67 @@ function MembersTabContent({ projectId, userRole }: Props) {
             draftExcluded,
           ),
         );
+        memberChanged = true;
       }
       setEditingMember(null);
     } catch (err) {
       setRolesError(err instanceof Error ? err.message : 'Failed to save business roles');
       await load();
     } finally {
+      if (memberChanged) setResponsibilitiesVersion((version) => version + 1);
       setSavingRoles(false);
     }
   };
 
   const roleName = (id: string) => businessRoles.find((role) => role.id === id)?.name || id;
-  const roleChips = (roles: string[]) =>
+  // Becoming a Viewer keeps business roles but stops them from applying, so
+  // the confirmation says so explicitly.
+  const viewerDemotionMessage = ({ userId, newRole }: { userId: string; newRole: ProjectRole }) => {
+    const member = members.find((candidate) => candidate.userId === userId);
+    if (newRole !== 'viewer' || !member || member.role === 'viewer') return null;
+    const roles = member.effectiveRoles ?? member.localRoles ?? [];
+    return `Viewers can read space content, questions, discussions, and history, but cannot decide or contribute to any stage.${
+      roles.length
+        ? ` Their business roles (${roles.map(roleName).join(', ')}) stay assigned and apply again if they become a Member or Owner.`
+        : ''
+    }`;
+  };
+  // A Viewer keeps their business roles, but they do not apply while the
+  // member is a Viewer: show them as inactive rather than hiding them.
+  const roleChips = (roles: string[], inactive = false) =>
     roles.length ? (
-      roles.map((id) => (
-        <Badge key={id} variant="outline" className="gap-1 bg-background text-xs font-normal">
-          <BusinessRoleIcon id={id} />
-          {roleName(id)}
-        </Badge>
-      ))
+      <>
+        {roles.map((id) => (
+          <Badge
+            key={id}
+            variant="outline"
+            className={
+              inactive
+                ? 'gap-1 border-dashed bg-background text-xs font-normal text-muted-foreground opacity-70'
+                : 'gap-1 bg-background text-xs font-normal'
+            }
+          >
+            <BusinessRoleIcon id={id} />
+            {roleName(id)}
+          </Badge>
+        ))}
+        {inactive && (
+          <span className="self-center text-xs text-muted-foreground">Inactive while Viewer</span>
+        )}
+      </>
     ) : (
       <span className="text-xs text-muted-foreground">No business roles</span>
     );
 
   return (
-    <>
+    <div className="space-y-6">
+      {canManageMembers && (
+        <AccessRequestsCard
+          projectId={projectId}
+          onApproved={load}
+          reloadKey={members.map((m) => m.userId).join(',')}
+        />
+      )}
       <SettingsCard
         icon={<Users />}
         title="Members"
@@ -355,13 +453,19 @@ function MembersTabContent({ projectId, userRole }: Props) {
                             }}
                           >
                             <span className="flex flex-1 flex-wrap gap-1">
-                              {roleChips(member.effectiveRoles ?? member.localRoles ?? [])}
+                              {roleChips(
+                                member.effectiveRoles ?? member.localRoles ?? [],
+                                member.role === 'viewer',
+                              )}
                             </span>
                             <Pencil className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />
                           </button>
                         ) : (
                           <div className="flex flex-wrap gap-1 rounded-md bg-muted/50 p-2">
-                            {roleChips(member.effectiveRoles ?? member.localRoles ?? [])}
+                            {roleChips(
+                              member.effectiveRoles ?? member.localRoles ?? [],
+                              member.role === 'viewer',
+                            )}
                           </div>
                         )}
                       </td>
@@ -387,7 +491,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
-                                {(['owner', 'member'] as const).map((role) => (
+                                {(['owner', 'member', 'viewer'] as const).map((role) => (
                                   <SelectItem key={role} value={role}>
                                     {ROLE_LABELS[role]}
                                   </SelectItem>
@@ -422,8 +526,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
             </div>
           )}
           <p className="text-xs text-muted-foreground">
-            Business roles describe responsibilities for now. They do not grant space access or
-            restrict actions. Only Space Owners can change them.
+            Space Owners can manage business role assignments here.
           </p>
 
           {/* Role legend */}
@@ -446,6 +549,19 @@ function MembersTabContent({ projectId, userRole }: Props) {
         </div>
       </SettingsCard>
 
+      <SettingsCard
+        icon={<UserKey />}
+        title="Stage responsibilities"
+        description="Decision Makers and Contributors for this space's workflow."
+      >
+        <SpaceStageRoleSwitch projectId={projectId} canManage={canManageMembers} />
+        <StageResponsibilitiesTable
+          projectId={projectId}
+          refreshVersion={responsibilitiesVersion}
+          members={loading ? undefined : members}
+        />
+      </SettingsCard>
+
       <Dialog
         open={!!editingMember && canManageMembers}
         onOpenChange={(open) => {
@@ -457,7 +573,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
             <DialogTitle>Edit business roles</DialogTitle>
             <DialogDescription>
               Responsibilities in this space for {editingMember?.email || editingMember?.userId}.
-              Business roles do not change Owner or Member access.
+              Changing business roles keeps this person’s space access level.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
@@ -595,111 +711,127 @@ function MembersTabContent({ projectId, userRole }: Props) {
       </Dialog>
 
       {/* Add Member Dialog */}
-      <Dialog open={showAddMember} onOpenChange={setShowAddMember}>
+      <Dialog
+        open={showAddMember}
+        onOpenChange={(open) => {
+          // Stay open while adding, so a failure is not lost in a closed dialog.
+          if (!open && addingMember) return;
+          setShowAddMember(open);
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <form onSubmit={handleAddMember}>
             <DialogHeader>
               <DialogTitle>Add Member</DialogTitle>
               <DialogDescription>
-                Pick an available identity and assign them a role on this space.
+                Pick one or more available identities and assign them a role on this space.
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
               <div className="space-y-1.5">
-                <Label>User</Label>
-                {selectedUser ? (
-                  <div className="flex items-center justify-between rounded-md border bg-muted/40 px-3 py-2">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-medium text-primary">
-                        {(selectedUser.displayName || selectedUser.email).charAt(0).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium">{selectedUser.email}</p>
-                        <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
-                          {selectedUser.identitySource === 'sso' ? (
-                            <Building2 className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <UserRound className="h-3 w-3 shrink-0" />
-                          )}
-                          <span className="truncate">
-                            {selectedUser.displayName
-                              ? `${selectedUser.displayName} · ${identityLabel(selectedUser)}`
-                              : identityLabel(selectedUser)}
-                          </span>
-                        </p>
-                      </div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="ml-2 h-6 w-6 text-muted-foreground"
-                      onClick={() => {
-                        setSelectedUser(null);
-                        setUserSearch('');
-                      }}
-                      disabled={addingMember}
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="relative" ref={userDropdownRef}>
-                    <Input
-                      value={userSearch}
-                      onChange={(e) => {
-                        setUserSearch(e.target.value);
-                        setShowUserDropdown(true);
-                      }}
-                      onFocus={() => setShowUserDropdown(true)}
-                      placeholder={loadingUsers ? 'Loading users...' : 'Search by email or name...'}
-                      disabled={addingMember || loadingUsers}
-                    />
-                    {showUserDropdown && !loadingUsers && (
-                      <div className="absolute z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-md">
-                        {filteredUsers.length === 0 ? (
-                          <div className="px-3 py-2 text-sm text-muted-foreground">
-                            {assignableUsers.length === 0
-                              ? 'No users available'
-                              : 'No matching users'}
+                <Label htmlFor="add-member-user-search">Users</Label>
+                {selectedUsers.length > 0 && (
+                  <ul aria-label="Selected users" className="max-h-48 space-y-1.5 overflow-y-auto">
+                    {selectedUsers.map((u) => (
+                      <li
+                        key={u.userId}
+                        className="flex items-center justify-between rounded-md border bg-muted/40 px-3 py-2"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-medium text-primary">
+                            {(u.displayName || u.email).charAt(0).toUpperCase()}
                           </div>
-                        ) : (
-                          filteredUsers.map((u) => (
-                            <button
-                              key={u.userId}
-                              type="button"
-                              onClick={() => {
-                                setSelectedUser(u);
-                                setUserSearch('');
-                                setShowUserDropdown(false);
-                              }}
-                              className="flex w-full items-center gap-2 border-b border-border px-3 py-2 text-left last:border-b-0 hover:bg-accent"
-                            >
-                              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground">
-                                {(u.displayName || u.email).charAt(0).toUpperCase()}
-                              </div>
-                              <div className="min-w-0">
-                                <p className="truncate text-sm">{u.email}</p>
-                                <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
-                                  {u.identitySource === 'sso' ? (
-                                    <Building2 className="h-3 w-3 shrink-0" />
-                                  ) : (
-                                    <UserRound className="h-3 w-3 shrink-0" />
-                                  )}
-                                  <span className="truncate">
-                                    {u.displayName
-                                      ? `${u.displayName} · ${identityLabel(u)}`
-                                      : identityLabel(u)}
-                                  </span>
-                                </p>
-                              </div>
-                            </button>
-                          ))
-                        )}
-                      </div>
-                    )}
-                  </div>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium">{u.email}</p>
+                            <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+                              {u.identitySource === 'sso' ? (
+                                <Building2 className="h-3 w-3 shrink-0" />
+                              ) : (
+                                <UserRound className="h-3 w-3 shrink-0" />
+                              )}
+                              <span className="truncate">
+                                {u.displayName
+                                  ? `${u.displayName} · ${identityLabel(u)}`
+                                  : identityLabel(u)}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Remove ${u.email} (${identityLabel(u)})`}
+                          className="ml-2 h-6 w-6 text-muted-foreground"
+                          onClick={() =>
+                            setSelectedUsers((current) =>
+                              current.filter((s) => s.userId !== u.userId),
+                            )
+                          }
+                          disabled={addingMember}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
                 )}
+                <div className="relative" ref={userDropdownRef}>
+                  <Input
+                    id="add-member-user-search"
+                    value={userSearch}
+                    onChange={(e) => {
+                      setUserSearch(e.target.value);
+                      setShowUserDropdown(true);
+                    }}
+                    onFocus={() => setShowUserDropdown(true)}
+                    placeholder={loadingUsers ? 'Loading users...' : 'Search by email or name...'}
+                    disabled={addingMember || loadingUsers}
+                  />
+                  {showUserDropdown && !loadingUsers && !addingMember && !allUsersSelected && (
+                    <div className="absolute z-10 mt-1 max-h-48 w-full overflow-y-auto rounded-md border bg-popover text-popover-foreground shadow-md">
+                      {filteredUsers.length === 0 ? (
+                        <div className="px-3 py-2 text-sm text-muted-foreground">
+                          {assignableUsers.length === 0
+                            ? 'No users available'
+                            : 'No matching users'}
+                        </div>
+                      ) : (
+                        filteredUsers.map((u) => (
+                          <button
+                            key={u.userId}
+                            type="button"
+                            onClick={() => {
+                              // Keep the list open so several identities can be picked in a row.
+                              setSelectedUsers((current) => [...current, u]);
+                              setUserSearch('');
+                            }}
+                            className="flex w-full items-center gap-2 border-b border-border px-3 py-2 text-left last:border-b-0 hover:bg-accent"
+                          >
+                            <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium text-muted-foreground">
+                              {(u.displayName || u.email).charAt(0).toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate text-sm">{u.email}</p>
+                              <p className="flex items-center gap-1 truncate text-xs text-muted-foreground">
+                                {u.identitySource === 'sso' ? (
+                                  <Building2 className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <UserRound className="h-3 w-3 shrink-0" />
+                                )}
+                                <span className="truncate">
+                                  {u.displayName
+                                    ? `${u.displayName} · ${identityLabel(u)}`
+                                    : identityLabel(u)}
+                                </span>
+                              </p>
+                            </div>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="add-member-role">Role</Label>
@@ -712,7 +844,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {(['owner', 'member'] as const).map((role) => (
+                    {(['owner', 'member', 'viewer'] as const).map((role) => (
                       <SelectItem key={role} value={role}>
                         {ROLE_LABELS[role]}
                       </SelectItem>
@@ -721,6 +853,11 @@ function MembersTabContent({ projectId, userRole }: Props) {
                 </Select>
                 <p className="text-xs text-muted-foreground">{ROLE_DESCRIPTIONS[newMemberRole]}</p>
               </div>
+              {addMemberError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {addMemberError}
+                </p>
+              )}
             </div>
             <DialogFooter>
               <Button
@@ -731,8 +868,12 @@ function MembersTabContent({ projectId, userRole }: Props) {
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={addingMember || !selectedUser}>
-                {addingMember ? 'Adding...' : 'Add Member'}
+              <Button type="submit" disabled={addingMember || selectedUsers.length === 0}>
+                {addingMember
+                  ? 'Adding...'
+                  : selectedUsers.length > 1
+                    ? `Add ${selectedUsers.length} Members`
+                    : 'Add Member'}
               </Button>
             </DialogFooter>
           </form>
@@ -751,7 +892,9 @@ function MembersTabContent({ projectId, userRole }: Props) {
                   <span className="font-semibold text-foreground">
                     {ROLE_LABELS[confirmRoleChange.newRole]}
                   </span>
-                  ? {ROLE_DESCRIPTIONS[confirmRoleChange.newRole]}
+                  ?{' '}
+                  {viewerDemotionMessage(confirmRoleChange) ??
+                    ROLE_DESCRIPTIONS[confirmRoleChange.newRole]}
                 </>
               )}
             </AlertDialogDescription>
@@ -791,6 +934,6 @@ function MembersTabContent({ projectId, userRole }: Props) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </>
+    </div>
   );
 }

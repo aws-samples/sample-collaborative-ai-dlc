@@ -21,7 +21,9 @@ vi.mock('../git-providers.js', async (importOriginal) => {
 import {
   missingScopes,
   parseScopes,
+  verifyBindingCredential,
   verifyCodeCommitRoleBinding,
+  verifyOAuthBinding,
   verifyGitHubAppBinding,
   resolveBindingCredential,
 } from '../source-control-credentials.js';
@@ -52,6 +54,113 @@ describe('source-control credential validation', () => {
   });
 });
 
+describe('Azure Repos space delegation', () => {
+  const provider = 'azure-devops';
+  const repo = 'azure-devops:example/team/app';
+  const scope = '499b84ac-1321-427f-aa17-267ca6975798/vso.code_write vso.profile vso.work_write';
+  const input = {
+    ddb: {},
+    ssm: {},
+    secrets: {},
+    userId: 'owner',
+    provider,
+    repo,
+    confirmDelegation: true,
+  };
+  const identity = { login: 'user', authorName: 'Developer', authorEmail: 'dev@example.org' };
+  beforeEach(async () => {
+    const adapter = (await vi.importActual('../git-providers.js')).getProvider(provider);
+    getProvider.mockReturnValue({
+      ...adapter,
+      getRepositoryAccess: vi.fn().mockResolvedValue({ canRead: true, canWrite: true }),
+      getAuthenticatedUser: vi.fn().mockResolvedValue(identity),
+    });
+    getGitConnection.mockResolvedValue({
+      parameterName: '/test/dev/git-token/owner/azure-devops',
+      scope,
+    });
+    ensureFreshGitToken.mockResolvedValue('test-access');
+  });
+  it('resolves a verified delegated identity for Git and refreshes on rejection', async () => {
+    const binding = await verifyOAuthBinding(input);
+    expect(binding).toMatchObject({
+      authType: 'azure-devops-oauth',
+      actorName: 'Developer',
+      capabilities: { repositoryWrite: true, issues: 'none' },
+    });
+    const credential = await resolveBindingCredential({
+      ddb: input.ddb,
+      ssm: input.ssm,
+      secrets: input.secrets,
+      binding: {
+        status: 'active',
+        repo,
+        provider,
+        authType: binding.authType,
+        credentialRef: binding.credentialRef,
+        connectionUserId: binding.connectionUserId,
+        actorLogin: binding.actorLogin,
+        actorName: binding.actorName,
+        actorEmail: binding.actorEmail,
+      },
+    });
+    expect(credential).toMatchObject({
+      token: 'test-access',
+      username: 'x-access-token',
+      actor: identity.login,
+      committer: { name: identity.authorName, email: identity.authorEmail },
+    });
+    await credential.refresh();
+    expect(ensureFreshGitToken).toHaveBeenLastCalledWith(
+      expect.objectContaining({ staleToken: 'test-access', gitProvider: provider }),
+    );
+  });
+  it('rejects scope from another resource, unconfirmed delegation and read-only access', async () => {
+    expect(
+      missingScopes(
+        { scope: scope.replace('499b84ac-1321-427f-aa17-267ca6975798', 'another-resource') },
+        provider,
+      ),
+    ).toEqual(['vso.code_write']);
+    await expect(verifyOAuthBinding({ ...input, confirmDelegation: false })).rejects.toMatchObject({
+      code: 'DELEGATION_CONFIRMATION_REQUIRED',
+    });
+    getProvider().getRepositoryAccess.mockResolvedValue({ canRead: true, canWrite: false });
+    await expect(verifyOAuthBinding(input)).rejects.toMatchObject({
+      code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+    });
+  });
+  // The connection of a repository of the methodology, which is only fetched.
+  it('verifies a repository that is only read: read access is enough, and no more is recorded', async () => {
+    getProvider().getRepositoryAccess.mockResolvedValue({ canRead: true, canWrite: false });
+    expect(await verifyOAuthBinding({ ...input, access: 'read' })).toMatchObject({
+      authType: 'azure-devops-oauth',
+      connectionUserId: 'owner',
+      capabilities: { contents: 'read', repositoryWrite: false, workflows: 'none' },
+    });
+    // An identity that could write gives the space a read connection all the same.
+    getProvider().getRepositoryAccess.mockResolvedValue({ canRead: true, canWrite: true });
+    expect((await verifyOAuthBinding({ ...input, access: 'read' })).capabilities).toMatchObject({
+      contents: 'read',
+      pullRequests: 'read',
+      repositoryWrite: false,
+    });
+  });
+  it('refuses a read connection without read access, without the confirmation, and for an unknown access', async () => {
+    getProvider().getRepositoryAccess.mockResolvedValue({ canRead: false, canWrite: false });
+    await expect(verifyOAuthBinding({ ...input, access: 'read' })).rejects.toMatchObject({
+      code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+      message: 'Repository read access is required',
+    });
+    await expect(
+      verifyOAuthBinding({ ...input, access: 'read', confirmDelegation: false }),
+    ).rejects.toMatchObject({ code: 'DELEGATION_CONFIRMATION_REQUIRED' });
+    await expect(
+      verifyBindingCredential({ ...input, authType: 'azure-devops-oauth', access: 'admin' }),
+    ).rejects.toThrow('Unsupported binding access');
+  });
+});
+
 describe('verifyGitHubAppBinding without workflows:write', () => {
   const ssm = {};
   const secrets = {};
@@ -72,6 +181,52 @@ describe('verifyGitHubAppBinding without workflows:write', () => {
     getProvider.mockReturnValue({
       getRepositoryAccess: vi.fn().mockResolvedValue({ canRead: true, canWrite: true }),
     });
+  });
+
+  // The connection of a repository of the methodology, which is only fetched.
+  it('verifies a repository that is only read with the read mint, and asks the installation for no write permission', async () => {
+    // An installation that could not be bound for delivery.
+    validateGitHubAppInstallation.mockRejectedValue(
+      new Error('GitHub App installation is missing required permissions: contents:write'),
+    );
+    getProvider.mockReturnValue({
+      getRepositoryAccess: vi.fn().mockResolvedValue({ canRead: true, canWrite: false }),
+    });
+
+    const binding = await verifyGitHubAppBinding({
+      ssm,
+      secrets,
+      repo: 'my-org/methodology',
+      access: 'read',
+    });
+
+    expect(validateGitHubAppInstallation).not.toHaveBeenCalled();
+    // The permissions a read is given later, for this one repository.
+    expect(getInstallationToken).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        installationId: '67890',
+        repositories: ['my-org/methodology'],
+        permissions: { contents: 'read', metadata: 'read', issues: 'read', pull_requests: 'read' },
+      }),
+    );
+    expect(binding).toMatchObject({
+      authType: 'github-app',
+      credentialRef: 'github-app#67890',
+      installationId: '67890',
+      installationAccount: 'my-org',
+      capabilities: { contents: 'read', repositoryWrite: false, workflows: 'none' },
+    });
+    expect(binding.capabilities).not.toHaveProperty('appPermissions');
+  });
+
+  it('refuses a read connection for a repository the installation does not give a token for', async () => {
+    getInstallationToken.mockRejectedValue(
+      Object.assign(new Error('not accessible'), { code: 'APP_INSTALLATION_UNAVAILABLE' }),
+    );
+
+    await expect(
+      verifyGitHubAppBinding({ ssm, secrets, repo: 'my-org/elsewhere', access: 'read' }),
+    ).rejects.toMatchObject({ code: 'APP_INSTALLATION_UNAVAILABLE' });
   });
 
   it('binds successfully and records the reduced workflows capability', async () => {
@@ -231,6 +386,7 @@ describe('resolveBindingCredential GitLab 401 retry support', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    getProvider.mockReset();
     getGitConnection.mockResolvedValue({
       userId: 'u1',
       provider: 'gitlab',
@@ -238,6 +394,24 @@ describe('resolveBindingCredential GitLab 401 retry support', () => {
       scope: 'api read_user',
     });
     ensureFreshGitToken.mockResolvedValue('gl-token');
+  });
+
+  it('requires the delegated credential reference for the repository host', async () => {
+    const instance = 'git.example.org';
+    vi.stubEnv('GITLAB_INSTANCE_SECRETS', JSON.stringify({ [instance]: 'gitlab-example' }));
+    try {
+      const scoped = { ...binding, repo: `gitlab:${instance}/${binding.repo}` };
+      const resolve = (b) =>
+        resolveBindingCredential({ ddb: {}, ssm: {}, secrets: {}, binding: b });
+      await expect(resolve(scoped)).rejects.toMatchObject({ code: 'CONNECTION_REQUIRED' });
+      expect(ensureFreshGitToken).not.toHaveBeenCalled();
+      await expect(
+        resolve({ ...scoped, credentialRef: `oauth#gitlab#u1#${instance}` }),
+      ).resolves.toMatchObject({ token: 'gl-token' });
+      expect(getGitConnection).toHaveBeenLastCalledWith({}, 'u1', 'gitlab', instance);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('exposes a refresh callback that forces past the rejected token', async () => {
@@ -331,6 +505,23 @@ describe('verifyCodeCommitRoleBinding (platform connection, #531)', () => {
     expect(credential.externalId).toBe(EXTERNAL_ID);
     expect(sts.calls[0].input.RoleArn).toBe(ROLE);
     expect(sts.calls[0].input.ExternalId).toBe(EXTERNAL_ID);
+  });
+
+  // The connection of a repository of the methodology, which is only fetched.
+  it('verifies a repository that is only read with the read session policy, and records no write', async () => {
+    const sts = stsOk();
+    const ssm = ssmReturning(JSON.stringify({ roleArn: ROLE, region: 'eu-west-1' }));
+
+    const read = await verifyCodeCommitRoleBinding({ ssm, sts, repo: REPO, access: 'read' });
+    const written = await verifyCodeCommitRoleBinding({ ssm, sts, repo: REPO });
+
+    const sids = (call) =>
+      JSON.parse(call.input.Policy).Statement.map((statement) => statement.Sid);
+    expect(sids(sts.calls[0])).toEqual(['GitRead', 'ApiRead']);
+    expect(sids(sts.calls[1])).toEqual(['GitRead', 'ApiRead', 'GitWrite', 'ApiWrite']);
+    expect(read.capabilities).toMatchObject({ contents: 'read', repositoryWrite: false });
+    expect(written.capabilities).toMatchObject({ contents: 'write', repositoryWrite: true });
+    expect(read.credentialRef).toBe(written.credentialRef);
   });
 
   it('throws CODECOMMIT_NOT_CONFIGURED when no connection is set (bind returns the 409)', async () => {
@@ -454,5 +645,66 @@ describe('verifyCodeCommitRoleBinding (platform connection, #531)', () => {
 
   afterEach(() => {
     process.env = env;
+  });
+});
+
+describe('GitHub Enterprise credential isolation', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it('refuses a GitHub.com App binding reference on a private host before minting a token', async () => {
+    vi.clearAllMocks();
+    const repo = 'github:github.example.org/acme/widgets';
+    getGitHubAppConfig.mockResolvedValue({ appId: '123' });
+    await expect(
+      resolveBindingCredential({
+        ddb: {},
+        ssm: {},
+        secrets: {},
+        binding: {
+          authType: 'github-app',
+          provider: 'github',
+          repo,
+          status: 'active',
+          installationId: '1',
+          appId: '123',
+          credentialRef: 'github-app#1',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'BINDING_INVALID' });
+    expect(discoverGitHubInstallation).not.toHaveBeenCalled();
+    expect(getInstallationToken).not.toHaveBeenCalled();
+  });
+  it('will not resolve an enterprise binding through a public credential reference', async () => {
+    const actual = await vi.importActual('../git-providers.js');
+    vi.mocked(getProvider).mockImplementation(actual.getProvider);
+    vi.clearAllMocks();
+    const instance = 'github.example.org';
+    vi.stubEnv('GITHUB_INSTANCE_SECRETS', JSON.stringify({ [instance]: 'enterprise-app' }));
+    vi.mocked(getGitConnection).mockResolvedValue({
+      parameterName: '/private',
+      instance,
+      scope: 'repo workflow read:user user:email',
+    });
+    vi.mocked(ensureFreshGitToken).mockResolvedValue('enterprise-token');
+    const binding = {
+      provider: 'github',
+      repo: `github:${instance}/acme/widgets`,
+      authType: 'github-oauth',
+      status: 'active',
+      connectionUserId: 'u1',
+      credentialRef: 'oauth#github#u1',
+    };
+    await expect(
+      resolveBindingCredential({ ddb: {}, ssm: {}, secrets: {}, binding }),
+    ).rejects.toMatchObject({ code: 'CONNECTION_REQUIRED' });
+    expect(ensureFreshGitToken).not.toHaveBeenCalled();
+    await expect(
+      resolveBindingCredential({
+        ddb: {},
+        ssm: {},
+        secrets: {},
+        binding: { ...binding, credentialRef: `oauth#github#u1#${instance}` },
+      }),
+    ).resolves.toMatchObject({ token: 'enterprise-token' });
+    expect(getGitConnection).toHaveBeenLastCalledWith({}, 'u1', 'github', instance);
   });
 });

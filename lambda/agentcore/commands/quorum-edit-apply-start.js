@@ -184,8 +184,11 @@ export const createQuorumEditApplyStart = ({
       let graph;
       let result;
       try {
-        heartbeatTimer = setInterval(() => {
-          sendCallbackHeartbeat(callbackId).catch(() => {});
+        heartbeatTimer = setInterval(async () => {
+          const sent = await sendCallbackHeartbeat(callbackId).catch(() => null);
+          if (!sent?.isPermanent) return;
+          clearInterval(heartbeatTimer);
+          log(`apply callback rejected for good for ${key}; heartbeat stopped, job continues`);
         }, heartbeatIntervalMs);
         heartbeatTimer.unref?.();
 

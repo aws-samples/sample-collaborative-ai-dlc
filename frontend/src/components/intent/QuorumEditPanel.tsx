@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
+import { useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -13,7 +14,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
-import { useIntent } from '@/contexts/IntentContext';
+import { useIntent, useVisibleOutputPanes } from '@/contexts/IntentContext';
 import { intentsService, type QuorumEdit, type QuorumEditPlanItem } from '@/services/intents';
 
 // Quorum-supported artifact edit sessions: the plan-approval surface and the
@@ -156,11 +157,9 @@ function QuorumEditSession({ edit }: { edit: QuorumEdit }) {
 // Live progress: the qedit output pane (durable OUTPUT# seed + live
 // agent.output tail), exactly how stage transcripts render.
 function QuorumEditProgress({ editId }: { editId: string }) {
-  const { ensureOutputs, outputBuffers, outputVersion, outputPaneStatus } = useIntent();
+  const { outputBuffers, outputVersion, outputPaneStatus } = useIntent();
   const key = `qedit-${editId}`;
-  useEffect(() => {
-    ensureOutputs(key);
-  }, [key, ensureOutputs]);
+  useVisibleOutputPanes([key]);
   // outputVersion subscribes this component to buffer appends.
   void outputVersion;
   const text = outputBuffers.get(key) ?? '';
@@ -181,7 +180,22 @@ function QuorumEditProgress({ editId }: { editId: string }) {
 }
 
 function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
-  const { projectId, intentId, openArtifactPreview, reload } = useIntent();
+  const {
+    projectId,
+    intentId,
+    openArtifactPreview,
+    reload,
+    detail,
+    stageAccess,
+    enforceStageRoles,
+  } = useIntent();
+  const { readOnly: spaceReadOnly } = useSpacePermissions();
+  const canDecide = (id: string) => {
+    if (enforceStageRoles === false) return true;
+    const artifact = detail?.artifacts.find((a) => a.id === id);
+    return !!artifact && stageAccess(artifact.createdByStageInstanceId)?.decide;
+  };
+  const readOnly = spaceReadOnly || !canDecide(edit.artifactId);
   const items = useMemo(() => edit.plan?.items ?? [], [edit.plan]);
   // Everything starts included: updates apply, verify-unaffected clears the
   // drift marker with Quorum's rationale. Excluded items stay marked stale.
@@ -190,6 +204,7 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
   const [error, setError] = useState<string | null>(null);
 
   const toggle = (id: string) =>
+    !readOnly &&
     setExcluded((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -247,7 +262,11 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
         <Button
           size="sm"
           className="h-7 shrink-0 gap-1.5"
-          disabled={submitting != null}
+          disabled={
+            readOnly ||
+            submitting != null ||
+            items.some((i) => !excluded.has(i.artifactId) && !canDecide(i.artifactId))
+          }
           onClick={() => decide('approve')}
         >
           {submitting === 'approve' ? (
@@ -261,7 +280,7 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
           size="sm"
           variant="outline"
           className="h-7 shrink-0 gap-1.5"
-          disabled={submitting != null}
+          disabled={readOnly || submitting != null}
           onClick={() => decide('reject')}
         >
           {submitting === 'reject' ? (

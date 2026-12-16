@@ -19,6 +19,8 @@ import { contributionArtifactId } from './ensemble-contribution.js';
 import { flattenVertexMap } from './graph-rows.js';
 import { parseCliModels } from './cli-models.js';
 import { parseTierModels } from './tier-models.js';
+import { questionAnswerAt } from './question-discussion.js';
+import { readDiscussionArtifact } from './discussion-artifacts.js';
 import {
   applyArtifactEdit,
   fetchDownstreamClosure,
@@ -29,6 +31,7 @@ import {
   archiveArtifactsForStages,
   artifactAliases,
   artifactLogicalKeyFromRow,
+  readArtifactHead,
   readCurrentArtifactHeadHashes,
   readIntentArtifactEntries,
   selectCanonicalArtifact,
@@ -113,7 +116,11 @@ export const discussionMessageDto = (v) => ({
   requestedByName: firstValue(v, 'requested_by_name') || undefined,
   assistStatus: firstValue(v, 'assist_status') || undefined,
   mentions: parseJsonArray(firstValue(v, 'mentions')),
+  attachments: parseJsonArray(firstValue(v, 'attachments')),
   redacted: firstValue(v, 'redacted') === 'true' || firstValue(v, 'redacted') === true,
+  redactedBy: firstValue(v, 'redacted_by') || undefined,
+  redactedByName: firstValue(v, 'redacted_by_name') || undefined,
+  redactedAt: firstValue(v, 'redacted_at') || undefined,
   createdAt: firstValue(v, 'created_at'),
   updatedAt: firstValue(v, 'updated_at'),
   discussionId: firstValue(v, 'discussion_id'),
@@ -161,18 +168,12 @@ export const fetchProjectCliConfig = async (g, projectId) => {
   };
 };
 
-// Exact-id read for an edit: the current row, or null when absent or
+// Logical-head read for an edit: the current row, or null when absent or
 // superseded (an edit must never target a rewound-away artifact).
 export const fetchArtifactForEdit = async (g, intentId, artifactId) => {
-  const res = await g
-    .V()
-    .has('Artifact', 'id', artifactId)
-    .has('intent_id', intentId)
-    .valueMap(true)
-    .next();
-  if (res.done || !res.value) return null;
-  const row = flattenVertexMap(res.value);
-  if (row.superseded_at) return null;
+  const head = await readArtifactHead(g, intentId, artifactId);
+  if (!head || head.superseded_at) return null;
+  const { vertexId: _vertexId, ...row } = head;
   return row;
 };
 
@@ -201,18 +202,21 @@ const fetchThreadMessages = async (g, intentId, discussionId) => {
 };
 
 const fetchArtifactAnchor = async (g, intentId, artifactId) => {
-  const rows = await readIntentArtifactEntries(g, intentId);
+  const rows = await readIntentArtifactEntries(g, intentId, { withContent: false });
   const logicalKeys = new Set(
     rows
       .filter((row) => row.id === artifactId || artifactAliases(row).includes(artifactId))
       .map((row) => artifactLogicalKeyFromRow(row, intentId)),
   );
-  return selectCanonicalArtifact(
+  const head = selectCanonicalArtifact(
     rows.filter((row) => logicalKeys.has(artifactLogicalKeyFromRow(row, intentId))),
   );
+  if (!head) return null;
+  const row = await g.V(head.vertexId).valueMap(true).next();
+  return row.done ? null : flattenVertexMap(row.value);
 };
 
-const fetchQuestionAnchor = async (g, intentId, questionId) => {
+const fetchQuestionAnchor = async (g, intentId, questionId, questionIndex) => {
   const r = await g
     .V()
     .has('Intent', 'id', intentId)
@@ -222,12 +226,26 @@ const fetchQuestionAnchor = async (g, intentId, questionId) => {
     .has('id', questionId)
     .valueMap()
     .next();
-  return r.done ? null : plainValueMap(r.value);
+  if (r.done) return null;
+  const gate = plainValueMap(r.value);
+  if (questionIndex === undefined) return gate;
+  const questions = parseJsonArray(gate.questions);
+  const question = questions[questionIndex];
+  if (!question) return null;
+  return {
+    id: questionId,
+    stageInstanceId: gate.stage_instance_id,
+    questionIndex,
+    question,
+    answer: questionAnswerAt(gate.structured_answer, questionIndex, questions.length),
+    answeredAt: gate.answered_at,
+    answeredByName: gate.answered_by_name,
+  };
 };
 
 const fetchIntentMap = async (g, intentId) => {
   const artifacts = selectCurrentArtifactHeads(
-    await readIntentArtifactEntries(g, intentId),
+    await readIntentArtifactEntries(g, intentId, { withContent: false }),
     intentId,
   ).toSorted((a, b) =>
     String(a.updated_at ?? a.created_at ?? '').localeCompare(
@@ -267,6 +285,14 @@ const discussionMessageAt = (g, { intentId, discussionId, messageId }) =>
 export const discussionMessageInIntent = async (g, { intentId, discussionId, messageId }) =>
   Boolean(await fetchDiscussion(g, intentId, discussionId)) &&
   (await discussionMessageAt(g, { intentId, discussionId, messageId }).hasNext());
+
+// The stored message of a discussion in the intent (the wire shape every
+// reader gets), or null when the discussion or the message is not there.
+export const readDiscussionMessage = async (g, { intentId, discussionId, messageId }) => {
+  if (!(await fetchDiscussion(g, intentId, discussionId))) return null;
+  const row = await discussionMessageAt(g, { intentId, discussionId, messageId }).valueMap().next();
+  return row.done ? null : discussionMessageDto(row.value);
+};
 
 // `scope` is the trusted scope engine-data rebuilt from the grant (or the
 // runtime's own scope in local mode): { projectId, intentId, executionId,
@@ -331,7 +357,7 @@ export const createEngineGraphOps = ({
   };
 
   const requireArtifact = async (artifactId) => {
-    if (!(await g.V().has('Artifact', 'id', artifactId).has('intent_id', intentId).hasNext())) {
+    if (!(await readArtifactHead(g, intentId, artifactId, { withContent: false }))) {
       throw new EngineGraphScopeError('artifact_not_in_scope');
     }
   };
@@ -430,11 +456,47 @@ export const createEngineGraphOps = ({
       const recent = messages
         .filter((m) => !selectedSet.has(m.id))
         .slice(-DISCUSSION_MAX_RECENT_MESSAGES);
+      const artifactReferences = new Map();
+      // Explicit selections take precedence, then the newest visible messages.
+      for (const message of [...selected, ...recent.toReversed()].filter(
+        (entry) => !entry.redacted,
+      )) {
+        for (const reference of message.attachments) {
+          if (reference.kind === 'artifact') {
+            const key = JSON.stringify([
+              reference.artifactId,
+              reference.logicalKey ?? null,
+              reference.versionId,
+            ]);
+            const existing = artifactReferences.get(key);
+            if (existing) {
+              if (!existing.messageIds.includes(message.id)) existing.messageIds.push(message.id);
+            } else {
+              artifactReferences.set(key, { ...reference, messageIds: [message.id] });
+            }
+          }
+        }
+      }
+      const sharedArtifacts = [];
+      for (const reference of [...artifactReferences.values()].slice(0, 20)) {
+        const artifact = await readDiscussionArtifact(g, intentId, reference);
+        sharedArtifacts.push({
+          ...reference,
+          ...artifact,
+          content: artifact.content?.slice(0, DISCUSSION_MAX_ANCHOR_CONTENT),
+          truncated: (artifact.content?.length ?? 0) > DISCUSSION_MAX_ANCHOR_CONTENT,
+        });
+      }
       let anchor;
       if (discussion.entity_type === 'artifact') {
         anchor = withoutVertexId(await fetchArtifactAnchor(g, intentId, discussion.entity_id));
       } else if (discussion.entity_type === 'question') {
-        anchor = await fetchQuestionAnchor(g, intentId, discussion.entity_id);
+        anchor = await fetchQuestionAnchor(
+          g,
+          intentId,
+          discussion.entity_id,
+          discussion.question_index,
+        );
       } else {
         anchor = { id: intentId, entityType: 'intent', title: discussion.entity_title || '' };
       }
@@ -450,6 +512,7 @@ export const createEngineGraphOps = ({
         recent: recent.map(boundedMessage),
         anchor: anchor ?? null,
         intentMap: await fetchIntentMap(g, intentId),
+        sharedArtifacts,
       };
     },
     // Writes only the assist's own result onto the pending agent message the
@@ -465,11 +528,18 @@ export const createEngineGraphOps = ({
       if (message.authorType !== 'agent' || message.requestId !== requestId) {
         throw new EngineGraphScopeError('message_not_assist_request');
       }
-      await at()
+      const now = clock();
+      let write = at()
         .property(cardinality.single, 'content', content)
         .property(cardinality.single, 'assist_status', status)
-        .property(cardinality.single, 'updated_at', clock())
-        .next();
+        .property(cardinality.single, 'updated_at', now);
+      // The time the answer was completed is kept apart from its last update,
+      // which a redaction changes. The notification records of the answer are
+      // ordered by it (lambda/discussions/notifications.js).
+      if (status === 'completed') {
+        write = write.property(cardinality.single, 'assist_completed_at', now);
+      }
+      await write.next();
       const r = await at().valueMap().next();
       return r.done ? null : discussionMessageDto(r.value);
     },

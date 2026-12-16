@@ -708,6 +708,38 @@ describe('compose-plan-start', () => {
     expect(starved.fields.validation.errors.map((e) => e.code)).toContain('starved_consume');
   });
 
+  it('inflight mode names a dropped required stage when stage skipping is off', async () => {
+    const drop = makeDeps({
+      oneShotText:
+        '{"mode":"custom","scope":"reshape","grid":{"init":"EXECUTE","analyze":"EXECUTE","build":"SKIP"}}',
+    });
+    await createComposePlanStart(drop)({
+      ...basePayload,
+      mode: 'inflight',
+      frozenGrid: { init: 'EXECUTE', build: 'EXECUTE' },
+      requiredStageIds: ['build'],
+    });
+    const dropped = await waitForFinish(drop.store);
+    expect(dropped.state).toBe('FAILED');
+    expect(dropped.fields.failureReason).toBe(
+      'proposal drops required stage "build": stage skipping is off for this intent',
+    );
+
+    // A flip of a stage that ran keeps the frozen-stage text.
+    const flip = makeDeps({
+      oneShotText:
+        '{"mode":"custom","scope":"reshape","grid":{"init":"EXECUTE","analyze":"SKIP","build":"EXECUTE"}}',
+    });
+    await createComposePlanStart(flip)({
+      ...basePayload,
+      mode: 'inflight',
+      frozenGrid: { init: 'EXECUTE', analyze: 'EXECUTE', build: 'EXECUTE' },
+      requiredStageIds: ['build'],
+    });
+    const flipped = await waitForFinish(flip.store);
+    expect(flipped.fields.failureReason).toMatch(/frozen stage "analyze"/);
+  });
+
   it('inflight mode pins the frozen stages a proposal leaves out', async () => {
     const deps = makeDeps({
       oneShotText:

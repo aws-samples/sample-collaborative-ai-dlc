@@ -1,3 +1,4 @@
+import { azureRepoId, parseAzureRepo } from './git-providers/azure-devops-repo.js';
 import {
   BatchWriteCommand,
   GetCommand,
@@ -7,6 +8,8 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 
+import { parseGithubRepo } from './github-instance.js';
+import { parseGitlabRepo } from './gitlab-instance.js';
 import { canonicalCodeCommitRepo } from './git-providers/codecommit-repo.js';
 
 const CREDENTIAL_REF_INDEX = 'CredentialRefIndex';
@@ -17,6 +20,7 @@ const AUTH_TYPES = Object.freeze([
   'github-app',
   'gitlab-oauth',
   'bitbucket-oauth',
+  'azure-devops-oauth',
   'codecommit-role',
 ]);
 const AUTH_TYPE_PROVIDER = Object.freeze({
@@ -24,8 +28,18 @@ const AUTH_TYPE_PROVIDER = Object.freeze({
   'github-app': 'github',
   'gitlab-oauth': 'gitlab',
   'bitbucket-oauth': 'bitbucket',
+  'azure-devops-oauth': 'azure-devops',
   'codecommit-role': 'codecommit',
 });
+
+// What a binding is for. One without a purpose is the connection of a
+// repository of the space: it is made on the Source Control tab, and the
+// engine delivers through it. One with the purpose `methodology` is the read
+// connection of a repository that the space's methodology setting names
+// (docs/development/native-execution-plan.md, D116 and D129). The two are kept
+// apart by their key, also for one and the same repository, so that neither is
+// ever replaced, removed or used in place of the other.
+const METHODOLOGY = 'methodology';
 
 const tableName = () => process.env.SOURCE_CONTROL_BINDINGS_TABLE;
 
@@ -40,6 +54,8 @@ const trimSlashes = (value) => {
 };
 
 const canonicalRepo = (provider, value) => {
+  if (provider === 'azure-devops')
+    return azureRepoId(...parseAzureRepo(value).map((part) => part.toLowerCase()));
   if (!['github', 'gitlab', 'bitbucket', 'codecommit'].includes(provider)) {
     throw new Error(`Unsupported source-control provider: ${provider}`);
   }
@@ -58,6 +74,15 @@ const canonicalRepo = (provider, value) => {
       .replace(/^https?:\/\/[^/]+\//i, '')
       .replace(/\.git$/i, ''),
   );
+  if (provider === 'github' && raw.toLowerCase().startsWith('github:')) {
+    if (!parseGithubRepo(value).instance)
+      throw new Error('Invalid GitHub Enterprise Server repository reference');
+  }
+  if (provider === 'gitlab' && raw.toLowerCase().startsWith('gitlab:')) {
+    // Host-qualified identifiers are only valid in their explicit wire form.
+    if (!parseGitlabRepo(value).instance)
+      throw new Error('Invalid self-managed GitLab repository reference');
+  }
   const parts = raw.split('/');
   if (parts.length < 2 || parts.some((part) => !part)) {
     throw new Error(`Invalid ${provider} repository reference`);
@@ -65,13 +90,27 @@ const canonicalRepo = (provider, value) => {
   return raw.toLowerCase();
 };
 
-const bindingKeyFor = (provider, repo) => `${provider}#${canonicalRepo(provider, repo)}`;
+// No provider is called `methodology`, so the key of a repository of the space
+// (`<provider>#<repository>`) never starts the way a methodology key does.
+const purposePrefix = (purpose) => (purpose ? `${purpose}#` : '');
 
-const credentialBindingKeyFor = (projectId, provider, repo) =>
-  `${projectId}#${provider}#${canonicalRepo(provider, repo)}`;
+// What a stored binding is for, read from its key and not from its `purpose`:
+// the key is what keeps the two apart, and a row always has one. An
+// invalidation that arrives after its row was removed writes a row that holds
+// little else (markBindingInvalid).
+const purposeOf = (binding) =>
+  String(binding?.bindingKey ?? '').startsWith(purposePrefix(METHODOLOGY)) ? METHODOLOGY : null;
 
-const oauthCredentialRef = (provider, userId) => `oauth#${provider}#${userId}`;
-const appCredentialRef = (installationId) => `github-app#${installationId}`;
+const bindingKeyFor = (provider, repo, purpose = null) =>
+  `${purposePrefix(purpose)}${provider}#${canonicalRepo(provider, repo)}`;
+
+const credentialBindingKeyFor = (projectId, provider, repo, purpose = null) =>
+  `${projectId}#${purposePrefix(purpose)}${provider}#${canonicalRepo(provider, repo)}`;
+
+const oauthCredentialRef = (provider, userId, instance) =>
+  `oauth#${provider}#${userId}${instance ? `#${instance}` : ''}`;
+const appCredentialRef = (installationId, instance) =>
+  `github-app#${instance ? `${instance}#` : ''}${installationId}`;
 // The credential is the (tenant role, external ID) pair: STS accepts or refuses
 // the pair, not the role, and the external ID is per user. A refusal fans out
 // to every binding on the same pair, and only those. External IDs are
@@ -94,17 +133,27 @@ const assertBinding = (binding) => {
     throw new Error(`${binding.authType} cannot be used for ${binding.provider}`);
   }
   if (!binding.credentialRef) throw new Error('Binding requires credentialRef');
+  if (binding.purpose && binding.purpose !== METHODOLOGY) {
+    throw new Error(`Unsupported source-control binding purpose: ${binding.purpose}`);
+  }
 };
 
 const prepareBinding = (binding, { actor, now = new Date().toISOString() } = {}) => {
   assertBinding(binding);
   const canonical = canonicalRepo(binding.provider, binding.repo);
+  const { purpose, ...fields } = binding;
   return {
-    ...binding,
+    ...fields,
+    ...(purpose ? { purpose } : {}),
     repo: String(binding.repo).trim(),
     canonicalRepo: canonical,
-    bindingKey: bindingKeyFor(binding.provider, canonical),
-    credentialBindingKey: credentialBindingKeyFor(binding.projectId, binding.provider, canonical),
+    bindingKey: bindingKeyFor(binding.provider, canonical, purpose),
+    credentialBindingKey: credentialBindingKeyFor(
+      binding.projectId,
+      binding.provider,
+      canonical,
+      purpose,
+    ),
     status: binding.status || ACTIVE,
     invalidReason:
       binding.status === INVALID ? binding.invalidReason || 'credential_invalid' : null,
@@ -117,19 +166,26 @@ const prepareBinding = (binding, { actor, now = new Date().toISOString() } = {})
   };
 };
 
-const getBinding = async (ddb, projectId, provider, repo, { consistent = true } = {}) => {
+const getBinding = async (
+  ddb,
+  projectId,
+  provider,
+  repo,
+  { consistent = true, purpose = null } = {},
+) => {
   if (!projectId || !provider || !repo) return null;
   const { Item } = await ddb.send(
     new GetCommand({
       TableName: tableName(),
-      Key: { projectId, bindingKey: bindingKeyFor(provider, repo) },
+      Key: { projectId, bindingKey: bindingKeyFor(provider, repo, purpose) },
       ConsistentRead: consistent,
     }),
   );
   return Item ?? null;
 };
 
-const listProjectBindings = async (ddb, projectId) => {
+// Every binding of a space, whatever it is for.
+const queryProjectBindings = async (ddb, projectId, { consistent = false } = {}) => {
   if (!projectId) return [];
   const items = [];
   let ExclusiveStartKey;
@@ -139,6 +195,7 @@ const listProjectBindings = async (ddb, projectId) => {
         TableName: tableName(),
         KeyConditionExpression: 'projectId = :projectId',
         ExpressionAttributeValues: { ':projectId': projectId },
+        ...(consistent ? { ConsistentRead: true } : {}),
         ExclusiveStartKey,
       }),
     );
@@ -147,6 +204,15 @@ const listProjectBindings = async (ddb, projectId) => {
   } while (ExclusiveStartKey);
   return items;
 };
+
+// The bindings a space holds for one purpose: those of its repositories unless
+// a purpose is named. A caller that works on the repositories of the space
+// (status, launch validation, bind, remove) therefore never sees a connection
+// of the methodology, and cannot replace or remove one.
+const listProjectBindings = async (ddb, projectId, { purpose = null, consistent = false } = {}) =>
+  (await queryProjectBindings(ddb, projectId, { consistent })).filter(
+    (binding) => purposeOf(binding) === purpose,
+  );
 
 const listBindingsByCredentialRef = async (ddb, credentialRef) => {
   if (!credentialRef || !tableName()) return [];
@@ -203,22 +269,85 @@ const replaceProjectBindings = async (ddb, projectId, bindings, options = {}) =>
   return prepared;
 };
 
-const deleteProjectBindings = async (ddb, projectId) => {
-  const existing = await listProjectBindings(ddb, projectId);
-  for (let i = 0; i < existing.length; i += 25) {
+// How often a batch of removals is sent again for what DynamoDB left of it,
+// and the pause before the first of these; each further pause is twice as long.
+const REMOVAL_RETRIES = 5;
+const REMOVAL_RETRY_PAUSE_MS = 100;
+
+// Remove these bindings of a space, in batches of 25 (the limit of the API).
+// DynamoDB can carry out a batch in part, when it throttles or has a fault of
+// its own. It then answers without an error and returns the rest as
+// `UnprocessedItems`. That rest is sent again, a limited number of times.
+// What is still there afterwards is an error, never a count: a binding that
+// stays keeps its credential, and a caller that reported it as removed would
+// hide that. Removing a key that is gone does nothing, so every retry is safe.
+const deleteBindings = async (ddb, projectId, bindings) => {
+  for (let i = 0; i < bindings.length; i += 25) {
+    let requests = bindings.slice(i, i + 25).map((binding) => ({
+      DeleteRequest: { Key: { projectId, bindingKey: binding.bindingKey } },
+    }));
+    for (let attempt = 0; requests.length > 0; attempt += 1) {
+      if (attempt > REMOVAL_RETRIES) {
+        throw Object.assign(new Error('Source-control bindings could not be removed'), {
+          code: 'BINDING_REMOVAL_INCOMPLETE',
+        });
+      }
+      if (attempt > 0) {
+        const pause = REMOVAL_RETRY_PAUSE_MS * 2 ** (attempt - 1);
+        await new Promise((resolve) => setTimeout(resolve, pause));
+      }
+      const { UnprocessedItems } = await ddb.send(
+        new BatchWriteCommand({ RequestItems: { [tableName()]: requests } }),
+      );
+      requests = UnprocessedItems?.[tableName()] ?? [];
+    }
+  }
+  return bindings.length;
+};
+
+// The bindings of the space's repositories. The connections of its methodology
+// stay: they belong to the methodology setting, which removes them.
+const deleteProjectBindings = async (ddb, projectId) =>
+  deleteBindings(ddb, projectId, await listProjectBindings(ddb, projectId));
+
+// Store verified connections of the space's methodology, all or none. Nothing
+// is removed here, and a connection that is not among them is left exactly as
+// it is: a save keeps a valid connection (D132), and writing it again from an
+// earlier read could undo an invalidation that happened in between.
+const putMethodologyBindings = async (ddb, projectId, bindings, options = {}) => {
+  if (!projectId) throw new Error('projectId is required');
+  if (!Array.isArray(bindings)) throw new Error('bindings must be an array');
+  const prepared = bindings.map((binding) =>
+    prepareBinding({ ...binding, projectId, purpose: METHODOLOGY }, options),
+  );
+  if (prepared.length > 100) {
+    throw new Error('A project may not store more than 100 methodology bindings at once');
+  }
+  if (prepared.length) {
     await ddb.send(
-      new BatchWriteCommand({
-        RequestItems: {
-          [tableName()]: existing.slice(i, i + 25).map((binding) => ({
-            DeleteRequest: {
-              Key: { projectId, bindingKey: binding.bindingKey },
-            },
-          })),
-        },
+      new TransactWriteCommand({
+        TransactItems: prepared.map((Item) => ({ Put: { TableName: tableName(), Item } })),
       }),
     );
   }
-  return existing.length;
+  return prepared;
+};
+
+// Remove every connection of the space's methodology except those of the
+// repositories given (`{ provider, repo }`): the ones its setting still names.
+const pruneMethodologyBindings = async (ddb, projectId, repositories = []) => {
+  const kept = new Set(
+    repositories.map(({ provider, repo }) => bindingKeyFor(provider, repo, METHODOLOGY)),
+  );
+  const existing = await listProjectBindings(ddb, projectId, {
+    purpose: METHODOLOGY,
+    consistent: true,
+  });
+  return deleteBindings(
+    ddb,
+    projectId,
+    existing.filter((binding) => !kept.has(binding.bindingKey)),
+  );
 };
 
 const markBindingInvalid = async (
@@ -250,11 +379,9 @@ const invalidateBindingsByCredentialRef = async (ddb, credentialRef, reason, opt
   return bindings.length;
 };
 
-// Persist the invalidation an error calls for. A refused CodeCommit role takes
-// down every legacy per-user binding on the same (role, external ID) pair
-// (same credentialRef), across projects; anything else only the binding that
-// failed. Best-effort: callers are already on an error path and rethrow the
-// original error.
+// A credential-scoped failure invalidates every binding sharing that grant.
+// The same applies to a refused legacy CodeCommit (role, external ID) pair.
+// Repository-level failures affect only the binding that failed.
 //
 // A refused PLATFORM binding is the exception (issue #531): a broken platform
 // trust is the admin's doing, not the space owner's, so it invalidates nothing
@@ -264,12 +391,13 @@ const invalidateBindingsByCredentialRef = async (ddb, credentialRef, reason, opt
 const invalidateBindingsForError = async (ddb, binding, error, options = {}) => {
   const reason = invalidationReasonForError(error);
   if (!reason || !binding) return 0;
-  if (error?.code === 'ROLE_ASSUMPTION_DENIED') {
+  const roleDenied = error?.code === 'ROLE_ASSUMPTION_DENIED';
+  if (roleDenied) {
     const platformExternalId = process.env.CODECOMMIT_EXTERNAL_ID;
     if (platformExternalId && binding.externalId === platformExternalId) return 0;
-    if (binding.credentialRef) {
-      return invalidateBindingsByCredentialRef(ddb, binding.credentialRef, reason, options);
-    }
+  }
+  if (binding.credentialRef && (roleDenied || error?.extra?.scope === 'credential')) {
+    return invalidateBindingsByCredentialRef(ddb, binding.credentialRef, reason, options);
   }
   await markBindingInvalid(ddb, binding, reason, options);
   return 1;
@@ -283,7 +411,8 @@ const invalidateProjectBindingsByDelegator = async (
   options = {},
 ) => {
   if (!projectId || !connectionUserId) return 0;
-  const bindings = await listProjectBindings(ddb, projectId);
+  // Whatever a binding is for: a delegated identity leaves the space as a whole.
+  const bindings = await queryProjectBindings(ddb, projectId);
   const dependent = bindings.filter(
     (binding) =>
       binding.authType?.endsWith('-oauth') && binding.connectionUserId === connectionUserId,
@@ -301,6 +430,12 @@ const KNOWN_ERROR_CODES = Object.freeze([
   'APP_CREDENTIAL_FAILED',
   'APP_INSTALLATION_UNAVAILABLE',
   'BINDING_INVALID',
+  'BINDING_REMOVAL_INCOMPLETE',
+  'BOARDS_ACCESS_DENIED',
+  'BOARDS_DISABLED',
+  'BOARDS_PROJECT_MISMATCH',
+  'BOARDS_REPOSITORY_UNAVAILABLE',
+  'BOARDS_WORK_ITEM_NOT_FOUND',
   'CODECOMMIT_CONNECTION_UNAVAILABLE',
   'CODECOMMIT_NOT_CONFIGURED',
   'CODECOMMIT_REGION_MISMATCH',
@@ -311,7 +446,12 @@ const KNOWN_ERROR_CODES = Object.freeze([
   'EXECUTION_NOT_ACTIVE',
   'EXECUTION_NOT_FOUND',
   'EXTERNAL_ID_NOT_OWNED',
+  'GITLAB_INTERACTIVE_LOGIN',
+  'GITLAB_UNREACHABLE',
   'INSUFFICIENT_REPOSITORY_ACCESS',
+  'INVALID_BOARDS_PROJECT',
+  'INVALID_BOARDS_QUERY',
+  'INVALID_BOARDS_RESPONSE',
   'INVALID_REQUEST',
   'MERGE_STATUS_UNKNOWN',
   'MISSING_SCOPES',
@@ -319,6 +459,7 @@ const KNOWN_ERROR_CODES = Object.freeze([
   'PR_CREATE_REJECTED',
   'PR_LOOKUP_TRUNCATED',
   'PULL_REQUEST_REPLAYED',
+  'REPOSITORY_NOT_IN_METHODOLOGY',
   'REPOSITORY_NOT_ON_EXECUTION',
   'REPOSITORY_NOT_ON_PROJECT',
   'REPOSITORY_PATH_COLLISION',
@@ -409,6 +550,7 @@ const sanitizeBinding = (binding, { privileged = false } = {}) => {
 export {
   ACTIVE,
   INVALID,
+  METHODOLOGY,
   AUTH_TYPES,
   AUTH_TYPE_PROVIDER,
   CREDENTIAL_REF_INDEX,
@@ -425,6 +567,8 @@ export {
   putBinding,
   replaceProjectBindings,
   deleteProjectBindings,
+  putMethodologyBindings,
+  pruneMethodologyBindings,
   markBindingInvalid,
   invalidateBindingsByCredentialRef,
   invalidateBindingsForError,

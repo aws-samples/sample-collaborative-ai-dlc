@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Boxes, Plus, RotateCw, Search, Star, TriangleAlert } from 'lucide-react';
 import {
   AlertDialog,
@@ -127,6 +127,16 @@ export function EnvironmentRegistry() {
   // Default environment for new spaces; null until loaded (or if unavailable).
   const [defaultEnvironmentId, setDefaultEnvironmentId] = useState<string | null>(null);
   const loadedEnvironmentId = useRef<string | null>(null);
+  // Numbers each detail read. Only the latest one may update the screen: the
+  // poll, a refresh, a revision action and a change of selection can overlap,
+  // and an older answer, or one for an environment no longer shown, must not
+  // replace a newer one or reset the form.
+  const detailRequest = useRef(0);
+  // The background poll waits while a detail read or an action and its
+  // refresh are in flight: starting a read then would supersede an answer
+  // still on its way (a slow poll, or the read that selects a saved revision).
+  const pendingDetailReads = useRef(0);
+  const actionPending = useRef(false);
 
   const setFormAndBaseline = useCallback((next: EnvironmentForm) => {
     setForm(next);
@@ -157,12 +167,22 @@ export function EnvironmentRegistry() {
   const loadDetail = useCallback(
     async (
       environmentId: string,
-      options: { showLoading?: boolean; preferCurrent?: boolean; preserveForm?: boolean } = {},
+      options: {
+        showLoading?: boolean;
+        preferCurrent?: boolean;
+        // A function is asked when the response arrives, so edits made while
+        // the request was pending are kept.
+        preserveForm?: boolean | (() => boolean);
+      } = {},
     ) => {
       const { showLoading = true, preferCurrent = false, preserveForm = false } = options;
+      const request = ++detailRequest.current;
+      const isLatest = () => request === detailRequest.current;
       if (showLoading) setDetailLoading(true);
+      pendingDetailReads.current += 1;
       try {
         const value = await environmentsService.get(environmentId);
+        if (!isLatest()) return null;
         const current =
           value.revisions.find(
             (revision) => revision.revisionId === value.environment.currentRevisionId,
@@ -188,10 +208,16 @@ export function EnvironmentRegistry() {
               ? selected
               : (current?.revisionId ?? null),
         );
-        if (!preserveForm) setFormAndBaseline(formFromRevision(value.environment, current));
+        const keepForm = typeof preserveForm === 'function' ? preserveForm() : preserveForm;
+        if (!keepForm) setFormAndBaseline(formFromRevision(value.environment, current));
         return value;
+      } catch (reason) {
+        if (!isLatest()) return null;
+        throw reason;
       } finally {
-        if (showLoading) setDetailLoading(false);
+        pendingDetailReads.current -= 1;
+        // The latest read also clears a spinner left by a read it superseded.
+        if (isLatest()) setDetailLoading(false);
       }
     },
     [setFormAndBaseline],
@@ -252,20 +278,26 @@ export function EnvironmentRegistry() {
     [detail, selectedRevisionId],
   );
   const isDirty = formFingerprint(form) !== savedFormFingerprint;
+  // Read by a refresh or poll when its response arrives, not when it starts.
+  const isDirtyRef = useRef(isDirty);
+  useLayoutEffect(() => {
+    isDirtyRef.current = isDirty;
+  }, [isDirty]);
 
   useEffect(() => {
     if (!selectedId || !selectedRevision || !isActiveRevision(selectedRevision)) return;
     const timer = window.setInterval(() => {
+      if (pendingDetailReads.current > 0 || actionPending.current) return;
       void Promise.all([
         loadDetail(selectedId, {
           showLoading: false,
-          preserveForm: isDirty,
+          preserveForm: () => isDirtyRef.current,
         }),
         loadList(selectedId),
       ]).catch(() => undefined);
     }, 8000);
     return () => window.clearInterval(timer);
-  }, [isDirty, loadDetail, loadList, selectedId, selectedRevision]);
+  }, [loadDetail, loadList, selectedId, selectedRevision]);
 
   const currentRevision =
     detail?.revisions.find(
@@ -318,6 +350,7 @@ export function EnvironmentRegistry() {
   ) => {
     setBusy(name);
     setError(null);
+    actionPending.current = true;
     try {
       await action();
       await Promise.all([loadList(preferredId ?? undefined), loadDefault()]);
@@ -325,6 +358,7 @@ export function EnvironmentRegistry() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Environment action failed');
     } finally {
+      actionPending.current = false;
       setBusy(null);
     }
   };
@@ -332,6 +366,7 @@ export function EnvironmentRegistry() {
   const createEnvironment = async () => {
     setBusy('create');
     setError(null);
+    actionPending.current = true;
     try {
       const result = await environmentsService.create({
         ...(form.environmentId.trim() ? { environmentId: form.environmentId.trim() } : {}),
@@ -349,6 +384,7 @@ export function EnvironmentRegistry() {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Environment action failed');
     } finally {
+      actionPending.current = false;
       setBusy(null);
     }
   };
@@ -372,6 +408,7 @@ export function EnvironmentRegistry() {
     const next = emptyEnvironmentForm();
     setCreating(true);
     setDetail(null);
+    detailRequest.current += 1;
     loadedEnvironmentId.current = null;
     setWorkspace('definition');
     setFormAndBaseline(next);
@@ -451,7 +488,18 @@ export function EnvironmentRegistry() {
         selectedRevisionId={selectedRevisionId}
         onSelectRevision={setSelectedRevisionId}
         busy={busy}
-        onRefresh={() => void loadDetail(environment.environmentId, { preserveForm: isDirty })}
+        onRefresh={() => {
+          // loadDetail drops every read but the latest. A refresh here would
+          // drop the action's follow-up read, which is the one that resets the
+          // form and selects the new revision.
+          if (actionPending.current) return Promise.resolve();
+          setError(null);
+          return loadDetail(environment.environmentId, {
+            preserveForm: () => isDirtyRef.current,
+          }).catch((reason) =>
+            setError(reason instanceof Error ? reason.message : 'Failed to load environment'),
+          );
+        }}
         onRun={(name, action) => void run(name, action, environment.environmentId, false, isDirty)}
         onRequestAccept={(revision, critical, high) =>
           requestAcceptFindings(environment, revision, critical, high)
@@ -612,6 +660,7 @@ export function EnvironmentRegistry() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      disabled={Boolean(busy)}
                       onClick={() =>
                         requestDiscard(() => {
                           setCreating(false);
@@ -640,7 +689,11 @@ export function EnvironmentRegistry() {
                     onAction={() => void createEnvironment()}
                   />
                 </div>
-              ) : detailLoading || !environment || !detail ? (
+              ) : // Only a newly selected environment shows the placeholder: reloading
+              // the same one in place keeps the evidence the admin opened.
+              (detailLoading && environment?.environmentId !== selectedId) ||
+                !environment ||
+                !detail ? (
                 <Skeleton className="h-[620px]" />
               ) : (
                 <div className="space-y-4">

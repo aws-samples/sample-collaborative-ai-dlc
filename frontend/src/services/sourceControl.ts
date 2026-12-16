@@ -1,11 +1,51 @@
 import { api } from './api';
-import type { GitComment, GitFile, GitFileContent, GitProvider } from './gitProvider';
+import {
+  gitInstanceForRepo,
+  type GitComment,
+  type GitFile,
+  type GitFileContent,
+  type GitProvider,
+} from './gitProvider';
+import { collectListPages } from './pagination';
+import type { ProjectRepo } from './projects';
+
+// A connection a space reaches repositories through: one per provider, and one
+// per GitHub or GitLab instance. `key` identifies it in lists and selects.
+export interface SourceControlConnection {
+  provider: GitProvider;
+  instance?: string;
+  key: string;
+}
+
+// The connection a repository id belongs to.
+export const sourceControlConnection = (
+  provider: GitProvider,
+  repository: string,
+): SourceControlConnection => {
+  const instance = gitInstanceForRepo(provider, repository);
+  return { provider, instance, key: instance ? `${provider}:${instance}` : provider };
+};
+
+// The distinct connections of a space's repositories. A repository without a
+// provider of its own uses the space's provider.
+export const sourceControlConnections = (
+  repos: ProjectRepo[] | undefined,
+  fallbackProvider: GitProvider,
+): SourceControlConnection[] => {
+  const distinct = new Map<string, SourceControlConnection>();
+  for (const repo of repos ?? []) {
+    const connection = sourceControlConnection(repo.provider || fallbackProvider, repo.url);
+    distinct.set(connection.key, connection);
+  }
+  return [...distinct.values()];
+};
 
 export type SourceControlAuthType =
   | 'github-oauth'
   | 'github-app'
   | 'gitlab-oauth'
   | 'bitbucket-oauth'
+  | 'azure-devops-oauth'
   | 'codecommit-role';
 export type SourceControlBindingState = 'active' | 'invalid' | 'unbound';
 
@@ -51,6 +91,15 @@ export const SOURCE_CONTROL_AUTH_OPTIONS: Record<GitProvider, SourceControlAuthO
       authType: 'bitbucket-oauth',
       label: 'Delegated Bitbucket OAuth',
       description: 'The space delegates your personal Bitbucket connection for repository access.',
+      requiresDelegationConfirmation: true,
+    },
+  ],
+  'azure-devops': [
+    {
+      authType: 'azure-devops-oauth',
+      label: 'Delegated Azure Repos OAuth',
+      description:
+        'The space delegates your personal Azure Repos connection for repository access.',
       requiresDelegationConfirmation: true,
     },
   ],
@@ -122,6 +171,24 @@ const query = (provider: GitProvider, repository: string, extra?: Record<string,
   return params.toString();
 };
 
+// Which repository list a picker reads for a provider: the installations of the
+// GitHub App when the space is bound through the App, otherwise the member's
+// own connection. Unknown until the status has loaded, which reads as the
+// member's own connection.
+export const repoListSource = (
+  status: ProjectSourceControlStatus | null,
+  provider: GitProvider,
+  instance?: string,
+): 'oauth' | 'github-app' =>
+  status?.repositories.find(
+    (repository) =>
+      repository.provider === provider &&
+      repository.authType &&
+      gitInstanceForRepo(provider, repository.repo) === instance,
+  )?.authType === 'github-app'
+    ? 'github-app'
+    : 'oauth';
+
 export const sourceControlService = {
   getStatus: (projectId: string) =>
     api.get<ProjectSourceControlStatus>(`/projects/${projectId}/source-control`),
@@ -133,10 +200,24 @@ export const sourceControlService = {
 
   unbind: (projectId: string) => api.delete(`/projects/${projectId}/source-control`),
 
+  // One request per page of branches; a page after the first that fails keeps
+  // the branches already read.
   async listBranches(projectId: string, provider: GitProvider, repository: string) {
-    return api.get<{ branches: string[]; defaultBranch?: string }>(
-      `/projects/${projectId}/source-control/branches?${query(provider, repository)}`,
-    );
+    let defaultBranch: string | undefined;
+    const { rows } = await collectListPages(async (page) => {
+      const result = await api.get<{
+        branches: string[];
+        defaultBranch?: string;
+        nextPage?: number | null;
+      }>(
+        `/projects/${projectId}/source-control/branches?${query(provider, repository, {
+          page: String(page),
+        })}`,
+      );
+      if (page === 1) defaultBranch = result.defaultBranch;
+      return { rows: result.branches, nextPage: result.nextPage };
+    });
+    return { branches: rows, ...(defaultBranch ? { defaultBranch } : {}) };
   },
 
   async getTree(projectId: string, provider: GitProvider, repository: string, branch?: string) {

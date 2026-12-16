@@ -21,6 +21,11 @@
 // REPLAY DISCIPLINE: every side effect (agent invokes, provider operations,
 // and all store writes) MUST be inside ctx.step(...) or it re-executes on replay.
 
+import {
+  currentAnswerAttachments,
+  executionAttachments,
+} from '../shared/intent-attachment-keys.js';
+import { buildApprovalGuidance } from '../shared/approval-guidance.js';
 import { randomUUID } from 'node:crypto';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -62,6 +67,8 @@ import { createProcessStore } from '../shared/v2-process-store.js';
 import { eventTypeOf } from '../shared/v2-process-keys.js';
 import { loadExecutionPlan } from '../shared/v2-workflow-plan.js';
 import { intentMethodologyOptions, planProjectionOptions } from '../shared/intent-methodology.js';
+import { isNativeExecution, readNativeExecution } from '../shared/native-execution.js';
+import { runNativeExecution } from './native.js';
 import {
   planSegments,
   stageInstanceId as planStageInstanceId,
@@ -92,6 +99,7 @@ import {
 } from '../shared/construction-autonomy.js';
 import { broadcastToIntentChannel } from '../shared/ws-fanout.js';
 import { notifyGatePending } from '../shared/notification-events.js';
+import { publishGatePendingNotice } from '../shared/gate-pending-notice.js';
 import { resolveRuntimeTarget } from '../shared/runtime-target.js';
 import {
   skeletonProblem,
@@ -185,7 +193,8 @@ const BLOCKS_TABLE = () => process.env.BLOCKS_TABLE;
 const ARTIFACTS_BUCKET = () => process.env.ARTIFACTS_BUCKET || '';
 const SOURCE_CONTROL_FN = () => process.env.SOURCE_CONTROL_FUNCTION;
 const APPLICATION_URL = () => process.env.APPLICATION_URL;
-// Prefix intent pull request titles with the intent's Jira issue key.
+// Add the intent's Jira issue key to intent pull request titles: at the end of a
+// Conventional Commits title, otherwise at the start (intent-pr.js).
 const PR_TITLE_TRACKER_KEY = () => process.env.PR_TITLE_TRACKER_KEY === 'true';
 const DURABLE_EXECUTION_TIMEOUT_SECONDS = () =>
   Number(process.env.DURABLE_EXECUTION_TIMEOUT_SECONDS || 31622400);
@@ -331,6 +340,13 @@ const defaultDeps = () => ({
   deleteUnusedBranches: (meta, { until } = {}) =>
     deleteUnusedIntentBranches({ meta, operation: defaultSourceControlOperation, logger, until }),
   invokeRuntime: defaultInvokeRuntime,
+  // The flag of native execution, read before every turn of a native intent.
+  // A read that fails counts as disabled, and says why in the log.
+  readNativeExecution: () =>
+    readNativeExecution(ssm, process.env.AGENT_SETTINGS_SSM_PREFIX, {
+      onError: (error) =>
+        logger.error('native execution flag could not be read', { error: error?.name ?? 'Error' }),
+    }),
   issueAgentCredentialGrant: (claims) => issueAgentCredentialGrant(ssm, claims),
   issueGatewayGrant: gatewayGrantIssuer,
   // Execution grants are signed only when they have a reader: engine data.
@@ -656,6 +672,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // steps (section.js waitForIntegrationTurn).
     // unusedBranchCleanup: the run ends with a branch-cleanup step; older
     // histories have none and replay without it.
+    // laneFailurePolicy 'ask': a failed lane stage asks at once whether to retry
+    // it; older histories have none and keep halting (section.js runLaneBody).
     return loaded
       ? {
           ...loaded,
@@ -664,6 +682,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
           autonomousLoopBackVersion: 1,
           deliveryPolicyVersion: 1,
           ...(typeof deleteUnusedBranches === 'function' ? { unusedBranchCleanup: true } : {}),
+          laneFailurePolicy: 'ask',
         }
       : null;
   });
@@ -793,6 +812,21 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     typeof deps.issueGatewayGrant === 'function' && typeof deps.retireGatewayGrant === 'function'
       ? { retireGatewayGrant: deps.retireGatewayGrant, store, executionId }
       : null;
+
+  // A native intent is not run by this stage engine: it has no workflow and no
+  // stage plan. Its own loop takes it from here (native.js), before the run is
+  // claimed or anything is written, so no step of the stage engine below runs
+  // for it. Everything above only defines how a command reaches the runtime.
+  if (isNativeExecution(meta)) {
+    return runNativeExecution({
+      ctx,
+      deps,
+      meta,
+      invokeRuntime: invokeIntentRuntime,
+      stopSession: stopIntentSession,
+      grantRetirement,
+    });
+  }
 
   // One synchronous engine command whose payload carries a Gateway grant: the
   // jti is memoized in its own step (a re-driven invoke re-signs the same jti),
@@ -1027,6 +1061,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         status: 'RUNNING',
         fromStatus: 'CREATED',
         startedAt: meta.startedAt,
+        ifOrchestratorRunId: runId,
+        gateAttachmentsRunId: initResult?.gateAttachments === true ? runId : null,
       }),
     );
     // Flip the live status badge to RUNNING (the stage-level broadcasts come from
@@ -1200,6 +1236,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // Tier-model config (merged project-over-global, snapshotted alongside):
     // maps each agent's tier to a model per CLI + the fallback/quorum rows.
     const tierModels = meta.tierModels ?? null;
+    // Conversation language (#784), pinned on META while the intent was a DRAFT.
+    // Forwarded from this consistent read like the model settings, so every
+    // attempt states it, resume legs included, and a failed runtime read can
+    // never silently drop it.
+    const conversationLanguage = meta.conversationLanguage ?? null;
     // The project's explicitly selected agent CLI; forwarded to run-stage as
     // `requestedCli` so the run uses the chosen CLI (selection depends on which
     // CLI is authed). null = let run-stage pick the first installed CLI.
@@ -1215,6 +1256,9 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       meta.mcpServersByTier ??
       (meta.customMcpServers ? { global: {}, project: meta.customMcpServers } : null);
     const customRules = meta.customRules ?? null;
+    // Lane sync policy (shared/lane-sync-policy.js), snapshotted onto META at
+    // create; run-stage applies it to unit lanes. null = none.
+    const laneSyncPolicy = meta.laneSyncPolicy ?? null;
     const attachments = Array.isArray(meta.attachments) ? meta.attachments : [];
     // Derive-time graph enrichment mode ('off'|'llm'), snapshotted onto META at
     // create from the Admin SSM setting; forwarded in the derive-artifacts
@@ -1247,6 +1291,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     //   cloneInputs  — branch inputs (a lane's unit branch, or the intent's)
     //   suffix       — durable-identity suffix for halt-and-ask / validation rounds
     //   initialResumeFrom — answered gate id to inject into the first attempt
+    //   retry        — the failure and guidance a lane retry hands the first
+    //                  attempt (section.js askLaneRetry; run-stage `retry`)
     // Every durable identity (callback names, step names) carries the unit
     // dimension + suffix so lanes and rounds never collide. Outcomes (the
     // caller owns terminal META writes + lane bookkeeping):
@@ -1262,6 +1308,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         cloneInputs: stageCloneInputs = cloneInputs,
         suffix = '',
         initialResumeFrom = null,
+        retry = null,
         reviewFeedback = null,
         validationRound = 0,
         validationGateId = null,
@@ -1301,9 +1348,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         }),
         cliModels,
         tierModels,
+        conversationLanguage,
         requestedCli,
         mcpServersByTier,
         customRules,
+        laneSyncPolicy,
         attachments,
         sessionId: stageSessionId,
         cloneInputs: stageCloneInputs,
@@ -1318,6 +1367,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       let result = await runStage(ctxArg, invokeIntentRuntime, {
         ...stageOpts,
         resumeFrom: initialResumeFrom,
+        ...(retry ? { retry } : {}),
       });
 
       // Park loop (D3): the stage may open more than one gate across resumes. Each
@@ -1427,19 +1477,24 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
               consistentRead: true,
             });
             const answered = isHumanTaskAnswerStatus(gate?.status) || gate?.status === 'superseded';
-            // Notification event: a human is needed. Inside this step, so the
-            // step sequence is unchanged and a replayed history doesn't publish.
-            // Never throws; does nothing without a bus.
+            // A human is needed: the notification event of the outbound feed,
+            // and the notice that gives the people who may answer their
+            // notification. Inside this step, so the step sequence is unchanged
+            // and a replayed history doesn't publish. Neither throws; each does
+            // nothing without its bus.
             if (!answered) {
-              await notifyGatePending(store, {
-                projectId,
-                intentId,
-                executionId,
-                humanTaskId,
-                stage: label,
-                gate,
-                meta: fresh ?? undefined,
-              });
+              await Promise.all([
+                notifyGatePending(store, {
+                  projectId,
+                  intentId,
+                  executionId,
+                  humanTaskId,
+                  stage: label,
+                  gate,
+                  meta: fresh ?? undefined,
+                }),
+                publishGatePendingNotice({ projectId, intentId, executionId, humanTaskId }),
+              ]);
             }
             return answered;
           });
@@ -1576,6 +1631,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       runId: null, // stamped below once minted
       completionPolicyVersion: meta.completionPolicyVersion ?? 0,
       laneWaitPolicyVersion: meta.laneWaitPolicyVersion ?? 0,
+      laneFailurePolicy: meta.laneFailurePolicy === 'ask' ? 'ask' : 'halt',
       intentBranch: meta.branch,
       cloneBase: {
         repos: meta.repos ?? [],
@@ -3369,13 +3425,16 @@ const runStage = async (
     policyScope = null,
     cliModels,
     tierModels = null,
+    conversationLanguage = null,
     requestedCli,
     mcpServersByTier,
     customRules,
+    laneSyncPolicy = null,
     attachments,
     sessionId,
     cloneInputs,
     resumeFrom,
+    retry = null,
     reviewFeedback = null,
     validationRound = 0,
     validationGateId = null,
@@ -3494,6 +3553,20 @@ const runStage = async (
           detail: RUNTIME_MCP_GATEWAY_ONLY_MESSAGE,
         };
       }
+      // Answers can add inputs after the initial execution snapshot. Capture
+      // them inside this existing durable dispatch step, including on resume,
+      // so replay reuses the same invocation and no operation names change.
+      const attachmentMeta = await store.getExecution(ids.executionId, { consistentRead: true });
+      const answerRecords = await store.getApprovalGuidanceRecords(ids.executionId);
+      const currentAttachments = attachmentMeta
+        ? executionAttachments({
+            attachments: attachmentMeta.attachments,
+            answerAttachments: currentAnswerAttachments(attachmentMeta, answerRecords),
+          })
+        : attachments;
+      // The approval may have just committed; an eventually consistent read
+      // could omit its guidance from this durably captured invocation.
+      const approvalGuidance = buildApprovalGuidance(answerRecords, { stageInstanceId, unitSlug });
       return invokeRuntime(
         {
           command: 'run-stage-start',
@@ -3520,10 +3593,13 @@ const runStage = async (
           ...(intentSettings ? { intentSettings } : {}),
           ...(cliModels ? { cliModels } : {}),
           ...(tierModels ? { tierModels } : {}),
+          ...(conversationLanguage ? { conversationLanguage } : {}),
           ...(requestedCli ? { requestedCli } : {}),
           ...(mcpServersByTier ? { mcpServersByTier } : {}),
           ...(customRules ? { customRules } : {}),
-          ...(attachments ? { attachments } : {}),
+          ...(laneSyncPolicy && laneSyncPolicy !== 'none' ? { laneSyncPolicy } : {}),
+          ...(currentAttachments ? { attachments: currentAttachments } : {}),
+          ...(approvalGuidance.length ? { approvalGuidance } : {}),
           // Repository and branch references for source self-heal. AgentCore
           // resolves a short-lived credential directly from the broker.
           ...cloneInputs,
@@ -3538,6 +3614,7 @@ const runStage = async (
           // changes; naming the validation gate is what keeps the personas on the
           // real feedback.
           ...(stage.policy && validationRound && validationGateId ? { validationGateId } : {}),
+          ...(retry ? { retry } : {}),
           reviewFeedback: reviewFeedback
             ? {
                 batchId: reviewFeedback.batchId ?? null,

@@ -59,6 +59,7 @@ Agents ask clarifying questions when things are ambiguous, and most stages end w
 
 - Answer questions directly on the workbench; structured options render as buttons.
 - Add an optional **course correction** to any answer if you want to redirect the agent.
+- An answer you have started, and its course correction, is saved as you type. Leave and come back later, and it is still there for you and anyone answering with you.
 - Stage reviews show the LLM reviewer's findings; approve or request changes.
 
 ## Watch the work

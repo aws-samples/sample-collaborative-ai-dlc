@@ -15,6 +15,7 @@ import { fetchMembershipRole } from '../shared/space-membership.js';
 import { agentcore, ddb, ssm, query } from './clients.js';
 import { fetchProjectIdForSprint, fetchProjectIdForIntent } from './data-access.js';
 import { discussionSessionIdFor } from '../shared/runtime-session-ids.js';
+import { serializeRealtimePayload } from '../shared/realtime-payload.js';
 
 const logger = new Logger({ persistentKeys: { component: 'discussions' } });
 
@@ -63,7 +64,7 @@ export const broadcastToScope = async (scope, payload) => {
       }),
     );
     const api = new ApiGatewayManagementApiClient({ endpoint: websocketEndpoint });
-    const data = JSON.stringify(payload);
+    const data = serializeRealtimePayload(payload);
     await Promise.all(
       (result.Items || [])
         // Never target connections whose scope token has expired.
@@ -78,38 +79,6 @@ export const broadcastToScope = async (scope, payload) => {
     // Fanout is best-effort — persistence already succeeded; clients have the
     // change-delta reconciliation backstop.
     logger.error('WS fanout failed', err);
-  }
-};
-
-// Per-user delivery for mention notifications (online, in-app only) —
-// every live connection of the mentioned user, via UserIdIndex.
-export const broadcastToUser = async (userId, payload) => {
-  const connectionsTable = process.env.CONNECTIONS_TABLE;
-  const websocketEndpoint = process.env.WEBSOCKET_ENDPOINT;
-  if (!connectionsTable || !websocketEndpoint) return;
-  try {
-    const result = await ddb.send(
-      new QueryCommand({
-        TableName: connectionsTable,
-        IndexName: 'UserIdIndex',
-        KeyConditionExpression: 'userId = :uid',
-        ExpressionAttributeValues: { ':uid': userId },
-      }),
-    );
-    const api = new ApiGatewayManagementApiClient({ endpoint: websocketEndpoint });
-    const data = JSON.stringify(payload);
-    await Promise.all(
-      (result.Items || [])
-        // Never target connections whose scope token has expired.
-        .filter((item) => isTokenLive(item.tokenExp))
-        .map((item) =>
-          api
-            .send(new PostToConnectionCommand({ ConnectionId: item.connectionId, Data: data }))
-            .catch(() => {}),
-        ),
-    );
-  } catch (err) {
-    logger.error('Mention notification failed', err);
   }
 };
 

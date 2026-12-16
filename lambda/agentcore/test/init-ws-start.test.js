@@ -199,6 +199,27 @@ describe('createInitWsStart', () => {
     }
   });
 
+  it('stops heartbeating once Lambda rejects the callback for good during a long clone', async () => {
+    vi.useFakeTimers();
+    try {
+      const gate = makeGate();
+      const sendCallbackHeartbeat = vi
+        .fn()
+        .mockResolvedValueOnce({ delivered: true })
+        .mockResolvedValue({ delivered: false, isPermanent: true, error: 'Callback timed out' });
+      const { deps } = makeDeps({ initWs: vi.fn(() => gate.promise), sendCallbackHeartbeat });
+      const start = createInitWsStart({ ...deps, heartbeatIntervalMs: 1_000 });
+      await start(basePayload);
+
+      await vi.advanceTimersByTimeAsync(5_500);
+
+      expect(sendCallbackHeartbeat).toHaveBeenCalledTimes(2);
+      gate.resolve({ ok: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('acknowledges a duplicate dispatch of the SAME init attempt without a second clone', async () => {
     const gate = makeGate();
     const { deps } = makeDeps({ initWs: vi.fn(() => gate.promise) });

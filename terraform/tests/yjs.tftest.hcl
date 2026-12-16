@@ -23,43 +23,80 @@ mock_provider "aws" {
   mock_resource "aws_lb_target_group" {
     defaults = { arn = "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/test/1234567890123456" }
   }
+  # The task definition runs the image by digest in this repository.
+  mock_resource "aws_ecr_repository" {
+    override_during = plan
+    defaults        = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/test-yjs-server-prod" }
+  }
 }
 
 mock_provider "docker" {}
 
 variables {
-  aws_sdk_ua_app_id             = "Collaborative_AI-DLC-test"
-  project_name                  = "test"
-  environment                   = "prod"
-  aws_region                    = "us-east-1"
-  powertools_service_name       = "test-yjs"
-  powertools_log_level          = "INFO"
-  vpc_id                        = "vpc-0123456789abcdef0"
-  private_subnet_ids            = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
-  cognito_user_pool_id          = "us-east-1_test"
-  cognito_client_id             = "testclient"
-  realtime_doc_secret_param_arn = "arn:aws:ssm:us-east-1:123456789012:parameter/test"
-  documents_table_name          = "test-documents"
-  documents_table_arn           = "arn:aws:dynamodb:us-east-1:123456789012:table/test-documents"
-  snapshots_bucket_name         = "test-snapshots"
-  snapshots_bucket_arn          = "arn:aws:s3:::test-snapshots"
+  access_table_name              = "test-access"
+  access_table_arn               = "arn:aws:dynamodb:us-east-1:123456789012:table/test-access"
+  stage_permissions_function_arn = "arn:aws:lambda:us-east-1:123456789012:function:intents"
+  space_permissions_function_arn = "arn:aws:lambda:us-east-1:123456789012:function:projects"
+  aws_sdk_ua_app_id              = "Collaborative_AI-DLC-test"
+  project_name                   = "test"
+  environment                    = "prod"
+  aws_region                     = "us-east-1"
+  powertools_service_name        = "test-yjs"
+  powertools_log_level           = "INFO"
+  vpc_id                         = "vpc-0123456789abcdef0"
+  private_subnet_ids             = ["subnet-0123456789abcdef0", "subnet-0123456789abcdef1"]
+  cognito_user_pool_id           = "us-east-1_test"
+  cognito_client_id              = "testclient"
+  realtime_doc_secret_param_arn  = "arn:aws:ssm:us-east-1:123456789012:parameter/test"
+  documents_table_name           = "test-documents"
+  documents_table_arn            = "arn:aws:dynamodb:us-east-1:123456789012:table/test-documents"
+  snapshots_bucket_name          = "test-snapshots"
+  snapshots_bucket_arn           = "arn:aws:s3:::test-snapshots"
 }
 
 run "standalone_defaults" {
   command = plan
+  override_resource {
+    target          = aws_cloudwatch_log_group.yjs_server
+    override_during = plan
+    values          = { arn = "arn:aws:logs:us-east-1:123456789012:log-group:test-yjs" }
+  }
+  assert {
+    condition = contains(jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].environment, {
+      name  = "ACCESS_TABLE"
+      value = var.access_table_name
+      }) && anytrue([
+      for statement in jsondecode(aws_iam_role_policy.ecs_task.policy).Statement :
+      statement.Action == ["dynamodb:GetItem"] && statement.Resource == var.access_table_arn
+    ])
+    error_message = "Yjs must read canonical membership directly with GetItem-only access."
+  }
+  assert {
+    condition = contains(jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].environment, {
+      name  = "SPACE_PERMISSIONS_FUNCTION"
+      value = var.space_permissions_function_arn
+      }) && anytrue([
+      for statement in jsondecode(aws_iam_role_policy.ecs_task.policy).Statement :
+      statement.Action == ["lambda:InvokeFunction"] && statement.Resource == var.space_permissions_function_arn
+    ])
+    error_message = "Yjs must call the current permission checker with narrowly scoped invocation rights."
+  }
   assert {
     condition = contains(jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].environment, {
       name  = "AWS_SDK_UA_APP_ID"
       value = var.aws_sdk_ua_app_id
+      }) && contains(jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].environment, {
+      name  = "POWERTOOLS_SDK_UA_APP_ID_DISABLED"
+      value = "true"
     })
-    error_message = "The Yjs container must receive the release application ID for AWS SDK requests."
+    error_message = "The Yjs container must receive the release application ID and opt out of Powertools rewriting it."
   }
   module {
     source = "./modules/realtime/yjs-server"
   }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   assert {
     condition     = aws_ecs_task_definition.yjs_server.cpu == "1024" && aws_ecs_task_definition.yjs_server.memory == "2048"
@@ -90,7 +127,7 @@ run "manual_cluster" {
   }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables {
     scaling = { cluster_enabled = true, desired_count = 4, cpu = 512, memory = 2048 }
@@ -128,7 +165,7 @@ run "encrypted_cluster" {
   }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables {
     scaling     = { cluster_enabled = true, desired_count = 2 }
@@ -147,7 +184,7 @@ run "automatic_cluster" {
   }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables {
     scaling = { cluster_enabled = true, cpu = 2048, memory = 4096, autoscaling = { min_capacity = 2, max_capacity = 8 } }
@@ -181,7 +218,7 @@ run "reject_uncoordinated_replicas" {
   }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables {
     scaling = { desired_count = 2 }
@@ -196,7 +233,7 @@ run "reject_invalid_fargate_size" {
   }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables {
     scaling = { cpu = 512, memory = 512 }
@@ -211,7 +248,7 @@ run "reject_single_worker_autoscaling" {
   }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables {
     scaling = { cluster_enabled = true, autoscaling = { min_capacity = 1, max_capacity = 4 } }
@@ -224,7 +261,7 @@ run "explicit_mode_transition" {
   module { source = "./modules/realtime/yjs-server" }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables { scaling = { cluster_enabled = true, mode_transition = true } }
   assert {
@@ -238,7 +275,7 @@ run "reject_scaled_mode_transition" {
   module { source = "./modules/realtime/yjs-server" }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables { scaling = { cluster_enabled = true, mode_transition = true, desired_count = 4 } }
   expect_failures = [var.scaling]
@@ -249,7 +286,7 @@ run "reject_automatic_mode_transition" {
   module { source = "./modules/realtime/yjs-server" }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   variables { scaling = { cluster_enabled = true, mode_transition = true, autoscaling = { min_capacity = 2, max_capacity = 4 } } }
   expect_failures = [var.scaling]
@@ -260,16 +297,105 @@ run "builds_image_by_default" {
   module { source = "./modules/realtime/yjs-server" }
   override_module {
     target  = module.yjs_docker_build
-    outputs = { image_uri = "example.test/yjs:test" }
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
   }
   assert {
     condition     = length(module.yjs_docker_build) == 1 && length(data.aws_ecr_image.yjs_server) == 0
     error_message = "Without image_tag the image must be built here, not looked up."
   }
   assert {
-    condition     = jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].image == "example.test/yjs:test"
-    error_message = "Without image_tag the task must run the image built here."
+    condition     = jsondecode(aws_ecs_task_definition.yjs_server.container_definitions)[0].image == "123456789012.dkr.ecr.us-east-1.amazonaws.com/test-yjs-server-prod@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    error_message = "Without image_tag the task must run the digest this build pushed, so a tag moved outside Terraform cannot change what new tasks start."
   }
+}
+
+run "os_packages_epoch_rebuilds_image" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+  }
+  variables {
+    os_packages_epoch = "2026-W48"
+    docker_build_args = { HTTP_PROXY = "http://proxy.example.com:8080" }
+  }
+  assert {
+    # The task definition runs the image by tag, so only a new tag rolls out the rebuilt image.
+    condition     = output.yjs_image_tag != run.builds_image_by_default.yjs_image_tag && output.yjs_image_tag == substr(local.yjs_build_sha, 0, 16)
+    error_message = "A new OS package epoch must give the image a new tag and rebuild trigger."
+  }
+  assert {
+    condition     = nonsensitive(local.yjs_build_args) == tomap({ HTTP_PROXY = "http://proxy.example.com:8080", OS_PACKAGES_EPOCH = "2026-W48" })
+    error_message = "The build must receive the epoch as OS_PACKAGES_EPOCH next to the configured build arguments."
+  }
+}
+
+run "same_os_packages_epoch_keeps_image" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+  }
+  variables { os_packages_epoch = "2026-W48" }
+  assert {
+    condition     = output.yjs_image_tag == run.os_packages_epoch_rebuilds_image.yjs_image_tag
+    error_message = "The same epoch and sources must keep the image tag, so a second deploy does not rebuild."
+  }
+}
+
+run "empty_os_packages_epoch_adds_no_build_arg" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+  }
+  assert {
+    condition     = !contains(keys(nonsensitive(local.yjs_build_args)), "OS_PACKAGES_EPOCH")
+    error_message = "Without an epoch the build arguments must stay unchanged."
+  }
+}
+
+run "build_args_change_the_image_tag" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+  }
+  variables {
+    # The only argument the Yjs Dockerfile declares.
+    docker_build_args = { OS_PACKAGES_EPOCH = "manual-1" }
+  }
+  assert {
+    condition     = output.yjs_image_tag != run.builds_image_by_default.yjs_image_tag && output.yjs_image_tag == substr(local.yjs_build_sha, 0, 16)
+    error_message = "A build argument the Dockerfile declares must give the image a new tag, so the rebuilt image is pushed and rolled out."
+  }
+}
+
+run "undeclared_build_args_keep_the_image_tag" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  override_module {
+    target  = module.yjs_docker_build
+    outputs = { image_uri = "example.test/yjs:test", image_id = "sha256:2222222222222222222222222222222222222222222222222222222222222222" }
+  }
+  variables {
+    docker_build_args = { HTTPS_PROXY = "http://proxy.example.com:3128", no_proxy = "localhost" }
+  }
+  assert {
+    condition     = output.yjs_image_tag == run.builds_image_by_default.yjs_image_tag
+    error_message = "Arguments the Dockerfile does not declare, such as proxy settings, must not give the image a new tag."
+  }
+}
+
+run "rejects_an_invalid_os_packages_epoch" {
+  command = plan
+  module { source = "./modules/realtime/yjs-server" }
+  variables { os_packages_epoch = "2026 W48; rm -rf /" }
+  expect_failures = [var.os_packages_epoch]
 }
 
 run "deploys_prebuilt_image_by_digest" {

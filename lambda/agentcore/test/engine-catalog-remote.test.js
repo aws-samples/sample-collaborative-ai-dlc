@@ -24,6 +24,7 @@ import {
   loadLibrary,
   loadRuntimeManifest,
   loadScriptClosure,
+  __test as blockLoaderTest,
 } from '../block-loader.js';
 import { createComposePlanStart } from '../commands/compose-plan-start.js';
 import { __test as releaseResolverTest } from '../../shared/release-resolver.js';
@@ -129,6 +130,7 @@ const settle = (promise) =>
 const bothModes = async ({ s3Mock, ddbMock }, remoteHarness, call) => {
   const run = async (env) => {
     releaseResolverTest.releaseClosureCache.clear();
+    blockLoaderTest.clearObjectCache();
     remoteHarness.clearRuntimeCalls();
     s3Mock.resetHistory();
     ddbMock.resetHistory();
@@ -242,6 +244,24 @@ describe('remote catalog — legacy (unpinned) catalog', () => {
     expect(remote.ops).toEqual(['catalog.loadLibrary']);
   });
 
+  it('preserves saved responsibility policies and role lists through the remote runtime catalog', async () => {
+    const storedPolicies = 'stored-policy-bytes';
+    const permissions = { decisionMakerRoles: ['developer'], contributorRoles: ['architect'] };
+    workflowRows[0].cedarPolicies = storedPolicies;
+    workflowRows[1].permissions = permissions;
+    try {
+      const result = await bothModes({ s3Mock, ddbMock }, remote, () =>
+        loadLibrary({ workflowId: WORKFLOW_ID, workflowVersion: 1 }),
+      );
+      expectEquivalent(result);
+      expect(result.remote.outcome.value.workflow.cedarPolicies).toBe(storedPolicies);
+      expect(result.remote.outcome.value.workflow.placements[0].permissions).toEqual(permissions);
+    } finally {
+      delete workflowRows[0].cedarPolicies;
+      delete workflowRows[1].permissions;
+    }
+  });
+
   it('returns the same miss for an unknown workflow', async () => {
     const result = await bothModes({ s3Mock, ddbMock }, remote, () =>
       loadLibrary({ workflowId: 'nope', workflowVersion: 9 }),
@@ -323,6 +343,20 @@ describe('remote catalog — release-pinned catalog', () => {
     fixtures.ddbMock.restore();
     delete process.env.ARTIFACTS_BUCKET;
     delete process.env.BLOCKS_TABLE;
+  });
+
+  it('invokes engine data once for a body read by repeated stage starts', async () => {
+    const token = await grantFor(EXECUTION);
+    const readStageBody = () => loadBlockBody(stageBlock(), { methodologyRelease: pinA });
+
+    await withEnv(REMOTE_ENV, () =>
+      runWithGatewayGrant(token, async () => {
+        await readStageBody();
+        await readStageBody();
+      }),
+    );
+
+    expect(remote.ops.filter((op) => op === 'catalog.loadBlockBody')).toHaveLength(1);
   });
 
   it('resolves the same release library and reads no SYSTEM row in either mode', async () => {

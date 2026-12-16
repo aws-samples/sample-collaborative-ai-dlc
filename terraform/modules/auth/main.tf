@@ -38,14 +38,6 @@ locals {
     anytrue([for provider in values(var.sso_providers) : provider.name_claim != ""]) ? ["name"] : [],
     anytrue([for provider in values(var.sso_providers) : provider.role_claim != ""]) ? ["custom:sso_roles"] : [],
   ))
-  shared_dir = "${path.module}/../../../lambda/shared"
-  sso_sources_hash = sha256(join("", concat(
-    [
-      for file in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json}")) :
-      filesha256("${local.shared_dir}/${file}")
-    ],
-    [filesha256("${path.module}/../../../config/platform-roles.json")]
-  )))
 
   # Without an explicit value, refresh tokens keep their historical lifetimes:
   # one day with enterprise SSO, seven days in local mode.
@@ -57,10 +49,16 @@ data "aws_secretsmanager_secret_version" "oidc_client_secret" {
   secret_id = var.sso_providers[each.key].client_secret_arn
 }
 
+module "sso_token_package" {
+  count      = local.sso_enabled ? 1 : 0
+  source     = "../lambda-package"
+  source_dir = "lambda/sso-token"
+}
+
 module "sso_token_lambda" {
   count   = local.sso_enabled ? 1 : 0
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   role_path                 = var.iam_role_path
   role_permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
@@ -71,17 +69,8 @@ module "sso_token_lambda" {
   runtime       = "nodejs24.x"
   timeout       = 10
 
-  source_path = [
-    {
-      path = "${path.module}/../../../lambda/sso-token"
-      commands = [
-        "cd ../.. && npm run build -w sso-token-lambda",
-        ":zip lambda/sso-token/.build",
-      ]
-    }
-  ]
-
-  hash_extra = local.sso_sources_hash
+  create_package         = false
+  local_existing_package = module.sso_token_package[0].filename
 
   vpc_subnet_ids         = local.all_lambdas_in_vpc ? var.vpc_subnet_ids : null
   vpc_security_group_ids = local.all_lambdas_in_vpc ? var.vpc_security_group_ids : null
@@ -95,7 +84,7 @@ module "sso_token_lambda" {
     {
       record_sso_claims = {
         effect    = "Allow"
-        actions   = ["dynamodb:PutItem"]
+        actions   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
         resources = [var.access_table_arn]
         condition = {
           user_items = {
@@ -140,12 +129,16 @@ module "sso_token_lambda" {
   )
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level
     SSO_ROLE_CONFIG         = jsonencode(local.role_config)
     ACCESS_TABLE            = var.access_table_name
   }
+
+  cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 }
 
 resource "aws_lambda_permission" "allow_cognito_sso_token" {

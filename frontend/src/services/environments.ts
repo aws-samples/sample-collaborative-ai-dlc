@@ -1,4 +1,5 @@
 import { api } from './api';
+import { dropAllCapabilities } from './agents';
 
 export type EnvironmentStatus =
   | 'DRAFT'
@@ -340,8 +341,13 @@ export const environmentsService = {
     api.get<ManagedEnvironment[]>(`/environments${publishedOnly ? '?published=true' : ''}`),
   capabilities: () => api.get<EnvironmentCapabilities>('/environments/capabilities'),
   getDefault: () => api.get<DefaultEnvironment>('/environments/settings/default'),
+  // A new default changes the runtime of every space without an environment
+  // of its own, and a published revision the runtime of every space on that
+  // environment: the capability answers from before are dropped.
   setDefault: (environmentId: string) =>
-    api.put<DefaultEnvironment>('/environments/settings/default', { environmentId }),
+    api
+      .put<DefaultEnvironment>('/environments/settings/default', { environmentId })
+      .finally(dropAllCapabilities),
   get: (environmentId: string) => api.get<EnvironmentDetail>(environmentPath(environmentId)),
   create: (input: {
     environmentId?: string;
@@ -370,10 +376,12 @@ export const environmentsService = {
       {},
     ),
   publish: (environmentId: string, revisionId: string) =>
-    api.post<ManagedEnvironment & { revision: EnvironmentRevision }>(
-      `${revisionPath(environmentId, revisionId)}/publish`,
-      {},
-    ),
+    api
+      .post<ManagedEnvironment & { revision: EnvironmentRevision }>(
+        `${revisionPath(environmentId, revisionId)}/publish`,
+        {},
+      )
+      .finally(dropAllCapabilities),
   rebuild: (environmentId: string) =>
     api.post<EnvironmentMutationResult>(`${environmentPath(environmentId)}/rebuild`, {}),
   rebuildAll: (environmentIds?: string[]) =>
@@ -420,8 +428,13 @@ export const toolsService = {
     api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/build`, {}),
   retry: (toolId: string, versionId: string) =>
     api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/retry`, {}),
-  acceptFindings: (toolId: string, versionId: string) =>
-    api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/acknowledge`, {}),
+  // The image and scan the administrator reviewed: the platform refuses the
+  // decision when either changed after the dialog opened.
+  acceptFindings: (
+    toolId: string,
+    versionId: string,
+    reviewed: { imageDigest: string | null; scanEvaluatedAt: string | null },
+  ) => api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/acknowledge`, reviewed),
   publish: (toolId: string, versionId: string) =>
     api.post<ToolMutationResult>(`${toolVersionPath(toolId, versionId)}/publish`, {}),
   recommend: (toolId: string, versionId: string) =>

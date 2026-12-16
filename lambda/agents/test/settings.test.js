@@ -7,6 +7,7 @@ import {
   PutParameterCommand,
 } from '@aws-sdk/client-ssm';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
+import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 
 const ssmMock = mockClient(SSMClient);
 const lambdaMock = mockClient(LambdaClient);
@@ -49,6 +50,46 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+describe('stage role enforcement', () => {
+  const ddb = mockClient(DynamoDBDocumentClient);
+  const get = (role) =>
+    handler({ ...event('GET', undefined, role), queryStringParameters: { section: 'stageRoles' } });
+  const put = (enabled, role) => handler(event('PUT', { enforceStageRoles: enabled }, role));
+  beforeEach(() => {
+    vi.stubEnv('ACCESS_TABLE', 'access-test');
+    ddb.reset();
+  });
+
+  it('allows only platform admins to read or change the switch', async () => {
+    expect((await get()).statusCode).toBe(403);
+    expect((await put(false)).statusCode).toBe(403);
+    expect((await put('false', 'platform-admin')).statusCode).toBe(400);
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('reads back the saved value and requires an explicit false to relax permissions', async () => {
+    const key = { pk: 'SETTINGS#STAGE_ROLES', sk: 'CURRENT' };
+    let item;
+    ddb
+      .on(GetCommand, { TableName: 'access-test', Key: key, ConsistentRead: true })
+      .callsFake(() => ({ Item: item }));
+    ddb.on(PutCommand, { TableName: 'access-test' }).callsFake(({ Item }) => {
+      item = Item;
+      return {};
+    });
+    expect(JSON.parse((await get('platform-admin')).body)).toEqual({ enforceStageRoles: true });
+    for (const enabled of [false, true]) {
+      expect((await put(enabled, 'platform-admin')).statusCode).toBe(200);
+      expect(item).toEqual({ ...key, enabled });
+      expect(JSON.parse((await get('platform-admin')).body)).toEqual({
+        enforceStageRoles: enabled,
+      });
+    }
+    ddb.on(GetCommand).rejects('read failed');
+    expect((await get('platform-admin')).statusCode).toBe(500);
+  });
+});
 
 describe('Bedrock inference region', () => {
   it.each([
@@ -133,6 +174,37 @@ describe('platform PR strategy settings', () => {
   it('rejects removed and unknown strategies without writing SSM', async () => {
     const response = await handler(event('PUT', { prStrategy: 'stacked' }, 'platform-admin'));
     expect(response.statusCode).toBe(400);
+    expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(0);
+  });
+});
+
+describe('platform lane sync settings', () => {
+  it('reads before-stage and fails safely to none for an unknown value', async () => {
+    ssmMock.on(GetParametersCommand).resolves({
+      Parameters: [{ Name: '/collab/dev/lane-sync-policy', Value: 'before-stage' }],
+    });
+    expect(JSON.parse((await handler(event('GET'))).body).laneSyncPolicy).toBe('before-stage');
+
+    ssmMock.on(GetParametersCommand).resolves({
+      Parameters: [{ Name: '/collab/dev/lane-sync-policy', Value: 'always' }],
+    });
+    expect(JSON.parse((await handler(event('GET'))).body).laneSyncPolicy).toBe('none');
+  });
+
+  it('lets a platform admin update the policy and rejects unknown values', async () => {
+    ssmMock.on(PutParameterCommand).resolves({});
+    const allowed = await handler(
+      event('PUT', { laneSyncPolicy: 'before-stage' }, 'platform-admin'),
+    );
+    expect(allowed.statusCode).toBe(200);
+    expect(ssmMock.commandCalls(PutParameterCommand)[0].args[0].input).toMatchObject({
+      Name: '/collab/dev/lane-sync-policy',
+      Value: 'before-stage',
+    });
+
+    ssmMock.resetHistory();
+    const rejected = await handler(event('PUT', { laneSyncPolicy: 'always' }, 'platform-admin'));
+    expect(rejected.statusCode).toBe(400);
     expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(0);
   });
 });

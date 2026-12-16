@@ -7,6 +7,8 @@ const SENSITIVE_QUERY_NAMES = new Set([
   'access_token',
   'api_key',
   'client_secret',
+  // Paged list continuation tokens carry DynamoDB keys of the listed rows.
+  'nexttoken',
   'refresh_token',
   'ticket',
   'token',
@@ -28,6 +30,9 @@ const SENSITIVE_VALUE_KEYS = new Set([
   'secret',
   // The JSON editor can receive pasted credentials even when validation rejects them.
   'sandbox',
+  // So can a repository URL in a space's methodology setting: the AI-DLC
+  // source or one of its plugins.
+  'nativemethodology',
   'token',
   'webhooksecret',
 ]);
@@ -68,6 +73,9 @@ const redactKnownValues = (value, { route = '' } = {}) => {
       const normalized = normalizedKey(key);
       if (SECRET_MAP_KEYS.has(normalized)) return [key, redactMapValues(child)];
       if (SENSITIVE_VALUE_KEYS.has(normalized)) return [key, REDACTED];
+      if (route.endsWith('/callback') && (normalized === 'code' || normalized === 'state')) {
+        return [key, REDACTED];
+      }
       if (normalized === 'ticket' && route.includes('/trackers/connections/')) {
         return [key, REDACTED];
       }

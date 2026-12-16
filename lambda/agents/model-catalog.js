@@ -8,11 +8,11 @@
 //     intents lambda reads to compute cost (see shared/model-pricing.js).
 //
 // Caching is per Lambda container, like the intents lambda's price resolver. A
-// lookup that fails falls back to the last answer this container read for the
-// same runtime and credentials — an empty list included, so models that a
-// successful answer removed do not come back — and otherwise to an empty list
-// the picker reports. A price that cannot be read is never replaced by a
-// made-up one.
+// lookup that fails falls back to the last answer this container read under
+// the same catalogue key (index.js assembleModels: the runtime and credentials
+// with their revisions) — an empty list included, so models that a successful
+// answer removed do not come back — and otherwise to an empty list the picker
+// reports. A price that cannot be read is never replaced by a made-up one.
 //
 // Pure of the AWS SDK: index.js injects the calls.
 
@@ -23,9 +23,10 @@ import {
   serializePriceTable,
 } from '../shared/model-pricing.js';
 
-// The scheduled refresh runs hourly; the refresh that rides on a picker load
-// only runs when this container has not refreshed within the same interval, or
-// five minutes after a failed attempt.
+// The scheduled refresh runs hourly and keeps the table current. A picker load
+// starts one only while there is no table at all (index.js pickerPrices), and
+// then at most once per interval and container, or five minutes after a failed
+// attempt.
 export const PRICING_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 export const PRICING_RETRY_INTERVAL_MS = 5 * 60 * 1000;
 // How long a container keeps the table it read from SSM before reading again,
@@ -107,7 +108,11 @@ export const createModelPricing = ({
     return cached ? makePriceResolver(cached.table) : null;
   };
 
-  return { refresh, priceResolver };
+  // Whether the last read found a table for this region. False before the
+  // first read and while none is stored.
+  const hasTable = () => Boolean(cached?.table);
+
+  return { refresh, priceResolver, hasTable };
 };
 
 const withPriced = (models, priceFor) =>

@@ -11,6 +11,7 @@ import {
   legacyQualityArtifact,
   publishReviewSignals,
   reviewMetadata,
+  reviewSignalsArtifact,
   validateQualitySnapshot,
   validateReportArtifacts,
 } from '../pr-impact/publish.mjs';
@@ -581,8 +582,8 @@ function legacyRun(f, runId = 120) {
     head_sha: headSha,
   };
   const jobs = [
-    { name: 'report', run_attempt: 1, conclusion: 'success' },
-    { name: 'report', run_attempt: 2, conclusion: 'success' },
+    { name: 'report', run_attempt: 1, conclusion: 'success', started_at: 'a1', completed_at: 'b1' },
+    { name: 'report', run_attempt: 2, conclusion: 'success', started_at: 'a2', completed_at: 'b2' },
   ];
   const artifacts = [
     { name: 'pr-quality-1', expired: false },
@@ -692,6 +693,21 @@ test('a later comment-only attempt recovers the latest successful coverage produ
   assert.deepEqual(reviewMetadata(f.comments[0]).qualityRun, { id: 124, attempt: 2 });
 });
 
+test('a comment-only rerun recovers the report that ran in an earlier attempt', async (t) => {
+  const f = await fixture(t);
+  const state = legacyRun(f, 124);
+  state.run.run_attempt = 3;
+  // "Re-run failed jobs" lists the report of attempt 2 again under attempt 3.
+  state.jobs.push({ ...state.jobs[1], run_attempt: 3 });
+  f.comments[0].body = `${COMMENT_MARKER}\n<!-- quality-run:124:3 -->\nExisting quality table`;
+  f.loadLegacyQuality = async (selected) => {
+    assert.equal(selected.artifactName, 'pr-quality-2');
+    return quality(true);
+  };
+  assert.equal((await publishReviewSignals(f)).published, true);
+  assert.deepEqual(reviewMetadata(f.comments[0]).qualityRun, { id: 124, attempt: 2 });
+});
+
 test('first map does not erase newer legacy coverage when bounded recovery is unavailable', async (t) => {
   for (const recovered of [undefined, { ...quality(true), pr: 'f'.repeat(40) }]) {
     const f = await fixture(t);
@@ -767,5 +783,125 @@ test('legacy recovery rejects mismatched, failed, expired, foreign and non-targe
     change(f, state);
     assert.equal(await legacyQualityArtifact(f), null);
     assert.deepEqual(f.writes, []);
+  }
+});
+
+async function signalsArtifact(artifacts, attempt, warn = () => {}) {
+  return reviewSignalsArtifact({
+    repo: { owner: 'example', repo: 'project' },
+    runId: 123,
+    attempt,
+    warn,
+    github: {
+      rest: { actions: { listWorkflowRunArtifacts: 'artifacts' } },
+      paginate: async (method, params) => {
+        assert.equal(method, 'artifacts');
+        assert.equal(params.run_id, 123);
+        return artifacts;
+      },
+    },
+  });
+}
+const artifact = (name, expired = false) => ({ name, expired });
+
+test('a rerun of only the publish job downloads the review signals of the first attempt', async () => {
+  // The jobs API also lists analyze under attempt 2 here, but only attempt 1 uploaded.
+  assert.deepEqual(await signalsArtifact([artifact('review-signals-1')], 2), {
+    name: 'review-signals-1',
+    attempt: 1,
+  });
+});
+
+test('a publish-only rerun publishes the first attempt artifact bound to that attempt', async (t) => {
+  const signals = await signalsArtifact([artifact('review-signals-1')], 2);
+  const f = await fixture(t);
+  assert.equal(f.metadata.runId, 123);
+  assert.equal(f.metadata.runAttempt, signals.attempt);
+  // The publisher's own attempt cannot bind an artifact that analyze wrote in attempt 1.
+  await assert.rejects(
+    () => publishReviewSignals({ ...f, attempt: 2 }),
+    /trusted PR event binding/,
+  );
+  assert.deepEqual(f.comments, []);
+  const result = await publishReviewSignals({ ...f, attempt: signals.attempt });
+  assert.equal(result.published, true);
+  assert.match(f.comments[0].body, /<!-- quality-run:123:1 -->/);
+});
+
+test('a full rerun downloads the review signals of its own attempt', async () => {
+  assert.deepEqual(
+    await signalsArtifact([artifact('review-signals-1'), artifact('review-signals-2')], 2),
+    { name: 'review-signals-2', attempt: 2 },
+  );
+  assert.deepEqual(await signalsArtifact([artifact('review-signals-3')], 3), {
+    name: 'review-signals-3',
+    attempt: 3,
+  });
+  assert.deepEqual(
+    await signalsArtifact([artifact('review-signals-1'), artifact('review-signals-2')], 1),
+    { name: 'review-signals-1', attempt: 1 },
+  );
+});
+
+test('expired and unrelated artifacts never select the review signals', async () => {
+  assert.deepEqual(
+    await signalsArtifact(
+      [
+        artifact('review-signals-1'),
+        artifact('review-signals-2', true),
+        artifact('review-signals-02'),
+        artifact('review-signals-0'),
+        artifact('review-signals-x'),
+        artifact('pr-quality-2'),
+      ],
+      2,
+    ),
+    { name: 'review-signals-1', attempt: 1 },
+  );
+});
+
+test('an expired newer artifact is reported before the older signals are published', async () => {
+  const warnings = [];
+  assert.deepEqual(
+    await signalsArtifact(
+      [artifact('review-signals-1'), artifact('review-signals-2', true)],
+      3,
+      (message) => warnings.push(message),
+    ),
+    { name: 'review-signals-1', attempt: 1 },
+  );
+  assert.deepEqual(warnings, [
+    'review-signals-2 has expired; publishing the review signals of attempt 1.',
+  ]);
+  warnings.length = 0;
+  await signalsArtifact([artifact('review-signals-1')], 2, (message) => warnings.push(message));
+  assert.deepEqual(warnings, []);
+});
+
+test('an older attempt of the same run cannot replace a newer published comment', async (t) => {
+  const f = await fixture(t);
+  f.metadata.runAttempt = 2;
+  await f.writeContext();
+  assert.equal((await publishReviewSignals({ ...f, attempt: 2 })).published, true);
+  const body = f.comments[0].body;
+  f.writes.length = 0;
+  f.metadata.runAttempt = 1;
+  await f.writeContext();
+  assert.equal((await publishReviewSignals({ ...f, attempt: 1 })).reason, 'older run');
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.comments[0].body, body);
+});
+
+test('publishing fails when no review signals artifact is available', async () => {
+  for (const artifacts of [[], [artifact('review-signals-1', true)], [artifact('pr-quality-1')]]) {
+    await assert.rejects(signalsArtifact(artifacts, 1), /No review signals artifact in this run/);
+  }
+});
+
+test('a missing or malformed attempt output never binds an artifact', async (t) => {
+  for (const attempt of [Number(''), Number('x'), undefined]) {
+    const f = await fixture(t);
+    await assert.rejects(() => publishReviewSignals({ ...f, attempt }), /trusted PR event binding/);
+    assert.deepEqual(f.comments, []);
   }
 });

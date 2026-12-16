@@ -1,10 +1,14 @@
 import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
+import { Logger } from '@aws-lambda-powertools/logger';
 import { mkdtemp, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { INFERENCE_CREDENTIAL_ENV } from '../cli/environment.js';
 import { CREDENTIAL_ADAPTER_ENV_NAMES } from '../credential-material-registry.js';
+import { scopedCommand } from '../sandbox/workspace-scope.js';
+
+const logger = new Logger({ persistentKeys: { component: 'agentcore', module: 'mcp-bridge' } });
 
 // The CLI only speaks MCP over an invocation-scoped socket. The runtime starts
 // the actual server with its application identity and immutable trusted scope.
@@ -31,12 +35,13 @@ export const createRuntimeMcpBridge = async ({
     sockets.add(socket);
     let child;
     try {
-      child = spawnFn(process.execPath, [entry], {
+      child = spawnFn(...scopedCommand(process.execPath, [entry]), {
         env: serverEnv,
         shell: false,
         stdio: ['pipe', 'pipe', 'inherit'],
       });
-    } catch {
+    } catch (error) {
+      logger.error('runtime MCP server was not started', { code: error?.code ?? null });
       socket.destroy();
       return;
     }

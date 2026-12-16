@@ -1,0 +1,40 @@
+# Settings for the scheduled external link check
+# (.github/workflows/external-links.yml). Inputs, cache flags and the
+# report format are set by the workflow.
+
+# Check only web links. Relative links, anchors and mailto: addresses are
+# internal or out of scope here; the documentation build covers them.
+scheme = ["https", "http"]
+
+# A link counts as live on 2xx. 429 means the host is rate limiting the
+# runner, not that the page is gone.
+accept = ["200..=299", "429"]
+
+# Be gentle with the few hosts most links point at.
+max_retries = 3
+retry_wait_time = 5
+timeout = 30
+host_concurrency = 4
+host_request_interval = "250ms"
+
+# Never cache a failure, so a repaired link is checked again on the next run.
+cache_exclude_status = "400.."
+
+# Localhost and private addresses in setup instructions.
+exclude_all_private = true
+
+# Regular expressions matched against the whole URL. The first group is a
+# guard for future docs: no such URL is in README.md or docs/ today.
+exclude = [
+  # Reserved example domains and placeholders used in the guides.
+  '^https?://([^/]*\.)?example\.(com|org|net)(:\d+)?(/|$)',
+  '^https?://[^/]*\.example(:\d+)?(/|$)',
+  '^https?://[^/]*[<>{}$]',
+  '^https?://\.\.\.',
+  # Not browsable: the OIDC issuer URL and pages behind a sign-in.
+  '^https://token\.actions\.githubusercontent\.com/?$',
+  '^https://gitlab\.com/-/user_settings/',
+  '^https://entra\.microsoft\.com/?$',
+  # Blocks automated clients with 403.
+  '^https://pixabay\.com/',
+]

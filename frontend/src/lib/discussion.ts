@@ -1,4 +1,12 @@
-import type { DiscussionMessage } from '../services/discussions';
+import type { AssistCommand, DiscussionMessage } from '../services/discussions';
+
+export const discussionSlashCommand = (
+  text: string,
+): { command: AssistCommand; instructions: string } | null => {
+  const match = /^\/(summarize|explain|brainstorm|ask)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  if (!match) return null;
+  return { command: match[1].toLowerCase() as AssistCommand, instructions: match[2]?.trim() || '' };
+};
 
 // Pure discussion logic — kept free of React/Yjs so it is unit
 // testable. One total order everywhere: display order (createdAt, id), change

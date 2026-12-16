@@ -44,6 +44,12 @@ variable "web_acl_arn" {
   default     = ""
 }
 
+variable "access_log_identity" {
+  description = "Record the caller's Cognito subject (sub) and access-token client_id in the REST API access log; null enables it only in prod"
+  type        = bool
+  default     = null
+}
+
 variable "waf_enabled" {
   description = "Whether to associate the API stage with AWS WAF"
   type        = bool
@@ -230,6 +236,12 @@ variable "runtime_compatibility_version" {
   type        = string
 }
 
+variable "core_runtime_version" {
+  description = "Version of the protected core runtime. It changes with every update of the runtime, image or configuration, and is part of the key the agents Lambda stores capability discoveries under. Empty: discoveries are not stored and every request probes the runtime."
+  type        = string
+  default     = ""
+}
+
 variable "enable_engine_data" {
   description = "Whether the engine's data access (process state, graph, catalog, blobs, realtime) goes through engine-data, with credentials/secrets through the broker and review operations through the source-control runtime alias; the intents Lambda then signs execution grants and verify-mcp a broker verification grant (static, for plan-time counts)"
   type        = bool
@@ -333,6 +345,26 @@ variable "cognito_users_lambda_name" {
   type        = string
 }
 
+variable "notifications_lambda_invoke_arn" {
+  description = "Invoke ARN of the notifications Lambda"
+  type        = string
+}
+
+variable "notifications_lambda_name" {
+  description = "Name of the notifications Lambda function"
+  type        = string
+}
+
+variable "notification_settings_lambda_invoke_arn" {
+  description = "Invoke ARN of the notification-settings Lambda"
+  type        = string
+}
+
+variable "notification_settings_lambda_name" {
+  description = "Name of the notification-settings Lambda function"
+  type        = string
+}
+
 variable "private_subnet_ids" {
   description = "Private subnet IDs for Lambda VPC config"
   type        = list(string)
@@ -378,4 +410,16 @@ variable "v2_executions_table_name" {
 
 variable "access_table_name" {
   type = string
+}
+
+variable "azure_devops_lambda_invoke_arn" {
+  description = "Invoke ARN of the azure_devops Lambda"
+  type        = string
+  default     = ""
+}
+
+variable "azure_devops_lambda_name" {
+  description = "Name of the azure_devops Lambda function"
+  type        = string
+  default     = ""
 }

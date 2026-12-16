@@ -1,9 +1,10 @@
 // Platform Admin — tabbed replacement for the old single-scroll Admin page.
-// Four tabs grouped by concern:
+// Tabs grouped by concern, among them:
 //   Users          → platform-admin role management
 //   Agents         → agent credentials + default models
 //   Source Control → GitHub (auth mode + OAuth/App config) and GitLab OAuth
 //   Trackers       → Jira OAuth, git-backed tracker status, data migration
+//   Notifications  → retention period and delivery channels
 //
 // The active tab is synced to the URL (?tab=…) so views are deep-linkable and
 // survive refreshes. Tracker-provider statuses are fetched once here and
@@ -15,12 +16,12 @@
 // is what the OAuth callback URLs on two of them are built from.
 
 import { useSearchParams } from 'react-router';
-import { Bot, Boxes, ClipboardList, GitBranch, Milestone, Shield, Users } from 'lucide-react';
+import { Bell, Bot, Boxes, ClipboardList, GitBranch, Milestone, Shield, Users } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTrackerProviders } from '@/hooks/useTrackerProviders';
 import { DeploymentInfoCard } from '@/components/admin/DeploymentInfoCard';
 import { UserManagementCard } from '@/components/admin/UserManagementCard';
-import { SsoRoleMappingsCard } from '@/components/admin/SsoRoleMappingsCard';
+import { BusinessRolesCard } from '@/components/admin/BusinessRolesCard';
 import { AgentCredentialsCard } from '@/components/admin/AgentCredentialsCard';
 import { AgentClisCard } from '@/components/admin/AgentClisCard';
 import { AgentSandboxingCard } from '@/components/admin/AgentSandboxingCard';
@@ -33,6 +34,7 @@ import { AidlcReleasesTab } from '@/components/admin/AidlcReleasesTab';
 import { SourceControlTab } from '@/components/admin/tabs/SourceControlTab';
 import { TrackersTab } from '@/components/admin/tabs/TrackersTab';
 import { EnvironmentsTab } from '@/components/admin/tabs/EnvironmentsTab';
+import { NotificationsTab } from '@/components/admin/tabs/NotificationsTab';
 
 const TAB_IDS = [
   'users',
@@ -41,6 +43,7 @@ const TAB_IDS = [
   'aidlc-versions',
   'source-control',
   'trackers',
+  'notifications',
 ] as const;
 type TabId = (typeof TAB_IDS)[number];
 const DEFAULT_TAB: TabId = 'users';
@@ -69,7 +72,7 @@ export default function PlatformAdmin() {
   const { providers, loading: providersLoading, refresh: refreshProviders } = useTrackerProviders();
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="space-y-6">
         <div>
           <h1 className="text-xl font-bold tracking-tight">Platform Admin</h1>
@@ -100,11 +103,14 @@ export default function PlatformAdmin() {
             <TabsTrigger value="trackers" className="gap-1.5 px-3.5">
               <ClipboardList className="h-3.5 w-3.5" /> Trackers
             </TabsTrigger>
+            <TabsTrigger value="notifications" className="gap-1.5 px-3.5">
+              <Bell className="h-3.5 w-3.5" /> Notifications
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="users" className="mt-5 space-y-6">
             <UserManagementCard />
-            <SsoRoleMappingsCard />
+            <BusinessRolesCard />
           </TabsContent>
 
           <TabsContent value="agents" className="mt-5">
@@ -154,6 +160,10 @@ export default function PlatformAdmin() {
               providersLoading={providersLoading}
               onProvidersChanged={refreshProviders}
             />
+          </TabsContent>
+
+          <TabsContent value="notifications" className="mt-5">
+            <NotificationsTab />
           </TabsContent>
         </Tabs>
       </div>

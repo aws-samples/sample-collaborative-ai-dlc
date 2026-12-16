@@ -1,5 +1,5 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const list = vi.fn();
@@ -901,6 +901,279 @@ describe('EnvironmentsTab', () => {
     expect(screen.queryByRole('button', { name: 'Review findings' })).not.toBeInTheDocument();
   });
 
+  const findingsRevision = (scan: {
+    severityCounts?: Record<string, number>;
+    findingsTruncated?: boolean;
+    incomplete?: boolean;
+  }) => {
+    const finding = (id: string, severity: string) => ({
+      id,
+      severity,
+      packageName: 'glibc',
+      packageVersion: '2.41',
+      uri: null,
+    });
+    return {
+      ...revision,
+      status: 'PUBLISHED',
+      imageUri: '111111111111.dkr.ecr.eu-west-1.amazonaws.com/environments',
+      imageDigest: scanFindings.imageDigest,
+      // Stored before the API ordered IDs by number.
+      scanFindings: {
+        ...scanFindings,
+        severityCounts: { CRITICAL: 1, HIGH: 2, LOW: 1 },
+        findings: [
+          finding('CVE-2026-9', 'LOW'),
+          finding('CVE-2026-58055', 'HIGH'),
+          finding('CVE-2026-6238', 'HIGH'),
+          finding('CVE-2026-1', 'CRITICAL'),
+        ],
+        ...scan,
+      },
+    };
+  };
+  const renderFindings = async (publishedRevision: ReturnType<typeof findingsRevision>) => {
+    const user = userEvent.setup();
+    const publishedEnvironment = { ...custom, status: 'PUBLISHED', publishedRevisionId: 'r-1' };
+    list.mockResolvedValue([publishedEnvironment, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : { environment: publishedEnvironment, revisions: [publishedRevision], publishedRevision },
+    );
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('button', { name: 'Details and evidence' }));
+  };
+
+  it('shows the findings total and says when the list is complete', async () => {
+    await renderFindings(findingsRevision({}));
+
+    const header = screen.getByRole('heading', { name: 'Security findings (4)' }).parentElement!;
+    expect(header).toHaveTextContent('1 Critical · 2 High · 1 Low');
+    expect(header).toHaveTextContent('All findings shown. One row per affected package.');
+    expect(screen.getAllByText(/^CVE-2026-/).map((element) => element.textContent)).toEqual([
+      'CVE-2026-1',
+      'CVE-2026-6238',
+      'CVE-2026-58055',
+      'CVE-2026-9',
+    ]);
+  });
+
+  it('keeps the truncated-list warning and the ECR link', async () => {
+    await renderFindings(findingsRevision({ findingsTruncated: true }));
+
+    const header = screen.getByRole('heading', { name: 'Security findings (4)' }).parentElement!;
+    expect(header).not.toHaveTextContent('All findings shown');
+    expect(header).toHaveTextContent('One row per affected package.');
+    expect(screen.getByText(/may not hold every finding/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /View all findings in ECR/ })).toBeInTheDocument();
+  });
+
+  it('says the total of an incomplete scan is a minimum', async () => {
+    await renderFindings(findingsRevision({ findingsTruncated: true, incomplete: true }));
+
+    expect(
+      screen.getByRole('heading', { name: 'Security findings (at least 4)' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/these counts are partial/)).toBeInTheDocument();
+  });
+
+  it('counts the rows when the scan has no severity counts, and names unknown severities', async () => {
+    await renderFindings(findingsRevision({ severityCounts: {} }));
+    expect(screen.getByRole('heading', { name: 'Security findings (4)' })).toBeInTheDocument();
+    cleanup();
+
+    await renderFindings(findingsRevision({ severityCounts: { HIGH: 3, NEGLIGIBLE: 1 } }));
+    const header = screen.getByRole('heading', { name: 'Security findings (4)' }).parentElement!;
+    expect(header).toHaveTextContent('3 High · 1 NEGLIGIBLE');
+  });
+
+  it('keeps the evidence open while the revisions refresh', async () => {
+    const user = userEvent.setup();
+    const publishedEnvironment = { ...custom, status: 'PUBLISHED', publishedRevisionId: 'r-1' };
+    const publishedRevision = { ...revision, status: 'PUBLISHED', scanFindings };
+    const publishedDetail = {
+      environment: publishedEnvironment,
+      revisions: [publishedRevision],
+      publishedRevision,
+    };
+    list.mockResolvedValue([publishedEnvironment, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard' ? standardDetail : publishedDetail,
+    );
+
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('button', { name: 'Details and evidence' }));
+    const calls = get.mock.calls.length;
+    let finishRefresh: (value: unknown) => void = () => undefined;
+    get.mockImplementationOnce(
+      () => new Promise((resolve) => (finishRefresh = () => resolve(publishedDetail))),
+    );
+    await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+
+    expect(get).toHaveBeenCalledTimes(calls + 1);
+    expect(screen.getByRole('button', { name: 'Refresh revisions' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: 'Details and evidence' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    finishRefresh(publishedDetail);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Refresh revisions' })).toHaveAttribute(
+        'aria-disabled',
+        'false',
+      ),
+    );
+    expect(screen.getByRole('button', { name: 'Details and evidence' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+  });
+
+  it('keeps definition edits made while the revisions refresh', async () => {
+    const user = userEvent.setup();
+    const publishedEnvironment = { ...custom, status: 'PUBLISHED', publishedRevisionId: 'r-1' };
+    const publishedRevision = { ...revision, status: 'PUBLISHED', scanFindings };
+    const publishedDetail = {
+      environment: publishedEnvironment,
+      revisions: [publishedRevision],
+      publishedRevision,
+    };
+    list.mockResolvedValue([publishedEnvironment, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard' ? standardDetail : publishedDetail,
+    );
+
+    render(<EnvironmentsTab />);
+    await screen.findByRole('button', { name: 'Refresh revisions' });
+    let finishRefresh: () => void = () => undefined;
+    get.mockImplementationOnce(
+      () => new Promise((resolve) => (finishRefresh = () => resolve(publishedDetail))),
+    );
+    await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+    await user.click(screen.getByRole('tab', { name: /Definition/ }));
+    const name = screen.getByLabelText('Name');
+    await user.clear(name);
+    await user.type(name, 'Edited during refresh');
+
+    finishRefresh();
+    await user.click(screen.getByRole('tab', { name: /Revisions/ }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Refresh revisions' })).toHaveAttribute(
+        'aria-disabled',
+        'false',
+      ),
+    );
+    await user.click(screen.getByRole('tab', { name: /Definition/ }));
+
+    expect(screen.getByLabelText('Name')).toHaveValue('Edited during refresh');
+  });
+
+  it('keeps definition edits made while a status poll is pending', async () => {
+    const user = userEvent.setup();
+    const setIntervalSpy = vi.spyOn(window, 'setInterval');
+    const buildingEnvironment = { ...custom, status: 'BUILDING' };
+    const buildingRevision = { ...revision, status: 'BUILDING' };
+    const buildingDetail = {
+      environment: buildingEnvironment,
+      revisions: [buildingRevision],
+      publishedRevision: null,
+    };
+    list.mockResolvedValue([buildingEnvironment, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard' ? standardDetail : buildingDetail,
+    );
+    const poll = () => {
+      const call = setIntervalSpy.mock.calls.filter(([, delay]) => delay === 8000).at(-1);
+      if (!call) throw new Error('No status poll is registered');
+      (call[0] as () => void)();
+    };
+
+    try {
+      render(<EnvironmentsTab />);
+      await screen.findByRole('button', { name: 'Refresh revisions' });
+      let finishPoll: () => void = () => undefined;
+      get.mockImplementationOnce(
+        () => new Promise((resolve) => (finishPoll = () => resolve(buildingDetail))),
+      );
+      act(poll);
+      await user.click(screen.getByRole('tab', { name: /Definition/ }));
+      const name = screen.getByLabelText('Name');
+      await user.clear(name);
+      await user.type(name, 'Edited during poll');
+
+      await act(async () => finishPoll());
+
+      expect(screen.getByLabelText('Name')).toHaveValue('Edited during poll');
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
+  });
+
+  it('keeps the evidence open after a revision action reloads the environment', async () => {
+    const user = userEvent.setup();
+    const readyEnvironment = { ...custom, status: 'READY' };
+    const readyRevision = { ...revision, status: 'READY', scanFindings };
+    const readyDetail = {
+      environment: readyEnvironment,
+      revisions: [readyRevision],
+      publishedRevision: null,
+    };
+    list.mockResolvedValue([readyEnvironment, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard' ? standardDetail : readyDetail,
+    );
+
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('button', { name: 'Details and evidence' }));
+    const calls = get.mock.calls.length;
+    let finishReload: () => void = () => undefined;
+    get.mockImplementationOnce(
+      () => new Promise((resolve) => (finishReload = () => resolve(readyDetail))),
+    );
+    await user.click(screen.getByRole('button', { name: 'Publish' }));
+
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(calls + 1));
+    expect(screen.getByRole('button', { name: 'Details and evidence' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    finishReload();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Publish' })).toBeEnabled());
+    expect(screen.getByRole('button', { name: 'Details and evidence' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+  });
+
+  it('shows why a refresh failed and keeps the revision on screen', async () => {
+    const user = userEvent.setup();
+    const publishedEnvironment = { ...custom, status: 'PUBLISHED', publishedRevisionId: 'r-1' };
+    const publishedRevision = { ...revision, status: 'PUBLISHED', scanFindings };
+    list.mockResolvedValue([publishedEnvironment, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : { environment: publishedEnvironment, revisions: [publishedRevision], publishedRevision },
+    );
+
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('button', { name: 'Details and evidence' }));
+    get.mockRejectedValueOnce(new Error('Service unavailable'));
+    await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+
+    expect(await screen.findByText('Service unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Details and evidence' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+    await waitFor(() => expect(screen.queryByText('Service unavailable')).not.toBeInTheDocument());
+  });
+
   it('builds advanced settings with structured rows', async () => {
     const user = userEvent.setup();
     create.mockResolvedValue({
@@ -953,6 +1226,315 @@ describe('EnvironmentsTab', () => {
     expect(await screen.findByText(/This fixed-tool environment is read-only/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retire' })).toBeInTheDocument();
     expect(screen.queryByText(/Reset/)).not.toBeInTheDocument();
+  });
+
+  describe('overlapping detail reads', () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<T>((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+      });
+      return { promise, resolve, reject };
+    };
+    const customDetail = (name: string, status = 'DRAFT') => ({
+      environment: { ...custom, name },
+      revisions: [{ ...revision, status }],
+      publishedRevision: null,
+    });
+    const settle = () => act(async () => await new Promise((done) => setTimeout(done, 0)));
+    // Answers the next reads of the custom environment in order; the base
+    // environment read of the form keeps answering immediately.
+    const readCustomAs = (...reads: Promise<ReturnType<typeof customDetail>>[]) =>
+      get.mockImplementation((environmentId: string) =>
+        environmentId === 'standard'
+          ? Promise.resolve(standardDetail)
+          : (reads.shift() ?? Promise.resolve(customDetail('Custom'))),
+      );
+
+    it('keeps the newer read when an older poll answers last', async () => {
+      const user = userEvent.setup();
+      const setIntervalSpy = vi.spyOn(window, 'setInterval');
+      readCustomAs(Promise.resolve(customDetail('Custom', 'BUILDING')));
+      render(<EnvironmentsTab />);
+      expect(await screen.findByRole('heading', { name: 'Custom' })).toBeInTheDocument();
+      const poll = setIntervalSpy.mock.calls.findLast(([, delay]) => delay === 8000)?.[0];
+      setIntervalSpy.mockRestore();
+      expect(poll).toBeTypeOf('function');
+
+      const older = deferred<ReturnType<typeof customDetail>>();
+      const newer = deferred<ReturnType<typeof customDetail>>();
+      readCustomAs(older.promise, newer.promise);
+      act(() => (poll as () => void)());
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+
+      newer.resolve(customDetail('Custom newer read', 'BUILDING'));
+      expect(await screen.findByRole('heading', { name: 'Custom newer read' })).toBeInTheDocument();
+      older.resolve(customDetail('Custom older read', 'BUILDING'));
+      await settle();
+
+      expect(screen.getByRole('heading', { name: 'Custom newer read' })).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: 'Custom older read' })).not.toBeInTheDocument();
+    });
+
+    // Runs the 8-second poll the screen registered last, as the timer would:
+    // the screen registers a new one when the unsaved state changes.
+    const capturePoll = async (...reads: Promise<ReturnType<typeof customDetail>>[]) => {
+      const setIntervalSpy = vi.spyOn(window, 'setInterval');
+      onTestFinished(() => setIntervalSpy.mockRestore());
+      readCustomAs(...reads);
+      render(<EnvironmentsTab />);
+      expect(await screen.findByRole('heading', { name: 'Custom' })).toBeInTheDocument();
+      const latestPoll = () =>
+        setIntervalSpy.mock.calls.findLast(([, delay]) => delay === 8000)?.[0];
+      expect(latestPoll()).toBeTypeOf('function');
+      return () => act(() => (latestPoll() as () => void)());
+    };
+    const customReads = () =>
+      get.mock.calls.filter(([environmentId]) => environmentId === 'custom');
+
+    it('does not start a poll while a refresh is pending', async () => {
+      const user = userEvent.setup();
+      const poll = await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
+
+      const refresh = deferred<ReturnType<typeof customDetail>>();
+      readCustomAs(refresh.promise);
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+      const readsBeforePoll = customReads().length;
+      poll();
+      expect(customReads()).toHaveLength(readsBeforePoll);
+
+      refresh.resolve(customDetail('Custom refreshed read', 'BUILDING'));
+      expect(
+        await screen.findByRole('heading', { name: 'Custom refreshed read' }),
+      ).toBeInTheDocument();
+    });
+
+    it('shows poll answers that keep arriving after the next poll is due', async () => {
+      const poll = await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
+
+      // Every read takes longer than the 8-second interval (polls at 8, 16,
+      // 24 and 32 s; answers at 17, 25 and 33 s).
+      const pending: ReturnType<typeof deferred<ReturnType<typeof customDetail>>>[] = [];
+      get.mockImplementation((environmentId: string) => {
+        if (environmentId === 'standard') return Promise.resolve(standardDetail);
+        const read = deferred<ReturnType<typeof customDetail>>();
+        pending.push(read);
+        return read.promise;
+      });
+      const answerOldest = () =>
+        act(async () => pending.shift()?.resolve(customDetail('Custom', 'READY')));
+      poll();
+      poll();
+      await answerOldest();
+      poll();
+      await answerOldest();
+      poll();
+      await answerOldest();
+
+      expect(await screen.findByRole('button', { name: 'Publish' })).toBeInTheDocument();
+    });
+
+    const savedDetail = {
+      environment: { ...custom, name: 'Renamed', currentRevisionId: 'r-2' },
+      revisions: [
+        { ...revision, revisionId: 'r-2', status: 'DRAFT' },
+        { ...revision, status: 'BUILDING' },
+      ],
+      publishedRevision: null,
+    };
+    const buildingDetail = {
+      environment: custom,
+      revisions: [{ ...revision, status: 'BUILDING' }],
+      publishedRevision: null,
+    };
+    const saveRename = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole('tab', { name: /Definition/ }));
+      const name = screen.getByLabelText('Name');
+      await user.clear(name);
+      await user.type(name, 'Renamed');
+      await user.click(screen.getByRole('button', { name: 'Save as new revision' }));
+      await waitFor(() => expect(update).toHaveBeenCalled());
+    };
+    const expectSavedRevision = async (user: ReturnType<typeof userEvent.setup>) => {
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Save as new revision' })).toBeDisabled(),
+      );
+      expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+      await user.click(screen.getByRole('tab', { name: /Revisions/ }));
+      expect(screen.getByRole('combobox', { name: 'Revision' })).toHaveTextContent('r-2');
+    };
+    type Read = Promise<ReturnType<typeof customDetail>>;
+
+    it('selects the saved revision when a poll comes due during the save refresh', async () => {
+      const user = userEvent.setup();
+      const poll = await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
+      update.mockResolvedValue({});
+      const saveRefresh = deferred<typeof savedDetail>();
+      const pollRead = deferred<typeof buildingDetail>();
+      readCustomAs(saveRefresh.promise as Read, pollRead.promise as Read);
+
+      await saveRename(user);
+      await waitFor(() => expect(customReads().length).toBeGreaterThan(1));
+      poll();
+      // The poll answers first, with the revision that was building.
+      await act(async () => pollRead.resolve(buildingDetail));
+      await act(async () => saveRefresh.resolve(savedDetail));
+
+      await expectSavedRevision(user);
+    });
+
+    it('selects the saved revision when a poll read was pending before the save', async () => {
+      const user = userEvent.setup();
+      const poll = await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
+      update.mockResolvedValue({});
+      const pollRead = deferred<typeof buildingDetail>();
+      const saveRefresh = deferred<typeof savedDetail>();
+      readCustomAs(pollRead.promise as Read, saveRefresh.promise as Read);
+
+      poll();
+      await saveRename(user);
+      await act(async () => pollRead.resolve(buildingDetail));
+      await act(async () => saveRefresh.resolve(savedDetail));
+
+      await expectSavedRevision(user);
+    });
+
+    it('ignores Refresh while the save follow-up read is pending', async () => {
+      const user = userEvent.setup();
+      await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
+      update.mockResolvedValue({});
+      const saveRefresh = deferred<typeof savedDetail>();
+      readCustomAs(saveRefresh.promise as Read);
+
+      await saveRename(user);
+      await waitFor(() => expect(customReads().length).toBeGreaterThan(1));
+      const readsBeforeRefresh = customReads().length;
+      await user.click(screen.getByRole('tab', { name: /Revisions/ }));
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+      expect(customReads()).toHaveLength(readsBeforeRefresh);
+      await act(async () => saveRefresh.resolve(savedDetail));
+      await user.click(screen.getByRole('tab', { name: /Definition/ }));
+
+      await expectSavedRevision(user);
+    });
+
+    it('ignores Refresh while the rebuild follow-up read is pending', async () => {
+      const user = userEvent.setup();
+      const outdated = { ...custom, status: 'FAILED', updateAvailable: true };
+      const failedRevision = { ...revision, status: 'FAILED' };
+      const outdatedDetail = {
+        environment: outdated,
+        revisions: [failedRevision],
+        publishedRevision: null,
+      };
+      list.mockResolvedValue([outdated, standard]);
+      const followUp = deferred<typeof outdatedDetail>();
+      get.mockImplementation((environmentId: string) =>
+        environmentId === 'standard'
+          ? Promise.resolve(standardDetail)
+          : customReads().length <= 1
+            ? Promise.resolve(outdatedDetail)
+            : followUp.promise,
+      );
+      rebuild.mockResolvedValue({});
+
+      render(<EnvironmentsTab />);
+      await user.click(await screen.findByRole('button', { name: 'Rebuild on latest base' }));
+      await waitFor(() => expect(customReads().length).toBeGreaterThan(1));
+      const readsBeforeRefresh = customReads().length;
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+      expect(customReads()).toHaveLength(readsBeforeRefresh);
+      await act(async () => followUp.resolve(outdatedDetail));
+
+      await user.click(screen.getByRole('button', { name: 'Refresh revisions' }));
+      await waitFor(() => expect(customReads()).toHaveLength(readsBeforeRefresh + 1));
+    });
+
+    it('disables Cancel while the new environment is being created', async () => {
+      const user = userEvent.setup();
+      const creating = deferred<object>();
+      create.mockReturnValue(creating.promise);
+      readCustomAs(Promise.resolve(customDetail('Custom')) as Read);
+
+      render(<EnvironmentsTab />);
+      await screen.findByText('Environment details');
+      await user.click(screen.getByRole('button', { name: 'New environment' }));
+      await user.type(screen.getByLabelText('Name'), 'Generated Name');
+      await user.click(screen.getByRole('button', { name: 'Create draft' }));
+      await waitFor(() => expect(create).toHaveBeenCalled());
+
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+      await act(async () => creating.reject(new Error('stop')));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled());
+    });
+
+    it('does not start a poll while the save itself is in flight', async () => {
+      const user = userEvent.setup();
+      const poll = await capturePoll(Promise.resolve(customDetail('Custom', 'BUILDING')));
+      const saving = deferred<object>();
+      update.mockReturnValue(saving.promise);
+      readCustomAs(Promise.resolve(savedDetail) as Read);
+
+      await saveRename(user);
+      const readsBeforePoll = customReads().length;
+      poll();
+      expect(customReads()).toHaveLength(readsBeforePoll);
+      await act(async () => saving.resolve({}));
+
+      await expectSavedRevision(user);
+    });
+
+    it('ignores a read of an environment that is no longer selected', async () => {
+      const user = userEvent.setup();
+      const pending = deferred<ReturnType<typeof customDetail>>();
+      readCustomAs(pending.promise);
+      render(<EnvironmentsTab />);
+
+      await user.click(await screen.findByRole('button', { name: /Standard Node\/Python/ }));
+      expect(
+        await screen.findByRole('heading', { name: 'Standard Node/Python' }),
+      ).toBeInTheDocument();
+      pending.resolve(customDetail('Custom'));
+      await settle();
+
+      expect(screen.getByRole('heading', { name: 'Standard Node/Python' })).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: 'Custom' })).not.toBeInTheDocument();
+    });
+
+    it('keeps the create form when a pending read answers', async () => {
+      const user = userEvent.setup();
+      const pending = deferred<ReturnType<typeof customDetail>>();
+      list.mockResolvedValue([custom]);
+      readCustomAs(pending.promise);
+      render(<EnvironmentsTab />);
+
+      await user.click(await screen.findByRole('button', { name: 'New environment' }));
+      await user.type(screen.getByLabelText('Name'), 'Team image');
+      pending.resolve(customDetail('Custom'));
+      await settle();
+
+      expect(screen.getByRole('heading', { name: 'Create an environment' })).toBeInTheDocument();
+      expect(screen.getByLabelText('Name')).toHaveValue('Team image');
+    });
+
+    it('does not report the failure of a read that was superseded', async () => {
+      const user = userEvent.setup();
+      const pending = deferred<ReturnType<typeof customDetail>>();
+      readCustomAs(pending.promise);
+      render(<EnvironmentsTab />);
+
+      await user.click(await screen.findByRole('button', { name: /Standard Node\/Python/ }));
+      expect(
+        await screen.findByRole('heading', { name: 'Standard Node/Python' }),
+      ).toBeInTheDocument();
+      pending.reject(new Error('Custom read failed'));
+      await settle();
+
+      expect(screen.queryByText('Custom read failed')).not.toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'Standard Node/Python' })).toBeInTheDocument();
+    });
   });
 
   describe('default environment for new spaces', () => {

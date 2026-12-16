@@ -7,7 +7,7 @@
 // a failure of the work, because the answer itself is safely recorded.
 
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen } from '@/test/query';
 
 const EVENTS = [
   { eventId: 'e1', type: 'v2.gate.resume_failed', summary: 'Gate answer recorded, resume failed' },
@@ -49,11 +49,19 @@ const EVENTS = [
     summary: 'Withdrew an orphaned persona question',
   },
   { eventId: 'e25', type: 'v2.stage.note', summary: '' },
+  {
+    eventId: 'e26',
+    type: 'v2.review.cross_unit',
+    actor: 'unit-reviewer',
+    summary:
+      'Reviewer unit-reviewer recorded findings for other units (not counted towards READY): The billing unit owns the shared invoice schema.',
+  },
 ].map((event, index) => ({
   ...event,
   timestamp: `2026-08-11T10:${String(index).padStart(2, '0')}:00Z`,
 }));
 
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
 vi.mock('@/contexts/IntentContext', () => ({
   INTENT_OUTPUT_KEY: 'intent',
   useIntent: () => ({
@@ -124,7 +132,7 @@ describe('IntentActivityPanel release-semantics event colours', () => {
 
   it('names a withdrawn persona question instead of the generic persona label', () => {
     render(<IntentActivityPanel onClose={() => {}} />);
-    expect(screen.getByText('Question withdrawn — design-agent')).toBeInTheDocument();
+    expect(screen.getByText('Question withdrawn — Design Agent')).toBeInTheDocument();
   });
 
   it('treats a failed gate resume as a wait to clear, not a failed run', () => {
@@ -143,12 +151,21 @@ describe('IntentActivityPanel release-semantics event colours', () => {
     const excerpt = screen.getByText(/Verdict: READY/);
     expect(excerpt.textContent).not.toMatch(/##|\*\*|\|---/);
   });
+
+  it('headlines findings for other units as an attention item, not a success', () => {
+    render(<IntentActivityPanel onClose={() => {}} />);
+    const headline = screen.getByText('Findings for other units');
+    const item = headline.closest('.flex.gap-3.py-2');
+    expect(item?.querySelector('.bg-agent-waiting')).not.toBeNull();
+    expect(item?.querySelector('.bg-agent-success')).toBeNull();
+    expect(item?.textContent).toContain('The billing unit owns the shared invoice schema.');
+  });
 });
 
 describe('IntentActivityPanel headline fallback', () => {
-  it('names the event type when the summary is empty', () => {
+  it('names the event in plain words when the summary is empty', () => {
     render(<IntentActivityPanel onClose={() => {}} />);
 
-    expect(screen.getByText('v2.stage.note')).toBeInTheDocument();
+    expect(screen.getByText('Stage note')).toBeInTheDocument();
   });
 });

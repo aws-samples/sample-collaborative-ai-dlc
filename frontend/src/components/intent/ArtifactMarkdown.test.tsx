@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@/test/query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import mermaid from 'mermaid';
 import { ArtifactMarkdown, PreviewReferenceText } from '@/components/intent/ArtifactMarkdown';
@@ -67,6 +67,25 @@ describe('ArtifactMarkdown', () => {
     expect(link).toHaveAttribute('href', '#artifact-reverse-engineering-timestamp');
     link.click();
     expect(onOpenArtifact).toHaveBeenCalledWith('reverse-engineering-timestamp');
+  });
+
+  it('links a known document by logical address and leaves ambiguous wiki ids as text', () => {
+    const onOpenArtifact = vi.fn();
+    render(
+      <ArtifactMarkdown
+        content="See [[design]] and [[requirements]]."
+        artifacts={[
+          { id: 'design', title: 'Design', contentKey: 'design-key' },
+          { id: 'requirements', title: 'Alpha', contentKey: 'alpha-key' },
+          { id: 'requirements', title: 'Beta', contentKey: 'beta-key' },
+        ]}
+        onOpenArtifact={onOpenArtifact}
+      />,
+    );
+    screen.getByRole('link', { name: 'Design' }).click();
+    expect(onOpenArtifact).toHaveBeenCalledWith('design-key');
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(screen.getByText(/\[\[requirements\]\]/)).toBeInTheDocument();
   });
 
   it('links known derived-item slugs in ordinary Markdown text', () => {

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   loginWithSso: vi.fn(),
   completeSsoLogin: vi.fn(),
   consumeReturnTo: vi.fn(),
+  endForSignOut: vi.fn(),
 }));
 
 vi.mock('@/lib/persistentCache', () => ({
@@ -23,6 +24,10 @@ vi.mock('@/lib/persistentCache', () => ({
 
 vi.mock('../services/auth', () => ({
   authService: mocks,
+}));
+
+vi.mock('@/services/notificationDevices', () => ({
+  notificationDevicesService: { endForSignOut: mocks.endForSignOut },
 }));
 
 import { AuthProvider, useAuth } from './AuthContext';
@@ -68,6 +73,7 @@ beforeEach(() => {
   resetSessionExpiry();
   mocks.isAuthenticated.mockResolvedValue(false);
   mocks.logout.mockResolvedValue(undefined);
+  mocks.endForSignOut.mockResolvedValue(undefined);
   mocks.consumeReturnTo.mockReturnValue('/dashboard');
 });
 
@@ -322,5 +328,39 @@ describe('AuthProvider SSO state', () => {
     expect(await screen.findByText('anonymous')).toBeInTheDocument();
     expect(mocks.endUserCache).toHaveBeenCalledOnce();
     expect(mocks.endUserCache).toHaveBeenCalledWith();
+  });
+
+  it('ends browser push of the person in this browser before the session is ended', async () => {
+    mocks.isAuthenticated.mockResolvedValue(true);
+    mocks.getCurrentUser.mockResolvedValue({
+      userId: 'user-1',
+      username: 'user@example.com',
+      groups: [],
+      identitySource: 'cognito',
+    });
+    // The removal of the device needs the session: the sign-out waits for it.
+    let pushEnded!: () => void;
+    mocks.endForSignOut.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          pushEnded = resolve;
+        }),
+    );
+
+    render(
+      <AuthProvider>
+        <SsoLoginHarness />
+      </AuthProvider>,
+    );
+    expect(await screen.findByText('user@example.com')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(mocks.endForSignOut).toHaveBeenCalledExactlyOnceWith('user-1');
+    expect(mocks.logout).not.toHaveBeenCalled();
+
+    await act(async () => pushEnded());
+
+    expect(await screen.findByText('anonymous')).toBeInTheDocument();
+    expect(mocks.logout).toHaveBeenCalledOnce();
   });
 });

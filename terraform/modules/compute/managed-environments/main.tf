@@ -16,12 +16,6 @@ locals {
     }]
   })
 
-  shared_dir = "${path.module}/../../../../lambda/shared"
-  shared_sources_hash = sha256(join("", [
-    for f in sort(fileset(local.shared_dir, "**/*.{js,mjs,cjs,json}")) :
-    filesha256("${local.shared_dir}/${f}")
-  ]))
-
   managed_runtime_arn                     = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:runtime/*"
   managed_workload_identity_directory_arn = "arn:${local.partition}:bedrock-agentcore:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:workload-identity-directory/default"
   managed_workload_identity_arn           = "${local.managed_workload_identity_directory_arn}/workload-identity/*"
@@ -32,17 +26,20 @@ locals {
   # environment creation from it, the status lambda provisions capacity
   # providers from it, and the two must agree. The Lambda code has no
   # defaults of its own for these values, so this is the only source.
-  # Subnets, security groups and the operator role are exposed only when the
-  # feature is enabled (empty = not configured); the allowlists always pass
-  # through as configured (an empty list disables that architecture).
+  # Subnets, security groups, the operator role, the instance profile and the
+  # volume key are exposed only when the feature is enabled (empty = not
+  # configured); the allowlists always pass through as configured (an empty
+  # list disables that architecture).
   instances_compute_environment = {
-    MANAGED_INSTANCES_OPERATOR_ROLE_ARN   = var.instances_compute_enabled ? aws_iam_role.instances_operator.arn : ""
-    MANAGED_INSTANCES_SUBNETS             = jsonencode(var.instances_compute_enabled ? var.runtime_subnet_ids : [])
-    MANAGED_INSTANCES_SECURITY_GROUPS     = jsonencode(var.instances_compute_enabled ? var.runtime_security_group_ids : [])
-    MANAGED_INSTANCES_ALLOWED_TYPES       = jsonencode(var.instances_allowed_instance_types)
-    MANAGED_INSTANCES_ALLOWED_TYPES_ARM64 = jsonencode(var.instances_allowed_instance_types_arm64)
-    MANAGED_INSTANCES_WORKSPACE_GIB       = tostring(var.instances_workspace_gib)
-    MANAGED_INSTANCES_CP_NAME_PREFIX      = replace("${var.project_name}_${var.environment}", "-", "_")
+    MANAGED_INSTANCES_OPERATOR_ROLE_ARN    = var.instances_compute_enabled ? aws_iam_role.instances_operator.arn : ""
+    MANAGED_INSTANCES_SUBNETS              = jsonencode(var.instances_compute_enabled ? var.runtime_subnet_ids : [])
+    MANAGED_INSTANCES_SECURITY_GROUPS      = jsonencode(var.instances_compute_enabled ? var.runtime_security_group_ids : [])
+    MANAGED_INSTANCES_ALLOWED_TYPES        = jsonencode(var.instances_allowed_instance_types)
+    MANAGED_INSTANCES_ALLOWED_TYPES_ARM64  = jsonencode(var.instances_allowed_instance_types_arm64)
+    MANAGED_INSTANCES_WORKSPACE_GIB        = tostring(var.instances_workspace_gib)
+    MANAGED_INSTANCES_CP_NAME_PREFIX       = replace("${var.project_name}_${var.environment}", "-", "_")
+    MANAGED_INSTANCES_INSTANCE_PROFILE_ARN = var.instances_compute_enabled ? aws_iam_instance_profile.instances.arn : ""
+    MANAGED_INSTANCES_VOLUME_KMS_KEY_ARN   = var.instances_compute_enabled ? var.kms_key_arn : ""
   }
 }
 
@@ -76,6 +73,40 @@ resource "aws_s3_bucket_versioning" "build_context" {
   versioning_configuration {
     status = "Enabled"
   }
+}
+
+resource "aws_s3_bucket_logging" "build_context" {
+  bucket        = aws_s3_bucket.build_context.id
+  target_bucket = var.access_logs_bucket_name
+  target_prefix = "s3/environment-builds/"
+}
+
+# Versioning keeps every overwritten or deleted object. Expire the older
+# versions, the delete markers left without versions, and abandoned multipart
+# uploads; current objects are not affected.
+resource "aws_s3_bucket_lifecycle_configuration" "build_context" {
+  bucket = aws_s3_bucket.build_context.id
+
+  rule {
+    id     = "expire_noncurrent_versions"
+    status = "Enabled"
+
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = var.noncurrent_version_expiration_days
+    }
+
+    expiration {
+      expired_object_delete_marker = true
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = var.abort_incomplete_multipart_upload_days
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.build_context]
 }
 
 resource "aws_s3_bucket_public_access_block" "build_context" {
@@ -384,24 +415,24 @@ resource "aws_iam_role_policy" "control" {
   })
 }
 
+# One build of lambda/environments holds the entry points of the four
+# functions below; each one picks its own handler.
+module "environments_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/environments"
+}
+
 module "control_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-environment-control-${var.environment}"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 60
-  artifacts_dir = "builds/managed-environments/environment-control"
 
-  source_path = [{
-    path = "${path.module}/../../../../lambda/environments"
-    commands = [
-      "cd ../.. && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/environment-control/source",
-      ":zip terraform/builds/managed-environments/environment-control/source",
-    ]
-  }]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.environments_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.control.arn
@@ -412,6 +443,8 @@ module "control_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID               = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME         = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL            = var.powertools_log_level
@@ -476,6 +509,9 @@ resource "aws_iam_role" "instances_operator" {
       Effect    = "Allow"
       Action    = "sts:AssumeRole"
       Principal = { Service = "bedrock-agentcore.${local.dns_suffix}" }
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
+      }
     }]
   })
   tags = var.tags
@@ -486,6 +522,107 @@ resource "aws_iam_role_policy_attachment" "instances_operator" {
   policy_arn = "arn:${local.partition}:iam::aws:policy/BedrockAgentCoreRuntimeInstancesOperatorRolePolicy"
 }
 
+# The instance role and profile the capacity providers launch with, under
+# iam_role_path and with the boundary, so accounts that only allow roles under
+# a set path don't need AgentCore's default instance role. Created
+# unconditionally for the same reason as the operator role: retained capacity
+# providers keep referencing the profile after the feature is turned off.
+resource "aws_iam_role" "instances_instance" {
+  path                 = var.iam_role_path
+  permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
+  name                 = "${var.project_name}-instances-instance-${var.environment}"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "ec2.${local.dns_suffix}" }
+    }]
+  })
+  tags = var.tags
+}
+
+resource "aws_iam_role_policy_attachment" "instances_instance" {
+  role       = aws_iam_role.instances_instance.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/BedrockAgentCoreRuntimeInstancesInstanceRolePolicy"
+}
+
+resource "aws_iam_instance_profile" "instances" {
+  name = "${var.project_name}-instances-instance-${var.environment}"
+  path = var.iam_role_path
+  role = aws_iam_role.instances_instance.name
+  tags = var.tags
+}
+
+# Workspace and root volumes are encrypted with kms_key_arn when it is set, and follow
+# the account's EBS encryption settings otherwise (the default EBS key when
+# encryption by default is on). The operator role creates the volumes, so it
+# needs access to that key when it is customer managed. The AWS managed
+# default is not described: DescribeKey on that alias creates the key when the
+# account has never used it, and it needs no grant.
+data "aws_ebs_default_kms_key" "current" {}
+
+locals {
+  describe_ebs_default_key = var.kms_key_arn == "" && !endswith(data.aws_ebs_default_kms_key.current.key_arn, "alias/aws/ebs")
+}
+
+data "aws_kms_key" "ebs_default" {
+  count  = local.describe_ebs_default_key ? 1 : 0
+  key_id = data.aws_ebs_default_kms_key.current.key_arn
+}
+
+locals {
+  instances_volume_key_arns = var.kms_key_arn != "" ? [var.kms_key_arn] : [
+    for key in data.aws_kms_key.ebs_default : key.arn if key.key_manager == "CUSTOMER"
+  ]
+}
+
+# The managed operator policy only passes AgentCore's default instance role and
+# has no KMS permissions. Kept when the feature is off, like the role.
+resource "aws_iam_role_policy" "instances_operator" {
+  name = "managed-environment-instances-operator"
+  role = aws_iam_role.instances_operator.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      [{
+        Effect   = "Allow"
+        Action   = ["iam:PassRole"]
+        Resource = aws_iam_role.instances_instance.arn
+        Condition = {
+          StringLike = { "iam:PassedToService" = "ec2.*" }
+        }
+      }],
+      [for s in [
+        {
+          # What EBS needs to create and attach volumes encrypted with the key.
+          Effect = "Allow"
+          Action = [
+            "kms:Decrypt",
+            "kms:DescribeKey",
+            "kms:GenerateDataKeyWithoutPlaintext",
+            "kms:ReEncrypt*",
+          ]
+          Resource = local.instances_volume_key_arns
+          Condition = {
+            StringLike = { "kms:ViaService" = "ec2.*.${local.dns_suffix}" }
+          }
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["kms:CreateGrant"]
+          Resource = local.instances_volume_key_arns
+          Condition = {
+            StringLike = { "kms:ViaService" = "ec2.*.${local.dns_suffix}" }
+            Bool       = { "kms:GrantIsForAWSResource" = "true" }
+          }
+        },
+      ] : s if length(local.instances_volume_key_arns) > 0],
+    )
+  })
+}
+
 resource "aws_iam_role_policy" "status_instances" {
   count = var.instances_compute_enabled ? 1 : 0
 
@@ -494,7 +631,7 @@ resource "aws_iam_role_policy" "status_instances" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Effect = "Allow"
         Action = [
@@ -533,7 +670,31 @@ resource "aws_iam_role_policy" "status_instances" {
           }
         }
       },
-    ]
+      ],
+      # CreateCapacityProvider validates the volume key with kms:DescribeKey,
+      # as the caller.
+      [for s in [{
+        Effect   = "Allow"
+        Action   = ["kms:DescribeKey"]
+        Resource = var.kms_key_arn
+      }] : s if var.kms_key_arn != ""],
+      # Naming an instance profile on the provider passes its role to EC2.
+      [
+        {
+          Effect   = "Allow"
+          Action   = ["iam:GetInstanceProfile"]
+          Resource = aws_iam_instance_profile.instances.arn
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["iam:PassRole"]
+          Resource = aws_iam_role.instances_instance.arn
+          Condition = {
+            StringEquals = { "iam:PassedToService" = "ec2.${local.dns_suffix}" }
+          }
+        },
+      ],
+    )
   })
 }
 
@@ -667,22 +828,15 @@ resource "aws_iam_role_policy" "status" {
 
 module "status_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-environment-status-${var.environment}"
   handler       = "status.handler"
   runtime       = "nodejs24.x"
   timeout       = 300
-  artifacts_dir = "builds/managed-environments/environment-status"
 
-  source_path = [{
-    path = "${path.module}/../../../../lambda/environments"
-    commands = [
-      "cd ../.. && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/environment-status/source",
-      ":zip terraform/builds/managed-environments/environment-status/source",
-    ]
-  }]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.environments_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.status.arn
@@ -693,6 +847,8 @@ module "status_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID               = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME         = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL            = var.powertools_log_level
@@ -976,22 +1132,15 @@ resource "aws_iam_role_policy" "tool_control" {
 
 module "tool_control_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-tool-control-${var.environment}"
   handler       = "tools-index.handler"
   runtime       = "nodejs24.x"
   timeout       = 60
-  artifacts_dir = "builds/managed-environments/tool-control"
 
-  source_path = [{
-    path = "${path.module}/../../../../lambda/environments"
-    commands = [
-      "cd ../.. && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/tool-control/source",
-      ":zip terraform/builds/managed-environments/tool-control/source",
-    ]
-  }]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.environments_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.tool_control.arn
@@ -1002,6 +1151,8 @@ module "tool_control_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME       = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL          = var.powertools_log_level
@@ -1124,22 +1275,15 @@ resource "aws_iam_role_policy" "tool_status" {
 
 module "tool_status_lambda" {
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-tool-status-${var.environment}"
   handler       = "tools-status.handler"
   runtime       = "nodejs24.x"
   timeout       = 300
-  artifacts_dir = "builds/managed-environments/tool-status"
 
-  source_path = [{
-    path = "${path.module}/../../../../lambda/environments"
-    commands = [
-      "cd ../.. && npm run build -w environments -- --outdir=../../terraform/builds/managed-environments/tool-status/source",
-      ":zip terraform/builds/managed-environments/tool-status/source",
-    ]
-  }]
-  hash_extra = local.shared_sources_hash
+  create_package         = false
+  local_existing_package = module.environments_package.filename
 
   create_role = false
   lambda_role = aws_iam_role.tool_status.arn
@@ -1150,6 +1294,8 @@ module "tool_status_lambda" {
   cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID          = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME    = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL       = var.powertools_log_level

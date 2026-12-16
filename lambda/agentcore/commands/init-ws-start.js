@@ -40,19 +40,33 @@ const logger = new Logger({
   persistentKeys: { component: 'agentcore', module: 'init-ws-start' },
 });
 
-const jobKey = (p) => `${p.executionId}:init-ws`;
+// What a job is called in its key, its log lines and its failure reasons.
+// `native-prepare-start` and `native-turn-start` run the same job under names
+// of their own. Those two also name what they reserve (`reserves`), which is
+// one thing for both: a dispatch that finds the other kind of job running for
+// its execution is refused with `busy`. A job without `reserves` reserves its
+// own kind, as init-ws always did.
+const INIT_WS_JOB = Object.freeze({
+  name: 'init-ws',
+  alreadyRunning: 'init_job_already_running',
+  heartbeatFailed: 'init_ws_callback_heartbeat_failed',
+  crashed: 'init_ws_job_crashed',
+  noResult: 'init_ws_no_result',
+});
 
 // How long a finished job's callback id is remembered, so a durable dispatch
 // retry (lost response) is answered instead of starting a second clone.
-// Covers the step's retry backoff with a wide margin.
+// Covers the step's retry backoff with a wide margin. The map lives in the
+// container, so in practice it is also bounded by the runtime's idle timeout
+// (15 min after the session goes back to Healthy).
 const COMPLETED_RETENTION_MS = 60 * 60_000;
 
 // init-ws returns {ok:false, reason, detail} on every handled failure and
 // {ok:true, ...} on success. Anything else is a contract break — surface it as
 // a failure rather than letting the orchestrator mark the workspace ready.
-export const normalizeInitResult = (result) => {
+export const normalizeInitResult = (result, job = INIT_WS_JOB) => {
   if (result && typeof result === 'object' && typeof result.ok === 'boolean') return result;
-  return { ok: false, reason: 'init_ws_no_result', detail: String(result) };
+  return { ok: false, reason: job.noResult, detail: String(result) };
 };
 
 export const createInitWsStart = ({
@@ -66,7 +80,9 @@ export const createInitWsStart = ({
   completedRetentionMs = COMPLETED_RETENTION_MS,
   now = Date.now,
   log = logger,
+  job: names = INIT_WS_JOB,
 }) => {
+  const jobKey = (p) => `${p.executionId}:${names.reserves ?? names.name}`;
   const pruneCompleted = () => {
     for (const [key, done] of completedJobs) {
       if (now() - done.completedAt > completedRetentionMs) completedJobs.delete(key);
@@ -88,8 +104,12 @@ export const createInitWsStart = ({
     }
     const inFlight = activeJobs.get(key);
     if (inFlight) {
+      // Only a shared reservation can be held by a job of another kind.
+      if (names.reserves && inFlight.job !== names.name) {
+        return { ok: false, reason: names.busy, detail: `${key} is held by ${inFlight.job}` };
+      }
       if (inFlight.callbackId !== callbackId) {
-        return { ok: false, reason: 'init_job_already_running', detail: key };
+        return { ok: false, reason: names.alreadyRunning, detail: key };
       }
       // A duplicate of the same attempt shares the first dispatch's outcome,
       // including one whose initial heartbeat is still pending.
@@ -99,7 +119,13 @@ export const createInitWsStart = ({
 
     // Reserve the workspace before the first await, so an overlapping
     // dispatch sees this attempt instead of starting a second clone.
-    const jobState = { startedAt: Date.now(), callbackId, heartbeatTimer: null, acceptance: null };
+    const jobState = {
+      job: names.name,
+      startedAt: Date.now(),
+      callbackId,
+      heartbeatTimer: null,
+      acceptance: null,
+    };
     activeJobs.set(key, jobState);
     jobState.acceptance = accept(payload, key, jobState);
     return jobState.acceptance;
@@ -119,20 +145,20 @@ export const createInitWsStart = ({
     }
     if (!initialHeartbeat?.delivered) {
       release(key, jobState);
-      log.error('init-ws callback heartbeat could not be established', {
+      log.error(`${names.name} callback heartbeat could not be established`, {
         executionId,
         callbackId,
         error: initialHeartbeat?.error ?? null,
       });
       return {
         ok: false,
-        reason: 'init_ws_callback_heartbeat_failed',
+        reason: names.heartbeatFailed,
         detail: initialHeartbeat?.error ?? null,
       };
     }
 
     busy?.enter();
-    log.info('init-ws job accepted', { executionId, callbackId });
+    log.info(`${names.name} job accepted`, { executionId, callbackId });
 
     // The job payload is init-ws's own argument bag; the callback id is
     // transport, not an init-ws input.
@@ -151,11 +177,21 @@ export const createInitWsStart = ({
               sent = { delivered: false, error: err?.message ?? String(err) };
             }
             if (!sent?.delivered) {
-              log.error('init-ws callback heartbeat failed', {
+              log.error(`${names.name} callback heartbeat failed`, {
                 executionId,
                 callbackId,
                 error: sent?.error ?? null,
               });
+            }
+            if (sent?.isPermanent) {
+              log.warn(
+                `${names.name} callback rejected for good; heartbeat stopped, job continues`,
+                {
+                  executionId,
+                  callbackId,
+                },
+              );
+              return;
             }
             if (activeJobs.get(key) === jobState) scheduleHeartbeat();
           }, heartbeatIntervalMs);
@@ -164,11 +200,11 @@ export const createInitWsStart = ({
 
         let result;
         try {
-          result = normalizeInitResult(await initWs(initPayload));
+          result = normalizeInitResult(await initWs(initPayload), names);
         } catch (err) {
           result = {
             ok: false,
-            reason: 'init_ws_job_crashed',
+            reason: names.crashed,
             detail: err?.message ?? String(err),
           };
         }
@@ -176,14 +212,14 @@ export const createInitWsStart = ({
         // background job bypasses it, so keep the same diagnosable record.
         if (result.ok === false) {
           log.warn('command returned failure', {
-            command: 'init-ws-start',
+            command: `${names.name}-start`,
             executionId,
             callbackId,
             reason: result.reason,
             detail: result.detail,
           });
         } else {
-          log.info('init-ws job completed', {
+          log.info(`${names.name} job completed`, {
             executionId,
             callbackId,
             durationMs: Date.now() - jobState.startedAt,
@@ -194,7 +230,7 @@ export const createInitWsStart = ({
         if (!sent?.delivered) {
           // The orchestrator's callback timeout / heartbeatTimeout is the
           // backstop; log loudly so an operator can complete it manually.
-          log.error('init-ws callback could not be delivered', {
+          log.error(`${names.name} callback could not be delivered`, {
             executionId,
             callbackId,
             error: sent?.error ?? null,
@@ -209,7 +245,7 @@ export const createInitWsStart = ({
       }
     });
     job.catch((err) =>
-      log.error('init-ws job promise rejected unexpectedly', {
+      log.error(`${names.name} job promise rejected unexpectedly`, {
         executionId,
         callbackId,
         error: err?.message ?? String(err),

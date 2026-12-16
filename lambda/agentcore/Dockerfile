@@ -7,7 +7,7 @@
 #
 # Build context is the repo `lambda/` dir (so the image can COPY both the
 # agentcore package and the shared/ helpers it imports via ../shared).
-FROM public.ecr.aws/docker/library/node:24.22.3-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3fc99615654f124a0
+FROM public.ecr.aws/docker/library/node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7
 
 # Security updates first: the pinned base can lag Debian's security fixes.
 # Base tools: git (workspace checkout), curl/unzip/xz (CLI and managed-tool
@@ -74,9 +74,11 @@ RUN npm install -g @openai/codex@${CODEX_VERSION} \
 # They shell out to `bunx eslint`/`bunx tsc` against the workspace checkout, so
 # the binary must be on PATH for the script-kind sensor runner. Document-shape
 # sensors run in-process (no bun) — this is only for the code-quality axis.
-ARG BUN_VERSION=1.4.0
-ARG BUN_SHA256_ARM64=4b1a332ee861983eb93bcfe6f770fff94e3e31b2c388bdaea3c8ed35e58eed0e
-ARG BUN_SHA256_AMD64=2d03fb5fb83ac8b567aca0a281b2ce1a1a19d488f56c2968d88c3f25e92fe452
+# Keep it at 1.4.4 or newer: that is the minimum AI-DLC names for running its
+# tools from a copy install, and the first release without CVE-2026-111497.
+ARG BUN_VERSION=1.4.5
+ARG BUN_SHA256_ARM64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
+ARG BUN_SHA256_AMD64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
 RUN if [ "$TARGETARCH" = "amd64" ]; then arch=x64 sha="$BUN_SHA256_AMD64"; else arch=aarch64 sha="$BUN_SHA256_ARM64"; fi \
     && mkdir -p /opt/bun/bin \
     && curl -fsSLo /tmp/bun.zip \
@@ -131,10 +133,11 @@ RUN install -d -o node -g node -m 0755 \
     /mnt/workspace \
     /home/node/.codex-runs
 
-# Install the agentcore package deps (its own package.json — isolated).
-COPY --chown=node:node --chmod=0644 agentcore/package.json /opt/agentcore/package.json
+# Install the agentcore package deps (its own package.json — isolated) from
+# its own lockfile, so a rebuild of the same tag gets the same dependencies.
+COPY --chown=node:node --chmod=0644 agentcore/package.json agentcore/package-lock.json /opt/agentcore/
 RUN cd /opt/agentcore \
-    && npm install --omit=dev \
+    && npm ci --omit=dev \
     && npm cache clean --force
 
 # App code: the agentcore package + the shared/ helpers it imports via ../shared.
@@ -145,6 +148,20 @@ COPY --chown=node:node shared/ /opt/shared/
 # @aws-sdk deps upward from /opt/shared — never into /opt/agentcore/node_modules
 # where they are installed. Symlink so the shared helpers see the same deps.
 RUN ln -s /opt/agentcore/node_modules /opt/shared/node_modules
+
+# Optional OS package refresh (Terraform os_packages_epoch). A local build
+# cache keeps the upgrade layer above from its first build; a new epoch reruns
+# only this last layer, so the tool and dependency layers stay cached. Without
+# an epoch (CI and pre-built images) the step does nothing.
+ARG OS_PACKAGES_EPOCH=""
+RUN if [ -n "${OS_PACKAGES_EPOCH}" ]; then \
+        echo "Refreshing OS packages for epoch ${OS_PACKAGES_EPOCH}" \
+        && apt-get update \
+        && apt-get upgrade -y --no-install-recommends \
+        && apt-get clean \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
+LABEL aidlc.os-packages-epoch="${OS_PACKAGES_EPOCH}"
 
 WORKDIR /mnt/workspace
 USER node

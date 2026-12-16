@@ -1,14 +1,17 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
+import { useEffect, useId, useState, useCallback, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   useCollaborativeStructuredAnswer,
   type CollabScope,
 } from '../hooks/useCollaborativeStructuredAnswer';
+import type { YjsConnection } from '../hooks/useYjsDocument';
 import { CollaborativeTextarea } from './CollaborativeTextarea';
+import { CollaborationStatusAlert } from '@/components/collab/CollaborationStatusAlert';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { Loader2 } from 'lucide-react';
+import { Send } from 'lucide-react';
 import { DiscussButton } from '@/components/discussion';
 import {
   ArtifactMarkdown,
@@ -18,6 +21,7 @@ import {
   type OpenArtifact,
 } from '@/components/intent/ArtifactMarkdown';
 import type {
+  DraftAnswer,
   Question,
   StructuredQuestion,
   StructuredAnswer,
@@ -35,28 +39,87 @@ export interface QuestionReferences {
   onOpenItem: (itemId: string) => void;
 }
 
+// The shared note to the agent, for a CollaborativeTextarea in the children.
+export interface AgentNoteBinding {
+  yText: ReturnType<ReturnType<typeof useCollaborativeStructuredAnswer>['getAgentNoteText']>;
+  awareness: ReturnType<typeof useCollaborativeStructuredAnswer>['awareness'];
+  value: string;
+  // Only the unshared fallback textarea calls this; the shared editor writes
+  // to yText itself.
+  onChange: (value: string) => void;
+  disabled: boolean;
+  onFocus: () => void;
+  onBlur?: () => void;
+}
 interface Props {
+  /**
+   * Content below the questions. As a function it is given the shared note to
+   * the agent, which is edited with the answer and saved in its draft.
+   */
+  children?: React.ReactNode | ((agentNote: AgentNoteBinding) => React.ReactNode);
+  attachmentsBusy?: boolean;
+  hasAttachments?: boolean;
+  hasQuestionAttachments?: (questionIndex: number) => boolean;
+  renderAnswerAttachmentControl?: (questionIndex: number, disabled: boolean) => React.ReactNode;
+  renderAnswerAttachmentFiles?: (questionIndex: number, disabled: boolean) => React.ReactNode;
+  canEdit?: boolean;
+  canSubmit?: boolean;
   question: Question;
+  /**
+   * What the agent said when it asked, as Markdown. Shown above the questions,
+   * in the same card. Without it the card holds the questions alone.
+   */
+  message?: string | null;
+  /**
+   * Whether a choice opens the field for the member's own words by its label
+   * alone. By default its description counts as well, which fits choices an
+   * agent wrote for this editor. A choice that is reported as it was asked
+   * elsewhere describes itself in any words ("Share it with the other
+   * services"), and must not take the row "Other (free text)" away for that.
+   */
+  ownWordsByLabel?: boolean;
   references?: QuestionReferences;
   scope: CollabScope;
   userName: string;
-  onAnswer: (structuredAnswer: StructuredAnswer) => Promise<void>;
-  onAutoSave?: (draftAnswer: StructuredAnswer) => Promise<void>;
+  onAnswer: (structuredAnswer: StructuredAnswer, agentNote: string) => Promise<void>;
+  onAutoSave?: (draftAnswer: DraftAnswer) => Promise<void>;
   onFocus?: () => void;
   onBlur?: () => void;
+  /**
+   * A parent that owns the live-collaboration state (one alert for several
+   * editors) passes it here; otherwise the editor reads its own document.
+   */
+  connection?: YjsConnection;
+  onRetry?: () => void;
+  hideConnectionAlert?: boolean;
 }
 
 export default function QuestionEditor({
   question,
+  message,
+  ownWordsByLabel = false,
+  children,
+  attachmentsBusy = false,
+  hasAttachments = false,
+  hasQuestionAttachments,
+  renderAnswerAttachmentControl,
+  renderAnswerAttachmentFiles,
   references,
   scope,
   userName,
   onAnswer,
   onAutoSave,
+  canEdit = true,
+  canSubmit = true,
   onFocus,
   onBlur,
+  connection: connectionProp,
+  onRetry,
+  hideConnectionAlert = false,
 }: Props) {
+  const { readOnly } = useSpacePermissions();
   const {
+    doc,
     selections,
     freeTexts,
     setSelection,
@@ -64,8 +127,13 @@ export default function QuestionEditor({
     getFreeText,
     addContributor,
     synced,
+    connection: ownConnection,
+    retryNow,
     awareness,
     remoteUsers,
+    documentReadOnly,
+    agentNote,
+    getAgentNoteText,
     initFromDraft,
     toStructuredAnswer,
   } = useCollaborativeStructuredAnswer(
@@ -73,66 +141,97 @@ export default function QuestionEditor({
     question.id,
     question.questions.length,
     userName,
-    onAutoSave,
+    readOnly || !canEdit ? undefined : onAutoSave,
   );
+  const connection = connectionProp ?? ownConnection;
+  const retry = onRetry ?? retryNow;
+  // Selections live in the shared Yjs document: nothing can be chosen or
+  // submitted before its first sync. The alert above explains the lock.
+  const locked = !synced;
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const groupName = useId();
 
-  // Seed from the saved draft ONCE, when the editor syncs — not when the draft
-  // prop changes, which would clobber the user's in-progress answer.
+  const seededDoc = useRef<typeof doc | null>(null);
   useEffect(() => {
-    if (synced && question.draftAnswer) {
-      initFromDraft(question.draftAnswer);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [synced]);
+    if (!synced || !canEdit || readOnly || documentReadOnly) return;
+    if (!question.draftAnswer || seededDoc.current === doc) return;
+    initFromDraft(question.draftAnswer);
+    seededDoc.current = doc;
+  }, [synced, canEdit, readOnly, documentReadOnly, question.draftAnswer, doc, initFromDraft]);
 
   const handleSubmit = async () => {
-    if (submitting) return;
+    if (documentReadOnly || readOnly || !canSubmit || submitting || attachmentsBusy) return;
     const answer = toStructuredAnswer();
     const allAnswered = answer.answers.every(
-      (a) => a.selectedOptions.length > 0 || (a.freeText && a.freeText.trim().length > 0),
+      (a, i) =>
+        a.selectedOptions.length > 0 ||
+        (a.freeText && a.freeText.trim().length > 0) ||
+        hasQuestionAttachments?.(i),
     );
-    if (!allAnswered) return;
+    if (!allAnswered && !(hasAttachments && question.questions.length === 1)) return;
 
     setSubmitting(true);
     setError(null);
     try {
-      await onAnswer(answer);
+      await onAnswer(answer, agentNote.trim());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to submit answer');
       setSubmitting(false);
     }
   };
 
-  const allAnswered = question.questions.every((_, i) => {
+  const total = question.questions.length;
+  const answeredCount = question.questions.filter((_, i) => {
     const sel = selections.get(i) || [];
     const ft = freeTexts.get(i) || '';
-    return sel.length > 0 || ft.trim().length > 0;
-  });
+    return sel.length > 0 || ft.trim().length > 0 || hasQuestionAttachments?.(i);
+  }).length;
+  const allAnswered = answeredCount === total;
 
   const remoteCount = remoteUsers.size;
+  const blocked = documentReadOnly || readOnly || submitting || locked;
 
   return (
-    <div className="rounded-lg border border-agent-waiting/40 bg-agent-waiting/5 p-3">
+    <div
+      data-slot="question-editor"
+      className="rounded-lg border border-agent-waiting/40 bg-agent-waiting/5 p-3"
+    >
+      {!hideConnectionAlert && (
+        <CollaborationStatusAlert
+          connection={connection}
+          onRetry={retry}
+          context="answers"
+          className="mb-3"
+        />
+      )}
+
+      <QuestionMessage message={message} references={references} />
+
       {remoteCount > 0 && (
-        <div className="flex items-center gap-1 mb-3">
+        <div className="mb-3 flex items-center gap-1">
           {Array.from(remoteUsers.values()).map((u, i) => (
-            <div
+            <span
               key={i}
-              className="w-5 h-5 rounded-full text-white text-[10px] flex items-center justify-center"
+              aria-hidden="true"
+              className="flex h-5 w-5 items-center justify-center rounded-full text-2xs font-medium text-white"
               style={{ backgroundColor: u.color }}
             >
               {u.name?.charAt(0)}
-            </div>
+            </span>
           ))}
-          <span className="text-xs text-primary">collaborating...</span>
+          <span className="text-xs text-primary">
+            {remoteCount === 1 ? '1 person is' : `${remoteCount} people are`} answering with you
+          </span>
         </div>
       )}
 
       {error && (
-        <div className="text-xs text-destructive bg-destructive/10 border border-destructive/20 rounded px-2 py-1 mb-3">
+        <div
+          role="alert"
+          className="mb-3 rounded border border-destructive/20 bg-destructive/10 px-2 py-1 text-xs text-destructive"
+        >
           {error}
         </div>
       )}
@@ -142,47 +241,94 @@ export default function QuestionEditor({
           <StructuredQuestionBlock
             key={qIdx}
             question={q}
+            ownWordsByLabel={ownWordsByLabel}
             references={references}
+            attachmentControl={renderAnswerAttachmentControl?.(
+              qIdx,
+              documentReadOnly || readOnly || !canSubmit || submitting || !synced,
+            )}
+            attachmentFiles={renderAnswerAttachmentFiles?.(
+              qIdx,
+              documentReadOnly || readOnly || !canSubmit || submitting || !synced,
+            )}
             questionIndex={qIdx}
-            totalQuestions={question.questions.length}
+            totalQuestions={total}
+            groupName={`${groupName}-${qIdx}`}
             selectedOptions={selections.get(qIdx) || []}
             freeText={freeTexts.get(qIdx) || ''}
             freeTextDoc={getFreeText(qIdx)}
             awareness={awareness}
             onSelectionChange={(indices) => setSelection(qIdx, indices)}
             onFreeTextChange={(text, cursor) => setFreeText(qIdx, text, cursor)}
-            disabled={submitting || !synced}
+            disabled={blocked || !canEdit}
             onFocus={() => {
               addContributor();
               onFocus?.();
             }}
             onBlur={onBlur}
             trailing={
-              qIdx === 0 ? (
+              scope.kind === 'intent' || qIdx === 0 ? (
                 <DiscussButton
                   entityType="question"
                   entityId={question.id}
-                  entityTitle={question.questions[0]?.text || `${question.agent} agent question`}
+                  questionIndex={scope.kind === 'intent' ? qIdx : undefined}
+                  entityTitle={q.text || `${question.agent} agent question`}
                 />
               ) : undefined
             }
           />
         ))}
+        {typeof children === 'function'
+          ? children({
+              yText: getAgentNoteText(),
+              awareness,
+              value: agentNote,
+              onChange: (value) => {
+                const text = getAgentNoteText();
+                text.doc?.transact(() => {
+                  text.delete(0, text.length);
+                  text.insert(0, value);
+                });
+              },
+              disabled: blocked || !canEdit,
+              onFocus: () => {
+                addContributor();
+                onFocus?.();
+              },
+              onBlur,
+            })
+          : children}
       </div>
 
-      <Button
-        size="sm"
-        onClick={handleSubmit}
-        disabled={!allAnswered || submitting}
-        className="mt-4 gap-1.5 bg-agent-success hover:bg-agent-success/90 text-white"
+      {/* `-bottom-6` matches the page scroller's `pb-6` (AppShell): sticky
+          offsets are measured from the scroller's content box, so `bottom-0`
+          would float the bar 24 px above the edge with text showing below it. */}
+      <div
+        data-slot="question-editor-submit-bar"
+        className="sticky -bottom-6 z-10 -mx-3 -mb-3 mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-b-lg border-t border-agent-waiting/30 bg-card px-3 py-2"
       >
-        {submitting && <Loader2 className="h-3 w-3 animate-spin" />}
-        {submitting
-          ? 'Submitting...'
-          : question.questions.length > 1
-            ? 'Submit All Answers'
-            : 'Submit Answer'}
-      </Button>
+        {total > 1 ? (
+          <span role="status" className="text-xs tabular-nums text-muted-foreground">
+            {answeredCount} of {total} answered
+          </span>
+        ) : (
+          <span />
+        )}
+        <Button
+          size="sm"
+          onClick={handleSubmit}
+          disabled={
+            (!allAnswered && !(hasAttachments && total === 1)) ||
+            blocked ||
+            !canSubmit ||
+            attachmentsBusy
+          }
+          loading={submitting}
+        >
+          <Send aria-hidden="true" />
+          {submitting ? 'Submitting…' : total > 1 ? 'Submit all answers' : 'Submit answer'}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -196,6 +342,25 @@ function QuestionMarkdown({
 }) {
   if (!references) return <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>;
   return <ArtifactMarkdown content={content} {...references} preserveReferenceText />;
+}
+
+/** The agent's message above its questions; nothing for a gate without one. */
+function QuestionMessage({
+  message,
+  references,
+}: {
+  message?: string | null;
+  references?: QuestionReferences;
+}) {
+  if (!message?.trim()) return null;
+  return (
+    <div
+      data-slot="gate-message"
+      className="mb-3 border-b border-agent-waiting/30 pb-3 prose prose-sm max-w-none text-sm text-foreground dark:prose-invert"
+    >
+      <QuestionMarkdown content={message} references={references} />
+    </div>
+  );
 }
 
 function QuestionOptionText({
@@ -218,6 +383,14 @@ function QuestionOptionText({
   );
 }
 
+function plainText(markdown: string): string {
+  return markdown
+    .replace(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g, '$1')
+    .replace(/[*_`#>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function splitLeadingBlock(text: string): [string, string | null] {
   const idx = text.indexOf('\n\n');
   if (idx === -1) return [text, null];
@@ -231,8 +404,8 @@ function splitLeadingBlock(text: string): [string, string | null] {
  * review actions ("request changes") and catch-all options the agent writes
  * itself ("Other", "Other (please describe)", "please specify", ...).
  */
-function requiresFreeTextOption(opt: QuestionOption): boolean {
-  const l = `${opt.label} ${opt.description ?? ''}`.toLowerCase();
+function requiresFreeTextOption(opt: QuestionOption, byLabel = false): boolean {
+  const l = (byLabel ? opt.label : `${opt.label} ${opt.description ?? ''}`).toLowerCase();
   return (
     l.includes('request changes') ||
     /(^|[^a-z])other([^a-z]|$)/.test(l) ||
@@ -241,12 +414,52 @@ function requiresFreeTextOption(opt: QuestionOption): boolean {
   );
 }
 
+function OptionIndicator({ single, checked }: { single: boolean; checked: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'flex h-4 w-4 items-center justify-center border-2',
+        single ? 'rounded-full' : 'rounded',
+        checked ? 'border-primary bg-primary' : 'border-muted-foreground/40',
+      )}
+    >
+      {checked &&
+        (single ? (
+          <span className="h-2 w-2 rounded-full bg-primary-foreground" />
+        ) : (
+          <svg
+            className="h-2.5 w-2.5 text-primary-foreground"
+            fill="none"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth={3}
+          >
+            <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+          </svg>
+        ))}
+    </span>
+  );
+}
+
+const optionRowClass = (selected: boolean, disabled?: boolean) =>
+  cn(
+    'flex cursor-pointer items-start gap-2 rounded-md border p-2 transition-colors',
+    'has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-offset-1',
+    selected
+      ? 'border-2 border-primary bg-primary/10 p-[7px]'
+      : 'border-border bg-card hover:border-foreground/20 hover:bg-accent/50',
+    disabled && 'cursor-not-allowed opacity-50',
+  );
+
 /** Renders a single structured question with options + free text */
 function StructuredQuestionBlock({
   question,
+  ownWordsByLabel = false,
   references,
   questionIndex,
   totalQuestions,
+  groupName,
   selectedOptions,
   freeText,
   freeTextDoc,
@@ -257,11 +470,15 @@ function StructuredQuestionBlock({
   onFocus,
   onBlur,
   trailing,
+  attachmentControl,
+  attachmentFiles,
 }: {
   question: StructuredQuestion;
+  ownWordsByLabel?: boolean;
   references?: QuestionReferences;
   questionIndex: number;
   totalQuestions: number;
+  groupName: string;
   selectedOptions: number[];
   freeText: string;
   freeTextDoc: import('yjs').Text;
@@ -273,6 +490,8 @@ function StructuredQuestionBlock({
   onBlur?: () => void;
   /** Extra control (discuss button) rendered on the title row, right-aligned. */
   trailing?: React.ReactNode;
+  attachmentControl?: React.ReactNode;
+  attachmentFiles?: React.ReactNode;
 }) {
   const isSingle = question.type === 'single';
   const [otherOpen, setOtherOpen] = useState(freeText.length > 0);
@@ -280,6 +499,7 @@ function StructuredQuestionBlock({
   // Title row = the markdown's leading block; the rest renders full-width so
   // body paragraphs stay left-aligned with the option rows below.
   const [titleMd, bodyMd] = splitLeadingBlock(question.text);
+  const answerLabel = `Answer for: ${plainText(titleMd)}`;
 
   useEffect(() => {
     if (freeText.length > 0) setOtherOpen(true);
@@ -320,108 +540,101 @@ function StructuredQuestionBlock({
   }, [disabled, isSingle, otherOpen, onSelectionChange, onFreeTextChange]);
 
   const showTextarea = isOtherActive || (isSingle && selectedOptions.length === 0);
+  const hasFreeTextOption = question.options.some((opt) =>
+    requiresFreeTextOption(opt, ownWordsByLabel),
+  );
+  const otherChecked = isSingle ? isOtherActive && selectedOptions.length === 0 : isOtherActive;
+  const inputType = isSingle ? 'radio' : 'checkbox';
 
   return (
-    <div className={cn(itemized && 'rounded-md border bg-background/60 p-3')}>
+    <div
+      data-slot="structured-question"
+      className={cn('scroll-mb-24', itemized && 'rounded-md border bg-background/60 p-3')}
+    >
       <div className="mb-2 space-y-2">
         <div className="flex items-center gap-2">
           {itemized && (
-            <span className="inline-flex h-5 shrink-0 items-center rounded bg-primary/10 px-1.5 text-[11px] font-semibold text-primary">
+            <span className="inline-flex h-5 shrink-0 items-center rounded bg-primary/10 px-1.5 text-2xs font-semibold text-primary">
               Q{questionIndex + 1}
-              <span className="ml-1 font-normal text-primary/60">/ {totalQuestions}</span>
+              <span className="ml-1 font-normal text-muted-foreground-on-tint">
+                / {totalQuestions}
+              </span>
             </span>
           )}
-          <div className="min-w-0 flex-1 text-sm text-foreground prose prose-sm dark:prose-invert max-w-none">
+          <div className="min-w-0 flex-1 text-sm font-medium text-foreground prose prose-sm dark:prose-invert max-w-none">
             <QuestionMarkdown content={titleMd} references={references} />
           </div>
           {trailing && <div className="shrink-0">{trailing}</div>}
         </div>
         {bodyMd && (
-          <div className="text-sm text-foreground prose prose-sm dark:prose-invert max-w-none">
+          <div className="prose prose-sm max-w-none text-sm text-foreground dark:prose-invert">
             <QuestionMarkdown content={bodyMd} references={references} />
           </div>
         )}
       </div>
 
       {question.type === 'multi' && (
-        <p className="text-xs text-muted-foreground mb-1">Select all that apply</p>
+        <p className="mb-1 text-xs text-muted-foreground">Select all that apply</p>
       )}
 
-      <div className="space-y-1.5 mb-2">
+      <div className="mb-2 space-y-1.5">
         {question.options.map((opt, optIdx) => {
           const isSelected = selectedOptions.includes(optIdx);
-          const requiresFreeText = requiresFreeTextOption(opt);
+          const requiresFreeText = requiresFreeTextOption(opt, ownWordsByLabel);
           return (
             <div key={optIdx}>
-              <label
-                className={cn(
-                  'flex items-start gap-2 p-2 rounded-md border cursor-pointer transition-colors',
-                  isSelected
-                    ? 'bg-primary/10 border-primary/30'
-                    : 'bg-card border-border hover:border-foreground/20 hover:bg-accent/50',
-                  disabled && 'opacity-50 cursor-not-allowed',
-                )}
-                onClick={() => handleOptionToggle(optIdx)}
-              >
+              <label className={optionRowClass(isSelected, disabled)}>
+                <input
+                  type={inputType}
+                  name={groupName}
+                  className="sr-only"
+                  checked={isSelected}
+                  disabled={disabled}
+                  onChange={() => handleOptionToggle(optIdx)}
+                />
                 <span className="mt-0.5 flex-shrink-0">
-                  {isSingle ? (
-                    <span
-                      className={cn(
-                        'w-4 h-4 rounded-full border-2 flex items-center justify-center',
-                        isSelected ? 'border-primary bg-primary' : 'border-muted-foreground/30',
-                      )}
-                    >
-                      {isSelected && <span className="w-2 h-2 rounded-full bg-white" />}
-                    </span>
-                  ) : (
-                    <span
-                      className={cn(
-                        'w-4 h-4 rounded border-2 flex items-center justify-center',
-                        isSelected ? 'border-primary bg-primary' : 'border-muted-foreground/30',
-                      )}
-                    >
-                      {isSelected && (
-                        <svg
-                          className="w-2.5 h-2.5 text-white"
-                          fill="none"
-                          viewBox="0 0 24 24"
-                          stroke="currentColor"
-                          strokeWidth={3}
-                        >
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                        </svg>
-                      )}
-                    </span>
-                  )}
+                  <OptionIndicator single={isSingle} checked={isSelected} />
                 </span>
                 <span className="text-sm">
                   <span className="font-medium text-foreground">
                     <QuestionOptionText text={opt.label} references={references} />
                   </span>
                   {opt.description && (
-                    <span className="text-muted-foreground ml-1">
+                    <span
+                      className={cn(
+                        'ml-1',
+                        isSelected ? 'text-muted-foreground-on-tint' : 'text-muted-foreground',
+                      )}
+                    >
                       &mdash; <QuestionOptionText text={opt.description} references={references} />
                     </span>
                   )}
                 </span>
               </label>
               {isSelected && requiresFreeText && (
-                <div className="mt-1.5 ml-6 mr-2">
+                <div className="relative mt-1.5 ml-6 mr-2">
                   <CollaborativeTextarea
                     yText={freeTextDoc}
                     awareness={awareness}
                     value={freeText}
+                    aria-label={answerLabel}
                     placeholder={
                       opt.label.toLowerCase().includes('request changes')
                         ? 'Describe what needs to change...'
                         : 'Type your answer...'
                     }
-                    className="w-full px-2 py-1 border border-border rounded-md text-sm bg-background"
-                    rows={2}
+                    className={cn(
+                      'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
+                      attachmentControl && 'pr-11 min-h-16',
+                    )}
+                    rows={4}
                     disabled={disabled}
                     onFocus={onFocus}
                     onBlur={onBlur}
                   />
+                  {attachmentControl && (
+                    <div className="absolute top-1 right-1">{attachmentControl}</div>
+                  )}
                 </div>
               )}
             </div>
@@ -430,69 +643,79 @@ function StructuredQuestionBlock({
 
         {/* App-injected "Other (free text)" — only when the agent hasn't
             supplied its own free-text-style option (handled inline above). */}
-        {!question.options.some((opt) => requiresFreeTextOption(opt)) && (
+        {!hasFreeTextOption && (
           <div
             className={cn(
-              'p-2 rounded-md border transition-colors',
-              isOtherActive ? 'bg-primary/10 border-primary/30' : 'bg-card border-border',
+              'rounded-md border p-2 transition-colors',
+              'has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-offset-1',
+              isOtherActive
+                ? 'border-2 border-primary bg-primary/10 p-[7px]'
+                : 'border-border bg-card',
             )}
           >
-            <label className="flex items-start gap-2 cursor-pointer" onClick={handleOtherToggle}>
+            <label
+              className={cn(
+                'flex cursor-pointer items-start gap-2',
+                disabled && 'cursor-not-allowed opacity-50',
+              )}
+            >
+              <input
+                type={inputType}
+                name={groupName}
+                className="sr-only"
+                checked={otherChecked}
+                disabled={disabled}
+                onChange={handleOtherToggle}
+              />
               <span className="mt-0.5 flex-shrink-0">
-                {isSingle ? (
-                  <span
-                    className={cn(
-                      'w-4 h-4 rounded-full border-2 flex items-center justify-center',
-                      isOtherActive && selectedOptions.length === 0
-                        ? 'border-primary bg-primary'
-                        : 'border-muted-foreground/30',
-                    )}
-                  >
-                    {isOtherActive && selectedOptions.length === 0 && (
-                      <span className="w-2 h-2 rounded-full bg-white" />
-                    )}
-                  </span>
-                ) : (
-                  <span
-                    className={cn(
-                      'w-4 h-4 rounded border-2 flex items-center justify-center',
-                      isOtherActive ? 'border-primary bg-primary' : 'border-muted-foreground/30',
-                    )}
-                  >
-                    {isOtherActive && (
-                      <svg
-                        className="w-2.5 h-2.5 text-white"
-                        fill="none"
-                        viewBox="0 0 24 24"
-                        stroke="currentColor"
-                        strokeWidth={3}
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                      </svg>
-                    )}
-                  </span>
-                )}
+                <OptionIndicator single={isSingle} checked={otherChecked} />
               </span>
-              <span className="text-sm font-medium text-muted-foreground">Other (free text)</span>
+              <span
+                className={cn(
+                  'text-sm font-medium',
+                  isOtherActive ? 'text-muted-foreground-on-tint' : 'text-muted-foreground',
+                )}
+              >
+                Other (free text)
+              </span>
             </label>
             {showTextarea && (
-              <div className="mt-1.5 ml-6">
+              <div className="relative mt-1.5 ml-6">
                 <CollaborativeTextarea
                   yText={freeTextDoc}
                   awareness={awareness}
                   value={freeText}
+                  aria-label={answerLabel}
                   placeholder="Type your answer..."
-                  className="w-full px-2 py-1 border border-border rounded-md text-sm bg-background"
-                  rows={2}
+                  className={cn(
+                    'w-full px-2 py-1 border border-border rounded-md text-sm bg-background',
+                    attachmentControl && 'pr-11 min-h-16',
+                  )}
+                  rows={4}
                   disabled={disabled}
                   onFocus={onFocus}
                   onBlur={onBlur}
                 />
+                {attachmentControl && (
+                  <div className="absolute top-1 right-1">{attachmentControl}</div>
+                )}
               </div>
             )}
           </div>
         )}
       </div>
+      {attachmentFiles && (
+        <div
+          className={
+            hasFreeTextOption
+              ? 'ml-6 mr-2'
+              : // The injected Other textarea also sits inside its option's padding and border.
+                'ml-[calc(2rem+1px)] mr-[calc(0.5rem+1px)]'
+          }
+        >
+          {attachmentFiles}
+        </div>
+      )}
     </div>
   );
 }

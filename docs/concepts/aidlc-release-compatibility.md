@@ -22,13 +22,42 @@ or changes an existing intent.
 
 The built-in profiles are pinned to exact upstream commit SHAs. The allowlist
 includes the current 2.3.3 baseline and the 2.6.18, 2.7.0, 2.8.2, 2.9.0,
-2.11.0, 2.11.1, 2.11.3 and 2.11.4 catalogs. No intermediate release is onboarded: 2.10.0 is not on the
-allowlist and registering it is refused as an unknown profile. A custom fork receives a synthesized profile with its own source
+2.11.0, 2.11.1, 2.11.3, 2.11.4, 2.11.5 and 2.12.0 catalogs. No intermediate
+release is onboarded: 2.10.0 is not on the allowlist and registering it is refused as an unknown profile. A custom fork receives a synthesized profile with its own source
 identity; an unknown tag or branch is not treated as an official release.
 
 All official profiles use the same source trust tier. Trust establishes whether
 the imported source may run; it does not certify that the platform reproduces
 every semantic in that source.
+
+From 2.8.2, AI-DLC no longer commits its native harness distributions
+(`dist/<harness>/`); each release ships them in its
+`aidlc-runtime-<version>.tar.gz` asset under `runtime/<harness>/`, with
+`version.json` and `checksums.txt`. Each profile for such a release names that
+release's tag (`runtimeReleaseTag`) so that a
+[native export](../using-the-platform/exporting-workspaces.md#where-the-native-distribution-comes-from)
+can find the asset. The tag is reviewed with the profile and only locates the
+asset: the commit stays the identity, and the export refuses a release whose
+`version.json` names another commit. The 2.11.3 profile names
+`v2.11.3-preview.20261103.1`, the release built from its commit; the later
+`v2.11.3` tag is a different commit. A profile added for a later release must
+name its runtime release too: the profile tests fail for a profile from 2.8.2
+without one, and for an earlier profile with one.
+
+Each such profile also pins the SHA-256 of that runtime asset
+(`runtimeSha256`). A release asset can be replaced after publication, and
+`checksums.txt` comes from the same release, so a replaced asset can arrive
+with a matching checksum; the pin is reviewed with the profile, like the
+commit. The export refuses an asset whose digest, or whose `checksums.txt`
+entry, differs from the pin, and a distribution it cached from another asset
+or before the pin existed is fetched and checked again. A pin changes only
+through a reviewed change to the profile. To add one, confirm the digest
+independently of the release page: hash a separate download locally
+(`shasum -a 256 aidlc-runtime-<version>.tar.gz`), or check the release
+attestation when one exists, and compare it with `checksums.txt`. A custom
+fork's own releases are not pinned: an export uses the distribution captured
+when the release was imported, or the pinned official distribution of its
+base profile.
 
 A custom fork names the official profile whose frontmatter dialect it uses (for
 example `v2.9.0`); that base grants no trust. It is recorded `T0` and
@@ -92,6 +121,15 @@ and frontmatter normalization are defined for the supported profile set. A
 mapping change alters the importer fingerprint and catalog goldens, so it
 requires a new importer revision and closure upgrade. Runtime handlers may be
 added for fields already recorded in a catalog without changing that catalog.
+
+Importer revision 6 adds the platform default stage responsibilities to each
+release catalog: Decision Maker and Contributor role lists on stage blocks and
+workflow placements, keyed by stable stage ID, and the workflow's generated Cedar
+policy text. Stages without a default mapping, such as a custom fork's own
+stages, are recorded as unmapped. The mapped methodology is otherwise unchanged.
+Closures imported at earlier revisions keep their bytes and define no
+responsibilities, so the stage responsibilities preview for an intent pinned to
+one reports that none are defined.
 
 The 2.3.3 block digest and per-scope plan digests are compatibility contracts.
 Optional mapper and plan properties are omitted when the source did not author
@@ -203,6 +241,13 @@ engine's own sources, hooks and protocols, and the SKILL and TEMPLATE bodies,
 ship in the closure and quote engine commands too, but no prompt renders them,
 so they are not read as gaps. The 2.6.18 and 2.7.0 prompts invoke no engine
 command.
+
+The shared knowledge carries five format references for bookkeeping the
+runtime owns: the audit format, the worktree info schema and the state, memory
+and knowledge README templates. AI-DLC leaves them out of its own knowledge
+roster, and the runtime leaves them out of every prompt. The guard still reads
+them as knowledge, so a command only they carry counts as answered; no session
+is instructed to run it.
 
 No engine binary exists here. The stage, persona and compose prompts neutralize
 the token and append the engine-command annex, a closed list that tells the
@@ -362,7 +407,7 @@ human plan review. Administrators can inspect these differences before approval:
 
 | 2.11.3 behaviour             | Disposition | What the platform does                                                                                                                                                                                                                     |
 | ---------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `engine intent add-repo`     | refused     | Repository membership and credentials are fixed on the intent snapshot. Ask a human to add the repository to the project and start a new intent.                                                                                           |
+| `engine intent add-repo`     | refused     | Repository membership and credentials are fixed on the intent snapshot. Ask a human to add the repository to the space and start a new intent.                                                                                             |
 | `engine intent add-checkout` | refused     | The agent cannot add an arbitrary local checkout to the reviewed source manifest. Only repositories already bound to the intent are in scope.                                                                                              |
 | `engine plan first`          | adapted     | Use `request_plan_approval` when available, otherwise a recorded `ask_question` containing the plan and test instructions. The lead waits for the answer. This does not change the configured policy or reproduce the native one-off flag. |
 
@@ -409,10 +454,71 @@ going back to Code Generation, as in the other linear scopes.
 The compatibility check reads frontmatter and engine commands, not every
 instruction. Two 2.11.4 changes need their own handling:
 
-| 2.11.4 behaviour                                                                                                     | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                             |
-| -------------------------------------------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Before asking questions, a stage checks the team's catalogued documents and presents the answers they already give   | adapted        | The source is the project's team knowledge in the knowledge graph, not a document reading list. A stage checks its questions against it and does not ask the ones it answers: it lists them for confirmation at the start of its first remaining question, or, when no question remains, names them in its output. This applies to every version, not only 2.11.4. |
-| Functional Design lets a UI Unit trace to `functional-spec.md` or `frontend-components.md` instead of business rules | not reproduced | The traceability sensor reads the upstream stage graph, which is not published with the release, so it still expects business-rule ids for every Unit, as in 2.11.3.                                                                                                                                                                                               |
+| 2.11.4 behaviour                                                                                                     | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Before asking questions, a stage checks the team's catalogued documents and presents the answers they already give   | adapted        | The source is the space's team knowledge in the knowledge graph, not a document reading list. A stage checks its questions against it and does not ask the ones it answers: it lists them for confirmation at the start of its first remaining question, or, when no question remains, names them in its output. This applies to every version, not only 2.11.4. |
+| Functional Design lets a UI Unit trace to `functional-spec.md` or `frontend-components.md` instead of business rules | not reproduced | The traceability sensor reads the upstream stage graph, which is not published with the release, so it still expects business-rule ids for every Unit, as in 2.11.3.                                                                                                                                                                                             |
+
+### AI-DLC 2.11.5
+
+2.11.5 imports from the `v2.11.5` tag commit
+`30d674ed196c7051222130ce344bf513c82eff2b`. Most of the release changes the CLI
+harnesses, the engine tools and hooks, and the installer, which this runtime
+does not use; its "breaking for scripts" notes apply to the `aidlc` CLI and to
+engine commands this runtime refuses or does not run. Its authored methodology
+keeps 2.11.4's frontmatter dialect, scope settings, engine command families and
+sensor declarations, so the 2.11.4 dispositions above still apply and the
+compatibility check reports nothing newly unhonoured. Its Requirements Analysis
+`outputs` description keeps the unquoted colon and is quoted the same way.
+
+Units Generation now consumes the Refined Mockups `mockups` and
+`interaction-spec` artifacts as optional inputs, and Refined Mockups no longer
+requires Ideation mockups in its condition. Every scope plan resolves with
+them. The new `{{INVOKE}} engine` lines (`state reuse-artifact`, `recompose`,
+`log answer`, the `--agent-id` wait) and the new `{{INVOKE}} unit` lines for
+team Unit claims are in the engine's protocols only, which no prompt renders,
+so they are not read as gaps; the compatibility check scans the `engine`
+family only.
+
+The stage bodies ask for the new traceability rules, and the agent follows
+them: a story that only `library`, `spec` or `packaging` Units cover says how
+it is reached, a story kept out of every Unit is `Deferred` with a reason, and
+an `N/A` naming another Unit hands the ID to a Unit on the story's row. One
+2.11.5 change needs its own handling:
+
+| 2.11.5 behaviour                                                                                                               | Disposition    | What the platform does                                                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------ | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The traceability sensor verifies those rules, and on a re-run of Units Generation reports a story whose Units are all finished | not reproduced | The sensor reads the stories, the story map and the Unit Progress table from a native project's intent record directory, which the platform's workspace does not keep, so these checks do not run, as with the 2.11.4 sensor. |
+
+### AI-DLC 2.12.0
+
+2.12.0 imports from the `v2.12.0` tag commit
+`a278ff752ef08068e491adaebd191767e4e203d9`. Most of the release changes the
+`aidlc` CLI, the engine tools and hooks, team work across repositories, and the
+installer, which this runtime does not use; its "breaking for scripts" notes
+apply to the `aidlc` CLI and to a native project's own files. Its authored
+methodology keeps 2.11.5's frontmatter dialect, scope settings, engine command
+families, and sensor commands, inputs and budgets, so the 2.11.5 dispositions
+above still apply and the compatibility check reports nothing newly
+unhonoured. Two sensors, `claim-sources` and `upstream-coverage`, add a
+`message` to their output schema, which the platform records and does not
+read. Its Requirements Analysis `outputs` description keeps the unquoted colon
+and is quoted the same way.
+
+The new `{{INVOKE}} engine issue-report` lines are in the issue-report skill,
+and the changed `log decision` and `log answer` lines are in the stage
+protocol; no prompt renders either, so they are not read as gaps.
+
+The stage bodies the agent follows change in small ways: State Initialization
+routes to the first stage the plan runs, Practices Discovery may record how
+changes reach the integration branch, and Workspace Detection counts shell
+scripts as source code. Three 2.12.0 changes need their own handling:
+
+| 2.12.0 behaviour                                                                                                                                                          | Disposition    | What the platform does                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Units Generation gives each Unit its likely repos (`repos:`) in the `units:` edge block when the work records repos                                                       | adapted        | The edge-block parser reads `repos:` in the inline and the block form and keeps it out of the dependencies, as upstream's parser does. Without it, a plan that names repos fails the blocking `required-sections` sensor as malformed. The parser reads it for every release, as it reads `kind`. Nothing schedules on the list, and its items are not checked. |
+| The `claim-sources` sensor counts every entry under Assumption Confirmation, and checks that the list is the one the person accepted, by the `Questions Digest` on record | not reproduced | Both checks read the native record directory (`aidlc-state.md` and its audit shards), which the platform's stage workspace does not keep, so they do not run, as with the 2.11.5 acceptance check.                                                                                                                                                              |
+| When Inception ends, "Several teams or people" leaves every Unit for a person or a team to build in their own workspace, on a branch named after the Unit                 | not reproduced | The choice and the team flow live in the engine and the CLI, which this runtime does not run. The platform builds every Unit of an intent itself, as with earlier releases.                                                                                                                                                                                     |
 
 ## Registry, promotion, and channels
 
@@ -509,8 +615,8 @@ closure and plan checks still run, and no runtime execution check is bypassed.
 
 ### Enable pinning and promote a release
 
-The standard installer and deployment scripts publish and register all nine
-supported official versions, including 2.11.4. Preparation is idempotent, runs
+The standard installer and deployment scripts publish and register all eleven
+supported official versions, including 2.12.0. Preparation is idempotent, runs
 after the baseline reseed (or after it is skipped with `--skip-seed`), and fails
 deployment if a catalog cannot be prepared; the error names the command to retry
 it. It preserves existing approvals, visibility, notes and channel choices, and
@@ -780,8 +886,10 @@ its two-value vocabulary, the first-stage carve-out and the halt-and-ask set are
 all reproduced.
 
 - The grant is per-intent and two-valued. Absent and `gated` both read as gated;
-  only `autonomous` waives anything. It is frozen onto the intent at create by
-  the human creating it, or escalated later by an explicit human answer: the
+  only `autonomous` waives anything. A human selects it during AI-DLC
+  configuration (or in an API request that creates a configured draft), and it
+  can still be changed while the intent is a draft. Once running, it can be
+  escalated by an explicit human answer: the
   `grant-autonomy` option, offered at the one construction gate that always stays
   human. The answer API rejects it on a gate that does not offer it. The
   release listing reports `constructionAutonomy` for each release, read from

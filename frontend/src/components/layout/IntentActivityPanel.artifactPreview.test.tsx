@@ -1,27 +1,37 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IntentArtifact } from '@/services/intents';
+import type { IntentActivityEvent, IntentArtifact } from '@/services/intents';
 
 const mocks = vi.hoisted(() => ({
   artifact: null as IntentArtifact | null,
+  events: [] as IntentActivityEvent[],
+  previewSeq: 1,
+  openArtifactPreview: vi.fn(),
+  otherArtifacts: [] as IntentArtifact[],
+  previewArtifactId: 'design',
   reload: vi.fn(),
 }));
 
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: null }) }));
 vi.mock('@/contexts/IntentContext', () => ({
   INTENT_OUTPUT_KEY: 'intent',
   useIntent: () => ({
-    detail: { intent: { id: 'i1' }, events: [], artifacts: mocks.artifact ? [mocks.artifact] : [] },
+    detail: {
+      intent: { id: 'i1' },
+      events: mocks.events,
+      artifacts: [...mocks.otherArtifacts, ...(mocks.artifact ? [mocks.artifact] : [])],
+    },
     projectId: 'p1',
     intentId: 'i1',
     stageRows: [],
     agentFocus: null,
-    previewSeq: 1,
-    previewArtifactId: 'design',
+    previewSeq: mocks.previewSeq,
+    previewArtifactId: mocks.previewArtifactId,
     previewItemId: null,
     previewAnchor: null,
     clearPreviewAnchor: vi.fn(),
-    openArtifactPreview: vi.fn(),
+    openArtifactPreview: mocks.openArtifactPreview,
     openItemPreview: vi.fn(),
     reload: mocks.reload,
     outputBuffers: new Map(),
@@ -73,6 +83,52 @@ describe('IntentActivityPanel artifact preview body states', () => {
 
   beforeEach(() => {
     mocks.reload.mockReset();
+    mocks.otherArtifacts = [];
+    mocks.previewArtifactId = 'design';
+    mocks.events = [];
+    mocks.previewSeq = 1;
+    mocks.openArtifactPreview.mockReset();
+  });
+
+  it('opens the document from a timeline write in the existing Preview tab', async () => {
+    mocks.previewSeq = 0;
+    mocks.artifact = {
+      ...artifact,
+      contentKey: 'requirements-key',
+      title: 'requirements.md',
+      content: '# The requirements',
+    };
+    mocks.events = [
+      {
+        eventId: 'write',
+        type: 'v2.artifact.stamped',
+        summary: 'Artifact requirements written under recorded authorization',
+        stageInstanceId: 'si-design',
+        actor: 'agent',
+        timestamp: '2026-12-02T14:14:08Z',
+        detail: { artifactId: 'requirements-key' },
+      },
+    ];
+    const view = render(<IntentActivityPanel onClose={() => {}} />);
+    expect(screen.queryByText('Document')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Under recorded authorization/i)).not.toBeInTheDocument();
+    // The document action is visible without expanding technical Details.
+    await userEvent.click(screen.getByRole('button', { name: 'requirements.md' }));
+    expect(mocks.openArtifactPreview).toHaveBeenCalledWith('requirements-key');
+    // Reflect the provider's previewSeq update; the real panel handles the switch.
+    mocks.previewSeq = 1;
+    view.rerender(<IntentActivityPanel onClose={() => {}} />);
+    expect(screen.getByRole('tab', { name: 'Preview' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('# The requirements')).toBeVisible();
+  });
+
+  it('opens the selected lane when two artifacts share an authored id', () => {
+    mocks.otherArtifacts = [{ ...artifact, contentKey: 'alpha-key', content: '# Alpha' }];
+    mocks.artifact = { ...artifact, contentKey: 'beta-key', content: '# Beta' };
+    mocks.previewArtifactId = 'beta-key';
+    render(<IntentActivityPanel onClose={() => {}} />);
+    expect(screen.getByText('# Beta')).toBeInTheDocument();
+    expect(screen.queryByText('# Alpha')).not.toBeInTheDocument();
   });
 
   it('says the body is loading, then shows it', () => {
@@ -98,5 +154,13 @@ describe('IntentActivityPanel artifact preview body states', () => {
     expect(screen.getByRole('alert')).toHaveTextContent("couldn't be loaded");
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(mocks.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('labels the document type in sentence case, not as an uppercase slug', () => {
+    mocks.artifact = { ...artifact, artifactType: 'intent-statement', content: 'x' };
+    render(<IntentActivityPanel onClose={() => {}} />);
+    const eyebrow = screen.getByText('Intent statement');
+    expect(eyebrow).not.toHaveClass('uppercase');
+    expect(screen.queryByText('intent-statement')).not.toBeInTheDocument();
   });
 });

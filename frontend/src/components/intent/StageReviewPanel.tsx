@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { simpleDiffStringWithCursor } from 'lib0/diff';
+import { useGateAttachments } from '@/hooks/useGateAttachments';
+import { GateAttachments, GateAttachmentHistory } from './GateAttachments';
+import { useCollaborativeReviewFeedback } from '@/hooks/useCollaborativeReviewFeedback';
+import { StagePermissionNotice } from './StagePermissionNotice';
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
+import { useState } from 'react';
+import { artifactReference } from '@/contexts/artifactContent';
 import type {
   GateAnswer,
   IntentDetail,
@@ -9,11 +14,16 @@ import type {
 } from '@/services/intents';
 import { useIntent } from '@/contexts/IntentContext';
 import { useIntentGraph } from '@/hooks/useIntentGraph';
-import { useYjsDocument } from '@/hooks/useYjsDocument';
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
 import { ArtifactViewer } from '@/components/intent/ArtifactViewer';
 import { DerivedItemRow } from '@/components/intent/DerivedItemRow';
-import { scrollAndFlash } from '@/components/intent/workProductsFocus';
+import { useScrollAndFlash } from '@/components/intent/workProductsFocus';
+import {
+  CROSS_UNIT_FINDINGS_NOTE,
+  CrossUnitFindingsReport,
+  crossUnitFindingEntries,
+  orderReviewerRuns,
+} from '@/components/intent/CrossUnitFindings';
 import { DiscussButton } from '@/components/discussion/DiscussButton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -33,15 +43,28 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { EmptyState } from '@/components/ui/empty-state';
 import { cn } from '@/lib/utils';
+import { displayStageName } from '@/lib/displayNames';
+import { useReturnFocus } from '@/components/intent/useReturnFocus';
 import { formatTimelineTimestamp } from '@/lib/timeAgo';
-import { generateColor } from '@/utils/colors';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   Ban,
   ChevronRight,
   FileText,
+  Inbox,
   Layers,
   SearchAlert,
   SearchCheck,
@@ -92,27 +115,10 @@ function groupReviewItemsByType(items: IntentGraphNode[]): [string, IntentGraphN
 }
 
 // Reviewer-run presentation helpers. Pure and exported so ordering and verdict
-// extraction are unit-testable without rendering the (Yjs-bound) panel.
-
-// Most-recent-first, stable. A run whose timestamp is missing or unparseable
-// (Date.parse → NaN) is treated as older than any parseable run and sinks to
-// the bottom; equal times (or two unparseable runs) keep their input order via
-// an index tie-break. Returns a new array; never mutates the input; never
-// throws. (FR1.1, FR1.2, NFR3 / R-01)
-export function orderReviewerRuns(runs: IntentSensorRun[]): IntentSensorRun[] {
-  return runs
-    .map((run, index) => ({ run, index, parsed: Date.parse(run.timestamp) }))
-    .toSorted((a, b) => {
-      const aNaN = Number.isNaN(a.parsed);
-      const bNaN = Number.isNaN(b.parsed);
-      if (aNaN && bNaN) return a.index - b.index;
-      if (aNaN) return 1;
-      if (bNaN) return -1;
-      if (a.parsed !== b.parsed) return b.parsed - a.parsed;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.run);
-}
+// extraction are unit-testable without rendering the (Yjs-bound) panel. The
+// ordering and cross-unit helpers live in CrossUnitFindings, which the stage
+// details and timeline share; they are re-exported here for existing callers.
+export { orderReviewerRuns, reviewerRunCrossUnitFindings } from './CrossUnitFindings';
 
 // The reviewer verdict: the structured detail.verdict when present
 // (stringified), else the run result — matching the existing fallback.
@@ -140,9 +146,7 @@ function ReviewStat({
   );
   const body = (
     <>
-      <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-        {label}
-      </div>
+      <div className="text-2xs font-medium text-muted-foreground">{label}</div>
       <div className="mt-1 text-sm font-semibold">{value}</div>
     </>
   );
@@ -154,77 +158,6 @@ function ReviewStat({
     );
   }
   return <div className={className}>{body}</div>;
-}
-
-function useCollaborativeReviewFeedback({
-  projectId,
-  intentId,
-  humanTaskId,
-  userName,
-  enabled,
-}: {
-  projectId: string;
-  intentId: string;
-  humanTaskId: string;
-  userName: string;
-  enabled: boolean;
-}) {
-  const docId = enabled ? `intent-review-${intentId}-${humanTaskId}` : null;
-  const { doc, synced, awareness, remoteUsers } = useYjsDocument(
-    docId,
-    userName,
-    generateColor(userName || humanTaskId),
-    { intentId, projectId },
-  );
-  const [feedback, setFeedbackState] = useState('');
-
-  useEffect(() => {
-    setFeedbackState('');
-  }, [docId]);
-
-  useEffect(() => {
-    if (!doc || !docId) return;
-    const text = doc.getText('feedback');
-    const update = () => setFeedbackState(text.toString());
-    text.observe(update);
-    update();
-    return () => text.unobserve(update);
-  }, [doc, docId]);
-
-  // Native-textarea fallback for isolated tests. The production editor binds
-  // directly to this Y.Text and does not call this whole-value setter.
-  const setFeedback = useCallback(
-    (value: string, cursorPos?: number) => {
-      if (!doc || !docId) {
-        setFeedbackState(value);
-        return;
-      }
-      const text = doc.getText('feedback');
-      const current = text.toString();
-      if (current === value) return;
-      const diff = simpleDiffStringWithCursor(current, value, cursorPos ?? value.length);
-      doc.transact(() => {
-        if (diff.remove > 0) text.delete(diff.index, diff.remove);
-        if (diff.insert) text.insert(diff.index, diff.insert);
-      });
-    },
-    [doc, docId],
-  );
-
-  const getFeedback = useCallback(
-    () => (doc && docId ? doc.getText('feedback').toString() : feedback),
-    [doc, docId, feedback],
-  );
-
-  return {
-    feedback,
-    feedbackText: doc.getText('feedback'),
-    setFeedback,
-    getFeedback,
-    synced,
-    awareness,
-    remoteUsers,
-  };
 }
 
 export interface StageReviewPanelProps {
@@ -251,8 +184,22 @@ export function StageReviewPanel({
   onAnswer,
   onBack,
 }: StageReviewPanelProps) {
-  const [submitting, setSubmitting] = useState(false);
-  const { stageNameOf, openItemPreview, reload } = useIntent();
+  const { readOnly: spaceReadOnly, role } = useSpacePermissions();
+  const { openItemPreview, reload, gateAccess, attachmentVersion } = useIntent();
+  const [sending, setSubmitting] = useState(false);
+  const supportsAttachments = detail.intent?.gateAttachmentsSupported === true;
+  const upload = useGateAttachments(
+    projectId,
+    intentId,
+    gate.humanTaskId,
+    supportsAttachments && gate.status === 'pending',
+    attachmentVersion,
+  );
+  const submitting = sending || (supportsAttachments && upload.busy);
+  const hasAttachments = supportsAttachments && upload.files.length > 0;
+  const permission = gateAccess(gate);
+  const readOnly = spaceReadOnly || !permission.access?.decide;
+  const cannotEdit = spaceReadOnly || !permission.access?.edit;
   // Gate-time "skip to stage X" (stage-skip.js): the backend computed the
   // valid forward targets (every intermediate is CONDITIONAL); '' = none.
   // Rides the approve answer as { decision: 'approve', skipTo } and is
@@ -281,11 +228,19 @@ export function StageReviewPanel({
     latestReviewerRun !== null &&
     latestReviewerRun.result !== 'PASS' &&
     latestReviewerRun.detail?.verdict !== 'READY';
-  // Open "At a glance" always, and "Reviewer Agent findings" too when the
-  // latest reviewer run flagged issues — surface the decision-relevant evidence.
-  const [openSections, setOpenSections] = useState<string[]>(() =>
-    latestReviewerNeedsAttention ? ['summary', 'reviewer-findings'] : ['summary'],
-  );
+  // Findings the lane's reviewer recorded for other units or a shared contract,
+  // newest first. Advisory: not part of the verdict and not sent to the author,
+  // but work only the human can route, so the section opens by default.
+  const crossUnitRuns = crossUnitFindingEntries(orderedReviewerRuns);
+  // Open "At a glance" always, "Findings for other units" whenever recorded, and
+  // "Reviewer Agent findings" too when the latest reviewer run flagged issues —
+  // surface the decision-relevant evidence.
+  const [openSections, setOpenSections] = useState<string[]>(() => [
+    'summary',
+    ...(latestReviewerNeedsAttention ? ['reviewer-findings'] : []),
+    ...(crossUnitRuns.length > 0 ? ['cross-unit-findings'] : []),
+  ]);
+  const scrollAndFlash = useScrollAndFlash();
   const revealSection = (value: string) => {
     setOpenSections((prev) => (prev.includes(value) ? prev : [...prev, value]));
     scrollAndFlash(`review-section-${value}`);
@@ -302,15 +257,22 @@ export function StageReviewPanel({
     (artifact) => artifact.summaryGist || (artifact.summaryClaims?.length ?? 0) > 0,
   );
   const pending = gate.status === 'pending';
-  const reviewTitle = `Review ${stage?.stageId ?? gate.humanTaskId}`;
-  const { feedback, feedbackText, setFeedback, getFeedback, synced, awareness, remoteUsers } =
-    useCollaborativeReviewFeedback({
-      projectId,
-      intentId,
-      humanTaskId: gate.humanTaskId,
-      userName,
-      enabled: pending,
-    });
+  const {
+    feedback,
+    feedbackText,
+    setFeedback,
+    getFeedback,
+    synced,
+    awareness,
+    remoteUsers,
+    documentReadOnly,
+  } = useCollaborativeReviewFeedback({
+    projectId,
+    intentId,
+    humanTaskId: gate.humanTaskId,
+    userName,
+    enabled: pending,
+  });
   // The gate offers `override-and-approve` only when it carries a blocking
   // finding a human may accept responsibility for, and withholds plain `approve`
   // when a block cannot be overridden at all — so the buttons are driven by the
@@ -318,7 +280,7 @@ export function StageReviewPanel({
   const gateOptions = Array.isArray(gate.options)
     ? gate.options.filter((option): option is string => typeof option === 'string')
     : [];
-  const canOverride = gateOptions.includes('override-and-approve');
+  const canOverride = role === 'owner' && gateOptions.includes('override-and-approve');
   // The build-and-test loop-back: offered only when the engine named the
   // code-generation stage it goes back to. Like request-changes it records as
   // rejected, with the reviewer's feedback, so the re-run is told why.
@@ -339,16 +301,18 @@ export function StageReviewPanel({
   // The autonomy escalation. Offered by the engine only at the one construction
   // gate that always stays human, and only while the intent is still gated — so,
   // like every other button here, it is driven by the option list, never assumed.
-  const canGrantAutonomy = gateOptions.includes('grant-autonomy');
-  const confirmGrantAutonomy = () =>
-    window.confirm(
-      [
-        'Approve this stage and run the remaining construction stages without stopping?',
-        'Later construction stages will be approved automatically while their checks are clean.',
-        'A failure, a plan approval, a blocking finding, or a reviewer that is not ready still stops and asks you.',
-        'This applies for the rest of the intent, rewinds included, until the intent is cancelled.',
-      ].join('\n'),
-    );
+  const canGrantAutonomy = role === 'owner' && gateOptions.includes('grant-autonomy');
+  // Decisions confirmed in the AlertDialog (never a browser confirm); only the
+  // dialog's action submits.
+  const [confirming, setConfirming] = useState<
+    'loop-back' | 'grant-autonomy' | 'override-and-approve' | null
+  >(null);
+  const returnFocusAfterConfirm = useReturnFocus(confirming !== null);
+  // Zero artifacts and zero items: one sentence replaces the zero tiles, and
+  // approving stays possible but is no longer the call to action.
+  const nothingToReview = artifacts.length === 0 && visibleDerivedItems.length === 0;
+  const stageDisplayName = displayStageName(stage?.stageId ?? gate.humanTaskId);
+  const reviewTitle = `Review ${stageDisplayName}`;
   const submit = async (
     decision:
       | 'approve'
@@ -357,16 +321,21 @@ export function StageReviewPanel({
       | 'loop-back'
       | 'grant-autonomy',
   ) => {
+    if (submitting) return;
     const sendsBack = decision === 'request-changes' || decision === 'loop-back';
     setSubmitting(true);
     try {
       const currentFeedback = getFeedback();
       await onAnswer(gate, {
         status: sendsBack ? 'rejected' : 'approved',
+        ...(supportsAttachments && upload.attachmentIds.length
+          ? { attachmentIds: upload.attachmentIds }
+          : {}),
         answer: sendsBack
           ? { decision, feedback: currentFeedback }
           : {
               decision,
+              ...(currentFeedback.trim() ? { feedback: currentFeedback } : {}),
               ...(decision === 'override-and-approve' && overrideReason.trim()
                 ? { reason: overrideReason.trim() }
                 : {}),
@@ -384,40 +353,54 @@ export function StageReviewPanel({
     <Card className="border-agent-waiting/30">
       <CardHeader className="space-y-3">
         <div>
-          <CardTitle className="text-base">
-            Review: {stageNameOf(gate.stageInstanceId ?? gate.humanTaskId)}
-          </CardTitle>
+          <CardTitle className="text-base">Review: {stageDisplayName}</CardTitle>
+          <StagePermissionNotice {...permission} review />
           <p className="mt-1 text-sm text-muted-foreground">
             Review what the agent produced and approve or send it back with feedback.
           </p>
         </div>
-        <div className="grid gap-2 sm:grid-cols-4">
-          <ReviewStat
-            label="Artifacts"
-            value={artifacts.length}
-            onClick={artifacts.length > 0 ? () => revealSection('full-artifacts') : undefined}
+        {nothingToReview ? (
+          <EmptyState
+            size="section"
+            icon={Inbox}
+            title="Nothing to review"
+            description={`No documents or extracted items to review for ${stageDisplayName}.`}
           />
-          <ReviewStat
-            label="Identified items"
-            value={visibleDerivedItems.length}
-            onClick={
-              visibleDerivedItems.length > 0 ? () => revealSection('identified-items') : undefined
-            }
-          />
-          <ReviewStat
-            label="Reviewer verdict"
-            value={latestReviewerVerdict ?? 'None'}
-            tone={latestReviewerNeedsAttention ? 'warn' : 'ok'}
-            onClick={reviewerRuns.length > 0 ? () => revealSection('reviewer-findings') : undefined}
-          />
-          <ReviewStat
-            label="Status"
-            value={
-              pending ? 'Waiting for review' : gate.status === 'approved' ? 'Approved' : gate.status
-            }
-            tone={pending ? 'warn' : 'ok'}
-          />
-        </div>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-4">
+            <ReviewStat
+              label="Artifacts"
+              value={artifacts.length}
+              onClick={artifacts.length > 0 ? () => revealSection('full-artifacts') : undefined}
+            />
+            <ReviewStat
+              label="Identified items"
+              value={visibleDerivedItems.length}
+              onClick={
+                visibleDerivedItems.length > 0 ? () => revealSection('identified-items') : undefined
+              }
+            />
+            <ReviewStat
+              label="Reviewer verdict"
+              value={latestReviewerVerdict ?? 'Not reviewed yet'}
+              tone={latestReviewerNeedsAttention ? 'warn' : 'ok'}
+              onClick={
+                reviewerRuns.length > 0 ? () => revealSection('reviewer-findings') : undefined
+              }
+            />
+            <ReviewStat
+              label="Status"
+              value={
+                pending
+                  ? 'Waiting for review'
+                  : gate.status === 'approved'
+                    ? 'Approved'
+                    : gate.status
+              }
+              tone={pending ? 'warn' : 'ok'}
+            />
+          </div>
+        )}
       </CardHeader>
       <CardContent className="space-y-4">
         <Accordion
@@ -432,7 +415,7 @@ export function StageReviewPanel({
                 <Sparkles className="h-4 w-4 text-agent-running" />
                 <span>At a glance</span>
                 {artifactSummaries.length > 0 && (
-                  <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
+                  <Badge variant="secondary" className="h-5 px-1.5 text-2xs">
                     Agent Summary
                   </Badge>
                 )}
@@ -442,7 +425,10 @@ export function StageReviewPanel({
               {artifactSummaries.length > 0 ? (
                 <div className="grid gap-3 md:grid-cols-2">
                   {artifactSummaries.map((artifact) => (
-                    <div key={artifact.id} className="rounded-md border bg-background p-3">
+                    <div
+                      key={artifactReference(artifact)}
+                      className="rounded-md border bg-background p-3"
+                    >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium">
@@ -495,7 +481,7 @@ export function StageReviewPanel({
                   <Badge
                     variant={latestReviewerNeedsAttention ? 'outline' : 'secondary'}
                     className={cn(
-                      'h-5 px-1.5 text-[10px]',
+                      'h-5 px-1.5 text-2xs',
                       latestReviewerNeedsAttention && 'text-destructive',
                     )}
                   >
@@ -569,6 +555,28 @@ export function StageReviewPanel({
             </AccordionItem>
           )}
 
+          {crossUnitRuns.length > 0 && (
+            <AccordionItem
+              value="cross-unit-findings"
+              id="review-section-cross-unit-findings"
+              className="rounded-lg border border-agent-waiting/30 px-4"
+            >
+              <AccordionTrigger className="py-3 hover:no-underline">
+                <div className="flex items-center gap-2">
+                  <TriangleAlert className="h-4 w-4 text-agent-waiting" />
+                  <span>Findings for other units</span>
+                  <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
+                    Advisory
+                  </Badge>
+                </div>
+              </AccordionTrigger>
+              <AccordionContent className="space-y-3">
+                <p className="text-xs text-muted-foreground">{CROSS_UNIT_FINDINGS_NOTE}</p>
+                <CrossUnitFindingsReport entries={crossUnitRuns} />
+              </AccordionContent>
+            </AccordionItem>
+          )}
+
           {artifacts.length > 0 && (
             <AccordionItem
               value="full-artifacts"
@@ -579,15 +587,12 @@ export function StageReviewPanel({
                 <div className="flex items-center gap-2">
                   <FileText className="h-4 w-4 text-muted-foreground" />
                   <span>Artifacts</span>
-                  <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
-                    {artifacts.length}
-                  </Badge>
                 </div>
               </AccordionTrigger>
               <AccordionContent className="space-y-3">
                 {artifacts.map((artifact) => (
                   <ArtifactViewer
-                    key={artifact.id}
+                    key={artifactReference(artifact)}
                     artifact={artifact}
                     onRetryContent={reload ? () => void reload() : undefined}
                   />
@@ -606,9 +611,6 @@ export function StageReviewPanel({
                 <div className="flex items-center gap-2">
                   <Layers className="h-4 w-4 text-muted-foreground" />
                   <span>Identified items</span>
-                  <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
-                    {visibleDerivedItems.length}
-                  </Badge>
                 </div>
               </AccordionTrigger>
               <AccordionContent className="space-y-3">
@@ -645,119 +647,6 @@ export function StageReviewPanel({
               entityTitle={reviewTitle}
             />
           </div>
-          {pending ? (
-            <div className="space-y-3">
-              <Label htmlFor="review-feedback">Feedback for the agent</Label>
-              <CollaborativeTextarea
-                id="review-feedback"
-                yText={feedbackText}
-                awareness={awareness}
-                value={feedback}
-                onChange={setFeedback}
-                rows={4}
-                placeholder="What should the agent change before this stage can continue?"
-                className="flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={submitting || !synced}
-              />
-              {remoteUsers.size > 0 && (
-                <div className="flex items-center gap-1">
-                  {Array.from(remoteUsers.values()).map((u, i) => (
-                    <div
-                      key={i}
-                      className="flex h-5 w-5 items-center justify-center rounded-full text-[10px] text-white"
-                      style={{ backgroundColor: u.color }}
-                    >
-                      {u.name?.charAt(0)}
-                    </div>
-                  ))}
-                  <span className="text-xs text-primary">collaborating</span>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="rounded-lg border bg-background p-3 text-sm text-muted-foreground">
-              Answered by {gate.answeredByName || gate.answeredBy || 'someone'}
-              {gate.answeredAt ? ` at ${new Date(gate.answeredAt).toLocaleString()}` : ''}.
-            </div>
-          )}
-          {pending && skipTargets.length > 0 && (
-            <div>
-              <Label htmlFor="skip-to-select" className="sr-only">
-                After approval
-              </Label>
-              <Select
-                value={skipTo || 'next'}
-                onValueChange={(v) => setSkipTo(v === 'next' ? '' : v)}
-                disabled={submitting}
-              >
-                <SelectTrigger id="skip-to-select" className="h-9 w-full text-sm">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {/* Name the COMPUTED next stage verbatim (upstream
-                      2.2.6) — "Complete workflow" when this is the last
-                      stage; the generic label only on legacy gates that
-                      never carried the field. */}
-                  <SelectItem value="next">
-                    {gate.nextStageId !== undefined
-                      ? gate.nextStageId
-                        ? `Continue to ${gate.nextStageId}`
-                        : 'Complete workflow'
-                      : 'Continue to the next stage'}
-                  </SelectItem>
-                  {skipTargets.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      Skip ahead to {t}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          )}
-          {pending && learningsRitual && (
-            <div className="space-y-2">
-              <Label htmlFor="review-learnings">Anything to add for next time? (optional)</Label>
-              <textarea
-                id="review-learnings"
-                value={learnings}
-                onChange={(e) => setLearnings(e.target.value)}
-                maxLength={LEARNINGS_MAX_LENGTH}
-                rows={2}
-                placeholder="A convention, constraint or gotcha that should steer future work in this project."
-                className="flex min-h-[44px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={submitting}
-              />
-              <p className="flex justify-between gap-2 text-xs text-muted-foreground">
-                <span>
-                  Recorded as a project guardrail when you approve. Leaving it empty records that
-                  there was nothing to add.
-                </span>
-                <span aria-live="polite" data-testid="review-learnings-count">
-                  {learnings.length}/{LEARNINGS_MAX_LENGTH}
-                </span>
-              </p>
-            </div>
-          )}
-          {pending && canOverride && (
-            <div className="space-y-2">
-              <Label htmlFor="override-reason">
-                Why are you accepting the blocking finding(s)? (required to override)
-              </Label>
-              <textarea
-                id="override-reason"
-                value={overrideReason}
-                onChange={(e) => setOverrideReason(e.target.value)}
-                maxLength={OVERRIDE_REASON_MAX_LENGTH}
-                rows={2}
-                placeholder="Recorded with your name on the approval, e.g. 'The claim is sourced in the linked ADR.'"
-                className="flex min-h-[44px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                disabled={submitting}
-              />
-              <p className="text-right text-xs text-muted-foreground" aria-live="polite">
-                {overrideReason.length}/{OVERRIDE_REASON_MAX_LENGTH}
-              </p>
-            </div>
-          )}
           {gateFindings.length > 0 && (
             <div className="space-y-2 rounded-md border border-agent-waiting/40 bg-agent-waiting/5 px-3 py-2">
               <p className="text-xs font-medium">Findings for your decision</p>
@@ -785,6 +674,129 @@ export function StageReviewPanel({
               </ul>
             </div>
           )}
+          {pending ? (
+            <div className="space-y-3">
+              <Label htmlFor="review-feedback">Feedback for approval or changes</Label>
+              <CollaborativeTextarea
+                id="review-feedback"
+                yText={feedbackText}
+                awareness={awareness}
+                value={feedback}
+                onChange={setFeedback}
+                rows={4}
+                placeholder="Guidance for the next stages, or changes needed before approval"
+                className="flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={documentReadOnly || cannotEdit || submitting || !synced}
+              />
+              {supportsAttachments && (
+                <GateAttachments upload={upload} disabled={readOnly || sending} />
+              )}
+              {remoteUsers.size > 0 && (
+                <div className="flex items-center gap-1">
+                  {Array.from(remoteUsers.values()).map((u, i) => (
+                    <div
+                      key={i}
+                      className="flex h-5 w-5 items-center justify-center rounded-full text-2xs text-white"
+                      style={{ backgroundColor: u.color }}
+                    >
+                      {u.name?.charAt(0)}
+                    </div>
+                  ))}
+                  <span className="text-xs text-primary">collaborating</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="rounded-lg border bg-background p-3 text-sm text-muted-foreground">
+              Answered by {gate.answeredByName || gate.answeredBy || 'someone'}
+              {gate.answeredAt ? ` at ${new Date(gate.answeredAt).toLocaleString()}` : ''}.
+            </div>
+          )}
+          {!pending && (
+            <GateAttachmentHistory
+              files={gate.attachments}
+              projectId={projectId}
+              intentId={intentId}
+            />
+          )}
+          {pending && learningsRitual && (
+            <div className="space-y-2">
+              <Label htmlFor="review-learnings">Anything to add for next time? (optional)</Label>
+              <textarea
+                id="review-learnings"
+                value={learnings}
+                onChange={(e) => setLearnings(e.target.value)}
+                maxLength={LEARNINGS_MAX_LENGTH}
+                rows={2}
+                placeholder="A convention, constraint or gotcha that should steer future work in this project."
+                className="flex min-h-[44px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={readOnly || submitting}
+              />
+              <p className="flex justify-between gap-2 text-xs text-muted-foreground">
+                <span>
+                  Recorded as a project guardrail when you approve. Leaving it empty records that
+                  there was nothing to add.
+                </span>
+                <span aria-live="polite" data-testid="review-learnings-count">
+                  {learnings.length}/{LEARNINGS_MAX_LENGTH}
+                </span>
+              </p>
+            </div>
+          )}
+          {pending && canOverride && (
+            <div className="space-y-2">
+              <Label htmlFor="override-reason">
+                Why are you accepting the blocking finding(s)? (required to override)
+              </Label>
+              <textarea
+                id="override-reason"
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                maxLength={OVERRIDE_REASON_MAX_LENGTH}
+                rows={2}
+                placeholder="Recorded with your name on the approval, e.g. 'The claim is sourced in the linked ADR.'"
+                className="flex min-h-[44px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={spaceReadOnly || submitting}
+              />
+              <p className="text-right text-xs text-muted-foreground" aria-live="polite">
+                {overrideReason.length}/{OVERRIDE_REASON_MAX_LENGTH}
+              </p>
+            </div>
+          )}
+          {pending && skipTargets.length > 0 && (
+            <div>
+              <Label htmlFor="skip-to-select" className="sr-only">
+                After approval
+              </Label>
+              <Select
+                value={skipTo || 'next'}
+                onValueChange={(v) => setSkipTo(v === 'next' ? '' : v)}
+                disabled={readOnly || submitting}
+              >
+                <SelectTrigger id="skip-to-select" className="h-9 w-full text-sm">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {/* Name the COMPUTED next stage verbatim (upstream
+                      2.2.6) — "Complete workflow" when this is the last
+                      stage; the generic label only on legacy gates that
+                      never carried the field. */}
+                  <SelectItem value="next">
+                    {gate.nextStageId !== undefined
+                      ? gate.nextStageId
+                        ? `Continue to ${gate.nextStageId}`
+                        : 'Complete workflow'
+                      : 'Continue to the next stage'}
+                  </SelectItem>
+                  {skipTargets.map((t) => (
+                    <SelectItem key={t} value={t}>
+                      Skip ahead to {t}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <Button variant="outline" className="mr-auto" onClick={onBack}>
               Back to intent
@@ -793,7 +805,9 @@ export function StageReviewPanel({
               <>
                 <Button
                   variant="outline"
-                  disabled={submitting || !synced || !feedback.trim()}
+                  disabled={
+                    readOnly || submitting || !synced || (!feedback.trim() && !hasAttachments)
+                  }
                   onClick={() => submit('request-changes')}
                 >
                   Request changes
@@ -801,17 +815,8 @@ export function StageReviewPanel({
                 {loopBackTarget && (
                   <Button
                     variant="outline"
-                    disabled={submitting || !synced}
-                    onClick={() => {
-                      if (
-                        !window.confirm(
-                          `Send this work back to ${loopBackTarget}? ${loopBackTarget} and this stage re-run from scratch with your feedback, and their earlier plan approvals and reviews will be invalidated.`,
-                        )
-                      ) {
-                        return;
-                      }
-                      void submit('loop-back');
-                    }}
+                    disabled={readOnly || submitting || !synced}
+                    onClick={() => setConfirming('loop-back')}
                   >
                     Send back to {loopBackTarget}
                   </Button>
@@ -819,11 +824,8 @@ export function StageReviewPanel({
                 {canGrantAutonomy && (
                   <Button
                     variant="outline"
-                    disabled={submitting || !synced}
-                    onClick={() => {
-                      if (!confirmGrantAutonomy()) return;
-                      void submit('grant-autonomy');
-                    }}
+                    disabled={spaceReadOnly || submitting || !synced}
+                    onClick={() => setConfirming('grant-autonomy')}
                   >
                     Approve and continue autonomously
                   </Button>
@@ -831,32 +833,24 @@ export function StageReviewPanel({
                 {canOverride && (
                   <Button
                     variant="outline"
-                    disabled={submitting || !overrideReason.trim()}
-                    onClick={() => {
-                      // An override records the human's name against the blocking
-                      // findings it waives. Naming the count in the confirmation is
-                      // the difference between "I clicked the other button" and a
-                      // decision the audit trail can stand on.
-                      if (
-                        !window.confirm(
-                          `Accept ${blockingFindingCount} blocking finding(s) and approve? Your name and the finding codes are recorded with this approval.`,
-                        )
-                      ) {
-                        return;
-                      }
-                      void submit('override-and-approve');
-                    }}
+                    disabled={spaceReadOnly || submitting || !overrideReason.trim()}
+                    onClick={() => setConfirming('override-and-approve')}
                   >
                     Accept {blockingFindingCount} blocking finding(s) &amp; approve
                   </Button>
                 )}
                 {canApprove && (
-                  <Button disabled={submitting} onClick={() => submit('approve')}>
+                  <Button
+                    variant={nothingToReview ? 'outline' : 'default'}
+                    disabled={readOnly || submitting}
+                    loading={submitting}
+                    onClick={() => submit('approve')}
+                  >
                     {skipTo
-                      ? `Approve & skip to ${skipTo}`
+                      ? `Approve — skip to ${displayStageName(skipTo)}`
                       : gate.nextStageId !== undefined
                         ? gate.nextStageId
-                          ? `Approve — continue to ${gate.nextStageId}`
+                          ? `Approve — continue to ${displayStageName(gate.nextStageId)}`
                           : 'Approve — complete workflow'
                         : 'Approve stage'}
                   </Button>
@@ -865,7 +859,7 @@ export function StageReviewPanel({
             )}
           </div>
           {pending && loopBackTarget && (
-            <p className="text-xs text-amber-600 dark:text-amber-500">
+            <p className="text-xs text-warning-fg">
               The agent recommends revising the generated code
               {loopBackReason ? `: ${loopBackReason}` : ''}. Sending this back re-runs{' '}
               {loopBackTarget} and this stage from scratch, with your feedback, and their earlier
@@ -873,13 +867,13 @@ export function StageReviewPanel({
             </p>
           )}
           {pending && loopBackWithheld && (
-            <p className="text-xs text-amber-600 dark:text-amber-500">
+            <p className="text-xs text-warning-fg">
               The agent recommends revising the generated code
               {loopBackReason ? `: ${loopBackReason}` : ''}.{loopBackNote ? ` ${loopBackNote}` : ''}
             </p>
           )}
           {pending && skipTo && (
-            <p className="text-xs text-amber-600 dark:text-amber-500">
+            <p className="text-xs text-warning-fg">
               Every CONDITIONAL stage between this one and {skipTo} will be marked skipped;
               downstream stages treat their outputs as absent by design. {skipTo} itself runs in
               full. You can re-add a skipped stage later by rewinding to it.
@@ -887,6 +881,89 @@ export function StageReviewPanel({
           )}
         </section>
       </CardContent>
+      <AlertDialog
+        open={confirming !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirming(null);
+        }}
+      >
+        <AlertDialogContent onCloseAutoFocus={returnFocusAfterConfirm}>
+          {confirming === 'loop-back' && loopBackTarget && (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Send this work back to {loopBackTarget}?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {loopBackTarget} and this stage re-run from scratch with your feedback. Their
+                  earlier plan approvals and reviews will be invalidated.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  variant="destructive"
+                  onClick={() => {
+                    setConfirming(null);
+                    void submit('loop-back');
+                  }}
+                >
+                  Send back and re-run
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </>
+          )}
+          {confirming === 'grant-autonomy' && (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  Approve this stage and run the remaining construction stages without stopping?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Later construction stages will be approved automatically while their checks are
+                  clean. A failure, a plan approval, a blocking finding, or a reviewer that is not
+                  ready still stops and asks you. This applies for the rest of the intent, rewinds
+                  included, until the intent is cancelled.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => {
+                    setConfirming(null);
+                    void submit('grant-autonomy');
+                  }}
+                >
+                  Approve and run autonomously
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </>
+          )}
+          {confirming === 'override-and-approve' && (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  Accept {blockingFindingCount} blocking{' '}
+                  {blockingFindingCount === 1 ? 'finding' : 'findings'} and approve?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Your name and the finding codes are recorded with this approval, together with the
+                  reason you gave.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => {
+                    setConfirming(null);
+                    void submit('override-and-approve');
+                  }}
+                >
+                  Accept findings and approve
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </>
+          )}
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }

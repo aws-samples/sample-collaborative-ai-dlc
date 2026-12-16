@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { BatchGetCommand, DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import {
   __test,
   assembleWorkflow,
@@ -72,21 +72,30 @@ const agentBlocks = [
   },
 ];
 
+// Serve BatchGetItem from fixture blocks. Like DynamoDB, each returned row
+// carries its own key and an absent row is simply left out.
+const serveBlocks = (blocks) =>
+  ddbMock.on(BatchGetCommand).callsFake((input) => ({
+    Responses: {
+      [TABLE]: input.RequestItems[TABLE].Keys.flatMap((key) => {
+        const block = blocks.find(
+          (candidate) =>
+            key.pk === `${candidate.GSI1PK.replace('TENANT#', 'BLOCK#')}#${candidate.blockId}` &&
+            key.sk === `V#${candidate.version}`,
+        );
+        return block ? [{ ...block, ...key }] : [];
+      }),
+    },
+  }));
+
+const requestedBlockKeys = () =>
+  ddbMock
+    .commandCalls(BatchGetCommand)
+    .flatMap((call) => call.args[0].input.RequestItems[TABLE].Keys);
+
 beforeEach(() => {
   ddbMock.reset();
-  ddbMock.on(GetCommand).callsFake((input) => ({
-    Item:
-      stageBlocks.find(
-        (stage) =>
-          input.Key.pk === `BLOCK#SYSTEM#STAGE#${stage.blockId}` &&
-          input.Key.sk === `V#${stage.version}`,
-      ) ??
-      agentBlocks.find(
-        (agent) =>
-          input.Key.pk === `BLOCK#SYSTEM#AGENT#${agent.blockId}` &&
-          input.Key.sk === `V#${agent.version}`,
-      ),
-  }));
+  serveBlocks([...stageBlocks, ...agentBlocks]);
   ddbMock.on(QueryCommand).callsFake((input) => {
     const values = input.ExpressionAttributeValues || {};
     if (input.IndexName === 'GSI1') {
@@ -118,7 +127,7 @@ describe('loadExecutionPlan', () => {
     await expect(
       __test.loadPlacedStages(ddbMock, TABLE, [{ stageId: 'legacy-stage' }]),
     ).resolves.toEqual([legacyStage]);
-    expect(ddbMock.commandCalls(GetCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(0);
   });
 
   it('preserves missing ownership metadata when assembling a legacy workflow snapshot', () => {
@@ -185,10 +194,7 @@ describe('loadExecutionPlan', () => {
       },
     });
     expect(result.valid).toBe(true);
-    expect(ddbMock.commandCalls(GetCommand).map((call) => call.args[0].input.Key)).toContainEqual({
-      pk: 'BLOCK#SYSTEM#AGENT#agent-x',
-      sk: 'V#4',
-    });
+    expect(requestedBlockKeys()).toContainEqual({ pk: 'BLOCK#SYSTEM#AGENT#agent-x', sk: 'V#4' });
   });
 
   it('loads the immutable stage version pinned by the workflow snapshot', async () => {
@@ -200,7 +206,7 @@ describe('loadExecutionPlan', () => {
       scope: 'feature',
     });
     expect(result.valid).toBe(true);
-    const gets = ddbMock.commandCalls(GetCommand).map((call) => call.args[0].input.Key);
+    const gets = requestedBlockKeys();
     expect(gets).toContainEqual({
       pk: 'BLOCK#SYSTEM#STAGE#stage-a',
       sk: 'V#1',
@@ -308,13 +314,7 @@ describe('loadExecutionPlan', () => {
       { pk: 'WF#default#aidlc-v2', sk: 'V#1#SCOPEREF#feature', scopeId: 'feature' },
     ];
     ddbMock.reset();
-    ddbMock.on(GetCommand).callsFake((input) => ({
-      Item: stageBlocks.find(
-        (stage) =>
-          input.Key.pk === `BLOCK#SYSTEM#STAGE#${stage.blockId}` &&
-          input.Key.sk === `V#${stage.version}`,
-      ),
-    }));
+    serveBlocks(stageBlocks);
     ddbMock.on(QueryCommand).callsFake((input) => {
       const values = input.ExpressionAttributeValues || {};
       if (input.IndexName === 'GSI1') {
@@ -343,13 +343,7 @@ describe('loadExecutionPlan', () => {
     // 1MB pages: a dropped second page loses PLACEMENT#stage-b (stage silently
     // skipped) or its STAGE block (plan fails unresolved_stage).
     ddbMock.reset();
-    ddbMock.on(GetCommand).callsFake((input) => ({
-      Item: stageBlocks.find(
-        (stage) =>
-          input.Key.pk === `BLOCK#SYSTEM#STAGE#${stage.blockId}` &&
-          input.Key.sk === `V#${stage.version}`,
-      ),
-    }));
+    serveBlocks(stageBlocks);
     ddbMock.on(QueryCommand).callsFake((input) => {
       const values = input.ExpressionAttributeValues || {};
       if (input.IndexName === 'GSI1') {
@@ -395,5 +389,107 @@ describe('loadExecutionPlan — unpinned catalog reads', () => {
         String(call.args[0].input.ExpressionAttributeValues?.[':pk'] ?? '').endsWith('#SCOPE'),
       );
     expect(scopeQueries).toEqual([]);
+  });
+});
+
+describe('pinned block reads', () => {
+  const artifact = (index) => ({
+    GSI1PK: 'TENANT#SYSTEM#ARTIFACT',
+    blockId: `artifact-${index}`,
+    tenantId: 'SYSTEM',
+    version: 1,
+  });
+  const pinsFor = (blocks) =>
+    Object.fromEntries(blocks.map((block) => [block.blockId, { tenantId: 'SYSTEM', version: 1 }]));
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads many pinned blocks in a few batches and keeps the pin order', async () => {
+    const blocks = Array.from({ length: 250 }, (_, index) => artifact(index));
+    serveBlocks(blocks);
+
+    const loaded = await __test.loadPinnedBlocks(ddbMock, TABLE, 'ARTIFACT', pinsFor(blocks));
+
+    expect(loaded.map((block) => block.blockId)).toEqual(blocks.map((block) => block.blockId));
+    const batches = ddbMock
+      .commandCalls(BatchGetCommand)
+      .map((call) => call.args[0].input.RequestItems[TABLE].Keys.length);
+    expect(batches.toSorted((a, b) => a - b)).toEqual([50, 100, 100]);
+  });
+
+  it('sends no request when nothing is pinned', async () => {
+    await expect(__test.loadPinnedBlocks(ddbMock, TABLE, 'RULE', {})).resolves.toEqual([]);
+    expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(0);
+  });
+
+  it('retries the keys DynamoDB left unprocessed', async () => {
+    vi.useFakeTimers();
+    const blocks = [artifact(1), artifact(2), artifact(3)];
+    const row = (key) => ({
+      ...blocks.find((block) => key.pk.endsWith(`#${block.blockId}`)),
+      ...key,
+    });
+    ddbMock.on(BatchGetCommand).callsFake((input) => {
+      const [first, ...rest] = input.RequestItems[TABLE].Keys;
+      return {
+        Responses: { [TABLE]: [row(first)] },
+        ...(rest.length ? { UnprocessedKeys: { [TABLE]: { Keys: rest } } } : {}),
+      };
+    });
+
+    const loading = __test.loadPinnedBlocks(ddbMock, TABLE, 'ARTIFACT', pinsFor(blocks));
+    await vi.runAllTimersAsync();
+
+    expect((await loading).map((block) => block.blockId)).toEqual([
+      'artifact-1',
+      'artifact-2',
+      'artifact-3',
+    ]);
+    expect(ddbMock.commandCalls(BatchGetCommand)).toHaveLength(3);
+  });
+
+  it('fails the read instead of reporting a block missing when keys stay unprocessed', async () => {
+    vi.useFakeTimers();
+    ddbMock.on(BatchGetCommand).callsFake((input) => ({
+      Responses: { [TABLE]: [] },
+      UnprocessedKeys: { [TABLE]: { Keys: input.RequestItems[TABLE].Keys } },
+    }));
+
+    const loading = __test.loadPinnedBlocks(ddbMock, TABLE, 'ARTIFACT', pinsFor([artifact(1)]));
+    const outcome = expect(loading).rejects.toThrow('Block reads were not completed');
+    await vi.runAllTimersAsync();
+
+    await outcome;
+  });
+
+  it('names the pinned versions that no longer exist', async () => {
+    serveBlocks([artifact(1)]);
+
+    await expect(
+      __test.loadPinnedBlocks(ddbMock, TABLE, 'ARTIFACT', pinsFor([artifact(1), artifact(2)])),
+    ).rejects.toThrow('Pinned ARTIFACT block versions are unavailable: artifact-2');
+  });
+
+  it('asks once for a stage block that two placements share', async () => {
+    const placement = { stageId: 'stage-a', stageTenant: 'SYSTEM', pinnedVersion: 1 };
+
+    const stages = await __test.loadPlacedStages(ddbMock, TABLE, [placement, { ...placement }]);
+
+    expect(stages.map((stage) => stage.blockId)).toEqual(['stage-a', 'stage-a']);
+    expect(requestedBlockKeys()).toEqual([{ pk: 'BLOCK#SYSTEM#STAGE#stage-a', sk: 'V#1' }]);
+  });
+
+  it('reads the latest row of an owned stage the workflow did not pin', async () => {
+    ddbMock.on(BatchGetCommand).callsFake((input) => ({
+      Responses: {
+        [TABLE]: input.RequestItems[TABLE].Keys.map((key) => ({ ...key, blockId: 'stage-a' })),
+      },
+    }));
+
+    await __test.loadPlacedStages(ddbMock, TABLE, [{ stageId: 'stage-a', stageTenant: 'default' }]);
+
+    expect(requestedBlockKeys()).toEqual([{ pk: 'BLOCK#default#STAGE#stage-a', sk: 'V#latest' }]);
   });
 });

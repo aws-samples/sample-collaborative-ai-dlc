@@ -7,6 +7,8 @@ import { saveCollaborativeProjection } from '../lib/collaborativeSave';
 import { generateColor } from '../utils/colors';
 import { seedYjsDocumentIfEmpty } from '../lib/yjsSeed';
 import { intentsService, type Intent } from '../services/intents';
+import type { AgentCli, CliModels } from '../services/projects';
+import { AGENT_CLIS } from '../lib/agentCli';
 import {
   AIDLC_SETTING_KEYS,
   normalizeAidlcSettings,
@@ -22,6 +24,7 @@ import {
 //     scope: string                — scope name or composed-grid label
 //     composedGrid: JSON string    — {stageId: EXECUTE|SKIP} or absent
 //     skipStageIds: JSON string    — string[] or absent
+//     cliModel.<cli>: string       — native drafts only: the model of that CLI
 //   Y.Map  'aidlcSettings'         — LWW per SETTING KEY: settingKey -> scalar
 //     override. An absent entry follows the pinned scope's own default. Per-key
 //     rather than one atomic blob so two members changing DIFFERENT settings
@@ -42,15 +45,34 @@ export interface IntentDraftState {
   // `scope` — not a server answer republished into the document, so there is
   // nothing here to order against a response in flight.
   aidlcSettings: Record<string, AidlcSettingValue> | null;
+  // Conversation language tag for agent prose (#784). LWW in `config` like
+  // `scope`. '' in the document means explicitly cleared (the save sends null);
+  // an ABSENT key means the draft never had one and the save omits the field.
+  conversationLanguage: string | null;
+  // The model per CLI of a NATIVE draft, LWW per CLI in `config`. Like the
+  // language: '' in the document means explicitly removed (the save sends
+  // null for that CLI), and an absent key means the draft never had one. Always
+  // empty for a platform draft, whose document never gets these keys.
+  cliModels: CliModels;
 }
 
 const AIDLC_SETTINGS_MAP = 'aidlcSettings';
+const cliModelKey = (cli: AgentCli) => `cliModel.${cli}`;
 
 const readAidlcSettings = (doc: Y.Doc): Record<string, AidlcSettingValue> | null => {
   const entries = [...doc.getMap<AidlcSettingValue>(AIDLC_SETTINGS_MAP).entries()].filter(
     ([, value]) => value !== undefined && value !== null,
   );
   return entries.length ? Object.fromEntries(entries) : null;
+};
+
+const readCliModels = (config: Y.Map<unknown>): CliModels => {
+  const models: CliModels = {};
+  for (const cli of AGENT_CLIS) {
+    const model = config.get(cliModelKey(cli));
+    if (typeof model === 'string' && model) models[cli] = model;
+  }
+  return models;
 };
 
 const parseJson = <T>(raw: unknown): T | null => {
@@ -67,11 +89,17 @@ const readConfig = (
 ): Omit<IntentDraftState, 'title' | 'prompt' | 'aidlcSettings'> => {
   const scope = config.get('scope');
   const policyScope = config.get('policyScope');
+  const conversationLanguage = config.get('conversationLanguage');
   return {
     scope: typeof scope === 'string' && scope ? scope : null,
     composedGrid: parseJson<Record<string, 'EXECUTE' | 'SKIP'>>(config.get('composedGrid')),
     policyScope: typeof policyScope === 'string' && policyScope ? policyScope : null,
     skipStageIds: parseJson<string[]>(config.get('skipStageIds')),
+    conversationLanguage:
+      typeof conversationLanguage === 'string' && conversationLanguage
+        ? conversationLanguage
+        : null,
+    cliModels: readCliModels(config),
   };
 };
 
@@ -103,8 +131,36 @@ export function useCollaborativeIntentDraft(
     policyScope: null,
     skipStageIds: null,
     aidlcSettings: null,
+    conversationLanguage: null,
+    cliModels: {},
   });
   const seededRef = useRef(false);
+  // The documents of NATIVE drafts. A native intent has no stage plan, so its
+  // save carries none of the plan inputs: the API refuses each of them by name
+  // on a native draft, even as null. Recorded when the document is seeded from
+  // the intent, which is also what first allows a save. Keyed by the document
+  // for the reason `hadSettingsRef` below is.
+  const nativeDocsRef = useRef(new WeakSet<Y.Doc>());
+  const businessDocsRef = useRef(new WeakSet<Y.Doc>());
+  // A conversation language the server refused to store (#784): the API saves
+  // the rest of the draft and names the tag it dropped. Kept until a member
+  // picks the language again, so nobody starts the run on a language the page
+  // no longer shows.
+  const [conversationLanguageRejection, setRejectionState] = useState<{
+    tag: string;
+    reason: string;
+  } | null>(null);
+  // Written together with the state, not on render: Start reads it right after
+  // `flushDraft` resolves, before React has rendered the save's state update.
+  const languageRejectionRef = useRef<{ tag: string; reason: string } | null>(null);
+  const setConversationLanguageRejection = useCallback(
+    (rejection: { tag: string; reason: string } | null) => {
+      languageRejectionRef.current = rejection;
+      setRejectionState(rejection);
+    },
+    [],
+  );
+  useEffect(() => setConversationLanguageRejection(null), [doc, setConversationLanguageRejection]);
   // Sticky, PER DOCUMENT: has this draft ever had a per-intent setting? A
   // release that authors none never puts a key in the map, so this stays false
   // and the save body omits `aidlcSettings` entirely — which is the request
@@ -154,12 +210,40 @@ export function useCollaborativeIntentDraft(
   // empty, so peers' live edits are never overwritten by a stale row.
   const initFromIntent = useCallback(
     (intent: Intent) => {
-      if (!doc || !synced || seededRef.current) return;
+      if (!doc || !synced) return;
+      const existingConfig = doc.getMap('config');
+      if (
+        !intent.configurationPending &&
+        (businessDocsRef.current.has(doc) || existingConfig.get('configurationPending') === true)
+      ) {
+        // Initial configuration does not replace the shared title or prompt.
+        // The marker survives a remount or a lost configuration response.
+        doc.transact(() => {
+          if (intent.scope && !existingConfig.has('scope'))
+            existingConfig.set('scope', intent.scope);
+          if (intent.conversationLanguage?.tag && !existingConfig.has('conversationLanguage'))
+            existingConfig.set('conversationLanguage', intent.conversationLanguage.tag);
+          if (intent.engine === 'native') {
+            nativeDocsRef.current.add(doc);
+            for (const cli of AGENT_CLIS) {
+              if (intent.cliModels?.[cli] && !existingConfig.has(cliModelKey(cli)))
+                existingConfig.set(cliModelKey(cli), intent.cliModels[cli]);
+            }
+          }
+          existingConfig.delete('configurationPending');
+        });
+        businessDocsRef.current.delete(doc);
+      }
+      if (seededRef.current) return;
+      if (intent.configurationPending) businessDocsRef.current.add(doc);
       seededRef.current = true;
+      const native = intent.engine === 'native';
+      if (native) nativeDocsRef.current.add(doc);
       seedYjsDocumentIfEmpty(doc, (seed) => {
         if (intent.title) seed.getText('title').insert(0, intent.title);
         if (intent.prompt) seed.getText('prompt').insert(0, intent.prompt);
         const config = seed.getMap('config');
+        if (intent.configurationPending) config.set('configurationPending', true);
         if (intent.scope) config.set('scope', intent.scope);
         if (intent.composedGrid) {
           config.set('composedGrid', JSON.stringify(intent.composedGrid));
@@ -167,6 +251,19 @@ export function useCollaborativeIntentDraft(
         }
         if (intent.skipStageIds?.length) {
           config.set('skipStageIds', JSON.stringify(intent.skipStageIds));
+        }
+        // Seeded like `scope`: the tag the intent snapshotted. Absent when the
+        // intent has none, so the save keeps omitting the field.
+        if (intent.conversationLanguage?.tag) {
+          config.set('conversationLanguage', intent.conversationLanguage.tag);
+        }
+        // Seeded the same way, for a native draft only: the models the intent
+        // snapshotted. A platform draft keeps the document it always had.
+        if (native) {
+          for (const cli of AGENT_CLIS) {
+            const model = intent.cliModels?.[cli];
+            if (model) config.set(cliModelKey(cli), model);
+          }
         }
         // Seeded INSIDE the empty-document seed, exactly like `scope`. Hydrating
         // out of band would make a mount a local edit: the observer would bump
@@ -364,6 +461,40 @@ export function useCollaborativeIntentDraft(
     [doc],
   );
 
+  // Choose the output language for this intent (#784), or clear it with null.
+  // Callers only write a VALIDATED tag (or null): a half-typed tag in the
+  // shared document would make every member's autosave 400 until it is fixed.
+  // '' marks an explicit clear so the save sends `conversationLanguage: null`
+  // instead of omitting the field.
+  const setConversationLanguage = useCallback(
+    (tag: string | null) => {
+      if (!doc) return;
+      setConversationLanguageRejection(null);
+      const config = doc.getMap('config');
+      const next = tag ?? '';
+      if (config.get('conversationLanguage') === next) return;
+      if (!tag && !config.has('conversationLanguage')) return;
+      config.set('conversationLanguage', next);
+    },
+    [doc, setConversationLanguageRejection],
+  );
+
+  // Choose the model a native draft runs a CLI with, or the CLI's default with
+  // null. '' marks an explicit removal so the save sends null for that CLI
+  // instead of leaving it out, exactly like the language above.
+  const setCliModel = useCallback(
+    (cli: AgentCli, model: string | null) => {
+      if (!doc) return;
+      const config = doc.getMap('config');
+      const key = cliModelKey(cli);
+      const next = model ?? '';
+      if (config.get(key) === next) return;
+      if (!model && !config.has(key)) return;
+      config.set(key, next);
+    },
+    [doc],
+  );
+
   const setSkipStageIds = useCallback(
     (ids: string[] | null) => {
       if (!doc) return;
@@ -380,9 +511,33 @@ export function useCollaborativeIntentDraft(
     if (!doc || !synced || !intentId || !seededRef.current) return null;
     const config = doc.getMap('config');
     const cfg = readConfig(config);
+    const title = doc.getText('title').toString().trim() || null;
+    const prompt = doc.getText('prompt').toString().trim() || null;
+    if (businessDocsRef.current.has(doc)) return { title, prompt };
+    // OMITTED while the key has never existed, so older drafts keep sending
+    // the body they always sent; '' (explicit clear) is sent as null.
+    const conversationLanguage = config.has('conversationLanguage')
+      ? { conversationLanguage: cfg.conversationLanguage }
+      : {};
+    if (nativeDocsRef.current.has(doc)) {
+      // Only the CLIs whose model this draft has ever held, so a draft nobody
+      // gave a model sends no `cliModels` at all.
+      const cliModels = Object.fromEntries(
+        AGENT_CLIS.filter((cli) => config.has(cliModelKey(cli))).map((cli) => [
+          cli,
+          cfg.cliModels[cli] ?? null,
+        ]),
+      );
+      return {
+        title,
+        prompt,
+        ...(Object.keys(cliModels).length ? { cliModels } : {}),
+        ...conversationLanguage,
+      };
+    }
     return {
-      title: doc.getText('title').toString().trim() || null,
-      prompt: doc.getText('prompt').toString().trim() || null,
+      title,
+      prompt,
       ...(cfg.scope ? { scope: cfg.scope } : {}),
       composedGrid: cfg.composedGrid,
       // Only ever sent WITH a grid, and only when the selection actually has
@@ -398,6 +553,7 @@ export function useCollaborativeIntentDraft(
       // setting, so an unpinned, 2.3.3, 2.8.2 or 2.9.0 draft keeps sending
       // exactly the body it sent before these settings existed.
       ...(hadSettingsRef.current.get(doc) ? { aidlcSettings: readAidlcSettings(doc) } : {}),
+      ...conversationLanguage,
     };
   }, [doc, synced, intentId]);
 
@@ -412,13 +568,29 @@ export function useCollaborativeIntentDraft(
         return data;
       },
       write: async (data, version) => {
-        await intentsService.update(projectId, intentId, {
+        const saved = await intentsService.update(projectId, intentId, {
           ...data,
           ifDraftRevision: version.draftRevision,
         });
+        const rejected = data.conversationLanguage;
+        if (saved?.conversationLanguageDropped && typeof rejected === 'string' && doc) {
+          // Act only while the draft still holds the tag this save carried. A
+          // member may have picked another language while the save was in
+          // flight; that newer choice supersedes this rejection, so neither the
+          // draft nor the Start guard is touched.
+          const config = doc.getMap('config');
+          if (config.get('conversationLanguage') === rejected) {
+            // Show what the intent will actually run with.
+            config.set('conversationLanguage', saved.conversationLanguage?.tag ?? '');
+            setConversationLanguageRejection({
+              tag: rejected,
+              reason: saved.conversationLanguageDropped,
+            });
+          }
+        }
       },
     });
-  }, [projectId, intentId, flushDocument, getSaveData]);
+  }, [projectId, intentId, flushDocument, getSaveData, doc, setConversationLanguageRejection]);
 
   const { flushLatest } = useAutoSave(getSaveData, save, [localRevision], {
     enabled: synced && !!intentId,
@@ -442,6 +614,8 @@ export function useCollaborativeIntentDraft(
     setScope,
     setComposedGrid,
     setSkipStageIds,
+    setConversationLanguage,
+    setCliModel,
     setAidlcSetting,
     setAidlcSettings,
     pruneAidlcSettings,
@@ -449,5 +623,9 @@ export function useCollaborativeIntentDraft(
     // Awaitable flush so Start can guarantee the last edits are persisted
     // before launching (the launch reads the META row, not the Yjs doc).
     flushDraft: flushLatest,
+    conversationLanguageRejection,
+    // Read after `flushDraft` resolves: the save that dropped the language may
+    // have finished inside that flush, after the caller's render.
+    isConversationLanguageRejected: () => languageRejectionRef.current !== null,
   };
 }

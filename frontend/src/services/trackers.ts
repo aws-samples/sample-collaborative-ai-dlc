@@ -1,5 +1,6 @@
 import { api } from './api';
 import type { TrackerBinding } from './projects';
+import { collectListPages } from './pagination';
 
 // Provider-agnostic tracker resources. The polymorphic shapes here mirror
 // the backend's normalized DTOs (lambda/trackers/providers/*). GitHub-specific
@@ -27,11 +28,16 @@ export interface TrackerIssue {
   author: { handle: string; avatarUrl?: string };
   createdAt: string;
   updatedAt: string;
-  // Jira: the issue's parent (Epic, Initiative, ...). Absent elsewhere.
+  // Jira / Azure Boards: the issue's parent (Epic, Initiative, Feature, ...).
   parent?: { resourceId: string; title: string; entityType: string | null } | null;
+  // Child availability when known. Jira's withChildren checks the list's state
+  // filter; Azure child links describe any state. Omitted means unknown.
+  hasChildren?: boolean;
+  // Product Discovery's linked items, checked with the list's state filter.
+  hasLinkedItems?: boolean;
 }
 
-// A Jira project's issue type, as listed for the picker's type filter.
+// An issue type listed for the picker's type filter.
 export interface TrackerIssueType {
   name: string;
   iconUrl: string | null;
@@ -40,7 +46,7 @@ export interface TrackerIssueType {
   subtask: boolean;
 }
 
-// Jira-only list filters.
+// Filters for trackers with hierarchy.
 export interface IssueFilters {
   // Comma-separated issue type names, e.g. "Epic,Story".
   type?: string;
@@ -48,6 +54,8 @@ export interface IssueFilters {
   parent?: string;
   // Return the project's issue types with the first page.
   withTypes?: boolean;
+  // Jira: check child/linked-item availability before returning this page.
+  withChildren?: boolean;
 }
 
 export interface TrackerIssuePage {
@@ -130,7 +138,6 @@ export interface JiraCallbackResult {
 
 const CACHE_TTL_MS = 60_000;
 
-// 'all' and the issue-type filter are honoured by Jira Cloud only.
 export type IssueStateFilter = 'open' | 'closed' | 'all';
 
 interface CacheEntry {
@@ -150,7 +157,7 @@ const cacheKey = (
   pageToken?: string | null,
   filters: IssueFilters = {},
 ) =>
-  `${projectId}/${bindingId}|${state}|${q ?? ''}|${page}|${perPage}|${pageToken ?? ''}|${filters.type ?? ''}|${filters.parent ?? ''}|${filters.withTypes ? 1 : 0}`;
+  `${projectId}/${bindingId}|${state}|${q ?? ''}|${page}|${perPage}|${pageToken ?? ''}|${filters.type ?? ''}|${filters.parent ?? ''}|${filters.withTypes ? 1 : 0}|${filters.withChildren ? 1 : 0}`;
 
 const cacheGet = (key: string): TrackerIssuePage | undefined => {
   const entry = cache.get(key);
@@ -189,15 +196,22 @@ export const trackersService = {
 
   // Operator OAuth-app config (Admin → Tracker OAuth Apps).
   listProviders: () => api.get<TrackerProviderStatus[]>('/trackers/providers'),
-  setOAuthConfig: (providerId: string, clientId: string, clientSecret: string) =>
+  setOAuthConfig: (providerId: string, clientId: string, clientSecret: string, tenant?: string) =>
     api.put<{ success: true }>(`/trackers/providers/${providerId}/oauth-config`, {
       clientId,
       clientSecret,
+      ...(tenant && { tenant }),
     }),
 
   // Project-binding lifecycle
   listForProject: (projectId: string) =>
     api.get<TrackerBinding[]>(`/projects/${projectId}/trackers`),
+  listAvailableAzureBoardsProjects: (projectId: string) =>
+    api.get<ExternalProject[]>(`/projects/${projectId}/trackers?available=azure-boards`),
+  getAzureBoardsProjectForRepo: (repo: string) =>
+    api.get<{ boards: ExternalProject | null }>(
+      `/azure-devops/repos?${new URLSearchParams({ metadataFor: repo })}`,
+    ),
   addToProject: (projectId: string, input: AddTrackerInput) =>
     api.post<TrackerBinding>(`/projects/${projectId}/trackers`, input),
   removeFromProject: (projectId: string, bindingId: string) =>
@@ -224,6 +238,7 @@ export const trackersService = {
     if (filters.type) params.set('type', filters.type);
     if (filters.parent) params.set('parent', filters.parent);
     if (filters.withTypes) params.set('withTypes', '1');
+    if (filters.withChildren) params.set('withChildren', '1');
     const result = await api.get<TrackerIssuePage>(
       `/projects/${projectId}/trackers/${bindingId}/issues?${params.toString()}`,
     );
@@ -284,8 +299,23 @@ export const trackersService = {
   getIssue: (projectId: string, bindingId: string, resourceId: string) =>
     api.get<TrackerIssue>(`/projects/${projectId}/trackers/${bindingId}/issues/${resourceId}`),
 
-  listComments: (projectId: string, bindingId: string, resourceId: string) =>
-    api.get<TrackerComment[]>(
-      `/projects/${projectId}/trackers/${bindingId}/issues/${resourceId}/comments`,
-    ),
+  // One request per page of the discussion, so a long or slow one does not
+  // wait behind the API Gateway timeout; a page after the first that fails
+  // keeps the comments already read.
+  async listComments(projectId: string, bindingId: string, resourceId: string) {
+    let nextPageToken: string | null = null;
+    const { rows } = await collectListPages(async (page) => {
+      const query = new URLSearchParams({ page: String(page) });
+      if (nextPageToken) query.set('pageToken', nextPageToken);
+      const result = await api.get<
+        | { comments: TrackerComment[]; nextPage: number | null; nextPageToken?: string }
+        | TrackerComment[]
+      >(`/projects/${projectId}/trackers/${bindingId}/issues/${resourceId}/comments?${query}`);
+      // A server that predates paging answers with the bare first page.
+      if (Array.isArray(result)) return { rows: result };
+      nextPageToken = result.nextPageToken ?? null;
+      return { rows: result.comments, nextPage: result.nextPage };
+    });
+    return rows;
+  },
 };

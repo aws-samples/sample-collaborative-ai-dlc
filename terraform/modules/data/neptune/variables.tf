@@ -13,15 +13,32 @@ variable "vpc_cidr" {
   type        = string
 }
 
+variable "vpc_cidr_blocks" {
+  description = "All VPC CIDR blocks for security group rules, including secondary ones. Empty = vpc_cidr only."
+  type        = list(string)
+  default     = []
+}
+
 variable "private_subnet_ids" {
   description = "List of private subnet IDs for Neptune subnet group"
   type        = list(string)
 }
 
 variable "instance_class" {
-  description = "Neptune instance class"
+  description = "Neptune instance class. A change modifies the only instance in place and restarts it."
   type        = string
   default     = "db.t3.medium"
+
+  validation {
+    condition     = can(regex("^db\\.[a-z0-9]+\\.[a-z0-9]+$", var.instance_class))
+    error_message = "instance_class must be a Neptune instance class such as db.t4g.medium or db.r6g.large."
+  }
+}
+
+variable "apply_immediately" {
+  description = "Apply an instance class change during the apply instead of the next maintenance window. Until the window, every plan shows the pending change again."
+  type        = bool
+  default     = false
 }
 
 variable "kms_key_arn" {

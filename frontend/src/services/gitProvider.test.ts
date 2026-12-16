@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  gitBranchWebUrl,
   isGitProvider,
   isOAuthGitProvider,
   parseCodeCommitRepo,
@@ -11,7 +12,7 @@ import {
 const ARN = 'arn:aws:codecommit:eu-west-1:123456789012:widgets';
 
 describe('provider classification', () => {
-  it('knows the four providers and which ones are OAuth-connected', () => {
+  it('knows the providers and which ones are OAuth-connected', () => {
     expect(isGitProvider('codecommit')).toBe(true);
     expect(isGitProvider('svn')).toBe(false);
     expect(isOAuthGitProvider('github')).toBe(true);
@@ -50,6 +51,39 @@ describe('repoWebUrl', () => {
     );
     expect(repoWebUrl('bitbucket', 'ws/slug', { branch: 'main' })).toBe(
       'https://bitbucket.org/ws/slug/src/main',
+    );
+  });
+  it('links to the Azure Repos homepage when no branch or path is requested', () => {
+    expect(repoWebUrl('azure-devops', 'azure-devops:example/My%20Team/App%20One')).toBe(
+      'https://dev.azure.com/example/My%20Team/_git/App%20One',
+    );
+  });
+  it('returns null when the Azure Repos ID is missing the repository name', () => {
+    expect(repoWebUrl('azure-devops', 'azure-devops:example/My%20Team')).toBeNull();
+  });
+  it('displays Azure Repos names and encodes branch and file links', () => {
+    const id = 'azure-devops:example/My%20Team/App%20One';
+    expect(repoDisplayName('azure-devops', id)).toBe('example/My Team/App One');
+    const url = new URL(
+      repoWebUrl('azure-devops', id, { branch: 'feature/x', path: 'docs/A & B.md' })!,
+    );
+    expect(url.pathname).toBe('/example/My%20Team/_git/App%20One');
+    expect(url.searchParams.get('version')).toBe('GBfeature/x');
+    expect(url.searchParams.get('path')).toBe('/docs/A & B.md');
+  });
+  it('keeps nested GitLab links on the selected host', () => {
+    const repo = 'gitlab:git.example.com/team/sub/repo';
+    expect(repoWebUrl('gitlab', repo)).toBe('https://git.example.com/team/sub/repo');
+    expect(gitBranchWebUrl('gitlab', repo, 'feature/new item')).toBe(
+      'https://git.example.com/team/sub/repo/-/tree/feature/new%20item',
+    );
+  });
+  it('keeps enterprise GitHub repository and branch links on their registered host and port', () => {
+    const repo = 'github:git.example.com:8443/owner/repo';
+    expect(repoDisplayName('github', repo)).toBe('git.example.com:8443/owner/repo');
+    expect(repoWebUrl('github', repo)).toBe('https://git.example.com:8443/owner/repo');
+    expect(gitBranchWebUrl('github', repo, 'feature/new item')).toBe(
+      'https://git.example.com:8443/owner/repo/tree/feature/new%20item',
     );
   });
   it('points a CodeCommit ARN at the regional console', () => {

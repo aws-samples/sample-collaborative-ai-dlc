@@ -1,4 +1,12 @@
+import { parseGithubRepo } from '../shared/github-instance.js';
+import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
+import { realtimePermissions } from '../shared/realtime-permissions.js';
 import { fetchMembershipRole, membershipStore } from '../shared/space-membership.js';
+import { spaceNotificationSettingsDelete } from '../shared/notification-settings.js';
+import {
+  readSpaceStageRoleEnforcement,
+  writeSpaceStageRoleOverride,
+} from '../shared/stage-role-enforcement.js';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
 import { randomUUID } from 'node:crypto';
@@ -14,8 +22,22 @@ import {
   defaultAgentCli,
   readDisabledClis,
 } from '../shared/agent-cli-availability.js';
+import { readNativeExecution } from '../shared/native-execution.js';
+import {
+  describeNativeMethodology,
+  parseStoredNativeMethodology,
+} from '../shared/native-methodology.js';
+import {
+  connectedRepositoryFields,
+  describeMethodologyConnections,
+  isConnectionOfSetting,
+  methodologyConnectionIssues,
+  methodologyConnectionRequests,
+  normalizeNativeMethodologySave,
+} from '../shared/methodology-connections.js';
+import { parseLambdaPayload } from '../shared/lambda-payload.js';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
-import { LambdaClient } from '@aws-sdk/client-lambda';
+import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
 import {
   S3Client,
@@ -29,6 +51,10 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Logger } from '@aws-lambda-powertools/logger';
 import nodePath from 'node:path';
 import { buildResponse } from '../shared/response.js';
+import {
+  normalizeConversationLanguage,
+  parseStoredConversationLanguage,
+} from '../shared/conversation-language.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import {
   isEnvironmentResolutionError,
@@ -44,6 +70,11 @@ import { getVal, projectTrackersFoldStep, mapBinding } from '../shared/trackers.
 import { normalizeCliModels, parseCliModels } from '../shared/cli-models.js';
 import { normalizeTierModels, parseTierModels } from '../shared/tier-models.js';
 import { createProcessStore } from '../shared/v2-process-store.js';
+import {
+  listDiscoverableSpaces,
+  normalizeDirectoryInput,
+  readDirectorySettings,
+} from './space-directory.js';
 import { deleteIntentCascade } from '../shared/intent-deletion.js';
 import {
   GatewayGrantRetirementError,
@@ -66,12 +97,20 @@ import {
 } from '../shared/runtime-mcp-policy.js';
 import { deleteCredentialScope } from '../shared/agent-credentials.js';
 import { invalidateTrackerBindingsByDelegator } from '../shared/tracker-binding-delegation.js';
-import { invalidateProjectBindingsByDelegator } from '../shared/source-control-bindings.js';
+import {
+  METHODOLOGY,
+  invalidateProjectBindingsByDelegator,
+  listProjectBindings,
+} from '../shared/source-control-bindings.js';
 import {
   PROJECT_PR_STRATEGIES,
   DEFAULT_PR_STRATEGY,
   normalizeProjectPrStrategy,
 } from '../shared/pr-strategy.js';
+import {
+  PROJECT_LANE_SYNC_POLICIES,
+  normalizeProjectLaneSyncPolicy,
+} from '../shared/lane-sync-policy.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
@@ -159,6 +198,18 @@ const DEFAULT_PROJECT_PR_STRATEGY = 'default';
 const STAGE_SKIPPING_OVERRIDES = ['default', 'enabled', 'disabled'];
 const DEFAULT_STAGE_SKIPPING = 'default';
 
+// Validate + normalize the project-level lane sync override
+// (shared/lane-sync-policy.js): 'default' inherits the platform setting.
+const normalizeLaneSyncPolicy = (raw) => {
+  const value = normalizeProjectLaneSyncPolicy(raw);
+  return value
+    ? { valid: true, value }
+    : {
+        valid: false,
+        error: `laneSyncPolicy must be one of: ${PROJECT_LANE_SYNC_POLICIES.join(', ')}`,
+      };
+};
+
 // Validate + normalize park_release_seconds. Returns { valid, value?, error? }.
 const normalizeParkReleaseSeconds = (raw) => {
   if (raw === undefined || raw === null || raw === '') {
@@ -227,6 +278,7 @@ const readV2Settings = (v) => {
   const kind = getVal(v, 'kind') || 'v1';
   if (kind !== 'v2') return { kind };
   const rawVersion = getVal(v, 'workflow_version');
+  const conversationLanguage = parseStoredConversationLanguage(getVal(v, 'conversation_language'));
   return {
     kind,
     workflowId: getVal(v, 'workflow_id') || DEFAULT_V2_WORKFLOW_ID,
@@ -244,14 +296,19 @@ const readV2Settings = (v) => {
       normalizeProjectPrStrategy(getVal(v, 'pr_strategy'), { legacyDefault: true }) ||
       DEFAULT_PR_STRATEGY,
     stageSkipping: getVal(v, 'stage_skipping') || DEFAULT_STAGE_SKIPPING,
+    laneSyncPolicy: normalizeProjectLaneSyncPolicy(getVal(v, 'lane_sync_policy')) || 'default',
     environmentId: getVal(v, 'environment_id') || 'standard',
+    // Conversation language for agent prose (#784). OMITTED, not nulled, when
+    // unset (agents keep today's behaviour), so existing DTOs stay
+    // byte-identical for deployed clients.
+    ...(conversationLanguage ? { conversationLanguage } : {}),
   };
 };
 
 const buildLegacyBinding = (project) => ({
   id: LEGACY_GITHUB_BINDING_ID,
   provider: 'github-issues',
-  instance: 'public',
+  instance: parseGithubRepo(project.gitRepo).instance ?? 'public',
   externalProjectKey: project.gitRepo,
   displayName: project.gitRepo,
   createdAt: project.createdAt,
@@ -368,7 +425,7 @@ const ALLOWED_REPO_ROLES = new Set([
   'docs',
   'unknown',
 ]);
-const ALLOWED_PROVIDERS = new Set(['github', 'gitlab', 'bitbucket', 'codecommit']);
+const ALLOWED_PROVIDERS = new Set(['github', 'gitlab', 'bitbucket', 'azure-devops', 'codecommit']);
 
 // Validate a single repo input's role/provider against the canonical
 // vocabularies. Returns an error string when invalid, or null when valid.
@@ -548,11 +605,14 @@ function detectRoleFromContents(fileNames, dirNames, frameworks) {
 // is only repository discovery metadata and never supplies runtime credentials.
 // Returns null when no credential is available — detection is best-effort,
 // so callers treat null as "skip detection".
-const getUserGitToken = async (userId, provider) => {
+const getUserGitToken = async (userId, provider, repo) => {
   if (!provider) return null;
   if (!userId) return null;
   try {
-    const item = await getGitConnection(ddb, userId, provider);
+    const adapter = getProvider(provider);
+    const instance = adapter.instanceFor(repo);
+    if (instance) adapter.oauth.secretNameFor(instance);
+    const item = await getGitConnection(ddb, userId, provider, instance);
     if (!item?.parameterName) return null;
     // Refresh GitLab OAuth tokens just-in-time (they live ~2h); passthrough for
     // other providers. Keeps detection working even if the stored token expired.
@@ -594,7 +654,10 @@ async function detectRepoStack(repoUrl, token, providerId = 'github') {
   } catch {
     return { languages: [], frameworks: [], role: guessRole(repoUrl), summary: '' };
   }
-  const ctx = { token };
+  const ctx = {
+    token,
+    instance: provider.instanceFor(repoUrl),
+  };
 
   let tree;
   try {
@@ -796,6 +859,290 @@ const handleProjectCustomMcpServers = async (
 // The SSM base prefix for this deployment (`/{project}/{env}`), from which the
 // project mcp-secrets bag is derived. Empty string when unconfigured.
 const mcpSecretsPrefix = () => process.env.MCP_SECRETS_SSM_PREFIX || '';
+
+// The methodology setting a space stored (shared/native-methodology.js), or
+// null when it set nothing. A stored value that no longer passes the rules is
+// shown as the default and logged; what is logged is the fact, never the value.
+const storedNativeMethodology = (v, projectId) => {
+  const { value, invalid } = parseStoredNativeMethodology(getVal(v, 'native_methodology'));
+  if (invalid) {
+    logger.warn('stored native methodology does not pass the rules; reporting the default', {
+      projectId,
+      code: 'native_methodology_setting_invalid',
+    });
+  }
+  return value;
+};
+
+// The connections of the methodology setting (shared/methodology-connections.js)
+// are verified, stored and removed by the source-control service, which holds
+// the credentials for it. This service reads them and decides nothing. It
+// reaches that service through the alias made for it, which no other caller
+// may invoke: a connection is made with the identity of the member named
+// here.
+const invokeSourceControl = async (input) => {
+  const functionName = process.env.SOURCE_CONTROL_METHODOLOGY_FUNCTION || '';
+  if (!functionName) throw new Error('Source-control service is not configured');
+  const result = await lambdaClient.send(
+    new InvokeCommand({
+      FunctionName: functionName,
+      InvocationType: 'RequestResponse',
+      Payload: Buffer.from(JSON.stringify(input)),
+    }),
+  );
+  if (result.FunctionError) throw new Error('Source-control service invocation failed');
+  return parseLambdaPayload(result.Payload);
+};
+
+// Give every repository that the setting names with a provider a connection of
+// the space, before anything of the save is written (D130). `connect` is the
+// part of the request that says how (normalizeNativeMethodologySave). Returns
+// null when every repository is connected, and the response of the refused
+// save otherwise. A setting without such a repository contacts nothing.
+const connectNativeMethodology = async ({ projectId, userId, actorName, setting, connect }) => {
+  const repositories = methodologyConnectionRequests(setting, connect.ways);
+  if (repositories.length === 0) return null;
+  let result;
+  try {
+    result = await invokeSourceControl({
+      action: 'connect-methodology',
+      projectId,
+      userId,
+      actorName,
+      repositories,
+      confirmDelegation: connect.confirmDelegation,
+    });
+  } catch (error) {
+    logger.error('methodology connection service failed', error);
+  }
+  if (result?.ok === true) return null;
+  if (Array.isArray(result?.failures)) {
+    return {
+      status: 409,
+      body: {
+        error: 'A repository of the methodology has no connection',
+        code: 'native_methodology_source_not_connected',
+        issues: methodologyConnectionIssues(setting, result.failures),
+      },
+    };
+  }
+  if (result) {
+    // The service answered and made no connection, for a reason that is no
+    // verdict on a repository. Its code is one of a fixed list.
+    logger.error('methodology connection service answered without a result', {
+      projectId,
+      code: typeof result.code === 'string' ? result.code : null,
+    });
+  }
+  return {
+    status: 503,
+    body: {
+      error: 'The connections of the methodology could not be checked',
+      code: 'native_methodology_connection_unavailable',
+    },
+  };
+};
+
+// The connections the space holds for its methodology, as the space detail
+// reports them. A setting without a repository of a provider has none, and
+// nothing is read for it.
+const methodologyConnections = async (projectId, setting, { privileged }) => {
+  if (connectedRepositoryFields(setting).length === 0) return [];
+  const bindings = await listProjectBindings(ddb, projectId, {
+    purpose: METHODOLOGY,
+    consistent: true,
+  });
+  return describeMethodologyConnections(setting, bindings, { privileged });
+};
+
+// After the setting is saved: remove the connections of repositories it no
+// longer names, and report the ones it holds. The saving member is an Owner.
+const settleMethodologyConnections = async (projectId, setting) => {
+  // A consistent read: the connections of this save were written a moment ago.
+  const bindings = await listProjectBindings(ddb, projectId, {
+    purpose: METHODOLOGY,
+    consistent: true,
+  });
+  const kept = bindings.filter((binding) => isConnectionOfSetting(setting, binding));
+  if (kept.length < bindings.length) {
+    const pruned = await invokeSourceControl({
+      action: 'prune-methodology',
+      projectId,
+      repositories: connectedRepositoryFields(setting).map(({ provider, repository }) => ({
+        provider,
+        repository,
+      })),
+    });
+    if (pruned?.ok !== true) {
+      throw new Error('The connections of the methodology could not be removed');
+    }
+  }
+  return describeMethodologyConnections(setting, kept, { privileged: true });
+};
+
+// The methodology setting as the space detail reports it: the setting with its
+// default filled in, and `connections`. Who delegated a connection is for
+// Owners only.
+const reportNativeMethodology = async (projectId, setting, role) => ({
+  ...describeNativeMethodology(setting),
+  connections: await methodologyConnections(projectId, setting, { privileged: role === 'owner' }),
+});
+
+// Every field of a space save, checked before its first write and before a
+// connection is made for the methodology setting: a save that is refused for
+// one field changes nothing, not even a connection. The checks read and never
+// write. Returns `{ refused: { status, body } }` for the first field that does
+// not pass, or `{ checked }` with what the save writes.
+const refuse = (status, body) => ({ refused: { status, body } });
+const checkSpaceSave = async (g, projectId, data) => {
+  // The methodology of the space's native intents and its settings
+  // (shared/native-methodology.js), and how its repositories are connected
+  // (shared/methodology-connections.js).
+  let normalizedNativeMethodology;
+  let nativeMethodologyConnect;
+  const nativeMethodologySet = data.nativeMethodology !== undefined;
+  if (nativeMethodologySet) {
+    const validation = normalizeNativeMethodologySave(data.nativeMethodology);
+    if (!validation.valid) {
+      return refuse(400, {
+        error: 'Invalid nativeMethodology configuration',
+        code: 'native_methodology_setting_invalid',
+        issues: validation.issues,
+      });
+    }
+    normalizedNativeMethodology = validation.value;
+    nativeMethodologyConnect = validation.connect;
+  }
+  const directory = normalizeDirectoryInput(data);
+  if (!directory.valid) return refuse(400, { error: directory.error });
+  // SECURITY: same execSync sink as POST. This value also feeds
+  // ensureLegacyRepoMigrated/syncPrimaryRepo, which can create a
+  // Repository vertex — so enforce the same safe repository path
+  // as POST /repos, including nested namespaces.
+  if (data.gitRepo && !isValidRepoPath(data.gitRepo)) {
+    return refuse(400, {
+      error: `Invalid gitRepo "${data.gitRepo}": expected "namespace/repository" path.`,
+    });
+  }
+  if (data.agentCli) {
+    if (!AGENT_CLI_IDS.includes(data.agentCli)) {
+      return refuse(400, {
+        error: `Invalid agentCli value. Must be one of: ${AGENT_CLI_IDS.join(', ')}`,
+      });
+    }
+    // Changing the recommendation to a CLI the platform admin disabled is
+    // rejected; leaving an already-recommended CLI in place is not.
+    const currentCli = await g.V().has('Project', 'id', projectId).values('agent_cli').next();
+    // Matches the read path's legacy default for projects without agent_cli.
+    if ((currentCli.value || 'kiro') !== data.agentCli) {
+      const disabledClis = await readDisabledClis(ssm, process.env.AGENT_SETTINGS_SSM_PREFIX || '');
+      if (disabledClis.includes(data.agentCli)) {
+        const disabledError = agentCliDisabledError(data.agentCli);
+        return refuse(disabledError.statusCode, disabledError.body);
+      }
+    }
+  }
+  let normalizedCliModels;
+  if (data.cliModels !== undefined) {
+    const validation = normalizeCliModels(data.cliModels);
+    if (!validation.valid) {
+      return refuse(400, { error: 'Invalid cliModels configuration', issues: validation.issues });
+    }
+    normalizedCliModels = validation.value;
+  }
+  let normalizedTierModels;
+  if (data.tierModels !== undefined) {
+    const validation = normalizeTierModels(data.tierModels);
+    if (!validation.valid) {
+      return refuse(400, { error: 'Invalid tierModels configuration', issues: validation.issues });
+    }
+    normalizedTierModels = validation.value;
+  }
+  let normalizedParkReleaseSeconds;
+  if (data.parkReleaseSeconds !== undefined) {
+    const parkValidation = normalizeParkReleaseSeconds(data.parkReleaseSeconds);
+    if (!parkValidation.valid) return refuse(400, { error: parkValidation.error });
+    normalizedParkReleaseSeconds = parkValidation.value;
+  }
+  let normalizedMaxParallelUnits;
+  if (data.maxParallelUnits !== undefined) {
+    const parallelValidation = normalizeMaxParallelUnits(data.maxParallelUnits);
+    if (!parallelValidation.valid) return refuse(400, { error: parallelValidation.error });
+    normalizedMaxParallelUnits = parallelValidation.value;
+  }
+  let normalizedPrStrategy;
+  if (data.prStrategy !== undefined) {
+    const prValidation = normalizePrStrategy(data.prStrategy);
+    if (!prValidation.valid) return refuse(400, { error: prValidation.error });
+    normalizedPrStrategy = prValidation.value;
+  }
+  let normalizedConversationLanguage;
+  let conversationLanguageSet = false;
+  if (data.conversationLanguage !== undefined) {
+    const languageValidation = normalizeConversationLanguage(data.conversationLanguage);
+    if (languageValidation.error) {
+      return refuse(400, {
+        error: languageValidation.error.message,
+        code: languageValidation.error.code,
+      });
+    }
+    normalizedConversationLanguage = languageValidation.value;
+    conversationLanguageSet = true;
+  }
+  let normalizedStageSkipping;
+  if (data.stageSkipping !== undefined) {
+    const skipValidation = normalizeStageSkipping(data.stageSkipping);
+    if (!skipValidation.valid) return refuse(400, { error: skipValidation.error });
+    normalizedStageSkipping = skipValidation.value;
+  }
+  let normalizedLaneSyncPolicy;
+  if (data.laneSyncPolicy !== undefined) {
+    const laneSyncValidation = normalizeLaneSyncPolicy(data.laneSyncPolicy);
+    if (!laneSyncValidation.valid) return refuse(400, { error: laneSyncValidation.error });
+    normalizedLaneSyncPolicy = laneSyncValidation.value;
+  }
+  return {
+    checked: {
+      nativeMethodologySet,
+      normalizedNativeMethodology,
+      nativeMethodologyConnect,
+      directory,
+      normalizedCliModels,
+      normalizedTierModels,
+      normalizedParkReleaseSeconds,
+      normalizedMaxParallelUnits,
+      normalizedPrStrategy,
+      normalizedConversationLanguage,
+      conversationLanguageSet,
+      normalizedStageSkipping,
+      normalizedLaneSyncPolicy,
+    },
+  };
+};
+
+// The platform's native-execution flag, for the space detail response. Every
+// open space page polls that response to refresh its permissions, so the flag
+// is read from SSM at most once per minute per warm container; a switch of the
+// flag reaches the browser within that minute. The value only tells the browser
+// what to offer. The gate is the intents Lambda, which reads the flag uncached
+// whenever a native intent is created.
+const NATIVE_EXECUTION_TTL_MS = 60_000;
+let cachedNativeExecution = null; // { value, expiresAt }
+const fetchNativeExecution = async () => {
+  if (cachedNativeExecution && Date.now() < cachedNativeExecution.expiresAt) {
+    return cachedNativeExecution.value;
+  }
+  const value = await readNativeExecution(ssm, process.env.AGENT_SETTINGS_SSM_PREFIX || '', {
+    onError: (error) =>
+      logger.warn('native-execution flag could not be read; reporting it as disabled', {
+        error: error?.name,
+      }),
+  });
+  // A failed read is cached as well, so a persistent failure costs one read and
+  // one warning per minute instead of one per poll.
+  cachedNativeExecution = { value, expiresAt: Date.now() + NATIVE_EXECUTION_TTL_MS };
+  return value;
+};
 
 // Read the Admin GLOBAL custom MCP config from SSM as a parsed object (refs-only).
 // The global config is written by the agents lambda under AGENT_SETTINGS_SSM_PREFIX.
@@ -1147,7 +1494,7 @@ const handleReposRoute = async (g, response, event, projectId, userId) => {
 
     const repoUrl = event.queryStringParameters?.url;
     if (!repoUrl) return response(400, { error: 'url query parameter is required' });
-    const decoded = decodeURIComponent(repoUrl);
+    const decoded = repoUrl.startsWith('azure-devops:') ? repoUrl : decodeURIComponent(repoUrl);
 
     const existingRepos = await fetchRepos(g, projectId);
     const targetRepo = existingRepos.find((repo) => repo.url === decoded);
@@ -1191,7 +1538,7 @@ const handleReposRoute = async (g, response, event, projectId, userId) => {
       (await g.V().has('Project', 'id', projectId).valueMap('git_repo').next()).value,
       'git_repo',
     );
-    await ensureLegacyRepoMigrated(g, projectId, legacyGitRepo);
+    if (spacePermissions(role).write) await ensureLegacyRepoMigrated(g, projectId, legacyGitRepo);
     const repos = await fetchRepos(g, projectId);
     return response(200, repos);
   }
@@ -1318,9 +1665,20 @@ export const handler = async (event, context) => {
       );
     }
 
+    if (event.action === 'realtime-permissions' && !event.httpMethod && !event.requestContext) {
+      return await realtimePermissions(g, store, event);
+    }
+
     const { httpMethod, pathParameters, body, path } = event;
     const projectId = pathParameters?.projectId;
     const userId = event.requestContext?.authorizer?.claims?.sub;
+    if (projectId && httpMethod !== 'GET') {
+      if (!userId) return response(401, { error: 'Unauthorized' });
+      const currentRole = await fetchMembershipRole(g, projectId, userId);
+      // Route handlers retain their resource/Owner checks, including deletion
+      // retries after graph teardown that use the retained membership record.
+      if (currentRole && !spacePermissions(currentRole).write) return response(403, VIEWER_DENIED);
+    }
     logger.appendKeys({
       ...(projectId && { projectId }),
       ...(userId && { userId }),
@@ -1425,6 +1783,8 @@ export const handler = async (event, context) => {
 
           const role = await fetchMembershipRole(g, projectId, userId);
           if (!role) return response(403, { error: 'Access denied' });
+          if (event.queryStringParameters?.section === 'stageRoles')
+            return response(200, await readSpaceStageRoleEnforcement(ddb, projectId));
           const single = await g
             .V()
             .has('Project', 'id', projectId)
@@ -1440,8 +1800,10 @@ export const handler = async (event, context) => {
           const legacyGitRepo = getVal(v, 'git_repo');
 
           // Lazy migration: ensure legacy git_repo has a corresponding Repository vertex
-          await ensureLegacyRepoMigrated(g, projectId, legacyGitRepo);
+          if (spacePermissions(role).write)
+            await ensureLegacyRepoMigrated(g, projectId, legacyGitRepo);
           const repos = await fetchRepos(g, projectId);
+          const v2Settings = readV2Settings(v);
           const project = {
             id: getVal(v, 'id') || projectId,
             name: getVal(v, 'name'),
@@ -1454,10 +1816,31 @@ export const handler = async (event, context) => {
             createdAt: getVal(v, 'created_at') || new Date().toISOString(),
             // Legacy projects created before updated_at existed fall back to created_at.
             updatedAt: getVal(v, 'updated_at') || getVal(v, 'created_at') || null,
-            userRole: role || 'member',
+            userRole: role,
+            permissions: spacePermissions(role),
             trackers: trackerMaps.map(mapBinding),
             repos,
-            ...readV2Settings(v),
+            ...v2Settings,
+            // The platform's native-execution flag ('enabled' | 'disabled'), so
+            // the browser can offer the native engine. A platform setting, not
+            // a space setting: reported on this single-space response only, and
+            // only for a v2 space, the kind that holds intents.
+            // `nativeMethodology` is the space setting that names the
+            // methodology of the space's native intents and holds its settings
+            // (shared/native-methodology.js). It is reported whatever the flag
+            // says, with the default filled in when the space set nothing, and
+            // with the connections the space holds for its repositories.
+            ...(v2Settings.kind === 'v2'
+              ? {
+                  nativeExecution: await fetchNativeExecution(),
+                  nativeMethodology: await reportNativeMethodology(
+                    projectId,
+                    storedNativeMethodology(v, projectId),
+                    role,
+                  ),
+                }
+              : {}),
+            ...readDirectorySettings(v),
           };
           return response(200, withLegacyTracker(project));
         }
@@ -1466,6 +1849,25 @@ export const handler = async (event, context) => {
         // Trackers fold into the same traversal so we don't fan out into N+1
         // per-project fetches.
         if (!userId) return response(401, { error: 'Unauthorized' });
+
+        // The space directory: discoverable spaces for any signed-in user.
+        if (event.queryStringParameters?.discoverable === '1') {
+          const spaces = await listDiscoverableSpaces({
+            g,
+            store: membershipStore,
+            userId,
+            onError: (failures) =>
+              logger.error('Discoverable spaces failed to load and were omitted', {
+                count: failures.length,
+                spaces: failures.map(({ spaceId, error }) => ({
+                  spaceId,
+                  error: error?.name,
+                  message: error?.message,
+                })),
+              }),
+          });
+          return response(200, spaces);
+        }
 
         const paged = event.queryStringParameters?.paged === '1';
         const projects = [];
@@ -1492,8 +1894,25 @@ export const handler = async (event, context) => {
                 (pBundle instanceof Map ? pBundle.get('trackers') : pBundle.trackers) ?? [];
               const legacyGitRepo = getVal(v, 'git_repo');
 
-              await ensureLegacyRepoMigrated(g, pid, legacyGitRepo);
-              const repos = await fetchRepos(g, pid);
+              if (spacePermissions(role).write)
+                await ensureLegacyRepoMigrated(g, pid, legacyGitRepo);
+              const directory = readDirectorySettings(v);
+              // Requests to join exist only in a discoverable space and only
+              // its Owners decide them, so every other space skips the count.
+              // It runs beside the repository read, and a failed count leaves
+              // the number out instead of dropping the space from the list.
+              const [repos, pendingAccessRequests] = await Promise.all([
+                fetchRepos(g, pid),
+                directory.discoverable && spacePermissions(role).manage
+                  ? membershipStore.countRequests(pid).catch((error) => {
+                      logger.warn('Access request count failed and was omitted', {
+                        projectId: pid,
+                        error: error?.name,
+                      });
+                      return undefined;
+                    })
+                  : undefined,
+              ]);
 
               return withLegacyTracker({
                 id: pid,
@@ -1507,10 +1926,13 @@ export const handler = async (event, context) => {
                 createdAt: getVal(v, 'created_at') || new Date().toISOString(),
                 // Legacy projects created before updated_at existed fall back to created_at.
                 updatedAt: getVal(v, 'updated_at') || getVal(v, 'created_at') || null,
-                userRole: role || 'member',
+                userRole: role,
+                permissions: spacePermissions(role),
                 trackers: trackerMaps.map(mapBinding),
                 repos,
                 ...readV2Settings(v),
+                ...directory,
+                pendingAccessRequests,
               });
             }),
           );
@@ -1583,6 +2005,10 @@ export const handler = async (event, context) => {
 
         const primaryUrl = derivePrimaryRepo(inputRepos, '');
 
+        // Only the description is accepted at creation; spaces start private.
+        const createDirectory = normalizeDirectoryInput({ description: data.description });
+        if (!createDirectory.valid) return response(400, { error: createDirectory.error });
+        const description = createDirectory.value.description ?? '';
         const issueIntegrationEnabled = data.issueIntegrationEnabled === true;
         const cliModelsValidation = normalizeCliModels(data.cliModels);
         if (!cliModelsValidation.valid) {
@@ -1621,6 +2047,8 @@ export const handler = async (event, context) => {
         if (!prValidation.valid) return response(400, { error: prValidation.error });
         const skipValidation = normalizeStageSkipping(data.stageSkipping);
         if (!skipValidation.valid) return response(400, { error: skipValidation.error });
+        const laneSyncValidation = normalizeLaneSyncPolicy(data.laneSyncPolicy);
+        if (!laneSyncValidation.valid) return response(400, { error: laneSyncValidation.error });
         // The recommended CLI is advisory (selection is enforced at intent
         // start), so a settings read failure must not block space creation.
         let disabledClis = [];
@@ -1644,21 +2072,43 @@ export const handler = async (event, context) => {
           maxParallelUnits: parallelValidation.value,
           prStrategy: prValidation.value,
           stageSkipping: skipValidation.value,
+          laneSyncPolicy: laneSyncValidation.value,
         };
 
+        if (
+          data.environmentId !== undefined &&
+          (typeof data.environmentId !== 'string' || !data.environmentId.trim())
+        ) {
+          return response(400, { error: 'environmentId must be a non-empty string' });
+        }
+        // Validate an explicit selection before writing the space. Only the
+        // inherited default may fall back to Standard.
+        const requestedEnvironmentId = data.environmentId?.trim();
+        if (requestedEnvironmentId) {
+          try {
+            await readPublishedEnvironment(requestedEnvironmentId);
+          } catch (error) {
+            if (isEnvironmentResolutionError(error)) {
+              return response(409, { error: error.message, code: error.code });
+            }
+            throw error;
+          }
+        }
         // The platform's default environment for new spaces; Standard if unset
         // or no longer published (shared/environment-default.js).
-        const environmentId = await resolveDefaultEnvironmentId({
-          ddb,
-          tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
-          fallback: { compatibilityVersion: process.env.RUNTIME_COMPATIBILITY_VERSION || '1' },
-          onFallback: (error, configured) =>
-            logger.warn('Default environment unavailable; new space uses Standard', {
-              environmentId: configured,
-              code: error?.code,
-              error: error?.message,
-            }),
-        });
+        const environmentId =
+          requestedEnvironmentId ??
+          (await resolveDefaultEnvironmentId({
+            ddb,
+            tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
+            fallback: { compatibilityVersion: process.env.RUNTIME_COMPATIBILITY_VERSION || '1' },
+            onFallback: (error, configured) =>
+              logger.warn('Default environment unavailable; new space uses Standard', {
+                environmentId: configured,
+                code: error?.code,
+                error: error?.message,
+              }),
+          }));
 
         // Create the project vertex with creator tracking
         const createV = g
@@ -1672,6 +2122,7 @@ export const handler = async (event, context) => {
           .property('tier_models', JSON.stringify(tierModels))
           .property('issue_integration_enabled', issueIntegrationEnabled ? 'true' : 'false')
           .property('kind', kind)
+          .property('description', description)
           .property('created_by', userId)
           .property('created_at', createdAt)
           .property('updated_at', createdAt)
@@ -1684,6 +2135,7 @@ export const handler = async (event, context) => {
           .property('max_parallel_units', String(v2Settings.maxParallelUnits))
           .property('pr_strategy', v2Settings.prStrategy)
           .property('stage_skipping', v2Settings.stageSkipping)
+          .property('lane_sync_policy', v2Settings.laneSyncPolicy)
           .property('environment_id', environmentId);
         await createV.next();
 
@@ -1754,6 +2206,7 @@ export const handler = async (event, context) => {
         return response(201, {
           id,
           name: data.name,
+          description,
           gitProvider: data.gitProvider || 'github',
           gitRepo: primaryUrl,
           agentCli,
@@ -1778,7 +2231,59 @@ export const handler = async (event, context) => {
           return response(403, { error: 'Only project owners can update settings' });
         }
 
+        if (event.queryStringParameters?.section === 'stageRoles') {
+          let override;
+          try {
+            override = JSON.parse(body)?.override;
+          } catch {
+            return response(400, { error: 'Invalid JSON body' });
+          }
+          if (typeof override !== 'boolean' && override !== null)
+            return response(400, {
+              error: 'override must be true, false, or null to follow the platform default.',
+            });
+          await writeSpaceStageRoleOverride(ddb, projectId, override);
+          return response(200, await readSpaceStageRoleEnforcement(ddb, projectId));
+        }
+
         const data = JSON.parse(body);
+        // Checked as a whole before the first write (checkSpaceSave).
+        const { refused: refusedField, checked } = await checkSpaceSave(g, projectId, data);
+        if (refusedField) return response(refusedField.status, refusedField.body);
+        const {
+          nativeMethodologySet,
+          normalizedNativeMethodology,
+          nativeMethodologyConnect,
+          directory,
+          normalizedCliModels,
+          normalizedTierModels,
+          normalizedParkReleaseSeconds,
+          normalizedMaxParallelUnits,
+          normalizedPrStrategy,
+          normalizedConversationLanguage,
+          conversationLanguageSet,
+          normalizedStageSkipping,
+          normalizedLaneSyncPolicy,
+        } = checked;
+        // A repository that the setting names with a provider gets a
+        // connection of the space (shared/methodology-connections.js). This
+        // is the last step before the first write: a repository that gets
+        // none refuses the save, and no other field can refuse it afterwards.
+        // A setting without such a repository contacts no repository and no
+        // other service.
+        if (nativeMethodologySet) {
+          const refused = await connectNativeMethodology({
+            projectId,
+            userId,
+            actorName:
+              event.requestContext?.authorizer?.claims?.name ||
+              event.requestContext?.authorizer?.claims?.email ||
+              null,
+            setting: normalizedNativeMethodology,
+            connect: nativeMethodologyConnect,
+          });
+          if (refused) return response(refused.status, refused.body);
+        }
         if (data.name) {
           await g
             .V()
@@ -1787,15 +2292,6 @@ export const handler = async (event, context) => {
             .next();
         }
         if (data.gitRepo !== undefined) {
-          // SECURITY: same execSync sink as POST. This value also feeds
-          // ensureLegacyRepoMigrated/syncPrimaryRepo, which can create a
-          // Repository vertex — so enforce the same safe repository path
-          // as POST /repos, including nested namespaces.
-          if (data.gitRepo && !isValidRepoPath(data.gitRepo)) {
-            return response(400, {
-              error: `Invalid gitRepo "${data.gitRepo}": expected "namespace/repository" path.`,
-            });
-          }
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -1814,57 +2310,20 @@ export const handler = async (event, context) => {
             .next();
         }
         if (data.agentCli) {
-          if (!AGENT_CLI_IDS.includes(data.agentCli)) {
-            return response(400, {
-              error: `Invalid agentCli value. Must be one of: ${AGENT_CLI_IDS.join(', ')}`,
-            });
-          }
-          // Changing the recommendation to a CLI the platform admin disabled is
-          // rejected; leaving an already-recommended CLI in place is not.
-          const currentCli = await g.V().has('Project', 'id', projectId).values('agent_cli').next();
-          // Matches the read path's legacy default for projects without agent_cli.
-          if ((currentCli.value || 'kiro') !== data.agentCli) {
-            const disabledClis = await readDisabledClis(
-              ssm,
-              process.env.AGENT_SETTINGS_SSM_PREFIX || '',
-            );
-            if (disabledClis.includes(data.agentCli)) {
-              const disabledError = agentCliDisabledError(data.agentCli);
-              return response(disabledError.statusCode, disabledError.body);
-            }
-          }
           await g
             .V()
             .has('Project', 'id', projectId)
             .property(cardinality.single, 'agent_cli', data.agentCli)
             .next();
         }
-        let normalizedCliModels;
         if (data.cliModels !== undefined) {
-          const validation = normalizeCliModels(data.cliModels);
-          if (!validation.valid) {
-            return response(400, {
-              error: 'Invalid cliModels configuration',
-              issues: validation.issues,
-            });
-          }
-          normalizedCliModels = validation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
             .property(cardinality.single, 'cli_models', JSON.stringify(normalizedCliModels))
             .next();
         }
-        let normalizedTierModels;
         if (data.tierModels !== undefined) {
-          const validation = normalizeTierModels(data.tierModels);
-          if (!validation.valid) {
-            return response(400, {
-              error: 'Invalid tierModels configuration',
-              issues: validation.issues,
-            });
-          }
-          normalizedTierModels = validation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -1883,11 +2342,7 @@ export const handler = async (event, context) => {
         }
         // v2 settings — owner tunable. Only meaningful for v2 projects;
         // writing them on a v1 project is harmless (readV2Settings ignores them).
-        let normalizedParkReleaseSeconds;
         if (data.parkReleaseSeconds !== undefined) {
-          const parkValidation = normalizeParkReleaseSeconds(data.parkReleaseSeconds);
-          if (!parkValidation.valid) return response(400, { error: parkValidation.error });
-          normalizedParkReleaseSeconds = parkValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -1899,11 +2354,7 @@ export const handler = async (event, context) => {
             .next();
         }
         // Concurrency cap for parallel unit lanes (docs/v2-parallel.md WP5).
-        let normalizedMaxParallelUnits;
         if (data.maxParallelUnits !== undefined) {
-          const parallelValidation = normalizeMaxParallelUnits(data.maxParallelUnits);
-          if (!parallelValidation.valid) return response(400, { error: parallelValidation.error });
-          normalizedMaxParallelUnits = parallelValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
@@ -1911,27 +2362,40 @@ export const handler = async (event, context) => {
             .next();
         }
         // PR delivery strategy: explicit override or platform inheritance.
-        let normalizedPrStrategy;
         if (data.prStrategy !== undefined) {
-          const prValidation = normalizePrStrategy(data.prStrategy);
-          if (!prValidation.valid) return response(400, { error: prValidation.error });
-          normalizedPrStrategy = prValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
             .property(cardinality.single, 'pr_strategy', normalizedPrStrategy)
             .next();
         }
+        // Conversation language for agent-authored prose (#784). Stored as the
+        // resolved { tag, englishName, nativeName } JSON; '' clears it.
+        if (conversationLanguageSet) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(
+              cardinality.single,
+              'conversation_language',
+              normalizedConversationLanguage ? JSON.stringify(normalizedConversationLanguage) : '',
+            )
+            .next();
+        }
         // Per-project stage-skipping override (shared/stage-skip.js).
-        let normalizedStageSkipping;
         if (data.stageSkipping !== undefined) {
-          const skipValidation = normalizeStageSkipping(data.stageSkipping);
-          if (!skipValidation.valid) return response(400, { error: skipValidation.error });
-          normalizedStageSkipping = skipValidation.value;
           await g
             .V()
             .has('Project', 'id', projectId)
             .property(cardinality.single, 'stage_skipping', normalizedStageSkipping)
+            .next();
+        }
+        // Per-project lane sync override (shared/lane-sync-policy.js).
+        if (data.laneSyncPolicy !== undefined) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(cardinality.single, 'lane_sync_policy', normalizedLaneSyncPolicy)
             .next();
         }
         if (data.workflowId !== undefined) {
@@ -1952,6 +2416,38 @@ export const handler = async (event, context) => {
             )
             .next();
         }
+        // Stored as JSON; '' when the space is back on the default.
+        if (nativeMethodologySet) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(
+              cardinality.single,
+              'native_methodology',
+              normalizedNativeMethodology ? JSON.stringify(normalizedNativeMethodology) : '',
+            )
+            .next();
+        }
+        if (directory.value.description !== undefined) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(cardinality.single, 'description', directory.value.description)
+            .next();
+        }
+        if (directory.value.discoverable !== undefined) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(
+              cardinality.single,
+              'discoverable',
+              directory.value.discoverable ? 'true' : 'false',
+            )
+            .next();
+          // Hidden again: nobody can be waiting on a space they can no longer find.
+          if (!directory.value.discoverable) await membershipStore.deleteSpaceRequests(projectId);
+        }
         // Stamp updated_at on every successful settings change so lists can
         // sort by recency.
         const updatedAt = new Date().toISOString();
@@ -1960,9 +2456,17 @@ export const handler = async (event, context) => {
           .has('Project', 'id', projectId)
           .property(cardinality.single, 'updated_at', updatedAt)
           .next();
+        // Only once the setting is stored, and behind every other write, do
+        // the connections of repositories it no longer names go: until then
+        // the earlier setting is in force, and a removal that fails leaves
+        // nothing else of the save undone.
+        const nativeMethodologyConnections = nativeMethodologySet
+          ? await settleMethodologyConnections(projectId, normalizedNativeMethodology)
+          : undefined;
         return response(200, {
           id: projectId,
           ...data,
+          ...directory.value,
           updatedAt,
           ...(normalizedCliModels !== undefined ? { cliModels: normalizedCliModels } : {}),
           ...(normalizedTierModels !== undefined ? { tierModels: normalizedTierModels } : {}),
@@ -1976,6 +2480,20 @@ export const handler = async (event, context) => {
           ...(normalizedStageSkipping !== undefined
             ? { stageSkipping: normalizedStageSkipping }
             : {}),
+          ...(conversationLanguageSet
+            ? { conversationLanguage: normalizedConversationLanguage }
+            : {}),
+          ...(normalizedLaneSyncPolicy !== undefined
+            ? { laneSyncPolicy: normalizedLaneSyncPolicy }
+            : {}),
+          ...(nativeMethodologySet
+            ? {
+                nativeMethodology: {
+                  ...describeNativeMethodology(normalizedNativeMethodology),
+                  connections: nativeMethodologyConnections,
+                },
+              }
+            : {}),
         });
       }
 
@@ -1986,6 +2504,7 @@ export const handler = async (event, context) => {
         const deletingMember = await membershipStore.get(projectId, userId);
         if (deletingMember?.membershipRole !== 'owner')
           return response(403, { error: 'Only Space Owners can delete spaces' });
+        const finalWrites = [spaceNotificationSettingsDelete(projectId)];
         const beforeRemove = async (memberId) => {
           requireYjsCleanupTime(cleanupDeadline);
           await invalidateTrackerBindingsByDelegator(g, memberId, 'space_deleted', projectId);
@@ -1996,7 +2515,11 @@ export const handler = async (event, context) => {
         // If graph teardown succeeded but the final membership transaction failed,
         // the same owner can finish cleanup on retry without granting content access.
         if (!(await g.V().has('Project', 'id', projectId).hasNext())) {
-          await membershipStore.deleteSpaceMembers(projectId, userId, { beforeRemove });
+          await writeSpaceStageRoleOverride(ddb, projectId, null);
+          await membershipStore.deleteSpaceMembers(projectId, userId, {
+            beforeRemove,
+            finalWrites,
+          });
           return response(204, {});
         }
 
@@ -2118,7 +2641,11 @@ export const handler = async (event, context) => {
             beforeRemove,
           });
           await g.V().has('Project', 'id', projectId).drop().next();
-          await membershipStore.deleteSpaceMembers(projectId, userId, { beforeRemove });
+          await writeSpaceStageRoleOverride(ddb, projectId, null);
+          await membershipStore.deleteSpaceMembers(projectId, userId, {
+            beforeRemove,
+            finalWrites,
+          });
           logger.info('Project deleted', {
             projectId,
             actor,

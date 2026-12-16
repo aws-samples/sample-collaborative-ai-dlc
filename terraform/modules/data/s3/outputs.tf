@@ -21,6 +21,9 @@ output "code_snapshots_bucket_arn" {
 output "access_logs_bucket_name" {
   description = "Name of the shared access logging S3 bucket"
   value       = aws_s3_bucket.access_logs.bucket
+  # Consumers enable bucket logging with this name; make them wait until the
+  # bucket accepts log delivery.
+  depends_on = [aws_s3_bucket_policy.access_logs, aws_s3_bucket_acl.access_logs]
 }
 
 output "access_logs_bucket_domain_name" {

@@ -64,6 +64,37 @@ resource "aws_wafv2_web_acl" "cloudfront" {
     allow {}
   }
 
+  # Optional allowlist: anything not from var.allowed_ipv4_cidrs is blocked
+  # before any other rule runs.
+  dynamic "rule" {
+    for_each = length(var.allowed_ipv4_cidrs) > 0 ? [1] : []
+
+    content {
+      name     = "RequireAllowedSourceIp"
+      priority = 0
+
+      action {
+        block {}
+      }
+
+      statement {
+        not_statement {
+          statement {
+            ip_set_reference_statement {
+              arn = aws_wafv2_ip_set.cloudfront_allowlist[0].arn
+            }
+          }
+        }
+      }
+
+      visibility_config {
+        cloudwatch_metrics_enabled = true
+        metric_name                = "${var.project_name}-${var.environment}-cloudfront-ip-allowlist"
+        sampled_requests_enabled   = false
+      }
+    }
+  }
+
   dynamic "rule" {
     for_each = local.managed_rule_groups
 
@@ -444,44 +475,16 @@ resource "aws_wafv2_web_acl" "regional" {
   }
 }
 
-# Optional CloudFront IP allow-list example.
-#
-# Use this only after confirming every administrator's stable IPv4 CIDR. It
-# turns the CloudFront entry point into deny-by-default. For IPv6, create a
-# second IPV6 IP set and combine both references with an or_statement.
-#
-# resource "aws_wafv2_ip_set" "cloudfront_allowlist" {
-#   provider = aws.us_east_1
-#
-#   name               = "${var.project_name}-${var.environment}-cloudfront-allowlist"
-#   scope              = "CLOUDFRONT"
-#   ip_address_version = "IPV4"
-#   addresses          = ["203.0.113.10/32"]
-# }
-#
-# Add this rule block to aws_wafv2_web_acl.cloudfront before the dynamic rule:
-#
-# rule {
-#   name     = "RequireAllowedSourceIp"
-#   priority = 0
-#
-#   action {
-#     block {}
-#   }
-#
-#   statement {
-#     not_statement {
-#       statement {
-#         ip_set_reference_statement {
-#           arn = aws_wafv2_ip_set.cloudfront_allowlist.arn
-#         }
-#       }
-#     }
-#   }
-#
-#   visibility_config {
-#     cloudwatch_metrics_enabled = true
-#     metric_name                = "${var.project_name}-${var.environment}-cloudfront-ip-allowlist"
-#     sampled_requests_enabled   = false
-#   }
-# }
+# Optional CloudFront IP allowlist (var.allowed_ipv4_cidrs). It turns the
+# CloudFront entry point into deny-by-default, so confirm every user's stable
+# IPv4 egress address first. IPv6 sources are blocked while it is set.
+resource "aws_wafv2_ip_set" "cloudfront_allowlist" {
+  count    = var.enabled && length(var.allowed_ipv4_cidrs) > 0 ? 1 : 0
+  provider = aws.us_east_1
+
+  name               = "${var.project_name}-${var.environment}-cloudfront-allowlist"
+  description        = "Sources allowed to reach the ${var.project_name} CloudFront distribution"
+  scope              = "CLOUDFRONT"
+  ip_address_version = "IPV4"
+  addresses          = var.allowed_ipv4_cidrs
+}

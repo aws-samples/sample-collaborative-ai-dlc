@@ -1,9 +1,10 @@
 name: Container Images
 
 # Builds the AgentCore and Yjs images from their Dockerfiles and scans them
-# with Trivy. Both images pin their base by digest, so OS packages only move
-# when someone bumps the pin: the weekly run reports CVEs published since the
-# last change, and pull requests that touch an image fail on fixable HIGH or
+# with Trivy. Both images pin their base by digest and upgrade the OS packages
+# in their first layer, so a build installs the fixes the distribution has
+# published by then. The weekly run reports CVEs published since the last
+# change, and pull requests that touch an image fail on fixable HIGH or
 # CRITICAL OS vulnerabilities.
 
 on:
@@ -29,7 +30,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: container-images-${{ github.ref }}
+  # A new push to a pull request cancels the run of the previous push.
+  # Pushes to main, schedules and manual runs get a group of their own, so
+  # a later run neither cancels them nor replaces them while pending.
+  group: container-images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -39,28 +43,44 @@ env:
 jobs:
   scan:
     name: scan (${{ matrix.image }})
-    runs-on: ${{ matrix.runner }}
+    # The CodeBuild runner; a fork or a bot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}{2}', github.run_id, github.run_attempt, matrix.codebuild-override) || matrix.github-hosted }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          # AgentCore Runtime runs ARM64; the build context is lambda/ (see the Dockerfile).
+          # AgentCore Runtime runs ARM64 and the CodeBuild project is x86, so
+          # this image is built on an ARM image; the build context is lambda/
+          # (see the Dockerfile). The override is part of the one label, so the
+          # runner started for this job cannot take another job of the run.
           - image: agentcore
-            runner: ubuntu-24.04-arm
+            codebuild-override: -arm-3.0-large
+            github-hosted: ubuntu-24.04-arm
+            platform: linux/arm64
             context: lambda
             dockerfile: lambda/agentcore/Dockerfile
+          # The Yjs server is deployed as linux/amd64, the architecture of the
+          # CodeBuild project.
           - image: yjs-server
-            runner: ubuntu-24.04
-            context: lambda/yjs-server
+            codebuild-override: ''
+            github-hosted: ubuntu-24.04
+            platform: linux/amd64
+            context: lambda
             dockerfile: lambda/yjs-server/Dockerfile
     permissions:
       contents: read
       security-events: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
+      # The platform is named so that a runner of the other architecture
+      # fails the build instead of scanning an image that is not deployed.
       - name: Build image
-        run: docker build --file "${{ matrix.dockerfile }}" --tag "scan/${{ matrix.image }}:${{ github.sha }}" "${{ matrix.context }}"
+        run: docker build --platform "${{ matrix.platform }}" --file "${{ matrix.dockerfile }}" --tag "scan/${{ matrix.image }}:${{ github.sha }}" "${{ matrix.context }}"
 
       - name: Fail on fixable HIGH or CRITICAL OS vulnerabilities
         run: |
@@ -73,8 +93,13 @@ jobs:
             --exit-code 1 --no-progress \
             "scan/${{ matrix.image }}:${{ github.sha }}"
 
-      # Code scanning keeps every finding (OS and application packages, fixed or
-      # not) on main and on the weekly run; fork pull requests cannot upload.
+      # Code scanning lists, on main and on the weekly run, the findings of
+      # every severity that have a fixed version (OS and application packages).
+      # A version bump closes them; a package bundled in a tool waits for a
+      # release of that tool with the fix. Findings without a fixed version are
+      # not listed, including those the distribution will not fix. The image
+      # build installs an OS fix when the distribution publishes one. Fork pull
+      # requests cannot upload.
       - name: Write SARIF report
         if: ${{ always() && github.event_name != 'pull_request' }}
         run: |
@@ -83,7 +108,8 @@ jobs:
             -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
             -v "$PWD:/out" \
             "$TRIVY_IMAGE" image \
-            --scanners vuln --format sarif --output "/out/trivy-${{ matrix.image }}.sarif" \
+            --scanners vuln --ignore-unfixed \
+            --format sarif --output "/out/trivy-${{ matrix.image }}.sarif" \
             --exit-code 0 --no-progress \
             "scan/${{ matrix.image }}:${{ github.sha }}"
 
@@ -93,3 +119,45 @@ jobs:
         with:
           sarif_file: trivy-${{ matrix.image }}.sarif
           category: container-${{ matrix.image }}
+
+  # The weekly run has no author watching it: open, update or close one
+  # tracking issue with its result. A manual run reports too, so a run
+  # after a fix closes the issue. Pull requests and pushes report on their
+  # own checks; a cancelled run reports nothing.
+  report:
+    needs: scan
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'aws-samples/sample-collaborative-ai-dlc' }}
+    # The CodeBuild runner; a fork or a bot gets a GitHub-hosted runner
+    # (docs/development/ci-runners.md).
+    runs-on: ${{ github.repository == 'aws-samples/sample-collaborative-ai-dlc' && !endsWith(github.actor, '[bot]') && (!github.event.pull_request || (github.event.pull_request.head.repo.id == github.event.repository.id && github.event.pull_request.user.type != 'Bot')) && format('codebuild-collaborative-github-{0}-{1}', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      # Only the issue scripts are checked out.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          path: trusted
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/container-scan-issue.mjs
+            /scripts/tracking-issue.mjs
+
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          RESULT: ${{ needs.scan.result }}
+        with:
+          script: |
+            const { reportContainerScan } = await import(
+              `${process.env.GITHUB_WORKSPACE}/trusted/scripts/container-scan-issue.mjs`
+            );
+            await reportContainerScan({
+              github,
+              context,
+              result: process.env.RESULT,
+              info: core.info,
+              warn: core.warning,
+            });

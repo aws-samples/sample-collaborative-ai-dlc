@@ -255,6 +255,173 @@ describe('useCollaborativeIntentDraft — persisting the AI-DLC settings', () =>
   });
 });
 
+describe('useCollaborativeIntentDraft — conversation language (#784)', () => {
+  it('omits the field for a draft that never had one', async () => {
+    const { a } = bothSeeded();
+    act(() => {
+      a.result.current.setTitle('Renamed');
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(api.update.mock.calls[0][2]).not.toHaveProperty('conversationLanguage');
+  });
+
+  it('seeds the snapshotted tag and both members see a change', async () => {
+    const { a, b } = bothSeeded({
+      conversationLanguage: { tag: 'ko', englishName: 'Korean', nativeName: '한국어' },
+    });
+    expect(a.result.current.conversationLanguage).toBe('ko');
+    expect(b.result.current.conversationLanguage).toBe('ko');
+
+    act(() => {
+      a.result.current.setConversationLanguage('ja');
+      sync(a.doc, b.doc);
+    });
+    expect(b.result.current.conversationLanguage).toBe('ja');
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(api.update.mock.calls.at(-1)![2].conversationLanguage).toBe('ja');
+  });
+
+  it('sends null once the language is cleared, and keeps sending it', async () => {
+    const { a } = bothSeeded({
+      conversationLanguage: { tag: 'ko', englishName: 'Korean', nativeName: '한국어' },
+    });
+    act(() => {
+      a.result.current.setConversationLanguage(null);
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(api.update.mock.calls.at(-1)![2].conversationLanguage).toBeNull();
+    expect(a.result.current.conversationLanguage).toBeNull();
+  });
+
+  it('shows the stored language and holds Start when the server drops the tag', async () => {
+    const korean = { tag: 'ko', englishName: 'Korean', nativeName: '한국어' };
+    const { a, b } = bothSeeded({ conversationLanguage: korean });
+    api.update.mockResolvedValueOnce(
+      intent({
+        draftRevision: 8,
+        conversationLanguage: korean,
+        conversationLanguageDropped: 'conversationLanguage "tlh" does not name a known language',
+      }),
+    );
+    act(() => {
+      a.result.current.setConversationLanguage('tlh');
+      sync(a.doc, b.doc);
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+
+    expect(api.update.mock.calls.at(-1)![2].conversationLanguage).toBe('tlh');
+    // The draft is back on what the intent will run with, for every member.
+    expect(a.result.current.conversationLanguage).toBe('ko');
+    act(() => sync(a.doc, b.doc));
+    expect(b.result.current.conversationLanguage).toBe('ko');
+    expect(a.result.current.conversationLanguageRejection).toMatchObject({ tag: 'tlh' });
+    expect(a.result.current.isConversationLanguageRejected()).toBe(true);
+
+    act(() => {
+      a.result.current.setConversationLanguage('ja');
+    });
+    expect(a.result.current.conversationLanguageRejection).toBeNull();
+    expect(a.result.current.isConversationLanguageRejected()).toBe(false);
+  });
+
+  it('reports the rejection as soon as the flush resolves, before any render', async () => {
+    const korean = { tag: 'ko', englishName: 'Korean', nativeName: '한국어' };
+    const { a } = bothSeeded({ conversationLanguage: korean });
+    api.update.mockResolvedValueOnce(
+      intent({
+        draftRevision: 8,
+        conversationLanguage: korean,
+        conversationLanguageDropped: 'conversationLanguage "tlh" does not name a known language',
+      }),
+    );
+    act(() => {
+      a.result.current.setConversationLanguage('tlh');
+    });
+    // Start's sequence: await the flush, then check — all inside one act, so
+    // React has not rendered the save's state update yet.
+    const draft = a.result.current;
+    let afterFlush: boolean | undefined;
+    let afterPick: boolean | undefined;
+    await act(async () => {
+      await draft.flushDraft();
+      afterFlush = draft.isConversationLanguageRejected();
+      draft.setConversationLanguage('ja');
+      afterPick = draft.isConversationLanguageRejected();
+    });
+    expect(afterFlush).toBe(true);
+    expect(afterPick).toBe(false);
+  });
+
+  it('ignores a delayed rejection once a newer language choice supersedes it', async () => {
+    const korean = { tag: 'ko', englishName: 'Korean', nativeName: '한국어' };
+    const japanese = { tag: 'ja', englishName: 'Japanese', nativeName: '日本語' };
+    const { a } = bothSeeded({ conversationLanguage: korean });
+    let resolveRejected!: (value: ReturnType<typeof intent>) => void;
+    api.update.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRejected = resolve;
+      }),
+    );
+    act(() => {
+      a.result.current.setConversationLanguage('tlh');
+    });
+    let pending!: Promise<unknown>;
+    act(() => {
+      pending = a.result.current.flushDraft();
+    });
+    await act(async () => {
+      await vi.waitFor(() => expect(api.update).toHaveBeenCalled());
+    });
+    // The member picks a valid language while the rejected save is in flight.
+    act(() => {
+      a.result.current.setConversationLanguage('ja');
+    });
+    await act(async () => {
+      resolveRejected(
+        intent({
+          draftRevision: 8,
+          conversationLanguage: korean,
+          conversationLanguageDropped: 'conversationLanguage "tlh" does not name a known language',
+        }),
+      );
+      await pending;
+    });
+
+    expect(a.result.current.conversationLanguage).toBe('ja');
+    expect(a.result.current.conversationLanguageRejection).toBeNull();
+    expect(a.result.current.isConversationLanguageRejected()).toBe(false);
+
+    api.update.mockResolvedValueOnce(intent({ draftRevision: 9, conversationLanguage: japanese }));
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(api.update.mock.calls.at(-1)![2].conversationLanguage).toBe('ja');
+    expect(a.result.current.isConversationLanguageRejected()).toBe(false);
+  });
+
+  it('clearing a draft that never had one writes nothing', async () => {
+    const a = member('Alice');
+    act(() => {
+      a.result.current.initFromIntent(intent());
+    });
+    act(() => {
+      a.result.current.setConversationLanguage(null);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(api.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('useCollaborativeIntentDraft — pruning the settings a selection drops', () => {
   it('withdraws an unauthored setting in one transaction and names it', () => {
     const { a, b } = bothSeeded({ scope: 'bugfix', aidlcSettings: { existingCode: false } });
@@ -641,5 +808,323 @@ describe('useCollaborativeIntentDraft — applying a composed plan', () => {
       a.result.current.pruneAidlcSettings({ planApproval: 'off' });
     });
     expect(a.result.current.aidlcSettings).toBeNull();
+  });
+});
+
+// A native intent runs AI-DLC itself and has no stage plan. The API refuses
+// every plan input on a native draft by name, even as null, so one of them in
+// the save body would fail the autosave of every member on the draft.
+describe('useCollaborativeIntentDraft — a native draft', () => {
+  const native = (extra = {}) => ({
+    engine: 'native',
+    scope: null,
+    cliModels: { claude: 'model-a', kiro: 'auto' },
+    ...extra,
+  });
+  const lastBody = () => api.update.mock.calls.at(-1)![2];
+
+  it('saves the title and the prompt and none of the plan inputs', async () => {
+    const { a } = bothSeeded(native({ cliModels: null }));
+    act(() => {
+      a.result.current.setTitle('Renamed');
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(lastBody()).toEqual({ title: 'Renamed', prompt: 'Build X', ifDraftRevision: 7 });
+  });
+
+  it('seeds the snapshotted models and sends them with the language', async () => {
+    const { a, b } = bothSeeded(
+      native({ conversationLanguage: { tag: 'ko', englishName: 'Korean', nativeName: '한국어' } }),
+    );
+    expect(a.result.current.cliModels).toEqual({ claude: 'model-a', kiro: 'auto' });
+    expect(b.result.current.cliModels).toEqual({ claude: 'model-a', kiro: 'auto' });
+
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(lastBody()).toEqual({
+      title: 'An intent',
+      prompt: 'Build X',
+      cliModels: { claude: 'model-a', kiro: 'auto' },
+      conversationLanguage: 'ko',
+      ifDraftRevision: 7,
+    });
+  });
+
+  it('shows a model change to both members and saves it', async () => {
+    const { a, b } = bothSeeded(native());
+    act(() => {
+      a.result.current.setCliModel('claude', 'model-b');
+      sync(a.doc, b.doc);
+    });
+    expect(b.result.current.cliModels.claude).toBe('model-b');
+    await act(async () => {
+      await b.result.current.flushDraft();
+    });
+    expect(lastBody().cliModels).toEqual({ claude: 'model-b', kiro: 'auto' });
+  });
+
+  it('keeps both members’ choices when they change different CLIs', () => {
+    const { a, b } = bothSeeded(native());
+    act(() => {
+      a.result.current.setCliModel('claude', 'model-b');
+      b.result.current.setCliModel('codex', 'openai.model');
+      sync(a.doc, b.doc);
+    });
+    const expected = { claude: 'model-b', kiro: 'auto', codex: 'openai.model' };
+    expect(a.result.current.cliModels).toEqual(expected);
+    expect(b.result.current.cliModels).toEqual(expected);
+  });
+
+  it('sends null once a model is removed, and keeps sending it', async () => {
+    const { a } = bothSeeded(native());
+    act(() => {
+      a.result.current.setCliModel('claude', null);
+    });
+    expect(a.result.current.cliModels).toEqual({ kiro: 'auto' });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(lastBody().cliModels).toEqual({ claude: null, kiro: 'auto' });
+
+    // A later save still says so: leaving the CLI out would keep its model.
+    act(() => {
+      a.result.current.setTitle('Renamed');
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(lastBody()).toMatchObject({
+      title: 'Renamed',
+      cliModels: { claude: null, kiro: 'auto' },
+    });
+  });
+
+  // The second member's document is not empty, so it is not seeded again. The
+  // draft is native all the same.
+  it('saves a native body for a member who joins a draft a peer already filled', async () => {
+    const a = member('Alice');
+    const b = member('Bob');
+    act(() => {
+      a.result.current.initFromIntent(intent(native()));
+      a.result.current.setCliModel('claude', 'model-b');
+      sync(a.doc, b.doc);
+    });
+    act(() => {
+      b.result.current.initFromIntent(intent(native()));
+    });
+    expect(b.result.current.cliModels).toEqual({ claude: 'model-b', kiro: 'auto' });
+    expect(b.result.current.title).toBe('An intent');
+
+    await act(async () => {
+      await b.result.current.flushDraft();
+    });
+    expect(lastBody()).toEqual({
+      title: 'An intent',
+      prompt: 'Build X',
+      cliModels: { claude: 'model-b', kiro: 'auto' },
+      ifDraftRevision: 7,
+    });
+  });
+
+  it('removing a model the draft never had writes nothing', async () => {
+    const { a } = bothSeeded(native({ cliModels: null }));
+    const before = Y.encodeStateAsUpdate(a.doc);
+    act(() => {
+      a.result.current.setCliModel('claude', null);
+    });
+    expect(Y.encodeStateAsUpdate(a.doc)).toEqual(before);
+  });
+
+  it('leaves the document and the save of a platform draft as they were', async () => {
+    const { a } = bothSeeded({ cliModels: { claude: 'model-a' } });
+    expect(a.result.current.cliModels).toEqual({});
+    expect([...a.doc.getMap('config').keys()]).toEqual(['scope']);
+    act(() => {
+      a.result.current.setTitle('Renamed');
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(lastBody()).toEqual({
+      title: 'Renamed',
+      prompt: 'Build X',
+      scope: 'classic',
+      composedGrid: null,
+      skipStageIds: null,
+      ifDraftRevision: 7,
+    });
+  });
+});
+
+// Whether a draft is native belongs to its document, like the settings above:
+// a save outlives the document, so a retiring draft's save must still take its
+// own shape after the page has moved on to a draft of the other engine.
+describe('useCollaborativeIntentDraft — a native save that outlives its document', () => {
+  const navigating = () => {
+    const docs = new Map<string, Y.Doc>();
+    for (const id of ['A', 'B']) {
+      const peer = { doc: new Y.Doc(), flushDocument: vi.fn().mockResolvedValue(undefined) };
+      transport.peers.set(`Alice/intent-draft-${id}`, peer);
+      docs.set(id, peer.doc);
+    }
+    return renderHook(
+      ({ intentId }: { intentId: string }) => useCollaborativeIntentDraft('p1', intentId, 'Alice'),
+      { initialProps: { intentId: 'A' } },
+    );
+  };
+  // A's revision read is held back until the page shows B.
+  const holdRevisionOfA = () => {
+    let release!: () => void;
+    const held = new Promise<{ draftRevision: number }>((resolve) => {
+      release = () => resolve({ draftRevision: 7 });
+    });
+    api.draftEditState.mockImplementation((_projectId: string, intentId: string) =>
+      intentId === 'A' ? held : Promise.resolve({ draftRevision: 3 }),
+    );
+    return release;
+  };
+  const bodyFor = (intentId: string) =>
+    api.update.mock.calls.filter((call) => call[1] === intentId).at(-1)?.[2];
+  const nativeIntent = (id: string) =>
+    intent({ id, engine: 'native', scope: null, cliModels: { claude: 'model-a' } });
+
+  it('keeps the native body of the retiring draft after the page moved to a platform draft', async () => {
+    const release = holdRevisionOfA();
+    const page = navigating();
+    act(() => {
+      page.result.current.initFromIntent(nativeIntent('A'));
+    });
+    act(() => {
+      page.result.current.setCliModel('claude', 'model-b');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+
+    page.rerender({ intentId: 'B' });
+    act(() => {
+      page.result.current.initFromIntent(intent({ id: 'B', scope: 'bugfix' }));
+    });
+    await act(async () => {
+      release();
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+
+    expect(bodyFor('A')).toEqual({
+      title: 'An intent',
+      prompt: 'Build X',
+      cliModels: { claude: 'model-b' },
+      ifDraftRevision: 7,
+    });
+    expect(page.result.current.cliModels).toEqual({});
+  });
+
+  it('keeps the platform body of the retiring draft after the page moved to a native draft', async () => {
+    const release = holdRevisionOfA();
+    const page = navigating();
+    act(() => {
+      page.result.current.initFromIntent(intent({ id: 'A' }));
+    });
+    act(() => {
+      page.result.current.setTitle('Renamed');
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+
+    page.rerender({ intentId: 'B' });
+    act(() => {
+      page.result.current.initFromIntent(nativeIntent('B'));
+    });
+    await act(async () => {
+      release();
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+
+    expect(bodyFor('A')).toEqual({
+      title: 'Renamed',
+      prompt: 'Build X',
+      scope: 'classic',
+      composedGrid: null,
+      skipStageIds: null,
+      ifDraftRevision: 7,
+    });
+    expect(page.result.current.cliModels).toEqual({ claude: 'model-a' });
+  });
+});
+
+describe('business draft configuration', () => {
+  it('recovers configured defaults after remount without replacing live text or later cleared choices', async () => {
+    const a = member('Alice');
+    act(() => {
+      a.result.current.initFromIntent(intent({ configurationPending: true, scope: null }));
+      a.result.current.setPrompt('Updated business request');
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    a.unmount();
+    // REST configuration succeeded, but the browser never received its response.
+    // The remounted editor receives the persisted Yjs document plus fresh metadata.
+    const configured = intent({
+      engine: 'native',
+      scope: null,
+      conversationLanguage: { tag: 'fr' },
+      cliModels: { claude: 'model-a' },
+    });
+    const reopened = renderHook(() => useCollaborativeIntentDraft('p1', 'i1', 'Alice'));
+    act(() => reopened.result.current.initFromIntent(configured));
+    expect(reopened.result.current.prompt).toBe('Updated business request');
+    expect(reopened.result.current.conversationLanguage).toBe('fr');
+    expect(reopened.result.current.cliModels).toEqual({ claude: 'model-a' });
+    act(() => {
+      reopened.result.current.setConversationLanguage(null);
+      reopened.result.current.setCliModel('claude', null);
+      reopened.result.current.initFromIntent(configured);
+    });
+    expect(reopened.result.current.conversationLanguage).toBeNull();
+    expect(reopened.result.current.cliModels).toEqual({});
+    await act(async () => {
+      await reopened.result.current.flushDraft();
+    });
+    expect(api.update.mock.calls.at(-1)?.[2]).toMatchObject({
+      prompt: 'Updated business request',
+      conversationLanguage: null,
+      cliModels: { claude: null },
+    });
+    expect(api.update.mock.calls.at(-1)?.[2]).not.toHaveProperty('scope');
+  });
+
+  it('persists only business fields before configuration and preserves text when configuration arrives', async () => {
+    const { a, b } = bothSeeded({ configurationPending: true, scope: null });
+    act(() => {
+      a.result.current.setPrompt('Edited by Alice');
+      sync(a.doc, b.doc);
+    });
+    await act(async () => {
+      await a.result.current.flushDraft();
+    });
+    expect(api.update).toHaveBeenLastCalledWith('p1', 'i1', {
+      title: 'An intent',
+      prompt: 'Edited by Alice',
+      ifDraftRevision: 7,
+    });
+    act(() => {
+      a.result.current.initFromIntent(intent({ scope: 'feature', prompt: 'stale snapshot' }));
+      sync(a.doc, b.doc);
+    });
+    expect(a.result.current.prompt).toBe('Edited by Alice');
+    expect(b.result.current.prompt).toBe('Edited by Alice');
+    expect(a.result.current.scope).toBe('feature');
+    // The other member still has the business-only snapshot; its autosave
+    // cannot clear the configured plan with the old empty selection.
+    act(() => b.result.current.setTitle('Edited by Bob'));
+    await act(async () => {
+      await b.result.current.flushDraft();
+    });
+    expect(api.update.mock.calls.at(-1)?.[2]).not.toHaveProperty('composedGrid');
   });
 });

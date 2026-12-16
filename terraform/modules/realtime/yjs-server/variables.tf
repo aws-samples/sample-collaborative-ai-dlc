@@ -117,6 +117,18 @@ variable "docker_build_args" {
   sensitive   = true
 }
 
+variable "os_packages_epoch" {
+  description = "Set to a new value to rebuild the image with current OS packages (see the root variable). Empty rebuilds only when the image sources change."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._:-]{0,64}$", var.os_packages_epoch))
+    error_message = "os_packages_epoch must be at most 64 letters, digits, dots, underscores, colons or hyphens."
+  }
+}
+
 variable "vpc_id" {
   description = "VPC ID"
   type        = string
@@ -141,12 +153,6 @@ variable "cognito_client_id" {
 variable "realtime_doc_secret_param_arn" {
   description = "SSM parameter ARN of the realtime doc-token secret (injected as ECS secret)"
   type        = string
-}
-
-variable "doc_token_enforce" {
-  description = "Enforce realtime scope tokens on the Yjs upgrade path (operational kill switch)"
-  type        = bool
-  default     = true
 }
 
 variable "image_tag" {
@@ -177,4 +183,24 @@ variable "iam_permissions_boundary_arn" {
   description = "Permissions boundary for the IAM roles this module creates; empty sets none"
   type        = string
   default     = ""
+}
+
+variable "stage_permissions_function_arn" {
+  description = "Intents Lambda ARN for stage-scoped collaborative document permissions."
+  type        = string
+}
+
+variable "space_permissions_function_arn" {
+  description = "Projects Lambda ARN used to resolve resource scope and permissions at connection time."
+  type        = string
+}
+
+variable "access_table_name" {
+  description = "Canonical space membership table for consistent per-frame authorization"
+  type        = string
+}
+
+variable "access_table_arn" {
+  description = "Canonical space membership table ARN; Yjs needs GetItem only"
+  type        = string
 }

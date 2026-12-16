@@ -33,6 +33,7 @@ interface Props {
   intentId: string;
   intent: Intent;
   stageRows: IntentStage[];
+  mayControlStage: (id?: string) => boolean;
   workflowVersion?: number;
   /** Reload the intent detail after a successful relaunch. */
   onRelaunched: () => Promise<void> | void;
@@ -48,6 +49,7 @@ export function RecomposePanel({
   intentId,
   intent,
   stageRows,
+  mayControlStage,
   workflowVersion,
   onRelaunched,
 }: Props) {
@@ -65,12 +67,16 @@ export function RecomposePanel({
   const latestInflight = latest?.mode === 'inflight' ? latest : null;
   const pending = latestInflight?.state === 'PENDING';
 
+  const hasPinnedRelease = !!intent.methodologyRelease;
   useEffect(() => {
-    if (!open || compiled) return;
+    // Reshape is not offered without a workflow (reshapeDisabledReason), which
+    // a native intent does not have; nothing is requested for one.
+    const workflowId = intent.workflowId;
+    if (!open || compiled || !workflowId) return;
     let cancelled = false;
     workflowsService
       .compiled(
-        intent.workflowId,
+        workflowId,
         workflowVersion,
         intent.methodologyRelease?.releaseId,
         intent.methodologyRelease?.importerRevision,
@@ -79,13 +85,13 @@ export function RecomposePanel({
       .then((c) => {
         if (!cancelled) {
           setCompiled(c);
-          if (intent.methodologyRelease) setPhases(c.phases ?? []);
+          if (hasPinnedRelease) setPhases(c.phases ?? []);
         }
       })
       .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load the workflow'));
-    if (!intent.methodologyRelease) {
+    if (!hasPinnedRelease) {
       workflowsService
-        .get(intent.workflowId, workflowVersion)
+        .get(workflowId, workflowVersion)
         .then((wf) => {
           if (!cancelled) setPhases(wf.phases ?? []);
         })
@@ -100,7 +106,10 @@ export function RecomposePanel({
     intent.workflowId,
     intent.methodologyRelease?.releaseId,
     intent.methodologyRelease?.importerRevision,
+    hasPinnedRelease,
     workflowVersion,
+    projectId,
+    intentId,
   ]);
 
   useEffect(() => {
@@ -169,18 +178,6 @@ export function RecomposePanel({
     });
     return latestRanIndex;
   }, [frozen, intent.currentPhase, intent.currentStage, orderedNodes, phases]);
-  const lockedStageIds = useMemo(
-    () =>
-      new Set([
-        ...(compiled?.graph.nodes ?? [])
-          .filter((n) => initPhasePath != null && n.phasePath === initPhasePath)
-          .map((n) => n.stageId),
-        ...frozen.keys(),
-        ...orderedNodes.slice(0, Math.max(0, progressBoundaryIndex)).map((n) => n.stageId),
-      ]),
-    [compiled, frozen, initPhasePath, orderedNodes, progressBoundaryIndex],
-  );
-
   // Baseline: the intent's composed grid, else the run scope's projection,
   // always overlaid with the frozen truth.
   const baseline = useMemo(() => {
@@ -195,6 +192,53 @@ export function RecomposePanel({
     for (const [stageId, value] of frozen) base[stageId] = value;
     return base;
   }, [intent.scope, intent.composedGrid, compiled, frozen]);
+
+  // With stage skipping off for this run, POST /recompose refuses a grid that
+  // drops a required stage: a node whose compiled skipBlockReason is set (the
+  // server's stageSkipBlockReason). Lock the required stages the run
+  // executes; a required stage outside the run stays free to add. Only an
+  // explicit null unlocks, so a view without the field fails closed.
+  const skippingDisabled = intent.stageSkipping !== 'enabled';
+  const requiredStageIds = useMemo(
+    () =>
+      new Set(
+        skippingDisabled
+          ? orderedNodes
+              .filter((n) => n.skipBlockReason !== null && baseline[n.stageId] === 'EXECUTE')
+              .map((n) => n.stageId)
+          : [],
+      ),
+    [baseline, orderedNodes, skippingDisabled],
+  );
+  const lockedStageIds = useMemo(
+    () =>
+      new Set([
+        ...(compiled?.graph.nodes ?? [])
+          .filter((n) => initPhasePath != null && n.phasePath === initPhasePath)
+          .map((n) => n.stageId),
+        ...frozen.keys(),
+        ...orderedNodes.slice(0, Math.max(0, progressBoundaryIndex)).map((n) => n.stageId),
+        ...requiredStageIds,
+      ]),
+    [compiled, frozen, initPhasePath, orderedNodes, progressBoundaryIndex, requiredStageIds],
+  );
+  // A proposal that drops a required stage is not applied with the stage
+  // silently put back (preserveLockedStages): it would run what the proposal
+  // left out. Proposals composed before the in-flight pin can still do it.
+  // The required lock gets its own tooltip unless the stage is locked anyway.
+  const lockReasons = useMemo(() => {
+    const otherwiseLocked = new Set([
+      ...frozen.keys(),
+      ...orderedNodes.slice(0, Math.max(0, progressBoundaryIndex)).map((n) => n.stageId),
+    ]);
+    return Object.fromEntries(
+      [...requiredStageIds]
+        .filter((stageId) => !otherwiseLocked.has(stageId))
+        .map((stageId) => [stageId, 'Required stage: stage skipping is off for this intent']),
+    );
+  }, [frozen, orderedNodes, progressBoundaryIndex, requiredStageIds]);
+  const droppedRequired = (candidate: Record<string, 'EXECUTE' | 'SKIP'>) =>
+    [...requiredStageIds].filter((stageId) => candidate[stageId] !== 'EXECUTE');
 
   const effectiveGrid = grid ?? baseline;
 
@@ -230,6 +274,17 @@ export function RecomposePanel({
     }
   };
 
+  const canRelaunch = (candidate: Record<string, 'EXECUTE' | 'SKIP'>) => {
+    const selected = preserveLockedStages(candidate);
+    const next = orderedNodes.find(({ stageId }) => {
+      if (selected[stageId] !== 'EXECUTE') return false;
+      const rows = stageRows.filter((row) => row.stageId === stageId);
+      return (
+        !rows.length || rows.some((row) => row.state !== 'SUCCEEDED' && row.state !== 'SKIPPED')
+      );
+    });
+    return !!next && mayControlStage(next.stageId);
+  };
   const applyAndRelaunch = async (
     applyGrid: Record<string, 'EXECUTE' | 'SKIP'>,
     scopeLabel: string,
@@ -261,7 +316,10 @@ export function RecomposePanel({
         <DialogHeader className="border-b px-6 py-5">
           <DialogTitle>Reshape remaining stages</DialogTitle>
           <DialogDescription>
-            Completed and running stages stay locked. Pending stages can be added or removed.
+            Completed and running stages stay locked.{' '}
+            {skippingDisabled
+              ? 'Stage skipping is off for this intent, so required stages stay on. Other pending stages can be added or removed.'
+              : 'Pending stages can be added or removed.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -332,12 +390,33 @@ export function RecomposePanel({
                 onClick={() =>
                   applyAndRelaunch(latestInflight.proposal!.grid!, latestInflight.proposal!.scope)
                 }
-                disabled={applying}
+                disabled={
+                  applying ||
+                  !canRelaunch(latestInflight.proposal.grid!) ||
+                  droppedRequired(latestInflight.proposal.grid!).length > 0
+                }
+                aria-describedby={
+                  droppedRequired(latestInflight.proposal.grid).length > 0
+                    ? 'recompose-proposal-required'
+                    : undefined
+                }
                 data-testid="recompose-apply-proposal"
               >
                 {applying && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
                 Apply &amp; relaunch
               </Button>
+              {droppedRequired(latestInflight.proposal.grid).length > 0 && (
+                <p
+                  id="recompose-proposal-required"
+                  role="status"
+                  className="text-xs text-destructive"
+                  data-testid="recompose-proposal-required"
+                >
+                  Stage skipping is off for this intent, and this proposal drops required stages:{' '}
+                  {droppedRequired(latestInflight.proposal.grid).join(', ')}. Ask the composer
+                  again, or edit the grid below.
+                </p>
+              )}
             </div>
           )}
 
@@ -348,6 +427,7 @@ export function RecomposePanel({
                 phaseNames={Object.fromEntries(phases.map((p) => [p.path, p.name || p.phaseId]))}
                 grid={effectiveGrid}
                 lockedStageIds={lockedStageIds}
+                lockReasons={lockReasons}
                 disabled={applying}
                 onToggle={toggleStage}
               />
@@ -357,7 +437,7 @@ export function RecomposePanel({
                     type="button"
                     size="sm"
                     onClick={() => applyAndRelaunch(grid!, gridScope ?? intent.scope ?? 'composed')}
-                    disabled={applying}
+                    disabled={applying || !canRelaunch(effectiveGrid)}
                     data-testid="recompose-apply-manual"
                   >
                     {applying && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}

@@ -18,14 +18,6 @@
 locals {
   mcp_gateway_enabled = var.enable_mcp_gateway
   mcp_tools_dir       = "${path.module}/../../../../lambda/mcp-tools"
-  mcp_interceptor_dir = "${path.module}/../../../../lambda/mcp-interceptor"
-  # Both Lambdas bundle their own directory plus lambda/shared/** (the MCP core
-  # and the Gateway authorization live in lambda/shared/mcp); the module only
-  # hashes source_path.
-  mcp_shared_sources_hash = sha256(join("", [
-    for f in sort(fileset("${path.module}/../../../../lambda/shared", "**/*.{js,mjs,cjs,json}")) :
-    filesha256("${path.module}/../../../../lambda/shared/${f}")
-  ]))
   gateway_grant_signer_role_arns = concat([
     "arn:${local.partition}:iam::${data.aws_caller_identity.current.account_id}:role${var.iam_role_path}${var.project_name}-v2-orchestrator-${var.environment}",
     "arn:${local.partition}:iam::${data.aws_caller_identity.current.account_id}:role${var.iam_role_path}${var.project_name}-discussions-${var.environment}",
@@ -40,6 +32,8 @@ locals {
   # session the runtime sends are consumed by the interceptor and never reach
   # the target.
   mcp_gateway_context_headers = ["x-aidlc-context", "x-aidlc-context-policy"]
+  # Neptune may sit in any of the VPC's CIDRs.
+  security_cidr_blocks = length(var.vpc_cidr_blocks) > 0 ? var.vpc_cidr_blocks : [var.vpc_cidr]
 }
 
 resource "terraform_data" "mcp_gateway_requires_vpc" {
@@ -113,7 +107,7 @@ resource "aws_security_group" "mcp_tools" {
     from_port   = 8182
     to_port     = 8182
     protocol    = "tcp"
-    cidr_blocks = [var.vpc_cidr]
+    cidr_blocks = local.security_cidr_blocks
   }
 
   egress {
@@ -199,11 +193,17 @@ resource "aws_iam_role_policy" "mcp_tools" {
   })
 }
 
+module "mcp_tools_package" {
+  count      = local.mcp_gateway_enabled ? 1 : 0
+  source     = "../../lambda-package"
+  source_dir = "lambda/mcp-tools"
+}
+
 module "mcp_tools_lambda" {
   count = local.mcp_gateway_enabled ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-mcp-tools-${var.environment}"
   description   = "AgentCore Gateway target for the built-in aidlc MCP tools"
@@ -212,24 +212,18 @@ module "mcp_tools_lambda" {
   timeout       = 120
   memory_size   = 512
 
-  source_path = [
-    {
-      path = local.mcp_tools_dir
-      commands = [
-        "cd ../.. && npm run build -w mcp-tools",
-        ":zip lambda/mcp-tools/.build",
-      ]
-    }
-  ]
-  hash_extra = local.mcp_shared_sources_hash
+  create_package         = false
+  local_existing_package = module.mcp_tools_package[0].filename
 
   create_role = false
   lambda_role = aws_iam_role.mcp_tools[0].arn
 
-  vpc_subnet_ids         = aws_subnet.agentcore[*].id
+  vpc_subnet_ids         = local.runtime_subnet_ids
   vpc_security_group_ids = [aws_security_group.mcp_tools[0].id]
 
   environment_variables = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level
@@ -272,7 +266,7 @@ resource "aws_security_group" "mcp_interceptor" {
     from_port   = 8182
     to_port     = 8182
     protocol    = "tcp"
-    cidr_blocks = [var.vpc_cidr]
+    cidr_blocks = local.security_cidr_blocks
   }
 
   egress {
@@ -343,11 +337,17 @@ resource "aws_iam_role_policy" "mcp_interceptor" {
   })
 }
 
+module "mcp_interceptor_package" {
+  count      = local.mcp_gateway_enabled ? 1 : 0
+  source     = "../../lambda-package"
+  source_dir = "lambda/mcp-interceptor"
+}
+
 module "mcp_interceptor_lambda" {
   count = local.mcp_gateway_enabled ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   function_name = "${var.project_name}-mcp-interceptor-${var.environment}"
   description   = "AgentCore Gateway interceptor authorizing the built-in aidlc MCP tools"
@@ -356,24 +356,18 @@ module "mcp_interceptor_lambda" {
   timeout       = 30
   memory_size   = 512
 
-  source_path = [
-    {
-      path = local.mcp_interceptor_dir
-      commands = [
-        "cd ../.. && npm run build -w mcp-interceptor",
-        ":zip lambda/mcp-interceptor/.build",
-      ]
-    }
-  ]
-  hash_extra = local.mcp_shared_sources_hash
+  create_package         = false
+  local_existing_package = module.mcp_interceptor_package[0].filename
 
   create_role = false
   lambda_role = aws_iam_role.mcp_interceptor[0].arn
 
-  vpc_subnet_ids         = aws_subnet.agentcore[*].id
+  vpc_subnet_ids         = local.runtime_subnet_ids
   vpc_security_group_ids = [aws_security_group.mcp_interceptor[0].id]
 
   environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID       = var.aws_sdk_ua_app_id
     POWERTOOLS_SERVICE_NAME = var.powertools_service_name
     POWERTOOLS_LOG_LEVEL    = var.powertools_log_level

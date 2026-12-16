@@ -26,6 +26,28 @@ const add = (spaceId, userId, role = 'owner') =>
     action: 'space-created',
   });
 
+describe('the members among a list of people', () => {
+  it('gives the people who are members of the space, in the order given, from one read per 100 people', async () => {
+    const people = Array.from({ length: 205 }, (_, index) => `among-${index}`);
+    const members = people.filter((_, index) => index % 2 === 0);
+    await Promise.all(members.map((userId) => add('among', userId, 'viewer')));
+    await add('among-other', 'among-1');
+    const sent = vi.spyOn(fixture.ddb, 'send');
+
+    try {
+      expect(await fixture.store.membersAmong('among', [...people, 'among-0'])).toEqual(members);
+      expect(sent.mock.calls.map(([command]) => command.constructor.name)).toEqual([
+        'BatchGetCommand',
+        'BatchGetCommand',
+        'BatchGetCommand',
+      ]);
+      expect(await fixture.store.membersAmong('among', [])).toEqual([]);
+    } finally {
+      sent.mockRestore();
+    }
+  });
+});
+
 describe('authoritative membership and history', () => {
   it('updates sorted local roles without changing access or other role sources, and audits the values', async () => {
     await add('business', 'owner');
@@ -405,6 +427,29 @@ describe('authoritative membership and history', () => {
     await expect(store.hasOtherOwner('space', 'owner')).rejects.toThrow('Unavailable');
     expect(ddb.send.mock.lastCall[0]).toBeInstanceOf(QueryCommand);
     expect(ddb.send.mock.calls.some(([cmd]) => cmd instanceof TransactWriteCommand)).toBe(false);
+  });
+
+  it('counts pending requests across pages without reading them', async () => {
+    const ddb = { send: vi.fn() };
+    const store = createMembershipStore({ ddb, accessTable: 'access' });
+    ddb.send
+      .mockResolvedValueOnce({ Count: 3, LastEvaluatedKey: { pk: 'SPACE#s', sk: 'REQUEST#c' } })
+      .mockResolvedValueOnce({ Count: 2 });
+    expect(await store.countRequests('s')).toBe(5);
+    const [first, second] = ddb.send.mock.calls.map(([command]) => command.input);
+    expect(first).toMatchObject({
+      TableName: 'access',
+      Select: 'COUNT',
+      ConsistentRead: true,
+      ExpressionAttributeValues: { ':pk': 'SPACE#s', ':prefix': 'REQUEST#' },
+    });
+    expect(second.ExclusiveStartKey).toEqual({ pk: 'SPACE#s', sk: 'REQUEST#c' });
+
+    // Members never count as requests.
+    await add('count-requests', 'owner');
+    expect(await fixture.store.countRequests('count-requests')).toBe(0);
+    await fixture.store.createRequest({ spaceId: 'count-requests', requesterId: 'asker' });
+    expect(await fixture.store.countRequests('count-requests')).toBe(1);
   });
 
   it('does not grant access to a deleted space with a remaining access record', async () => {

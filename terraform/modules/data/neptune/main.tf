@@ -1,3 +1,7 @@
+locals {
+  security_cidr_blocks = length(var.vpc_cidr_blocks) > 0 ? var.vpc_cidr_blocks : [var.vpc_cidr]
+}
+
 resource "aws_neptune_subnet_group" "main" {
   name       = "${var.name_prefix}-neptune-subnet-group"
   subnet_ids = var.private_subnet_ids
@@ -15,15 +19,19 @@ resource "aws_security_group" "neptune" {
     from_port   = 8182
     to_port     = 8182
     protocol    = "tcp"
-    cidr_blocks = [var.vpc_cidr]
+    cidr_blocks = local.security_cidr_blocks
   }
 
+  # Clients connect inbound, and security groups are stateful. The module uses
+  # no Neptune feature that opens connections from the cluster (bulk loader,
+  # ML, full-text search), so egress stays inside the VPC. Revisit
+  # this rule if one of them is added.
   egress {
-    description = "Allow all egress for Neptune internal operations (SNS, CloudWatch)"
+    description = "Allow egress only within the VPC"
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+    cidr_blocks = local.security_cidr_blocks
   }
 
   tags = var.tags
@@ -77,6 +85,7 @@ resource "aws_neptune_cluster_instance" "main" {
   cluster_identifier = aws_neptune_cluster.main.id
   engine             = "neptune"
   instance_class     = var.instance_class
+  apply_immediately  = var.apply_immediately
 
   tags = var.tags
 }

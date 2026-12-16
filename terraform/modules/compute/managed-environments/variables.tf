@@ -54,7 +54,7 @@ variable "process_table_arn" {
 }
 
 variable "kms_key_arn" {
-  description = "Customer-managed KMS key ARN for DynamoDB encryption. Empty uses the AWS-owned service default."
+  description = "Customer-managed KMS key ARN for DynamoDB encryption and Instances root and workspace volumes. Empty uses the AWS-owned DynamoDB default and the account's EBS encryption settings."
   type        = string
   default     = ""
 }
@@ -155,6 +155,33 @@ variable "environment_repository_arn" {
 variable "cors_allowed_origins" {
   description = "Comma-separated CORS origins"
   type        = string
+}
+
+variable "access_logs_bucket_name" {
+  description = "Name of the shared access logging S3 bucket that receives the build context bucket's S3 server access logs"
+  type        = string
+}
+
+variable "noncurrent_version_expiration_days" {
+  description = "Days after an object version becomes noncurrent before the build context bucket deletes it"
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.noncurrent_version_expiration_days >= 1 && floor(var.noncurrent_version_expiration_days) == var.noncurrent_version_expiration_days
+    error_message = "noncurrent_version_expiration_days must be a whole number of at least 1."
+  }
+}
+
+variable "abort_incomplete_multipart_upload_days" {
+  description = "Days after a multipart upload starts before the build context bucket aborts it if it is still incomplete"
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.abort_incomplete_multipart_upload_days >= 1 && floor(var.abort_incomplete_multipart_upload_days) == var.abort_incomplete_multipart_upload_days
+    error_message = "abort_incomplete_multipart_upload_days must be a whole number of at least 1."
+  }
 }
 
 variable "tags" {

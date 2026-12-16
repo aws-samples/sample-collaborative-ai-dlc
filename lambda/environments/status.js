@@ -420,8 +420,10 @@ const validationSessionFor = async ({ store, backend, environment, revision }) =
 const attemptValidation = async ({ runtimeClient, revision, session }) => {
   try {
     // The platform's current policy, resolved like every standalone
-    // capabilities probe: the probe runs the image's CLIs (Kiro lists its
-    // models), and the runtime's role may hold no access to read it itself.
+    // capabilities probe: the command runs under one, and the runtime's role
+    // may hold no access to read it itself. This probe carries no credential,
+    // so the command starts no CLI here (Kiro lists its models only with a
+    // Kiro credential).
     const agentSandbox = await resolveInvocationSandbox({ payload: {} });
     const capabilities = await invokeValidationCommand({
       runtimeClient,

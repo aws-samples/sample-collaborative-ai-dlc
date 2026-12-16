@@ -30,6 +30,8 @@ terraform/builds
 .kiro/
 .coordination/
 .beads/
+# npm install log written by the AI-DLC agent workspace at set-up
+.aidlc-npm-install.log
 *.swp
 *.swo
 
@@ -47,6 +49,9 @@ coverage/
 *.png
 # Curated public README screenshots
 !docs/assets/readme/*.png
+# Icons of the installed web app
+!frontend/public/apple-touch-icon.png
+!frontend/public/icons/*.png
 
 # Full-length README media is published externally, never committed.
 docs/assets/readme/*.mp4
@@ -58,10 +63,16 @@ mise.toml
 
 lambda/dist
 lambda/*/.build/
+terraform/tests/fixtures/lambda-packaging/project/bundled/.build/
+terraform/tests/fixtures/lambda-packaging/project/bundled/version.js
+# Held by scripts/package-lambda.mjs while it builds a workspace.
+.build.lock
 test/fixtures/oidc-idp/.role-claim.zip
 
 # Documentation build output
 site/
+# lychee link check cache (external links workflow)
+.lycheecache
 
 # E2E test run artifacts (generated screenshots, reports, summaries)
 test/e2e/artifacts/
@@ -87,3 +98,5 @@ reports/complexity/
 .isobar/upstream/
 scripts/pr-impact/.venv/
 scripts/pr-impact/__pycache__/
+scripts/__pycache__/
+scripts/test/__pycache__/

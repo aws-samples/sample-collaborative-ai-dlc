@@ -16,6 +16,7 @@
 
 import gremlin from 'gremlin';
 import { randomUUID } from 'node:crypto';
+import { parseGithubRepo } from './github-instance.js';
 
 const __ = gremlin.process.statics;
 const { cardinality } = gremlin.process;
@@ -30,7 +31,7 @@ const getVal = (v, key) => {
 const trackerBindingFor = (gitRepo) => ({
   id: randomUUID(),
   provider: 'github-issues',
-  instance: 'public',
+  instance: parseGithubRepo(gitRepo).instance ?? 'public',
   external_project_key: gitRepo,
   display_name: gitRepo,
   created_at: new Date().toISOString(),
@@ -75,7 +76,11 @@ const backfillSprintTrackerFields = async (
     .V()
     .has('Sprint', 'id', sprintId)
     .property(cardinality.single, 'tracker_provider', 'github-issues')
-    .property(cardinality.single, 'tracker_instance', 'public')
+    .property(
+      cardinality.single,
+      'tracker_instance',
+      parseGithubRepo(externalProjectKey).instance ?? 'public',
+    )
     .property(cardinality.single, 'tracker_external_project_key', externalProjectKey || '')
     .property(cardinality.single, 'tracker_resource_type', 'issue')
     .property(cardinality.single, 'tracker_resource_id', issueNumber)

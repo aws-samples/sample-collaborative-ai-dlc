@@ -295,6 +295,7 @@ export const createRemoteBlobs = ({ invoke = defaultInvoke, grant }) => {
     pinCustomRuleVersions: () => call('pinCustomRuleVersions', {}),
     readAttachmentChunk: ({ attachmentId, offset }) =>
       call('readAttachmentChunk', { attachmentId, offset }),
+    readDiscussionAttachmentChunk: (input) => call('readDiscussionAttachmentChunk', input),
   };
 };
 

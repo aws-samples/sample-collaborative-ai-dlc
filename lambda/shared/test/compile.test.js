@@ -20,9 +20,11 @@ const stage = (
     blocksOn,
     forEach,
     execution,
+    phase,
   } = {},
 ) => ({
   blockId: id,
+  phase: phase ?? null,
   // Verification axes: deterministic sensors, an LLM-judged reviewer agent, the
   // human gate.
   sensors: sensors ?? [],
@@ -150,6 +152,23 @@ describe('compileStageGraph', () => {
     });
   });
 
+  it('tells which graph nodes may not be skipped mid-run', () => {
+    const stagesById = {
+      init: stage('init', { phase: 'initialization', execution: 'CONDITIONAL' }),
+      cond: stage('cond', { execution: 'CONDITIONAL' }),
+      always: stage('always', { execution: 'ALWAYS' }),
+    };
+    const graph = compileStageGraph(
+      [placement('init'), placement('cond'), placement('always'), placement('ghost')],
+      stagesById,
+    );
+    const reasonOf = (id) => graph.nodes.find((n) => n.stageId === id).skipBlockReason;
+    expect(reasonOf('cond')).toBeNull();
+    expect(reasonOf('init')).toMatch(/initialization/);
+    expect(reasonOf('always')).toMatch(/only CONDITIONAL stages are skippable/);
+    expect(reasonOf('ghost')).toBe('unknown stage');
+  });
+
   it('flags a consumed-but-never-produced artifact', () => {
     const stagesById = { b: stage('b', { inputs: [{ artifact: 'ghost', required: true }] }) };
     const graph = compileStageGraph([placement('b')], stagesById);
@@ -275,6 +294,69 @@ describe('compileRules', () => {
       a: phaseStage('a', 'ideation'),
     });
     expect(out.unresolved).toEqual(['ghost']);
+    expect(out.inapplicable).toEqual([]);
+  });
+
+  // Refs stored before attach validated, or whose rule changed afterwards,
+  // resolve but never reach a run; they must not look like rules that apply.
+  it('reports resolved refs that no run applies as inapplicable, with the reason', () => {
+    const lib = {
+      ...rulesById,
+      'r-stage': rule('r-stage', 'stage'),
+      'r-none': rule('r-none', undefined),
+      'r-phaseless': rule('r-phaseless', 'phase'),
+      'r-odd': rule('r-odd', 'galaxy'),
+    };
+    const refs = [
+      { ruleId: 'r-org', layer: 'org' },
+      { ruleId: 'r-stage', layer: 'stage' },
+      { ruleId: 'r-none', layer: 'team' },
+      { ruleId: 'r-phaseless', layer: 'phase' },
+      { ruleId: 'r-odd', layer: 'org' },
+      { ruleId: 'ghost', layer: 'org' },
+    ];
+    const out = compileRules([placement('a')], refs, lib, { a: phaseStage('a', 'ideation') });
+    expect(out.inapplicable).toEqual([
+      { ruleId: 'r-stage', layer: 'stage', reason: 'stage_layer' },
+      { ruleId: 'r-none', layer: 'team', reason: 'layer_unset' },
+      { ruleId: 'r-phaseless', layer: 'phase', reason: 'phase_unset' },
+      { ruleId: 'r-odd', layer: 'org', reason: 'layer_unsupported' },
+    ]);
+    expect(out.unresolved).toEqual(['ghost']);
+    expect(out.perStage.a).toEqual({ universal: ['r-org'], phase: [] });
+  });
+
+  it('reports phase rules whose phase no placed stage has, whatever the scope', () => {
+    const refs = [
+      { ruleId: 'r-ideation', layer: 'phase' },
+      { ruleId: 'r-construction', layer: 'phase' },
+      { ruleId: 'r-org', layer: 'org' },
+    ];
+    // Only an ideation stage is placed, so the construction rule reaches no run.
+    const out = compileRules(
+      [placement('a', { feature: 'EXECUTE', bugfix: 'SKIP' })],
+      refs,
+      rulesById,
+      { a: phaseStage('a', 'ideation') },
+    );
+    expect(out.unplaced).toEqual([
+      { ruleId: 'r-construction', layer: 'phase', phase: 'construction' },
+    ]);
+    // It still applies where its phase is placed, and is not inapplicable.
+    expect(out.inapplicable).toEqual([]);
+    expect(out.perStage.a.phase).toEqual(['r-ideation']);
+  });
+
+  it('flags a ref whose rule was moved to the stage layer after it was attached', () => {
+    const refs = [{ ruleId: 'r-team', layer: 'team' }];
+    const stages = { a: phaseStage('a', 'ideation') };
+    expect(compileRules([placement('a')], refs, rulesById, stages).inapplicable).toEqual([]);
+    const moved = { ...rulesById, 'r-team': rule('r-team', 'stage') };
+    const after = compileRules([placement('a')], refs, moved, stages);
+    expect(after.inapplicable).toEqual([
+      { ruleId: 'r-team', layer: 'team', reason: 'stage_layer' },
+    ]);
+    expect(after.perStage.a.universal).toEqual([]);
   });
 
   it('admits the two learnings tiers as universal layers, priority-sorted', () => {

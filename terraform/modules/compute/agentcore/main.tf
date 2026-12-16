@@ -25,6 +25,11 @@ terraform {
       source  = "hashicorp/awscc"
       version = "~> 1.0, >= 1.103.0"
     }
+    # Used by modules/lambda-package; declared so that terraform test can mock it.
+    external = {
+      source  = "hashicorp/external"
+      version = ">= 1.0"
+    }
   }
 }
 
@@ -40,20 +45,20 @@ provider "docker" {
   }
 }
 
+# The files the image build reads from lambda/: what the Dockerfile COPYs
+# (agentcore/ and shared/) as lambda/.dockerignore leaves it, plus that ignore
+# file. The image tag hashes them, so a change to any of them is pushed and a
+# change to a file the image does not ship, such as a test, is not.
+# scripts/test/docker-image-inputs.test.mjs checks this list against the
+# Dockerfile and lambda/.dockerignore and evaluates only this block.
 locals {
-  partition  = data.aws_partition.current.partition
-  dns_suffix = data.aws_partition.current.dns_suffix
-
-  # Build context is the repo `lambda/` dir so the image can COPY both the
-  # agentcore package and the shared/ helpers it imports via ../shared.
+  # Root of the hashed image sources (fileset and filesha1 only).
   agentcore_source_path = abspath("${path.module}/../../../../lambda")
 
   # Both include roots and exclude patterns are ROOTED at agentcore/ + shared/.
   # Rooting the excludes keeps `fileset` from walking sibling lambda packages
   # (e.g. agents/node_modules), whose .bin/* symlinks trigger fileset's
-  # "inconsistent result" bug when a `**` glob traverses a symlink. The include
-  # set is already scoped to these two roots, so the resulting file set (and thus
-  # the image hash) is unchanged.
+  # "inconsistent result" bug when a `**` glob traverses a symlink.
   path_include = ["agentcore/**", "shared/**"]
   path_exclude = flatten([
     for root in ["agentcore", "shared"] : [
@@ -61,16 +66,75 @@ locals {
       "${root}/**/.git/**",
       "${root}/**/test/**",
       "${root}/**/.build/**",
+      "${root}/**/builds/**",
+      "${root}/**/package-lock.json",
     ]
   ])
+  # lambda/.dockerignore keeps these test files in the image for the local
+  # container E2E.
+  path_test_files_in_image = [
+    "agentcore/test/local-e2e-config.js",
+    "agentcore/test/local-e2e-harness.mjs",
+    "agentcore/test/helpers/v2-table.js",
+    # The image installs its dependencies from this lockfile with npm ci.
+    "agentcore/package-lock.json",
+  ]
 
   agentcore_files_include = setunion([for f in local.path_include : fileset(local.agentcore_source_path, f)]...)
   agentcore_files_exclude = setunion([for f in local.path_exclude : fileset(local.agentcore_source_path, f)]...)
-  agentcore_files         = sort(setsubtract(local.agentcore_files_include, local.agentcore_files_exclude))
-  agentcore_files_sha     = sha1(join("", [for f in local.agentcore_files : filesha1("${local.agentcore_source_path}/${f}")]))
+  agentcore_files = sort(setunion(
+    setsubtract(local.agentcore_files_include, local.agentcore_files_exclude),
+    local.path_test_files_in_image,
+    [".dockerignore"],
+  ))
+  # The path is hashed with the content, so renaming or moving a file the
+  # image loads by path also gives a new tag.
+  agentcore_files_sha = sha1(join("\n", [for f in local.agentcore_files : "${f} ${filesha1("${local.agentcore_source_path}/${f}")}"]))
+}
+
+# The build arguments the Dockerfile declares with ARG, in every form BuildKit
+# reads: any case, indented, several names on one line, or continued with a
+# backslash. scripts/test/docker-image-inputs.test.mjs evaluates only this
+# block.
+locals {
+  agentcore_dockerfile = replace(file("${path.module}/../../../../lambda/agentcore/Dockerfile"), "/\\\\[ \\t]*\\r?\\n/", "")
+  agentcore_dockerfile_args = flatten([
+    for line in regexall("(?im)^[ \\t]*ARG[ \\t]+(.*)$", local.agentcore_dockerfile) :
+    regexall("(?:^|[ \\t])([A-Za-z_][A-Za-z0-9_]*)(?:=(?:\"[^\"]*\"|'[^']*'|[^ \\t]*))?", line[0])
+  ])
+}
+
+locals {
+  partition  = data.aws_partition.current.partition
+  dns_suffix = data.aws_partition.current.dns_suffix
+
+  # Build context is the repo `lambda/` dir so the image can COPY both the
+  # agentcore package and the shared/ helpers it imports via ../shared.
+  # The docker provider saves the build context and Dockerfile paths in state and
+  # replaces the image when they change, so pass them relative to the Terraform
+  # working directory: an absolute path differs in every checkout directory.
+  agentcore_build_context = "${path.module}/../../../../lambda"
+
+  # A build argument the Dockerfile declares with ARG changes what the image
+  # installs (KIRO_CLI_VERSION, for example), so it is part of the image
+  # identity. Other arguments stay out: Docker's predefined proxy ones only
+  # route the build's downloads, so a new proxy password does not rebuild.
+  # The values can hold credentials: only their hash reaches the tag.
+  agentcore_content_args   = { for name, value in var.docker_build_args : name => value if contains(local.agentcore_dockerfile_args, name) }
+  agentcore_build_args_sha = nonsensitive(length(local.agentcore_content_args)) == 0 ? "" : nonsensitive(sha1(jsonencode(local.agentcore_content_args)))
+  # AgentCore Runtime runs arm64 only; the optional amd64 image is for x86_64
+  # managed environments.
+  agentcore_platform       = "linux/arm64"
+  agentcore_amd64_platform = "linux/amd64"
+  # The build platforms and the OS package epoch are part of the image
+  # identity too: each changes what the image holds, and only a new tag
+  # pushes it. The Dockerfile ARG makes a new epoch skip the cached OS
+  # package layer.
+  agentcore_build_sha  = sha1(join(":", [local.agentcore_files_sha, local.agentcore_platform, local.agentcore_amd64_platform, var.os_packages_epoch, local.agentcore_build_args_sha]))
+  agentcore_build_args = var.os_packages_epoch == "" ? var.docker_build_args : merge(var.docker_build_args, { OS_PACKAGES_EPOCH = var.os_packages_epoch })
   # A pre-built image (var.image_tag) replaces the build below.
   build_image         = var.image_tag == null
-  agentcore_image_tag = local.build_image ? substr(local.agentcore_files_sha, 0, 16) : var.image_tag
+  agentcore_image_tag = local.build_image ? substr(local.agentcore_build_sha, 0, 16) : var.image_tag
 
   credential_broker_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-broker-${var.environment}"
   source_control_function_arn    = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-source-control-${var.environment}"
@@ -131,6 +195,23 @@ locals {
   # range (offset 200) so they never collide with networking's public (0..) or
   # private (10..) subnets.
   agentcore_subnet_azs = slice(local.agentcore_az_names, 0, min(2, length(local.agentcore_az_names)))
+
+  # With subnet_ids set, use up to 2 of those in supported AZs instead of
+  # carving dedicated subnets (for VPCs whose address space is managed elsewhere).
+  use_provided_subnets = local.vpc_enabled && length(var.subnet_ids) > 0
+  provided_supported_subnet_ids = [
+    for id in(local.use_provided_subnets ? var.subnet_ids : []) : id
+    if contains(local.agentcore_az_ids, data.aws_subnet.provided[id].availability_zone_id)
+  ]
+  runtime_subnet_ids = local.use_provided_subnets ? slice(
+    local.provided_supported_subnet_ids, 0, min(2, length(local.provided_supported_subnet_ids))
+  ) : aws_subnet.agentcore[*].id
+}
+
+data "aws_subnet" "provided" {
+  for_each = local.use_provided_subnets ? toset(var.subnet_ids) : toset([])
+
+  id = each.value
 }
 
 module "dynamodb_kms_runtime_access" {
@@ -220,7 +301,7 @@ module "agentcore_docker_build" {
   count = local.build_image ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws//modules/docker-build"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   keep_remotely   = true
   create_ecr_repo = false
@@ -229,15 +310,14 @@ module "agentcore_docker_build" {
 
   use_image_tag    = true
   image_tag        = local.agentcore_image_tag
-  source_path      = local.agentcore_source_path
-  docker_file_path = "${local.agentcore_source_path}/agentcore/Dockerfile"
-  # AgentCore Runtime runs arm64 only.
-  platform   = "linux/arm64"
-  builder    = "default"
-  build_args = var.docker_build_args
+  source_path      = local.agentcore_build_context
+  docker_file_path = "${local.agentcore_build_context}/agentcore/Dockerfile"
+  platform         = local.agentcore_platform
+  builder          = "default"
+  build_args       = local.agentcore_build_args
 
   triggers = {
-    dir_sha = local.agentcore_files_sha
+    dir_sha = local.agentcore_build_sha
   }
 }
 
@@ -256,7 +336,7 @@ module "agentcore_docker_build_amd64" {
   count = var.build_amd64_image && local.build_image ? 1 : 0
 
   source  = "terraform-aws-modules/lambda/aws//modules/docker-build"
-  version = "~> 8.0"
+  version = "8.13.4"
 
   # Same as the arm64 build: published core revisions pin this image by
   # digest (amd64Image) and x86_64 environments build FROM it, so a rebuild
@@ -268,14 +348,14 @@ module "agentcore_docker_build_amd64" {
 
   use_image_tag    = true
   image_tag        = "${local.agentcore_image_tag}-amd64"
-  source_path      = local.agentcore_source_path
-  docker_file_path = "${local.agentcore_source_path}/agentcore/Dockerfile"
-  platform         = "linux/amd64"
+  source_path      = local.agentcore_build_context
+  docker_file_path = "${local.agentcore_build_context}/agentcore/Dockerfile"
+  platform         = local.agentcore_amd64_platform
   builder          = "default"
-  build_args       = var.docker_build_args
+  build_args       = local.agentcore_build_args
 
   triggers = {
-    dir_sha = local.agentcore_files_sha
+    dir_sha = local.agentcore_build_sha
   }
 }
 
@@ -303,7 +383,7 @@ resource "aws_dynamodb_table" "v2_executions" {
   write_capacity              = local.write_capacity
   deletion_protection_enabled = var.deletion_protection
 
-  # Only ephemeral authentication selection/invocation records set this field.
+  # Ephemeral authentication records and empty discussion drafts set this field.
   # Historical execution records are retained unchanged.
   ttl {
     attribute_name = "agentAuthTtl"
@@ -684,6 +764,23 @@ resource "aws_ssm_parameter" "pr_strategy" {
   tags = var.tags
 }
 
+# Platform-wide lane sync policy (none | before-stage). Projects store either
+# an explicit override or `default`; the effective value is snapshotted onto
+# each new intent. var.lane_sync_policy seeds the value when the parameter is
+# created; the Admin UI manages it afterwards.
+resource "aws_ssm_parameter" "lane_sync_policy" {
+  name        = "/${var.project_name}/${var.environment}/lane-sync-policy"
+  description = "Unit lane sync with the intent branch: none | before-stage (Admin UI managed)"
+  type        = "String"
+  value       = var.lane_sync_policy
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+
+  tags = var.tags
+}
+
 # Composer LLM bypass — when enabled (the default) a clean deterministic
 # keyword match answers a front compose without any LLM call; disabling it
 # forces every compose through the composer agent. Managed by the Admin UI.
@@ -740,7 +837,7 @@ resource "aws_ssm_parameter" "kiro_api_key" {
 # ---------------------------------------------------------------------------
 
 resource "aws_subnet" "agentcore" {
-  count = local.vpc_enabled ? length(local.agentcore_subnet_azs) : 0
+  count = local.vpc_enabled && !local.use_provided_subnets ? length(local.agentcore_subnet_azs) : 0
 
   vpc_id            = var.vpc_id
   availability_zone = local.agentcore_subnet_azs[count.index]
@@ -776,6 +873,13 @@ resource "aws_security_group" "agentcore" {
   }
 
   tags = var.tags
+
+  lifecycle {
+    precondition {
+      condition     = !local.use_provided_subnets || length(local.provided_supported_subnet_ids) > 0
+      error_message = "None of subnet_ids is in an AgentCore-supported Availability Zone (see agentcore_supported_az_ids)."
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -784,6 +888,8 @@ resource "aws_security_group" "agentcore" {
 
 locals {
   runtime_environment_variables = merge({
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
     AWS_SDK_UA_APP_ID             = var.aws_sdk_ua_app_id
     V2_WORKSPACE_DIR              = "/mnt/workspace"
     V2_PROCESS_TABLE              = aws_dynamodb_table.v2_executions.name
@@ -833,7 +939,16 @@ locals {
 }
 
 resource "awscc_bedrockagentcore_runtime" "stage_executor" {
-  depends_on = [aws_iam_role_policy.agentcore, aws_iam_role_policy.agentcore_invoke_mcp_gateway, aws_iam_role_policy.agentcore_invoke_engine_data]
+  depends_on = [
+    aws_iam_role_policy.agentcore,
+    aws_iam_role_policy.agentcore_invoke_mcp_gateway,
+    aws_iam_role_policy.agentcore_invoke_engine_data,
+    # The native workspace storage has to be mountable before the runtime
+    # carries its entry: a mount that fails makes every invocation fail.
+    aws_iam_role_policy.agentcore_native_workspace,
+    aws_efs_file_system_policy.native_workspace,
+    aws_efs_mount_target.native_workspace,
+  ]
 
   agent_runtime_name = replace("${var.project_name}_agentcore_${var.environment}", "-", "_")
   role_arn           = aws_iam_role.agentcore.arn
@@ -854,7 +969,7 @@ resource "awscc_bedrockagentcore_runtime" "stage_executor" {
   network_configuration = {
     network_mode = var.network_mode
     network_mode_config = local.vpc_enabled ? {
-      subnets         = aws_subnet.agentcore[*].id
+      subnets         = local.runtime_subnet_ids
       security_groups = aws_security_group.agentcore[*].id
     } : null
   }
@@ -872,7 +987,19 @@ resource "awscc_bedrockagentcore_runtime" "stage_executor" {
   # image + mount) until stopped/idle-reaped, and the mount is re-attached by
   # session id afterwards. Rewind/cancel therefore stop the session explicitly
   # (lambda/intents) so relaunches pick up the current image.
-  filesystem_configurations = [{ session_storage = { mount_path = "/mnt/workspace" } }]
+  #
+  # With enable_native_workspace_storage, the runtime also mounts the native
+  # workspace file system (native-workspace-storage.tf). Unlike the session
+  # storage, that mount is the same for every session of the runtime.
+  filesystem_configurations = concat(
+    [{ session_storage = { mount_path = "/mnt/workspace" } }],
+    local.native_workspace_storage_enabled ? [{
+      efs_access_point = {
+        access_point_arn = aws_efs_access_point.native_workspace[0].arn
+        mount_path       = local.native_workspace_mount_path
+      }
+    }] : [],
+  )
 
   # idle 900s: with park/resume a parked question lets the session idle and free
   # compute after 15 min (the resume lambda may also StopRuntimeSession sooner).

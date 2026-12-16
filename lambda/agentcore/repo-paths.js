@@ -17,9 +17,13 @@ export const repoTargetDir = ({ url, workspaceDir, multi }) => {
 // Resolve every target of a batch, refusing the batch when two repositories
 // would share (or nest) a directory. Callers run this before creating any
 // directory or touching any remote.
-export const repoTargetDirs = ({ repos, workspaceDir }) => {
+//
+// One repository is the workspace itself, several lie below it. `nested` puts
+// a single repository below the workspace as well: the workspace of a native
+// intent keeps files of the platform beside its repositories, never in one.
+export const repoTargetDirs = ({ repos, workspaceDir, nested = repos.length > 1 }) => {
   const urls = repos.map((repo) => (typeof repo === 'string' ? repo : repo?.url));
-  const multi = repos.length > 1;
+  const multi = Boolean(nested);
   if (multi) assertUniqueCheckoutPaths(urls);
   return repos.map((repo, index) => ({
     repo,
@@ -37,5 +41,5 @@ export const workspaceRelativePath = ({ repo, file, multi }) => {
   if (typeof file !== 'string' || file === '') return null;
   if (!multi) return file;
   if (!isValidRepoPath(repo)) return null;
-  return `${repo}/${file}`;
+  return `${repoCheckoutPath(repo)}/${file}`;
 };

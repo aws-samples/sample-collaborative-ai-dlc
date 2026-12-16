@@ -26,11 +26,17 @@ import {
 import { GitBranch, Loader2, Plus, Star, Trash2, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { projectsService, type Project } from '@/services/projects';
-import { gitProviderTerminology, type GitProvider, type GitRepo } from '@/services/gitProvider';
+import {
+  gitInstanceForRepo,
+  gitProviderTerminology,
+  repoDisplayName,
+  type GitProvider,
+  type GitRepo,
+} from '@/services/gitProvider';
 import { GitRepoSelect } from '@/components/GitRepoSelect';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SourceControlBindingSection } from './SourceControlBindingSection';
-import type { ProjectSourceControlStatus } from '@/services/sourceControl';
+import { repoListSource, type ProjectSourceControlStatus } from '@/services/sourceControl';
 
 const REPO_ROLE_COLORS: Record<string, string> = {
   primary: 'bg-purple-100 text-purple-800 dark:bg-purple-900/40 dark:text-purple-300',
@@ -70,12 +76,13 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
   const [settingPrimary, setSettingPrimary] = useState<string | null>(null);
   const [confirmRemoveRepo, setConfirmRemoveRepo] = useState<string | null>(null);
 
-  const boundRepository =
-    sourceControlStatus?.repositories.find((r) => r.provider === provider && r.authType) ?? null;
-  const boundAuthType = boundRepository?.authType ?? null;
   // CodeCommit lists through the generic provider path like every other
   // provider; only the GitHub App has its own installation-scoped list.
-  const repoSource = boundAuthType === 'github-app' ? 'github-app' : 'oauth';
+  const repoSource = repoListSource(
+    sourceControlStatus,
+    provider,
+    gitInstanceForRepo(provider, project.gitRepo),
+  );
 
   const handleAddRepos = async () => {
     if (selectedNewRepos.length === 0) return;
@@ -177,7 +184,9 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
                     <GitBranch className="h-3.5 w-3.5 text-muted-foreground" />
                   </div>
                   <div className="min-w-0 flex-1 flex items-center gap-2">
-                    <span className="truncate font-mono text-sm">{repo.url}</span>
+                    <span className="truncate font-mono text-sm">
+                      {repoDisplayName(repo.provider ?? provider, repo.url)}
+                    </span>
                     <Badge
                       variant="outline"
                       className={cn(
@@ -264,6 +273,7 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
             <div className="space-y-3 py-4">
               <GitRepoSelect
                 provider={project.gitProvider ?? 'github'}
+                instance={gitInstanceForRepo(project.gitProvider ?? 'github', project.gitRepo)}
                 multiple
                 value={selectedNewRepos}
                 onChange={(selected: GitRepo[]) => {
@@ -271,6 +281,12 @@ export function RepositoriesTab({ project, canEdit, reload }: Props) {
                 }}
                 exclude={repos.map((r) => r.url)}
                 repoSource={repoSource}
+                beforeConnect={() =>
+                  sessionStorage.setItem(
+                    'oauth_return_to',
+                    `/space/${project.id}/settings?tab=source-control`,
+                  )
+                }
               />
               {addError && <p className="text-sm text-destructive">{addError}</p>}
             </div>

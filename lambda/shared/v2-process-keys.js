@@ -24,6 +24,8 @@
 //     SK = STEER#<ts>#<steerId>       — a human steering/course-correction message
 //     SK = QEDIT#<editId>             — a Quorum-supported artifact edit session
 //     SK = COMPOSE#<composeId>        — a composer session (scope/grid proposal)
+//     SK = DISCUSSION_ATTACHMENTS#<discussionId> — reservations and immutable file metadata
+//     SK = DISCUSSION_FILES#<discussionId>#<messageId> — atomic file-reference claim
 //     SK = UNIT#S<section>#<slug>      — one section-specific unit lane
 //     SK = UNITPR#S<section>#<slug>#<repo> — one repository unit PR/MR
 //     SK = FEEDBACK#S<section>#<slug>#<batch> — authenticated review batch
@@ -35,7 +37,14 @@
 //   GSI3PK = ACTIVE_EXECUTIONS   GSI3SK = EXEC#<executionId>
 //   GSI3PK = PR_WAITS            GSI3SK = EXEC#<executionId>#UNIT#<unitLaneId>
 //   GSI3PK = TRACKER_SYNCS       GSI3SK = CHECK#<timestamp>#EXEC#<executionId>
+//   GSI3PK = DISCUSSION_ATTACHMENTS  GSI3SK = <cleanup timestamp>#<partition>#<sort key>
 //     (sparse maintenance index for live execution and integration work)
+//   PK = MAINTENANCE#<sweep>  SK = CURSOR
+//     (where a scheduled sweep over one GSI3 partition resumes; not indexed)
+//   PK = CAPABILITIES#<key>  SK = DISCOVERY
+//     (what a runtime offers with one set of credentials, keyed by the
+//     revisions of its inputs; written by lambda/agents/capabilities-store.js,
+//     not indexed, removed by the table's TTL when nothing reads it any more)
 
 const META = 'META';
 const WORKFLOW_CHECKPOINT = 'CHECKPOINT';
@@ -213,6 +222,28 @@ const trackerSyncIndex = ({ executionId, scheduledAt }) => ({
 });
 
 // ── Vocabularies ──
+// What runs an intent. A row without `engine` is a platform intent, run by the
+// stage engine. `native` is a methodology's own tooling
+// (shared/native-execution.js, which adds the flag and the request rules).
+const NATIVE_ENGINE = 'native';
+const isNativeExecution = (meta) => meta?.engine === NATIVE_ENGINE;
+// Whether the run a job of a native intent was dispatched for is no longer the
+// one on its row. The loop of the orchestrator names its run in the payload of
+// every job (`orchestratorRunId`, as a stage command does), and the runtime
+// starts none whose run has gone. Cancel takes the run id off the row before
+// it stops the session, and a job that is dispatched in that moment arrives
+// after the stop, in a new session that nothing stops. So a row without a run
+// has retired the job as well, which a stage command does not ask. A payload
+// without a run comes from a loop that started before this rule: a durable
+// execution keeps the version it started with, and its jobs run as they did.
+const nativeRunRetired = (meta, orchestratorRunId) =>
+  orchestratorRunId !== undefined &&
+  orchestratorRunId !== null &&
+  meta?.orchestratorRunId !== orchestratorRunId;
+// The coding CLIs a turn of a native intent runs. Claude Code is the first
+// (D8). Start refuses any other, and the runtime refuses a row that pinned one.
+const NATIVE_AGENT_CLIS = Object.freeze(['claude']);
+
 // Execution-level status (the run as a whole). DRAFT is the pre-Start state:
 // the intent's META row exists (config captured) but init-ws/run-stage have not
 // been invoked yet, so there is no Neptune Intent anchor. Start transitions
@@ -414,11 +445,16 @@ const TRACKER_SYNC_TERMINAL_STATES = ['BLOCKED', 'COMPLETED'];
 // Every builder takes injected `now`/ids so callers/tests stay deterministic
 // (no hidden Date.now()/randomUUID here).
 
-const buildExecutionMeta = ({
+const buildConfiguredExecutionMeta = ({
   executionId,
   projectId,
   intentId,
   status = 'CREATED',
+  // What runs the intent (shared/native-execution.js). null is the platform's
+  // stage engine; 'native' is AI-DLC itself. Selected at create or during
+  // initial draft configuration, then locked by the intents API. Omitted from
+  // the row when unset, so a platform intent keeps its existing attributes.
+  engine = null,
   workflowId,
   workflowVersion,
   // Commit-pinned native AI-DLC distribution used by this intent. Export
@@ -465,6 +501,10 @@ const buildExecutionMeta = ({
   // `gitProvider` as the fallback; this map preserves mixed-provider projects
   // without changing the long-standing string shape of `repos`.
   repoProviders = null,
+  // Native intents only: the one of `repos` that holds AI-DLC's framework
+  // files and records, picked by the member at create. Omitted from the row
+  // when unset.
+  primaryRepo = null,
   // The CLI selected by the user when the DRAFT is started. null while the
   // draft is being composed, or for legacy/test-harness executions that let
   // run-stage pick the first installed CLI.
@@ -498,6 +538,11 @@ const buildExecutionMeta = ({
   // from the project; the orchestrator forwards it to run-stage which fetches
   // each .md from S3 and injects it into the agent context. null = none.
   customRules = null,
+  // Conversation language for agent prose (#784): the resolved
+  // { tag, englishName, nativeName } snapshotted from the space at create,
+  // PATCHable while DRAFT. run-stage reads it off this row and states it in
+  // every lead and persona prompt. null = unset (no language instruction).
+  conversationLanguage = null,
   // Immutable environment identity, image, runtime, endpoint, compatibility,
   // and verification data used for the full intent lifetime.
   environment = null,
@@ -515,6 +560,10 @@ const buildExecutionMeta = ({
   // PR strategy at fan-in (docs/v2-parallel.md WP6), snapshotted from the
   // project at create. Only 'intent-pr' is enabled until WP6b.
   prStrategy = null,
+  // Effective lane sync policy ('none'|'before-stage') snapshotted at create
+  // (project override over the platform SSM setting, shared/lane-sync-policy.js);
+  // the orchestrator forwards it to run-stage. null = none.
+  laneSyncPolicy = null,
   // The human's autonomy-ladder decision for construction (docs/v2-parallel.md
   // A2 rule 9): 'autonomous' (remaining lanes run without approval gates) or
   // 'gated' (one approval gate per parallel batch). null until the ladder
@@ -529,7 +578,7 @@ const buildExecutionMeta = ({
   // `grant-autonomy` answer at the first construction gate.
   constructionGateAutonomy = null,
   // Durable provenance of the grant above: who gave it, when, and through which
-  // door ('create' | 'gate'). On the row rather than only on a timeline event,
+  // door ('create' | 'configure' | 'gate'). On the row rather than only on a timeline event,
   // because the event write is best-effort and an audit of who waived a human
   // gate must not depend on it.
   constructionGateAutonomyGrant = null,
@@ -615,6 +664,7 @@ const buildExecutionMeta = ({
   projectId,
   intentId,
   status,
+  ...(engine ? { engine } : {}),
   workflowId,
   workflowVersion,
   aidlcRepoRef,
@@ -639,6 +689,7 @@ const buildExecutionMeta = ({
   sparseCheckout,
   repos,
   repoProviders,
+  ...(primaryRepo ? { primaryRepo } : {}),
   gitProvider,
   agentCli,
   credentialBinding,
@@ -647,11 +698,15 @@ const buildExecutionMeta = ({
   mcpServersByTier,
   customMcpServers,
   customRules,
+  // Only a language-stated intent carries the attribute, so every other row
+  // keeps exactly the attributes it always had.
+  ...(conversationLanguage ? { conversationLanguage } : {}),
   environment,
   deriveEnrichment,
   parkReleaseSeconds,
   maxParallelUnits,
   prStrategy,
+  ...(laneSyncPolicy ? { laneSyncPolicy } : {}),
   constructionAutonomyMode,
   // Only a granted intent carries the grant, so every other row keeps exactly
   // the attributes it always had.
@@ -680,6 +735,32 @@ const buildExecutionMeta = ({
   failureReason: null,
   failure: null,
 });
+
+// A business draft is not an execution plan. Configuration is added explicitly
+// by the wizard; creating it must not resolve a workflow, runtime or repository.
+const buildExecutionMeta = (input) => {
+  if (!input.configurationPending) return buildConfiguredExecutionMeta(input);
+  const { executionId, projectId, intentId, title, prompt, source, startedBy, startedAt } = input;
+  return {
+    ...executionMetaKey(executionId),
+    ...projectStatusIndex({ projectId, status: 'DRAFT', startedAt, executionId }),
+    ...executionTypeStateIndex({ executionId, type: 'EXECUTION', state: 'DRAFT', id: META }),
+    type: 'Execution',
+    executionId,
+    projectId,
+    intentId,
+    status: 'DRAFT',
+    configurationPending: true,
+    draftRevision: 0,
+    title: title || null,
+    prompt: prompt || null,
+    ...(source ? { source } : {}),
+    ...(input.draftSetup ? { draftSetup: input.draftSetup } : {}),
+    startedBy,
+    startedAt,
+    updatedAt: startedAt,
+  };
+};
 
 const buildStageRow = ({
   executionId,
@@ -858,6 +939,14 @@ const buildHumanTaskRow = ({
   // instead of showing nothing.
   loopBackStatus = undefined,
   loopBackNote = undefined,
+  // An engine gate owned by one unit lane, which leaves META running for the
+  // sibling lanes. Written only when set, so every other gate row is unchanged.
+  laneGate = undefined,
+  // What the agent said when it asked, as Markdown, for a gate whose
+  // `questions` hold the questions alone (the gate of a native intent, see
+  // native-gate.js). The page shows it above them. Written only when supplied,
+  // so every other gate row is unchanged.
+  message = undefined,
   status = 'pending',
   now,
 }) => ({
@@ -883,6 +972,8 @@ const buildHumanTaskRow = ({
   ...(loopBackReason === undefined ? {} : { loopBackReason }),
   ...(loopBackStatus === undefined ? {} : { loopBackStatus }),
   ...(loopBackNote === undefined ? {} : { loopBackNote }),
+  ...(laneGate === undefined ? {} : { laneGate }),
+  ...(message === undefined ? {} : { message }),
   // The v1-shaped structured-questions payload (JSON) when kind==='question'.
   questions,
   answer: null,
@@ -1431,6 +1522,10 @@ const buildTrackerSyncRow = ({
 
 export {
   META,
+  NATIVE_ENGINE,
+  NATIVE_AGENT_CLIS,
+  isNativeExecution,
+  nativeRunRetired,
   eventTypeOf,
   WORKFLOW_CHECKPOINT,
   executionPk,
@@ -1588,4 +1683,11 @@ export default {
 export const deliveryKey = (executionId, runId) => ({
   pk: executionPk(executionId),
   sk: `DELIVERY#${runId}`,
+});
+
+// The resume position of a scheduled maintenance sweep (durable watchdog,
+// PR-wait reconciler). Carries no GSI attributes, so no index lists it.
+export const maintenanceCursorKey = (sweep) => ({
+  pk: `MAINTENANCE#${sweep}`,
+  sk: 'CURSOR',
 });

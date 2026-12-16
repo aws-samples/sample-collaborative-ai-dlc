@@ -1,3 +1,4 @@
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -21,7 +22,7 @@ import { discussionsService } from '@/services/discussions';
 import { generateColor } from '@/utils/colors';
 import { firstUnreadIndex } from '@/lib/discussion';
 import { DiscussionThread } from './DiscussionThread';
-import { DiscussionInput } from './DiscussionInput';
+import { DiscussionComposer } from './DiscussionComposer';
 import { ResolveDialog } from './ResolveDialog';
 import { useDiscussions } from './DiscussionProvider';
 
@@ -54,8 +55,9 @@ const ENTITY_LABELS: Record<string, string> = {
   item: 'Item',
 };
 
-export function DiscussionPanel() {
+export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
   const ctx = useDiscussions();
+  const { readOnly: accessReadOnly } = useSpacePermissions();
   // The discussion scope (sprint or intent) comes from the provider, derived
   // from the route. A null scope (off a scoped route) disables the hook's I/O.
   const scope = ctx?.scope ?? null;
@@ -68,7 +70,10 @@ export function DiscussionPanel() {
   const discussion = ctx?.activeDiscussion ?? null;
   const role = ctx?.role ?? null;
   // v1 sprint discussions are read-only — every write affordance is hidden.
-  const readOnly = scope?.kind === 'sprint';
+  const readOnly = accessReadOnly || scope?.kind === 'sprint';
+  const readOnlyReason = accessReadOnly
+    ? 'You have view-only access to this space.'
+    : 'Discussions in retired sprints are read-only.';
   const canRedact = !readOnly && role === 'owner';
 
   const {
@@ -189,22 +194,33 @@ export function DiscussionPanel() {
 
   const title = discussion?.entityTitle || fallbackTitle || 'Discussion';
   const resolved = discussion?.status === 'resolved';
+  const closePanel = () => {
+    close();
+    onClose?.();
+  };
 
   return (
-    <div className="flex min-h-0 flex-1 w-full flex-col">
+    <div
+      className="flex min-h-0 flex-1 w-full flex-col"
+      onKeyDown={(event) => {
+        if (!onClose || event.key !== 'Escape' || event.defaultPrevented) return;
+        event.stopPropagation();
+        closePanel();
+      }}
+    >
       <div className="border-b px-3 py-2 space-y-1">
         <div className="flex items-center gap-2">
           <Button
             variant="ghost"
             size="icon"
             className="h-6 w-6 shrink-0"
-            onClick={close}
-            aria-label="Back to discussions"
+            onClick={closePanel}
+            aria-label={onClose ? 'Close discussion' : 'Back to discussions'}
           >
-            <ArrowLeft className="h-3 w-3" />
+            {onClose ? <X className="h-3 w-3" /> : <ArrowLeft className="h-3 w-3" />}
           </Button>
           {discussion && (
-            <Badge variant="outline" className="text-[10px] shrink-0">
+            <Badge variant="outline" className="text-2xs shrink-0">
               {ENTITY_LABELS[discussion.entityType] || discussion.entityType}
             </Badge>
           )}
@@ -250,7 +266,7 @@ export function DiscussionPanel() {
           {resolved
             ? `Resolved${discussion?.resolvedByName ? ` by ${discussion.resolvedByName}` : ''}`
             : readOnly
-              ? 'v1 discussions are read-only.'
+              ? readOnlyReason
               : 'Team discussion — messages are saved to the sprint graph.'}
         </p>
       </div>
@@ -271,12 +287,14 @@ export function DiscussionPanel() {
         <>
           {resolved && discussion.resolutionSummary && (
             <div className="border-b bg-muted/50 px-3 py-2">
-              <p className="text-[10px] font-medium text-muted-foreground uppercase">Resolution</p>
+              <p className="text-2xs font-medium text-muted-foreground uppercase">Resolution</p>
               <p className="text-xs">{discussion.resolutionSummary}</p>
             </div>
           )}
           <ScrollArea className="flex-1 min-h-0">
             <DiscussionThread
+              key={discussion.id}
+              scope={scope ?? undefined}
               messages={messages}
               pending={pending}
               currentUserId={currentUser.id}
@@ -293,7 +311,7 @@ export function DiscussionPanel() {
             />
           </ScrollArea>
           {!synced && (
-            <p className="px-3 py-1 text-[10px] text-muted-foreground border-t">
+            <p className="px-3 py-1 text-2xs text-muted-foreground border-t">
               Connecting live sync…
             </p>
           )}
@@ -316,9 +334,7 @@ export function DiscussionPanel() {
             </div>
           )}
           {readOnly ? (
-            <p className="border-t px-3 py-2 text-[11px] text-muted-foreground">
-              v1 discussions are read-only.
-            </p>
+            <p className="border-t px-3 py-2 text-[11px] text-muted-foreground">{readOnlyReason}</p>
           ) : (
             <>
               <div className="border-t px-3 py-2">
@@ -345,7 +361,10 @@ export function DiscussionPanel() {
                   </div>
                 </TooltipProvider>
               </div>
-              <DiscussionInput
+              <DiscussionComposer
+                key={discussion.id}
+                scope={scope!}
+                discussionId={discussion.id}
                 onSend={sendMessage}
                 onAssist={requestAssist}
                 onTyping={setTyping}

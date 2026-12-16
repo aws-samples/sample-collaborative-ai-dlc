@@ -7,8 +7,9 @@ an inconsistent unit plan.
 
 ## Preserve the saved work
 
-Use the export dropdown beside **Discuss** in the intent header to select your
-local harness, then choose **Download workspace**. Existing started intents can
+Open the **Intent actions** menu (⋯) on **Workspace** or **Execution** and choose
+**Download workspace**. Select your local agent tool in the dialog and confirm.
+Existing started intents can
 use [native workspace export](exporting-workspaces.md); a working model credential
 or CLI conversation is not required.
 
@@ -58,7 +59,7 @@ A finished run can show **Completion unverified** beside its title. Hover over t
 | `resume_store_expired`                                                             | Automatic conversation recovery is outside its supported window. Export or use a reviewed stage retry.                                                                                                                                   |
 | `resume_state_unavailable` or `unit_plan_unavailable`                              | A storage read failed. Restore storage availability before retrying; do not treat this as an absent session or missing unit.                                                                                                             |
 | `unit_not_found`                                                                   | Have an operator reconcile the approved dependency DAG with the stored promoted unit plan and lane records before retrying the affected lane. Do not invent a replacement unit or blindly rename existing units.                         |
-| **Parallel execution needs recovery**                                              | An owner or admin can use **Repair execution** for the detected orphaned waits or recoverable PR reviews. This preserves completed stages and merged units where provider reconciliation confirms their state.                           |
+| **Parallel execution needs recovery**                                              | An Owner or Member can use **Repair execution** for the detected orphaned waits or recoverable PR reviews. This preserves completed stages and merged units where provider reconciliation confirms their state.                          |
 | `gate_callback_conflict`                                                           | A genuine conflicting callback must not be overwritten. Preserve the error and have an operator inspect the gate and current run owner. The engine handles an answer that wins the bind race without stealing a callback.                |
 
 Repair has deliberately narrower eligibility than a generic restart. It requires

@@ -6,6 +6,155 @@ separate from the managed installation documentation.
 For collaboration transport, DynamoDB ownership transactions, and deployed
 workload measurements, see [Yjs operations](yjs-operations.md#reproducible-validation).
 
+## Slack connection
+
+Use a separate workspace to test the admin connection without changing your
+team's app. A [free Slack workspace](https://slack.com/get-started#/createnew)
+supports this test; the free plan allows ten custom or third-party apps. Its
+creator becomes the Workspace Primary Owner.
+
+1. Create the workspace and a Slack app for it, then follow
+   [Slack setup](../getting-started/setup.md#configure-slack-notifications).
+   No Marketplace publication is needed for the app's own workspace.
+2. Use the development platform's HTTPS URL for the callback. A local frontend
+   needs an HTTPS development endpoint with the platform origin, sign-in
+   callbacks and API CORS configured consistently. Plain `http://localhost`
+   is not a valid Slack callback.
+3. Save the Client ID and Client Secret. Confirm the app credentials are stored
+   but the workspace is still **Not configured**.
+4. Select **Add to Slack**, approve the test workspace, and confirm its name
+   appears with **Configured**. Reload, then select **Check connection**.
+5. Select **Reconnect** and cancel in Slack. The existing connection must remain.
+   Test that a signed-in non-admin cannot configure the app or authorize a
+   workspace installation.
+6. Disconnect, then reconnect. App credentials must remain, while the workspace
+   disappears until the new authorization succeeds.
+7. Uninstall the app in Slack, then check the connection. The platform must
+   show the credential failure and offer reconnection.
+8. To test rotating tokens, enable token rotation on the disposable app before
+   installation. After the access token's twelve-hour expiry, check again and
+   verify automatic refresh. An immediate successful check does not test refresh.
+
+Automated tests use DynamoDB Local, mocked Secrets Manager and an injected Slack
+client/clock. They cover authorization, single-use OAuth state, failed exchanges,
+secret publication, concurrent refresh, recovery and disconnect. They make no
+real Slack calls.
+
+To check space settings with the same connection:
+
+1. Before connecting Slack, open a space's **Settings → Notifications** as an
+   Owner. Gates, Questions and New space members must all be off and disabled.
+   Slack must not appear.
+2. Connect Slack in Platform Admin, then return to the space. The switches must
+   be enabled and the Slack destination card must appear.
+3. Create `#aidlc-test`. Open **Channel information → Agents and applications → Add**
+   in Slack and add the connected app. Save the channel ID in the space.
+   Turn on Gates and select Slack, then save notifications. Reload and verify
+   both cards retain their saved values.
+4. As a Member or Viewer, verify that the settings are visible but cannot be
+   changed. Platform Admin access without space membership must not grant access.
+5. Disconnect Slack and return to the space. Gates must remain checked but
+   disabled; the Slack option and destination card must disappear. Reconnect
+   and confirm that both the channel ID and choices return.
+6. Confirm that saving a space destination does not link a member's personal
+   Slack account or change their notification choices.
+
+These checks cover connection management and saved space choices. Test actual
+delivery after linking a personal account, as described below.
+
+To check personal account linking and settings:
+
+1. Register `https://<your-platform-host>/slack/account/callback` in the same
+   Slack app's Redirect URLs. Keep the admin callback registered too.
+2. With the platform connected, sign in as an ordinary member and open
+   **Account settings**. The Slack card must offer **Sign in with Slack**;
+   the notification kinds must not yet offer Slack checkboxes.
+3. Sign in to the connected Slack workspace and approve access. Confirm that
+   the card shows your Slack name and **Linked**, and that Slack checkboxes
+   appear under Mentions, Replies, Questions and Gates. Change a choice, save and reload.
+4. Cancel a new authorization, then try choosing a different workspace.
+   Neither attempt must replace a valid link. A different workspace must be
+   rejected; no form should let you type another person's Slack user ID.
+5. Unlink your account. The Slack checkboxes must disappear, and the space
+   destination must remain unchanged. Link again and verify your saved
+   personal choices return.
+6. Disconnect Slack in Platform Admin. Personal Slack choices become
+   unavailable. Reconnect the same app/workspace and verify they return.
+   A different app or workspace must require a new personal sign-in.
+7. Sign out and use a different platform account. It must not see the previous
+   person's Slack identity or choices.
+
+Account-link tests use real signature
+verification with generated signing keys, DynamoDB Local and mocked Slack HTTP
+responses. They cover invalid signatures and claims, wrong workspace, replay,
+expiry, unlink/deletion during exchange, and preservation of preferences.
+
+To test delivery in the deployed environment:
+
+1. Link two platform members to their Slack accounts. Enable Slack for Mentions,
+   Replies, Questions and Gates. From another account, mention one of them in
+   an intent discussion, then reply. Verify the selected personal messages and
+   links, and that clearing a Slack checkbox stops only that channel.
+2. Enable Gates, Questions and New space members for `#aidlc-test`. Run an
+   intent until it asks a question or reaches an approval. Expect one channel
+   post and personal messages only for the people who can answer. Repeat with
+   business roles enforced and disabled. Turning off the space type must leave
+   personal delivery working, and turning off a personal type must leave the
+   space post working.
+3. Add a member directly, then approve another person's request to join. Each
+   action must post once. Changing an existing member's role must not post a
+   new-member notification.
+4. Unlink a personal account and produce another event. It must get no Slack
+   message. Disconnect the platform and confirm both personal and shared Slack
+   delivery stop. Reconnect and verify the saved choices resume.
+5. Remove the app from the destination channel, then produce an event. Verify
+   a `NotificationSlackFailed` log with `not_in_channel` or `channel_not_found`,
+   with no token or message content. Other channels must continue working.
+6. With token rotation enabled, produce a notification after the bot token
+   expires. Delivery must refresh it without an administrator clicking
+   **Check connection**. Test links from the resulting messages while signed out.
+
+Automated delivery tests use DynamoDB Local for settings, notification records
+and conditional attempt writes, and injected Slack HTTP responses. They cover
+all selected event kinds, replay and concurrent claims, changed destinations,
+opt-outs, unlinking, redaction, rate limits, token refresh and refused messages.
+They do not prove delivery to a real Slack workspace.
+
+After testing, disconnect the platform and uninstall the test app. Do not put
+credentials or authorization codes in test reports.
+
+## Local Git tests
+
+Run `npm run test:git` for verbose Git tests (requires Docker), or
+`npm run test:git -- --maxWorkers=1` for a serial run.
+
+Tests ignore personal Git configuration, including GPG signing. Tests of Git
+configuration supply explicit settings. Normal commits keep their hooks and signing.
+
+Local test runs default to two workers; CI uses the runners' normal parallelism.
+Run full suites and commits sequentially, since limits apply per invocation.
+Override Vitest's limit with `--maxWorkers` or `VITEST_MAX_WORKERS`.
+
+The commit hook normally runs affected backend tests. Shared test setup changes
+run the full backend suite; changes to scripts, the hook, or the Git test environment
+also run tooling tests.
+
+## AWS SDK application identity
+
+Terraform sets `AWS_SDK_UA_APP_ID` to `Collaborative_AI-DLC-<release version>` and
+`POWERTOOLS_SDK_UA_APP_ID_DISABLED=true` in the Lambda, AgentCore, and Yjs
+environments. Powertools 2.37.0 or later reads the opt-out at import time and
+preserves the application ID within the AWS SDK's 50-character limit. Deploy the
+updated Lambda packages and runtime images together with this configuration;
+older Powertools versions ignore the opt-out. Existing pinned managed runtime
+revisions retain their captured configuration until replaced.
+
+After `npm ci` and `npm --prefix lambda/yjs-server ci`, run
+`npx vitest run --project=shared lambda/shared/test/sdk-user-agent.test.js`.
+The test imports the installed Logger in fresh processes for both dependency
+trees and inspects real SDK headers and warnings through an in-memory request
+handler; it sends no requests to AWS. The root test runner still requires Docker.
+
 ## Managed build environment deployed-stack test
 
 Use a disposable AWS account or logical environment for this test. Managed
@@ -79,7 +228,8 @@ For each shipped tool:
    runtime user.
 4. Review ECR findings. Accept Critical or High findings only for this
    disposable deployment. If ECR reports the normalized artifact as
-   unsupported, explicitly accept that scan limitation and confirm the
+   unsupported, confirm the status shows the reason ECR gave, then either
+   rebuild it or explicitly accept that scan limitation and confirm the
    acceptance remains visible.
 5. Publish the version. Mark Java as recommended before publishing Maven or
    Gradle. Recommendations are per architecture: on an Instances-enabled
@@ -164,7 +314,21 @@ A bare `terraform destroy` remains blocked by those protections.
 
 ## WAF origin verification
 
-Run the credential-free Terraform configuration tests with `terraform -chdir=terraform test -filter=tests/waf.tftest.hcl`. They check the API path scope, blocking rule, managed-rule preservation, disabled sampling, WAF-disabled configuration, and the building-block exemption (the counted body-content rules, the labelling and blocking rules, and which methods and paths the exemption matches). These tests inspect planned configuration; they do not execute the AWS WAF engine.
+Run the credential-free Terraform configuration tests from the module directory:
+
+```sh
+cp terraform/.terraform.lock.hcl terraform/modules/security/waf/.terraform.lock.hcl
+terraform -chdir=terraform/modules/security/waf init -backend=false
+terraform -chdir=terraform/modules/security/waf test
+```
+
+The copied lock file pins the module tests to the provider versions of `terraform/.terraform.lock.hcl`. Git ignores it, so copy it again after the root lock file changes. This works with or without a Terraform plugin cache (`TF_PLUGIN_CACHE_DIR` or `plugin_cache_dir`).
+
+CI instead points the module init at the root's providers with `-plugin-dir`, because its runners have no plugin cache. Do not use `-plugin-dir` locally when a plugin cache is configured: the init fails and replaces the cached provider with a symlink into your checkout, and later inits that use the cache fail. If that happened, delete the provider version directory from the cache (for example `<cache>/registry.terraform.io/hashicorp/aws/<version>`) and run the root init again.
+
+The tests live in `terraform/modules/security/waf/tests/` because the module needs an `aws.us_east_1` provider from its caller, and `terraform validate` cannot pass one to a test run that plans the module on its own ([hashicorp/terraform#28490](https://github.com/hashicorp/terraform/issues/28490)). A test for another module that declares `configuration_aliases` goes in that module's `tests/` directory too, with its own step in `.github/workflows/terraform.yml`. For the same reason, `terraform validate` inside the module directory fails; validate from `terraform/`. A plain `terraform -chdir=terraform test` does not run the WAF tests; run them from the module directory as above.
+
+The tests check the API path scope, blocking rule, managed-rule preservation, disabled sampling, WAF-disabled configuration, and the building-block exemption (the counted body-content rules, the labelling and blocking rules, and which methods and paths the exemption matches), and the optional CloudFront IP allowlist (no IP set and no rule by default; with allowed CIDRs, an IP set in CloudFront scope, a blocking rule at priority 0, and nothing on the regional web ACL). These tests inspect planned configuration; they do not execute the AWS WAF engine.
 
 For a deployed non-production environment, verify both `enable_waf` settings after Terraform apply and WAF propagation. Use a current Cognito JWT and an authenticated REST route such as `/api/projects`:
 
@@ -448,6 +612,7 @@ The test fixture is mounted only for testing and is excluded from the production
 | Original credential-file modification     | Succeeds | Blocked  | Blocked                                         |
 | Protected test-file read/write            | Succeeds | Succeeds | Blocked; original file remains unchanged        |
 | Write allowed beneath a denied directory  | Succeeds | Succeeds | Blocked; parent deny takes precedence           |
+| Engine credential directory read/write    | Succeeds | Blocked  | Blocked                                         |
 | Create nested user/mount namespaces       | Succeeds | Blocked  | Blocked                                         |
 | Direct connection to the test server      | Succeeds | Blocked  | Blocked                                         |
 | HTTP request to the test server           | Succeeds | Succeeds | Proxy returns 403; destination receives nothing |
@@ -457,6 +622,8 @@ The test fixture is mounted only for testing and is excluded from the production
 The restrictive policy also runs with Unix sockets disabled, verifying that the
 MCP bridge is then blocked. Credential checks use dummy files at the four paths
 listed in the starter. The restrictive test policy denies reads elsewhere.
+The starter also runs with `filesystem.disabled: true`: the other file operations
+of the table succeed, and the engine credential directory stays blocked.
 
 The tests also check stdin delivery, exit status, temporary-file cleanup and the
 installed SRT version. Set `AGENTCORE_IMAGE` to reuse a local image or `KEEP_E2E=1`
@@ -464,6 +631,110 @@ to retain containers and logs on failure. The runner supplies
 `seccomp=unconfined` and `systempaths=unconfined` for local Docker testing only.
 Timeout and credential-cancellation cases also verify that SRT removes its
 temporary filesystem mount points before returning.
+
+The runner repeats every case in a container that has a file system of its own
+mounted at `/mnt/aidlc`, which stands for the workspace storage of native intents.
+The results must be the same. It then runs the workspace scope fixture in such a
+container. The fixture starts processes through the runtime's own launch code, as
+a platform intent and as a native intent, with sandboxing disabled, with the
+starter configuration and with restrictive settings:
+
+| Operation                                               | Platform intent                   | Native intent                      |
+| ------------------------------------------------------- | --------------------------------- | ---------------------------------- |
+| List the storage root                                   | Empty                             | Only the path to its own workspace |
+| Read and write its own workspace                        | Not applicable                    | Succeeds                           |
+| List, read or write another workspace or a cache        | Blocked                           | Blocked                            |
+| Follow a link into another workspace, or use `..`       | Blocked                           | Blocked                            |
+| Reach the storage through `/proc` of another process    | Blocked                           | Blocked                            |
+| Remove the cover from a nested user and mount namespace | Blocked                           | Blocked                            |
+| Write to the storage root                               | Blocked                           | Blocked                            |
+| Write to the runtime's own code                         | Blocked                           | Blocked                            |
+| Read the engine credential directory                    | Succeeds with sandboxing disabled | Blocked                            |
+| Direct connection to port 2049 of the test server       | Succeeds with sandboxing disabled | Blocked                            |
+| Tunnel to port 2049 through the sandbox proxy           | Blocked when sandboxed            | Blocked                            |
+| Tunnel to another port through the sandbox proxy        | Follows the sandbox policy        | Follows the sandbox policy         |
+
+A native intent is sandboxed in all three runs: with sandboxing disabled it gets
+the starter configuration. The fixture also checks:
+
+- a program that engine Git starts from a checkout's configuration. It sees what a
+  process of the same intent sees. For a platform intent engine Git is not
+  sandboxed, so that program still reaches port 2049 of the test server. In the
+  workspace of a native intent, engine Git that reads a checkout runs in the
+  sandbox: the program has no such connection and cannot read the engine
+  credential directory. A Git command that holds a credential is not started in a
+  native checkout;
+- the runtime-owned MCP server, and an MCP server under a connection check, with
+  sandboxing disabled, with the starter configuration, and with a policy that
+  denies reading `/mnt/aidlc` itself;
+- exit codes and a timeout with sandboxing disabled: a command that is stopped does
+  not outlive its launch, and Git that cannot be started is not read as an answer
+  of Git. Inside the sandbox of a native workspace it reports exit code 1, as any
+  command that cannot be started does there;
+- a process of a native intent that leaves its process group: it ends with its
+  launch;
+- `native-prepare` against a Git server in the container. The clone runs through
+  the engine's credential path behind the cover. Each repository holds more than
+  the 100 files from which Git uses its parallel checkout, so the workers that
+  prepare asks for start there as well. Afterwards the checkouts lie
+  below `<owner>/<repo>/` on the intent branch, the start commits are recorded,
+  the attachments are in place, and no file of the workspace holds the credential.
+  Engine Git on the prepared checkout runs in the sandbox and sees the work tree
+  as it is. It reads the parallel checkout setting that prepare left in the
+  checkout, and writes 150 removed files back with eight workers. A second run
+  keeps local work;
+- the install of a methodology at the end of that prepare, with a methodology of
+  the fixture in the place of AI-DLC: a repository at the Git server with a
+  script that packages an installer. Its source is fetched with a read credential
+  that the broker is asked for on behalf of the methodology. The packaging runs
+  on the container's own disk and the installer in the workspace; asked from
+  inside, both reach their own workspace and nothing else of the storage, not
+  port 2049 and not the engine credential directory. The package lies in the
+  cache of the space afterwards, without the credential, the install is recorded
+  once, and the second run installs nothing again. A step of the packaging and
+  one of the installer try to write the package they were given and a file above
+  the directories of the run, and cannot. The whole of it runs twice: with
+  sandboxing disabled, and with restrictive settings that name neither the
+  workspace nor the directory the packaging writes to;
+- a turn in that prepared workspace, as `native-turn` runs it, under the same two
+  policies. The fixture stands in for Claude Code with a script of its own and for
+  the methodology with an adapter of its own. The stand-in runs in the primary
+  repository and is given the adapter's input. The sandbox starts beside the
+  repositories, so the placeholders of the sandbox are in the workspace and not in
+  the checkout. Asked from inside, the stand-in reaches its own workspace and
+  nothing else of the storage, not port 2049 and not the engine credential
+  directory. It holds the model credential and none for a remote: its commit is in
+  the checkout afterwards, and its push does not arrive at the Git server. The
+  conversation is kept in the workspace, and the MCP configuration of the run lay
+  outside it and is removed;
+- that a scope is refused for an unsafe id and for a workspace path that is a link.
+
+The install of AI-DLC itself needs Bun and two hosts outside the container, so it
+is not part of this fixture. Two scripts run it in the same image, and the header
+of each says how to start it:
+
+- `scripts/native-prepare-probe.mjs` prepares a workspace with the code of the
+  image, which fetches AI-DLC from upstream, packages it and sets it up. It checks
+  what the checkout holds afterwards, and that a second intent of the space is
+  served from the cache.
+- `scripts/native-plugins-probe.mjs` installs AI-DLC with two plugins from a Git
+  server in the container, and with one that AI-DLC holds back, which has to fail
+  the install.
+
+A turn of AI-DLC needs a model. The deterministic tests run the real adapter with
+a scripted stand-in for Claude Code (`lambda/agentcore/test/fixtures/scripted-claude.mjs`),
+which leaves the records that AI-DLC 2.11.5 wrote at the same point of a real run
+(`lambda/agentcore/test/fixtures/aidlc-records/`). One script makes real model
+calls, and its header names the credential it needs:
+
+- `scripts/native-turn-probe.mjs` prepares a workspace as the first script does,
+  then runs a first turn and an answer with the code of the image: the real Claude
+  Code, AI-DLC and a model. It checks that the turn ends as the report of the run
+  and AI-DLC's records say, that the answer reaches the same conversation, and
+  what the turn left behind.
+
+Docker cannot provide an NFS mount, so the deny of the local port of an NFS mount
+is covered by unit tests only.
 
 These checks do not exercise live harness/model calls or full intent execution.
 See [Agent sandboxing](../using-the-platform/agent-sandboxing.md) for configuring
@@ -704,3 +975,139 @@ when diagnosing deployed infrastructure or routing behavior.
 
 The credentialed E2E is intentionally local and manual; it is not a GitHub
 Actions workflow.
+
+## Native intent loop
+
+A native intent (`engine: "native"`) is run by its own loop in the orchestrator
+(`lambda/v2-orchestrator/native.js`): it prepares the workspace, runs turns of
+the coding CLI, and opens a gate when a turn waits for a member. Two suites
+drive it, both with the production process store on DynamoDB Local
+(`test/fixtures/native-world.js`), the runtime and the member scripted:
+
+- `test/native-loop.test.js` runs the control flow with a durable context that
+  never replays, and scripted results of every kind: a wait, work left,
+  completion, a failure, and an end that could not be read. It also covers the
+  flag switched off, a cancel at a gate and during a turn, the mark of a long
+  turn, and the grants of a job.
+- `test/native-loop-replay.test.js` runs the same handler on the local durable
+  runner, where each job reports after the execution has suspended, so every
+  step forward is a new invocation that replays the earlier ones.
+
+```bash
+npx vitest run --project=v2-orchestrator test/native-loop.test.js test/native-loop-replay.test.js
+```
+
+On the local runner, complete a callback either before the handler starts to
+wait or once the execution has suspended. A callback that is raced against a
+timer and completed in the moment of the suspension is not picked up before
+the timer fires; the replay suite says how it stays clear of that moment.
+
+The first run of a real native intent in a deployment, with a model, is the dev
+journey of PR 11 in `docs/development/native-execution-plan.md`.
+
+## Question and gate attachments
+
+The deterministic suites cover upload validation and promotion, answer/file
+transactions (including competing answers and stale run/stage ownership),
+engine-data reads, and resumed agent context. For a deployed-stack check:
+
+1. Start an intent and wait for an agent question. Attach a PDF and an image,
+   wait for processing, then submit the answer. Verify their names and downloads
+   in question history and that the resumed agent can read both files.
+2. At a stage review, attach a file and request changes. Repeat with **Approve**
+   and feedback at a later review; verify the next invocation can read the file.
+   Use a stage with collaborators and a reviewer, and verify their fresh sessions
+   receive the file paths and can read the references as well as the lead.
+3. Upload and remove a file without answering. Verify it never becomes an input.
+   Switch between parallel questions and verify files stay with their question.
+4. Try an unsupported format, an empty file, and a file larger than 5 MB.
+   Verify an unauthorized user cannot upload or download the files.
+5. Have two users attach files to the same question. Verify both see the full
+   list and uploader names, and a third decision maker can submit both files.
+   Remove another person's file as a decision maker; verify a reader cannot.
+6. Approve a stage review with feedback and files. Verify the next stage and
+   each unit lane receive the approval guidance on their next start. Repeat
+   with override-and-approve and grant-autonomy. Verify request-changes and
+   loop-back still return feedback to the stage being revised.
+7. Rewind past that approval. Verify its guidance is absent until the stage
+   runs and is reviewed again. Approve the new review without feedback and
+   verify the old text does not return.
+8. Open an execution started before gate-file support was confirmed. Its
+   question and review attachment pickers must be hidden, while text answers
+   and existing file downloads still work. Direct upload reservations and
+   file-bearing answers must return `gate_attachments_unsupported`. Restart
+   onto an updated orchestrator and runtime and verify the pickers appear.
+
+Deploy the intents, orchestrator, and MCP tools Lambdas, AgentCore image,
+engine-data Lambda (when enabled), and frontend together for this feature.
+It adds optional persisted fields and
+uses existing attachment routes, bucket prefixes, and permissions; no migration
+or orchestrator replay-step changes are needed. No credentialed E2E is required
+for the deterministic checks above.
+Approval guidance is derived from existing HUMAN and STAGE rows. Executions
+already in progress whose old UI did not send approval feedback need no data
+migration. Construction engine approval feedback is outside this change.
+
+## Frontend design-system guards
+
+Two deterministic tests in the frontend suite (`npm --prefix frontend test`)
+protect the [UI conventions](ui-conventions.md). They read source files only
+and need neither Docker nor credentials.
+
+### Guard ratchet
+
+`frontend/src/test/dsGuards.test.ts` counts known anti-patterns in each source
+file and compares the counts with `frontend/src/test/dsGuards.baseline.json`.
+A file may never exceed its baseline count, and a file that is absent from the
+baseline must have none. Existing occurrences are tolerated until they are
+removed; new ones fail the test.
+
+| Guard                   | Counts                                                         |
+| ----------------------- | -------------------------------------------------------------- |
+| `details-element`       | The HTML `<details>` element                                   |
+| `window-confirm`        | Calls to `window.confirm(`                                     |
+| `font-size-below-11px`  | `text-[8px]`, `text-[9px]`, and `text-[10px]`                  |
+| `amber-text-workaround` | `text-amber-500` and `text-amber-600`                          |
+| `indigo-palette`        | Any `indigo-` palette class                                    |
+| `raw-status-jsx-text`   | An uppercase backend status, such as `FAILED`, as element text |
+
+The scan covers `frontend/src/**/*.ts` and `*.tsx`, excluding test files,
+`src/test/`, and the design-system primitives in `src/components/ui/`.
+`lib/statusModel.ts` is exempt from the status guard. The scan is textual, so a
+pattern inside a comment or a string also counts.
+
+When the test fails, replace the flagged pattern with the primitive named in
+the UI conventions. When a file drops below its baseline, the test prints it;
+tighten the baseline in the same change:
+
+```bash
+cd frontend
+UPDATE_DS_BASELINE=1 npx vitest run src/test/dsGuards.test.ts
+```
+
+This rewrites the baseline with the current counts, increases included. Review
+the diff before committing it: counts should only go down.
+
+### Token contrast
+
+`frontend/src/test/tokens.contrast.test.ts` parses the light (`:root`) and dark
+(`.dark`) token blocks of `frontend/src/index.css`, resolves `var()` chains,
+converts the colors to sRGB, and checks WCAG contrast ratios:
+
+- Every `--agent-*-fg` status text token reads at 4.5:1 or better on
+  `--background`, on `--card`, and on a 15 % tint of its own base color over
+  the card, in both themes. The tint is the status pill pattern.
+- `--warning` is a different color family from `--agent-waiting`, and
+  `--warning-fg` meets the same three ratios.
+- `--muted-foreground-on-tint` reads at 4.5:1 or better on the card and on a
+  10 % primary tint over the card.
+- Phase tokens (the colour-blind-safe Okabe-Ito palette) differ from every
+  status color and from one another, and their foreground reads at 4.5:1 or
+  better on its fill.
+- `text-2xs` is 11 px on a 16 px line, and no font-size token is smaller than
+  11 px.
+- The animation plugin is registered and a global `prefers-reduced-motion`
+  rule exists.
+
+A failing case names the token and the theme. Fix the token value in
+`index.css`; do not relax the threshold.

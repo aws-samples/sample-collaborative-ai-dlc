@@ -1,6 +1,10 @@
 terraform {
-  # terraform_data (used for plan-time configuration guards) requires 1.4.
-  required_version = ">= 1.4"
+  # The S3 backend uses native state locking (use_lockfile, generally
+  # available in 1.11), and the tests in tests/ use override_during (1.11), so
+  # init needs 1.11. This is the minimum to deploy: running the tests needs
+  # 1.12 or later (some asserts rely on && short-circuiting).
+  # scripts/install.sh checks the same minimum.
+  required_version = ">= 1.11"
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -21,6 +25,11 @@ terraform {
     docker = {
       source  = "kreuzwerker/docker"
       version = "~> 3.0"
+    }
+    # Used by modules/lambda-package; declared so that terraform test can mock it.
+    external = {
+      source  = "hashicorp/external"
+      version = ">= 1.0"
     }
   }
   backend "s3" {}
@@ -89,12 +98,9 @@ locals {
   dns_suffix              = data.aws_partition.current.dns_suffix
   powertools_service_name = "collaborative-aidlc"
 
-  # Use the existing application release version as the SDK application ID.
-  # Powertools appends ~43 chars to AWS_SDK_UA_APP_ID at import unless the value
-  # already contains "/PTEnv/", which would exceed the SDK's 50-char limit and
-  # log a warning on every SDK call. Remove the suffix once Powertools leaves room.
-  # See https://github.com/aws-powertools/powertools-lambda-typescript/issues/5815
-  aws_sdk_ua_app_id = "Collaborative_AI-DLC-${jsondecode(file("${path.module}/../package.json")).version}/PTEnv/"
+  # Runtime environments set POWERTOOLS_SDK_UA_APP_ID_DISABLED=true so Powertools
+  # preserves this application ID within the AWS SDK's 50-character limit.
+  aws_sdk_ua_app_id = "Collaborative_AI-DLC-${jsondecode(file("${path.module}/../package.json")).version}"
 
   # Bedrock inference may live outside the deployment region (regional API keys
   # or model access). The runtime CLIs and the model picker share this value.
@@ -117,11 +123,12 @@ locals {
   # already-loaded bundles, and leaves operators a working entry point when
   # custom DNS is misconfigured. The canonical origin is first because
   # lambda/shared/response.js falls back to the first entry for unknown origins.
+  # The Vite dev origin is listed only while cors_allow_localhost is true.
   cors_origin_list = distinct(concat(
     ["https://${local.app_domain}"],
     [for a in local.app_aliases : "https://${a}"],
     ["https://${module.frontend.cloudfront_domain_name}"],
-    ["http://localhost:5173"],
+    var.cors_allow_localhost ? ["http://localhost:5173"] : [],
   ))
   cors_allowed_origins = join(",", local.cors_origin_list)
 
@@ -365,6 +372,11 @@ module "networking" {
   project_name                      = var.project_name
   environment                       = var.environment
   vpc_block_public_access_exclusion = var.vpc_block_public_access_exclusion
+  enable_vpc_flow_logs              = var.enable_vpc_flow_logs
+  iam_role_path                     = var.iam_role_path
+  iam_permissions_boundary_arn      = var.iam_permissions_boundary_arn
+  existing_vpc_id                   = var.existing_vpc_id
+  existing_private_subnet_ids       = var.existing_private_subnet_ids
 }
 
 # Optional AWS WAF web ACLs
@@ -380,6 +392,18 @@ module "waf" {
   project_name             = var.project_name
   environment              = var.environment
   cloudfront_origin_secret = module.frontend.cloudfront_origin_secret
+  allowed_ipv4_cidrs       = var.waf_allowed_ipv4_cidrs
+}
+
+resource "terraform_data" "waf_preconditions" {
+  input = var.waf_allowed_ipv4_cidrs
+
+  lifecycle {
+    precondition {
+      condition     = var.enable_waf || length(var.waf_allowed_ipv4_cidrs) == 0
+      error_message = "waf_allowed_ipv4_cidrs is set but enable_waf is false. The allowlist is a rule in the CloudFront web ACL: set enable_waf = true."
+    }
+  }
 }
 
 # Auth (Cognito)
@@ -427,6 +451,7 @@ module "frontend" {
   yjs_alb_dns_name               = module.yjs_server.alb_dns_name
   yjs_alb_arn                    = module.yjs_server.alb_arn
   access_logs_bucket_domain_name = module.s3.access_logs_bucket_domain_name
+  access_logs_bucket_name        = module.s3.access_logs_bucket_name
   api_gateway_domain_name        = module.api.api_gateway_domain_name
   api_gateway_stage_path         = "/${var.environment}"
   websocket_domain_name          = regex("wss://([^/]+)", module.realtime.websocket_api_endpoint)[0]
@@ -498,6 +523,7 @@ resource "terraform_data" "auth_parent_dns" {
 # VPC Endpoints
 module "vpc_endpoints" {
   source = "./modules/networking/vpc-endpoints"
+  count  = var.enable_vpc_gateway_endpoints ? 1 : 0
 
   name_prefix     = "${var.project_name}-${var.environment}"
   vpc_id          = module.networking.vpc_id
@@ -508,6 +534,11 @@ module "vpc_endpoints" {
     Environment = var.environment
     Project     = var.project_name
   }
+}
+
+moved {
+  from = module.vpc_endpoints
+  to   = module.vpc_endpoints[0]
 }
 
 # S3 Data Storage
@@ -545,8 +576,10 @@ module "neptune" {
   name_prefix             = "${var.project_name}-${var.environment}"
   vpc_id                  = module.networking.vpc_id
   vpc_cidr                = module.networking.vpc_cidr_block
+  vpc_cidr_blocks         = module.networking.vpc_cidr_blocks
   private_subnet_ids      = module.networking.private_subnet_ids
-  instance_class          = "db.t3.medium"
+  instance_class          = var.neptune_instance_class
+  apply_immediately       = var.neptune_apply_immediately
   kms_key_arn             = var.kms_key_arn
   deletion_protection     = var.deletion_protection
   backup_retention_period = var.backup_retention_period
@@ -632,10 +665,15 @@ module "lambda" {
   codecommit_connection_param_name         = module.git.codecommit_connection_param_name
   codecommit_connection_param_arn          = module.git.codecommit_connection_param_arn
   codecommit_external_id                   = module.git.codecommit_external_id
+  gitlab_instance_secrets                  = var.gitlab_instance_secrets
+  github_instance_secrets                  = var.github_instance_secrets
+  github_instance_app_secrets              = var.github_instance_app_secrets
   gitlab_oauth_secret_name                 = module.git.gitlab_oauth_secret_name
   gitlab_oauth_secret_arn                  = module.git.gitlab_oauth_secret_arn
   bitbucket_oauth_secret_name              = module.git.bitbucket_oauth_secret_name
+  azure_devops_oauth_secret_name           = module.git.azure_devops_oauth_secret_name
   bitbucket_oauth_secret_arn               = module.git.bitbucket_oauth_secret_arn
+  azure_devops_oauth_secret_arn            = module.git.azure_devops_oauth_secret_arn
   git_connections_table_name               = module.git.git_connections_table_name
   git_connections_table_arn                = module.git.git_connections_table_arn
   git_provider_connections_table_name      = module.git.git_provider_connections_table_name
@@ -647,6 +685,7 @@ module "lambda" {
   github_redirect_uri                      = "${local.app_url}/github/callback"
   gitlab_redirect_uri                      = "${local.app_url}/gitlab/callback"
   bitbucket_redirect_uri                   = "${local.app_url}/bitbucket/callback"
+  azure_devops_redirect_uri                = "${local.app_url}/azure-devops/callback"
   jira_oauth_secret_name                   = module.git.jira_oauth_secret_name
   jira_oauth_secret_arn                    = module.git.jira_oauth_secret_arn
   jira_redirect_uri                        = "${local.app_url}/trackers/callback/jira-cloud"
@@ -663,6 +702,11 @@ module "lambda" {
   # Discussions feature
   discussion_locks_table_name      = module.dynamodb.discussion_locks_table_name
   discussion_locks_table_arn       = module.dynamodb.discussion_locks_table_arn
+  notification_store_table_name    = module.dynamodb.notification_store_table_name
+  notification_store_table_arn     = module.dynamodb.notification_store_table_arn
+  notification_store_stream_arn    = module.dynamodb.notification_store_stream_arn
+  notification_settings_table_name = module.dynamodb.notification_settings_table_name
+  notification_settings_table_arn  = module.dynamodb.notification_settings_table_arn
   discussion_read_state_table_name = module.dynamodb.discussion_read_state_table_name
   discussion_read_state_table_arn  = module.dynamodb.discussion_read_state_table_arn
   connections_table_name           = module.dynamodb.connections_table_name
@@ -685,6 +729,7 @@ module "api" {
   powertools_log_event                     = var.powertools_log_event
   cognito_user_pool_arn                    = module.auth.user_pool_arn
   waf_enabled                              = var.enable_waf
+  access_log_identity                      = var.api_access_log_identity
   web_acl_arn                              = module.waf.regional_web_acl_arn
   projects_lambda_invoke_arn               = module.lambda.projects_lambda_invoke_arn
   projects_lambda_name                     = module.lambda.projects_lambda_name
@@ -727,7 +772,9 @@ module "api" {
   gitlab_lambda_invoke_arn                 = module.lambda.gitlab_lambda_invoke_arn
   gitlab_lambda_name                       = module.lambda.gitlab_lambda_name
   bitbucket_lambda_invoke_arn              = module.lambda.bitbucket_lambda_invoke_arn
+  azure_devops_lambda_invoke_arn           = module.lambda.azure_devops_lambda_invoke_arn
   bitbucket_lambda_name                    = module.lambda.bitbucket_lambda_name
+  azure_devops_lambda_name                 = module.lambda.azure_devops_lambda_name
   codecommit_lambda_invoke_arn             = module.lambda.codecommit_lambda_invoke_arn
   codecommit_lambda_name                   = module.lambda.codecommit_lambda_name
   source_control_lambda_invoke_arn         = module.lambda.source_control_lambda_invoke_arn
@@ -736,6 +783,10 @@ module "api" {
   trackers_lambda_name                     = module.lambda.trackers_lambda_name
   cognito_users_lambda_invoke_arn          = module.lambda.cognito_users_lambda_invoke_arn
   cognito_users_lambda_name                = module.lambda.cognito_users_lambda_name
+  notifications_lambda_invoke_arn          = module.lambda.notifications_lambda_invoke_arn
+  notifications_lambda_name                = module.lambda.notifications_lambda_name
+  notification_settings_lambda_invoke_arn  = module.lambda.notification_settings_lambda_invoke_arn
+  notification_settings_lambda_name        = module.lambda.notification_settings_lambda_name
   agent_questions_table_name               = module.dynamodb.agent_questions_table_name
   agent_outputs_table_name                 = module.dynamodb.agent_outputs_table_name
   agents_lambda_role_arn                   = module.lambda.agents_orchestrator_role_arn
@@ -746,6 +797,7 @@ module "api" {
   v2_executions_table_name                 = module.agentcore.v2_executions_table_name
   environment_registry_table_name          = module.dynamodb.environment_registry_table_name
   runtime_compatibility_version            = module.agentcore.runtime_compatibility_version
+  core_runtime_version                     = module.agentcore.runtime_version
   enable_engine_data                       = var.enable_engine_data
   runtime_mcp_credentials                  = var.runtime_mcp_credentials
   private_subnet_ids                       = module.networking.private_subnet_ids
@@ -760,8 +812,18 @@ module "api" {
 }
 
 # Real-time (WebSocket)
+# Packaged here and not inside module "realtime": that module's depends_on
+# would defer these reads to apply, and the package names to after the plan.
+module "realtime_lambda_package" {
+  source     = "./modules/lambda-package"
+  for_each   = toset(["ws-connection", "ws-message", "ws-authorizer"])
+  source_dir = "lambda/${each.key}"
+}
+
 module "realtime" {
   source = "./modules/realtime"
+
+  lambda_packages = { for name, package in module.realtime_lambda_package : name => package.filename }
 
   iam_role_path                = var.iam_role_path
   iam_permissions_boundary_arn = var.iam_permissions_boundary_arn
@@ -789,6 +851,11 @@ module "realtime" {
 module "yjs_server" {
   source = "./modules/realtime/yjs-server"
 
+  stage_permissions_function_arn = module.lambda.intents_lambda_arn
+  space_permissions_function_arn = module.lambda.projects_lambda_arn
+  access_table_name              = module.dynamodb.access_table_name
+  access_table_arn               = module.dynamodb.access_table_arn
+
   iam_role_path                = var.iam_role_path
   iam_permissions_boundary_arn = var.iam_permissions_boundary_arn
 
@@ -799,6 +866,7 @@ module "yjs_server" {
   powertools_log_level          = var.powertools_log_level
   aws_region                    = var.aws_region
   docker_build_args             = var.docker_build_args
+  os_packages_epoch             = var.os_packages_epoch
   image_tag                     = var.yjs_image_tag
   vpc_id                        = module.networking.vpc_id
   private_subnet_ids            = module.networking.vpc_origin_subnet_ids
@@ -834,6 +902,7 @@ module "agentcore" {
   powertools_log_level                       = var.powertools_log_level
   aws_region                                 = var.aws_region
   docker_build_args                          = var.docker_build_args
+  os_packages_epoch                          = var.os_packages_epoch
   image_tag                                  = var.agentcore_image_tag
   build_amd64_image                          = var.enable_instances_compute
   neptune_endpoint                           = module.neptune.cluster_endpoint
@@ -847,6 +916,7 @@ module "agentcore" {
   websocket_endpoint                         = replace(module.realtime.websocket_api_endpoint, "wss://", "https://")
   websocket_execution_arn                    = module.realtime.websocket_execution_arn
   aidlc_repo_ref                             = var.aidlc_repo_ref
+  lane_sync_policy                           = var.lane_sync_policy
   bedrock_model                              = var.bedrock_model
   bedrock_region                             = local.bedrock_region
   bedrock_gateway_url                        = var.bedrock_gateway_url
@@ -866,14 +936,19 @@ module "agentcore" {
   # With enable_engine_data, also strips the runtime role's direct data access.
   enforce_runtime_grants = var.enforce_runtime_grants
 
+  enable_native_workspace_storage = var.enable_native_workspace_storage
+
   mcp_gateway_custom_targets = var.mcp_gateway_custom_targets
   runtime_mcp_credentials    = var.runtime_mcp_credentials
 
   # VPC networking so the runtime's ENIs reach Neptune (private). Subnets are
-  # carved in this VPC in AgentCore-supported AZs; egress via the private NAT route.
+  # carved in this VPC in AgentCore-supported AZs, or taken from an existing
+  # VPC's private subnets; egress via the private NAT route.
   vpc_id                  = module.networking.vpc_id
   vpc_cidr                = module.networking.vpc_cidr_block
+  vpc_cidr_blocks         = module.networking.vpc_cidr_blocks
   private_route_table_ids = module.networking.private_route_table_ids
+  subnet_ids              = var.existing_private_subnet_ids
 
   tags = {
     Environment = var.environment
@@ -924,6 +999,7 @@ module "managed_environments" {
   instances_allowed_instance_types       = var.instances_allowed_instance_types
   instances_allowed_instance_types_arm64 = var.instances_allowed_instance_types_arm64
   instances_workspace_gib                = var.instances_workspace_gib
+  access_logs_bucket_name                = module.s3.access_logs_bucket_name
 
   tags = {
     Environment = var.environment

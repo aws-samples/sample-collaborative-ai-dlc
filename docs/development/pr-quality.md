@@ -51,7 +51,8 @@ Tools come from the workflow's merge commit so older PR branches need not contai
 Docs-only and Terraform-only PRs skip coverage. Frontend-only PRs skip the backend suite.
 Each `coverage-base-*` / `coverage-pr-*` artifact contains the requested suites' measurements.
 Dependency analysis failures leave only those counts unknown. Partial reruns reuse artifacts only when their producers
-were not rerun; missing or stale results are reported explicitly.
+were not rerun; missing or stale results are reported explicitly. A partial rerun lists the jobs it did not rerun again
+under the new attempt, so the publisher names their artifacts by the attempt whose start and end times they share.
 
 `PR Review Signals` uses `pull_request_target` and the trusted default-branch controller.
 It reads contributor Git objects as data without checking out or executing contributor code.
@@ -64,7 +65,9 @@ The target workflow activates once it exists on the default branch; existing PRs
 Artifacts are retained for seven days: `complexity-*` lists every function in changed files with
 base/PR scores and coverage; `dependencies-*` lists their direct production importers.
 Both include Markdown and JSON. `pr-quality-*` holds the data used to publish the comment.
-`review-signals-*` contains the map PNG, static evidence and quality JSON.
+`review-signals-*` contains the map PNG, static evidence and quality JSON. A rerun of only the
+`PR Review Signals` publish job downloads the newest `review-signals-*` artifact of the run and
+binds it to the attempt that uploaded it; without one, the job fails and asks for a rerun of all jobs.
 
 The fixed atlas and file positions live in `.isobar/map.json` and `.isobar/anchors.json`.
 The `pr-impact-assets` branch stores images and validated snapshots; comments link to an immutable asset commit.

@@ -34,10 +34,10 @@ Because the baseline is commit-pinned, the platform inherits upstream methodolog
 A **workflow** composes blocks into an executable plan. It consists of:
 
 - An inline **phase tree** — nestable, ordered phases that group stages for humans (progress bars, diagrams).
-- One **placement** per stage — the stage's home phase plus a **scope membership** map: for each scope, `EXECUTE` or `SKIP`.
+- One **placement** per stage — its home phase, Decision Maker/Contributor roles, and a **scope membership** map: for each scope, `EXECUTE` or `SKIP`.
 - **Rule references** per layer of the rule chain.
 
-Every mutation writes an immutable version snapshot. When an intent starts, it **pins the exact workflow version**, so a running intent is never affected by later edits.
+Every mutation writes an immutable version snapshot. When an intent starts, it **pins the exact workflow version**, so a running intent is never affected by later edits. Stage responsibility defaults are copied into new placements; later block edits leave existing assignments unchanged. Each version stores its responsibilities as a role-based policy: who may edit or decide depends on a member's space role and business roles, never on the individual member.
 
 See the [blocks and workflows data model](data-model.md#dynamodb-blocks-and-workflows-model)
 for the DynamoDB partition, versioning, and S3-reference structure.
@@ -66,7 +66,12 @@ Every stage carries three independent safety nets:
 
 1. **Sensors** — deterministic checks (advisory or blocking) run by the engine after the stage exits. A blocking sensor failure fails the stage.
 2. **Reviewer** — an LLM-judged reviewer agent that renders a READY / NOT-READY verdict in a clean-room pass, with a bounded iteration count.
+   In a unit lane the reviewer judges the lane only on what its author may change. A finding whose required action is a change to another unit or a shared contract goes in a separate `crossUnitFindings` field of `submit_review`, naming the owner of each. These are recorded on the review and on the timeline (`v2.review.cross_unit`) for the human, and are not counted towards the verdict or sent to the author in a repair round. They are shown in full, newest first, in an advisory "Findings for other units" section of the stage details, which is where a lane without a validation gate is read, and of the stage review when the stage has a gate (open by default, even when the verdict is READY). The timeline entry is an attention item carrying a bounded excerpt that expands to the complete report. Reviews outside a lane have no such field.
 3. **Human validation** — an approval gate, required by default on every non-init stage. The run parks at zero compute until a human answers.
+
+Reviewer criteria follow the intent's resolved scope, including custom grids and recorded stage skips. Inputs whose producers are skipped are listed separately as not produced in this scope. Their absence may be recorded as an informational finding, but does not count toward READY / NOT-READY or require a repair round. Missing inputs from producers that execute and defects in required stage outputs still count toward the verdict.
+
+When user-story or unit planning is skipped, the corresponding requirement-to-story or story-to-unit coverage checks are not applicable. A stage running without units because unit planning was skipped does not require unit-scoped `traceability.json` evidence edges. The reviewer checks the in-scope requirement IDs cited in the plan and summary against the produced artifacts, code, and tests; missing or incorrect implementation remains a defect.
 
 Sensors receive explicit changed-file provenance. Known changes are normalized to
 workspace-relative paths once at the Git boundary, including both endpoints of a
@@ -93,7 +98,7 @@ Construction stages that are marked to run **per unit of work** form a parallel 
 - A lane starts only when the lanes it depends on have merged.
 - The first lane is the **walking skeleton**: it runs solo, with a mandatory approval gate, before the rest fan out. Requesting changes at that gate re-runs the skeleton lane with your feedback and asks again — it never kills the run.
 - After the skeleton, you choose the autonomy level once: continue fully autonomously, or gate every batch. Batch gates work the same way: approve, or request changes to revise the batch (after three revision cycles an accept-as-is option appears, mirroring the upstream methodology's escape hatch).
-- Completed lanes are merged back into the intent branch by the engine — serialized, deterministic, in dependency-safe order. Merge conflicts trigger a scoped conflict-resolution stage; a failed lane blocks only its dependents and surfaces a retry / skip / abort gate.
+- Completed lanes are merged back into the intent branch by the engine — serialized, deterministic, in dependency-safe order. Merge conflicts trigger a scoped conflict-resolution stage; a failed lane stage first asks whether to retry it, and a lane left failed blocks only its dependents and surfaces a retry / skip / abort gate.
 
 The scheduling is entirely deterministic — no LLM decides what runs when. Concurrency is capped by the space's `maxParallelUnits` setting.
 

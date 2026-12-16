@@ -1,3 +1,5 @@
+import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
+import { artifactReference } from '@/contexts/artifactContent';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -21,42 +23,59 @@ export function ArtifactContentEditor({
   artifact: IntentArtifact;
   onDone: () => void;
 }) {
-  const { projectId, intentId, reload } = useIntent();
+  const { projectId, intentId, reload, stageAccess } = useIntent();
+  const { readOnly: spaceReadOnly } = useSpacePermissions();
+  const readOnly = spaceReadOnly || !stageAccess(artifact.createdByStageInstanceId)?.decide;
   const { user } = useAuth();
   const userName = user?.displayName || user?.email || '';
   const [finishing, setFinishing] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const { content, contentText, initContent, synced, awareness, remoteUsers, flush } =
-    useCollaborativeArtifactContent({
-      projectId,
-      intentId,
-      artifactId: artifact.id,
-      collaborationEpoch: artifact.collaborationEpoch,
-      userName,
-      userColor: generateColor(userName || artifact.id),
-      enabled: true,
-      readSaveVersion: async () => {
-        const current = await intentsService.artifactEditState(projectId, intentId, artifact.id);
-        if (current.collaborationEpoch !== (artifact.collaborationEpoch ?? null))
-          throw new Error('Artifact was replaced — reload before editing');
-        return current.editRevision;
-      },
-      onSaveError: (error) => {
-        setSaveError(error instanceof Error ? error.message : 'Save failed');
-      },
-      onAutoSave: async (value, version) => {
-        await intentsService.updateArtifactContent(
-          projectId,
-          intentId,
-          artifact.id,
-          value,
-          artifact.collaborationEpoch ?? null,
-          version ?? null,
-        );
-        setSaveError(null);
-      },
-    });
+  const {
+    content,
+    contentText,
+    initContent,
+    synced,
+    awareness,
+    remoteUsers,
+    flush,
+    documentReadOnly,
+  } = useCollaborativeArtifactContent({
+    projectId,
+    intentId,
+    // Older servers omit the key and use authored-id rooms.
+    artifactId: artifact.collaborationKey ?? artifact.id,
+    collaborationEpoch: artifact.collaborationEpoch,
+    userName,
+    userColor: generateColor(userName || artifact.id),
+    enabled: true,
+    readSaveVersion: async () => {
+      const current = await intentsService.artifactEditState(
+        projectId,
+        intentId,
+        artifactReference(artifact),
+      );
+      if (current.collaborationEpoch !== (artifact.collaborationEpoch ?? null))
+        throw new Error('Artifact was replaced — reload before editing');
+      return current.editRevision;
+    },
+    onSaveError: (error) => {
+      setSaveError(error instanceof Error ? error.message : 'Save failed');
+    },
+    onAutoSave: readOnly
+      ? undefined
+      : async (value, version) => {
+          await intentsService.updateArtifactContent(
+            projectId,
+            intentId,
+            artifactReference(artifact),
+            value,
+            artifact.collaborationEpoch ?? null,
+            version ?? null,
+          );
+          setSaveError(null);
+        },
+  });
 
   // Seed the shared doc with the persisted content once synced and the body
   // has loaded (first editor wins; later joiners see the live state). A body
@@ -67,12 +86,12 @@ export function ArtifactContentEditor({
   const seededRef = useRef(false);
   useEffect(() => {
     seededRef.current = false;
-  }, [artifact.id, artifact.collaborationEpoch]);
+  }, [artifact.collaborationKey, artifact.contentKey, artifact.id, artifact.collaborationEpoch]);
   useEffect(() => {
-    if (!synced || !contentLoaded || seededRef.current) return;
+    if (documentReadOnly || readOnly || !synced || !contentLoaded || seededRef.current) return;
     seededRef.current = true;
     initContent(artifact.content ?? '');
-  }, [synced, contentLoaded, initContent, artifact.content]);
+  }, [documentReadOnly, readOnly, synced, contentLoaded, initContent, artifact.content]);
 
   const finish = async () => {
     setFinishing(true);
@@ -93,7 +112,7 @@ export function ArtifactContentEditor({
         yText={contentText}
         awareness={awareness}
         value={content}
-        disabled={!synced || !contentLoaded}
+        disabled={documentReadOnly || readOnly || !synced || !contentLoaded}
         placeholder={
           unavailable
             ? 'Editing is unavailable'
@@ -111,7 +130,7 @@ export function ArtifactContentEditor({
           size="sm"
           className="h-7 gap-1.5"
           onClick={finish}
-          disabled={finishing || !synced || !contentLoaded}
+          disabled={documentReadOnly || readOnly || finishing || !synced || !contentLoaded}
         >
           {finishing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
           Done
@@ -143,7 +162,7 @@ export function ArtifactContentEditor({
           </span>
         )}
         {saveError && <span className="text-[11px] text-destructive">{saveError}</span>}
-        <span className="ml-auto text-[10px] text-muted-foreground/60">
+        <span className="ml-auto text-2xs text-muted-foreground/60">
           Auto-saves as you type · downstream artifacts get a “possibly stale” marker
         </span>
       </div>

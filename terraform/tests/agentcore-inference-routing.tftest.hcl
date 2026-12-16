@@ -3,6 +3,14 @@
 # default deployment keeps the environment it had: an added key would otherwise
 # change every published environment's protected environment.
 
+# Lambda zips come from modules/lambda-package, which builds them at plan time;
+# lambda-packaging.tftest.hcl runs the real builds.
+mock_provider "external" {
+  mock_data "external" {
+    defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
+  }
+}
+
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
     defaults = { account_id = "123456789012" }
@@ -69,6 +77,14 @@ run "amazon_bedrock_by_default" {
   override_data {
     target = data.awscc_bedrockagentcore_runtime.stage_executor
     values = { agent_runtime_version = "47" }
+  }
+  assert {
+    condition = (
+      output.runtime_environment_variables.POWERTOOLS_SDK_UA_APP_ID_DISABLED == "true" &&
+      output.runtime_environment_variables.AWS_SDK_UA_APP_ID == var.aws_sdk_ua_app_id &&
+      awscc_bedrockagentcore_runtime.stage_executor.environment_variables["POWERTOOLS_SDK_UA_APP_ID_DISABLED"] == "true"
+    )
+    error_message = "Core and managed runtimes must preserve the application ID through the Powertools opt-out."
   }
   assert {
     condition = length(setintersection(keys(output.runtime_environment_variables), [

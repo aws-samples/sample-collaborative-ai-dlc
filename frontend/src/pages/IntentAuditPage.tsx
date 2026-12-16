@@ -117,7 +117,7 @@ export default function IntentAuditPage() {
       : null;
 
   return (
-    <div className="h-full overflow-y-auto">
+    <div className="relative h-full overflow-y-auto">
       <div className="space-y-6">
         {/* ── HEADER ─────────────────────────────────────────────────── */}
         <div className="flex items-center justify-between">
@@ -125,7 +125,7 @@ export default function IntentAuditPage() {
             <button
               onClick={() => navigate(`/space/${projectId}/intent/${intentId}/observability`)}
               className="text-muted-foreground hover:text-foreground transition-colors"
-              aria-label="Back to intent overview"
+              aria-label="Back to intent execution"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>

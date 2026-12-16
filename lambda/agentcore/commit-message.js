@@ -15,14 +15,13 @@
 import { trackerKey } from '../shared/tracker-key.js';
 import {
   COMMIT_TYPES,
+  conventionalHeader,
   normaliseChangeDescription,
   oneLine,
-  subjectText,
 } from '../shared/commit-description.js';
 
 export { COMMIT_TYPES, normaliseChangeDescription, trackerKey };
 
-const HEADER_MAX = 100;
 const TITLE_MAX = 92;
 // Body and footer line limit of the default commitlint configuration, which
 // exempts any line containing a URL.
@@ -107,15 +106,15 @@ export const engineCommitMessage = ({
   description = null,
 }) => {
   const key = trackerKey(intent?.source);
-  const suffix = key ? ` [${key}]` : '';
   const described = kind === 'stage' ? storedDescription(description) : null;
-  const prefix = described
-    ? `${described.type}${described.scope ? `(${described.scope})` : ''}${described.breaking ? '!' : ''}: `
-    : `${kind === 'stage' && ARTIFACT_PHASES.has(phase) ? 'docs' : 'chore'}(aidlc): `;
-  const subject = subjectText(
-    described ? described.summary : engineSubject({ kind, stageId, unitSlug, label }),
-    HEADER_MAX - prefix.length - suffix.length,
-  );
+  const header = described
+    ? conventionalHeader({ ...described, subject: described.summary, key })
+    : conventionalHeader({
+        type: kind === 'stage' && ARTIFACT_PHASES.has(phase) ? 'docs' : 'chore',
+        scope: 'aidlc',
+        subject: engineSubject({ kind, stageId, unitSlug, label }),
+        key,
+      });
   const title = oneLine(intent?.title, TITLE_MAX);
   // Its own paragraph, so the trailers below stay a git trailer block.
   const breaking = described?.breaking
@@ -127,7 +126,7 @@ export const engineCommitMessage = ({
     `AIDLC-Execution: ${executionId}`,
   ].filter(Boolean);
   return [
-    `${prefix}${subject}${suffix}`,
+    header,
     ...(title ? ['', `Intent: ${title}`] : []),
     ...(breaking.length ? ['', ...breaking] : []),
     '',

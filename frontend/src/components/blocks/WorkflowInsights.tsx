@@ -3,13 +3,22 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { AlertTriangle, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { AUTONOMY_STYLES } from '@/lib/autonomy';
-import type { CompiledWorkflow } from '@/services/workflows';
+import type { CompiledWorkflow, RuleInapplicable } from '@/services/workflows';
 
 interface Props {
   compiled: CompiledWorkflow | null;
+  // Unresolved rule ids that exist in the library but not in the release in
+  // force, so the warning names the release rather than a missing block.
+  notInReleaseRuleIds?: string[];
 }
 
-export function WorkflowInsights({ compiled }: Props) {
+const INAPPLICABLE_REASON: Record<RuleInapplicable['reason'], string> = {
+  stage_layer: 'stage-layer rules are not applied yet',
+  layer_unset: 'its block has no layer',
+  phase_unset: 'a phase rule without a phase',
+  layer_unsupported: 'its block has a layer outside the chain',
+};
+export function WorkflowInsights({ compiled, notInReleaseRuleIds = [] }: Props) {
   const rollup = compiled?.autonomy.rollup;
   const graph = compiled?.graph;
   const [showTerminal, setShowTerminal] = useState(false);
@@ -18,13 +27,18 @@ export function WorkflowInsights({ compiled }: Props) {
   const terminalOutputs = orphans.filter((o) => o.terminal === true);
   const unwiredProduces = orphans.filter((o) => o.terminal !== true);
   const unknownArtifacts = graph?.unknownArtifacts ?? [];
+  const unresolvedRules = compiled?.rules.unresolved ?? [];
+  const inapplicableRules = compiled?.rules.inapplicable ?? [];
+  const unplacedRules = compiled?.rules.unplaced ?? [];
 
   const isClean =
     graph != null &&
     graph.acyclic &&
     graph.danglingConsumes.length === 0 &&
     unknownArtifacts.length === 0 &&
-    unwiredProduces.length === 0;
+    unwiredProduces.length === 0 &&
+    unresolvedRules.length === 0 &&
+    inapplicableRules.length === 0;
 
   return (
     <>
@@ -91,6 +105,37 @@ export function WorkflowInsights({ compiled }: Props) {
                     producer.
                   </li>
                 ))}
+                {unresolvedRules.map((ruleId, index) => (
+                  <li
+                    key={`rule-${ruleId}-${index}`}
+                    className="flex items-center gap-2 text-rose-600"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    {notInReleaseRuleIds.includes(ruleId) ? (
+                      <>
+                        Rule ref <strong>{ruleId}</strong> is not in the release new intents run, so
+                        runs skip it. Copy the rule into your library or remove the ref in the Rules
+                        tab.
+                      </>
+                    ) : (
+                      <>
+                        Rule ref <strong>{ruleId}</strong> matches no rule block, so runs skip it.
+                        Remove it in the Rules tab.
+                      </>
+                    )}
+                  </li>
+                ))}
+                {inapplicableRules.map((entry) => (
+                  <li
+                    key={`rule-ignored-${entry.layer}-${entry.ruleId}`}
+                    className="flex items-center gap-2 text-warning-fg"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    Rule <strong>{entry.ruleId}</strong> resolves but runs skip it (
+                    {INAPPLICABLE_REASON[entry.reason]}). Fix the rule block or remove the ref in
+                    the Rules tab.
+                  </li>
+                ))}
                 {unknownArtifacts.map((u) => (
                   <li
                     key={`${u.stageId}-${u.artifact}-${u.role}`}
@@ -114,6 +159,20 @@ export function WorkflowInsights({ compiled }: Props) {
                     <CheckIcon /> No cycles, no dangling consumes, no unwired producers.
                   </li>
                 )}
+              </ul>
+            )}
+
+            {unplacedRules.length > 0 && (
+              <ul className="space-y-1 pt-1" aria-label="Rule notes">
+                {unplacedRules.map((entry) => (
+                  <li
+                    key={`rule-unplaced-${entry.layer}-${entry.ruleId}`}
+                    className="text-xs text-muted-foreground"
+                  >
+                    Phase rule <strong>{entry.ruleId}</strong> applies to the {entry.phase} phase,
+                    where no stage is placed yet, so no run of this workflow loads it.
+                  </li>
+                ))}
               </ul>
             )}
 

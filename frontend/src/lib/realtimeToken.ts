@@ -5,7 +5,8 @@ import { api } from '../services/api';
 // Both realtime fabrics (the Yjs ECS server and the app WebSocket) require a
 // short-lived HMAC-signed scope token at connect time, issued by
 // POST /sprints/{sprintId}/realtime-token or
-// POST /projects/{projectId}/realtime-token after a membership check.
+// POST /projects/{projectId}/realtime-token after a membership check, and by
+// POST /users/me/realtime-token for the personal channel of the caller.
 //
 // This module is the single shared fetcher: tokens are cached per target
 // until shortly before expiry, with single-flight de-duplication so parallel
@@ -22,7 +23,10 @@ export type RealtimeScopeTarget =
   | { sprintId: string }
   | { projectId: string }
   // The intent token endpoint is project-scoped, so the target carries both ids.
-  | { intentId: string; projectId: string };
+  | { intentId: string; projectId: string }
+  // The personal channel of the signed-in person. The token endpoint names no
+  // one: it issues the token of the caller.
+  | { userId: string };
 
 // Refresh this many ms before the token actually expires so an in-flight
 // connect never presents an almost-dead token.
@@ -46,6 +50,14 @@ const INTENT_DOC_RE = new RegExp(
   `^intent-(?:sq|discussion|presence|review|artifact|draft)-(${UUID})(?:-.+)?$`,
 );
 const INTENT_CHANNEL_RE = new RegExp(`^intent:(${UUID})$`);
+const USER_CHANNEL_RE = new RegExp(`^user:(${UUID})$`);
+
+/**
+ * The app-WS documentId of the personal channel of a person. Mirrors
+ * `personalChannel` in lambda/shared/realtime-token.js, which sends to the
+ * lower-case form.
+ */
+export const personalChannel = (userId: string): string => `user:${userId.toLowerCase()}`;
 
 /**
  * Map a Yjs doc name to the token target that covers it. Mirrors the
@@ -66,14 +78,17 @@ export function scopeTargetForYjsDoc(docName: string): RealtimeScopeTarget | nul
 }
 
 /**
- * Map an app-WS documentId (`sprint:{id}`, `intent:{id}`, or bare projectId) to
- * the token target that covers it. For `intent:` the projectId is unknown from
- * the channel alone, so callers that subscribe to an intent channel pass an
- * explicit `{ intentId, projectId }` target rather than relying on this.
+ * Map an app-WS documentId (`sprint:{id}`, `intent:{id}`, `user:{id}` or bare
+ * projectId) to the token target that covers it. For `intent:` the projectId
+ * is unknown from the channel alone, so callers that subscribe to an intent
+ * channel pass an explicit `{ intentId, projectId }` target rather than
+ * relying on this.
  */
 export function scopeTargetForChannel(documentId: string): RealtimeScopeTarget | null {
   const sprint = SPRINT_CHANNEL_RE.exec(documentId);
   if (sprint) return { sprintId: sprint[1] };
+  const user = USER_CHANNEL_RE.exec(documentId);
+  if (user) return { userId: user[1].toLowerCase() };
   if (UUID_RE.test(documentId)) return { projectId: documentId };
   return null;
 }
@@ -90,6 +105,7 @@ const inflight = new Map<string, Promise<RealtimeToken>>();
 const cacheKey = (target: RealtimeScopeTarget): string => {
   if ('sprintId' in target) return `sprint:${target.sprintId}`;
   if ('intentId' in target) return `intent:${target.intentId}`;
+  if ('userId' in target) return `user:${target.userId}`;
   return `project:${target.projectId}`;
 };
 
@@ -97,6 +113,7 @@ const tokenPath = (target: RealtimeScopeTarget): string => {
   if ('sprintId' in target) return `/sprints/${target.sprintId}/realtime-token`;
   if ('intentId' in target)
     return `/projects/${target.projectId}/intents/${target.intentId}/realtime-token`;
+  if ('userId' in target) return '/users/me/realtime-token';
   return `/projects/${target.projectId}/realtime-token`;
 };
 

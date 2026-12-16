@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Circle,
   CircleCheck,
+  Copy,
   ExternalLink,
   Hammer,
   Info,
@@ -300,7 +301,7 @@ const emptyForm = (tool?: ManagedTool | null): ToolForm => {
     stripComponents: defaults.stripComponents,
     installerScript: defaults.installerScript,
     executables: defaults.executables.map((entry) => `${entry.name}=${entry.path}`).join('\n'),
-    dependencies: [],
+    dependencies: defaults.dependencies,
     aptPackages: defaults.aptPackages,
     environmentVariables: defaults.environmentVariables,
     versionCommand: defaults.verification.versionCommand.argv.join(' '),
@@ -349,6 +350,23 @@ const formFromVersion = (tool: ManagedTool, version: ManagedToolVersion): ToolFo
   publisherChecksum: version.definition.source.expectedChecksum?.value ?? '',
   publisherChecksumAlgorithm: version.definition.source.expectedChecksum?.algorithm ?? 'sha256',
   publisherEvidenceUrl: version.definition.source.expectedChecksum?.evidenceUrl ?? '',
+});
+
+// A new tool family that starts from a version of another family, so a
+// separately managed line (for example the previous major version) can be set
+// up without reading the original's definition elsewhere. The family id is
+// cleared so the platform derives a new one from the name, and what
+// identifies the copied version (its exact version, expected version output
+// and publisher checksum) is cleared so the new version states its own; the
+// download URL is kept for the administrator to edit.
+const cloneFormFromVersion = (tool: ManagedTool, version: ManagedToolVersion): ToolForm => ({
+  ...formFromVersion(tool, version),
+  toolId: '',
+  name: `${tool.name} copy`,
+  version: '',
+  expectedVersion: '',
+  publisherChecksum: '',
+  publisherEvidenceUrl: '',
 });
 
 // Moves a form to another architecture. A preset installer script that still
@@ -530,9 +548,41 @@ const statusClass = (status: string) => {
   return 'bg-muted/50 text-muted-foreground';
 };
 
+// ECR could not scan the image (UNSUPPORTED), or no longer scans it
+// (SCAN_ELIGIBILITY_EXPIRED): no finding was checked.
+const isScanUnavailable = (version: ManagedToolVersion) =>
+  version.scanFindings?.status === 'UNSUPPORTED' ||
+  version.scanFindings?.status === 'SCAN_ELIGIBILITY_EXPIRED';
+const scanExpired = (version: ManagedToolVersion) =>
+  version.scanFindings?.status === 'SCAN_ELIGIBILITY_EXPIRED';
+
+// What ECR answered, without the error class name and in sentence case.
+const scanUnavailableReason = (version: ManagedToolVersion) => {
+  if (scanExpired(version)) {
+    return 'ECR no longer scans this image because its scan eligibility expired.';
+  }
+  const reason = (version.scanFindings?.description ?? '')
+    .replace(/^\w+Error:\s*/, '')
+    .trim()
+    .replace(/\.$/, '');
+  // Lower-case the first word, but not an acronym such as "OS".
+  const [first = '', ...rest] = reason.split(' ');
+  const lead = first === first.toUpperCase() ? first : first.toLowerCase();
+  return reason
+    ? `ECR could not scan this image: ${[lead, ...rest].join(' ')}.`
+    : 'ECR could not scan this image.';
+};
+
+// What the administrator can do about it, shown with the status.
+const scanUnavailableActions = (version: ManagedToolVersion) =>
+  scanExpired(version)
+    ? 'Rebuild the version to build and scan a new image, or continue without a scan.'
+    : 'This is a scan limitation, not a detected vulnerability. The platform checks the scan again periodically, for example after enhanced scanning is turned on in the ECR registry settings. You can also rebuild the version or continue without a scan.';
+
 const toolStatusLabel = (version: ManagedToolVersion) => {
   if (version.status === 'SECURITY_REVIEW') {
-    return version.scanFindings?.status === 'UNSUPPORTED' ? 'Scan unavailable' : 'Review required';
+    if (scanExpired(version)) return 'Scan expired';
+    return isScanUnavailable(version) ? 'Scan unavailable' : 'Review required';
   }
   const labels: Record<string, string> = {
     DRAFT: 'Draft',
@@ -563,9 +613,8 @@ const toolSidebarTask = (tool: ManagedTool, version: ManagedToolVersion | null) 
   if (version.status === 'BUILDING') return 'Building and verifying version';
   if (version.status === 'SCANNING') return 'Scanning tool image packages';
   if (version.status === 'SECURITY_REVIEW') {
-    return version.scanFindings?.status === 'UNSUPPORTED'
-      ? 'Review the scan limitation'
-      : 'Review security findings';
+    if (scanExpired(version)) return 'Rebuild to scan a new image';
+    return isScanUnavailable(version) ? 'Review the scan limitation' : 'Review security findings';
   }
   if (version.status === 'READY') return 'Publish this version';
   if (version.status === 'PUBLISHED') {
@@ -578,8 +627,7 @@ const toolSidebarTask = (tool: ManagedTool, version: ManagedToolVersion | null) 
 };
 
 function ToolStatus({ version }: { version: ManagedToolVersion }) {
-  const scanUnavailable =
-    version.status === 'SECURITY_REVIEW' && version.scanFindings?.status === 'UNSUPPORTED';
+  const scanUnavailable = version.status === 'SECURITY_REVIEW' && isScanUnavailable(version);
   return (
     <Badge
       variant="outline"
@@ -610,7 +658,7 @@ function ToolLifecycle({
   version: ManagedToolVersion;
   recommended: boolean;
 }) {
-  const scanUnsupported = version.scanFindings?.status === 'UNSUPPORTED';
+  const scanUnsupported = isScanUnavailable(version);
   const counts = version.scanFindings?.severityCounts ?? {};
   const critical = Number(counts.CRITICAL ?? 0);
   const high = Number(counts.HIGH ?? 0);
@@ -649,7 +697,7 @@ function ToolLifecycle({
         : version.status === 'SCANNING'
           ? 'The image was built. ECR is checking its operating-system packages.'
           : version.status === 'SECURITY_REVIEW' && scanUnsupported
-            ? 'ECR could not inspect this image format. This is a scan limitation, not a detected vulnerability.'
+            ? `${scanUnavailableReason(version)} ${scanUnavailableActions(version)}`
             : version.status === 'SECURITY_REVIEW' && version.scanFindings?.incomplete
               ? `The part of the scan the platform read holds ${critical} Critical and ${high} High package findings, and the unread findings may include more. Review the complete findings before continuing.`
               : version.status === 'SECURITY_REVIEW'
@@ -768,7 +816,7 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
     Boolean(version.securityFindingsAcceptedAt),
   );
   const imageFindingsUrl = ecrImageConsoleUrl(version.imageUri, version.imageDigest);
-  const scanUnsupported = version.scanFindings?.status === 'UNSUPPORTED';
+  const scanUnsupported = isScanUnavailable(version);
   const scanLimitationAccepted =
     scanUnsupported &&
     (version.verification?.securityScan === 'ACCEPTED' ||
@@ -851,7 +899,7 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
           {findings.map((finding, index) => (
             <div
               key={`${finding.id}-${index}`}
-              className="grid gap-2 px-3 py-2 text-[11px] sm:grid-cols-[80px_minmax(0,1fr)_auto]"
+              className="grid gap-2 px-3 py-2 text-[11px] sm:grid-cols-[7.5rem_minmax(0,1fr)_auto]"
             >
               <Badge variant="outline" className="w-fit font-mono text-[10px]">
                 {finding.severity}
@@ -911,7 +959,7 @@ function VersionEvidence({ version }: { version: ManagedToolVersion }) {
 function VersionDetails({ tool, version }: { tool: ManagedTool; version: ManagedToolVersion }) {
   const needsEvidence =
     version.status === 'FAILED' ||
-    (version.status === 'SECURITY_REVIEW' && version.scanFindings?.status !== 'UNSUPPORTED');
+    (version.status === 'SECURITY_REVIEW' && !isScanUnavailable(version));
   const [open, setOpen] = useState(needsEvidence);
 
   useEffect(() => {
@@ -980,6 +1028,7 @@ function ToolVersionForm({
   tools,
   creatingTool,
   editing,
+  cloneOf,
   x86_64Available,
   disabled,
   onChange,
@@ -990,6 +1039,8 @@ function ToolVersionForm({
   tools: ManagedTool[];
   creatingTool: boolean;
   editing: boolean;
+  // The distribution and version a new version was cloned from, if any.
+  cloneOf?: string | null;
   // Whether this deployment publishes an amd64 core to build x86_64 tools on.
   x86_64Available: boolean;
   disabled: boolean;
@@ -997,7 +1048,8 @@ function ToolVersionForm({
   onCancel: () => void;
   onSubmit: () => void;
 }) {
-  const [advancedOpen, setAdvancedOpen] = useState(editing);
+  // A clone opens the advanced options so the copied definition can be read.
+  const [advancedOpen, setAdvancedOpen] = useState(editing || Boolean(cloneOf));
   const issues = validateToolForm(form, creatingTool);
   const applyPreset = (preset: VerificationPreset) => {
     const defaults = presetDefaults(preset, form.version, form.architecture);
@@ -1021,7 +1073,9 @@ function ToolVersionForm({
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-semibold">
           {creatingTool
-            ? 'New tool family'
+            ? cloneOf
+              ? `New tool family from ${cloneOf}`
+              : 'New tool family'
             : editing
               ? `Edit ${form.name} ${form.version}`
               : `Add a ${form.name} distribution or version`}
@@ -1074,6 +1128,7 @@ function ToolVersionForm({
           </div>
           <Disclosure
             title="Family details (optional)"
+            defaultOpen={Boolean(cloneOf)}
             contentClassName="grid gap-3 sm:grid-cols-2"
           >
             <div className="space-y-1.5">
@@ -1279,6 +1334,7 @@ function ToolVersionForm({
             <div className="space-y-4 border-t p-4">
               <Disclosure
                 title="Publisher integrity details (optional)"
+                defaultOpen={Boolean(cloneOf)}
                 contentClassName="grid gap-3 sm:grid-cols-[140px_minmax(0,1fr)]"
               >
                 <Select
@@ -1384,6 +1440,7 @@ function ToolVersionForm({
 
               <Disclosure
                 title="Executables, dependencies, and custom verification"
+                defaultOpen={Boolean(cloneOf)}
                 contentClassName="grid gap-4 lg:grid-cols-2"
               >
                 <div className="space-y-1.5">
@@ -1620,6 +1677,7 @@ export function ToolsRegistry() {
   const [creatingTool, setCreatingTool] = useState(false);
   const [creatingVersion, setCreatingVersion] = useState(false);
   const [editingVersionId, setEditingVersionId] = useState<string | null>(null);
+  const [cloneOf, setCloneOf] = useState<string | null>(null);
   const [form, setForm] = useState<ToolForm>(emptyForm());
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1773,6 +1831,7 @@ export function ToolsRegistry() {
       setCreatingTool(false);
       setCreatingVersion(false);
       setEditingVersionId(null);
+      setCloneOf(null);
       await load(tool.toolId, persistedVersionId ?? undefined);
     } catch (reason) {
       setError(toolErrorMessage(reason));
@@ -1785,22 +1844,69 @@ export function ToolsRegistry() {
   };
 
   const requestSecurityReview = (tool: ManagedTool, version: ManagedToolVersion) => {
-    const scanUnsupported = version.scanFindings?.status === 'UNSUPPORTED';
+    const scanUnsupported = isScanUnavailable(version);
     const counts = version.scanFindings?.severityCounts ?? {};
     const critical = Number(counts.CRITICAL ?? 0);
     const high = Number(counts.HIGH ?? 0);
     setConfirmation({
       title: scanUnsupported ? 'Continue without an automated package scan?' : 'Review findings?',
       description: scanUnsupported
-        ? 'ECR could not inspect this image format. This does not mean a vulnerability was found. Continue only when you trust the publisher and download source.'
+        ? `${scanUnavailableReason(version)} No package finding was checked. Continue only when you trust the publisher and download source.`
         : version.scanFindings?.incomplete
           ? `The scan has more findings than the platform reads. The part it read holds ${critical} Critical and ${high} High package findings, and the unread findings may include more. Review the complete findings in ECR first. Continuing records your review without a complete count and allows this version to be published.`
           : `ECR found ${critical} Critical and ${high} High package findings. Continuing records your review and allows this version to be published.`,
       actionLabel: scanUnsupported ? 'Continue after review' : 'Accept findings',
       onConfirm: () =>
-        void run('accept', () => toolsService.acceptFindings(tool.toolId, version.versionId)),
+        void run('accept', async () => {
+          try {
+            await toolsService.acceptFindings(tool.toolId, version.versionId, {
+              imageDigest: version.imageDigest ?? null,
+              scanEvaluatedAt: version.scanFindings?.evaluatedAt ?? null,
+            });
+          } catch (reason) {
+            // The scan changed while the dialog was open: show the current
+            // one so the administrator reviews it before deciding again.
+            if (reason instanceof ApiError && reason.body?.code === 'TOOL_SCAN_CHANGED') {
+              await load(tool.toolId, version.versionId).catch(() => undefined);
+            }
+            throw reason;
+          }
+        }),
     });
   };
+
+  // Publishing cannot be undone, and the decision rests on the scan stored
+  // when the version was checked: say what it found and when.
+  const publishScanSummary = (version: ManagedToolVersion) => {
+    const scan = version.scanFindings;
+    if (!scan) return 'No stored package scan result is available for this version.';
+    const accepted = version.securityFindingsAcceptedAt ? ', which an administrator accepted' : '';
+    if (isScanUnavailable(version)) {
+      return `${scanUnavailableReason(version)} No package finding was checked${version.securityFindingsAcceptedAt ? '; an administrator continued without a scan' : ''}.`;
+    }
+    const counts = scan.severityCounts ?? {};
+    const checkedAt = Date.parse(scan.evaluatedAt ?? '');
+    const checkedOn = Number.isNaN(checkedAt) ? '' : ` on ${new Date(checkedAt).toLocaleString()}`;
+    return `The package scan${checkedOn} found ${scan.incomplete ? 'at least ' : ''}${Number(counts.CRITICAL ?? 0)} Critical and ${Number(counts.HIGH ?? 0)} High findings${accepted}.`;
+  };
+
+  const requestPublish = (tool: ManagedTool, version: ManagedToolVersion) =>
+    setConfirmation({
+      title: `Publish ${tool.name} ${version.definition.version}?`,
+      description: `${publishScanSummary(version)} The scan is not checked again before publishing, and a published version cannot be unpublished.`,
+      actionLabel: 'Publish',
+      onConfirm: () =>
+        void run('publish', () => toolsService.publish(tool.toolId, version.versionId)),
+    });
+
+  const requestRebuild = (tool: ManagedTool, version: ManagedToolVersion) =>
+    setConfirmation({
+      title: `Rebuild ${tool.name} ${version.definition.version}?`,
+      description:
+        'The version is built and scanned again from the same definition, and the current acceptance is discarded. If the new scan finds Critical or High findings, can only be partly read, or ECR cannot scan the new image, the version waits for review again; otherwise it returns to Ready.',
+      actionLabel: 'Rebuild and re-check',
+      onConfirm: () => void run('retry', () => toolsService.retry(tool.toolId, version.versionId)),
+    });
 
   const requestRecommendation = (tool: ManagedTool, version: ManagedToolVersion) => {
     const architecture = toolVersionArchitecture(version);
@@ -1837,6 +1943,7 @@ export function ToolsRegistry() {
               setCreatingTool(true);
               setCreatingVersion(false);
               setEditingVersionId(null);
+              setCloneOf(null);
               setForm(emptyForm());
               setError(null);
             }}
@@ -1909,6 +2016,7 @@ export function ToolsRegistry() {
                         setCreatingTool(false);
                         setCreatingVersion(false);
                         setEditingVersionId(null);
+                        setCloneOf(null);
                         setSelectedToolId(tool.toolId);
                       }}
                     >
@@ -1957,6 +2065,7 @@ export function ToolsRegistry() {
                   tools={tools}
                   creatingTool={creatingTool}
                   editing={Boolean(editingVersionId)}
+                  cloneOf={cloneOf}
                   x86_64Available={x86_64Available}
                   disabled={Boolean(busy)}
                   onChange={(value) => {
@@ -1967,6 +2076,7 @@ export function ToolsRegistry() {
                     setCreatingTool(false);
                     setCreatingVersion(false);
                     setEditingVersionId(null);
+                    setCloneOf(null);
                   }}
                   onSubmit={() => void createAndBuild()}
                 />
@@ -1990,6 +2100,7 @@ export function ToolsRegistry() {
                       onClick={() => {
                         setCreatingVersion(true);
                         setEditingVersionId(null);
+                        setCloneOf(null);
                         setForm(emptyForm(selectedTool));
                       }}
                     >
@@ -2069,6 +2180,7 @@ export function ToolsRegistry() {
                                   // x86_64 download and checksum.
                                   setCreatingVersion(true);
                                   setEditingVersionId(null);
+                                  setCloneOf(null);
                                   setForm({
                                     ...withArchitecture(
                                       formFromVersion(selectedTool, selectedVersion),
@@ -2084,6 +2196,27 @@ export function ToolsRegistry() {
                                 Add x86_64 build
                               </Button>
                             )}
+                          {selectedVersion && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={Boolean(busy)}
+                              title="Start a new tool family from this version's definition"
+                              onClick={() => {
+                                setCreatingTool(true);
+                                setCreatingVersion(false);
+                                setEditingVersionId(null);
+                                setError(null);
+                                setCloneOf(
+                                  `${selectedTool.name} ${selectedVersion.definition.version}`,
+                                );
+                                setForm(cloneFormFromVersion(selectedTool, selectedVersion));
+                              }}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              Clone as new tool
+                            </Button>
+                          )}
                           {selectedVersion &&
                             ['DRAFT', 'FAILED'].includes(selectedVersion.status) && (
                               <Button
@@ -2134,6 +2267,24 @@ export function ToolsRegistry() {
                               Retry
                             </Button>
                           )}
+                          {selectedVersion?.status === 'SECURITY_REVIEW' &&
+                            isScanUnavailable(selectedVersion) && (
+                              <Button
+                                size="sm"
+                                disabled={Boolean(busy) || missingDependencies.length > 0}
+                                onClick={() =>
+                                  void run('retry', () =>
+                                    toolsService.retry(
+                                      selectedTool.toolId,
+                                      selectedVersion.versionId,
+                                    ),
+                                  )
+                                }
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                Rebuild
+                              </Button>
+                            )}
                           {selectedVersion?.status === 'SECURITY_REVIEW' && (
                             <Button
                               size="sm"
@@ -2141,12 +2292,12 @@ export function ToolsRegistry() {
                               disabled={Boolean(busy)}
                               onClick={() => requestSecurityReview(selectedTool, selectedVersion)}
                             >
-                              {selectedVersion.scanFindings?.status === 'UNSUPPORTED' ? (
+                              {isScanUnavailable(selectedVersion) ? (
                                 <Info className="h-3.5 w-3.5" />
                               ) : (
                                 <ShieldQuestion className="h-3.5 w-3.5" />
                               )}
-                              {selectedVersion.scanFindings?.status === 'UNSUPPORTED'
+                              {isScanUnavailable(selectedVersion)
                                 ? 'Continue without scan'
                                 : 'Review package findings'}
                             </Button>
@@ -2154,15 +2305,19 @@ export function ToolsRegistry() {
                           {selectedVersion?.status === 'READY' && (
                             <Button
                               size="sm"
+                              variant="outline"
+                              disabled={Boolean(busy) || missingDependencies.length > 0}
+                              onClick={() => requestRebuild(selectedTool, selectedVersion)}
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              Rebuild and re-check
+                            </Button>
+                          )}
+                          {selectedVersion?.status === 'READY' && (
+                            <Button
+                              size="sm"
                               disabled={Boolean(busy)}
-                              onClick={() =>
-                                void run('publish', () =>
-                                  toolsService.publish(
-                                    selectedTool.toolId,
-                                    selectedVersion.versionId,
-                                  ),
-                                )
-                              }
+                              onClick={() => requestPublish(selectedTool, selectedVersion)}
                             >
                               <Rocket className="h-3.5 w-3.5" />
                               Publish
@@ -2189,7 +2344,7 @@ export function ToolsRegistry() {
                       </div>
                       {missingDependencies.length > 0 &&
                         selectedVersion &&
-                        ['DRAFT', 'FAILED'].includes(selectedVersion.status) && (
+                        ['DRAFT', 'FAILED', 'READY'].includes(selectedVersion.status) && (
                           <div className="border-l-2 border-amber-500/60 pl-3 text-xs text-amber-700 dark:text-amber-300">
                             Publish and recommend{' '}
                             {missingDependencies

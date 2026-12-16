@@ -244,18 +244,47 @@ describe('withDisposableSession', () => {
     }),
   });
 
-  it('runs unchanged on microVM targets (no record, no release)', async () => {
+  it('stops a microVM probe session once the probe answers, without a cleanup record', async () => {
     const cleanupStore = queue();
-    const client = tracingClient([]);
-    const use = vi.fn().mockResolvedValue('ok');
+    const log = [];
+    const client = tracingClient(log);
+    const use = vi.fn().mockImplementation(async (id) => {
+      log.push(['use', id]);
+      return 'ok';
+    });
     const result = await withDisposableSession(
       { client, target: { agentRuntimeArn: 'arn:rt' }, cleanupStore, sessionId: 's-1' },
       use,
     );
     expect(result).toBe('ok');
-    expect(use).toHaveBeenCalledWith('s-1');
+    expect(log).toEqual([
+      ['use', 's-1'],
+      ['StopRuntimeSessionCommand', { agentRuntimeArn: 'arn:rt', runtimeSessionId: 's-1' }],
+    ]);
     expect(cleanupStore.enqueue).not.toHaveBeenCalled();
-    expect(client.send).not.toHaveBeenCalled();
+  });
+
+  it('stops a microVM probe session when the probe throws, and rethrows', async () => {
+    const client = tracingClient([]);
+    const use = vi.fn().mockRejectedValue(new Error('probe failed'));
+    await expect(
+      withDisposableSession(
+        { client, target: { agentRuntimeArn: 'arn:rt' }, sessionId: 's-2' },
+        use,
+      ),
+    ).rejects.toThrow('probe failed');
+    expect(sent(client, 'StopRuntimeSessionCommand').map((c) => c.input.runtimeSessionId)).toEqual([
+      's-2',
+    ]);
+  });
+
+  it('returns the probe result when stopping the microVM session fails', async () => {
+    const client = { send: vi.fn().mockRejectedValue(named('AccessDeniedException')) };
+    const result = await withDisposableSession(
+      { client, target: { agentRuntimeArn: 'arn:rt' }, sessionId: 's-3' },
+      async () => 'ok',
+    );
+    expect(result).toBe('ok');
   });
 
   it('owns the session before it is used, then releases it and drops the record', async () => {

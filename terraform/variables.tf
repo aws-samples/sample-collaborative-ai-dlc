@@ -33,8 +33,14 @@ variable "powertools_log_event" {
   default     = false
 }
 
+variable "api_access_log_identity" {
+  description = "Record the caller's Cognito subject (sub, a pseudonymous personal identifier) and the access-token client_id in the REST API access log. Defaults to true when environment is \"prod\" and false otherwise."
+  type        = bool
+  default     = null
+}
+
 variable "kms_key_arn" {
-  description = "Optional existing customer-managed KMS key ARN. Leave empty to use service-owned encryption."
+  description = "Optional existing customer-managed KMS key ARN for DynamoDB, a new Neptune cluster and Instances root and workspace volumes. Leave empty to use service-owned encryption (Instances volumes follow the account's EBS encryption settings)."
   type        = string
   default     = ""
 
@@ -61,10 +67,75 @@ variable "backup_retention_period" {
   }
 }
 
+variable "neptune_instance_class" {
+  description = "Neptune instance class. A change modifies the only instance in place and restarts it."
+  type        = string
+  default     = "db.t3.medium"
+
+  validation {
+    condition     = can(regex("^db\\.[a-z0-9]+\\.[a-z0-9]+$", var.neptune_instance_class))
+    error_message = "neptune_instance_class must be a Neptune instance class such as db.t4g.medium or db.r7g.large."
+  }
+}
+
+variable "neptune_apply_immediately" {
+  description = "Apply a Neptune instance class change during the apply instead of the next maintenance window. Until the window, every plan shows the pending change again."
+  type        = bool
+  default     = false
+}
+
 variable "skip_final_snapshot" {
   description = "Skip the final Neptune snapshot during deletion. Keep false for recoverable teardown."
   type        = bool
   default     = false
+}
+
+variable "github_instance_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([for host, arn in var.github_instance_secrets :
+      length(split(":", host)[0]) <= 253 && !contains(["github.com", "public"], split(":", host)[0]) &&
+      (length(split(":", host)) == 1 || (can(regex(":[1-9][0-9]{0,4}$", host)) && length(split(":", host)) == 2 && try(tonumber(split(":", host)[1]) <= 65535 && tonumber(split(":", host)[1]) != 443, false))) &&
+      alltrue([for label in split(".", split(":", host)[0]) : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", label))]) &&
+      can(regex("^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+$", arn))
+    ])
+    error_message = "Use lowercase DNS hostnames and exact Secrets Manager ARNs, one OAuth application per host."
+  }
+}
+
+variable "github_instance_app_secrets" {
+  description = "GitHub Enterprise Server HTTPS hostnames mapped to existing Secrets Manager GitHub App secret ARNs (app_id and private_key)."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([for host, arn in var.github_instance_app_secrets :
+      length(split(":", host)[0]) <= 253 && !contains(["github.com", "public"], split(":", host)[0]) &&
+      (length(split(":", host)) == 1 || (can(regex(":[1-9][0-9]{0,4}$", host)) && length(split(":", host)) == 2 && try(tonumber(split(":", host)[1]) <= 65535 && tonumber(split(":", host)[1]) != 443, false))) &&
+      alltrue([for label in split(".", split(":", host)[0]) : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", label))]) &&
+      can(regex("^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+$", arn))
+    ])
+    error_message = "Use lowercase DNS hostnames and exact Secrets Manager ARNs, one GitHub App per host."
+  }
+}
+
+variable "gitlab_instance_secrets" {
+  description = "Self-managed GitLab HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([for host, arn in var.gitlab_instance_secrets :
+      length(split(":", host)[0]) <= 253 && !contains(["gitlab.com", "public"], split(":", host)[0]) &&
+      (length(split(":", host)) == 1 || (can(regex(":[1-9][0-9]{0,4}$", host)) && length(split(":", host)) == 2 && try(tonumber(split(":", host)[1]) <= 65535 && tonumber(split(":", host)[1]) != 443, false))) &&
+      alltrue([for label in split(".", split(":", host)[0]) : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", label))]) &&
+      can(regex("^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+$", arn))
+    ])
+    error_message = "Use lowercase DNS hostnames and exact Secrets Manager ARNs, one OAuth application per host."
+  }
 }
 
 variable "lambda_vpc_scope" {
@@ -78,8 +149,32 @@ variable "lambda_vpc_scope" {
   }
 }
 
+variable "existing_vpc_id" {
+  description = "ID of an existing VPC to deploy into instead of creating one (null or empty creates one). When set, the platform creates no VPC, subnets, internet or NAT gateways or route tables, and AgentCore uses existing_private_subnet_ids rather than carving its own subnets. The VPC must have an internet gateway attached, which CloudFront VPC origins require (no routes to it are needed); planning fails otherwise. Set together with existing_private_subnet_ids"
+  type        = string
+  default     = null
+}
+
+variable "existing_private_subnet_ids" {
+  description = "Private subnet IDs in existing_vpc_id, in at least two Availability Zones (both checked at plan time). Each needs an explicit route table association with internet egress (for example a NAT gateway); AgentCore uses up to two of them in its supported Availability Zones"
+  type        = list(string)
+  default     = []
+}
+
+variable "enable_vpc_gateway_endpoints" {
+  description = "Create the S3 and DynamoDB gateway VPC endpoints on the private route tables. Set to false when the VPC already has them (for example an existing_vpc_id whose owner provides them)"
+  type        = bool
+  default     = true
+}
+
 variable "vpc_block_public_access_exclusion" {
   description = "Exclude the private subnets (bidirectional) and the NAT gateway subnets (egress-only) from account-level VPC Block Public Access. Required when the account enables Block Public Access in either mode: CloudFront VPC origins cannot reach the internal Yjs ALB otherwise, and in bidirectional mode the NAT gateways lose internet egress."
+  type        = bool
+  default     = false
+}
+
+variable "enable_vpc_flow_logs" {
+  description = "Publish flow logs for all VPC traffic to a CloudWatch Logs group (7-day retention, 30 in prod). Off by default: log ingestion adds cost proportional to the traffic, and some accounts already collect flow logs centrally. Applies only to a VPC the platform creates: with existing_vpc_id no flow log is created, as the VPC owner may already capture its traffic."
   type        = bool
   default     = false
 }
@@ -191,8 +286,17 @@ variable "aidlc_release_pinning" {
   }
 }
 
+variable "lane_sync_policy" {
+  description = "Initial platform default for when the engine brings the intent branch's latest head into a unit lane: \"none\" (only at merge-back or reconciliation) or \"before-stage\" (merged into the unit branch before each fresh stage of the lane; a conflict leaves the lane as it was). Applied when the setting is first created; afterwards it is managed in Admin settings, and each space may override it."
+  type        = string
+  default     = "none"
+  validation {
+    condition     = contains(["none", "before-stage"], var.lane_sync_policy)
+    error_message = "lane_sync_policy must be \"none\" or \"before-stage\"."
+  }
+}
 variable "pr_title_tracker_key" {
-  description = "Prefix the title of each intent's pull request with the Jira issue key of the tracker issue the intent was started from, for example \"[ABC-12] Fix invoice rounding\". Intents started without a Jira issue keep their title."
+  description = "Add the Jira issue key of the tracker issue the intent was started from to each intent pull request title: at the end of a Conventional Commits title, as engine commit headers do (\"fix(billing): round invoice totals [ABC-12]\"), and at the start of a title without one (\"[ABC-12] Fix invoice rounding\"). Intents started without a Jira issue have no key."
   type        = bool
   default     = false
 }
@@ -202,6 +306,18 @@ variable "docker_build_args" {
   type        = map(string)
   default     = {}
   sensitive   = true
+}
+
+variable "os_packages_epoch" {
+  description = "Set to a new value to rebuild the AgentCore and Yjs images built during apply with the distribution's current OS packages, which a local build cache would otherwise keep from the first build. Empty (the default) rebuilds them only when their sources change. The installer's update --refresh-os-packages writes the current UTC ISO week, for example 2026-W48."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._:-]{0,64}$", var.os_packages_epoch))
+    error_message = "os_packages_epoch must be at most 64 letters, digits, dots, underscores, colons or hyphens."
+  }
 }
 
 variable "agentcore_image_tag" {
@@ -224,6 +340,26 @@ variable "enable_waf" {
   description = "Create AWS WAF web ACLs for CloudFront, API Gateway, and Cognito; require the CloudFront origin secret on REST API requests"
   type        = bool
   default     = false
+}
+
+variable "waf_allowed_ipv4_cidrs" {
+  description = <<-EOT
+    IPv4 CIDRs allowed to reach the CloudFront distribution (the app and its API).
+    Empty (the default) allows every source. When set, the CloudFront web ACL
+    blocks every other source before any other rule, so confirm every user's
+    stable egress address first (for example a VPN's). Requires enable_waf.
+    IPv6 sources are blocked while it is set.
+  EOT
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition = alltrue([
+      for cidr in var.waf_allowed_ipv4_cidrs :
+      can(cidrhost(cidr, 0)) && !strcontains(cidr, ":")
+    ])
+    error_message = "Every waf_allowed_ipv4_cidrs entry must be an IPv4 CIDR, such as 203.0.113.10/32."
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -337,6 +473,12 @@ variable "app_domain_aliases" {
   }
 }
 
+variable "cors_allow_localhost" {
+  description = "Include http://localhost:5173 in the CORS allowlist of the API function responses and the artifacts bucket so the frontend dev server (npm run dev) can call a deployed stack. Defaults to true to keep existing deployments unchanged; false is recommended in production, where nothing needs local frontend development."
+  type        = bool
+  default     = true
+}
+
 variable "acm_certificate_arn" {
   description = "ARN of an existing ACM certificate in us-east-1 covering app_domain and app_domain_aliases. Use this when certificates are managed centrally, imported, or issued from a private CA. Leave empty to have Terraform request and DNS-validate one, which requires route53_zone_id."
   type        = string
@@ -409,6 +551,12 @@ variable "auth_certificate_arn" {
   }
 }
 
+variable "enable_native_workspace_storage" {
+  description = "Create the encrypted EFS file system for native intent workspaces and mount it on the core AgentCore runtime at /mnt/aidlc. Every session of that runtime sees the mount, and a mount that fails makes every invocation of the runtime fail. Setting it back to false deletes the file system with every workspace on it, and new sessions of that runtime fail while that apply runs"
+  type        = bool
+  default     = false
+}
+
 variable "enable_instances_compute" {
   description = "Enable the AgentCore Instances compute type for managed environments (x86_64 support, EC2 managed instances in this account via capacity providers)"
   type        = bool
@@ -468,13 +616,13 @@ variable "enable_mcp_gateway" {
 }
 
 variable "notification_events_enabled" {
-  description = "Create an EventBridge bus and publish best-effort notification events to it (discussion.message, discussion.resolved, gate.pending, space.created) for integrations such as chat notifications. See docs/using-the-platform/notification-events.md."
+  description = "Publish best-effort notification events (discussion.message, discussion.resolved, gate.pending, space.created) to the event bus of the platform, for integrations such as chat notifications. See docs/using-the-platform/notification-events.md."
   type        = bool
   default     = false
 }
 
 variable "notification_event_bus_name" {
-  description = "With notification_events_enabled: the event bus name. Empty uses <project_name>-<environment>-events."
+  description = "Name of the event bus of the platform, which every deployment creates and notification events are published to. Empty uses <project_name>-<environment>-events."
   type        = string
   default     = ""
 
@@ -492,6 +640,11 @@ variable "notification_event_source" {
   validation {
     condition     = can(regex("^[A-Za-z0-9._-]{1,256}$", var.notification_event_source)) && !startswith(var.notification_event_source, "aws.")
     error_message = "notification_event_source must be 1-256 characters of A-Z, a-z, 0-9, ., _ and -, and must not start with aws."
+  }
+
+  validation {
+    condition     = var.notification_event_source != "collaborative-ai-dlc.internal"
+    error_message = "notification_event_source must not be collaborative-ai-dlc.internal: the platform publishes its own events to the bus with that source."
   }
 }
 

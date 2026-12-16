@@ -37,6 +37,8 @@ const intent = (over: Partial<Intent> = {}): Intent =>
     workflowVersion: 4,
     scope: 'feature',
     composedGrid: null,
+    // Reshape mechanics; the tests of the disabled policy override it.
+    stageSkipping: 'enabled',
     ...over,
   }) as Intent;
 
@@ -46,6 +48,7 @@ const stageRow = (stageId: string, state: string): IntentStage =>
 const renderPanel = (over: Partial<Parameters<typeof RecomposePanel>[0]> = {}) =>
   render(
     <RecomposePanel
+      mayControlStage={() => true}
       open
       onOpenChange={vi.fn()}
       projectId="p1"
@@ -76,11 +79,32 @@ describe('RecomposePanel', () => {
       autonomy: { perStage: {}, rollup: { selfHalting: 0, mixed: 0, humanGated: 0, total: 0 } },
       graph: {
         nodes: [
-          { stageId: 'init', phasePath: '01', order: 0 },
-          { stageId: 'ideation', phasePath: '02', order: 1 },
-          { stageId: 'analyze', phasePath: '03', order: 2 },
-          { stageId: 'optional', phasePath: '03', order: 3 },
-          { stageId: 'build', phasePath: '04', order: 4 },
+          { stageId: 'init', phasePath: '01', order: 0, skipBlockReason: 'initialization' },
+          {
+            stageId: 'ideation',
+            phasePath: '02',
+            order: 1,
+            skipBlockReason: 'execution is ALWAYS — only CONDITIONAL stages are skippable',
+          },
+          {
+            stageId: 'analyze',
+            phasePath: '03',
+            order: 2,
+            skipBlockReason: 'execution is ALWAYS — only CONDITIONAL stages are skippable',
+          },
+          {
+            stageId: 'optional',
+            phasePath: '03',
+            order: 3,
+            execution: 'CONDITIONAL',
+            skipBlockReason: null,
+          },
+          {
+            stageId: 'build',
+            phasePath: '04',
+            order: 4,
+            skipBlockReason: 'execution is ALWAYS — only CONDITIONAL stages are skippable',
+          },
         ],
         edges: [],
         cycles: [],
@@ -135,6 +159,7 @@ describe('RecomposePanel', () => {
     expect(compiled).not.toHaveBeenCalled();
     view.rerender(
       <RecomposePanel
+        mayControlStage={() => true}
         open
         onOpenChange={onOpenChange}
         projectId="p1"
@@ -318,5 +343,137 @@ describe('RecomposePanel', () => {
         scope: 'trimmed',
       }),
     );
+  });
+
+  describe('with stage skipping off for the intent', () => {
+    const disabledIntent = intent({ stageSkipping: 'disabled' });
+
+    it('locks the required pending stages and leaves conditional ones free', async () => {
+      const user = userEvent.setup();
+      renderPanel({ intent: disabledIntent, stageRows: [stageRow('analyze', 'SUCCEEDED')] });
+      await screen.findByTestId('stage-grid-editor');
+      expect(screen.getByTestId('recompose-dialog').textContent).toContain(
+        'Stage skipping is off for this intent, so required stages stay on.',
+      );
+      // build is required and pending: locked on. optional is CONDITIONAL.
+      const build = screen.getByTestId('grid-stage-build').querySelector('input')!;
+      expect(build.disabled).toBe(true);
+      expect(build.checked).toBe(true);
+      expect(
+        screen.getByTestId('grid-stage-build').querySelector('[title]')!.getAttribute('title'),
+      ).toBe('Required stage: stage skipping is off for this intent');
+      await user.click(screen.getByTestId('grid-stage-optional').querySelector('input')!);
+      await user.click(screen.getByTestId('recompose-apply-manual'));
+      await waitFor(() =>
+        expect(recompose).toHaveBeenCalledWith('p1', 'i1', {
+          composedGrid: expect.objectContaining({ optional: 'SKIP', build: 'EXECUTE' }),
+          scope: 'feature-recomposed',
+        }),
+      );
+    });
+
+    it('leaves a required stage the run does not execute free to add', async () => {
+      const user = userEvent.setup();
+      renderPanel({
+        intent: intent({
+          stageSkipping: 'disabled',
+          composedGrid: { init: 'EXECUTE', analyze: 'EXECUTE', optional: 'EXECUTE', build: 'SKIP' },
+        }),
+        stageRows: [stageRow('analyze', 'SUCCEEDED')],
+      });
+      await screen.findByTestId('stage-grid-editor');
+      const build = screen.getByTestId('grid-stage-build').querySelector('input')!;
+      expect(build.disabled).toBe(false);
+      await user.click(build);
+      await user.click(screen.getByTestId('recompose-apply-manual'));
+      await waitFor(() =>
+        expect(recompose).toHaveBeenCalledWith('p1', 'i1', {
+          composedGrid: expect.objectContaining({ build: 'EXECUTE' }),
+          scope: 'feature-recomposed',
+        }),
+      );
+    });
+
+    it('follows the compiled skipBlockReason, not its own reading of execution', async () => {
+      // The server says build may be skipped (no reason), though the node
+      // carries no execution value: the panel must not lock it.
+      const base = await compiled.getMockImplementation()!();
+      compiled.mockResolvedValue({
+        ...base,
+        graph: {
+          ...base.graph,
+          nodes: base.graph.nodes.map((n: { stageId: string }) =>
+            n.stageId === 'build' ? { ...n, skipBlockReason: null } : n,
+          ),
+        },
+      });
+      renderPanel({ intent: disabledIntent, stageRows: [stageRow('analyze', 'SUCCEEDED')] });
+      await screen.findByTestId('stage-grid-editor');
+      expect(screen.getByTestId('grid-stage-build').querySelector('input')!.disabled).toBe(false);
+    });
+
+    it('locks a stage when the compiled view has no skipBlockReason', async () => {
+      // An older workflows API without the field: fail closed, the backend
+      // stays the authority.
+      const base = await compiled.getMockImplementation()!();
+      compiled.mockResolvedValue({
+        ...base,
+        graph: {
+          ...base.graph,
+          nodes: base.graph.nodes.map(
+            ({ skipBlockReason: _omit, ...n }: { skipBlockReason?: string | null }) => n,
+          ),
+        },
+      });
+      renderPanel({ intent: disabledIntent, stageRows: [stageRow('analyze', 'SUCCEEDED')] });
+      await screen.findByTestId('stage-grid-editor');
+      expect(screen.getByTestId('grid-stage-build').querySelector('input')!.disabled).toBe(true);
+    });
+
+    it('treats an intent without the setting as off', async () => {
+      renderPanel({
+        intent: intent({ stageSkipping: undefined }),
+        stageRows: [stageRow('analyze', 'SUCCEEDED')],
+      });
+      await screen.findByTestId('stage-grid-editor');
+      expect(screen.getByTestId('grid-stage-build').querySelector('input')!.disabled).toBe(true);
+    });
+
+    it('does not apply a composer proposal that drops a required stage', async () => {
+      const user = userEvent.setup();
+      renderPanel({ intent: disabledIntent, stageRows: [stageRow('analyze', 'SUCCEEDED')] });
+      await user.click(screen.getByTestId('recompose-ask-composer'));
+      // The poll returns a proposal composed before the in-flight pin.
+      listComposes.mockResolvedValue({
+        composes: [
+          {
+            composeId: 'c1',
+            mode: 'inflight',
+            state: 'COMPLETED',
+            source: 'llm',
+            proposal: {
+              mode: 'custom',
+              scope: 'trimmed',
+              grid: { init: 'EXECUTE', analyze: 'EXECUTE', optional: 'EXECUTE', build: 'SKIP' },
+              rationale: ['tail not needed'],
+              confidence: 0.9,
+            },
+            validation: { valid: true, errors: [], warnings: [] },
+            failureReason: null,
+          },
+        ],
+      });
+      const warning = await screen.findByTestId('recompose-proposal-required', undefined, {
+        timeout: 6000,
+      });
+      expect(warning.textContent).toContain('build');
+      expect(warning).toHaveAttribute('role', 'status');
+      expect(screen.getByTestId('recompose-apply-proposal')).toBeDisabled();
+      expect(screen.getByTestId('recompose-apply-proposal')).toHaveAttribute(
+        'aria-describedby',
+        'recompose-proposal-required',
+      );
+      expect(recompose).not.toHaveBeenCalled();
+    });
   });
 });

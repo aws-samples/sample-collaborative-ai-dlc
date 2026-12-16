@@ -134,7 +134,7 @@ The steps below use a minor release, `2.5.0`; patches such as `2.4.1` and previe
 5. Open the preparation PR into the release branch and require every CI check to pass. If the release branch changes during validation, incorporate the changes and rerun the affected checks. Merge only after deployment testing succeeds.
 6. Confirm the merged release-branch commit is green, reports root version `2.5.0`, and has the intended changelog date. Dispatch **Publish Release** from `release/2.5.x` with version `2.5.0`. The workflow refuses every other branch and any version outside the branch's line: `release/2.5.x` publishes `2.5.0`, `2.5.1`, or `2.5.0-preview0` and rejects `2.6.1`. It creates the annotated tag and GitHub Release, then starts the protected demo deployment described in [Demo deployment](docs/development/demo-deployment.md) unless a newer release line already exists, so a patch of an older line never rolls the demo back.
 7. Verify that `v2.5.0` points to the dispatched release-branch commit, the installer lists and selects `2.5.0`, and the deployed status bar reports `AI-DLC v2.5.0`.
-8. Back-merge the release branch into `main`, so `main` carries every fix and the published changelog entry — and, for the newest line, the root version — into the next release. Build the merge on a dedicated branch cut from `main`, never on the line itself:
+8. Back-merge the release branch into `main`, so `main` carries every fix and the published changelog entry into the next release. Build the merge on a dedicated branch cut from `main`, never on the line itself:
 
    ```bash
    git fetch origin
@@ -142,7 +142,15 @@ The steps below use a minor release, `2.5.0`; patches such as `2.4.1` and previe
    git merge --no-ff origin/release/2.5.x
    ```
 
-   An older line always conflicts with `main` on the root version and `CHANGELOG.md`. Resolve the conflicts on this branch, in favor of `main` — the back-merge carries fixes and release metadata, it never reverts newer work. When back-merging an older line, keep `main`'s root version; only the newest line's back-merge updates it. Do not resolve on the line, and do not use GitHub's **Resolve conflicts** button on a PR whose head is `release/2.5.x` itself: both merge `main` into the line, and the next patch would ship every feature from `main`.
+   `main` carries the development version of the next minor release, never a published version. After the first back-merge of a new line, set it on the same branch:
+
+   ```bash
+   npm run release:prepare -- 2.6.0-dev
+   ```
+
+   The command sets the root version and adds the `## [2.6.0-dev] - TBD` changelog heading. The release tests require a heading for the root version, and `npm run release:prepare -- 2.6.0` later turns it into the heading of the release.
+
+   The back-merge of a patch always conflicts with `main` on the root version and `CHANGELOG.md`. Resolve the conflicts on this branch, in favor of `main` — the back-merge carries fixes and release metadata, it never reverts newer work. Keep `main`'s development version; no patch changes it. Do not resolve on the line, and do not use GitHub's **Resolve conflicts** button on a PR whose head is `release/2.5.x` itself: both merge `main` into the line, and the next patch would ship every feature from `main`.
 
    Open the PR from `chore/back-merge-2.5.0` into `main` and merge it with a **merge commit**, never a squash or rebase. The merge commit makes the line's tip part of `main`'s history, which keeps later back-merges small and satisfies the **Prepare Release Branch** check.
 

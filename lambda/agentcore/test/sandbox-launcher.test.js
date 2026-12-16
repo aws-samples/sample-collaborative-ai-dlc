@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,6 +13,7 @@ import {
   withSandbox,
 } from '../sandbox/launcher.js';
 import { createCredentialSession } from '../credential-session.js';
+import { ENGINE_PRIVATE_DIRECTORY } from '../engine-private.js';
 
 const settings = {
   network: { strictAllowlist: true, allowedDomains: [], deniedDomains: [] },
@@ -194,6 +197,10 @@ describe('sandbox launch context', () => {
       expect(options.stdio).toContain('ipc');
       expect(existsSync(options.env.TMPDIR)).toBe(false);
       expect(request.settings.filesystem.allowWrite).toContain(options.env.TMPDIR);
+      // The engine's own files stay out of reach whatever the policy says.
+      expect(request.settings.filesystem.denyRead).toContain(ENGINE_PRIVATE_DIRECTORY);
+      expect(request.settings.filesystem.denyWrite).toContain(ENGINE_PRIVATE_DIRECTORY);
+      expect(existsSync(ENGINE_PRIVATE_DIRECTORY)).toBe(true);
     }
     expect(currentSandbox()).toBe(DEFAULT_SANDBOX_CONFIG);
     expect(currentSandbox().enabled).toBe(false);
@@ -420,5 +427,135 @@ describe('sandbox launch context', () => {
     expect(() => withSandbox({ enabled: 'false', settings }, () => {})).toThrow(
       'sandbox.enabled must be a boolean',
     );
+  });
+});
+
+describe("the engine's own files in a sandbox", () => {
+  const above = dirname(ENGINE_PRIVATE_DIRECTORY);
+  const name = basename(ENGINE_PRIVATE_DIRECTORY);
+  // Starts a command under a policy with these file rules and returns the
+  // rules its worker received.
+  const launchWith = async (filesystem, { launch = captureChild, cwd } = {}) => {
+    let request;
+    const spawnFn = vi.fn(() => {
+      const child = fakeWorker();
+      child.send = (message, callback) => {
+        request = message;
+        callback?.();
+        setImmediate(() => {
+          child.emit('message', { type: 'sandbox.starting' });
+          child.emit('close', 0);
+        });
+      };
+      return child;
+    });
+    const result = await withSandbox({ enabled: true, settings: { ...settings, filesystem } }, () =>
+      launch({ command: 'fixture', args: [], env: {}, cwd, spawnFn }),
+    );
+    return { result, spawnFn, rules: request?.settings.filesystem, scratch: request?.env.TMPDIR };
+  };
+  const restricted = { allowWrite: ['/work'], denyRead: ['/secret'], denyWrite: ['/work/.env'] };
+
+  it('are denied under a policy that switches file rules off, which keeps every other path writable', async () => {
+    const { rules, scratch } = await launchWith({
+      disabled: true,
+      allowWrite: [],
+      denyRead: [],
+      denyWrite: [],
+    });
+    // SRT would apply no rule at all while `disabled` is true.
+    expect(rules).toEqual({
+      disabled: false,
+      allowWrite: ['/', scratch],
+      denyRead: [ENGINE_PRIVATE_DIRECTORY],
+      denyWrite: [ENGINE_PRIVATE_DIRECTORY],
+    });
+  });
+
+  it('are denied next to the rules of a restricted policy, which all stay', async () => {
+    const { rules, scratch } = await launchWith({
+      ...restricted,
+      allowRead: ['/secret/public'],
+      allowGitConfig: true,
+    });
+    expect(rules).toEqual({
+      disabled: false,
+      allowWrite: ['/work', scratch],
+      denyRead: ['/secret', ENGINE_PRIVATE_DIRECTORY],
+      allowRead: ['/secret/public'],
+      denyWrite: ['/work/.env', ENGINE_PRIVATE_DIRECTORY],
+      allowGitConfig: true,
+    });
+  });
+
+  // SRT gives a read exception precedence over a read deny.
+  it.each([
+    ENGINE_PRIVATE_DIRECTORY,
+    `${ENGINE_PRIVATE_DIRECTORY}/`,
+    join(ENGINE_PRIVATE_DIRECTORY, 'git-credential-a1', 'git'),
+    { path: ENGINE_PRIVATE_DIRECTORY, literal: true },
+    `${ENGINE_PRIVATE_DIRECTORY}/**`,
+    `${above}/elsewhere/../${name}`,
+    `${above}/*`,
+    `${above}/aidlc-*`,
+    `${above}/aidlc-engin?`,
+    `${above}/[!x]idlc-engine`,
+    `${above}/*/git`,
+    `${ENGINE_PRIVATE_DIRECTORY}/*/credential-helper.sh`,
+    '/**/credential-helper.sh',
+  ])('cannot be reopened by a read exception: %j', async (entry) => {
+    const { result, spawnFn } = await launchWith({ ...restricted, allowRead: [entry] });
+    expect(result).toMatchObject({ exitCode: null, sandboxError: 'sandbox_start_failed' });
+    expect(spawnFn).not.toHaveBeenCalled();
+  });
+
+  it('cannot be reopened by a read exception spelled from the working directory, the home directory or through a link', async () => {
+    const links = mkdtempSync(join(tmpdir(), 'launcher-links-'));
+    symlinkSync(above, join(links, 'temporary'));
+    vi.stubEnv('HOME', above);
+    try {
+      for (const [entry, cwd] of [
+        [name, above],
+        [`./${name}/git-credential-a1`, above],
+        [`~/${name}`],
+        [join(links, 'temporary', name)],
+        [join(links, 'temporary', '*')],
+      ]) {
+        const { result, spawnFn } = await launchWith(
+          { ...restricted, allowRead: [entry] },
+          { cwd },
+        );
+        expect(result, entry).toMatchObject({ sandboxError: 'sandbox_start_failed' });
+        expect(spawnFn, entry).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(links, { recursive: true, force: true });
+    }
+  });
+
+  it('fail a streamed command the same way', async () => {
+    await expect(
+      launchWith({ ...restricted, allowRead: [ENGINE_PRIVATE_DIRECTORY] }, { launch: runChild }),
+    ).rejects.toThrow("reaches the engine's own files");
+  });
+
+  // An exception for a directory above restores nothing below a deny, and
+  // these name or match no path in the directory.
+  it.each([
+    above,
+    `${above}/**`,
+    join(dirname(above), '*'),
+    `${ENGINE_PRIVATE_DIRECTORY}-other`,
+    join(above, 'elsewhere', name),
+    `${above}/aidlc-srt-*`,
+    `${above}/*.log`,
+    '/usr/**/git',
+    { path: `${above}/*`, literal: true },
+  ])('leave a read exception for another path in place: %j', async (entry) => {
+    const { rules, spawnFn } = await launchWith({ ...restricted, allowRead: [entry] });
+    expect(spawnFn).toHaveBeenCalledOnce();
+    expect(rules.allowRead).toEqual([entry]);
+    expect(rules.denyRead).toContain(ENGINE_PRIVATE_DIRECTORY);
   });
 });

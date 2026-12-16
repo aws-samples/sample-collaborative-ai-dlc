@@ -30,6 +30,7 @@ import { mcpSecretPaths } from '../mcp-secret-paths.js';
 import { fileURLToPath } from 'node:url';
 import { captureChild } from '../cli/spawn.js';
 import { currentSandbox } from '../sandbox/launcher.js';
+import { scopedCommand } from '../sandbox/workspace-scope.js';
 import { resolveVerificationMcpSecrets } from '../mcp-secret-broker.js';
 import {
   RUNTIME_MCP_GATEWAY_ONLY,
@@ -74,7 +75,7 @@ const expandServerSecrets = (server, secretEnv) => {
 //            SDK's safe default so uvx/npx/etc. on the image PATH resolve)
 //   http   → StreamableHTTPClientTransport (handles session id + init notif)
 //   sse    → SSEClientTransport
-const makeTransport = (server) => {
+const makeTransport = (server, launch) => {
   if (typeof server.url === 'string') {
     const url = new URL(server.url);
     const requestInit = server.headers ? { headers: server.headers } : undefined;
@@ -82,9 +83,11 @@ const makeTransport = (server) => {
       ? new SSEClientTransport(url, requestInit ? { requestInit } : undefined)
       : new StreamableHTTPClientTransport(url, requestInit ? { requestInit } : undefined);
   }
+  // The SDK starts the server itself, so the command gets the workspace scope here.
+  const [command, args] = launch(server.command, server.args ?? []);
   return new StdioClientTransport({
-    command: server.command,
-    args: server.args ?? [],
+    command,
+    args,
     env: {
       ...getDefaultEnvironment(),
       ...Object.fromEntries(
@@ -109,7 +112,7 @@ const makeTransport = (server) => {
 
 // Default probe: connect (runs the full MCP handshake), list tools, close.
 // Resolves { ok:true, tools } | { ok:false, error }. Never throws.
-const defaultProbeServer = async (server, { timeoutMs }) => {
+const defaultProbeServer = async (server, { timeoutMs, launch = scopedCommand }) => {
   if (currentSandbox().enabled) {
     // The SDK owns both its child processes and HTTP transports. Run the whole
     // handshake inside SRT so neither transport can bypass the selected policy.
@@ -135,7 +138,7 @@ const defaultProbeServer = async (server, { timeoutMs }) => {
   const client = new Client(CLIENT_INFO, { capabilities: {} });
   let transport;
   try {
-    transport = makeTransport(server);
+    transport = makeTransport(server, launch);
   } catch (e) {
     return { ok: false, error: `bad server config: ${e?.message ?? e}` };
   }
@@ -163,7 +166,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '-
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const { server, timeoutMs } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  const result = await defaultProbeServer(server, { timeoutMs });
+  // This process is inside the sandbox, and so inside the workspace scope: the
+  // server starts as it is. A second namespace cannot be made in here.
+  const result = await defaultProbeServer(server, {
+    timeoutMs,
+    launch: (command, args) => [command, args],
+  });
   process.stdout.write(JSON.stringify(result));
   process.exit(0);
 }
