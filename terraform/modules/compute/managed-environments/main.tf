@@ -420,11 +420,12 @@ resource "aws_iam_role_policy" "control" {
 # and changes it when an administrator saves the settings. Terraform provides
 # only its name and the role it invokes the control lambda with.
 locals {
-  control_function_name  = "${var.project_name}-environment-control-${var.environment}"
-  control_function_arn   = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${local.control_function_name}"
-  refresh_schedule_group = "default"
-  refresh_schedule_name  = "${var.project_name}-environment-refresh-${var.environment}"
-  refresh_schedule_arn   = "arn:${local.partition}:scheduler:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:schedule/${local.refresh_schedule_group}/${local.refresh_schedule_name}"
+  control_function_name      = "${var.project_name}-environment-control-${var.environment}"
+  control_function_arn       = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${local.control_function_name}"
+  refresh_schedule_group     = "default"
+  refresh_schedule_name      = "${var.project_name}-environment-refresh-${var.environment}"
+  refresh_schedule_arn       = "arn:${local.partition}:scheduler:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:schedule/${local.refresh_schedule_group}/${local.refresh_schedule_name}"
+  refresh_schedule_group_arn = "arn:${local.partition}:scheduler:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:schedule-group/${local.refresh_schedule_group}"
 }
 
 resource "aws_iam_role" "refresh_scheduler" {
@@ -440,7 +441,10 @@ resource "aws_iam_role" "refresh_scheduler" {
       Principal = { Service = "scheduler.${local.dns_suffix}" }
       Condition = {
         StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id }
-        ArnEquals    = { "aws:SourceArn" = local.refresh_schedule_arn }
+        # Scheduler checks the schedule group's ARN here, not the schedule's:
+        # a schedule ARN fails CreateSchedule validation. Only the control
+        # lambda may pass this role (control_refresh_schedule).
+        ArnEquals = { "aws:SourceArn" = local.refresh_schedule_group_arn }
       }
     }]
   })

@@ -602,9 +602,10 @@ run "refresh_schedule_is_owned_by_the_admin_api" {
   assert {
     condition = (
       jsondecode(aws_iam_role.refresh_scheduler.assume_role_policy).Statement[0].Principal.Service == "scheduler.amazonaws.com" &&
-      jsondecode(aws_iam_role.refresh_scheduler.assume_role_policy).Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:scheduler:us-east-1:123456789012:schedule/default/test-environment-refresh-test"
+      jsondecode(aws_iam_role.refresh_scheduler.assume_role_policy).Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:scheduler:us-east-1:123456789012:schedule-group/default" &&
+      jsondecode(aws_iam_role.refresh_scheduler.assume_role_policy).Statement[0].Condition.StringEquals["aws:SourceAccount"] == "123456789012"
     )
-    error_message = "Only the refresh schedule may assume the scheduler role."
+    error_message = "Only Scheduler, for schedules of this account's default group, may assume the scheduler role."
   }
   assert {
     condition = anytrue([
