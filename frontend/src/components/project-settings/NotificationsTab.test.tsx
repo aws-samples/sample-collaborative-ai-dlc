@@ -167,6 +167,18 @@ describe('space notifications', () => {
     expect(api.get).toHaveBeenCalledWith(path(), { signal: expect.any(AbortSignal) });
   });
 
+  it('gives each switch the description of its kind', async () => {
+    render(<NotificationsTab projectId="one" canEdit />);
+
+    expect(await ready()).toHaveAccessibleDescription('A gate needs review.');
+    expect(screen.getByRole('switch', { name: 'Questions' })).toHaveAccessibleDescription(
+      'An agent needs answers.',
+    );
+    expect(screen.getByRole('switch', { name: 'New space members' })).toHaveAccessibleDescription(
+      'Someone joins.',
+    );
+  });
+
   it('keeps saved choices visible but disabled when Slack has an error', async () => {
     stored.channels = [{ ...SLACK, state: 'error', channelId: 'C123456789' }];
     stored.types[0].enabled = true;
