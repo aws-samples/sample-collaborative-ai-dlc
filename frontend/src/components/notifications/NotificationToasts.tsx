@@ -10,7 +10,8 @@
 //
 // A toast never takes the focus. While the pointer or the focus is on it, it
 // stays; when one that has the focus goes away, the focus goes back to where
-// it was before the person moved into the toasts.
+// it was before the person moved into the toasts. "Open" is the exception: it
+// goes to another page, which the focus follows as it does any other link.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent } from 'react';
 import { Link } from 'react-router';
@@ -161,10 +162,11 @@ function NotificationToast({
   // Read through a ref, so that only the unmount runs the cleanup.
   const focusLost = useRef(onFocusLost);
   focusLost.current = onFocusLost;
+  const opened = useRef(false);
   useLayoutEffect(() => {
     const toast = node.current;
     return () => {
-      if (toast?.contains(document.activeElement)) focusLost.current();
+      if (!opened.current && toast?.contains(document.activeElement)) focusLost.current();
     };
   }, []);
 
@@ -179,6 +181,7 @@ function NotificationToast({
   // A mark-read that fails leaves the entry unread and never holds the
   // navigation back.
   const open = () => {
+    opened.current = true;
     void notificationsService.markRead(entry.notificationId).catch(() => {});
     onClose();
   };
