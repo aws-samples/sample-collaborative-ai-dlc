@@ -17,7 +17,7 @@ variable "environment" {
 }
 
 variable "powertools_log_level" {
-  description = "Log level for Powertools structured logging"
+  description = "Log level for Powertools structured logging. Some alarms of lost notifications count warnings and need WARN or below; SILENT quiets every alarm that counts a log line."
   type        = string
   default     = "INFO"
 

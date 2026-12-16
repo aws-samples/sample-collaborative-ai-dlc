@@ -1262,7 +1262,7 @@ The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the
 
 **Type:** string. **Default:** `"INFO"`.
 
-Allowed values are case-sensitive. `DEBUG` includes diagnostic messages; `INFO` includes normal operation messages; `WARN` keeps warnings and more severe messages; `ERROR` keeps errors and critical messages; `CRITICAL` keeps only critical messages; `SILENT` suppresses Powertools logger output. Each level except `SILENT` includes higher-severity messages. This does not suppress every log written directly by a dependency or CLI.
+Allowed values are case-sensitive. `DEBUG` includes diagnostic messages; `INFO` includes normal operation messages; `WARN` keeps warnings and more severe messages; `ERROR` keeps errors and critical messages; `CRITICAL` keeps only critical messages; `SILENT` suppresses Powertools logger output. Each level except `SILENT` includes higher-severity messages. This does not suppress every log written directly by a dependency or CLI. Some alarms of lost notifications count warnings, so they need `WARN` or below, and `SILENT` quiets every alarm that counts a log line (see [Notification delivery](../concepts/data-model.md#notification-delivery)).
 
 Example: `powertools_log_level = "DEBUG"` while diagnosing a problem, then restore `"INFO"` to reduce log volume.
 
