@@ -1238,7 +1238,7 @@ Existing CloudWatch alarm-action ARNs, typically SNS topics, that every platform
 
 Example: `alarm_actions = ["arn:aws:sns:us-east-1:111122223333:ops-alerts"]`. The deployment does not create the topic or its subscriptions: create the topic, subscribe an email address or chat integration, and confirm the subscription before you rely on it. The topic policy must let CloudWatch (`cloudwatch.amazonaws.com`) publish to it, and an encrypted topic's key must allow it too.
 
-Right after the first apply with this setting, each alarm sends one notification as it settles into its first state, so expect a short burst. Alarms added by later updates notify the same actions. [`yjs_scaling.alarm_actions`](#yjs_scaling), when set, replaces this list for the Yjs worker alarm only.
+On a new deployment, the apply creates the alarms and each one sends a notification as it settles into its first state, so expect a short burst. On an existing deployment, setting `alarm_actions` updates the alarms without changing their state, and an alarm notifies only when its state changes: the apply sends nothing, and an alarm that is already in ALARM stays silent until it recovers and fires again. After the apply, check the CloudWatch console for alarms already in ALARM. Alarms added by later updates notify the same actions. [`yjs_scaling.alarm_actions`](#yjs_scaling), when set, replaces this list for the Yjs worker alarm only.
 
 #### `api_access_log_identity`
 
