@@ -212,6 +212,14 @@ const dispatchWithPush = (items, push) =>
     channelsOf: async () => ['web-push', 'slack'],
     storedOf: world.notifications.getNotification,
     senders: { 'web-push': push, slack: world.sender },
+    recordSent: ({ record, channel }) =>
+      world.notifications.recordNotificationDelivery({
+        recipientKey: record.recipientKey,
+        notificationId: record.notificationId,
+        channel,
+        outcome: { status: 'sent' },
+        expectedOccurrence: record,
+      }),
     logger: world.logger,
     clock,
   })({
@@ -517,6 +525,16 @@ describe('Slack delivery through the notification pipeline', () => {
     ]);
     expect(await dispatchWithPush(items, push)).toEqual({ batchItemFailures: [] });
     expect(push).toHaveBeenCalledTimes(2);
+    // The browser push entry sits next to the Slack claim on the stored record.
+    const stored = await world.notifications.getNotification(items[0]);
+    expect(stored.delivery).toMatchObject({
+      'web-push': { status: 'sent' },
+      slack: { status: 'sent' },
+    });
+    expect(world.logger.warn).not.toHaveBeenCalledWith(
+      'Notification delivery not recorded',
+      expect.anything(),
+    );
     expect(
       world.fetchImpl.mock.calls.filter(([url]) => url.endsWith('oauth.v2.access')),
     ).toHaveLength(1);
