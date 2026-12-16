@@ -1939,9 +1939,9 @@ and is often delivered then. A notification that is actually left out raises
 `delivery-errors`. The log lines are counted in the namespace
 `<project>/Notifications/<environment>`.
 
-Three of the log lines with an alarm are warnings:
-`NotificationDeliveryNotRecorded`, `NotificationSlackFailed` and
-`NotificationSlackConnectionFailed`.
+Four of the log lines with an alarm are warnings:
+`NotificationDeliveryNotRecorded`, `NotificationSlackFailed`,
+`NotificationSlackConnectionFailed` and `GatePendingNoticeNotPublished`.
 Their alarms need `powertools_log_level` at `WARN` or below: with `ERROR` or
 `CRITICAL` these lines are not written and their alarms stay quiet. `SILENT`
 quiets every alarm of a log line, the errors included. The alarms of the
@@ -2072,7 +2072,18 @@ them again, as it does for a redaction. A request the checks reject is logged
 the same way with `rejected: true`, and its marker is deleted: publishing it
 again would fail again. No log line of the service holds message text, an
 excerpt or a name. Without `NOTIFICATION_REQUEST_BUS` the service puts no
-marker and publishes nothing.
+marker and publishes nothing. A `DiscussionNotificationPublishFailed` with
+`dropped: true` raises the alarm
+`<project>-notification-discussion-publish-failed-<environment>`. One with
+`dropped: false`, the requests of a redaction that a later pass publishes
+again, raises `<project>-notification-discussion-redaction-publish-failed-<environment>`
+when it is logged in 2 of 3 periods of 5 minutes: until those requests are
+published, the notification records still hold an excerpt of the redacted
+text. The pass tries them again with no limit, up to 15 minutes apart, so
+the alarm can clear while the text is still there; check the event bus
+of the platform and the logs of the discussions function. An entry of a failed
+step of the pass (`operation` `read`, `rearmMarker` or `clearMarker`) has no
+`dropped` and raises neither alarm.
 
 ### Gate notification records
 
@@ -2172,6 +2183,12 @@ checks reject is logged the same way with `rejected: true` and is not tried
 again, and a notice of a version the function does not read logs
 `GateNotificationNoticeRejected`. No log line holds a question, a prompt or a
 title. Without `NOTIFICATION_REQUEST_BUS` the orchestrator publishes no notice.
+Each of `GatePendingNoticeNotPublished`, `GateNotificationsFailed` with
+`rejected: true` and `GateNotificationNoticeRejected` raises an alarm
+(`<project>-notification-gate-notice-not-published-<environment>`,
+`-gate-notifications-failed-` and `-gate-notice-rejected-`), counted in the
+namespace `<project>/Notifications/<environment>`. A `GateNotificationsFailed`
+without `rejected: true` is tried again and does not raise it.
 
 ### Permissions
 
