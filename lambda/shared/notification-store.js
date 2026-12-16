@@ -486,10 +486,17 @@ export const createNotificationStore = (options = {}) => {
   // call holds. Only the entry of this channel is written: the last outcome of
   // a channel stays, and the read state and the other channels are kept. Safe
   // to repeat.
+  //
+  // `occurrenceId` is optional, as for mark read: with it, the outcome is
+  // written only while the record still shows that occurrence. A record that a
+  // newer occurrence replaced in between is another notification, which was
+  // not delivered yet: it is left as it is, and the call resolves to `null`.
   const recordNotificationDelivery = async (change) => {
-    const { recipientKey, notificationId } = change ?? {};
+    const { recipientKey, notificationId, occurrenceId } = change ?? {};
     const channel = validateDeliveryChannel(change?.channel);
     const status = validateDeliveryOutcome(change?.outcome);
+    const sentOnly = occurrenceId !== undefined && occurrenceId !== null;
+    const sent = sentOnly ? validateOccurrenceId(occurrenceId) : undefined;
     if (!isUsableRecipientKey(recipientKey) || !isNotificationId(notificationId)) return null;
     const now = clock();
     // The channel is passed as an attribute name, never as expression text.
@@ -497,13 +504,18 @@ export const createNotificationStore = (options = {}) => {
       { recipientKey, notificationId },
       {
         UpdateExpression: 'SET #delivery.#channel = :entry',
-        ConditionExpression: IS_ACTIVE,
+        ConditionExpression: IS_ACTIVE + (sentOnly ? ' AND #occurrenceId = :sent' : ''),
         ExpressionAttributeNames: {
           '#expiresAt': 'expiresAt',
           '#delivery': 'delivery',
           '#channel': channel,
+          ...(sentOnly ? { '#occurrenceId': 'occurrenceId' } : {}),
         },
-        ExpressionAttributeValues: { ':entry': { status, updatedAt: now }, ':now': now },
+        ExpressionAttributeValues: {
+          ':entry': { status, updatedAt: now },
+          ':now': now,
+          ...(sentOnly ? { ':sent': sent } : {}),
+        },
       },
       'recordDelivery',
     );

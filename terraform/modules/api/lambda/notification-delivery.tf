@@ -19,8 +19,9 @@
 # The role of the function holds what it needs and nothing else: it reads the
 # stream, a notification record, the notification settings, the devices of a
 # recipient, the private key of browser push and the connections of a channel,
-# it removes a device that is gone, and it sends to connections. It cannot
-# list or change a notification record, and it cannot write the private key.
+# it removes a device that is gone, it records on a notification the channels
+# it was sent on, and it sends to connections. It cannot list a notification
+# record or change anything else of one, and it cannot write the private key.
 #
 # It needs no private resource, so it is placed in the VPC only when
 # lambda_vpc_scope is "all", like every other Lambda. Browser push needs a way
@@ -68,11 +69,28 @@ resource "aws_iam_role_policy" "notification_delivery" {
       },
       {
         # The record of a notification as it is stored when the function is
-        # about to send it. The indexes stay closed, and the function never
-        # changes a record.
+        # about to send it. The indexes stay closed.
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem"]
         Resource = var.notification_store_table_arn
+      },
+      {
+        # The channels a notification was sent on, so that a record the
+        # stream hands over again is not sent twice on one of them, on the
+        # notifications of a person only. The write names the key, the
+        # outcomes and what its condition reads (the expiry and the
+        # occurrence), so these are the only attributes it may touch: the
+        # text, the link and the read state stay out of reach. IAM does not
+        # check the condition itself.
+        Effect   = "Allow"
+        Action   = ["dynamodb:UpdateItem"]
+        Resource = var.notification_store_table_arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["user#*"] }
+          "ForAllValues:StringEquals" = {
+            "dynamodb:Attributes" = ["recipientKey", "notificationId", "delivery", "expiresAt", "occurrenceId"]
+          }
+        }
       },
       {
         # The channels a person chose for a type, and the state of each
@@ -149,7 +167,8 @@ module "notification_delivery_lambda" {
   # later is asked once more after 2 seconds, so a notification takes 12
   # seconds at most (lambda/notification-delivery/web-push.js). A batch is
   # delivered ten notifications at a time: a batch of 100 ends within 120
-  # seconds, whatever the push services do.
+  # seconds, whatever the push services do, plus one read and one write per
+  # channel of the notification store for each notification.
   timeout = 150
 
   create_package         = false

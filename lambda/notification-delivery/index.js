@@ -13,8 +13,9 @@
 // A record of the stream shows a notification as it was written. Before the
 // function sends it, it reads the record as the store holds it at that time,
 // and sends that: a notification that was deleted in the meantime, or that a
-// newer occurrence replaced, is not sent, and text that was taken out of it
-// (a redacted message) is not in what is sent. A record that is handled again
+// newer occurrence replaced, is not sent, nor is one the person read in the
+// meantime, and text that was taken out of it (a redacted message) is not in
+// what is sent. A record that is handled again
 // after a failure is read again as well.
 //
 // Two channels are delivered today:
@@ -28,11 +29,14 @@
 //             while the application is closed.
 //
 // A batch of the stream is answered record by record: a record that failed is
-// handled again, a limited number of times, on all of its channels. The
-// application shows a notification once, however often it arrives. A browser
+// handled again, a limited number of times, and so are the records after it in
+// the stream, which may have been delivered already. So each channel a
+// notification was sent on is recorded on the notification
+// (recordNotificationDelivery of the notification store), and a record that is
+// handled again is sent only on the channels that have no such entry. A browser
 // shows a push notification again that the person dismissed or opened, so
-// browser push keeps what a push service answers to itself (web-push.js): a
-// record fails only when something of the platform could not be read.
+// browser push also keeps what a push service answers to itself (web-push.js):
+// a record fails only when something of the platform could not be read.
 //
 // No log line holds the text of a notification, an excerpt or a name.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -82,10 +86,19 @@ let sharedSettings;
 const settings = () => (sharedSettings ??= createNotificationSettings({ ddb: ddb() }));
 const defaultChannelsOf = (recipient) => settings().getDeliveryChannels(recipient);
 let sharedStore;
-const defaultStoredOf = (key) => {
-  sharedStore ??= createNotificationStore({ ddb: ddb() });
-  return sharedStore.getNotification(key);
-};
+const store = () => (sharedStore ??= createNotificationStore({ ddb: ddb() }));
+const defaultStoredOf = (key) => store().getNotification(key);
+// Records that a notification was sent on a channel. The occurrence is named,
+// so that the entry never lands on a newer occurrence that replaced the record
+// in the meantime: that one was not sent yet.
+const defaultRecordSent = ({ record, channel }) =>
+  store().recordNotificationDelivery({
+    recipientKey: record.recipientKey,
+    notificationId: record.notificationId,
+    channel,
+    outcome: { status: 'sent' },
+    occurrenceId: record.occurrenceId,
+  });
 let sharedWebPush;
 const sendWebPush = (notification) => {
   sharedWebPush ??= createWebPushSender({
@@ -142,6 +155,9 @@ const newNotificationOf = ({ eventName, dynamodb }) => {
 const showsSameOccurrence = (stored, written) =>
   stored.createdAt === written.createdAt && stored.occurrenceId === written.occurrenceId;
 
+// Whether the stored record shows that the notification was sent on a channel.
+const wasSentOn = (record, channel) => record.delivery?.[channel]?.status === 'sent';
+
 // The error of a library names a field and a reason, or an operation; its
 // cause may hold values of the notification, so only its name is logged.
 const failureFields = (error) => ({
@@ -156,19 +172,40 @@ const failureFields = (error) => ({
 // environment names. `storedOf({ recipientKey, notificationId })` gives the
 // record as it is stored now, or `null` when there is none; by default the
 // notification store on the table the environment names. `senders` holds how
-// each channel is delivered. The returned function answers one batch of the
-// stream with the records that failed.
+// each channel is delivered. `recordSent({ record, channel })` records that the
+// record was sent on a channel; by default on the notification store. The
+// returned function answers one batch of the stream with the records that
+// failed.
 export const createNotificationDeliveryHandler =
   ({
     channelsOf = defaultChannelsOf,
     storedOf = defaultStoredOf,
     senders = channelSenders,
+    recordSent = defaultRecordSent,
     logger: log,
     clock = () => Date.now(),
   }) =>
   async (event) => {
     const records = event?.Records ?? [];
     const batchItemFailures = [];
+
+    // Sends the record on one channel and records that it was sent. The
+    // notification was sent even when that record cannot be written: failing
+    // the record would send it again on every channel. Only a repeat of this
+    // channel remains possible, should the record come back for another one.
+    const sendOn = async (channel, { userId, record, sequenceNumber }) => {
+      await senders[channel]({ userId, record });
+      try {
+        await recordSent({ record, channel });
+      } catch (error) {
+        log.warn('Notification delivery not recorded', {
+          event: 'NotificationDeliveryNotRecorded',
+          sequenceNumber,
+          channel,
+          ...failureFields(error),
+        });
+      }
+    };
 
     const deliver = async (streamRecord) => {
       const written = newNotificationOf(streamRecord);
@@ -181,10 +218,15 @@ export const createNotificationDeliveryHandler =
       // Read last, so that what is sent is what the store holds at that time.
       const record = await storedOf(written);
       if (!record || !showsSameOccurrence(record, written)) return;
-      // Every channel is given its turn: one that fails does not cut another
-      // short. The record then counts as failed.
+      // The person opened it already, in the inbox or from another device.
+      if (record.readAt !== undefined) return;
+      // A channel it was sent on before is left out. Every other channel is
+      // given its turn: one that fails does not cut another short. The record
+      // then counts as failed.
+      const pending = channels.filter((channel) => senders[channel] && !wasSentOn(record, channel));
+      const sequenceNumber = streamRecord.dynamodb?.SequenceNumber;
       const sent = await Promise.allSettled(
-        channels.map(async (channel) => senders[channel]?.({ userId, record })),
+        pending.map((channel) => sendOn(channel, { userId, record, sequenceNumber })),
       );
       const failed = sent.find(({ status }) => status === 'rejected');
       if (failed) throw failed.reason;

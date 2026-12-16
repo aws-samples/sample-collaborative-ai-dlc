@@ -582,9 +582,24 @@ run "notification_delivery_reads_the_stream_and_sends_in_app_and_as_browser_push
   assert {
     condition = join(",", flatten([
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
-      if contains(flatten([statement.Resource]), var.notification_store_table_arn)
+      if contains(flatten([statement.Resource]), var.notification_store_table_arn) && !can(statement.Condition)
     ])) == "dynamodb:GetItem"
-    error_message = "The delivery function reads a notification record before it sends it and must not change, delete or list one."
+    error_message = "The delivery function reads a notification record before it sends it and must not delete or list one."
+  }
+  assert {
+    condition = [
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : {
+        actions    = join(",", statement.Action)
+        partitions = join(",", statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"])
+        attributes = join(",", sort(statement.Condition["ForAllValues:StringEquals"]["dynamodb:Attributes"]))
+      }
+      if contains(flatten([statement.Resource]), var.notification_store_table_arn) && can(statement.Condition)
+      ] == [{
+        actions    = "dynamodb:UpdateItem"
+        partitions = "user#*"
+        attributes = "delivery,expiresAt,notificationId,occurrenceId,recipientKey"
+    }]
+    error_message = "The delivery function records the channels a notification of a person was sent on, and must not change anything else of the record."
   }
   assert {
     condition = join(",", flatten([
