@@ -323,11 +323,51 @@ describe('a message that is handled late', () => {
       intentId: 'intent-1',
       target: replayed.target,
       display: { authorName: 'Ada Lovelace' },
-      createdAt: time.now,
+      createdAt: T0 - 1,
     });
     expect(await store.countUnreadNotifications({ recipientKey: personalRecipientKey(late) })).toBe(
       1,
     );
+  });
+
+  it('is dated by the time it was published, so a message from the dead-letter queue does not show as new', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    const published = request({ recipients: [me] });
+    const [message] = await messagesOf(published);
+    time.now = T0 + 3 * NOTIFICATION_DAY_MS;
+    const newer = request({ recipients: [me] });
+    await ingest((await messagesOf(newer))[0]);
+
+    // An operator invokes the function with the event of the queue.
+    await ingest(message, { publishedAt: T0 });
+
+    expect(await recordOf(store, me, published)).toMatchObject({
+      createdAt: T0,
+      expiresAt: T0 + 30 * NOTIFICATION_DAY_MS,
+    });
+    const { notifications } = await store.listNotifications({
+      recipientKey: personalRecipientKey(me),
+      pageSize: 10,
+    });
+    expect(notifications.map(({ sourceEventId }) => sourceEventId)).toEqual([
+      newer.sourceEventId,
+      published.sourceEventId,
+    ]);
+  });
+
+  it('is never dated after it is written, so mark all read reaches it', async () => {
+    const { ingest, store } = setup();
+    const me = person();
+    const published = request({ recipients: [me] });
+    const [message] = await messagesOf(published);
+
+    await ingest(message, { publishedAt: T0 + NOTIFICATION_DAY_MS });
+
+    expect(await recordOf(store, me, published)).toMatchObject({ createdAt: T0 });
+    const recipientKey = personalRecipientKey(me);
+    expect(await store.markAllNotificationsRead({ recipientKey })).toBe(1);
+    expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
   });
 
   it('does not bring back the text of a message that was redacted while it waited in the dead-letter queue', async () => {
@@ -393,7 +433,10 @@ describe('a message that is handled late', () => {
 
     await (options === undefined ? ingest(message) : ingest(message, options));
 
-    expect((await recordOf(store, me, published)).display).toEqual({ authorName: 'Ada Lovelace' });
+    expect(await recordOf(store, me, published)).toMatchObject({
+      display: { authorName: 'Ada Lovelace' },
+      createdAt: T0,
+    });
   });
 });
 

@@ -11,7 +11,10 @@
 //     names no space is refused, as no recipient is a member of it;
 //   - a recipient who has switched the type off gets no record
 //     (lambda/shared/notification-settings.js);
-//   - a record is kept for the retention period of the platform;
+//   - a record is kept for the retention period of the platform, from the
+//     time of its event: the time the bus took the message, or the time of
+//     the occurrence for a type stored as `latest`. So a message that is
+//     handled late does not show as new;
 //   - the type says how its records are stored: once per source event, or as
 //     the latest occurrence of it.
 //
@@ -82,6 +85,12 @@ const withoutExcerpt = ({ display, ...content }) => {
   return Object.keys(kept).length > 0 ? { ...content, display: kept } : content;
 };
 
+// The latest time a record of a message can be dated by: when the bus took
+// the message, and the time of the write for an event that names no time or
+// a later one.
+const latestRecordTime = (publishedAt, now) =>
+  Number.isSafeInteger(publishedAt) ? Math.min(publishedAt, now) : now;
+
 // `ddb` is a DynamoDB document client. The two tables are the notification
 // store and the notification settings; by default the ones the environment
 // names. `types` is the registry of notification types; the registered ones
@@ -146,10 +155,13 @@ export const createNotificationIngest = (options = {}) => {
       });
       if (destinations.length === 0) return { recipients: 1, written: 0 };
       const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
-      await store.createNotification({
-        ...(fresh ? content : withoutExcerpt(content)),
-        recipientKey: spaceRecipientKey(content.projectId),
-      });
+      await store.createNotification(
+        {
+          ...(fresh ? content : withoutExcerpt(content)),
+          recipientKey: spaceRecipientKey(content.projectId),
+        },
+        { occurredAt: latestRecordTime(publishedAt, now()) },
+      );
       return { recipients: 1, written: 1 };
     }
     const type = types.get(content.eventType);
@@ -170,6 +182,7 @@ export const createNotificationIngest = (options = {}) => {
     // No time is no number, and so is not fresh.
     const fresh = now() - publishedAt <= NOTIFICATION_MESSAGE_FRESH_SECONDS * 1000;
     const stored = fresh ? content : withoutExcerpt(content);
+    const recordTime = latestRecordTime(publishedAt, now());
     // A person who was removed from the space since the request was published
     // gets no record: their records of the space were deleted with the removal.
     const members = await memberships.membersAmong(content.projectId, recipients);
@@ -181,7 +194,7 @@ export const createNotificationIngest = (options = {}) => {
       const request = recordRequestOf(stored, userId);
       return type.storage === NOTIFICATION_STORAGE.LATEST
         ? store.putLatestNotification(request)
-        : store.createNotification(request);
+        : store.createNotification(request, { occurredAt: recordTime });
     });
     return { recipients: recipients.length, written: enabled.length };
   };
