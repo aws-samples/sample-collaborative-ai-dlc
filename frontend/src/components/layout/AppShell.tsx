@@ -11,6 +11,7 @@ import { AppHeader } from '@/components/layout/AppHeader';
 import {
   FOLDED_PANEL_WIDTH,
   FoldedPanelStrip,
+  PanelEdgeDivider,
   PanelEdgeHandle,
 } from '@/components/layout/PanelEdgeHandle';
 import { ACTIVITY_PANEL_ID } from '@/components/layout/activityPanelId';
@@ -144,9 +145,10 @@ function writePersistedActivityPanelOpen(open: boolean) {
   }
 }
 
-// Side panel sizing: user-resizable on large screens from the panel's grip (a
-// drag, or the arrow keys while it has focus), persisted across sessions. The
-// divider is a plain border; a docked panel without a grip keeps its width.
+// Side panel sizing: user-resizable on large screens from the panel's handle
+// (a drag on the grip or on the divider line, the arrow keys while the grip
+// has focus, a double click on the line to reset), persisted across sessions.
+// A docked panel without a grip is resized from its divider line alone.
 // The activity panel can grow until only the sidebar and MAIN_MIN_WIDTH of
 // main content are left, so wide previews (tables, diagrams) fit beside it.
 const ACTIVITY_PANEL_SIZING = {
@@ -223,6 +225,7 @@ type EdgeHandleProps = Pick<
   | 'onToggle'
   | 'onResizeStart'
   | 'onResizeKey'
+  | 'onResizeReset'
   | 'drawer'
   | 'className'
   | 'id'
@@ -316,8 +319,8 @@ function AppShellLayout() {
   }, [intentId, location.pathname]);
 
   const panelsInline = usePanelsInline();
-  // The page's own scrollbar runs down the activity side of the page: that
-  // panel's grip stands clear of it.
+  // The page's own scrollbar runs down the activity side of the page: the grip
+  // a closed activity drawer leaves on that screen edge stands clear of it.
   const [pageScrollerRef, pageScrollbar] = useScrollbarWidth();
   const navigate = useNavigate();
   const openCreateSpace = useCallback(() => {
@@ -539,6 +542,11 @@ function AppShellLayout() {
         ? foldedColumn
         : null;
   const gridColumns = [leftColumn, 'minmax(0, 1fr)', rightColumn].filter(Boolean).join(' ');
+  // The activity grip stands in the page gutter, attached to its divider.
+  // Where the shell scrolls the page, that gutter lies outside the scroller:
+  // the page's scrollbar then runs on the page side of the grip, not between
+  // the grip and the divider it belongs to.
+  const activityGripDocked = Boolean(rightColumn) && activityToggleAvailable;
   // What the activity panel shows, docked or as a drawer. Where the reader may
   // toggle the panel, its grip is the one control that closes it, so the panel
   // shows no button of its own.
@@ -592,19 +600,18 @@ function AppShellLayout() {
                   className="relative flex-1 overflow-hidden grid"
                   style={{ gridTemplateColumns: gridColumns }}
                 >
-                  {/* Sidebar - inline column on lg+, resized from its grip */}
+                  {/* Sidebar - inline column on lg+. Its divider is the line of
+                  its handle, which also resizes it. */}
                   {showSidebar && panelsInline && (
                     <aside
                       id="app-sidebar"
                       aria-label="Main navigation"
-                      className="relative flex border-r overflow-hidden"
+                      className="relative flex overflow-hidden"
                     >
                       <AppSidebar onCreateSpace={openCreateSpace} />
                     </aside>
                   )}
-                  {!showSidebar && panelsInline && (
-                    <FoldedPanelStrip side="left" onOpen={toggleSidebar} />
-                  )}
+                  {!showSidebar && panelsInline && <FoldedPanelStrip onOpen={toggleSidebar} />}
                   {leftColumn && (
                     <SidebarEdgeHandle
                       open={showSidebar}
@@ -612,6 +619,7 @@ function AppShellLayout() {
                       onToggle={toggleSidebar}
                       onResizeStart={sidebarPanel.handleResizeStart}
                       onResizeKey={sidebarPanel.handleResizeKey}
+                      onResizeReset={sidebarPanel.resetWidth}
                     />
                   )}
                   {/* Below the breakpoint the sidebar is a drawer. Closed, it leaves
@@ -652,35 +660,57 @@ function AppShellLayout() {
                       data-slot="page-scroller"
                       className={cn(
                         'relative flex-1 overflow-y-auto min-w-0',
-                        onGraphPage ? 'overflow-hidden' : 'px-6 py-6',
+                        onGraphPage
+                          ? 'overflow-hidden'
+                          : activityGripDocked
+                            ? 'mr-6 py-6 pl-6'
+                            : 'px-6 py-6',
                       )}
                     >
                       <Outlet />
                     </div>
                   </main>
 
-                  {/* Activity panel - inline column on lg+, resized from its grip */}
-                  {rightColumn && activityToggleAvailable && (
+                  {/* Activity panel - inline column on lg+. Its divider is the
+                  line of its handle, which also resizes it. */}
+                  {rightColumn && activityGripDocked && (
                     <ActivityEdgeHandle
                       open={showActivity}
                       offset={rightColumn}
-                      pageScrollbar={pageScrollbar}
                       onToggle={toggleActivity}
                       onResizeStart={activityPanel.handleResizeStart}
                       onResizeKey={activityPanel.handleResizeKey}
+                      onResizeReset={activityPanel.resetWidth}
+                    />
+                  )}
+                  {/* Where the reader closes the panel from a button of its own
+                  (the discussion thread during intent creation, the panel of a
+                  space page) there is no grip: the line alone resizes. */}
+                  {rightColumn && showActivity && !activityGripDocked && (
+                    <PanelEdgeDivider
+                      side="right"
+                      offset={rightColumn}
+                      label={creatingIntent ? 'Resize discussion panel' : 'Resize activity panel'}
+                      controls={ACTIVITY_PANEL_ID}
+                      width={activityPanel.width}
+                      minWidth={ACTIVITY_PANEL_SIZING.minWidth}
+                      maxWidth={activityPanel.effectiveMaxWidth}
+                      onResizeStart={activityPanel.handleResizeStart}
+                      onResizeKey={activityPanel.handleResizeKey}
+                      onResizeReset={activityPanel.resetWidth}
                     />
                   )}
                   {showActivity && panelsInline && (
                     <aside
                       id={ACTIVITY_PANEL_ID}
                       aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
-                      className="relative flex min-w-0 overflow-hidden border-l border-border shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)]"
+                      className="relative flex min-w-0 overflow-hidden shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)]"
                     >
                       {activityPanelBody}
                     </aside>
                   )}
                   {!showActivity && panelsInline && activityToggleAvailable && (
-                    <FoldedPanelStrip side="right" onOpen={toggleActivity} />
+                    <FoldedPanelStrip onOpen={toggleActivity} />
                   )}
 
                   {/* Below the breakpoint both panels are drawers of the same kind: the

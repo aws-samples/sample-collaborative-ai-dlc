@@ -38,6 +38,7 @@ describe('useResizablePanel', () => {
     const { result } = renderHook(() => useResizablePanel({ ...options, reserveWidth: 620 }));
     grow(result, 200);
     expect(result.current.width).toBe(1300);
+    expect(result.current.effectiveMaxWidth).toBe(1300);
   });
 
   it('keeps the fixed and viewport caps for panels that set them', () => {
@@ -53,6 +54,7 @@ describe('useResizablePanel', () => {
     const { result } = renderHook(() => useResizablePanel({ ...options, reserveWidth: 700 }));
     grow(result, 10);
     expect(result.current.width).toBe(300);
+    expect(result.current.effectiveMaxWidth).toBe(300);
   });
 
   it('clamps a stored width to what the window allows', () => {
@@ -149,6 +151,18 @@ describe('useResizablePanel width persistence', () => {
     expect(result.current.width).toBe(300);
     act(() => vi.advanceTimersByTime(250));
     expect(localStorage.getItem(sidebar.storageKey)).toBe('300');
+  });
+
+  // A double click on the panel's divider line: the width the reader chose
+  // gives way to the default, and the default is what the next visit finds.
+  it('resets a chosen width to the default and persists the reset', () => {
+    localStorage.setItem(sidebar.storageKey, '400');
+    const { result } = renderHook(() => useResizablePanel(sidebar));
+    expect(result.current.width).toBe(384);
+    act(() => result.current.resetWidth());
+    expect(result.current.width).toBe(260);
+    act(() => vi.advanceTimersByTime(250));
+    expect(localStorage.getItem(sidebar.storageKey)).toBe('260');
   });
 
   // The keys arrive from the panel's grip, which keeps the focus after a

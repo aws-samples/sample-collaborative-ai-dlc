@@ -16,21 +16,41 @@ const DRAG_THRESHOLD = 4;
 const SWIPE_THRESHOLD = 24;
 const TAP_SLOP = 10;
 
-// A docked panel's grip stands in the page gutter beside its divider, not on
-// it: the sidebar's scrollbar runs down the panel side of the left divider.
-// The gutter is the 24 px between the divider and the page's content; the
-// 14 px grip stands in its middle, 5 px from either. Where the page's own
-// scrollbar runs down the divider, the gutter starts beyond it (see
-// `pageScrollbar`). The line the grip draws out on hover runs through its
-// middle.
+// A docked panel's divider is one line on the panel's edge, and the panel's
+// handle: thin and grey at rest, drawn out in the primary colour while the
+// pointer is on it or on the grip. A drag on it resizes the panel, a double
+// click brings the default width back.
+//
+// The grip is attached to the page side of the line, in the page gutter: the
+// sidebar's scrollbar runs down the panel side of the left divider. The gutter
+// is the 24 px between the divider and the page's content. On the activity
+// side the shell keeps the page's scrollbar on the far side of that gutter
+// (see `AppShell`), so from the page outwards it is content, scrollbar, grip,
+// divider, panel.
+//
+// What takes a click on the grip is the whole gutter, not the 14 px that show:
+// 24 px is the floor for a target, and all the room there is between the
+// divider and the page's content (or its scrollbar).
 const DOCKED = {
-  left: { grip: 'left-[5px]', line: 'left-[11px]' },
-  right: { grip: 'right-[5px]', line: 'right-[11px]' },
+  left: {
+    grip: 'left-0',
+    target: 'before:left-0 before:-right-[10px]',
+    line: 'right-0 after:left-0',
+    resizer: '-left-px',
+  },
+  right: {
+    grip: 'right-0',
+    target: 'before:-left-[10px] before:right-0',
+    line: 'left-0 after:right-0',
+    resizer: 'left-0',
+  },
 } as const;
-// What takes the click is the whole gutter, not the 14 px that show: 24 px is
-// the floor for a target, and all the room there is between the divider (or
-// the page's scrollbar) and the page's content.
-const DOCKED_TARGET = 'before:-inset-x-[5px]';
+// What takes the pointer for the line: 6 px that start on the line and reach
+// away from the scrollbar beside it. That is into the page gutter on the
+// sidebar's divider, and over the first pixels of the activity panel on the
+// other (the page's scrollbar can run down the page side of that one).
+const RESIZER_CLASS =
+  'pointer-events-auto absolute inset-y-0 w-1.5 cursor-col-resize touch-none focus-visible:outline-none';
 
 // A closed drawer has no edge on screen: its grip stands in the page gutter,
 // 2 px from the screen edge, and its 44 px wide target grows towards the page.
@@ -42,6 +62,27 @@ const DRAWER_TARGET = {
   right: 'before:-left-[22px] before:-right-0.5',
 } as const;
 
+/**
+ * The line a docked panel's handle is made of. It is the panel's divider, so
+ * the panel draws no border of its own on that edge.
+ */
+function EdgeLine({ side }: { side: 'left' | 'right' }) {
+  return (
+    <span
+      aria-hidden="true"
+      data-slot="edge-line"
+      className={cn(
+        'absolute inset-y-0 w-px bg-border',
+        // The primary colour grows over it from the grip's height: the whole
+        // edge is what moves.
+        'after:absolute after:inset-y-0 after:w-0.5 after:scale-y-0 after:bg-primary after:transition-transform after:duration-300 after:ease-out after:content-[""] motion-reduce:after:transition-none',
+        'group-hover:after:scale-y-100 group-active:after:scale-y-100 group-has-[:focus-visible]:after:scale-y-100',
+        DOCKED[side].line,
+      )}
+    />
+  );
+}
+
 interface PanelEdgeHandleProps {
   side: 'left' | 'right';
   open: boolean;
@@ -51,8 +92,9 @@ interface PanelEdgeHandleProps {
    */
   offset?: string;
   /**
-   * Width in px of the scrollbar the page shows along that edge right now. The
-   * grip stands beyond it, in the gutter the scrollbar leaves.
+   * Width in px of the scrollbar the page shows along that screen edge right
+   * now. A closed drawer's grip stands beyond it. A docked panel needs none:
+   * the shell keeps the page's scrollbar out of the grip's gutter.
    */
   pageScrollbar?: number;
   /** What the label calls the panel: "Hide sidebar", "Show activity". */
@@ -62,10 +104,12 @@ interface PanelEdgeHandleProps {
   keyShortcuts: string;
   controls: string;
   onToggle: () => void;
-  /** Dragging the grip of an open docked panel resizes it. */
+  /** Dragging the grip or the line of an open docked panel resizes it. */
   onResizeStart?: (event: PointerEvent<HTMLElement>) => void;
   /** So do the arrow keys while that grip has focus. */
   onResizeKey?: (event: KeyboardEvent<HTMLElement>) => void;
+  /** A double click on the line brings the default width back. */
+  onResizeReset?: () => void;
   /** Something is running in the closed panel. */
   live?: boolean;
   /**
@@ -82,10 +126,10 @@ interface PanelEdgeHandleProps {
 /**
  * The one control of a side panel, where the panel meets the page: click the
  * grip to close the panel, click it again to bring the panel back. A docked
- * panel folds into a strip on the screen edge and its grip stays beside the
+ * panel folds into a strip on the screen edge and its grip stays on the
  * divider; a drawer slides away and leaves its grip on the screen edge. The
- * grip is also the only thing that resizes an open docked panel: the divider
- * is a plain border.
+ * grip and the divider line it is attached to are one handle, and the only
+ * thing that resizes an open docked panel.
  */
 export function PanelEdgeHandle({
   side,
@@ -99,6 +143,7 @@ export function PanelEdgeHandle({
   onToggle,
   onResizeStart,
   onResizeKey,
+  onResizeReset,
   live = false,
   drawer = false,
   className,
@@ -144,8 +189,8 @@ export function PanelEdgeHandle({
   };
 
   return (
-    // A zero-width anchor on the panel's edge, or on the near side of the
-    // scrollbar that runs down it: only the grip takes the pointer.
+    // A zero-width anchor on the panel's edge: only the grip and the line take
+    // the pointer.
     <div
       style={{
         [side]: offset ?? CLOSED_DRAWER_OFFSET,
@@ -153,17 +198,15 @@ export function PanelEdgeHandle({
       }}
       className={cn('group pointer-events-none absolute inset-y-0 z-30 w-0', className)}
     >
-      {/* The grip draws itself out into a line over the full height: the whole
-      edge is what moves. It runs through the grip, clear of the scrollbars. */}
-      {!drawer && (
-        <span
+      {/* Under the grip, which keeps its whole target at its own height. With
+      the keyboard the grip resizes, so this takes the pointer only. */}
+      {!drawer && open && onResizeStart && (
+        <div
           aria-hidden="true"
-          data-slot="edge-line"
-          className={cn(
-            'absolute inset-y-0 w-0.5 scale-y-0 bg-primary transition-transform duration-300 ease-out motion-reduce:transition-none',
-            'group-hover:scale-y-100 group-active:scale-y-100 group-has-[:focus-visible]:scale-y-100',
-            DOCKED[side].line,
-          )}
+          data-slot="edge-resizer"
+          onPointerDown={(event) => event.button === 0 && onResizeStart(event)}
+          onDoubleClick={onResizeReset}
+          className={cn(RESIZER_CLASS, DOCKED[side].resizer)}
         />
       )}
       <Tooltip>
@@ -188,15 +231,16 @@ export function PanelEdgeHandle({
                     DRAWER_TARGET[open ? 'open' : side],
                   )
                 : cn(
-                    'h-10 w-3.5 touch-none hover:h-12',
-                    DOCKED_TARGET,
+                    'h-10 w-3.5 touch-none group-hover:h-12',
+                    DOCKED[side].target,
                     // Without its halo, the grip and its line are one shape.
-                    'hover:ring-transparent active:ring-transparent',
+                    'group-hover:ring-transparent group-active:ring-transparent',
                     DOCKED[side].grip,
                   ),
-              // Grey at rest, like a sheet grabber: it shows on the sidebar and on the page.
+              // Grey at rest, like a sheet grabber: it shows on the sidebar and
+              // on the page. The pointer on the line darkens the grip with it.
               'bg-[color-mix(in_oklab,var(--muted-foreground)_55%,var(--background))] text-background',
-              'hover:bg-primary hover:text-primary-foreground active:bg-primary active:text-primary-foreground',
+              'group-hover:bg-primary group-hover:text-primary-foreground group-active:bg-primary group-active:text-primary-foreground',
               'focus-visible:bg-primary focus-visible:text-primary-foreground focus-visible:outline-none focus-visible:ring-ring',
             )}
           >
@@ -231,6 +275,67 @@ export function PanelEdgeHandle({
           </span>
         </TooltipContent>
       </Tooltip>
+      {/* After the grip: the line runs past it, over the grip's halo. */}
+      {!drawer && <EdgeLine side={side} />}
+    </div>
+  );
+}
+
+interface PanelEdgeDividerProps {
+  side: 'left' | 'right';
+  /** CSS length from that screen edge to the panel's edge. */
+  offset: string;
+  /** What the separator is called: "Resize discussion panel". */
+  label: string;
+  controls: string;
+  /** The panel's width now, and the range a resize can reach. */
+  width: number;
+  minWidth: number;
+  maxWidth: number;
+  onResizeStart: (event: PointerEvent<HTMLElement>) => void;
+  onResizeKey: (event: KeyboardEvent<HTMLElement>) => void;
+  onResizeReset: () => void;
+}
+
+/**
+ * The divider of a docked panel that has no grip, because the reader closes it
+ * from a button of its own. It is the same line and answers to the pointer in
+ * the same way; with no grip to carry them, the line itself takes the focus
+ * and the arrow keys, and announces the width.
+ */
+export function PanelEdgeDivider({
+  side,
+  offset,
+  label,
+  controls,
+  width,
+  minWidth,
+  maxWidth,
+  onResizeStart,
+  onResizeKey,
+  onResizeReset,
+}: PanelEdgeDividerProps) {
+  return (
+    <div
+      style={{ [side]: offset }}
+      className="group pointer-events-none absolute inset-y-0 z-30 w-0"
+    >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={label}
+        aria-controls={controls}
+        aria-valuenow={width}
+        aria-valuemin={minWidth}
+        aria-valuemax={maxWidth}
+        aria-valuetext={`${width} pixels`}
+        tabIndex={0}
+        onPointerDown={(event) => event.button === 0 && onResizeStart(event)}
+        onKeyDown={onResizeKey}
+        onDoubleClick={onResizeReset}
+        className={cn(RESIZER_CLASS, DOCKED[side].resizer)}
+      />
+      <EdgeLine side={side} />
     </div>
   );
 }
@@ -238,19 +343,16 @@ export function PanelEdgeHandle({
 /**
  * What a folded panel leaves on its screen edge. The whole strip opens the
  * panel for the pointer; the grip beside it carries the name, the state and
- * the keyboard focus.
+ * the keyboard focus, and its line is the strip's divider.
  */
-export function FoldedPanelStrip({ side, onOpen }: { side: 'left' | 'right'; onOpen: () => void }) {
+export function FoldedPanelStrip({ onOpen }: { onOpen: () => void }) {
   return (
     <button
       type="button"
       tabIndex={-1}
       aria-hidden="true"
       onClick={onOpen}
-      className={cn(
-        'h-full w-full cursor-pointer bg-sidebar transition-colors hover:bg-primary/15',
-        side === 'left' ? 'border-r' : 'border-l',
-      )}
+      className="h-full w-full cursor-pointer bg-sidebar transition-colors hover:bg-primary/15"
     />
   );
 }
