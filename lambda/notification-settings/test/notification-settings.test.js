@@ -51,6 +51,12 @@ const DEFAULT_PLATFORM = {
       description: 'Slack app used for notifications.',
       state: 'not_configured',
     },
+    {
+      id: 'teams',
+      label: 'Microsoft Teams',
+      description: 'Microsoft Teams bot used for notifications.',
+      state: 'not_configured',
+    },
   ],
 };
 

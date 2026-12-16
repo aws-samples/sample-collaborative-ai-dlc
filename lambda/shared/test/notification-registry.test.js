@@ -9,6 +9,7 @@ import {
   createNotificationChannelRegistry,
   createNotificationTypeRegistry,
   IN_APP_CHANNEL,
+  TEAMS_CHANNEL,
   WEB_PUSH_CHANNEL,
   notificationChannels,
   notificationTypes,
@@ -231,7 +232,7 @@ describe('notification channels', () => {
       personalDelivery: true,
       showsSettings: false,
     });
-    expect(notificationChannels.list.at(-1)).toEqual(
+    expect(notificationChannels.get('slack')).toEqual(
       expect.objectContaining({ id: 'slack', personalDelivery: true, defaultSelected: true }),
     );
     expect(notificationChannels.get(IN_APP_CHANNEL)).toBe(notificationChannels.list[0]);
@@ -239,11 +240,28 @@ describe('notification channels', () => {
   });
 
   it('has browser push registered: it needs a set-up, and is selected by default once it has one', () => {
-    expect(notificationChannels.list.map(({ id }) => id)).toEqual(['in-app', 'web-push', 'slack']);
+    expect(notificationChannels.list.map(({ id }) => id)).toEqual([
+      'in-app',
+      'web-push',
+      'slack',
+      'teams',
+    ]);
     expect(notificationChannels.get(WEB_PUSH_CHANNEL)).toMatchObject({
       label: 'Browser push',
       defaultSelected: true,
       defaultState: 'not_configured',
+    });
+  });
+
+  it('has Microsoft Teams registered for the platform set-up only: no person and no space chooses it yet', () => {
+    expect(notificationChannels.get(TEAMS_CHANNEL)).toEqual({
+      id: 'teams',
+      label: 'Microsoft Teams',
+      description: 'Microsoft Teams bot used for notifications.',
+      defaultSelected: false,
+      defaultState: 'not_configured',
+      personalDelivery: false,
+      showsSettings: false,
     });
   });
 

@@ -6,7 +6,8 @@
 # person behind /users/me/notification-devices and the key pair of the
 # platform behind /admin/notification-settings/web-push, and the set-up of
 # the Slack app, including Slack OAuth, behind
-# /admin/notification-settings/slack. Space settings are served behind
+# /admin/notification-settings/slack, and the set-up of the Microsoft Teams
+# bot behind /admin/notification-settings/teams. Space settings are served behind
 # /projects/{projectId}/notification-settings.
 #
 # The function reads and writes single items of the notification settings
@@ -15,7 +16,8 @@
 # of the private key, and no permission on the notification store, Neptune
 # or the user pool. It reads membership and checks Owner access atomically
 # on space saves. It also reads and writes the two
-# Slack secrets. Slack uses the public-egress network policy.
+# Slack secrets and the Teams secret. Slack and Teams use the public-egress
+# network policy.
 # -----------------------------------------------------------------------------
 
 # The private key of browser push (VAPID). The deployment creates the
@@ -48,6 +50,11 @@ resource "aws_secretsmanager_secret" "slack_app" {
 resource "aws_secretsmanager_secret" "slack_tokens" {
   name_prefix = "${var.project_name}-${var.environment}-slack-tokens-"
   description = "Slack workspace access and refresh tokens, written by OAuth"
+}
+
+resource "aws_secretsmanager_secret" "teams_app" {
+  name_prefix = "${var.project_name}-${var.environment}-teams-app-"
+  description = "Microsoft Teams bot client secret, configured in Platform Admin"
 }
 
 resource "aws_iam_role" "notification_settings" {
@@ -84,9 +91,13 @@ resource "aws_iam_role_policy" "notification_settings" {
         Resource = var.notification_settings_table_arn
       },
       {
-        Effect   = "Allow"
-        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
-        Resource = [aws_secretsmanager_secret.slack_app.arn, aws_secretsmanager_secret.slack_tokens.arn]
+        Effect = "Allow"
+        Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
+        Resource = [
+          aws_secretsmanager_secret.slack_app.arn,
+          aws_secretsmanager_secret.slack_tokens.arn,
+          aws_secretsmanager_secret.teams_app.arn,
+        ]
       },
       {
         # Browser push: the devices of a person are items in the partition of
@@ -136,6 +147,7 @@ locals {
     NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER = local.notification_vapid_private_key_name
     ACCESS_TABLE                             = var.access_table_name
     SLACK_ACCOUNT_REDIRECT_URI               = "${var.application_url}/slack/account/callback"
+    TEAMS_APP_SECRET_ARN                     = aws_secretsmanager_secret.teams_app.arn
   }
 }
 
