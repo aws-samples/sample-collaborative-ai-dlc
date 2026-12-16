@@ -370,6 +370,48 @@ describe('a message that is handled late', () => {
     expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
   });
 
+  it('dates an occurrence after its message no later than the bus took the message, so mark all read reaches it', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    const reply = request({
+      eventType: 'test.latest',
+      recipients: [me],
+      occurredAt: T0 + NOTIFICATION_DAY_MS,
+      occurrenceId: 'm-1',
+    });
+    const [message] = await messagesOf(reply);
+    time.now = T0 + 1000;
+
+    await ingest(message, { publishedAt: T0 });
+
+    expect(await recordOf(store, me, reply)).toMatchObject({ createdAt: T0 });
+    const recipientKey = personalRecipientKey(me);
+    expect(await store.markAllNotificationsRead({ recipientKey })).toBe(1);
+    expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
+  });
+
+  it('changes nothing when such an occurrence, with no time of its message, is handled again later', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    const reply = request({
+      eventType: 'test.latest',
+      recipients: [me],
+      occurredAt: T0 + NOTIFICATION_DAY_MS,
+      occurrenceId: 'm-1',
+    });
+    const [message] = await messagesOf(reply);
+    await ingest(message, {});
+    const recipientKey = personalRecipientKey(me);
+    await store.markAllNotificationsRead({ recipientKey });
+    const read = await recordOf(store, me, reply);
+
+    time.now = T0 + 60_000;
+    await ingest(message, {});
+
+    expect(await recordOf(store, me, reply)).toEqual(read);
+    expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
+  });
+
   it('does not bring back the text of a message that was redacted while it waited in the dead-letter queue', async () => {
     const { ingest, store, time } = setup();
     const me = person();

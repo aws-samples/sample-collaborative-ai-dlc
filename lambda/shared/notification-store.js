@@ -209,9 +209,10 @@ export const createNotificationStore = (options = {}) => {
   // that is not deleted yet is replaced as well.
   //
   // The write is refused, and changes nothing, when the stored record shows
-  // this occurrence (a replay) or a newer one. Occurrences are ordered by
-  // their time and, at the same time, by their ID, so the result does not
-  // depend on the order in which the writes arrive.
+  // this occurrence (a replay, also one that names a later time) or a newer
+  // one. Occurrences are ordered by their time and, at the same time, by
+  // their ID, so the result does not depend on the order in which the writes
+  // arrive.
   //
   // Resolves to `{ stored: true, notification }` when the record was written
   // and to `{ stored: false, notification }` when it was not, where
@@ -235,7 +236,7 @@ export const createNotificationStore = (options = {}) => {
           Item: item,
           ConditionExpression:
             'attribute_not_exists(#recipientKey) OR #expiresAt <= :now OR ' +
-            '#createdAt < :occurredAt OR ' +
+            '(#createdAt < :occurredAt AND #occurrenceId <> :occurrenceId) OR ' +
             '(#createdAt = :occurredAt AND #occurrenceId < :occurrenceId)',
           ExpressionAttributeNames: {
             '#recipientKey': NOTIFICATION_PARTITION_KEY,
