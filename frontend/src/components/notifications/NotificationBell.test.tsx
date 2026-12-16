@@ -347,7 +347,7 @@ describe('NotificationBell keyboard', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   }, 15_000);
 
-  it('Enter on a focused entry opens its target, marks it read and closes the panel', async () => {
+  it('Enter on a focused entry opens its target, marks it read, closes the panel and gives the focus to the bell', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(2);
     renderBell();
@@ -360,6 +360,8 @@ describe('NotificationBell keyboard', () => {
 
     expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/intent/i1');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    // Closing the panel gives the focus back to the bell.
+    expect(bell()).toHaveFocus();
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith('/users/me/notifications/n2/read', {});
     await waitFor(() => expect(badge()).toHaveTextContent('1'));
