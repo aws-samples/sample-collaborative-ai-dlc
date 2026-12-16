@@ -14,9 +14,10 @@
 //   - a record is kept for the retention period of the platform, from the
 //     time of its event: the time the bus took the message, or the time of
 //     the occurrence for a type stored as `latest`. So a message that is
-//     handled late does not show as new. A record is never dated after the
-//     bus took its message, nor after it is written: mark all read would
-//     skip it until that time;
+//     handled late does not show as new. A record is never dated after it is
+//     written: mark all read would skip it until that time. The bus gives
+//     its time to the second, so it dates only the records that are stored
+//     once: two occurrences of the same second would tie on it;
 //   - the type says how its records are stored: once per source event, or as
 //     the latest occurrence of it.
 //
@@ -87,9 +88,9 @@ const withoutExcerpt = ({ display, ...content }) => {
   return Object.keys(kept).length > 0 ? { ...content, display: kept } : content;
 };
 
-// The latest time a record of a message can be dated by: when the bus took
-// the message, and the time of the write for an event that names no time or
-// a later one.
+// The time a record that is stored once is dated by: when the bus took its
+// message, or the time of the write for an event that names no time or a
+// later one.
 const latestRecordTime = (publishedAt, now) =>
   Number.isSafeInteger(publishedAt) ? Math.min(publishedAt, now) : now;
 
@@ -202,7 +203,7 @@ export const createNotificationIngest = (options = {}) => {
       return type.storage === NOTIFICATION_STORAGE.LATEST
         ? store.putLatestNotification({
             ...request,
-            occurredAt: notAfter(request.occurredAt, recordTime),
+            occurredAt: notAfter(request.occurredAt, now()),
           })
         : store.createNotification(request, { occurredAt: recordTime });
     });

@@ -1644,13 +1644,16 @@ limit: it logs a warning and leaves the request open.
    the [notification settings](#notification-settings));
 4. writes one record for each remaining recipient, with `createNotification`
    or, for a type that is stored as `latest`, with `putLatestNotification`. The
-   record is dated by its event: the time the bus took the message, or the
-   time of the occurrence for a type stored as `latest`, but never after the
-   bus took the message nor after the write. So a message that is handled late
-   from the dead-letter queue does not show as new, and "Mark all as read",
-   which reads the unread records up to the time of the click, reaches every
-   record. The record is kept for the retention period of the platform from
-   that date; a record whose period is already over is not written.
+   record is dated by its event, but never after the write: so a message that
+   is handled late from the dead-letter queue does not show as new, and "Mark
+   all as read", which reads the unread records up to the time of the click,
+   reaches every record. A record that is stored once, and a shared record,
+   takes the time the bus took the message. The bus gives that time to the
+   second, which is enough for an event that is written once. A record of a
+   type stored as `latest` takes the time of the occurrence, in milliseconds:
+   two replies of the same second would tie on the time of the bus. The
+   record is kept for the retention period of the platform from that date; a
+   record whose period is already over is not written.
 
 Shared requests create one record under `space#<projectId>` only when a space
 destination is enabled. They use the space type registry and never enter personal

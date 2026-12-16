@@ -290,6 +290,26 @@ describe('ingesting a notification message', () => {
     expect(await recordOf(store, recipients[0], published)).not.toBeNull();
     expect(await recordOf(store, recipients[249], published)).not.toBeNull();
   });
+
+  it('keeps the newer of two occurrences the bus took in the same second', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    // The bus gives the time it took a message to the second.
+    const second = T0 - (T0 % 1000);
+    const thread = { eventType: 'test.latest', recipients: [me], sourceEventId: 'test:thread' };
+    const older = request({ ...thread, occurredAt: second + 100, occurrenceId: 'm-z' });
+    const newer = request({ ...thread, occurredAt: second + 600, occurrenceId: 'm-a' });
+    const [olderMessage, newerMessage] = await messagesOf(older, newer);
+    time.now = second + 900;
+
+    await ingest(olderMessage, { publishedAt: second });
+    await ingest(newerMessage, { publishedAt: second });
+
+    expect(await recordOf(store, me, newer)).toMatchObject({
+      createdAt: second + 600,
+      occurrenceId: 'm-a',
+    });
+  });
 });
 
 // What a producer publishes when the text of its event was purged.
@@ -370,7 +390,7 @@ describe('a message that is handled late', () => {
     expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
   });
 
-  it('dates an occurrence after its message no later than the bus took the message, so mark all read reaches it', async () => {
+  it('dates an occurrence that names a later time by the time of its write, so mark all read reaches it', async () => {
     const { ingest, store, time } = setup();
     const me = person();
     const reply = request({
@@ -384,7 +404,7 @@ describe('a message that is handled late', () => {
 
     await ingest(message, { publishedAt: T0 });
 
-    expect(await recordOf(store, me, reply)).toMatchObject({ createdAt: T0 });
+    expect(await recordOf(store, me, reply)).toMatchObject({ createdAt: T0 + 1000 });
     const recipientKey = personalRecipientKey(me);
     expect(await store.markAllNotificationsRead({ recipientKey })).toBe(1);
     expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
