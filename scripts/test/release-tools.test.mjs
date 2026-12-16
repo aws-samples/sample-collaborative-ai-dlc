@@ -29,12 +29,15 @@ delete process.env.GITHUB_ACTIONS;
 for (const name of ['AIDLC_COLOR', 'FORCE_COLOR', 'CLICOLOR_FORCE', 'NO_COLOR', 'TERM']) {
   delete process.env[name];
 }
-const installer = join(root, 'scripts/install.sh');
-const inspector = join(root, 'scripts/inspect-terraform-plan.mjs');
-const deployFrontend = join(root, 'scripts/deploy-frontend.sh');
-const deployTerraform = join(root, 'scripts/deploy-terraform.sh');
-const destroyTerraform = join(root, 'scripts/destroy.sh');
-const generateEnv = join(root, 'scripts/generate-env.sh');
+// The scripts under test, relative to the repository root, where run()
+// starts them. A command built from this file's absolute location would
+// depend on where the checkout lives; file reads and copies join them to root.
+const installer = 'scripts/install.sh';
+const inspector = 'scripts/inspect-terraform-plan.mjs';
+const deployFrontend = 'scripts/deploy-frontend.sh';
+const deployTerraform = 'scripts/deploy-terraform.sh';
+const destroyTerraform = 'scripts/destroy.sh';
+const generateEnv = 'scripts/generate-env.sh';
 const releaseWorkflow = join(root, '.github/workflows/release.yml');
 const prepareWorkflow = join(root, '.github/workflows/prepare-release.yml');
 const demoWorkflow = join(root, '.github/workflows/deploy-demo.yml');
@@ -534,8 +537,8 @@ test('demo backend resolution rejects missing configuration before publishing ou
 });
 
 test('deployment scripts enforce locked dependencies without install hooks', () => {
-  const terraformDeployment = readFileSync(deployTerraform, 'utf8');
-  const frontendDeployment = readFileSync(deployFrontend, 'utf8');
+  const terraformDeployment = readFileSync(join(root, deployTerraform), 'utf8');
+  const frontendDeployment = readFileSync(join(root, deployFrontend), 'utf8');
 
   assert.match(terraformDeployment, /npm ci --ignore-scripts/);
   assert.match(terraformDeployment, /terraform init \S* ?-lockfile=readonly/);
@@ -545,7 +548,7 @@ test('deployment scripts enforce locked dependencies without install hooks', () 
 test('the installer keeps the same copy of the scripts/lib/ui.sh functions it uses', () => {
   // install.sh runs downloaded on its own and cannot source the library.
   const library = readFileSync(join(scriptsLib, 'ui.sh'), 'utf8');
-  const installScript = readFileSync(installer, 'utf8');
+  const installScript = readFileSync(join(root, installer), 'utf8');
   const definition = (text, name) => {
     const start = text.indexOf(`\n${name}() {\n`);
     return start < 0 ? `${name} is missing` : text.slice(start, text.indexOf('\n}\n', start) + 3);
@@ -566,7 +569,7 @@ const destroyInitArgs = (env) => {
   mkdirSync(join(dir, 'config/environments'), { recursive: true });
   mkdirSync(join(dir, 'bin'));
   cpSync(join(root, 'scripts/lib'), join(dir, 'scripts/lib'), { recursive: true });
-  cpSync(destroyTerraform, join(dir, 'scripts/destroy.sh'));
+  cpSync(join(root, destroyTerraform), join(dir, 'scripts/destroy.sh'));
   writeFileSync(join(dir, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(join(dir, 'config/environments/dev.s3.tfbackend'), 'bucket = "state"\n');
   writeFileSync(
@@ -661,7 +664,7 @@ test('Yjs image ships its shared authorization modules and Cedar policy for its 
 });
 
 test('baseline seeding waits for Lambda without retrying the invocation', () => {
-  const terraformDeployment = readFileSync(deployTerraform, 'utf8');
+  const terraformDeployment = readFileSync(join(root, deployTerraform), 'utf8');
 
   assert.match(terraformDeployment, /AWS_MAX_ATTEMPTS=1 aws lambda invoke/);
   assert.match(terraformDeployment, /--cli-read-timeout 0/);
@@ -761,7 +764,7 @@ test('frontend env generation requires a domain and uses application_url', () =>
   mkdirSync(join(fixture, 'terraform'), { recursive: true });
   mkdirSync(join(fixture, 'frontend'), { recursive: true });
   mkdirSync(join(config, 'environments'), { recursive: true });
-  cpSync(generateEnv, script);
+  cpSync(join(root, generateEnv), script);
   cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(config, 'environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
@@ -822,7 +825,7 @@ test('frontend env generation stops as before when Terraform cannot read the sta
   for (const path of ['bin', 'scripts/lib', 'terraform', 'frontend', 'config/environments']) {
     mkdirSync(join(fixture, path), { recursive: true });
   }
-  cpSync(generateEnv, join(fixture, 'scripts/generate-env.sh'));
+  cpSync(join(root, generateEnv), join(fixture, 'scripts/generate-env.sh'));
   cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(fixture, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
@@ -849,7 +852,7 @@ test('frontend deployment refuses outputs from another environment before upload
   for (const path of ['bin', 'scripts/lib', 'terraform', 'frontend', 'config/environments']) {
     mkdirSync(join(fixture, path), { recursive: true });
   }
-  cpSync(deployFrontend, join(fixture, 'scripts/deploy-frontend.sh'));
+  cpSync(join(root, deployFrontend), join(fixture, 'scripts/deploy-frontend.sh'));
   cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(fixture, 'scripts/generate-env.sh'), '#!/usr/bin/env bash\nexit 0\n', {
     mode: 0o755,
@@ -966,7 +969,7 @@ test('the v1 installer deploy honors the destruction override like the v2 inspec
   // deploy_v1 carries its own inline copy of the plan inspection; run that
   // exact script so the documented AIDLC_ALLOW_DESTROY contract covers
   // explicit v1 installs, downgrades, and reapplies too.
-  const inline = readFileSync(installer, 'utf8').match(
+  const inline = readFileSync(join(root, installer), 'utf8').match(
     /deploy_v1\(\)[\s\S]*?node -e '([\s\S]+?)'\s+"\$plan_json"/,
   );
   assert.ok(inline, 'deploy_v1 inline plan inspector not found in scripts/install.sh');
@@ -1958,7 +1961,7 @@ test('frontend environment generation preserves enterprise provider labels', () 
   mkdirSync(config, { recursive: true });
   mkdirSync(join(dir, 'terraform'));
   mkdirSync(join(dir, 'frontend'));
-  cpSync(generateEnv, join(scripts, 'generate-env.sh'));
+  cpSync(join(root, generateEnv), join(scripts, 'generate-env.sh'));
   mkdirSync(join(scripts, 'lib'));
   cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   writeFileSync(join(config, 'summary.tfvars'), 'environment = "summary"\n');
@@ -2312,7 +2315,7 @@ test('standalone destroy initializes its backend before loading production from 
   const fixtureDestroy = join(scripts, 'destroy.sh');
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
-  cpSync(destroyTerraform, fixtureDestroy);
+  cpSync(join(root, destroyTerraform), fixtureDestroy);
   cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   cpSync(join(root, 'terraform/variables.tf'), join(terraformDir, 'variables.tf'));
   writeFileSync(join(terraformDir, 'backend.tf'), 'terraform {\n  backend "local" {}\n}\n');
@@ -2366,9 +2369,9 @@ test('standalone destroy normalizes command-specific Terraform variable inputs',
   };
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
-  cpSync(destroyTerraform, fixtureDestroy);
+  cpSync(join(root, destroyTerraform), fixtureDestroy);
   cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
-  cpSync(inspector, join(scripts, 'inspect-terraform-plan.mjs'));
+  cpSync(join(root, inspector), join(scripts, 'inspect-terraform-plan.mjs'));
   writeFileSync(
     fixtureDestroy,
     readFileSync(fixtureDestroy, 'utf8').replace(
@@ -2746,7 +2749,7 @@ const passwordCases = JSON.parse(
 );
 
 test('installer password check matches the UI policy cases in any locale', () => {
-  const validator = readFileSync(installer, 'utf8').match(
+  const validator = readFileSync(join(root, installer), 'utf8').match(
     /^validate_password\(\) \([\s\S]*?^\)$/m,
   )?.[0];
   assert.ok(validator, 'validate_password must be a subshell function in install.sh');
@@ -2942,7 +2945,7 @@ test('installer keeps Terraform providers in a plugin cache shared by its checko
   );
 
   // Every command that runs Terraform exports the cache before it starts.
-  const source = readFileSync(installer, 'utf8');
+  const source = readFileSync(join(root, installer), 'utf8');
   for (const command of ['install_command', 'adopt_command', 'update_command', 'destroy_command']) {
     const body = source.match(new RegExp(`^${command}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))?.[0];
     assert.match(body ?? '', /^ {4}aws_environment\n {4}use_terraform_plugin_cache$/m, command);
@@ -3217,7 +3220,7 @@ test('managed destroy checks the Terraform version before asking for confirmatio
 
 test('the Terraform minimum version matches the configuration, docs and CI pins', () => {
   const declared = /^TERRAFORM_MINIMUM_VERSION="(\d+)\.(\d+)\.0"$/m.exec(
-    readFileSync(installer, 'utf8'),
+    readFileSync(join(root, installer), 'utf8'),
   );
   assert.ok(declared, 'install.sh must declare TERRAFORM_MINIMUM_VERSION="<major>.<minor>.0"');
   const [, major, minor] = declared;
@@ -4406,7 +4409,9 @@ test('installer refreshes OS packages only on request and persists the epoch', (
 });
 
 test('tfvars_upsert appends on a new line when the file lacks a final newline', () => {
-  const upsert = readFileSync(installer, 'utf8').match(/^tfvars_upsert\(\) \{[\s\S]*?^\}$/m)?.[0];
+  const upsert = readFileSync(join(root, installer), 'utf8').match(
+    /^tfvars_upsert\(\) \{[\s\S]*?^\}$/m,
+  )?.[0];
   assert.ok(upsert, 'tfvars_upsert must be a function in install.sh');
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-upsert-'));
   const file = join(dir, 'dev.tfvars');
