@@ -38,6 +38,57 @@ const createSharedText = (initial = '', name = 'Test user', color = '#3b82f6') =
 };
 
 describe('CollaborativeTextarea', () => {
+  it('expands the shared feedback without replacing the editor or its text', () => {
+    const shared = createSharedText('Review notes');
+    const { container, unmount } = render(
+      <CollaborativeTextarea
+        yText={shared.text}
+        awareness={shared.awareness}
+        aria-label="Feedback"
+        rows={4}
+        expandable
+      />,
+    );
+    const editor = screen.getByRole('textbox', { name: 'Feedback' });
+    const host = container.querySelector<HTMLElement>('[data-collaborative-editor]')!;
+    const toggle = screen.getByRole('button', { name: 'Expand text field' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveAttribute('aria-controls', host.id);
+    expect(host).toHaveStyle({ height: '6rem' });
+
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: 'Collapse text field' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    expect(host).toHaveStyle({ height: '13.5rem' });
+    expect(screen.getByRole('textbox', { name: 'Feedback' })).toBe(editor);
+    expect(shared.text.toString()).toBe('Review notes');
+
+    fireEvent.click(toggle);
+    expect(host).toHaveStyle({ height: '6rem' });
+    expect(screen.getByRole('textbox', { name: 'Feedback' })).toBe(editor);
+    unmount();
+    shared.awareness.destroy();
+    shared.doc.destroy();
+  });
+
+  it('expands the native fallback and leaves single-line inputs alone', () => {
+    const { rerender } = render(
+      <CollaborativeTextarea aria-label="Feedback" rows={4} value="Review notes" expandable />,
+    );
+    const field = screen.getByRole('textbox', { name: 'Feedback' });
+    expect(field).toHaveAttribute('rows', '4');
+    fireEvent.click(screen.getByRole('button', { name: 'Expand text field' }));
+    expect(field).toHaveAttribute('rows', '10');
+    expect(field).toHaveValue('Review notes');
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse text field' }));
+    expect(field).toHaveAttribute('rows', '4');
+
+    rerender(<CollaborativeTextarea aria-label="Feedback" singleLine expandable />);
+    expect(screen.queryByRole('button', { name: /text field/ })).not.toBeInTheDocument();
+  });
+
   it.each([true, false])(
     'exposes required state on the shared textbox (singleLine=%s)',
     (singleLine) => {

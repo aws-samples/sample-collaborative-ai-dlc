@@ -628,6 +628,7 @@ function StructuredQuestionBlock({
                       attachmentControl && 'pr-11 min-h-16',
                     )}
                     rows={4}
+                    expandable
                     disabled={disabled}
                     onFocus={onFocus}
                     onBlur={onBlur}
@@ -692,6 +693,7 @@ function StructuredQuestionBlock({
                     attachmentControl && 'pr-11 min-h-16',
                   )}
                   rows={4}
+                  expandable
                   disabled={disabled}
                   onFocus={onFocus}
                   onBlur={onBlur}

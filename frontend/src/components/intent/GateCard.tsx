@@ -334,6 +334,7 @@ export function GateCard({
                   onChange={setFeedback}
                   placeholder="Describe what should change. Sent when you choose “Request changes” so the agent can revise the work."
                   rows={2}
+                  expandable
                   className="w-full rounded-md border border-border bg-background px-2 py-1 text-sm"
                 />
               </div>
@@ -460,6 +461,7 @@ export function GateCard({
                   onBlur={agentNote.onBlur}
                   placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
                   rows={4}
+                  expandable
                   className="bg-background text-sm"
                 />
                 {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}

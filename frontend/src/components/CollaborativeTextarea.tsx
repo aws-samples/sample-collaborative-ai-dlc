@@ -1,5 +1,5 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { defaultKeymap } from '@codemirror/commands';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import {
@@ -14,6 +14,7 @@ import * as Y from 'yjs';
 import type { Awareness } from 'y-protocols/awareness';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
 
 interface Props {
   id?: string;
@@ -33,6 +34,7 @@ interface Props {
   placeholder?: string;
   className?: string;
   rows?: number;
+  expandable?: boolean;
   singleLine?: boolean;
   onFocus?: () => void;
   onBlur?: () => void;
@@ -134,6 +136,7 @@ export function CollaborativeTextarea({
   placeholder,
   className,
   rows = 4,
+  expandable = false,
   singleLine = false,
   onFocus,
   onBlur,
@@ -147,6 +150,8 @@ export function CollaborativeTextarea({
   const disabledRef = useRef(disabled);
   const editable = useMemo(() => new Compartment(), []);
   const [focused, setFocused] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const resizeId = useId();
   const [localLine, setLocalLine] = useState(1);
   const [remotePositions, setRemotePositions] = useState<RemotePosition[]>([]);
 
@@ -270,7 +275,22 @@ export function CollaborativeTextarea({
     });
   }, [disabled, editable]);
 
-  const height = singleLine ? '2.25rem' : `${Math.max(rows, 1) * 1.25 + 1}rem`;
+  const canExpand = expandable && !singleLine;
+  const editorRows = canExpand && expanded ? Math.max(10, rows + 6) : rows;
+  const height = singleLine ? '2.25rem' : `${Math.max(editorRows, 1) * 1.25 + 1}rem`;
+  const resizeControl = canExpand ? (
+    <Button
+      type="button"
+      size="xs"
+      variant="ghost"
+      className="mt-1"
+      aria-controls={resizeId}
+      aria-expanded={expanded}
+      onClick={() => setExpanded((current) => !current)}
+    >
+      {expanded ? 'Collapse text field' : 'Expand text field'}
+    </Button>
+  ) : null;
   const shared = !!yText && !!awareness;
   const contributionTools = !singleLine && rows >= 4;
   const nearbyUsers = focused
@@ -309,7 +329,7 @@ export function CollaborativeTextarea({
         />
       );
     }
-    return (
+    const field = (
       <textarea
         id={id}
         aria-label={ariaLabel}
@@ -327,9 +347,17 @@ export function CollaborativeTextarea({
         onBlur={onBlur}
         disabled={disabled}
         placeholder={placeholder}
-        rows={rows}
+        rows={editorRows}
         className={cn('w-full focus:placeholder:text-transparent', className)}
       />
+    );
+    return canExpand ? (
+      <div className="w-full">
+        <div id={resizeId}>{field}</div>
+        {resizeControl}
+      </div>
+    ) : (
+      field
     );
   }
 
@@ -337,6 +365,7 @@ export function CollaborativeTextarea({
     <div className="w-full">
       <div
         ref={hostRef}
+        id={canExpand ? resizeId : undefined}
         data-collaborative-editor
         className={cn(
           'w-full overflow-hidden focus-within:border-ring focus-within:outline-none focus-within:ring-1 focus-within:ring-ring',
@@ -345,6 +374,7 @@ export function CollaborativeTextarea({
         )}
         style={{ height }}
       />
+      {resizeControl}
       {contributionTools && remotePositions.length > 0 && (
         <div className="mt-1 flex h-7 min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
