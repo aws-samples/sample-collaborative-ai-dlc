@@ -370,6 +370,7 @@ const promoteDraftedReleases = async ({ store, environmentStore, tool: initialTo
           versionId: version.versionId,
           actor: RELEASE_ACTOR,
           architecture,
+          expectedRecommendedVersionId: version.releaseOf,
         });
         await environmentStore.markToolUpdatesAvailable?.(
           tool.toolId,

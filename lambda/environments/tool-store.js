@@ -466,8 +466,23 @@ export const createToolStore = ({ ddb, tableName, clock, ids } = {}) => {
     return getVersion(tool.toolId, version.versionId);
   };
 
-  const setRecommendedVersion = async ({ toolId, versionId, actor, architecture = 'arm64' }) => {
+  // With expectedRecommendedVersionId, the write lands only while the
+  // architecture still recommends that version, so a release check never
+  // replaces a recommendation an administrator changed after the check read it.
+  const setRecommendedVersion = async ({
+    toolId,
+    versionId,
+    actor,
+    architecture = 'arm64',
+    expectedRecommendedVersionId,
+  }) => {
     const updatedAt = now();
+    const expected =
+      expectedRecommendedVersionId === undefined
+        ? {}
+        : {
+            ConditionExpression: '#recommended = :expected',
+          };
     await ddb.send(
       new TransactWriteCommand({
         TransactItems: [
@@ -488,6 +503,7 @@ export const createToolStore = ({ ddb, tableName, clock, ids } = {}) => {
               // recommendedVersionId/At/By unchanged.
               UpdateExpression:
                 'SET #recommended = :versionId, #recommendedAt = :updated, #recommendedBy = :actor, updatedAt = :updated',
+              ...expected,
               ExpressionAttributeNames: {
                 '#recommended': recommendedVersionAttribute(architecture),
                 '#recommendedAt':
@@ -499,6 +515,9 @@ export const createToolStore = ({ ddb, tableName, clock, ids } = {}) => {
                 ':versionId': versionId,
                 ':updated': updatedAt,
                 ':actor': actor,
+                ...(expected.ConditionExpression
+                  ? { ':expected': expectedRecommendedVersionId }
+                  : {}),
               },
             },
           },
