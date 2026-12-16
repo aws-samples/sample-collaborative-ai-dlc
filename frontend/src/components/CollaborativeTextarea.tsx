@@ -1,5 +1,6 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { defaultKeymap } from '@codemirror/commands';
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import {
@@ -153,6 +154,8 @@ export function CollaborativeTextarea({
   const disabled = disabledProp || readOnly;
   const hostRef = useRef<HTMLDivElement>(null);
   const modalHostRef = useRef<HTMLDivElement>(null);
+  const nativeInlineRef = useRef<HTMLDivElement | null>(null);
+  const resizeControlRef = useRef<HTMLButtonElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onFocusRef = useRef(onFocus);
   const onBlurRef = useRef(onBlur);
@@ -285,6 +288,26 @@ export function CollaborativeTextarea({
   }, [disabled, editable]);
 
   const canExpand = expandable && !singleLine;
+  const shared = !!yText && !!awareness;
+  // Keep the native field and its selection alive when moving it into the dialog.
+  const nativeContainer = useMemo(
+    () => (canExpand && !shared ? document.createElement('div') : null),
+    [canExpand, shared],
+  );
+  const attachNativeInline = useCallback(
+    (node: HTMLDivElement | null) => {
+      nativeInlineRef.current = node;
+      if (node && nativeContainer) node.append(nativeContainer);
+    },
+    [nativeContainer],
+  );
+  const attachNativeOverlay = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (nativeContainer) (node ?? nativeInlineRef.current)?.append(nativeContainer);
+    },
+    [nativeContainer],
+  );
+
   const height = singleLine ? '2.25rem' : `${Math.max(rows, 1) * 1.25 + 1}rem`;
   const resizeControl = canExpand ? (
     <Button
@@ -292,6 +315,7 @@ export function CollaborativeTextarea({
       size="xs"
       variant="ghost"
       className="mt-1 gap-1"
+      ref={resizeControlRef}
       aria-controls={resizeId}
       aria-expanded={expanded}
       onClick={() => setExpanded(true)}
@@ -318,7 +342,6 @@ export function CollaborativeTextarea({
     if (!view || !target || view.dom.parentElement === target) return;
     target.appendChild(view.dom);
   }, [expanded]);
-  const shared = !!yText && !!awareness;
   const contributionTools = !singleLine && rows >= 4;
   const nearbyUsers = focused
     ? remotePositions.filter((position) => position.line === localLine)
@@ -329,6 +352,35 @@ export function CollaborativeTextarea({
     if (!view) return;
     view.dispatch({ effects: EditorView.scrollIntoView(position.index, { y: 'center' }) });
   }, []);
+
+  const renderExpandedDialog = (content: ReactNode) => (
+    <Dialog open={expanded} onOpenChange={setExpanded}>
+      <DialogContent
+        className="grid h-[92vh] w-[96vw] max-w-none grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          resizeControlRef.current?.focus();
+        }}
+        onInteractOutside={(event) => {
+          // The native portal is physically in the dialog, but its React events
+          // bubble through the inline tree rather than through DialogContent.
+          if (event.target instanceof Node && nativeContainer?.contains(event.target)) {
+            event.preventDefault();
+          }
+        }}
+      >
+        <DialogHeader className="border-b px-6 py-4 pr-14">
+          <DialogTitle className="truncate text-base">
+            {ariaLabel || placeholder || 'Text editor'}
+          </DialogTitle>
+          <DialogDescription className="sr-only">
+            Fullscreen editor for {ariaLabel || placeholder || 'text input'}
+          </DialogDescription>
+        </DialogHeader>
+        {content}
+      </DialogContent>
+    </Dialog>
+  );
 
   if (!shared) {
     if (singleLine) {
@@ -358,7 +410,7 @@ export function CollaborativeTextarea({
     }
     const renderField = (inDialog: boolean) => (
       <textarea
-        id={inDialog ? undefined : id}
+        id={id}
         aria-label={ariaLabel}
         required={required}
         value={value}
@@ -382,23 +434,14 @@ export function CollaborativeTextarea({
         )}
       />
     );
-    return canExpand ? (
+    return nativeContainer ? (
       <div className="w-full">
-        <div id={resizeId}>{!expanded && renderField(false)}</div>
+        <div id={resizeId} ref={attachNativeInline} />
         {resizeControl}
-        <Dialog open={expanded} onOpenChange={setExpanded}>
-          <DialogContent className="grid h-[92vh] w-[96vw] max-w-none grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0">
-            <DialogHeader className="border-b px-6 py-4 pr-14">
-              <DialogTitle className="truncate text-base">
-                {ariaLabel || placeholder || 'Text editor'}
-              </DialogTitle>
-              <DialogDescription className="sr-only">
-                Fullscreen editor for {ariaLabel || placeholder || 'text input'}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="flex min-h-0 flex-col p-6">{renderField(true)}</div>
-          </DialogContent>
-        </Dialog>
+        {renderExpandedDialog(
+          <div ref={attachNativeOverlay} className="min-h-0 p-6 [&>div]:h-full" />,
+        )}
+        {createPortal(renderField(expanded), nativeContainer)}
       </div>
     ) : (
       renderField(false)
@@ -419,31 +462,20 @@ export function CollaborativeTextarea({
         style={{ height }}
       />
       {resizeControl}
-      {canExpand && (
-        <Dialog open={expanded} onOpenChange={setExpanded}>
-          <DialogContent className="grid h-[92vh] w-[96vw] max-w-none grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0">
-            <DialogHeader className="border-b px-6 py-4 pr-14">
-              <DialogTitle className="truncate text-base">
-                {ariaLabel || placeholder || 'Text editor'}
-              </DialogTitle>
-              <DialogDescription className="sr-only">
-                Fullscreen editor for {ariaLabel || placeholder || 'text input'}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="flex min-h-0 flex-col p-6">
-              <div
-                ref={attachModalHost}
-                data-collaborative-editor-fullscreen
-                className={cn(
-                  'min-h-0 flex-1 w-full overflow-hidden focus-within:border-ring focus-within:outline-none focus-within:ring-1 focus-within:ring-ring',
-                  disabled && 'cursor-not-allowed opacity-50',
-                  className,
-                )}
-              />
-            </div>
-          </DialogContent>
-        </Dialog>
-      )}
+      {canExpand &&
+        renderExpandedDialog(
+          <div className="flex min-h-0 flex-col p-6">
+            <div
+              ref={attachModalHost}
+              data-collaborative-editor-fullscreen
+              className={cn(
+                'min-h-0 flex-1 w-full overflow-hidden focus-within:border-ring focus-within:outline-none focus-within:ring-1 focus-within:ring-ring',
+                disabled && 'cursor-not-allowed opacity-50',
+                className,
+              )}
+            />
+          </div>,
+        )}
       {contributionTools && remotePositions.length > 0 && (
         <div className="mt-1 flex h-7 min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">

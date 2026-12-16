@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import * as Y from 'yjs';
 import { applyAwarenessUpdate, Awareness, encodeAwarenessUpdate } from 'y-protocols/awareness';
@@ -38,7 +38,7 @@ const createSharedText = (initial = '', name = 'Test user', color = '#3b82f6') =
 };
 
 describe('CollaborativeTextarea', () => {
-  it('expands the shared feedback in a fullscreen dialog without replacing the editor or its text', () => {
+  it('expands the shared feedback in a fullscreen dialog without replacing the editor or its text', async () => {
     const shared = createSharedText('Review notes');
     const { container, unmount } = render(
       <CollaborativeTextarea
@@ -62,28 +62,47 @@ describe('CollaborativeTextarea', () => {
     expect(dialog.querySelector('[data-collaborative-editor-fullscreen]')).toContainElement(editor);
     expect(shared.text.toString()).toBe('Review notes');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.keyDown(dialog, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(host).toContainElement(editor);
     expect(host).toHaveStyle({ height: '6rem' });
+    await waitFor(() => expect(toggle).toHaveFocus());
     unmount();
     shared.awareness.destroy();
     shared.doc.destroy();
   });
 
-  it('expands the native fallback in a fullscreen dialog and leaves single-line inputs alone', () => {
+  it('preserves the labeled native field and its selection while expanding and closing', async () => {
     const { rerender } = render(
-      <CollaborativeTextarea aria-label="Feedback" rows={4} value="Review notes" expandable />,
+      <>
+        <label htmlFor="feedback">Feedback</label>
+        <CollaborativeTextarea
+          id="feedback"
+          rows={4}
+          value="Review notes"
+          placeholder="Write feedback"
+          expandable
+        />
+      </>,
     );
-    const field = screen.getByRole('textbox', { name: 'Feedback' });
+    const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Feedback' });
     expect(field).toHaveAttribute('rows', '4');
-    fireEvent.click(screen.getByRole('button', { name: 'Expand' }));
-    const dialog = screen.getByRole('dialog');
-    expect(dialog).toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Feedback' })).toHaveValue('Review notes');
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    field.setSelectionRange(2, 5);
+
+    const toggle = screen.getByRole('button', { name: 'Expand' });
+    fireEvent.click(toggle);
+    const dialog = screen.getByRole('dialog', { name: 'Write feedback' });
+    expect(within(dialog).getByRole('textbox', { name: 'Feedback' })).toBe(field);
+    expect(field).toHaveValue('Review notes');
+    expect([field.selectionStart, field.selectionEnd]).toEqual([2, 5]);
+    field.setSelectionRange(3, 8);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Feedback' })).toHaveAttribute('rows', '4');
+    expect(screen.getByRole('textbox', { name: 'Feedback' })).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([3, 8]);
+    expect(field).toHaveAttribute('rows', '4');
+    await waitFor(() => expect(toggle).toHaveFocus());
 
     rerender(<CollaborativeTextarea aria-label="Feedback" singleLine expandable />);
     expect(screen.queryByRole('button', { name: 'Expand' })).not.toBeInTheDocument();
