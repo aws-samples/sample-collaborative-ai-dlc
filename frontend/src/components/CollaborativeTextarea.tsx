@@ -15,6 +15,14 @@ import type { Awareness } from 'y-protocols/awareness';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Maximize2 } from 'lucide-react';
 
 interface Props {
   id?: string;
@@ -144,6 +152,7 @@ export function CollaborativeTextarea({
   const { readOnly } = useSpacePermissions();
   const disabled = disabledProp || readOnly;
   const hostRef = useRef<HTMLDivElement>(null);
+  const modalHostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onFocusRef = useRef(onFocus);
   const onBlurRef = useRef(onBlur);
@@ -276,21 +285,39 @@ export function CollaborativeTextarea({
   }, [disabled, editable]);
 
   const canExpand = expandable && !singleLine;
-  const editorRows = canExpand && expanded ? Math.max(10, rows + 6) : rows;
-  const height = singleLine ? '2.25rem' : `${Math.max(editorRows, 1) * 1.25 + 1}rem`;
+  const height = singleLine ? '2.25rem' : `${Math.max(rows, 1) * 1.25 + 1}rem`;
   const resizeControl = canExpand ? (
     <Button
       type="button"
       size="xs"
       variant="ghost"
-      className="mt-1"
+      className="mt-1 gap-1"
       aria-controls={resizeId}
       aria-expanded={expanded}
-      onClick={() => setExpanded((current) => !current)}
+      onClick={() => setExpanded(true)}
+      title="Open fullscreen editor"
     >
-      {expanded ? 'Collapse text field' : 'Expand text field'}
+      <Maximize2 className="h-3 w-3" />
+      Expand
     </Button>
   ) : null;
+
+  const attachModalHost = useCallback((node: HTMLDivElement | null) => {
+    modalHostRef.current = node;
+    const view = viewRef.current;
+    if (node && view && view.dom.parentElement !== node) {
+      node.appendChild(view.dom);
+      view.focus();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (expanded) return;
+    const view = viewRef.current;
+    const target = hostRef.current;
+    if (!view || !target || view.dom.parentElement === target) return;
+    target.appendChild(view.dom);
+  }, [expanded]);
   const shared = !!yText && !!awareness;
   const contributionTools = !singleLine && rows >= 4;
   const nearbyUsers = focused
@@ -329,9 +356,9 @@ export function CollaborativeTextarea({
         />
       );
     }
-    const field = (
+    const renderField = (inDialog: boolean) => (
       <textarea
-        id={id}
+        id={inDialog ? undefined : id}
         aria-label={ariaLabel}
         required={required}
         value={value}
@@ -347,17 +374,34 @@ export function CollaborativeTextarea({
         onBlur={onBlur}
         disabled={disabled}
         placeholder={placeholder}
-        rows={editorRows}
-        className={cn('w-full focus:placeholder:text-transparent', className)}
+        rows={inDialog ? undefined : rows}
+        className={cn(
+          'w-full focus:placeholder:text-transparent',
+          className,
+          inDialog && 'min-h-0 flex-1 resize-none h-full',
+        )}
       />
     );
     return canExpand ? (
       <div className="w-full">
-        <div id={resizeId}>{field}</div>
+        <div id={resizeId}>{!expanded && renderField(false)}</div>
         {resizeControl}
+        <Dialog open={expanded} onOpenChange={setExpanded}>
+          <DialogContent className="grid h-[92vh] w-[96vw] max-w-none grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0">
+            <DialogHeader className="border-b px-6 py-4 pr-14">
+              <DialogTitle className="truncate text-base">
+                {ariaLabel || placeholder || 'Text editor'}
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                Fullscreen editor for {ariaLabel || placeholder || 'text input'}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex min-h-0 flex-col p-6">{renderField(true)}</div>
+          </DialogContent>
+        </Dialog>
       </div>
     ) : (
-      field
+      renderField(false)
     );
   }
 
@@ -375,6 +419,31 @@ export function CollaborativeTextarea({
         style={{ height }}
       />
       {resizeControl}
+      {canExpand && (
+        <Dialog open={expanded} onOpenChange={setExpanded}>
+          <DialogContent className="grid h-[92vh] w-[96vw] max-w-none grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0">
+            <DialogHeader className="border-b px-6 py-4 pr-14">
+              <DialogTitle className="truncate text-base">
+                {ariaLabel || placeholder || 'Text editor'}
+              </DialogTitle>
+              <DialogDescription className="sr-only">
+                Fullscreen editor for {ariaLabel || placeholder || 'text input'}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="flex min-h-0 flex-col p-6">
+              <div
+                ref={attachModalHost}
+                data-collaborative-editor-fullscreen
+                className={cn(
+                  'min-h-0 flex-1 w-full overflow-hidden focus-within:border-ring focus-within:outline-none focus-within:ring-1 focus-within:ring-ring',
+                  disabled && 'cursor-not-allowed opacity-50',
+                  className,
+                )}
+              />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
       {contributionTools && remotePositions.length > 0 && (
         <div className="mt-1 flex h-7 min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
