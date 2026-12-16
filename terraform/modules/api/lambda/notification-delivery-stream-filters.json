@@ -1,0 +1,19 @@
+[
+  { "eventName": ["INSERT"] },
+  {
+    "eventName": ["MODIFY"],
+    "dynamodb": {
+      "NewImage": {
+        "readAt": { "N": [{ "exists": false }] },
+        "displayReplacedAt": { "N": [{ "exists": false }] },
+        "delivery": {
+          "M": {
+            "in-app": { "M": { "status": { "S": [{ "exists": false }] } } },
+            "web-push": { "M": { "status": { "S": [{ "exists": false }] } } },
+            "slack": { "M": { "status": { "S": [{ "exists": false }] } } }
+          }
+        }
+      }
+    }
+  }
+]
