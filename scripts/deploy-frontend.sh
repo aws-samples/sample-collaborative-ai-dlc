@@ -82,15 +82,16 @@ sha256() {
 }
 
 # Everything the build reads: the committed frontend tree and root package.json
-# (vite.config.ts takes the app version from it), the Node version, the
+# (vite.config.ts takes the app version from it), this script (its npm ci
+# and build commands), the Node version, the
 # generated .env files, the branding assets (symlinks followed, as the build
 # reads them) and the VITE_* and NODE_ENV environment.
 # Prints nothing outside a Git checkout or with local changes, so the
 # deployment builds.
 frontend_build_key() {
     local file sources
-    sources="$(git rev-parse HEAD:./ HEAD:../package.json 2>/dev/null)" || return 0
-    [[ -z "$(git status --porcelain --untracked-files=all -- . ../package.json 2>/dev/null)" ]] || return 0
+    sources="$(git rev-parse HEAD:./ HEAD:../package.json HEAD:../scripts/deploy-frontend.sh 2>/dev/null)" || return 0
+    [[ -z "$(git status --porcelain --untracked-files=all -- . ../package.json ../scripts/deploy-frontend.sh 2>/dev/null)" ]] || return 0
     {
         printf '%s\n' "$sources"
         node -e 'const env = process.env;
