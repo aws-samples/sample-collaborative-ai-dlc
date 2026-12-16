@@ -1735,6 +1735,10 @@ read per notification that has a channel) and sends that:
   a record of the stream of its own.
 - A record whose display content was replaced is sent as it is stored, without
   the text of the redacted message.
+- A record that has a read time is not sent: the person opened the
+  notification meanwhile.
+- A channel that the record shows as `sent` is left out: the notification
+  reached it before (see Failures).
 
 A change that is made after that read does not reach a notification that is
 already sent: a toast that is on the screen when its message is redacted stays
@@ -1778,7 +1782,8 @@ notification service uses as well):
 
 Delivery in the application is best effort. A person who has no application
 open gets nothing on this channel: the notification is in the inbox. The
-function records no delivery outcome for it and never changes the read state.
+function records that it was sent (see Failures), also when the person had no
+application open, and never changes the read state.
 
 **Browser push channel.** The notification is sent as one Web Push message to
 each device of the recipient (`lambda/notification-delivery/web-push.js`; see
@@ -1826,13 +1831,13 @@ asked to be tried later.
 
 A device that was not reached is logged and left: the notification is in the
 inbox. What a push service says never hands the notification back to the
-stream. The stream would deliver it again on every channel and to the devices
-that have the message, and a browser shows a notification again that the person
+stream. The stream would deliver it again to the devices that have the
+message, and a browser shows a notification again that the person
 dismissed or opened: it replaces a notification of the same ID and time only
 while that one is on the screen. For the same reason nothing fails once a
 message was sent: a device that could not be removed stays and is removed with
 a later notification. With both tries a notification takes 12 seconds at most.
-As for the in-app channel, no delivery outcome is recorded.
+As for the in-app channel, the function records that it was sent.
 
 The function works with the key pair it read last for five minutes. When the
 halves do not belong together or a device holds another public key, a pair was
@@ -1880,11 +1885,24 @@ same time, by `occurrenceId`.
 failed. A record fails when the settings, the notification, the connections,
 the devices or the key pair cannot be read. A connection that does not take
 the message fails nothing, and neither does what a push service answers. The
-stream is read again from the first record that failed, and the record is
-delivered again on all of its channels. The application shows a notification
-once, however often it arrives. A browser shows a push notification again that
-was dismissed or opened meanwhile. That is left to one case: the connections
-of the in-app channel cannot be read for a record whose push message was sent.
+stream is read again from the first record that failed: that record, and every
+record after it in the batch, which the function may have delivered already. A
+function error (a timeout) splits the batch in two and hands each half over
+again. So once the
+notification was sent in the application or as browser push, the function
+records it on the notification (`recordNotificationDelivery` with the status
+`sent` and the occurrence it sent), and a record that comes back is sent only
+on the channels without that entry; Slack claims its channel before it posts
+(see Slack channel). Each entry is one write, and the store has one more
+`MODIFY` on its stream, which the function leaves out. A write the store
+refuses because the record changed (a newer occurrence replaced it, or it
+expired) is left alone. When the write fails, the notification still counts as
+delivered and
+`NotificationDeliveryNotRecorded` is logged with the channel: failing the record
+would send it again on every channel. A channel can still get a notification
+twice when its entry is missing and the record comes back: the entry could not
+be written, or the function stopped (a timeout) between the send and the write.
+The application shows a notification once, however often it arrives.
 A record that keeps failing would hold back every record after it, and a toast
 or a push notification is of use for a short time only: a record is tried
 again 3 times at most, for 5 minutes at most, and is then left out. Each
@@ -2145,7 +2163,8 @@ table (`dynamodb:DescribeStream`, `dynamodb:GetRecords`,
 `dynamodb:GetShardIterator` and `dynamodb:ListStreams` on the streams of the
 table) and the record of a notification it is about to send (`dynamodb:GetItem`
 on the table). It also has `dynamodb:UpdateItem` to reserve and finish Slack
-attempts. It cannot delete records or reach the indexes. It may `dynamodb:GetItem` on the notification settings table,
+attempts and to record the in-app and browser push channels a notification was
+sent on. It cannot delete records or reach the indexes. It may `dynamodb:GetItem` on the notification settings table,
 `dynamodb:Query` and `dynamodb:DeleteItem` on the items of people in that
 table (for the devices of browser push), `ssm:GetParameter` on the parameter of
 the private key of browser push, `dynamodb:Query` on the index `DocumentIdIndex`
