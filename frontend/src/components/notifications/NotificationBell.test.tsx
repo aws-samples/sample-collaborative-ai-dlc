@@ -146,6 +146,35 @@ describe('NotificationBell panel', () => {
     expect(await screen.findByRole('dialog', { name: 'Notifications' })).toBeInTheDocument();
   });
 
+  it('puts focus on the heading of the panel on every opening, so a second Enter marks nothing', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(3);
+    renderBell();
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    await user.tab();
+
+    await user.keyboard('{Enter}');
+    let panel = await screen.findByRole('dialog', { name: 'Notifications' });
+    await within(panel).findByRole('button', { name: 'Mark all as read' });
+    expect(within(panel).getByRole('heading', { name: 'Notifications' })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(bell()).toHaveFocus();
+
+    // The list is cached now: "Mark all as read" is there as the panel opens.
+    await user.keyboard('{Enter}');
+    panel = await screen.findByRole('dialog', { name: 'Notifications' });
+    expect(within(panel).getByRole('button', { name: 'Mark all as read' })).toBeInTheDocument();
+    expect(within(panel).getByRole('heading', { name: 'Notifications' })).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+
+    expect(api.post).not.toHaveBeenCalled();
+    expect(badge()).toHaveTextContent('3');
+    expect(screen.getByRole('dialog', { name: 'Notifications' })).toBeInTheDocument();
+  });
+
   it('"Mark as read" keeps the panel open and lowers the badge', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(2);
