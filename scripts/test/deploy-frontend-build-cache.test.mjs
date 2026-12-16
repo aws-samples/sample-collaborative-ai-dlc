@@ -144,7 +144,7 @@ fi
       path,
     );
   };
-  return { cache, commit, deploy };
+  return { cache, commit, deploy, source };
 };
 
 test('an unchanged frontend reuses the previous build from a new checkout', (t) => {
@@ -291,6 +291,19 @@ test('a cached build that cannot be read builds again', { skip: process.getuid?.
   } finally {
     chmodSync(dist, 0o755);
   }
+});
+
+test('a change to the build commands invalidates the reused build', (t) => {
+  // A branch install deploys commits that keep the version: only the
+  // script that runs npm ci and the build changes.
+  const { commit, deploy, source } = fixture(t);
+  deploy();
+  const script = join(source, 'scripts/deploy-frontend.sh');
+  commit('scripts/deploy-frontend.sh', `${readFileSync(script, 'utf8')}\n# another build flag\n`);
+  const changed = deploy();
+  assert.equal(changed.built, true);
+  assert.match(changed.stdout, /\(the frontend sources or settings changed\)/);
+  assert.equal(deploy().built, false);
 });
 
 test('a checkout with local changes builds without reading or replacing the cache', (t) => {
