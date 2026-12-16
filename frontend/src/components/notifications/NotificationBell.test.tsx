@@ -394,6 +394,43 @@ describe('NotificationBell keyboard', () => {
     expect(screen.getByRole('dialog', { name: 'Notifications' })).toBeInTheDocument();
   });
 
+  it('Enter on "Mark all as read" moves the focus to the heading of the panel', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(3);
+    renderBell();
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    const panel = await openWithKeyboard(user);
+    await user.tab();
+    expect(within(panel).getByRole('button', { name: 'Mark all as read' })).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+
+    const heading = within(panel).getByRole('heading', { name: 'Notifications' });
+    expect(heading).toHaveFocus();
+    await waitFor(() => expect(badge()).not.toBeInTheDocument());
+    expect(within(panel).queryByRole('button', { name: 'Mark all as read' })).toBeNull();
+    expect(heading).toHaveFocus();
+  });
+
+  it('"Mark all as read" that fails in the panel gives the focus back to it', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(3);
+    backend.failing.add('markAll');
+    renderBell();
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    const panel = await openWithKeyboard(user);
+    await user.tab();
+    const markAll = within(panel).getByRole('button', { name: 'Mark all as read' });
+
+    await user.keyboard('{Enter}');
+
+    expect(await within(panel).findByRole('alert')).toHaveTextContent(
+      "Couldn't mark all as read. Try again.",
+    );
+    await waitFor(() => expect(markAll).toHaveFocus());
+    expect(badge()).toHaveTextContent('3');
+  });
+
   it('"Try again" is reached with Tab and repeats the request of the first page with Enter', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(3);
