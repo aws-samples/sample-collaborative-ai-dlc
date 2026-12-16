@@ -100,7 +100,7 @@ function Field({
         {label}
       </Label>
       {children}
-      {help && <p className="text-[10px] text-muted-foreground">{help}</p>}
+      {help && <p className="text-[11px] text-muted-foreground">{help}</p>}
     </div>
   );
 }
@@ -240,7 +240,7 @@ function FeedForm({
         </Field>
       </div>
 
-      <p className="text-[10px] text-muted-foreground">
+      <p className="text-[11px] text-muted-foreground">
         Templates use {'{major}'}, {'{minor}'}, {'{patch}'}, {'{build}'}, {'{tag}'},{' '}
         {'{tagEncoded}'}, {'{version}'} and {'{arch}'}; the checksum URL also has {'{url}'} and{' '}
         {'{fileName}'}.
@@ -434,7 +434,7 @@ export function ToolReleaseFeedPanel({
             <Radar className="h-3.5 w-3.5 text-muted-foreground" />
             <h4 className="text-xs font-semibold">Release feed</h4>
             {feed && (
-              <Badge variant={feed.enabled ? 'secondary' : 'outline'} className="text-[10px]">
+              <Badge variant={feed.enabled ? 'secondary' : 'outline'} className="text-[11px]">
                 {feed.enabled ? 'Following' : 'Paused'}
               </Badge>
             )}
