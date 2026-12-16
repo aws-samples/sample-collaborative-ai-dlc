@@ -785,6 +785,20 @@ run "lost_notifications_raise_alarms" {
       lambda_cloudwatch_log_group_name = "/aws/lambda/notification-delivery"
     }
   }
+  override_module {
+    target = module.intents_lambda
+    outputs = {
+      lambda_function_name             = "intents"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/intents"
+    }
+  }
+  override_module {
+    target = module.v2_orchestrator_lambda
+    outputs = {
+      lambda_function_name             = "v2-orchestrator"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/v2-orchestrator"
+    }
+  }
   plan_options {
     target = [
       aws_cloudwatch_log_metric_filter.notification_log,
@@ -799,23 +813,34 @@ run "lost_notifications_raise_alarms" {
       for key, filter in aws_cloudwatch_log_metric_filter.notification_log :
       key => { log_group = filter.log_group_name, pattern = filter.pattern }
       } == {
-      delivery-failed         = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationDeliveryFailed\" }" }
-      delivery-not-recorded   = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationDeliveryNotRecorded\" }" }
-      slack-failed            = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationSlackFailed\" }" }
-      slack-connection-failed = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationSlackConnectionFailed\" }" }
+      delivery-failed                     = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationDeliveryFailed\" }" }
+      delivery-not-recorded               = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationDeliveryNotRecorded\" }" }
+      slack-failed                        = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationSlackFailed\" }" }
+      slack-connection-failed             = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationSlackConnectionFailed\" }" }
+      gate-notice-not-published           = { log_group = "/aws/lambda/v2-orchestrator", pattern = "{ $.event = \"GatePendingNoticeNotPublished\" }" }
+      gate-notifications-failed           = { log_group = "/aws/lambda/intents", pattern = "{ $.event = \"GateNotificationsFailed\" && $.rejected IS TRUE }" }
+      gate-notice-rejected                = { log_group = "/aws/lambda/intents", pattern = "{ $.event = \"GateNotificationNoticeRejected\" }" }
+      discussion-publish-failed           = { log_group = "/aws/lambda/discussions", pattern = "{ $.event = \"DiscussionNotificationPublishFailed\" && $.dropped IS TRUE }" }
+      discussion-redaction-publish-failed = { log_group = "/aws/lambda/discussions", pattern = "{ $.event = \"DiscussionNotificationPublishFailed\" && $.dropped IS FALSE }" }
     }
-    error_message = "Each log line of a notification that may be lost or sent twice must be counted in the log group of the function that writes it."
+    error_message = "Each log line of a notification that may be lost or sent twice must be counted in the log group of the function that writes it; a gate request or a discussion request only when it is given up (rejected or dropped), and the requests of a redaction (dropped: false) apart, since they are tried again."
   }
   assert {
     condition = alltrue([
       for key, source in {
-        delivery-failed         = "../lambda/notification-delivery/index.js"
-        delivery-not-recorded   = "../lambda/notification-delivery/index.js"
-        slack-failed            = "../lambda/notification-delivery/slack.js"
-        slack-connection-failed = "../lambda/notification-delivery/slack.js"
-      } : strcontains(file(source), "event: '${local.notification_log_alarms[key].event}'")
+        delivery-failed                     = "../lambda/notification-delivery/index.js"
+        delivery-not-recorded               = "../lambda/notification-delivery/index.js"
+        slack-failed                        = "../lambda/notification-delivery/slack.js"
+        slack-connection-failed             = "../lambda/notification-delivery/slack.js"
+        gate-notice-not-published           = "../lambda/shared/gate-pending-notice.js"
+        gate-notifications-failed           = "../lambda/intents/gate-notifications.js"
+        gate-notice-rejected                = "../lambda/intents/gate-notifications.js"
+        discussion-publish-failed           = "../lambda/discussions/notifications.js"
+        discussion-redaction-publish-failed = "../lambda/discussions/notifications.js"
+      } : strcontains(file(source), "event: '${local.notification_log_alarms[key].event}'") &&
+      (!can(local.notification_log_alarms[key].when) || strcontains(file(source), "${try(local.notification_log_alarms[key].when.field, "")},"))
     ])
-    error_message = "A counted log line must still be written by its function: renaming the event in the code silences its alarm."
+    error_message = "A counted log line, and the field that says it is given up, must still be written by its function: renaming either in the code silences its alarm."
   }
   assert {
     condition = alltrue([
@@ -832,8 +857,14 @@ run "lost_notifications_raise_alarms" {
     condition = {
       for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
       key => "${alarm.datapoints_to_alarm} of ${alarm.evaluation_periods}" if alarm.evaluation_periods != 1 || alarm.datapoints_to_alarm != 1
-    } == { delivery-failed = "2 of 3" }
-    error_message = "A failed delivery is tried again, so only failures in 2 of 3 periods raise delivery-failed; every other log line raises its alarm at once."
+    } == { delivery-failed = "2 of 3", discussion-redaction-publish-failed = "2 of 3" }
+    error_message = "A failed delivery and the requests of a redaction are tried again, so only failures in 2 of 3 periods raise their alarms; every other log line raises its alarm at once."
+  }
+  assert {
+    condition = length(distinct([
+      for filter in aws_cloudwatch_log_metric_filter.notification_log : "${filter.log_group_name} ${filter.name}"
+    ])) == length(aws_cloudwatch_log_metric_filter.notification_log)
+    error_message = "Two filters of the same log group must not share a name: the second would replace the first, and its alarm would stay quiet."
   }
   assert {
     condition = (
