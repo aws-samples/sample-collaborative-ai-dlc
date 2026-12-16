@@ -301,8 +301,8 @@ describe('NotificationBell keyboard', () => {
     return panel;
   };
 
-  // Presses Tab until `target` has focus. The time of an entry is a tab stop
-  // as well, so 20 unread entries are 60 stops.
+  // Presses Tab until `target` has focus. An entry is two stops (its link and
+  // its "Mark as read"), so 20 unread entries are 40 stops.
   const tabTo = async (user: User, target: () => HTMLElement, limit = 80) => {
     for (let press = 0; press < limit && document.activeElement !== target(); press++) {
       await user.tab();
