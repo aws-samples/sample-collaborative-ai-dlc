@@ -316,6 +316,27 @@ export const privateAddress = (address) => {
 
 // Fetches a public HTTPS resource, checking every redirect target resolves to
 // a public address, and reads at most 4 MiB of it.
+// Reads a response body as text, counting bytes as they arrive, and cancels
+// the stream as soon as it passes the limit, so a body without
+// Content-Length is never buffered whole.
+const readBounded = async (response, where) => {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_FEED_BYTES) {
+      await reader.cancel();
+      throw new Error(`${where} is larger than 4 MiB`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
+
 export const createPublicFetch = ({ fetchImpl = fetch, lookup = dns.lookup } = {}) => {
   const assertPublic = async (url) => {
     if (url.protocol !== 'https:' || url.username || url.password) {
@@ -344,13 +365,10 @@ export const createPublicFetch = ({ fetchImpl = fetch, lookup = dns.lookup } = {
       if (!response.ok)
         throw new Error(`${url.host}${url.pathname} answered HTTP ${response.status}`);
       if (Number(response.headers.get('content-length') || 0) > MAX_FEED_BYTES) {
+        await response.body?.cancel();
         throw new Error(`${url.host}${url.pathname} is larger than 4 MiB`);
       }
-      const body = await response.text();
-      if (Buffer.byteLength(body) > MAX_FEED_BYTES) {
-        throw new Error(`${url.host}${url.pathname} is larger than 4 MiB`);
-      }
-      return body;
+      return readBounded(response, `${url.host}${url.pathname}`);
     }
     throw new Error('too many redirects');
   };

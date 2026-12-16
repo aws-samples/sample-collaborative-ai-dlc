@@ -227,6 +227,38 @@ describe('release feeds', () => {
     expect(privateAddress(address)).toBe(blocked);
   });
 
+  it('stops reading a body without Content-Length once it passes 4 MiB', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulled = 0;
+    let cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        pulled += 1;
+        controller.enqueue(chunk);
+        if (pulled === 16) controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetchText = createPublicFetch({
+      fetchImpl: vi.fn().mockResolvedValue(new Response(body, { status: 200 })),
+      lookup: vi.fn(async () => [{ address: '93.184.216.34' }]),
+    });
+
+    await expect(fetchText('https://example.com/feed')).rejects.toThrow(/larger than 4 MiB/);
+    expect(pulled).toBeLessThanOrEqual(6);
+    expect(cancelled).toBe(true);
+  });
+
+  it('reads a body without Content-Length up to the limit', async () => {
+    const fetchText = createPublicFetch({
+      fetchImpl: vi.fn().mockResolvedValue(new Response('v1.2.3\nv1.2.4', { status: 200 })),
+      lookup: vi.fn(async () => [{ address: '93.184.216.34' }]),
+    });
+    await expect(fetchText('https://example.com/feed')).resolves.toBe('v1.2.3\nv1.2.4');
+  });
+
   it('only fetches public addresses, including after a redirect', async () => {
     const lookup = vi.fn(async (host) => [
       { address: host === 'internal.example' ? '10.0.0.5' : '93.184.216.34' },
@@ -501,6 +533,39 @@ describe('following tool releases', () => {
       fetchText: fetchFor(),
     });
     expect(movedStore.setRecommendedVersion).not.toHaveBeenCalled();
+  });
+
+  it("keeps an administrator's recommendation made while the check runs", async () => {
+    const release = {
+      toolId: 'java',
+      versionId: 'tv-21-0-9',
+      status: 'PUBLISHED',
+      releaseOf: base.versionId,
+      definition: { ...java.version, version: '21.0.9' },
+    };
+    const tool = {
+      toolId: 'java',
+      recommendedVersionId: base.versionId,
+      releaseFeed: temurinFeed({ autoRecommend: true }),
+    };
+    const store = storeFor({ tool, versions: [release, base] });
+    // The administrator recommends another version after the check read the
+    // family, so the store refuses the conditional write.
+    store.setRecommendedVersion.mockRejectedValue(
+      Object.assign(new Error('Transaction cancelled'), { name: 'TransactionCanceledException' }),
+    );
+    const environmentStore = { markToolUpdatesAvailable: vi.fn() };
+
+    await followToolReleases({ store, environmentStore, tool, fetchText: fetchFor() });
+
+    expect(store.setRecommendedVersion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        versionId: release.versionId,
+        architecture: 'arm64',
+        expectedRecommendedVersionId: base.versionId,
+      }),
+    );
+    expect(environmentStore.markToolUpdatesAvailable).not.toHaveBeenCalled();
   });
 
   it('leaves a ready release for an administrator when the feed does not publish', async () => {
