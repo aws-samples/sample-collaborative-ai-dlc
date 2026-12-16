@@ -197,10 +197,16 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
                       >
                         {type.label}
                       </label>
-                      <p className="text-xs text-muted-foreground">{type.description}</p>
+                      <p
+                        id={`space-notification-${type.id}-description`}
+                        className="text-xs text-muted-foreground"
+                      >
+                        {type.description}
+                      </p>
                     </div>
                     <Switch
                       id={`space-notification-${type.id}`}
+                      aria-describedby={`space-notification-${type.id}-description`}
                       checked={choice.enabled}
                       disabled={preferencesDisabled}
                       onCheckedChange={(enabled) => choose(type, { enabled })}
