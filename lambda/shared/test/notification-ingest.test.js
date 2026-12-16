@@ -576,6 +576,12 @@ describe('a message that cannot be ingested', () => {
       'unknown_type',
     ],
     [
+      'a request that names no space',
+      { version: 1, eventType: 'test.once', sourceEventId: 'e', recipients: ['sub-a'] },
+      'projectId',
+      'required',
+    ],
+    [
       'an action that is not known',
       {
         version: 1,

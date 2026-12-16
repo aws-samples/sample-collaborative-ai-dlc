@@ -15,7 +15,10 @@
 //   sourceEventId  the event the notification is about
 //   recipients     the user IDs of the people to notify. Who that is, is the
 //                  decision of the producer.
-//   projectId, intentId, target, display
+//   projectId      the space of the notification. Required, but in a display
+//                  replacement: a person gets a record only while they are a
+//                  member of that space.
+//   intentId, target, display
 //                  optional, as the notification store defines them
 //   occurredAt, occurrenceId
 //                  for a type that is stored as `latest`, and only for it: the
@@ -68,6 +71,17 @@ export const recordRequestOf = (content, userId) => ({
   ...content,
   recipientKey: personalRecipientKey(userId),
 });
+
+// The writer gives a person a record only while they are a member of the
+// space of the request (lambda/shared/notification-ingest.js), so a request
+// that creates personal records names its space. Throws the validation error
+// of the store for one that does not.
+export const requireSpaceOf = ({ projectId }) => {
+  if (projectId === undefined || projectId === null || projectId === '') {
+    throw notificationValidationError('projectId', 'required');
+  }
+  if (typeof projectId !== 'string') throw notificationValidationError('projectId', 'invalid_type');
+};
 
 const checkRecordRequest = (request, storage) =>
   storage === NOTIFICATION_STORAGE.LATEST
@@ -129,6 +143,7 @@ export const buildNotificationMessages = (request, { types }) => {
       recipients === undefined || recipients === null ? 'required' : 'invalid_type',
     );
   }
+  if (!replacement) requireSpaceOf(content);
   const userIds = [...new Set(recipients)];
   for (const [field, value] of Object.entries(content)) {
     if (value === undefined || value === null) delete content[field];
