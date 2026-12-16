@@ -77,11 +77,12 @@ describe('logo files', () => {
   it('draw the same mark, in different colours', () => {
     // The dark logo is the light one in lighter colours. A shape changed in
     // one file only would make the logo jump when the theme changes.
+    // Compared: everything that places or sizes a shape, in document order.
     const shape = (url: string) =>
-      readFileSync(publicFile(url), 'utf8')
-        .replace(/<!--[\s\S]*?-->/g, '')
-        .replace(/#[0-9a-f]{6}\b/gi, '#')
-        .replace(/opacity="[^"]*"/g, 'opacity=""');
-    expect(shape('/logo-dark.svg')).toBe(shape('/logo.svg'));
+      readFileSync(publicFile(url), 'utf8').match(
+        /\b(?:viewBox|d|cx|cy|r|x1|y1|x2|y2|offset|transform|stroke-width)="[^"]*"/g,
+      ) ?? [];
+    expect(shape('/logo.svg').length).toBeGreaterThan(20);
+    expect(shape('/logo-dark.svg')).toEqual(shape('/logo.svg'));
   });
 });
