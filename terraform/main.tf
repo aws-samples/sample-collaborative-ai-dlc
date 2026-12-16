@@ -138,12 +138,11 @@ locals {
 
   # Tables the agents Lambda role may read and write (module.lambda puts them
   # in the role policy); a local so tests/agents-table-access.tftest.hcl can
-  # check the list. The notifications table is not here: no code has read or
-  # written it since the first release. The table itself stays, with its data.
+  # check the list. Only the tables the Lambda reads: QUESTIONS_TABLE and
+  # AGENT_OUTPUTS_TABLE in modules/api/agents.tf. Dropping a table from this
+  # list changes only this role: the table and its data stay.
   agents_lambda_table_arns = [
-    module.dynamodb.sessions_table_arn,
     module.dynamodb.agent_questions_table_arn,
-    module.dynamodb.yjs_documents_table_arn,
     module.dynamodb.agent_outputs_table_arn
   ]
 
