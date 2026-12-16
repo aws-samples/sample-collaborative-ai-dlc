@@ -1,8 +1,7 @@
 # Plans the root module with mock providers: no AWS calls. Covers the tables
 # that the agents Lambda role may read and write: local.agents_lambda_table_arns
-# in main.tf, which module.lambda puts in the policy of the role. The
-# notifications table is still created, so any data in it is kept, but no code
-# has read or written it since the first release.
+# in main.tf, which module.lambda puts in the policy of the role. The test checks
+# the list; a root test cannot read the policy attribute inside module.lambda.
 mock_provider "external" {
   mock_data "external" {
     defaults = { result = { filename = "builds/mock.zip", content_sha256 = "mock" } }
@@ -59,16 +58,14 @@ override_resource {
   values          = { arn = "arn:aws:dynamodb:us-east-1:123456789012:table/test-agent-outputs-dev" }
 }
 
-run "agents_role_cannot_reach_the_notifications_table" {
+run "agents_role_reaches_only_the_tables_it_reads" {
   command = plan
 
   assert {
-    condition     = contains(local.agents_lambda_table_arns, module.dynamodb.agent_questions_table_arn)
-    error_message = "The agents Lambda role must keep its access to the agent questions table, which serves the v1 history."
-  }
-
-  assert {
-    condition     = !contains(local.agents_lambda_table_arns, module.dynamodb.notifications_table_arn)
-    error_message = "The agents Lambda role must not reach the unused notifications table: no code reads or writes it."
+    condition = local.agents_lambda_table_arns == [
+      module.dynamodb.agent_questions_table_arn,
+      module.dynamodb.agent_outputs_table_arn,
+    ]
+    error_message = "The agents Lambda role must reach only the agent questions and agent outputs tables, the two it reads (QUESTIONS_TABLE and AGENT_OUTPUTS_TABLE)."
   }
 }
