@@ -99,6 +99,34 @@ export function NotificationList({
 
   const showMarkAll = entries.length > 0 && unreadCount > 0;
 
+  // "Load older notifications" is disabled while the page loads, then goes away
+  // after the last one or gives way to "Try again" when the page fails. So the
+  // focus moves to the first entry the page added, or to "Try again", unless
+  // the person has moved it meanwhile.
+  const [focusEntryId, setFocusEntryId] = useState<string>();
+  const [focusRetry, setFocusRetry] = useState(false);
+  const retryRef = useRef<HTMLButtonElement>(null);
+  const loadOlder = async (control: HTMLElement) => {
+    const shown = new Set(entries.map((entry) => entry.notificationId));
+    const { data, isFetchNextPageError } = await list.fetchNextPage();
+    if (!isFocusStillOn(control)) return;
+    if (isFetchNextPageError) {
+      setFocusRetry(true);
+      return;
+    }
+    const added = data?.pages
+      .at(-1)
+      ?.notifications.find((entry) => !shown.has(entry.notificationId));
+    if (added) setFocusEntryId(added.notificationId);
+  };
+  // "Try again" can take the focus once it is shown and no longer disabled.
+  useEffect(() => {
+    const retry = retryRef.current;
+    if (!focusRetry || !retry || retry.disabled) return;
+    retry.focus();
+    setFocusRetry(false);
+  }, [focusRetry, list.isFetchNextPageError, list.isFetchingNextPage]);
+
   return (
     <div data-testid="notification-list" className={cn('flex min-h-0 flex-col', className)}>
       <p aria-live="polite" className="sr-only">
@@ -176,6 +204,8 @@ export function NotificationList({
                 entry={entry}
                 spaceName={entry.projectId ? spaceNames.get(entry.projectId) : undefined}
                 onNavigate={onNavigate}
+                focusRequested={entry.notificationId === focusEntryId}
+                onFocused={() => setFocusEntryId(undefined)}
                 onMarkedRead={() => announce(`Marked as read: ${entry.text}`)}
               />
             ))}
@@ -190,9 +220,10 @@ export function NotificationList({
                   Couldn't load older notifications.
                 </p>
                 <Button
+                  ref={retryRef}
                   variant="outline"
                   size="xs"
-                  onClick={() => void list.fetchNextPage()}
+                  onClick={(event) => void loadOlder(event.currentTarget)}
                   loading={list.isFetchingNextPage}
                   data-testid="notifications-load-older-retry"
                 >
@@ -203,7 +234,7 @@ export function NotificationList({
               <Button
                 variant="ghost"
                 size="xs"
-                onClick={() => void list.fetchNextPage()}
+                onClick={(event) => void loadOlder(event.currentTarget)}
                 loading={list.isFetchingNextPage}
                 data-testid="notifications-load-older"
               >
@@ -217,15 +248,28 @@ export function NotificationList({
   );
 }
 
+// Whether the focus is still where pressing `control` left it: on the control,
+// or on the page once the control was disabled or went away.
+function isFocusStillOn(control: HTMLElement) {
+  const active = document.activeElement;
+  return active === control || active === null || active === document.body;
+}
+
 function NotificationRow({
   entry,
   spaceName,
   onNavigate,
+  focusRequested = false,
+  onFocused,
   onMarkedRead,
 }: {
   entry: NotificationEntry;
   spaceName?: string;
   onNavigate?: () => void;
+  /** Moves the focus to the entry, e.g. the first one a page added. */
+  focusRequested?: boolean;
+  /** Called once the focus has moved, so a later mount does not move it again. */
+  onFocused?: () => void;
   onMarkedRead?: () => void;
 }) {
   const unread = entry.readAt == null;
@@ -238,6 +282,11 @@ function NotificationRow({
   const setFocusTarget = (node: HTMLElement | null) => {
     focusTarget.current = node;
   };
+  useEffect(() => {
+    if (!focusRequested) return;
+    focusTarget.current?.focus();
+    onFocused?.();
+  }, [focusRequested, onFocused]);
   // "Mark as read" is about the reply the row shows. A newer reply that
   // replaced it since the list was read stays unread, and the refresh that
   // follows shows it.

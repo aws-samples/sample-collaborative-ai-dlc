@@ -58,6 +58,16 @@ function holdMarkRead() {
   return { release: () => release() };
 }
 
+// Holds every list request of the backend, older pages included, until
+// `release` is called.
+function holdListRequests() {
+  let release = () => {};
+  backend.listGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { release: () => release() };
+}
+
 beforeEach(() => {
   projectsCache.projects = [];
   backend = notificationBackend(api);
@@ -226,6 +236,69 @@ describe('NotificationList paging', () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it('moves the focus to the first older entry once the last page is loaded and the control goes away', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(25, { readAt: NOTIFICATION_READ_AT });
+    renderList();
+    expect(await rows()).toHaveLength(20);
+
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: 'Author 21 mentioned you' })).toHaveFocus(),
+    );
+    expect(screen.getAllByTestId('notification-entry')).toHaveLength(25);
+    expect(
+      screen.queryByRole('button', { name: 'Load older notifications' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('leaves the focus on the entry the person moved to while older entries load', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(25, { readAt: NOTIFICATION_READ_AT });
+    renderList();
+    expect(await rows()).toHaveLength(20);
+    const answer = holdListRequests();
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+    await user.tab({ shift: true });
+    const moved = screen.getByRole('link', { name: 'Author 20 mentioned you' });
+    expect(moved).toHaveFocus();
+
+    answer.release();
+
+    await waitFor(() => expect(screen.getAllByTestId('notification-entry')).toHaveLength(25));
+    expect(moved).toHaveFocus();
+  });
+
+  it('moves the focus to an older entry once, not again when a refresh shows that entry anew', async () => {
+    const user = userEvent.setup();
+    backend.entries = [
+      sampleNotification(1),
+      sampleNotification(2),
+      ...sampleNotifications(25, { readAt: NOTIFICATION_READ_AT }).slice(2),
+    ];
+    renderList();
+    expect(await rows()).toHaveLength(20);
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: 'Author 21 mentioned you' })).toHaveFocus(),
+    );
+
+    // The refresh after a "Mark as read" drops the entry, the next one shows it again.
+    const [older] = backend.entries.splice(20, 1);
+    await user.click(screen.getByRole('button', { name: 'Mark as read: Author 1 mentioned you' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('link', { name: 'Author 21 mentioned you' }),
+      ).not.toBeInTheDocument(),
+    );
+    backend.entries.splice(20, 0, older);
+    await user.click(screen.getByRole('button', { name: 'Mark as read: Author 2 mentioned you' }));
+    await screen.findByRole('link', { name: 'Author 21 mentioned you' });
+
+    expect(screen.getByRole('link', { name: 'Author 2 mentioned you' })).toHaveFocus();
+  });
+
   it('keeps the shown entries when older ones fail to load, and repeats that page', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(30);
@@ -245,6 +318,39 @@ describe('NotificationList paging', () => {
 
     await waitFor(() => expect(screen.getAllByTestId('notification-entry')).toHaveLength(30));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('moves the focus to "Try again" when older entries fail to load', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(30);
+    backend.failing.add('older');
+    renderList();
+    expect(await rows()).toHaveLength(20);
+
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus());
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load older notifications.");
+  });
+
+  it('leaves the focus on the entry the person moved to while older entries fail to load', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(30, { readAt: NOTIFICATION_READ_AT });
+    backend.failing.add('older');
+    renderList();
+    expect(await rows()).toHaveLength(20);
+    const answer = holdListRequests();
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+    await user.tab({ shift: true });
+    const moved = screen.getByRole('link', { name: 'Author 20 mentioned you' });
+    expect(moved).toHaveFocus();
+
+    answer.release();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't load older notifications.",
+    );
+    expect(moved).toHaveFocus();
   });
 
   it('shows an entry once when it is in two pages', async () => {

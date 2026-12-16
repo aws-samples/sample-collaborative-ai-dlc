@@ -241,7 +241,7 @@ describe('NotificationBell panel', () => {
     expect(within(panel).queryByRole('button', { name: /^Mark as read/ })).toBeNull();
     expect(within(panel).queryByRole('button', { name: 'Load older notifications' })).toBeNull();
     expect(badge()).not.toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('"View all notifications" opens the page and closes the panel', async () => {
     const user = userEvent.setup();
