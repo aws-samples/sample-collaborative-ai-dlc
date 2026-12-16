@@ -118,7 +118,19 @@ Once Slack is configured, a Space Owner can turn on notification kinds, select
 Slack for each kind and select **Save notifications**. In the separate Slack
 card, they enter the channel ID from its details in Slack and select
 **Save Slack channel**. Delivery needs a saved destination. Each card saves
-independently. Invite the Slack app to that channel, including private channels.
+independently.
+
+Add the Slack app to each destination channel, whether public or private:
+
+1. Open the channel in Slack and click its name to open **Channel information**.
+2. Select **Agents and applications → Add**.
+3. Find the app connected by your Platform Admin and add it to the channel.
+
+Connecting the workspace does not add the app to individual channels. Without
+this step, personal messages can work while channel messages fail with
+`channel_not_found` or `not_in_channel`. After adding the app, trigger a new
+question or gate to test delivery; failed messages are not sent again automatically.
+
 Other members can view the settings; Platform Admin access alone does not grant
 permission to change a space's choices.
 
@@ -127,9 +139,11 @@ destination card. Saved choices and channel IDs remain, and return when the
 administrator reconnects Slack. The page refreshes after admin connection
 changes and when you return to it.
 
-These settings prepare shared notifications. Posting messages for gates,
-questions and new members is not implemented yet. Posts are intended to carry
-a short summary and a link to the platform.
+Selected gates, questions and new members post a short summary and a link to
+the saved channel. The channel receives one post per event, independently of
+assigned roles and personal notification choices. New members include people
+added directly and people whose access request is approved. The app must be a
+member of the Slack channel.
 
 ### Members
 

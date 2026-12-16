@@ -2,14 +2,19 @@
 // DynamoDB Local: the conditional writes are the real ones. Time is an injected
 // clock; no test waits.
 import { randomUUID } from 'node:crypto';
+import { DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { NOTIFICATION_STORE_VALIDATION_ERROR } from '../notification-store-record.js';
+import {
+  NOTIFICATION_STORE_STORAGE_FAILURE,
+  NOTIFICATION_STORE_VALIDATION_ERROR,
+} from '../notification-store-record.js';
 import { createNotificationStore } from '../notification-store.js';
 import {
   allItems,
   cleanup,
   countingClient,
   createNotificationTable,
+  ddb,
   getRawItem,
   requireDynamoDbLocal,
 } from './helpers/notification-table.js';
@@ -239,4 +244,127 @@ describe('notification store: delivery update', () => {
       expect(client.requests).toEqual([]);
     },
   );
+});
+
+describe('notification store: delivery claims', () => {
+  const attempt = (record, channel = 'slack') => ({
+    recipientKey: record.recipientKey,
+    notificationId: record.notificationId,
+    channel,
+    expectedOccurrence: record,
+  });
+
+  it('allows one concurrent claim per channel, preserves read state and records confirmation', async () => {
+    const record = await seed();
+    const { store, time } = setup();
+    await store.markNotificationRead(record);
+    const claims = await Promise.all(
+      Array.from({ length: 10 }, () => store.claimNotificationDelivery(attempt(record))),
+    );
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(claims.find(Boolean)).toMatchObject({
+      readAt: T0,
+      delivery: { slack: { status: 'failed', updatedAt: T0 } },
+    });
+    expect(await store.claimNotificationDelivery(attempt(record, 'teams'))).not.toBeNull();
+    time.now++;
+    const sent = await store.recordNotificationDelivery({ ...attempt(record), outcome: SENT });
+    expect(sent).toMatchObject({
+      readAt: T0,
+      delivery: {
+        slack: { status: 'sent', updatedAt: T0 + 1 },
+        teams: { status: 'failed', updatedAt: T0 },
+      },
+    });
+    expect(await store.claimNotificationDelivery(attempt(record))).toBeNull();
+  });
+
+  it.each(['expired', 'deleted'])('does not claim or confirm a %s record', async (state) => {
+    const record = await seed();
+    const { store, time } = setup();
+    if (state === 'expired') time.now = record.expiresAt;
+    else
+      await ddb.send(
+        new DeleteCommand({
+          TableName: tableName,
+          Key: { recipientKey: record.recipientKey, notificationId: record.notificationId },
+        }),
+      );
+    expect(await store.claimNotificationDelivery(attempt(record))).toBeNull();
+    expect(
+      await store.recordNotificationDelivery({ ...attempt(record), outcome: SENT }),
+    ).toBeNull();
+    expect(await getRawItem(tableName, record)).toEqual(
+      state === 'deleted' ? undefined : { ...record, unreadCreatedAt: T0 },
+    );
+  });
+
+  it.each([
+    ['creation time', undefined, T0 + 1],
+    ['occurrence ID at the same time', 'reply1', T0 + 1],
+  ])(
+    'leaves a replacement with a different %s free to send',
+    async (_, occurrenceId, occurredAt) => {
+      const record = await seed();
+      const { store } = setup();
+      const latest = (id, at) =>
+        store.putLatestNotification({
+          recipientKey: record.recipientKey,
+          sourceEventId: record.sourceEventId,
+          eventType: record.eventType,
+          occurredAt: at,
+          occurrenceId: id,
+        });
+      if (occurrenceId) await latest(occurrenceId, T0 + 1);
+      const first = await store.getNotification(record);
+      expect(await store.claimNotificationDelivery(attempt(first))).not.toBeNull();
+      await latest('reply2', occurredAt);
+      expect(await store.claimNotificationDelivery(attempt(first))).toBeNull();
+      expect(
+        await store.recordNotificationDelivery({ ...attempt(first), outcome: SENT }),
+      ).toBeNull();
+      const current = await store.getNotification(record);
+      expect(current.delivery).toEqual({});
+      expect(await store.claimNotificationDelivery(attempt(current))).not.toBeNull();
+      const withoutId = { ...current, occurrenceId: undefined };
+      expect(
+        await store.recordNotificationDelivery({ ...attempt(withoutId), outcome: SENT }),
+      ).toBeNull();
+      expect((await store.getNotification(current)).delivery.slack.status).toBe('failed');
+    },
+  );
+
+  it.each([undefined, null, {}, { createdAt: 0 }, { createdAt: T0, occurrenceId: '' }])(
+    'rejects an invalid expected occurrence before writing: %j',
+    async (expectedOccurrence) => {
+      const record = await seed();
+      const { store, client } = setup();
+      await expect(
+        store.claimNotificationDelivery({
+          ...attempt(record),
+          expectedOccurrence,
+        }),
+      ).rejects.toMatchObject({ code: NOTIFICATION_STORE_VALIDATION_ERROR });
+      expect(client.requests).toEqual([]);
+    },
+  );
+
+  it('reports storage failures instead of treating them as an already claimed attempt', async () => {
+    const record = await seed();
+    const cause = new Error('unavailable');
+    const store = createNotificationStore({
+      ddb: {
+        send: async () => {
+          throw cause;
+        },
+      },
+      tableName,
+      clock: () => T0,
+    });
+    await expect(store.claimNotificationDelivery(attempt(record))).rejects.toMatchObject({
+      code: NOTIFICATION_STORE_STORAGE_FAILURE,
+      operation: 'claimDelivery',
+      cause,
+    });
+  });
 });

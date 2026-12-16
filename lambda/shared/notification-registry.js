@@ -334,29 +334,40 @@ export const IN_APP_CHANNEL = 'in-app';
 export const WEB_PUSH_CHANNEL = 'web-push';
 
 // Shared-channel settings have their own kinds. They do not add entries to
-// anyone's inbox or change the person's preferences. Producers and delivery
-// for these events are added separately.
+// anyone's inbox or change the person's preferences.
 export const SPACE_GATE_NOTIFICATION = 'gate.pending';
 export const SPACE_QUESTION_NOTIFICATION = 'question.pending';
 export const SPACE_MEMBER_NOTIFICATION = 'space.member.added';
 
-export const spaceNotificationTypes = Object.freeze([
-  Object.freeze({
+export const spaceNotificationTypeRegistry = createNotificationTypeRegistry([
+  {
     id: SPACE_GATE_NOTIFICATION,
     label: 'Gates',
     description: 'A gate in this space is waiting for review.',
-  }),
-  Object.freeze({
+    defaultEnabled: false,
+    text: (record) => `Decision needed${inIntent(record)}`,
+    excerpt: messageExcerpt,
+    link: decisionLink,
+  },
+  {
     id: SPACE_QUESTION_NOTIFICATION,
     label: 'Questions',
     description: 'An agent in this space needs answers.',
-  }),
-  Object.freeze({
+    defaultEnabled: false,
+    text: (record) => `${questionsAsked(record)}${inIntent(record)}`,
+    excerpt: messageExcerpt,
+    link: questionLink,
+  },
+  {
     id: SPACE_MEMBER_NOTIFICATION,
     label: 'New space members',
     description: 'Someone joins this space.',
-  }),
+    defaultEnabled: false,
+    text: ({ display }) => `${display?.memberName || 'Someone'} joined this space`,
+    link: ({ projectId }) => (projectId ? `/space/${segment(projectId)}` : undefined),
+  },
 ]);
+export const spaceNotificationTypes = spaceNotificationTypeRegistry.list;
 
 export const notificationChannels = createNotificationChannelRegistry([
   {

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { linkedSlackAccount } from '../shared/notification-settings.js';
-import { SlackSettingsError, changed, invalid } from './slack-client.js';
+import { SlackSettingsError, changed, invalid } from '../shared/slack/client.js';
 
 const fields = (input, allowed) => {
   if (

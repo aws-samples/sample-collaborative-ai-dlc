@@ -41,6 +41,7 @@ const RECIPIENT_KEY_MAX_BYTES = 512;
 const SOURCE_EVENT_ID_MAX_BYTES = 512;
 const OCCURRENCE_ID_MAX_BYTES = 256;
 const PERSONAL_KEY_PREFIX = 'user#';
+const SPACE_KEY_PREFIX = 'space#';
 const NOTIFICATION_ID_FORMAT = /^[A-Za-z0-9_-]{1,128}$/;
 
 const REQUIRED_TEXT_FIELDS = [
@@ -155,6 +156,18 @@ export const userIdOfPersonalKey = (recipientKey) =>
   recipientKey.startsWith(PERSONAL_KEY_PREFIX) &&
   recipientKey.length > PERSONAL_KEY_PREFIX.length
     ? recipientKey.slice(PERSONAL_KEY_PREFIX.length)
+    : undefined;
+
+export const spaceRecipientKey = (spaceId) => {
+  checkedText(spaceId, 'projectId', PROJECT_ID_MAX_BYTES);
+  return `${SPACE_KEY_PREFIX}${spaceId}`;
+};
+
+export const spaceIdOfRecipientKey = (recipientKey) =>
+  isText(recipientKey) &&
+  recipientKey.startsWith(SPACE_KEY_PREFIX) &&
+  recipientKey.length > SPACE_KEY_PREFIX.length
+    ? recipientKey.slice(SPACE_KEY_PREFIX.length)
     : undefined;
 
 export const isNotificationRetentionDays = (value) =>

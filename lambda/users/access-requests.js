@@ -16,6 +16,7 @@ import { spacePermissions } from '../shared/space-permissions.js';
 import { publishNotificationEvent } from '../shared/notification-events.js';
 import { getVal } from '../shared/trackers.js';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { notifySpaceMemberAdded } from './member-notifications.js';
 
 const logger = new Logger({ persistentKeys: { component: 'access-requests' } });
 
@@ -183,13 +184,19 @@ export const handleAccessRequests = async ({
         .property('email', request.email || '')
         .next();
     try {
-      await membershipStore.change({
+      const member = await membershipStore.change({
         spaceId: projectId,
         userId: targetUserId,
         actorId,
         role,
         action: 'access-request-approved',
         accessRequest: 'approve',
+      });
+      await notifySpaceMemberAdded({
+        g,
+        projectId,
+        userId: targetUserId,
+        revision: member.revision,
       });
     } catch (error) {
       // Deletion may have started since the check above; the transaction's

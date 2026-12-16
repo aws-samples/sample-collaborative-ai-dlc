@@ -47,7 +47,8 @@ To check space settings with the same connection:
    Slack must not appear.
 2. Connect Slack in Platform Admin, then return to the space. The switches must
    be enabled and the Slack destination card must appear.
-3. Create `#aidlc-test`, invite the app, and save its channel ID in the space.
+3. Create `#aidlc-test`. Open **Channel information → Agents and applications → Add**
+   in Slack and add the connected app. Save the channel ID in the space.
    Turn on Gates and select Slack, then save notifications. Reload and verify
    both cards retain their saved values.
 4. As a Member or Viewer, verify that the settings are visible but cannot be
@@ -58,8 +59,8 @@ To check space settings with the same connection:
 6. Confirm that saving a space destination does not link a member's personal
    Slack account or change their notification choices.
 
-These checks cover connection management and saved space choices. Posting
-messages for space events is not implemented yet.
+These checks cover connection management and saved space choices. Test actual
+delivery after linking a personal account, as described below.
 
 To check personal account linking and settings:
 
@@ -70,7 +71,7 @@ To check personal account linking and settings:
    the notification kinds must not yet offer Slack checkboxes.
 3. Sign in to the connected Slack workspace and approve access. Confirm that
    the card shows your Slack name and **Linked**, and that Slack checkboxes
-   appear under Mentions and Replies. Change a choice, save and reload.
+   appear under Mentions, Replies, Questions and Gates. Change a choice, save and reload.
 4. Cancel a new authorization, then try choosing a different workspace.
    Neither attempt must replace a valid link. A different workspace must be
    rejected; no form should let you type another person's Slack user ID.
@@ -83,10 +84,41 @@ To check personal account linking and settings:
 7. Sign out and use a different platform account. It must not see the previous
    person's Slack identity or choices.
 
-These checks do not send direct messages. Account-link tests use real signature
+Account-link tests use real signature
 verification with generated signing keys, DynamoDB Local and mocked Slack HTTP
 responses. They cover invalid signatures and claims, wrong workspace, replay,
 expiry, unlink/deletion during exchange, and preservation of preferences.
+
+To test delivery in the deployed environment:
+
+1. Link two platform members to their Slack accounts. Enable Slack for Mentions,
+   Replies, Questions and Gates. From another account, mention one of them in
+   an intent discussion, then reply. Verify the selected personal messages and
+   links, and that clearing a Slack checkbox stops only that channel.
+2. Enable Gates, Questions and New space members for `#aidlc-test`. Run an
+   intent until it asks a question or reaches an approval. Expect one channel
+   post and personal messages only for the people who can answer. Repeat with
+   business roles enforced and disabled. Turning off the space type must leave
+   personal delivery working, and turning off a personal type must leave the
+   space post working.
+3. Add a member directly, then approve another person's request to join. Each
+   action must post once. Changing an existing member's role must not post a
+   new-member notification.
+4. Unlink a personal account and produce another event. It must get no Slack
+   message. Disconnect the platform and confirm both personal and shared Slack
+   delivery stop. Reconnect and verify the saved choices resume.
+5. Remove the app from the destination channel, then produce an event. Verify
+   a `NotificationSlackFailed` log with `not_in_channel` or `channel_not_found`,
+   with no token or message content. Other channels must continue working.
+6. With token rotation enabled, produce a notification after the bot token
+   expires. Delivery must refresh it without an administrator clicking
+   **Check connection**. Test links from the resulting messages while signed out.
+
+Automated delivery tests use DynamoDB Local for settings, notification records
+and conditional attempt writes, and injected Slack HTTP responses. They cover
+all selected event kinds, replay and concurrent claims, changed destinations,
+opt-outs, unlinking, redaction, rate limits, token refresh and refused messages.
+They do not prove delivery to a real Slack workspace.
 
 After testing, disconnect the platform and uninstall the test app. Do not put
 credentials or authorization codes in test reports.

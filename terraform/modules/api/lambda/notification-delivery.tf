@@ -7,24 +7,24 @@
 # notification that was deleted or replaced in the meantime is not sent, and
 # text that was taken out of it is not in what is sent.
 #
-# Two channels are delivered today. In-app: the notification is sent to the
+# Three channels are delivered today. Slack posts to verified accounts or
+# configured space channels. In-app: the notification is sent to the
 # personal channel of the recipient on the WebSocket API, where the open
 # applications of that person show it. Browser push: the notification is sent
 # as a Web Push message to every device the recipient registered, through the
-# push service of the browser vendor. Both are best effort. A record that
+# push service of the browser vendor. All three are best effort. A record that
 # keeps failing is tried again a few times and then given up, so that it
 # cannot hold back the notifications after it: the notification is in the
-# inbox either way.
+# personal inbox either way.
 #
 # The role of the function holds what it needs and nothing else: it reads the
 # stream, a notification record, the notification settings, the devices of a
 # recipient, the private key of browser push and the connections of a channel,
-# it removes a device that is gone, it records on a notification the channels
-# it was sent on, and it sends to connections. It cannot list a notification
-# record or change anything else of one, and it cannot write the private key.
+# it removes a device that is gone, reserves Slack attempts and refreshes the
+# Slack token. It cannot list notifications or write the browser-push private key.
 #
 # It needs no private resource, so it is placed in the VPC only when
-# lambda_vpc_scope is "all", like every other Lambda. Browser push needs a way
+# lambda_vpc_scope is "public-egress" or "all". Browser push needs a way
 # out to the push services over HTTPS (fcm.googleapis.com,
 # updates.push.services.mozilla.com, *.push.apple.com, *.notify.windows.com):
 # outside the VPC the function has one, and inside it the private subnets must
@@ -43,7 +43,7 @@ resource "aws_iam_role_policy_attachment" "notification_delivery_basic" {
 }
 
 resource "aws_iam_role_policy_attachment" "notification_delivery_vpc" {
-  count = local.all_lambdas_in_vpc ? 1 : 0
+  count = local.enable_public_egress ? 1 : 0
 
   role       = aws_iam_role.notification_delivery.name
   policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
@@ -69,35 +69,42 @@ resource "aws_iam_role_policy" "notification_delivery" {
       },
       {
         # The record of a notification as it is stored when the function is
-        # about to send it. The indexes stay closed.
+        # about to send it. The indexes stay closed, and the function never
+        # deletes or lists a record. Updates reserve and finish Slack attempts.
         Effect   = "Allow"
-        Action   = ["dynamodb:GetItem"]
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
         Resource = var.notification_store_table_arn
-      },
-      {
-        # The channels a notification was sent on, so that a record the
-        # stream hands over again is not sent twice on one of them, on the
-        # notifications of a person only. The write names the key, the
-        # outcomes and what its condition reads (the expiry and the
-        # occurrence), so these are the only attributes it may touch: the
-        # text, the link and the read state stay out of reach. IAM does not
-        # check the condition itself.
-        Effect   = "Allow"
-        Action   = ["dynamodb:UpdateItem"]
-        Resource = var.notification_store_table_arn
-        Condition = {
-          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["user#*"] }
-          "ForAllValues:StringEquals" = {
-            "dynamodb:Attributes" = ["recipientKey", "notificationId", "delivery", "expiresAt", "occurrenceId"]
-          }
-        }
       },
       {
         # The channels a person chose for a type, and the state of each
-        # channel. The function never changes a setting.
+        # channel. Slack refresh updates are scoped to the platform item below.
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem"]
         Resource = var.notification_settings_table_arn
+      },
+      {
+        # Refresh the installed Slack token without changing user preferences.
+        Effect    = "Allow"
+        Action    = ["dynamodb:UpdateItem"]
+        Resource  = var.notification_settings_table_arn
+        Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["platform"] } }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [aws_secretsmanager_secret.slack_app.arn, aws_secretsmanager_secret.slack_tokens.arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:PutSecretValue"]
+        Resource = aws_secretsmanager_secret.slack_tokens.arn
+      },
+      {
+        # Recheck access immediately before sending a personal Slack message.
+        Effect    = "Allow"
+        Action    = ["dynamodb:GetItem"]
+        Resource  = var.access_table_arn
+        Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["SPACE#*"] } }
       },
       {
         # Browser push: the devices of the recipient, which are items in the
@@ -143,6 +150,10 @@ locals {
     POWERTOOLS_LOGGER_LOG_EVENT = tostring(var.powertools_log_event)
     NOTIFICATION_STORE_TABLE    = var.notification_store_table_name
     NOTIFICATION_SETTINGS_TABLE = var.notification_settings_table_name
+    ACCESS_TABLE                = var.access_table_name
+    PLATFORM_URL                = var.application_url
+    SLACK_APP_SECRET_ARN        = aws_secretsmanager_secret.slack_app.arn
+    SLACK_TOKEN_SECRET_ARN      = aws_secretsmanager_secret.slack_tokens.arn
     CONNECTIONS_TABLE           = var.connections_table_name
     WEBSOCKET_ENDPOINT          = var.websocket_api_endpoint_https
 
@@ -163,13 +174,11 @@ module "notification_delivery_lambda" {
   description   = "Delivery of notifications: sends each new record of the notification store on the channels of its recipient"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
-  # A push service is given 5 seconds to answer. One that asks to be tried
-  # later is asked once more after 2 seconds, so a notification takes 12
-  # seconds at most (lambda/notification-delivery/web-push.js). A batch is
-  # delivered ten notifications at a time: a batch of 100 ends within 120
-  # seconds, whatever the push services do, plus one read and one write per
-  # channel of the notification store for each notification.
-  timeout = 150
+  # Ten notifications are delivered concurrently, but Slack posts to the same
+  # conversation are serialized. Ten posts with an eight-second request,
+  # one retry and cooldowns can take 190 seconds. Leave time for settings
+  # reads, token refresh and publication as well.
+  timeout = 300
 
   create_package         = false
   local_existing_package = module.notification_delivery_package.filename
@@ -177,8 +186,8 @@ module "notification_delivery_lambda" {
   create_role = false
   lambda_role = aws_iam_role.notification_delivery.arn
 
-  vpc_subnet_ids         = local.all_lambdas_in_vpc ? var.private_subnet_ids : null
-  vpc_security_group_ids = local.all_lambdas_in_vpc ? [aws_security_group.lambda.id] : null
+  vpc_subnet_ids         = local.enable_public_egress ? var.private_subnet_ids : null
+  vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
 
   environment_variables = local.notification_delivery_environment
 
@@ -198,7 +207,7 @@ resource "aws_lambda_event_source_mapping" "notification_delivery" {
   # Only what is written from now on is delivered: a notification that was
   # written before the function existed is in the inbox.
   starting_position = "LATEST"
-  batch_size        = 100
+  batch_size        = 10
   # The function answers with the records that failed: the stream is read
   # again from the first of them.
   function_response_types = ["ReportBatchItemFailures"]

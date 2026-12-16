@@ -1,7 +1,11 @@
 // Input checks of the notification listing and of the notification updates,
 // and the cursor of the listing. Pure: no table and no clock. See "DynamoDB
 // notification store" in docs/concepts/data-model.md.
-import { isMap, notificationValidationError } from './notification-store-record.js';
+import {
+  isMap,
+  notificationValidationError,
+  validateOccurrenceId,
+} from './notification-store-record.js';
 
 export const NOTIFICATION_PAGE_SIZE_MAX = 100;
 
@@ -72,4 +76,20 @@ export const validateDeliveryOutcome = (outcome) => {
     throw notificationValidationError('status', 'not_allowed');
   }
   return status;
+};
+
+// The occurrence a sender read before making an external request. An absent
+// occurrence ID means the stored record must also have no occurrence ID.
+export const validateDeliveryOccurrence = (expected) => {
+  if (!isMap(expected)) {
+    throw notificationValidationError('expectedOccurrence', 'invalid_type');
+  }
+  const { createdAt, occurrenceId } = expected;
+  if (!Number.isSafeInteger(createdAt) || createdAt <= 0) {
+    throw notificationValidationError('createdAt', 'invalid_type');
+  }
+  return {
+    createdAt,
+    occurrenceId: occurrenceId === undefined ? undefined : validateOccurrenceId(occurrenceId),
+  };
 };

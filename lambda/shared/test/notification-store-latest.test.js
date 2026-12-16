@@ -215,66 +215,6 @@ describe('mark read: the occurrence the caller saw', () => {
   });
 });
 
-describe('record delivery: the occurrence that was sent', () => {
-  // Reply A is sent; reply B replaces the record before the outcome is written.
-  const replaced = async () => {
-    const { store, time } = setup();
-    const t = thread();
-    await store.putLatestNotification(t.reply('dm-a', T0));
-    time.now = T0 + 10_000;
-    const { notification } = await store.putLatestNotification(t.reply('dm-b', T0 + 10_000));
-    time.now = T0 + 20_000;
-    return { store, t, latest: notification };
-  };
-  const sentOn = (t, occurrenceId) => ({
-    recipientKey: t.recipientKey,
-    notificationId: t.notificationId,
-    channel: 'in-app',
-    outcome: { status: 'sent' },
-    occurrenceId,
-  });
-
-  it('leaves the newer occurrence without an outcome when the earlier one was sent', async () => {
-    const { store, t, latest } = await replaced();
-
-    expect(await store.recordNotificationDelivery(sentOn(t, 'dm-a'))).toBeNull();
-
-    expect(await store.getNotification(t)).toEqual(latest);
-  });
-
-  it('records the outcome on the occurrence the record shows', async () => {
-    const { store, t, latest } = await replaced();
-
-    const answer = await store.recordNotificationDelivery(sentOn(t, 'dm-b'));
-
-    expect(answer).toEqual({
-      ...latest,
-      delivery: { 'in-app': { status: 'sent', updatedAt: T0 + 20_000 } },
-    });
-  });
-
-  it('leaves a record that holds no occurrence when one is named', async () => {
-    const { store } = setup();
-    const { reply, ...t } = thread();
-    const { occurredAt: _, occurrenceId: __, ...mention } = reply('dm-a', T0);
-    const { notification } = await store.createNotification(mention);
-
-    expect(await store.recordNotificationDelivery(sentOn(t, 'dm-a'))).toBeNull();
-    expect(await store.getNotification(t)).toEqual(notification);
-  });
-
-  it('rejects an occurrence that is not text before anything is sent', async () => {
-    const { store, client } = setup();
-    const error = await rejectionOf(store.recordNotificationDelivery(sentOn(thread(), 7)));
-    expect(error).toMatchObject({
-      code: NOTIFICATION_STORE_VALIDATION_ERROR,
-      field: 'occurrenceId',
-      reason: 'invalid_type',
-    });
-    expect(client.requests).toEqual([]);
-  });
-});
-
 describe('put latest: an older occurrence never replaces a newer one', () => {
   it('refuses the older occurrence that arrives second and changes nothing', async () => {
     const { store, client } = setup();

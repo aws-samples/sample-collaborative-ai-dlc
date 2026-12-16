@@ -16,7 +16,7 @@ import {
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
 import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
-import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import { marshall } from '@aws-sdk/util-dynamodb';
 import { createNotificationPushDevices } from '../../shared/notification-push-devices.js';
 import { IN_APP_CHANNEL, WEB_PUSH_CHANNEL } from '../../shared/notification-registry.js';
@@ -676,7 +676,6 @@ describe('the delivery function', () => {
       channelsOf: async () => [IN_APP_CHANNEL, WEB_PUSH_CHANNEL],
       storedOf: async () => toNotificationRecord(item),
       senders: { [IN_APP_CHANNEL]: inApp, [WEB_PUSH_CHANNEL]: send },
-      recordSent: async () => {},
       logger,
     });
 
@@ -696,7 +695,7 @@ describe('the delivery function', () => {
     expect(service.to(busy)).toHaveLength(2);
   });
 
-  it('delivers a new notification as browser push once, with the store, the settings, the devices and the private key of the deployment', async () => {
+  it('delivers a new notification as browser push with the store, the settings, the devices and the private key of the deployment', async () => {
     const me = person();
     const pair = generateVapidKeyPair();
     const service = createPushService();
@@ -732,27 +731,17 @@ describe('the delivery function', () => {
     const item = mentionItem(me);
     await ddb.send(new PutCommand({ TableName: storeTableName, Item: item }));
 
-    const record = {
-      eventName: 'INSERT',
-      dynamodb: { SequenceNumber: '1', NewImage: marshall(item) },
-    };
-
-    const answer = await handle({ Records: [record] });
-    // The stream hands the record over again, as after a failure of another one.
-    const again = await handle({ Records: [record] });
+    const answer = await handle({
+      Records: [
+        {
+          eventName: 'INSERT',
+          dynamodb: { SequenceNumber: '1', NewImage: marshall(item) },
+        },
+      ],
+    });
 
     expect(answer).toEqual({ batchItemFailures: [] });
-    expect(again).toEqual({ batchItemFailures: [] });
     expect(logger.error).not.toHaveBeenCalled();
-    expect(logger.warn).not.toHaveBeenCalled();
-    const { Item } = await ddb.send(
-      new GetCommand({
-        TableName: storeTableName,
-        Key: { recipientKey: item.recipientKey, notificationId: item.notificationId },
-      }),
-    );
-    expect(Item.delivery[WEB_PUSH_CHANNEL]).toMatchObject({ status: 'sent' });
-    expect(service.to(browser)).toHaveLength(1);
     const [{ init }] = service.to(browser);
     expect(signedClaims(init.headers.Authorization, pair.publicKey)).toMatchObject({
       aud: 'https://updates.push.services.mozilla.com',

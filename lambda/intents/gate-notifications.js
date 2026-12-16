@@ -39,7 +39,12 @@
 import { Logger } from '@aws-lambda-powertools/logger';
 import { gateOfPendingNotice } from '../shared/gate-pending-notice.js';
 import { gateNeed, gatePromptText, gateQuestionCount } from '../shared/notification-events.js';
-import { GATE_APPROVAL_TYPE, GATE_QUESTION_TYPE } from '../shared/notification-registry.js';
+import {
+  GATE_APPROVAL_TYPE,
+  GATE_QUESTION_TYPE,
+  SPACE_GATE_NOTIFICATION,
+  SPACE_QUESTION_NOTIFICATION,
+} from '../shared/notification-registry.js';
 import { NOTIFICATION_STORE_VALIDATION_ERROR } from '../shared/notification-store-record.js';
 
 const logger = new Logger({ persistentKeys: { component: 'intents' } });
@@ -97,7 +102,6 @@ export const createGateNotifications = ({ store, whoMayActOnGate, publish }) => 
       gate,
       action: 'decide',
     });
-    if (recipients.length === 0) return { recipients: 0 };
     const asksQuestions = gateNeed(gate) === 'answer';
     await publish([
       {
@@ -108,6 +112,15 @@ export const createGateNotifications = ({ store, whoMayActOnGate, publish }) => 
         target: { humanTaskId },
         display: displayOf(gate, meta, asksQuestions),
         recipients,
+      },
+      {
+        audience: 'space',
+        eventType: asksQuestions ? SPACE_QUESTION_NOTIFICATION : SPACE_GATE_NOTIFICATION,
+        sourceEventId: gateSourceEventId(executionId, humanTaskId),
+        projectId,
+        intentId,
+        target: { humanTaskId },
+        display: displayOf(gate, meta, asksQuestions),
       },
     ]);
     return { recipients: recipients.length };

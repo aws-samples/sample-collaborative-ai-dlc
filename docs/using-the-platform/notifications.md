@@ -157,8 +157,22 @@ Your saved choices remain, so linking again restores them. An administrator
 disconnecting Slack also makes it unavailable without erasing your link or
 choices. If the administrator changes the workspace or app, sign in again.
 
-Account linking and preferences are available now. Sending Slack messages is
-not implemented yet.
+Slack sends a short summary, an excerpt when one is available, and a link back
+to the platform. Mentions, replies, questions and gates use your saved choices.
+Questions and gates reach the people who can answer them. Opening the link still
+requires access to the space; you answer in the platform.
+
+Space posts are separate: an Owner can select gates, questions and new members
+in **Space Settings → Notifications**. A shared event posts once to the saved
+channel, even when several members receive personal notifications.
+[Add the Slack app to that channel](projects.md#notifications) first, including
+private channels: open **Channel information → Agents and applications → Add**
+in Slack and select the connected app.
+
+Delivery is best effort. A refused or unconfirmed message is logged; an
+uncertain Slack response is not retried because the message may already have
+been posted. Personal notifications remain in the inbox. Messages already
+sent to Slack are not changed when their source is later redacted.
 
 A change applies from the next notification on. Switching a kind off leaves the entries you already have in the list until they expire, and switching it on again does not bring back what happened in between. Each message gives you one kind of notification: when a message mentions you while mentions are switched off, you get no entry for it, also not as a reply.
 
@@ -171,8 +185,8 @@ a switch and delivery-channel choices. The space's destinations are saved in
 separate cards. The three kinds stay visible but disabled until an administrator
 connects a provider. That provider then appears as a delivery choice and a
 destination card. A saved space destination is needed for delivery. Disconnecting
-Slack preserves these choices for reconnection. Shared message delivery is not
-implemented yet.
+Slack preserves these choices for reconnection. If the administrator connects
+a different workspace, update the saved channel ID to a channel in that workspace.
 
 ## Privacy
 
