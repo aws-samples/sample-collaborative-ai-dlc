@@ -13,8 +13,9 @@
 // A record of the stream shows a notification as it was written. Before the
 // function sends it, it reads the record as the store holds it at that time,
 // and sends that: a notification that was deleted in the meantime, or that a
-// newer occurrence replaced, is not sent, and text that was taken out of it
-// (a redacted message) is not in what is sent. A record that is handled again
+// newer occurrence replaced, is not sent, nor is one the person read in the
+// meantime, and text that was taken out of it (a redacted message) is not in
+// what is sent. A record that is handled again
 // after a failure is read again as well.
 //
 // Three channels are delivered today:
@@ -264,6 +265,8 @@ export const createNotificationDeliveryHandler =
       // Read last, so that what is sent is what the store holds at that time.
       const record = await storedOf(written);
       if (!record || !showsSameOccurrence(record, written)) return;
+      // The person opened it already, in the inbox or from another device.
+      if (record.readAt !== undefined) return;
       // A channel it was sent on before is left out. Every other channel is
       // given its turn: one that fails does not cut another short. The record
       // then counts as failed.
