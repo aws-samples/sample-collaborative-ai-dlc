@@ -5,7 +5,7 @@
 // Time is an injected clock; no test waits.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { DeleteCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { createTestMembershipStore } from '../../../test/membership-store.js';
 import { createMembershipStore } from '../space-membership.js';
 import {
@@ -27,6 +27,7 @@ import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
   deriveNotificationId,
   personalRecipientKey,
+  spaceRecipientKey,
 } from '../notification-store-record.js';
 import {
   allItems,
@@ -382,6 +383,44 @@ describe('a message that is handled late', () => {
       newer.sourceEventId,
       published.sourceEventId,
     ]);
+  });
+
+  it('dates the shared record of a space by the time it was published', async () => {
+    const { ingest, store, time } = setup();
+    const spaceId = `space-${randomUUID()}`;
+    const put = (Item) => ddb.send(new PutCommand({ TableName: settingsTableName, Item }));
+    await put({
+      pk: 'platform',
+      sk: 'settings',
+      recordVersion: 1,
+      channels: { slack: { state: 'configured' } },
+    });
+    await put({
+      pk: `space#${spaceId}`,
+      sk: 'settings',
+      recordVersion: 1,
+      'channel#slack': 'C123',
+      types: { 'gate.pending': { enabled: true, channels: ['slack'] } },
+    });
+    const gate = {
+      audience: 'space',
+      eventType: 'gate.pending',
+      sourceEventId: `gate:${randomUUID()}`,
+      projectId: spaceId,
+    };
+    const [message] = await messagesOf(gate);
+    time.now = T0 + 3 * NOTIFICATION_DAY_MS;
+
+    // An operator invokes the function with the event of the queue.
+    await ingest(message, { publishedAt: T0 });
+
+    const recipientKey = spaceRecipientKey(spaceId);
+    expect(
+      await store.getNotification({
+        recipientKey,
+        notificationId: deriveNotificationId({ recipientKey, sourceEventId: gate.sourceEventId }),
+      }),
+    ).toMatchObject({ createdAt: T0, expiresAt: T0 + 30 * NOTIFICATION_DAY_MS });
   });
 
   it('is not written after the retention period of its records, and counts them apart', async () => {
