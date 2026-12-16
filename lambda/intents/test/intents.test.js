@@ -3383,7 +3383,7 @@ describe('notifications of a pending gate', () => {
     eventBridgeMock.resetHistory();
     expect(await gateNotice(projectId, intentId, humanTaskId)).toMatchObject({ ok: true });
     return requests()
-      .flatMap((request) => request.recipients)
+      .flatMap((request) => request.recipients ?? [])
       .toSorted();
   };
 
@@ -3448,7 +3448,9 @@ describe('notifications of a pending gate', () => {
     });
 
     const [request, ...others] = requests();
-    expect(others).toEqual([]);
+    expect(others).toEqual([
+      expect.objectContaining({ audience: 'space', eventType: 'question.pending', projectId }),
+    ]);
     expect(request).toMatchObject({
       version: 1,
       eventType: 'gate.question',
@@ -3544,7 +3546,7 @@ describe('notifications of a pending gate', () => {
 
     await gateNotice(projectId, intentId, 'requirements');
 
-    expect(requests().map(({ eventType }) => eventType)).toEqual(['gate.approval']);
+    expect(requests().map(({ eventType }) => eventType)).toEqual(['gate.approval', 'gate.pending']);
   });
 
   it('asks for nothing once the gate was answered, and for a notice that names another space', async () => {

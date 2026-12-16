@@ -96,8 +96,8 @@ import {
 } from '../shared/notification-vapid.js';
 import { buildResponse } from '../shared/response.js';
 import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
-import { createSlackClient, SlackSettingsError } from './slack-client.js';
-import { createSlackStore } from './slack-store.js';
+import { createSlackClient, SlackSettingsError } from '../shared/slack/client.js';
+import { createSlackStore } from '../shared/slack/store.js';
 import { createSlackSettings } from './slack.js';
 import { createSlackAccountStore } from './slack-account-store.js';
 import { createSlackAccountSettings } from './slack-account.js';

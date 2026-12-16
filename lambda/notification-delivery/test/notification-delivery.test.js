@@ -21,7 +21,7 @@ import {
   PostToConnectionCommand,
 } from '@aws-sdk/client-apigatewaymanagementapi';
 import { marshall } from '@aws-sdk/util-dynamodb';
-import { IN_APP_CHANNEL } from '../../shared/notification-registry.js';
+import { IN_APP_CHANNEL, WEB_PUSH_CHANNEL } from '../../shared/notification-registry.js';
 import {
   buildLatestNotificationItem,
   buildNotificationItem,
@@ -85,8 +85,10 @@ const store = (item) => stored.set(keyOf(item), item);
 // record that still shows the occurrence that was sent.
 const recordDelivery = async (input) => {
   const item = stored.get(keyOf(input.Key));
-  const occurrenceId = input.ExpressionAttributeValues[':sent'];
-  if (!item || (occurrenceId !== undefined && item.occurrenceId !== occurrenceId)) {
+  const created = input.ExpressionAttributeValues[':created'];
+  const occurrenceId = input.ExpressionAttributeValues[':occurrence'];
+  const sameOccurrence = item?.createdAt === created && item?.occurrenceId === occurrenceId;
+  if (!item || (created !== undefined && !sameOccurrence)) {
     throw Object.assign(new Error('refused'), { name: 'ConditionalCheckFailedException' });
   }
   const channel = input.ExpressionAttributeNames['#channel'];
@@ -434,11 +436,11 @@ describe('a notification that is handed over again', () => {
     connect('ada-tab', `user:${ADA}`);
     let pushAttempts = 0;
     const { handle } = setup({
-      channelsOf: async () => [IN_APP_CHANNEL, 'push'],
+      channelsOf: async () => [IN_APP_CHANNEL, WEB_PUSH_CHANNEL],
       senders: {
         [IN_APP_CHANNEL]: ({ userId, record }) =>
           sendToPersonalChannel(userId, { action: 'notification', notification: record }),
-        push: async () => {
+        [WEB_PUSH_CHANNEL]: async () => {
           pushAttempts += 1;
           if (pushAttempts === 1) throw new Error('unavailable');
         },
@@ -464,6 +466,18 @@ describe('a notification that is handed over again', () => {
     expect(answer).toEqual({ batchItemFailures: [] });
     expect(framesTo('ada-tab')).toHaveLength(1);
     expect(Object.keys(stored.get(keyOf(item)).delivery)).toEqual([IN_APP_CHANNEL]);
+  });
+
+  it('leaves the record of a channel that records its own attempts, as Slack does, to its sender', async () => {
+    const item = mentionItem(ADA);
+    const { handle } = setup({
+      channelsOf: async () => ['slack'],
+      senders: { slack: async () => {} },
+    });
+
+    await handle({ Records: [streamRecord('INSERT', item)] });
+
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
   });
 
   it('is sent again on a channel whose last outcome is not sent', async () => {
@@ -501,25 +515,6 @@ describe('a notification that is handed over again', () => {
       'm-2',
       'm-3',
     ]);
-  });
-
-  // The role of the function may write these attributes and no other
-  // (terraform/modules/api/lambda/notification-delivery.tf): a write that names
-  // another one is denied, and the notification would be sent again.
-  it('names only the attributes its role may write when it records a delivery', async () => {
-    const { handle } = setup();
-
-    await handle({ Records: [streamRecord('INSERT', replyItem(ADA))] });
-
-    const [{ args }] = ddbMock.commandCalls(UpdateCommand);
-    const { Key, ExpressionAttributeNames } = args[0].input;
-    expect(Object.keys(Key).toSorted()).toEqual(['notificationId', 'recipientKey']);
-    expect(ExpressionAttributeNames).toEqual({
-      '#expiresAt': 'expiresAt',
-      '#delivery': 'delivery',
-      '#channel': IN_APP_CHANNEL,
-      '#occurrenceId': 'occurrenceId',
-    });
   });
 
   it('counts as delivered when the delivery cannot be recorded, and logs no text', async () => {

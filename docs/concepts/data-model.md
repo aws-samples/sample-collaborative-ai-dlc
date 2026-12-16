@@ -717,18 +717,19 @@ counts and marks read, the delivery of notifications to channels reads the
 record it is about to send and records its outcomes, and the removal of a
 member from a space deletes the records that member has of the space.
 
-| Operation                                                                                      | Requests                                                                                     | For        |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
-| `createNotification(request)`                                                                  | one conditional write; a replay adds one read                                                | writer     |
-| `putLatestNotification(request)`                                                               | one conditional write; a refused one adds one read                                           | writer     |
-| `replaceNotificationDisplay(replacement)`                                                      | one conditional write                                                                        | writer     |
-| `getNotification({ recipientKey, notificationId })`                                            | one read                                                                                     | all        |
-| `listNotifications({ recipientKey, pageSize, cursor })`                                        | one query on `by-created-at`                                                                 | service    |
-| `countUnreadNotifications({ recipientKey })`                                                   | one query on `unread-by-created-at`                                                          | service    |
-| `markNotificationRead({ recipientKey, notificationId, occurrenceId })`                         | one conditional write; a refused one adds one read                                           | service    |
-| `markAllNotificationsRead({ recipientKey })`                                                   | one query on `unread-by-created-at` per page, one conditional write per unread one           | service    |
-| `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome, occurrenceId })` | one conditional write                                                                        | delivery   |
-| `deleteProjectNotifications({ recipientKey, projectId })`                                      | one query per 100 records of the recipient; one conditional delete per record of the project | membership |
+| Operation                                                                                            | Requests                                                                                     | For        |
+| ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
+| `createNotification(request)`                                                                        | one conditional write; a replay adds one read                                                | writer     |
+| `putLatestNotification(request)`                                                                     | one conditional write; a refused one adds one read                                           | writer     |
+| `replaceNotificationDisplay(replacement)`                                                            | one conditional write                                                                        | writer     |
+| `getNotification({ recipientKey, notificationId })`                                                  | one read                                                                                     | all        |
+| `listNotifications({ recipientKey, pageSize, cursor })`                                              | one query on `by-created-at`                                                                 | service    |
+| `countUnreadNotifications({ recipientKey })`                                                         | one query on `unread-by-created-at`                                                          | service    |
+| `markNotificationRead({ recipientKey, notificationId, occurrenceId })`                               | one conditional write; a refused one adds one read                                           | service    |
+| `markAllNotificationsRead({ recipientKey })`                                                         | one query on `unread-by-created-at` per page, one conditional write per unread one           | service    |
+| `claimNotificationDelivery({ recipientKey, notificationId, channel, expectedOccurrence })`           | one conditional write                                                                        | delivery   |
+| `recordNotificationDelivery({ recipientKey, notificationId, channel, outcome, expectedOccurrence })` | one conditional write                                                                        | delivery   |
+| `deleteProjectNotifications({ recipientKey, projectId })`                                            | one query per 100 records of the recipient; one conditional delete per record of the project | membership |
 
 Nothing scans, and only `deleteProjectNotifications` deletes. Every read is
 strongly consistent, so a listing or a count that follows a write shows it.
@@ -922,7 +923,7 @@ the number of records it marked. It takes no page size and returns no cursor.
 - The writes are not one transaction. A call that fails throws, and some
   records may already be marked; repeating the call marks the rest.
 
-`recordNotificationDelivery({ recipientKey, notificationId, channel, outcome, occurrenceId })`
+`recordNotificationDelivery({ recipientKey, notificationId, channel, outcome })`
 stores the outcome of one delivery attempt in `delivery.<channel>`:
 
 ```text
@@ -940,10 +941,16 @@ delivery = {
 - A repeated delivery update of one channel keeps the last outcome only; the
   entries of other channels and `readAt` are kept. A failed attempt leaves the
   notification stored, retrievable, listed and unread.
-- `occurrenceId` is optional, as for a read update: with it, the outcome is
-  written only while the record still shows that occurrence. A record that a
-  newer occurrence replaced in between is another notification, which was not
-  delivered yet: it is left as it is, and the call resolves to `null`.
+- Optional `expectedOccurrence` holds the `createdAt` and `occurrenceId` the
+  sender read. The write returns `null` if that occurrence has been replaced,
+  deleted or expired.
+
+`claimNotificationDelivery({ recipientKey, notificationId, channel, expectedOccurrence })`
+requires that occurrence and reserves its first attempt on the channel by
+writing `failed`. It returns the current record, or `null` if already attempted
+or no longer current. A confirmed send uses `recordNotificationDelivery` with
+the same occurrence and `sent`; an uncertain send stays failed to prevent a
+duplicate post.
 
 ### Recipient keys
 
@@ -1051,7 +1058,7 @@ space's destination and makes the channel available to space settings.
 Admin, personal and space settings use this one registry and one platform state.
 Slack supports platform setup, personal account linking and space destinations.
 Personal choices require a verified account for the connected app and workspace.
-Sending messages through Slack is separate from these settings.
+The delivery function uses these settings for personal and shared Slack messages.
 Microsoft Teams supports platform setup only, with `personalDelivery: false`
 and no space destination, so neither a person nor a space can choose it yet;
 whether it is selected by default is decided with account linking.
@@ -1364,8 +1371,7 @@ No data migration is needed. Existing retention and user preferences remain
 unchanged; spaces without a settings item start with every shared kind off.
 Deploy the secrets, API routes, Lambda permissions and environment variables
 with the code. Until an administrator connects Slack, the space UI is visible
-but disabled. Message delivery is separate work in
-[#1181](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/1181).
+but disabled. Delivery uses existing account links and space choices.
 
 ### Records of a removed member
 
@@ -1604,7 +1610,9 @@ checks of the store, so a request the writer would reject fails at its
 producer. It then sends the requests as messages, each the detail of one event:
 a message holds the content of a request, the version of the contract (`1`)
 and at most 100 recipients; a request for more people is several messages. A
-request without recipients is no message. When the bus does not take a
+personal request without recipients is no message. A shared request instead has
+`audience: "space"`, a required `projectId`, a registered space event type, and no
+`recipients`. It produces one message. When the bus does not take a
 message, the call fails with a `NotificationPublishError` that holds the number
 of messages that were not taken. Publishing the same requests again is safe.
 
@@ -1628,6 +1636,13 @@ limit: it logs a warning and leaves the request open.
 4. writes one record for each remaining recipient, with `createNotification`
    or, for a type that is stored as `latest`, with `putLatestNotification`. The
    record is kept for the retention period of the platform.
+
+Shared requests create one record under `space#<projectId>` only when a space
+destination is enabled. They use the space type registry and never enter personal
+inboxes. Gates publish personal and shared requests independently.
+`space.member.added` uses the committed membership revision as its event identity
+for direct additions and approved access requests; role changes and migration
+do not publish it.
 
 For a display replacement, the writer calls `replaceNotificationDisplay` for
 each recipient instead. It reads no setting and creates no record: a record
@@ -1717,9 +1732,10 @@ outcome: a record that a newer occurrence replaced. A read update, a delivery
 update and a `REMOVE` are not, and neither is a display replacement, whose new
 image has `displayReplacedAt`: taking the text of a redacted message out of a
 notification does not deliver it again. A notification that has expired is left out, and
-so is one whose recipient is not a person. For each new notification the
+so is one whose recipient is neither a person nor its named space. For each new notification the
 function asks the notification settings for the channels of the recipient
-(`getDeliveryChannels`) and delivers on each of them. A type the person
+(`getDeliveryChannels` for a person, `getSpaceDeliveryDestinations` for a space)
+and delivers on each of them. A type the person
 switched off has no record, so nothing reaches the function for it. A channel
 the settings name and the function does not deliver is left out. Every channel
 gets its turn: one that fails does not keep the notification from another.
@@ -1736,16 +1752,32 @@ read per notification that has a channel) and sends that:
 - A record that shows another occurrence (another `createdAt` or
   `occurrenceId`) is not sent: a newer reply replaced it, and that reply has
   a record of the stream of its own.
+- A record whose display content was replaced is sent as it is stored, without
+  the text of the redacted message.
 - A record that has a read time is not sent: the person opened the
   notification meanwhile.
 - A channel that the record shows as `sent` is left out: the notification
   reached it before (see Failures).
-- A record whose display content was replaced is sent as it is stored, without
-  the text of the redacted message.
 
 A change that is made after that read does not reach a notification that is
 already sent: a toast that is on the screen when its message is redacted stays
 until it passes.
+
+**Slack channel.** Delivery uses the installed bot token and rechecks the current
+settings and destination. Personal messages require space membership and a
+verified Slack account linked to the installed app and workspace. Shared
+messages use the space's saved channel ID, independently of personal choices.
+
+A conditional write sets `delivery.slack` to `failed` before sending; Slack's
+confirmation changes it to `sent`. Both writes check the record's version,
+expiry and occurrence. This prevents duplicate posts on replay or concurrent
+delivery, but an interrupted attempt or uncertain response can lose a message.
+Only explicit rate-limit refusals receive a bounded retry; Slack failures do
+not replay delivery on other channels.
+
+Admin checks and delivery share token refresh through
+`lambda/shared/slack/connection.js`, using the existing revision and secret-version
+guards. Permanent token failures mark the platform connection as needing attention.
 
 **In-app channel.** The notification is sent to the personal channel of the
 recipient on the application WebSocket. The message holds the entry the inbox
@@ -1819,9 +1851,9 @@ asked to be tried later.
 A device that was not reached is logged and left: the notification is in the
 inbox. What a push service says never hands the notification back to the
 stream. The stream would deliver it again to the devices that have the
-message, and a browser shows a notification again that the person dismissed or
-opened: it replaces a notification of the same ID and time only while that one
-is on the screen. For the same reason nothing fails once a
+message, and a browser shows a notification again that the person
+dismissed or opened: it replaces a notification of the same ID and time only
+while that one is on the screen. For the same reason nothing fails once a
 message was sent: a device that could not be removed stays and is removed with
 a later notification. With both tries a notification takes 12 seconds at most.
 As for the in-app channel, the function records that it was sent.
@@ -1874,19 +1906,22 @@ the devices or the key pair cannot be read. A connection that does not take
 the message fails nothing, and neither does what a push service answers. The
 stream is read again from the first record that failed: that record, and every
 record after it in the batch, which the function may have delivered already. A
-function error (a timeout) hands the whole batch over again. So once the
-notification was sent on a channel, the function records it on the notification
-(`recordNotificationDelivery` with the status `sent` and the occurrence it
-sent), and a record that comes back is sent only on the channels without that
-entry. A channel the function does not deliver records nothing. Each entry is
-one write, and the store has one more `MODIFY` on its stream, which the
-function leaves out. When the entry cannot be written, the notification still
-counts as delivered and `NotificationDeliveryNotRecorded` is logged with the
-channel: failing the record would send it again on every channel. A channel can
-still get a notification twice when its entry is missing and the record comes
-back: the entry could not be written, or the function stopped (a timeout)
-between the send and the write. The application shows a notification once, however
-often it arrives.
+function error (a timeout) splits the batch in two and hands each half over
+again. So once the
+notification was sent in the application or as browser push, the function
+records it on the notification (`recordNotificationDelivery` with the status
+`sent` and the occurrence it sent), and a record that comes back is sent only
+on the channels without that entry; Slack claims its channel before it posts
+(see Slack channel). Each entry is one write, and the store has one more
+`MODIFY` on its stream, which the function leaves out. A write the store
+refuses because the record changed (a newer occurrence replaced it, or it
+expired) is left alone. When the write fails, the notification still counts as
+delivered and
+`NotificationDeliveryNotRecorded` is logged with the channel: failing the record
+would send it again on every channel. A channel can still get a notification
+twice when its entry is missing and the record comes back: the entry could not
+be written, or the function stopped (a timeout) between the send and the write.
+The application shows a notification once, however often it arrives.
 A record that keeps failing would hold back every record after it, and a toast
 or a push notification is of use for a short time only: a record is tried
 again 3 times at most, for 5 minutes at most, and is then left out. Each
@@ -2148,24 +2183,22 @@ The delivery function (`lambda/notification-delivery`) reads the stream of the
 table (`dynamodb:DescribeStream`, `dynamodb:GetRecords`,
 `dynamodb:GetShardIterator` and `dynamodb:ListStreams` on the streams of the
 table) and the record of a notification it is about to send (`dynamodb:GetItem`
-on the table). It may `dynamodb:UpdateItem` on the records of people
-(`user#*`), on the attributes of its delivery update only: the key,
-`delivery`, `expiresAt` and `occurrenceId`. It cannot change the text, the link
-or the read state of a record, cannot delete one, and does not reach the
-indexes. IAM does not check the condition of a write, so the role could still
-set `expiresAt` or `occurrenceId`, or write a record with only those
-attributes. It may `dynamodb:GetItem` on the notification settings table,
+on the table). It also has `dynamodb:UpdateItem` to reserve and finish Slack
+attempts and to record the in-app and browser push channels a notification was
+sent on. It cannot delete records or reach the indexes. It may `dynamodb:GetItem` on the notification settings table,
 `dynamodb:Query` and `dynamodb:DeleteItem` on the items of people in that
 table (for the devices of browser push), `ssm:GetParameter` on the parameter of
 the private key of browser push, `dynamodb:Query` on the index `DocumentIdIndex`
 of the connections table, and `execute-api:ManageConnections` on the application
-WebSocket API. It holds no other permission. Browser push also needs a way out
-to the push services over HTTPS; with `lambda_vpc_scope = "all"` the private
-subnets must provide it.
+WebSocket API. Slack adds `dynamodb:GetItem` on space memberships, conditional
+`dynamodb:UpdateItem` on the platform settings partition, read access to both
+Slack secrets and write access only to the token secret. `PLATFORM_URL` supplies
+the trusted message-link origin. Browser push and Slack need public HTTPS egress;
+in the `public-egress` and `all` VPC profiles the private subnets must provide it.
 
 A producer needs `events:PutEvents` on the bus and the name of the bus in
 `NOTIFICATION_REQUEST_BUS`, and no permission on the store or on the
-notification settings. The discussions function and the intents function are
+notification settings. The discussions, intents and users functions are
 the producers today. The orchestrator has `events:PutEvents` on the bus as
 well, for the gate notice, and holds no permission on memberships, business
 roles or sign-in claims: the intents function works out who may act on a gate.

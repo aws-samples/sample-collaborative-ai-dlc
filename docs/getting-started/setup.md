@@ -470,7 +470,12 @@ Codes are sent with Cognito's default email sender (`email_sending_account = "CO
 
 A Platform Admin can connect one Slack workspace in **Platform Admin → Notifications → Slack**.
 Members can then link their Slack accounts and choose Slack in their notification
-settings. Sending personal and space notifications is separate work.
+settings. Space Owners can also select shared events and a Slack channel in
+**Space Settings → Notifications**. [Add the app to each destination channel](../using-the-platform/projects.md#notifications)
+through Slack's **Channel information → Agents and applications → Add**.
+Connecting the workspace does not add the app to individual channels.
+The existing `chat:write` bot scope covers both kinds of message; no extra
+scope or new installation is required for delivery.
 
 1. Open [Slack app management](https://api.slack.com/apps), select **Create New App**,
    then **Pick features** under **From scratch**. Name it **AI-DLC** and select

@@ -7,13 +7,14 @@ const slackKeys = createRemoteJWKSet(new URL('https://slack.com/openid/connect/k
 // Slack responses and fetch errors can contain credentials. Only fixed messages
 // and allowlisted codes leave this adapter.
 export class SlackSettingsError extends Error {
-  constructor(status, code, message, { permanent = false, uncertain = false } = {}) {
+  constructor(status, code, message, { permanent = false, uncertain = false, retryAfterMs } = {}) {
     super(message);
     this.name = 'SlackSettingsError';
     this.status = status;
     this.code = code;
     this.permanent = permanent;
     this.uncertain = uncertain;
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -43,6 +44,11 @@ const ERRORS = {
   token_expired: 'The Slack token expired. Reconnect Slack.',
   account_inactive: 'The Slack app or workspace is inactive. Reconnect Slack.',
   invalid_refresh_token: 'The Slack connection could not be refreshed. Reconnect Slack.',
+  channel_not_found: 'The Slack conversation could not be found. Check the destination.',
+  not_in_channel: 'Invite the Slack app to this channel, then try again.',
+  is_archived: 'This Slack channel is archived. Choose another channel.',
+  user_not_found: 'The linked Slack account could not be found. Link your account again.',
+  cannot_dm_user: 'Slack does not allow this app to message the linked account.',
 };
 const PERMANENT = new Set([
   'invalid_auth',
@@ -74,8 +80,12 @@ export const createSlackClient = ({
         },
         body: new URLSearchParams(fields).toString(),
       });
-      if (response.status === 429)
-        throw new SlackSettingsError(503, 'SLACK_RATE_LIMITED', 'Slack is busy. Try again later.');
+      if (response.status === 429) {
+        const seconds = Number(response.headers.get('retry-after'));
+        throw new SlackSettingsError(503, 'SLACK_RATE_LIMITED', 'Slack is busy. Try again later.', {
+          retryAfterMs: Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds * 1000) : 1000,
+        });
+      }
       if (!response.ok) throw new Error('Slack HTTP failure');
       data = await response.json();
     } catch (error) {
@@ -128,6 +138,32 @@ export const createSlackClient = ({
     };
   };
   return {
+    async postMessage(token, { channel, text, blocks }) {
+      if (!/^[CGDUW][A-Z0-9]{1,127}$/.test(channel) || typeof text !== 'string' || !text)
+        throw invalid('A Slack destination and message are required.');
+      const { data } = await request('chat.postMessage', {
+        token,
+        fields: {
+          channel,
+          text,
+          blocks: JSON.stringify(blocks),
+          mrkdwn: 'false',
+          parse: 'none',
+          link_names: 'false',
+          unfurl_links: 'false',
+          unfurl_media: 'false',
+        },
+      });
+      // An incomplete success cannot safely be retried: Slack may have posted it.
+      if (typeof data.channel !== 'string' || typeof data.ts !== 'string')
+        throw new SlackSettingsError(
+          503,
+          'SLACK_UNAVAILABLE',
+          'Slack did not confirm the message.',
+          { uncertain: true },
+        );
+      return { channelId: data.channel, messageTs: data.ts };
+    },
     async identity(credentials, code, attempt) {
       const { data } = await request('openid.connect.token', {
         credentials,

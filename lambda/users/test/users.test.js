@@ -1,3 +1,5 @@
+import { mockClient } from 'aws-sdk-client-mock';
+import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import gremlin from 'gremlin';
@@ -47,6 +49,11 @@ let conn;
 let g;
 let handler;
 let projectId;
+const bus = mockClient(EventBridgeClient);
+const notificationRequests = () =>
+  bus
+    .commandCalls(PutEventsCommand)
+    .flatMap(({ args }) => args[0].input.Entries.map(({ Detail }) => JSON.parse(Detail)));
 beforeAll(async () => {
   const partition = randomUUID();
   vi.stubEnv('GREMLIN_PARTITION', partition);
@@ -73,6 +80,9 @@ afterAll(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 beforeEach(async () => {
+  vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'test-notification-bus');
+  bus.reset();
+  bus.on(PutEventsCommand).resolves({ FailedEntryCount: 0 });
   projectId = randomUUID();
   await g.addV('Project').property('id', projectId).next();
   await g.addV('User').property('id', 'owner').property('email', 'owner@example.com').next();
@@ -159,6 +169,36 @@ describe('space member API', () => {
       (await request('PUT', { route, userId: 'missing', data: { localRoles: ['developer'] } }))
         .statusCode,
     ).toBe(404);
+  });
+
+  it('requests one space notification only after a new member is added', async () => {
+    const add = () =>
+      request('POST', { data: { userId: 'new-person', email: 'new@example.com', role: 'member' } });
+    expect((await add()).statusCode).toBe(201);
+    const member = await membershipStore.get(projectId, 'new-person');
+    expect(notificationRequests()).toEqual([
+      expect.objectContaining({
+        audience: 'space',
+        eventType: 'space.member.added',
+        projectId,
+        sourceEventId: `member:${projectId}:new-person:${member.revision}`,
+        display: { memberName: 'new@example.com' },
+      }),
+    ]);
+    expect((await add()).statusCode).toBe(409);
+    expect(notificationRequests()).toHaveLength(1);
+    expect(
+      (await request('PUT', { userId: 'new-person', data: { role: 'viewer' } })).statusCode,
+    ).toBe(200);
+    expect(notificationRequests()).toHaveLength(1);
+  });
+
+  it('keeps the committed membership when the notification bus rejects the request', async () => {
+    bus.on(PutEventsCommand).resolves({ FailedEntryCount: 1 });
+    expect(
+      (await request('POST', { data: { userId: 'new-person', role: 'member' } })).statusCode,
+    ).toBe(201);
+    expect(await membershipStore.get(projectId, 'new-person')).not.toBeNull();
   });
 
   it('does not restore local assignments after removing and re-adding membership', async () => {
@@ -284,6 +324,9 @@ describe('space member API', () => {
     });
     afterAll(cleanupNotificationTables);
     beforeEach(async () => {
+      vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'test-notification-bus');
+      bus.reset();
+      bus.on(PutEventsCommand).resolves({ FailedEntryCount: 0 });
       vi.stubEnv('NOTIFICATION_STORE_TABLE', tableName);
       userId = `removed-${randomUUID()}`;
       recipientKey = personalRecipientKey(userId);

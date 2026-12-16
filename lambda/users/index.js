@@ -19,6 +19,7 @@ import { logSafeEventIfEnabled } from '../shared/safe-event-logger.js';
 import { removeSpaceMember } from '../shared/remove-space-member.js';
 import { createNotificationStore } from '../shared/notification-store.js';
 import { handleAccessRequests } from './access-requests.js';
+import { notifySpaceMemberAdded } from './member-notifications.js';
 import { Logger } from '@aws-lambda-powertools/logger';
 
 const DriverRemoteConnection = gremlin.driver.DriverRemoteConnection;
@@ -232,7 +233,7 @@ export const handler = async (event, context) => {
       });
       return response(204, null);
     }
-    await membershipStore.change({
+    const member = await membershipStore.change({
       spaceId: projectId,
       userId,
       actorId,
@@ -243,6 +244,8 @@ export const handler = async (event, context) => {
       // Adding someone directly settles any request they had open.
       ...(httpMethod === 'POST' ? { accessRequest: 'clear' } : {}),
     });
+    if (httpMethod === 'POST')
+      await notifySpaceMemberAdded({ g, projectId, userId, revision: member.revision });
     return response(httpMethod === 'POST' ? 201 : 200, { projectId, userId, role });
   } catch (err) {
     logger.error('Unhandled error', err);
