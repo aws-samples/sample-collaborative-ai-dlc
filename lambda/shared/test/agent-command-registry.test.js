@@ -53,7 +53,13 @@ describe('agent command registry', () => {
       .map(([name]) => name)
       .toSorted();
     expect(none).toEqual(
-      ['capabilities', 'managed-runtime-check', 'verify-mcp', 'verify-connection'].toSorted(),
+      [
+        'capabilities',
+        'managed-runtime-check',
+        'verify-mcp',
+        'verify-registry',
+        'verify-connection',
+      ].toSorted(),
     );
   });
   it('issues execution authority for refresh-intent repository access', () => {

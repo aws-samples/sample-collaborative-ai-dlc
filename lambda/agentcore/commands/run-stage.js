@@ -151,6 +151,7 @@ import { REGISTRY } from '../../shared/artifact-extractors.js';
 import { ENGINE_DATA_DENIED_ERROR } from '../../shared/engine-data-ops.js';
 import { invokeSourceControlOperation } from '../clients.js';
 import { resolveStageMcpSecrets } from '../mcp-secret-broker.js';
+import { preparePackageRegistries as defaultPreparePackageRegistries } from '../package-registry-setup.js';
 import {
   RUNTIME_MCP_GATEWAY_ONLY,
   RUNTIME_MCP_GATEWAY_ONLY_MESSAGE,
@@ -2055,6 +2056,10 @@ const runStageAttempt = async (
     // rules ([{filename, s3Key}]) are fetched from S3 into the agent context.
     // Both snapshotted onto the intent and forwarded by the orchestrator.
     mcpServersByTier = null,
+    // The package registries the intent captured at its start, as references
+    // (`{ registryId, name, family }`) without a URL or a secret. Snapshotted
+    // onto the intent and forwarded by the orchestrator. Absent = none.
+    packageRegistries = null,
     customRules = [],
     // Lane sync policy (shared/lane-sync-policy.js), snapshotted on the intent
     // META and forwarded by the orchestrator. Absent = none.
@@ -2111,6 +2116,8 @@ const runStageAttempt = async (
     agentLaunchMs = null,
   },
   deps,
+  // What the attempt holds until it has ended, however it ends.
+  held = {},
 ) => {
   const {
     store: processStore,
@@ -2152,6 +2159,9 @@ const runStageAttempt = async (
     // Keep node_modules off the session mount via engine-owned symlinks to
     // container-local /tmp (2026-07 ENOSPC incident #2). Injected for tests.
     redirectHeavyDirs = defaultRedirectHeavyDirs,
+    // Write the package-tool configuration of the intent's registries under
+    // the home directory of the agent. Injected for tests.
+    preparePackageRegistries = defaultPreparePackageRegistries,
     // Engine-owned git (docs/v2-parallel.md WP2): commit + push after every CLI
     // exit. Injected for tests.
     commitAndPushAll = defaultCommitAndPushAll,
@@ -3775,6 +3785,31 @@ const runStageAttempt = async (
     // with a clear, actionable error (never a silent drop / a generic CLI 401).
     logger.error('mcp secret resolution failed', e);
     return fail(stageInstanceId, 'mcp_secret_error', e.message);
+  }
+
+  // Package registries (package-registry-setup.js): the definitions are read
+  // through the credential broker and written as user-level files of the
+  // package tools, removed again when the attempt has ended. An intent without
+  // a registry gains nothing here. Fail closed: a registry that cannot be
+  // prepared ends the stage with its name, so no tool falls back to a public
+  // registry unnoticed. The variables (only with a CA certificate) join
+  // `redirectEnv`, the env of every CLI this stage spawns.
+  try {
+    const prepared = await preparePackageRegistries({ packageRegistries, executionId, projectId });
+    held.releasePackageRegistries = prepared.release;
+    redirectEnv = { ...redirectEnv, ...prepared.env };
+  } catch (e) {
+    logger.error('package registry setup failed', {
+      code: e?.code ?? e?.name,
+      registries: e?.registries,
+    });
+    return fail(
+      stageInstanceId,
+      'package_registry_error',
+      Array.isArray(e?.registries)
+        ? e.message
+        : 'The package registries of this intent could not be prepared. Retry the stage.',
+    );
   }
   const customServers = {
     ...toMcpServerMap(survivingGlobal),
@@ -5992,13 +6027,17 @@ const ownershipConflict = async (store, { executionId, orchestratorRunId }) => {
 };
 
 const runStageImplementation = async (payload, deps) => {
+  const held = {};
   try {
-    return await runStageAttempt(payload, deps);
+    return await runStageAttempt(payload, deps, held);
   } catch (error) {
     if (error?.name === 'ConditionalCheckFailedException')
       return ownershipConflict(deps.store, payload);
     if (isRunRetired(error)) return { ok: false, reason: 'retired' };
     throw error;
+  } finally {
+    // The package-tool files of the stage go when its last process has ended.
+    await held.releasePackageRegistries?.();
   }
 };
 

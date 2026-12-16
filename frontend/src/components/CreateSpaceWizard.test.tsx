@@ -165,6 +165,11 @@ vi.mock('../services/environments', () => ({
     getDefault: vi.fn().mockResolvedValue({ environmentId: 'java' }),
   },
 }));
+vi.mock('../services/packageRegistries', () => ({
+  packageRegistriesService: {
+    listForEnvironment: vi.fn().mockResolvedValue({ registries: [] }),
+  },
+}));
 vi.mock('../services/trackers', () => ({
   trackersService: {
     addToProject: vi.fn(),

@@ -1216,3 +1216,185 @@ describe('default environment for new spaces', () => {
     );
   });
 });
+
+describe('package registry routes', () => {
+  const environment = {
+    environmentId: 'java-team',
+    name: 'Java team',
+    status: 'READY',
+    publishedRevisionId: 'r-1',
+    registryIds: ['reg-1'],
+  };
+  const definition = {
+    registryId: 'reg-1',
+    name: 'Corp npm',
+    family: 'npm',
+    url: 'https://nexus.example.com/repository/npm',
+    mode: 'replace',
+    scopes: [],
+    auth: { kind: 'token', username: null },
+    secretSet: true,
+    secretVersion: 1,
+    caPem: null,
+    caCertificates: [],
+    verification: { status: 'verified' },
+    revision: 1,
+  };
+
+  const dependencies = () => {
+    const store = {
+      ...storeBase(),
+      getEnvironment: vi.fn(async (id) => (id === 'java-team' ? environment : null)),
+      listEnvironments: vi.fn().mockResolvedValue([environment]),
+      listRevisions: vi.fn().mockResolvedValue([]),
+      getRevision: vi.fn().mockResolvedValue({ verification: { packageRegistries: true } }),
+      updateEnvironment: vi.fn(),
+    };
+    const registryStore = {
+      listRegistries: vi.fn().mockResolvedValue([definition]),
+      getRegistry: vi.fn().mockResolvedValue(definition),
+      getRegistries: vi.fn().mockResolvedValue([definition]),
+      createRegistry: vi.fn(),
+      updateRegistry: vi.fn(),
+      deleteRegistry: vi.fn(),
+      recordVerification: vi.fn(),
+      readSecret: vi.fn(),
+    };
+    const registryTester = { testRegistries: vi.fn().mockResolvedValue(new Map()) };
+    const processReads = {
+      readSandbox: vi.fn().mockResolvedValue(null),
+      listActiveExecutions: vi.fn().mockResolvedValue([]),
+    };
+    const handler = createHandler({ store, registryStore, registryTester, processReads });
+    return { handler, store, registryStore, registryTester, processReads };
+  };
+
+  const call = (handler, httpMethod, path, body, groups = 'platform-admin') =>
+    handler({
+      httpMethod,
+      path,
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      ...claims(groups),
+    });
+
+  beforeEach(() => {
+    vi.stubEnv('CORE_IMAGE_URI', BASE.imageUri);
+    vi.stubEnv('CORE_IMAGE_DIGEST', BASE.imageDigest);
+    vi.stubEnv('CORE_RUNTIME_ARN', 'arn:aws:bedrock-agentcore:eu-west-1:111111111111:runtime/core');
+  });
+
+  it('serves the registry catalogue to a platform administrator', async () => {
+    const { handler, store } = dependencies();
+
+    const list = await call(handler, 'GET', '/environments/settings/registries');
+    const detail = await call(handler, 'GET', '/environments/settings/registries/reg-1');
+
+    expect(list.statusCode).toBe(200);
+    expect(JSON.parse(list.body).registries[0]).toMatchObject({
+      name: 'Corp npm',
+      environments: [{ environmentId: 'java-team', name: 'Java team' }],
+    });
+    expect(JSON.parse(detail.body).registry.registryId).toBe('reg-1');
+    // `settings` is not looked up as an environment.
+    expect(store.getEnvironment).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['GET', '/environments/settings/registries'],
+    ['POST', '/environments/settings/registries'],
+    ['POST', '/environments/settings/registries/test'],
+    ['GET', '/environments/settings/registries/reg-1'],
+    ['PUT', '/environments/settings/registries/reg-1'],
+    ['DELETE', '/environments/settings/registries/reg-1'],
+    ['POST', '/environments/settings/registries/reg-1/test'],
+    ['PUT', '/environments/java-team/registries'],
+  ])('denies %s %s to a user who is not a platform administrator', async (method, path) => {
+    const { handler, store, registryStore, registryTester } = dependencies();
+
+    const response = await call(handler, method, path, { registryIds: [] }, 'member');
+
+    expect(response.statusCode).toBe(403);
+    expect(JSON.parse(response.body).code).toBe('PLATFORM_ADMIN_REQUIRED');
+    for (const read of Object.values(registryStore)) expect(read).not.toHaveBeenCalled();
+    expect(registryTester.testRegistries).not.toHaveBeenCalled();
+    expect(store.updateEnvironment).not.toHaveBeenCalled();
+  });
+
+  it('requires a signed-in user', async () => {
+    const { handler, registryStore } = dependencies();
+
+    const response = await handler({
+      httpMethod: 'GET',
+      path: '/environments/settings/registries',
+    });
+
+    expect(response.statusCode).toBe(401);
+    expect(registryStore.listRegistries).not.toHaveBeenCalled();
+  });
+
+  it('gives other users the selected registries by name and tool family only', async () => {
+    const { handler } = dependencies();
+
+    const selection = await call(
+      handler,
+      'GET',
+      '/environments/java-team/registries',
+      null,
+      'member',
+    );
+    const read = await call(handler, 'GET', '/environments/java-team', null, 'member');
+    const list = await call(handler, 'GET', '/environments', null, 'member');
+    const adminRead = await call(handler, 'GET', '/environments/java-team');
+
+    expect(JSON.parse(selection.body)).toEqual({
+      registries: [{ name: 'Corp npm', family: 'npm' }],
+    });
+    expect(JSON.parse(read.body).environment).not.toHaveProperty('registryIds');
+    expect(JSON.parse(list.body)[0]).not.toHaveProperty('registryIds');
+    expect(JSON.parse(adminRead.body).environment.registryIds).toEqual(['reg-1']);
+  });
+
+  it('answers 404 for the selection of an unknown environment', async () => {
+    const { handler, registryStore } = dependencies();
+
+    const response = await call(handler, 'GET', '/environments/unknown/registries');
+
+    expect(response.statusCode).toBe(404);
+    expect(registryStore.getRegistries).not.toHaveBeenCalled();
+  });
+
+  it('answers a stored secret that cannot be read with a conflict that names the registry', async () => {
+    const { handler, registryStore } = dependencies();
+    registryStore.readSecret.mockRejectedValue(
+      Object.assign(new Error('ParameterNotFound'), { name: 'ParameterNotFound' }),
+    );
+
+    const response = await call(handler, 'POST', '/environments/settings/registries/reg-1/test');
+
+    expect(response.statusCode).toBe(409);
+    expect(JSON.parse(response.body)).toMatchObject({
+      code: 'PACKAGE_REGISTRY_SECRET_UNREADABLE',
+      error: expect.stringContaining('"Corp npm"'),
+    });
+  });
+
+  it('keeps the registry secret out of the event log', async () => {
+    const eventLogger = { logEventIfEnabled: vi.fn() };
+    const handler = createHandler({ store: storeBase(), eventLogger });
+
+    await handler({
+      httpMethod: 'OPTIONS',
+      path: '/environments/settings/registries',
+      body: JSON.stringify({
+        name: 'Corp maven',
+        auth: { kind: 'basic', username: 'reader', password: 'registry-password-value' },
+        other: { auth: { kind: 'token', token: 'registry-token-value' } },
+      }),
+    });
+
+    const logged = JSON.stringify(eventLogger.logEventIfEnabled.mock.calls[0][0]);
+    expect(logged).not.toContain('registry-password-value');
+    expect(logged).not.toContain('registry-token-value');
+    expect(logged).toContain('Corp maven');
+  });
+});

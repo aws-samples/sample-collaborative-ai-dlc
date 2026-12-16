@@ -411,6 +411,51 @@ resource "aws_iam_role_policy" "control" {
         ]
         Resource = "*"
       },
+      {
+        # Package registries: the secret of a definition (a password or a
+        # token) is a SecureString of its own, written, read for a connection
+        # test and deleted here. Agents read it through the credential broker.
+        Effect   = "Allow"
+        Action   = ["ssm:PutParameter", "ssm:GetParameter", "ssm:DeleteParameter"]
+        Resource = "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/package-registries/*"
+      },
+      {
+        # The connection test of a package registry runs in the core agent
+        # runtime, the network every agent build uses, in a session that is
+        # stopped right after the test.
+        Effect = "Allow"
+        Action = [
+          "bedrock-agentcore:InvokeAgentRuntime",
+          "bedrock-agentcore:StopRuntimeSession",
+        ]
+        Resource = [var.core_runtime_arn, "${var.core_runtime_arn}/*"]
+      },
+      {
+        # A registry whose host the agent sandbox blocks gets a warning: the
+        # API reads that one item of the process table and nothing else.
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = var.process_table_arn
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "dynamodb:LeadingKeys" = ["SETTINGS#SANDBOX"]
+          }
+        }
+      },
+      {
+        # Before a definition is changed or deleted the API counts the running
+        # intents that captured it: the partition of active executions in the
+        # sparse index, and no other row of the table.
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query"]
+        Resource = "${var.process_table_arn}/index/GSI3"
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "dynamodb:LeadingKeys" = ["ACTIVE_EXECUTIONS"]
+          }
+          Null = { "dynamodb:LeadingKeys" = "false" }
+        }
+      },
     ]
   })
 }
@@ -462,6 +507,10 @@ module "control_lambda" {
     RUNTIME_COMPATIBILITY_VERSION   = var.runtime_compatibility_version
     MAX_ENVIRONMENT_IMAGE_MB        = "2048"
     CORS_ALLOWED_ORIGINS            = var.cors_allowed_origins
+    # Package registries: the sandbox settings and the running intents are
+    # read from the process table, the secrets are kept below this prefix.
+    V2_PROCESS_TABLE          = var.process_table_name
+    AGENT_SETTINGS_SSM_PREFIX = "/${var.project_name}/${var.environment}"
 
     # amd64 core image for x86_64 environments (empty when not built)
     CORE_IMAGE_URI_AMD64    = var.core_image_uri_amd64

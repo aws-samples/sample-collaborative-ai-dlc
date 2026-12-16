@@ -820,6 +820,7 @@ const verifyLeasedRuntime = async ({
         endpoint: 'PASSED',
         capabilities: capabilities.clis,
         ...(capabilities.sandboxEnforcement === true ? { sandboxEnforcement: true } : {}),
+        ...(capabilities.packageRegistries === true ? { packageRegistries: true } : {}),
         ...(capabilities.agentAuthProtocol
           ? {
               agentAuthProtocol: capabilities.agentAuthProtocol,

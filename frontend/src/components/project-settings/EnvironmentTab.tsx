@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Boxes, Check, Loader2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { ComputeBadge } from '@/components/admin/tabs/environment-builder/ComputeSelector';
+import { EnvironmentRegistriesLine } from '@/components/admin/package-registries/EnvironmentRegistriesLine';
 import { Button } from '@/components/ui/button';
 import {
   Select,
@@ -237,6 +238,7 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
                   </dd>
                 </div>
               </dl>
+              <EnvironmentRegistriesLine environmentId={detail.environment.environmentId} />
             </div>
           ) : null}
 

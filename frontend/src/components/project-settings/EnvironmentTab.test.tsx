@@ -6,11 +6,18 @@ const list = vi.fn();
 const get = vi.fn();
 const getEnvironment = vi.fn();
 const assignEnvironment = vi.fn();
+const listRegistries = vi.fn();
 
 vi.mock('@/services/environments', () => ({
   environmentsService: {
     list: (...args: unknown[]) => list(...args),
     get: (...args: unknown[]) => get(...args),
+  },
+}));
+
+vi.mock('@/services/packageRegistries', () => ({
+  packageRegistriesService: {
+    listForEnvironment: (...args: unknown[]) => listRegistries(...args),
   },
 }));
 
@@ -191,6 +198,7 @@ describe('EnvironmentTab', () => {
       environment: environments[1],
       revision: detail('rust-ci').publishedRevision,
     });
+    listRegistries.mockResolvedValue({ registries: [] });
   });
 
   it('shows repository compatibility warnings for missing tools', async () => {
@@ -251,5 +259,45 @@ describe('EnvironmentTab', () => {
     ).toBeInTheDocument();
     expect(screen.getByRole('combobox', { name: 'Environment' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: /Rust CI/ })).toBeInTheDocument();
+  });
+
+  it('names the package registries of the environment by name and tool family only', async () => {
+    listRegistries.mockImplementation((environmentId: string) =>
+      Promise.resolve({
+        registries:
+          environmentId === 'rust-ci'
+            ? [
+                { name: 'Corp npm', family: 'npm' },
+                { name: 'Corp maven', family: 'maven' },
+              ]
+            : [],
+      }),
+    );
+    const user = userEvent.setup();
+    render(<EnvironmentTab project={project} canEdit onProjectUpdated={vi.fn()} />);
+
+    // The Standard environment selects none: no line at all.
+    await screen.findByText('Rust is detected in a repository but is not included.');
+    expect(listRegistries).toHaveBeenCalledWith('standard');
+    expect(screen.queryByTestId('environment-registries-line')).not.toBeInTheDocument();
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Environment' }), 'rust-ci');
+
+    const line = await screen.findByTestId('environment-registries-line');
+    expect(line).toHaveTextContent(/^Package registries: Corp npm \(npm\), Corp maven \(Maven\)$/);
+    expect(listRegistries).toHaveBeenLastCalledWith('rust-ci');
+  });
+
+  it('shows the environment as before when its package registries cannot be read', async () => {
+    listRegistries.mockRejectedValue(new Error('offline'));
+    render(<EnvironmentTab project={project} canEdit onProjectUpdated={vi.fn()} />);
+
+    expect(
+      await screen.findByText('Rust is detected in a repository but is not included.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Environment' })).toBeInTheDocument();
+    expect(listRegistries).toHaveBeenCalled();
+    expect(screen.queryByTestId('environment-registries-line')).not.toBeInTheDocument();
+    expect(screen.queryByText(/offline/)).not.toBeInTheDocument();
   });
 });

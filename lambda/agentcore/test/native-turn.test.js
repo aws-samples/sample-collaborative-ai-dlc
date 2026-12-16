@@ -911,6 +911,97 @@ describe('the MCP servers of a turn', () => {
   });
 });
 
+describe('the package registries of a turn', () => {
+  const references = [{ registryId: 'reg-1', name: 'Corp npm', family: 'npm' }];
+  const ran = () => vi.fn(printing([textOf('Done.'), resultOf()]));
+
+  it('prepares the registries the intent captured, gives the CLI their variables and removes the files after the turn', async () => {
+    row = nativeMeta({ packageRegistries: references });
+    const release = vi.fn(async () => {});
+    const prepareRegistries = vi.fn(async () => ({
+      env: { SSL_CERT_FILE: '/home/ca-bundle.pem', NODE_EXTRA_CA_CERTS: '/home/ca-extra.pem' },
+      release,
+    }));
+    const run = ran();
+    run.mockImplementationOnce(async (launch) => {
+      // The files are there for as long as the CLI runs.
+      expect(release).not.toHaveBeenCalled();
+      return printing([textOf('Done.'), resultOf()])(launch);
+    });
+
+    const answer = await turnWith({}, { run, adapter: () => asking(), prepareRegistries });
+
+    expect(answer).toMatchObject({ ok: true });
+    expect(prepareRegistries).toHaveBeenCalledExactlyOnceWith({
+      packageRegistries: references,
+      executionId: ids.executionId,
+      projectId: ids.projectId,
+    });
+    expect(run.mock.calls[0][0].env).toMatchObject({
+      SSL_CERT_FILE: '/home/ca-bundle.pem',
+      NODE_EXTRA_CA_CERTS: '/home/ca-extra.pem',
+    });
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails the turn with the name of a registry that cannot be prepared, and starts no CLI', async () => {
+    row = nativeMeta({ packageRegistries: references });
+    const run = ran();
+    const detail =
+      'The package registry "Corp npm" no longer exists. A platform administrator deleted it after this intent started, and the intent cannot use it any more.';
+
+    const answer = await turnWith(
+      {},
+      {
+        run,
+        adapter: () => asking(),
+        prepareRegistries: async () => {
+          throw Object.assign(new Error(detail), {
+            code: 'PACKAGE_REGISTRY_NOT_FOUND',
+            registries: ['Corp npm'],
+          });
+        },
+      },
+    );
+
+    expect(answer).toEqual({
+      ok: false,
+      result: 'failed',
+      reason: 'package_registry_error',
+      detail,
+    });
+    expect(TURN_REASONS.packageRegistry).toBe('package_registry_error');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('removes the files also when the CLI fails', async () => {
+    row = nativeMeta({ packageRegistries: references });
+    const release = vi.fn(async () => {});
+
+    const answer = await turnWith(
+      {},
+      {
+        run: async () => ({ exitCode: 2, stderrTail: 'broke' }),
+        adapter: () => asking(),
+        prepareRegistries: async () => ({ env: {}, release }),
+      },
+    );
+
+    expect(answer).toMatchObject({ ok: false, reason: TURN_REASONS.cliExit });
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds nothing to a turn of an intent without registries', async () => {
+    const run = ran();
+
+    expect(await turnWith({}, { run, adapter: () => asking() })).toMatchObject({ ok: true });
+
+    const { env } = run.mock.calls[0][0];
+    expect(env).not.toHaveProperty('SSL_CERT_FILE');
+    expect(env).not.toHaveProperty('NODE_EXTRA_CA_CERTS');
+  });
+});
+
 describe('a turn that fails', () => {
   const failing = (step) => scriptedClaude([{ write: { STATE: 'waiting\n' }, ...step }]);
 

@@ -20,6 +20,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { LOOP_BACK_LIMIT } from './stage-loopback.js';
+import { isRegistryReferenceList, registryReference } from './package-registries.js';
 import {
   META,
   NATIVE_ENGINE,
@@ -563,6 +564,26 @@ const EXECUTION_FIELDS = [
       throw new Error('Sandbox settings can only be captured during the first conditional launch');
     }
     setField(expr, 'agentSandbox', ':sandbox', agentSandbox);
+  }),
+  // The package registries of the environment, as references
+  // `{ registryId, name, family }` (shared/package-registries.js): never a URL
+  // or a secret. Captured with the sandbox policy, under the same lifecycle
+  // rule. null REMOVEs the list.
+  whenGiven('packageRegistries', ({ packageRegistries, status, fromStatus }, expr) => {
+    if (
+      !isFirstLaunchOrItsRollback(status, fromStatus) ||
+      (packageRegistries !== null && !isRegistryReferenceList(packageRegistries))
+    ) {
+      throw new Error(
+        'Package registries can only be captured during the first conditional launch',
+      );
+    }
+    setOrRemoveField(
+      expr,
+      'packageRegistries',
+      ':pkgreg',
+      packageRegistries === null ? null : packageRegistries.map(registryReference),
+    );
   }),
   // The methodology a native intent is started with, `{ id, settings }`
   // (shared/native-methodology.js, which owns the rules; the store validates

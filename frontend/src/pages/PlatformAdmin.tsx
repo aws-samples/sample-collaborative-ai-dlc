@@ -5,6 +5,7 @@
 //   Source Control → GitHub (auth mode + OAuth/App config) and GitLab OAuth
 //   Trackers       → Jira OAuth, git-backed tracker status, data migration
 //   Notifications  → retention period and delivery channels
+//   Package registries → internal npm, Maven and Python registries
 //
 // The active tab is synced to the URL (?tab=…) so views are deep-linkable and
 // survive refreshes. Tracker-provider statuses are fetched once here and
@@ -16,7 +17,17 @@
 // is what the OAuth callback URLs on two of them are built from.
 
 import { useSearchParams } from 'react-router';
-import { Bell, Bot, Boxes, ClipboardList, GitBranch, Milestone, Shield, Users } from 'lucide-react';
+import {
+  Bell,
+  Bot,
+  Boxes,
+  ClipboardList,
+  GitBranch,
+  Milestone,
+  Package,
+  Shield,
+  Users,
+} from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTrackerProviders } from '@/hooks/useTrackerProviders';
 import { DeploymentInfoCard } from '@/components/admin/DeploymentInfoCard';
@@ -35,11 +46,13 @@ import { SourceControlTab } from '@/components/admin/tabs/SourceControlTab';
 import { TrackersTab } from '@/components/admin/tabs/TrackersTab';
 import { EnvironmentsTab } from '@/components/admin/tabs/EnvironmentsTab';
 import { NotificationsTab } from '@/components/admin/tabs/NotificationsTab';
+import { PackageRegistriesTab } from '@/components/admin/tabs/PackageRegistriesTab';
 
 const TAB_IDS = [
   'users',
   'agents',
   'environments',
+  'package-registries',
   'aidlc-versions',
   'source-control',
   'trackers',
@@ -94,6 +107,9 @@ export default function PlatformAdmin() {
             <TabsTrigger value="environments" className="gap-1.5 px-3.5">
               <Boxes className="h-3.5 w-3.5" /> Environments
             </TabsTrigger>
+            <TabsTrigger value="package-registries" className="gap-1.5 px-3.5">
+              <Package className="h-3.5 w-3.5" /> Package registries
+            </TabsTrigger>
             <TabsTrigger value="aidlc-versions" className="gap-1.5 px-3.5">
               <Milestone className="h-3.5 w-3.5" /> AI-DLC versions
             </TabsTrigger>
@@ -140,6 +156,10 @@ export default function PlatformAdmin() {
 
           <TabsContent value="environments" className="mt-5">
             <EnvironmentsTab />
+          </TabsContent>
+
+          <TabsContent value="package-registries" className="mt-5">
+            <PackageRegistriesTab />
           </TabsContent>
 
           <TabsContent value="aidlc-versions" className="mt-5">

@@ -291,6 +291,7 @@ describe('capabilities authentication and advertisement', () => {
         agentAuthVerification: [],
         invocationAccounting: true,
         sandboxEnforcement: true,
+        packageRegistries: true,
         nativeWorkspace: false,
       }),
     );

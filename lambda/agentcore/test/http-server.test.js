@@ -770,7 +770,13 @@ describe('dispatchInvocation on a runtime role without data access', () => {
     .map(([name, definition]) => [name, Boolean(definition.agentAuth) || name === 'verify-mcp']);
   it('covers the grant-free commands', () => {
     expect(grantFree.map(([name]) => name).toSorted()).toEqual(
-      ['capabilities', 'managed-runtime-check', 'verify-connection', 'verify-mcp'].toSorted(),
+      [
+        'capabilities',
+        'managed-runtime-check',
+        'verify-connection',
+        'verify-mcp',
+        'verify-registry',
+      ].toSorted(),
     );
   });
 

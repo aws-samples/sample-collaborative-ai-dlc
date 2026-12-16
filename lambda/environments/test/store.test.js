@@ -426,6 +426,30 @@ describe('environment registry store', () => {
     expect(ddb.send.mock.calls[0][0].input.ExpressionAttributeNames).not.toHaveProperty('#name');
   });
 
+  it('stores the registry selection of an environment', async () => {
+    const ddb = { send: vi.fn().mockResolvedValue({ Attributes: { environmentId: 'custom' } }) };
+    const store = createEnvironmentStore({
+      ddb,
+      tableName: 'registry',
+      clock: () => '2026-08-10T00:00:00.000Z',
+    });
+
+    await store.updateEnvironment(
+      'custom',
+      { registryIds: ['reg-1', 'reg-2'], unknownField: 'ignored' },
+      { unlessRetired: true },
+    );
+
+    expect(ddb.send.mock.calls[0][0].input).toMatchObject({
+      UpdateExpression: 'SET updatedAt = :updated, registryIds = :registryIds',
+      ConditionExpression: '#status <> :retired',
+      ExpressionAttributeValues: {
+        ':registryIds': ['reg-1', 'reg-2'],
+        ':retired': 'RETIRED',
+      },
+    });
+  });
+
   it('persists resolved recipe prerequisites when a build is queued', async () => {
     const recipe = {
       schemaVersion: 1,

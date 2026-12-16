@@ -648,7 +648,12 @@ describe('managed environment status handler', () => {
           .mockResolvedValueOnce({
             response: {
               transformToString: async () =>
-                JSON.stringify({ ok: true, clis: ['node', 'python'], sandboxEnforcement }),
+                JSON.stringify({
+                  ok: true,
+                  clis: ['node', 'python'],
+                  sandboxEnforcement,
+                  packageRegistries: sandboxEnforcement,
+                }),
             },
           })
           .mockResolvedValueOnce({
@@ -683,6 +688,10 @@ describe('managed environment status handler', () => {
       if (sandboxEnforcement)
         expect(result.results[0].revision.verification.sandboxEnforcement).toBe(true);
       else expect(result.results[0].revision.verification).not.toHaveProperty('sandboxEnforcement');
+      // Package registry support is recorded the same way: only when the runtime reports it.
+      if (sandboxEnforcement)
+        expect(result.results[0].revision.verification.packageRegistries).toBe(true);
+      else expect(result.results[0].revision.verification).not.toHaveProperty('packageRegistries');
       expect(runtimeClient.send.mock.calls[0][0].input.qualifier).toBe('revision_r_1');
       // The runtime may hold no settings access, so qualification sends the platform's.
       expect(JSON.parse(runtimeClient.send.mock.calls[0][0].input.payload)).toEqual({

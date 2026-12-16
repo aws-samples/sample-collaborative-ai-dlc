@@ -210,6 +210,84 @@ run "control_reads_only_the_core_image_scan" {
   }
 }
 
+# Package registries: the control lambda keeps the secrets of the definitions,
+# runs the connection test in the core runtime, and reads two things of the
+# process table: the sandbox settings and the running intents.
+run "control_serves_package_registries_with_narrow_grants" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  # The control policy also names these ARNs, which are unknown during plan.
+  override_resource {
+    target          = aws_s3_bucket.build_context
+    override_during = plan
+    values          = { arn = "arn:aws:s3:::test-build-context" }
+  }
+  override_resource {
+    target          = aws_codebuild_project.managed_environments
+    override_during = plan
+    values          = { arn = "arn:aws:codebuild:us-east-1:123456789012:project/test-environments" }
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.control.policy).Statement : s
+      if length([for a in flatten([s.Action]) : a if startswith(a, "ssm:")]) > 0
+      ] == [{
+        Effect   = "Allow"
+        Action   = ["ssm:PutParameter", "ssm:GetParameter", "ssm:DeleteParameter"]
+        Resource = "arn:aws:ssm:us-east-1:123456789012:parameter/test/test/package-registries/*"
+    }]
+    error_message = "The control lambda may write, read and delete only the secrets of package registries."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.control.policy).Statement : s
+      if contains(flatten([s.Action]), "bedrock-agentcore:InvokeAgentRuntime")
+      ] == [{
+        Effect = "Allow"
+        Action = ["bedrock-agentcore:InvokeAgentRuntime", "bedrock-agentcore:StopRuntimeSession"]
+        Resource = [
+          "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/core",
+          "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/core/*",
+        ]
+    }]
+    error_message = "The control lambda may run the connection test in the core runtime only."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.control.policy).Statement : s
+      if contains(flatten([s.Resource]), "arn:aws:dynamodb:us-east-1:123456789012:table/test-process")
+      ] == [{
+        Effect    = "Allow"
+        Action    = ["dynamodb:GetItem"]
+        Resource  = "arn:aws:dynamodb:us-east-1:123456789012:table/test-process"
+        Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["SETTINGS#SANDBOX"] } }
+    }]
+    error_message = "The control lambda may only GetItem the SETTINGS#SANDBOX item of the process table."
+  }
+
+  assert {
+    condition = [
+      for s in jsondecode(aws_iam_role_policy.control.policy).Statement : s
+      if length([for r in flatten([s.Resource]) : r if startswith(r, "arn:aws:dynamodb:us-east-1:123456789012:table/test-process/")]) > 0
+      ] == [{
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query"]
+        Resource = "arn:aws:dynamodb:us-east-1:123456789012:table/test-process/index/GSI3"
+        Condition = {
+          "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["ACTIVE_EXECUTIONS"] }
+          Null                        = { "dynamodb:LeadingKeys" = "false" }
+        }
+    }]
+    error_message = "The control lambda may query only the partition of active executions in GSI3."
+  }
+}
+
 run "instances_launch_with_the_platform_instance_profile" {
   command = plan
 

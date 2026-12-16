@@ -64,6 +64,7 @@ import { computeSurvivors, resolveMcpSecrets } from './mcp-secret-resolver.js';
 import { resolveStageModel } from './model-resolver.js';
 import { listWorkspaceDirectory, readWorkspaceFile } from './native-workspace.js';
 import { createCliOutputSink, stripTerminalControls } from './output-normalizer.js';
+import { preparePackageRegistries } from './package-registry-setup.js';
 import { OFF_MOUNT_CACHE_ENV } from './persona-dispatch.js';
 import { scrubCustomMcpAuth } from './stage-materializer.js';
 
@@ -86,6 +87,8 @@ export const TURN_REASONS = Object.freeze({
   credentialExhausted: 'credential_quota_exhausted',
   mcpConfig: 'mcp_config_error',
   mcpSecret: 'mcp_secret_error',
+  // A package registry of the intent could not be prepared for the tools.
+  packageRegistry: 'package_registry_error',
   // The CLI could not be started, or ended without saying how.
   cliError: 'cli_error',
   cliExit: 'cli_nonzero_exit',
@@ -403,6 +406,7 @@ export const runTurn = async (
     adapter = adapterOf,
     run = runChild,
     resolveSecrets = defaultResolveSecrets,
+    prepareRegistries = preparePackageRegistries,
     ids = randomUUID,
     nowMs = Date.now,
     uptimeMs = () => process.uptime() * 1000,
@@ -582,6 +586,7 @@ export const runTurn = async (
         args: invocation.args,
         env: {
           ...OFF_MOUNT_CACHE_ENV,
+          ...registries.env,
           ...mcp.secretEnv,
           ...environment,
           ...invocation.env,
@@ -638,7 +643,24 @@ export const runTurn = async (
     return end;
   };
 
+  // The package registries the intent captured at its start: user-level files
+  // of the package tools for the time of the turn (package-registry-setup.js).
+  // A registry that cannot be prepared fails the turn with its name.
+  let registries = null;
   try {
+    registries = await prepareRegistries({
+      packageRegistries: meta.packageRegistries,
+      executionId,
+      projectId,
+    }).catch((error) => {
+      logger.error('package registry setup failed', {
+        code: error?.code ?? error?.name,
+        registries: error?.registries,
+      });
+      throw Array.isArray(error?.registries)
+        ? turnFailure(TURN_REASONS.packageRegistry, error.message)
+        : error;
+    });
     const found = await runAdapter(
       { ...turn, title: meta.title ?? null, prompt: meta.prompt ?? null, project, references },
       {
@@ -669,6 +691,7 @@ export const runTurn = async (
     logger.error('the turn of a native intent failed', error);
     return failed(TURN_REASONS.turn, error.code ?? error.name);
   } finally {
+    await registries?.release();
     await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
 };

@@ -117,6 +117,7 @@ export const resolvePublishedEnvironment = async ({
     verification: revision.verification ?? null,
     tools: revision.flattenedRecipe?.resolvedTools ?? [],
     ...(revision.verification?.sandboxEnforcement === true ? { sandboxEnforcement: true } : {}),
+    ...(revision.verification?.packageRegistries === true ? { packageRegistries: true } : {}),
     ...(revision.verification?.agentAuthProtocol
       ? {
           agentAuthProtocol: revision.verification.agentAuthProtocol,

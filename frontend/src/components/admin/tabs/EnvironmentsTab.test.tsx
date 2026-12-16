@@ -37,6 +37,21 @@ vi.mock('@/services/environments', () => ({
   },
 }));
 
+const registries = vi.hoisted(() => ({
+  list: vi.fn(),
+  getSelection: vi.fn(),
+  saveSelection: vi.fn(),
+}));
+vi.mock('@/services/packageRegistries', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/packageRegistries')>()),
+  packageRegistriesService: registries,
+}));
+
+import {
+  catalogueFixture,
+  registryFixture,
+  selectionFixture,
+} from '@/test/packageRegistryFixtures';
 import { EnvironmentsTab } from './EnvironmentsTab';
 
 const standard = {
@@ -1534,6 +1549,73 @@ describe('EnvironmentsTab', () => {
 
       expect(screen.queryByText('Custom read failed')).not.toBeInTheDocument();
       expect(screen.getByRole('heading', { name: 'Standard Node/Python' })).toBeInTheDocument();
+    });
+  });
+
+  describe('package registries of an environment', () => {
+    beforeEach(() => {
+      registries.list.mockResolvedValue(catalogueFixture([registryFixture()]));
+      registries.getSelection.mockResolvedValue(selectionFixture());
+    });
+
+    it('reads the selection when its tab is opened and keeps an unsaved choice', async () => {
+      const user = userEvent.setup();
+      render(<EnvironmentsTab />);
+
+      const tab = await screen.findByRole('tab', { name: 'Package registries' });
+      // Nothing is read until an administrator asks for it.
+      expect(registries.getSelection).not.toHaveBeenCalled();
+
+      await user.click(tab);
+
+      const checkbox = await screen.findByTestId('registry-selection-checkbox-reg-npm');
+      expect(registries.getSelection).toHaveBeenCalledWith('custom');
+      expect(screen.getByText(/download packages from/)).toHaveTextContent('“Custom”');
+      await user.click(checkbox);
+
+      await user.click(screen.getByRole('tab', { name: /Revisions/ }));
+      expect(screen.getByRole('tab', { name: /Revisions/ })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      );
+      await user.click(screen.getByRole('tab', { name: 'Package registries' }));
+
+      expect(screen.getByTestId('registry-selection-checkbox-reg-npm')).toBeChecked();
+      expect(screen.getByTestId('registry-selection-save-button')).toBeEnabled();
+      expect(registries.getSelection).toHaveBeenCalledTimes(1);
+      expect(registries.saveSelection).not.toHaveBeenCalled();
+    });
+
+    it('explains on the Standard environment why it selects none', async () => {
+      const user = userEvent.setup();
+      registries.getSelection.mockResolvedValue(selectionFixture({ selectable: false }));
+      render(<EnvironmentsTab />);
+
+      await user.click(await screen.findByRole('button', { name: /Standard Node\/Python/ }));
+      await user.click(await screen.findByRole('tab', { name: 'Package registries' }));
+
+      expect(await screen.findByTestId('registry-selection-read-only')).toHaveTextContent(
+        'The Standard environment cannot select package registries.',
+      );
+      expect(registries.getSelection).toHaveBeenCalledWith('standard');
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('registry-selection-save-button')).not.toBeInTheDocument();
+    });
+
+    it('keeps the revisions usable when the selection cannot be read', async () => {
+      const user = userEvent.setup();
+      registries.getSelection.mockRejectedValue(new Error('offline'));
+      render(<EnvironmentsTab />);
+
+      await user.click(await screen.findByRole('tab', { name: 'Package registries' }));
+      expect(
+        await screen.findByText('The package registries could not be loaded'),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: /Revisions/ }));
+      expect(
+        await screen.findByRole('button', { name: 'Details and evidence' }),
+      ).toBeInTheDocument();
     });
   });
 

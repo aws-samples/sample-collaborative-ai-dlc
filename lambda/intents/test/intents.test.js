@@ -6221,6 +6221,138 @@ describe('POST /start', () => {
     });
   });
 
+  describe('package registries of the environment', () => {
+    const REGISTRY_ENVIRONMENT = {
+      environmentId: 'polyglot',
+      name: 'Polyglot',
+      runtimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/managed',
+      runtimeEndpoint: 'revision_r_1',
+      packageRegistries: true,
+    };
+    const definition = (registryId, name, family) => ({
+      pk: `PKGREG#${registryId}`,
+      sk: 'META',
+      registryId,
+      name,
+      family,
+      url: `https://nexus.example.com/repository/${family}/`,
+      mode: 'replace',
+      auth: { kind: 'token', username: null },
+      secretSet: true,
+    });
+    const selectRegistries = (registryIds) =>
+      procStore.set(keyOf('ENV#polyglot', 'META'), {
+        pk: 'ENV#polyglot',
+        sk: 'META',
+        environmentId: 'polyglot',
+        registryIds,
+      });
+    const seedDraft = async (environment = REGISTRY_ENVIRONMENT) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const intent = JSON.parse((await createIntent(sub, projectId)).body);
+      const metaKey = keyOf(`EXEC#${intent.id}`, 'META');
+      procStore.get(metaKey).environment = environment;
+      const request = {
+        httpMethod: 'POST',
+        path: `/projects/${projectId}/intents/${intent.id}/start`,
+        pathParameters: { projectId, intentId: intent.id },
+        body: JSON.stringify({ agentCli: 'kiro' }),
+        ...claims(sub),
+      };
+      return { metaKey, request };
+    };
+
+    beforeEach(() => {
+      vi.stubEnv('ENVIRONMENT_REGISTRY_TABLE', 'environment-registry-test');
+      procStore.set(keyOf('PKGREG#reg-npm', 'META'), definition('reg-npm', 'Corp npm', 'npm'));
+      procStore.set(
+        keyOf('PKGREG#reg-maven', 'META'),
+        definition('reg-maven', 'Corp maven', 'maven'),
+      );
+    });
+    afterEach(() => {
+      vi.stubEnv('ENVIRONMENT_REGISTRY_TABLE', undefined);
+    });
+
+    it('captures the selection as references at first start and keeps it across a restart', async () => {
+      selectRegistries(['reg-npm', 'reg-maven']);
+      const { metaKey, request } = await seedDraft();
+
+      expect((await handler(request)).statusCode).toBe(202);
+      const captured = [
+        { registryId: 'reg-maven', name: 'Corp maven', family: 'maven' },
+        { registryId: 'reg-npm', name: 'Corp npm', family: 'npm' },
+      ];
+      expect(procStore.get(metaKey).packageRegistries).toEqual(captured);
+      expect(JSON.stringify(procStore.get(metaKey))).not.toContain('nexus.example.com');
+
+      // A selection changed later applies to intents started after the change.
+      selectRegistries(['reg-npm']);
+      procStore.set(metaKey, { ...procStore.get(metaKey), status: 'FAILED' });
+      expect((await handler(request)).statusCode).toBe(202);
+      expect(procStore.get(metaKey).packageRegistries).toEqual(captured);
+    });
+
+    it.each([
+      ['an environment that selects none', () => selectRegistries([]), REGISTRY_ENVIRONMENT],
+      ['an environment without a record', () => {}, REGISTRY_ENVIRONMENT],
+      [
+        'the Standard environment',
+        () => selectRegistries(['reg-npm']),
+        { ...REGISTRY_ENVIRONMENT, environmentId: 'standard', packageRegistries: undefined },
+      ],
+    ])('starts an intent of %s without a list', async (_label, arrange, environment) => {
+      arrange();
+      const { metaKey, request } = await seedDraft(environment);
+
+      expect((await handler(request)).statusCode).toBe(202);
+      expect(procStore.get(metaKey).packageRegistries ?? null).toBeNull();
+    });
+
+    it('refuses the start when the pinned image cannot configure registries', async () => {
+      selectRegistries(['reg-npm']);
+      const { metaKey, request } = await seedDraft({
+        ...REGISTRY_ENVIRONMENT,
+        packageRegistries: undefined,
+      });
+
+      const refused = await handler(request);
+
+      expect(refused.statusCode).toBe(409);
+      expect(JSON.parse(refused.body)).toMatchObject({ code: 'PACKAGE_REGISTRY_RUNTIME_TOO_OLD' });
+      expect(JSON.parse(refused.body).error).toContain('Polyglot');
+      expect(procStore.get(metaKey).status).toBe('DRAFT');
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('refuses the start when the selection names a definition that was deleted', async () => {
+      selectRegistries(['reg-npm', 'reg-gone']);
+      const { metaKey, request } = await seedDraft();
+
+      const refused = await handler(request);
+
+      expect(refused.statusCode).toBe(409);
+      expect(JSON.parse(refused.body)).toMatchObject({ code: 'PACKAGE_REGISTRY_SELECTION_STALE' });
+      expect(procStore.get(metaKey).status).toBe('DRAFT');
+      expect(procStore.get(metaKey)).not.toHaveProperty('packageRegistries');
+      expect(orchestratorInvokes()).toHaveLength(0);
+    });
+
+    it('removes the captured list when the hand-off to the orchestrator fails', async () => {
+      selectRegistries(['reg-npm']);
+      const { metaKey, request } = await seedDraft();
+      lambdaMock
+        .on(InvokeCommand, { FunctionName: 'orchestrator-test' })
+        .rejectsOnce(new Error('invoke failed'));
+
+      expect((await handler(request)).statusCode).toBe(500);
+
+      expect(procStore.get(metaKey).status).toBe('DRAFT');
+      expect(procStore.get(metaKey).packageRegistries ?? null).toBeNull();
+    });
+  });
+
   it('rolls back to DRAFT when the orchestrator invoke fails, so start can be retried', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);

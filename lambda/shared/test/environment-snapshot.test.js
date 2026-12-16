@@ -58,6 +58,21 @@ describe('environment snapshots', () => {
     }
   });
 
+  it('carries package registry support only when the published revision verified it', async () => {
+    for (const supported of [false, true]) {
+      const snapshot = await resolveEnvironmentSnapshot({
+        ddb: ddb({
+          ...revision,
+          verification: { status: 'PASSED', ...(supported ? { packageRegistries: true } : {}) },
+        }),
+        tableName: 'registry',
+        environmentId: 'custom',
+        fallback: { compatibilityVersion: '2' },
+      });
+      expect(snapshot.packageRegistries).toBe(supported ? true : undefined);
+    }
+  });
+
   it('returns immutable image and runtime fields from the published revision', async () => {
     await expect(
       resolveEnvironmentSnapshot({

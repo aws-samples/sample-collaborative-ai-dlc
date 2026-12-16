@@ -34,6 +34,7 @@ import {
 } from '@/services/environments';
 import { cn } from '@/lib/utils';
 import { EnvironmentBuilder } from './environment-builder/EnvironmentBuilder';
+import { RegistrySelection } from './environment-builder/RegistrySelection';
 import { ComputeBadge } from './environment-builder/ComputeSelector';
 import {
   EnvironmentRevisionWorkspace,
@@ -51,7 +52,7 @@ import {
 } from './environment-builder/model';
 import { ACTIVE_REVISION_STATUSES, StatusBadge, statusClass } from './environment-builder/ui';
 
-type Workspace = 'definition' | 'revisions';
+type Workspace = 'definition' | 'revisions' | 'registries';
 type EnvironmentFilter = 'all' | 'attention' | 'drafts' | 'published' | 'retired';
 
 interface Confirmation {
@@ -115,6 +116,7 @@ export function EnvironmentRegistry() {
   );
   const [creating, setCreating] = useState(false);
   const [workspace, setWorkspace] = useState<Workspace>('definition');
+  const [registriesOpenedFor, setRegistriesOpenedFor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [baseLoading, setBaseLoading] = useState(false);
@@ -798,12 +800,18 @@ export function EnvironmentRegistry() {
                     )}
                   </div>
 
-                  {definitionAvailable ? (
-                    <Tabs
-                      value={workspace}
-                      onValueChange={(value) => setWorkspace(value as Workspace)}
-                    >
-                      <TabsList>
+                  <Tabs
+                    // An environment without an editable definition has no Definition tab.
+                    value={
+                      definitionAvailable || workspace !== 'definition' ? workspace : 'revisions'
+                    }
+                    onValueChange={(value) => {
+                      setWorkspace(value as Workspace);
+                      if (value === 'registries') setRegistriesOpenedFor(environment.environmentId);
+                    }}
+                  >
+                    <TabsList>
+                      {definitionAvailable && (
                         <TabsTrigger value="definition">
                           Definition
                           {isDirty && (
@@ -813,14 +821,19 @@ export function EnvironmentRegistry() {
                             </>
                           )}
                         </TabsTrigger>
-                        <TabsTrigger value="revisions">
-                          Revisions
-                          <Badge variant="secondary" className="ml-1.5 px-1.5 py-0 text-[9px]">
-                            {detail.revisions.length}
-                          </Badge>
-                        </TabsTrigger>
-                      </TabsList>
+                      )}
+                      <TabsTrigger value="revisions">
+                        Revisions
+                        <Badge variant="secondary" className="ml-1.5 px-1.5 py-0 text-[9px]">
+                          {detail.revisions.length}
+                        </Badge>
+                      </TabsTrigger>
+                      <TabsTrigger value="registries" data-testid="environment-registries-tab">
+                        Package registries
+                      </TabsTrigger>
+                    </TabsList>
 
+                    {definitionAvailable && (
                       <TabsContent value="definition" className="mt-4">
                         <EnvironmentBuilder
                           key={environment.environmentId}
@@ -853,14 +866,31 @@ export function EnvironmentRegistry() {
                           }
                         />
                       </TabsContent>
+                    )}
 
-                      <TabsContent value="revisions" className="mt-4">
-                        {revisionWorkspace}
-                      </TabsContent>
-                    </Tabs>
-                  ) : (
-                    revisionWorkspace
-                  )}
+                    <TabsContent value="revisions" className="mt-4">
+                      {revisionWorkspace}
+                    </TabsContent>
+
+                    {/* The selection is a property of the environment, not of a
+                        revision. It is read when the tab is first opened and then
+                        stays mounted, so an unsaved selection survives a look at
+                        another tab. */}
+                    <TabsContent
+                      value="registries"
+                      forceMount={
+                        registriesOpenedFor === environment.environmentId ? true : undefined
+                      }
+                      className="mt-4 data-[state=inactive]:hidden"
+                    >
+                      <RegistrySelection
+                        key={environment.environmentId}
+                        environmentId={environment.environmentId}
+                        environmentName={environment.name}
+                        retired={environment.status === 'RETIRED'}
+                      />
+                    </TabsContent>
+                  </Tabs>
                 </div>
               )}
             </div>

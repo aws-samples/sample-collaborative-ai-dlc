@@ -213,6 +213,15 @@ for Python. Some tests allowed npm for their sample project; it is not a harness
 requirement. Add only the services the project needs. GitHub access from agent
 commands remains blocked unless allowed; engine-owned Git operations are outside SRT.
 
+An internal [package registry](managed-environments.md#package-registries) that
+an environment selects is reached by the agent's package tools, so its host
+must be in `network.allowedDomains` when `network.strictAllowlist` is `true`.
+The registry form and the environment's selection warn when the host is
+missing; the platform never adds it for you. A strict allowlist that contains
+the internal registry host and no public registry is one of the two ways to
+make agents use only the internal registry; the other is an agent network
+without public egress.
+
 Apply the policy and start a **new intent** to test changes. Inspect `sandbox.denied`
 events for the refused host, then decide whether the operation is required before
 allowing it. A model `401` or `404` response can instead indicate a key-region mismatch

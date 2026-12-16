@@ -137,6 +137,10 @@ export const RESERVED_MCP_ENV_KEYS = new Set([
   'LD_PRELOAD',
   'LD_LIBRARY_PATH',
   'NODE_OPTIONS',
+  // The CA bundle of the intent's package registries (the agent runtime's
+  // package-registry-setup.js): a stage sets them with a private CA.
+  'SSL_CERT_FILE',
+  'NODE_EXTRA_CA_CERTS',
 ]);
 
 // Whether an MCP `${VAR}` name shadows a reserved child-env key. An entry

@@ -1,5 +1,7 @@
+import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { SSMClient } from '@aws-sdk/client-ssm';
 import { S3Client } from '@aws-sdk/client-s3';
 import { CodeBuildClient, StartBuildCommand } from '@aws-sdk/client-codebuild';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -43,6 +45,9 @@ import {
 import { runtimeBackendFor } from './runtime-backends/index.js';
 import { STANDARD_ENVIRONMENT_ID } from '../shared/environment-default.js';
 import { isEnvironmentResolutionError } from '../shared/environment-snapshot.js';
+import { createPackageRegistryStore } from '../shared/package-registry-store.js';
+import { createProcessReads, createRegistryApi } from './package-registries.js';
+import { createRegistryTester } from './package-registry-test.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const s3 = new S3Client({});
@@ -53,6 +58,13 @@ const defaultStore = createEnvironmentStore({ ddb });
 const defaultToolStore = createToolStore({ ddb });
 
 const logger = new Logger({ persistentKeys: { component: 'environments' } });
+
+const defaultRegistryStore = createPackageRegistryStore({ ddb, ssm: new SSMClient({}) });
+const defaultRegistryTester = createRegistryTester({
+  runtimeClient: new BedrockAgentCoreClient({}),
+  logger,
+});
+const defaultProcessReads = createProcessReads({ ddb });
 
 const configuredCore = () => ({
   coreImageUri: process.env.CORE_IMAGE_URI,
@@ -392,6 +404,10 @@ const cloneOnLatestBase = async ({ store, environment, actor }) => {
   });
 };
 
+// Other users learn the selected registries by name and tool family only,
+// through the selection route.
+const withoutRegistryIds = ({ registryIds: _registryIds, ...environment }) => environment;
+
 const environmentRoute = (event) => {
   const parts = pathParts(event);
   const environmentIndex = parts.lastIndexOf('environments');
@@ -433,9 +449,20 @@ export const createHandler = ({
   codebuildClient = codebuild,
   ecrClient = ecr,
   eventLogger = logger,
+  registryStore = defaultRegistryStore,
+  registryTester = defaultRegistryTester,
+  processReads = defaultProcessReads,
 } = {}) => {
   const deps = { s3: s3Client, codebuild: codebuildClient };
   const initialize = createRetryableInitializer(() => ensureSeeded(store, { ecrClient }));
+  const registries = createRegistryApi({
+    environmentStore: store,
+    registryStore,
+    tester: registryTester,
+    readSandbox: processReads.readSandbox,
+    listActiveExecutions: processReads.listActiveExecutions,
+    logger,
+  });
   const handleDefaultSettings = async ({ event, response, admin, actor }) => {
     if (event.httpMethod === 'GET') {
       const current = await store.getDefaultEnvironment();
@@ -580,7 +607,11 @@ export const createHandler = ({
     const publishedRevision = environment.publishedRevisionId
       ? await store.getRevision(environmentId, environment.publishedRevisionId)
       : null;
-    return response(200, { environment, revisions, publishedRevision });
+    return response(200, {
+      environment: admin ? environment : withoutRegistryIds(environment),
+      revisions,
+      publishedRevision,
+    });
   };
 
   const updateEnvironment = async ({ event, response, environment, environmentId, actor }) => {
@@ -931,6 +962,11 @@ export const createHandler = ({
       return await readEnvironment({ response, admin, environment, environmentId });
     }
 
+    // The package registries the environment selects.
+    if (tail.length === 2 && action === 'registries') {
+      return await registries.handleSelection({ event, response, admin, actor, environment });
+    }
+
     if (event.httpMethod !== 'GET' && environment.status === 'RETIRED') {
       return response(409, {
         error: 'Retired environments cannot be changed',
@@ -973,7 +1009,8 @@ export const createHandler = ({
 
       if (event.httpMethod === 'GET' && tail.length === 0) {
         const publishedOnly = event.queryStringParameters?.published === 'true' || !admin;
-        return response(200, await store.listEnvironments({ publishedOnly }));
+        const environments = await store.listEnvironments({ publishedOnly });
+        return response(200, admin ? environments : environments.map(withoutRegistryIds));
       }
 
       // Deployment capabilities — the (compute type × architecture) matrix
@@ -988,6 +1025,11 @@ export const createHandler = ({
       // path no environment route uses, so no existing environment id is shadowed.
       if (tail.length === 2 && environmentId === 'settings' && tail[1] === 'default') {
         return await handleDefaultSettings({ event, response, admin, actor });
+      }
+
+      // Package registry definitions, under the same reserved `settings` segment.
+      if (environmentId === 'settings' && tail[1] === 'registries') {
+        return await registries.handleRegistries({ event, response, actor, rest: tail.slice(2) });
       }
 
       if (event.httpMethod === 'POST' && tail.length === 0) {

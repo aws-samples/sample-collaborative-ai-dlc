@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { EnvironmentRegistriesLine } from '@/components/admin/package-registries/EnvironmentRegistriesLine';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -140,6 +141,7 @@ export function SpaceWorkflowSettings({
         {selectedEnvironment?.description && (
           <p className="text-xs text-muted-foreground">{selectedEnvironment.description}</p>
         )}
+        <EnvironmentRegistriesLine environmentId={environmentId || defaultId} />
       </div>
       {(workflowError || environmentError) && (
         <Alert

@@ -63,8 +63,13 @@ export const invokeCredentialBroker = async (request) => {
   }
   const result = parseLambdaPayload(response.Payload);
   if (!result?.ok) {
+    // A refusal about package registries names the definitions it is about.
+    const registries = result?.registries;
     throw Object.assign(new Error('Credential broker denied the request'), {
       code: result?.code || 'CREDENTIAL_BROKER_FAILED',
+      ...(Array.isArray(registries) && registries.every((name) => typeof name === 'string')
+        ? { registries }
+        : {}),
     });
   }
   return result;

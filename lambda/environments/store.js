@@ -283,6 +283,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       toolUpdates: 'toolUpdates',
       retiredAt: 'retiredAt',
       retiredBy: 'retiredBy',
+      registryIds: 'registryIds',
     };
     for (const [key, value] of Object.entries(patch)) {
       const target = allowed[key];

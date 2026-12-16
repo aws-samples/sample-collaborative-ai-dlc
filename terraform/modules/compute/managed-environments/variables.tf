@@ -44,7 +44,7 @@ variable "registry_table_arn" {
 }
 
 variable "process_table_name" {
-  description = "v2 process table name; the status lambda reads the platform sandbox settings from it"
+  description = "v2 process table name; the status lambda reads the platform sandbox settings from it, the control lambda those settings and the running intents of a package registry"
   type        = string
 }
 

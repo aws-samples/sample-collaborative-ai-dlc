@@ -1488,6 +1488,117 @@ describe('runStage — MCP secret resolution + child-env injection', () => {
     ).toBe(true);
   });
 
+  describe('package registries', () => {
+    const references = [{ registryId: 'reg-1', name: 'Corp npm', family: 'npm' }];
+
+    it('prepares the registries of the intent, gives every CLI their variables and removes the files when the stage has ended', async () => {
+      const release = vi.fn(async () => {});
+      const preparePackageRegistries = vi.fn(async () => ({
+        env: { SSL_CERT_FILE: '/home/ca-bundle.pem', NODE_EXTRA_CA_CERTS: '/home/ca-extra.pem' },
+        release,
+      }));
+      const cap = { env: null, releasedAtSpawn: null };
+      const spawnFn = (_command, _args, opts) => {
+        cap.env = opts?.env ?? null;
+        // The files are there for as long as the CLI runs.
+        cap.releasedAtSpawn = release.mock.calls.length;
+        return {
+          on: (ev, cb) => ev === 'close' && setImmediate(() => cb(0)),
+          stdin: { end() {} },
+        };
+      };
+
+      const res = await runStage(
+        { ...baseArgs, packageRegistries: references },
+        baseDeps({ spawnFn, preparePackageRegistries }),
+      );
+
+      expect(res).toMatchObject({ ok: true, state: 'SUCCEEDED' });
+      expect(preparePackageRegistries).toHaveBeenCalledExactlyOnceWith({
+        packageRegistries: references,
+        executionId: baseArgs.executionId,
+        projectId: baseArgs.projectId,
+      });
+      expect(cap.env).toMatchObject({
+        SSL_CERT_FILE: '/home/ca-bundle.pem',
+        NODE_EXTRA_CA_CERTS: '/home/ca-extra.pem',
+      });
+      expect(cap.releasedAtSpawn).toBe(0);
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails the stage closed with the name of a registry that cannot be prepared, no spawn', async () => {
+      const { cap, spawnFn } = capturingSpawn();
+      const detail =
+        'The credentials of the package registry "Corp npm" could not be read. A platform administrator can enter them again in the definition.';
+      const deps = baseDeps({
+        spawnFn,
+        preparePackageRegistries: async () => {
+          throw Object.assign(new Error(detail), {
+            code: 'PACKAGE_REGISTRY_SECRET_UNREADABLE',
+            registries: ['Corp npm'],
+          });
+        },
+      });
+
+      const res = await runStage({ ...baseArgs, packageRegistries: references }, deps);
+
+      expect(res).toMatchObject({ ok: false, reason: 'package_registry_error', detail });
+      expect(cap.env).toBeNull();
+      expect(
+        deps.store.calls.some(
+          (c) =>
+            c[0] === 'updateStageState' &&
+            c[1].state === 'FAILED' &&
+            c[1].runtimeError === 'package_registry_error',
+        ),
+      ).toBe(true);
+    });
+
+    it('keeps the text of an unexpected error out of the stage failure', async () => {
+      const { spawnFn } = capturingSpawn();
+      const deps = baseDeps({
+        spawnFn,
+        preparePackageRegistries: async () => {
+          throw new TypeError('cannot read a value with fixture-registry-secret');
+        },
+      });
+
+      const res = await runStage({ ...baseArgs, packageRegistries: references }, deps);
+
+      expect(res).toMatchObject({ ok: false, reason: 'package_registry_error' });
+      expect(res.detail).toBe(
+        'The package registries of this intent could not be prepared. Retry the stage.',
+      );
+    });
+
+    it('removes the files also when the CLI exits with an error', async () => {
+      const release = vi.fn(async () => {});
+      const spawnFn = () => ({
+        on: (ev, cb) => ev === 'close' && setImmediate(() => cb(3)),
+        stdin: { end() {} },
+      });
+
+      const res = await runStage(
+        { ...baseArgs, packageRegistries: references },
+        baseDeps({ spawnFn, preparePackageRegistries: async () => ({ env: {}, release }) }),
+      );
+
+      expect(res).toMatchObject({ ok: false });
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('adds nothing to the stage of an intent without registries', async () => {
+      const { cap, spawnFn } = capturingSpawn();
+
+      const res = await runStage(baseArgs, baseDeps({ spawnFn }));
+
+      expect(res).toMatchObject({ ok: true, state: 'SUCCEEDED' });
+      expect(cap.env).not.toHaveProperty('SSL_CERT_FILE');
+      expect(cap.env).not.toHaveProperty('NODE_EXTRA_CA_CERTS');
+    });
+  });
+
   it('a resolved secret can NEVER shadow driver auth env (auth spread last wins)', async () => {
     // Defense-in-depth: even if the resolver (buggily) returned a value keyed like
     // a platform auth var, the driver's envForAuth is spread LAST, so the real

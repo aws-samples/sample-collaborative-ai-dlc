@@ -143,6 +143,7 @@ export const capabilities = async (_payload, deps = {}) => {
     agentAuthVerification: [...agentAuthVerification],
     invocationAccounting: true,
     sandboxEnforcement: true,
+    packageRegistries: true,
     nativeWorkspace,
   };
 };

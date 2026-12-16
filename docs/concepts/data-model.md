@@ -444,6 +444,33 @@ samples, so a resumed session records only its own spend.
 `UnitOfWork` representation in Neptune is a traceability and UI projection; the
 orchestrator never schedules work from the graph.
 
+`META.packageRegistries` holds the
+[package registries](../using-the-platform/managed-environments.md#package-registries)
+the intent captured when it started: a list of at most ten
+`{ registryId, name, family }` references, absent when the environment selects
+none. It is written once, with the transition that starts the intent, and a
+restart keeps it. It holds no URL and no credential. The definitions live in
+the environment registry table, not in this one:
+
+| Key                                            | Record     | Purpose                                                                                                         |
+| ---------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------- |
+| `PKGREG#<registryId>` / `META`                 | Definition | Name, tool family, URL, mode, scopes, authentication kind and user name, CA certificate, test status, revision. |
+| `PKGREG_NAME#<name in lower case>` / `LOOKUP`  | Name       | Keeps names unique without regard to case.                                                                      |
+| `PKGREG_COUNT` / `COUNTER`                     | Counter    | Enforces the limit of 50 definitions.                                                                           |
+| `ENV#<environmentId>` / `META` (`registryIds`) | Selection  | The registries an environment selects, on the existing environment record and outside its immutable revisions.  |
+
+The password or token of a definition is not in DynamoDB. It is the
+`SecureString` parameter
+`/<project>/<environment>/package-registries/<registryId>/v<secretVersion>`
+of Systems Manager, encrypted with the AWS managed key of Parameter Store. A
+new secret is written under the next version before the definition names it,
+so a reader never pairs a URL with the secret of another version. The
+environments Lambda writes, reads, and deletes these parameters; the credential
+broker reads them for a stage under the grant of that stage's execution; no
+other role is granted the path. Each stage reads the definitions on the
+intent's list as they are stored then, see
+[the intent lifecycle](execution.md#the-intent-lifecycle).
+
 ### Indexes and access patterns
 
 The table has three global secondary indexes:

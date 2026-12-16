@@ -92,6 +92,7 @@ export const COMMANDS = Object.freeze({
   capabilities: command('capabilities', GRANT_SCOPES.NONE, AGENT_AUTH_MODES.CAPABILITIES),
   'managed-runtime-check': command('managedRuntimeCheck', GRANT_SCOPES.NONE),
   'verify-mcp': command('verifyMcp', GRANT_SCOPES.NONE),
+  'verify-registry': command('verifyRegistry', GRANT_SCOPES.NONE),
   'verify-connection': command(
     'verifyConnection',
     GRANT_SCOPES.NONE,

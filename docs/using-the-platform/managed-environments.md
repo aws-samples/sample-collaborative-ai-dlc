@@ -42,6 +42,7 @@ Choose the path that matches your task:
 | Add another SDK or CLI                            | [Add and verify a tool](#add-a-new-tool), publish its exact version, then include it in an environment.                                                                  |
 | Upgrade a tool without changing existing runs     | [Add the new tool version](#add-or-update-a-tool-version), create and publish a new environment revision, then create new intents.                                       |
 | Make an environment available to a space          | [Assign the published environment](#select-an-environment-for-a-space) before configuring the intent's AI-DLC step.                                                      |
+| Use an internal Nexus or Artifactory registry     | [Define the registry and select it](#package-registries) in a custom environment.                                                                                        |
 | Diagnose a failed or blocked build                | Review [tool failures and security findings](#review-failures-and-security-findings) or [environment build evidence](#what-an-environment-build-verifies).               |
 
 The normal flow is:
@@ -1063,6 +1064,213 @@ Signed-in users can read the default environment ID with
 `GET /environments/settings/default`. Platform administrators can also read its
 audit details and change the setting with `PUT /environments/settings/default`,
 using a body of `{ "environmentId": "<id>" }`.
+
+### Package registries
+
+Teams that keep their libraries in an internal Nexus or Artifactory repository
+need the package tools of an agent to use it. A platform administrator defines
+the registry once and selects it in a custom environment. Agents of intents on
+that environment then install packages from it; no repository needs a registry
+file or a credential of its own.
+
+#### Set up a registry
+
+1. Open **Admin -> Package registries** and choose **Add registry**.
+2. Enter a name, choose the **Tool family**, and paste the repository URL that
+   Nexus or Artifactory shows for the repository, including its path. The form
+   shows an example of both for the chosen family.
+3. Choose the **Mode** and the **Authentication**, and paste the CA
+   certificate when the registry uses a certificate of a private CA.
+4. Choose **Test connection**. The result names one cause and one fix.
+5. Save. The platform tests the connection again before it stores anything.
+6. Open **Admin -> Environments -> Environments**, select a custom environment,
+   open its **Package registries** tab, tick the registries under **Registries
+   of this environment**, and choose **Save selection**.
+
+Intents started afterwards on that environment use the registries. The
+Standard environment cannot select package registries: create a custom
+environment based on Standard to use one.
+
+Use an account that can only read packages. A package tool cannot authenticate
+without reading the credential, so an agent can read the credential it uses;
+agents never need to publish.
+
+#### Families, tools, and modes
+
+| Tool family | Tools it configures       | **Replace**                               | **Additional**                                                   |
+| ----------- | ------------------------- | ----------------------------------------- | ---------------------------------------------------------------- |
+| npm         | npm, npx, pnpm, yarn, bun | The registry becomes the default registry | The registry is used only for the listed scopes, such as `@acme` |
+| Maven       | Maven, Gradle             | The registry mirrors Maven Central        | The registry is an extra repository for dependencies and plugins |
+| Python      | pip, uv                   | The registry becomes the index            | The registry is an extra index                                   |
+
+**Replace** is the default for every request that an additional registry or a
+repository setting does not serve. The files the platform writes for a replace
+registry name no public registry, and the platform adds no fallback: when the
+internal registry cannot be reached, the tool's own error reaches the agent.
+
+**Additional** is used beside the default. For Maven and Python, a package
+name that exists on both the public and the internal registry may then be
+served by either (dependency confusion); choose **Replace** to avoid this.
+
+An environment can select at most one replace registry for each family, and
+two additional npm registries of one environment cannot share a scope.
+
+Authentication is **None**, **User name and password**, or **Token**. pip and
+uv can send only a user name and a password, so a Python token is sent as the
+password of the user `__token__`. A URL that starts with `http://` is not
+encrypted and can be used only without authentication. The password or token
+is write-only: no page and no API response shows it again, and an empty field
+on edit keeps the stored value.
+
+#### Replace is a default, not a block
+
+The platform configures the tools at the level of the user account that runs
+the agent. It does not change, remove, or rewrite a registry setting that a
+repository carries, and each tool applies its own precedence rules:
+
+| Tool            | What the platform writes                 | Repository settings that take precedence                                                                                                                                                                |
+| --------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| npm, npx, pnpm  | `~/.npmrc`                               | A `.npmrc` in the repository, `publishConfig`, `npm_config_*` variables, and `--registry` on the command line                                                                                           |
+| yarn 1          | `~/.npmrc`                               | A `.npmrc` or `.yarnrc` in the repository, and the `resolved` URLs of an existing `yarn.lock`                                                                                                           |
+| yarn 2 or later | `~/.yarnrc.yml`                          | A `.yarnrc.yml` in the repository and `YARN_*` variables                                                                                                                                                |
+| bun             | `~/.bunfig.toml` and `~/.npmrc`          | A `bunfig.toml` or `.npmrc` in the repository                                                                                                                                                           |
+| Maven           | `~/.m2/settings.xml`                     | Repositories of the `pom.xml` other than Maven Central are still asked directly, because a replace registry mirrors `central` only. A `.mvn/maven.config` or `-s` that names another settings file wins |
+| Gradle          | An init script under `~/.gradle/init.d/` | A build that declares repositories of its own, in `settings.gradle` or in a project, keeps exactly those. The platform adds its repositories only where the build declares none                         |
+| pip             | `~/.config/pip/pip.conf`                 | `PIP_INDEX_URL` and `PIP_EXTRA_INDEX_URL`, a `pip.conf` of a virtual environment, `--index-url` on the command line or in a requirements file                                                           |
+| uv              | `~/.config/uv/uv.toml`                   | A `uv.toml` or `[tool.uv]` in `pyproject.toml` of the repository, `UV_INDEX_URL` and `UV_DEFAULT_INDEX`, and `--index-url` on the command line                                                          |
+
+A lock file that records public URLs is such a repository setting too. To
+enforce that agents use only the internal registry, use one of two controls
+outside this feature:
+
+- a strict [sandbox allowlist](agent-sandboxing.md#domains-for-each-harness)
+  that contains the registry host and no public registry, or
+- an agent network without public egress.
+
+#### When a change takes effect
+
+- Registries are used by agents during intents, not during the image build. An
+  environment build never contacts them.
+- A changed selection applies to intents started after the change. An intent
+  captures the list of registries its environment selects when it starts; a
+  running, waiting, or restarted intent keeps that list.
+- An edited registry definition applies from the next stage of running
+  intents. Each stage reads the URL, mode, scopes, authentication, CA
+  certificate, and secret of every registry on its list together when it
+  starts, so a credential is sent only to the URL stored with it. A stage that
+  is already running is not changed.
+- Registries are not inherited from the base environment. Each environment
+  has its own selection, and the selection is a property of the environment,
+  not of a revision: saving it builds nothing.
+
+A registry that an environment selects cannot be deleted; the message names
+the environments. Deleting an unselected registry, or changing its mode or
+scopes, shows the number of running intents that still have it on their list.
+Their next stage fails with the reason **A package registry of the environment
+could not be prepared for the package tools** (`package_registry_error`) and a
+message that names the registry. The same reason is shown when a stored
+credential cannot be read, when an edit makes two registries of one intent
+serve the same requests, or when the files cannot be written. The platform
+never lets a stage run without the registry instead.
+
+For the stage, the platform's files replace a file of the same name in the
+home directory of the image, and the image's file is put back when the stage
+has ended. The files are readable by the agent's account only, and nothing is
+written into the checkout.
+
+#### Connection test
+
+The test runs in the agent runtime, on the network that agents use, with the
+values of the form. It reports one of these results:
+
+| Result                  | Meaning                                                                                |
+| ----------------------- | -------------------------------------------------------------------------------------- |
+| Passed                  | The registry answered and accepted the settings                                        |
+| Host not resolved       | Check the URL and that the agent network resolves internal host names                  |
+| Connection failed       | Check the port, firewalls, security groups, and routes                                 |
+| Certificate not trusted | Add the CA certificate, or check the host name and expiry of the registry certificate  |
+| Credentials rejected    | Check the account and that it may read from the repository                             |
+| Not a registry          | The URL was not found or is not a registry of the chosen family                        |
+| Unexpected answer       | A proxy, login page, or redirect to another host answered. Credentials never follow it |
+| Address not allowed     | Link-local addresses are refused                                                       |
+| Could not run           | The agent runtime is unavailable, too old, or did not answer in time                   |
+
+The platform tests on every save of a new registry and of an edit that changes
+the URL, authentication, or CA certificate, and it tests the selected
+registries when a selection is saved unless they passed within the last ten
+minutes. When a test does not pass, nothing is saved; the page shows the cause
+and the fix and offers **Save anyway**. A registry saved that way has the
+status **Not verified**, with the administrator and the time. The other
+statuses are **Verified** and **Failed**; **Test** in the list repeats the
+test with the stored values.
+
+The test runs in the Standard runtime. It shows that the registry is reachable
+from the agent network; it does not run a package tool of the custom
+environment.
+
+#### Agent sandboxing
+
+When [agent sandboxing](agent-sandboxing.md) is on with
+`network.strictAllowlist`, agents reach a registry only when its host is in
+`network.allowedDomains`. The registry form and the environment's selection
+show a warning that names the host when it is missing. The platform does not
+change the sandbox policy: add the host under **Admin -> Agents -> Sandboxing**
+and apply the policy. The connection test itself does not run under the
+sandbox policy.
+
+#### What other users see
+
+Only platform administrators can list, read, add, change, delete, or test
+registries and change an environment's selection; the API answers everyone
+else with `403` and `PLATFORM_ADMIN_REQUIRED`. Where an environment is offered
+or shown, in **Space Settings -> Environment** and in the **Details** step of
+space creation, a signed-in user sees the name and the tool family of each
+registry the published environment selects, and nothing else: no URL, mode,
+scope, status, authentication, or certificate.
+
+#### Limits
+
+- At most 50 registries on the platform and 10 selected for one environment.
+  The pages say so when a limit is reached.
+- A name has at most 64 characters, a secret 4096, a CA bundle 10 certificates
+  and 32 KiB, and an additional npm registry 20 scopes.
+- The environment's published image must be able to configure registries. For
+  an environment published before this feature, saving a selection is refused
+  with `PACKAGE_REGISTRY_RUNTIME_TOO_OLD` until a new revision is built and
+  published.
+- A tool that the environment does not contain is skipped without an error.
+  The platform does not install pnpm, yarn, Maven, Gradle, or uv; add them to
+  the environment as tools.
+- yarn 1 sends the credentials of a replace registry only for scoped packages,
+  and cannot use a secret that contains `${NAME}`. Use yarn 2 or later, or
+  npm, with such a registry.
+- Gradle needs version 6.8 or later.
+- A private CA reaches Maven and Gradle through a copy of the JDK trust store,
+  built when the environment contains a JDK. uv and tools on Node.js receive
+  it through `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS`, the only variables a
+  stage gains, and only when a registry has a CA certificate. Workflow sensors
+  run with a fixed environment without these two variables, so a sensor that
+  calls uv against a registry with a private CA fails the TLS check.
+- An MCP server secret can no longer be named `SSL_CERT_FILE` or
+  `NODE_EXTRA_CA_CERTS`.
+
+#### API
+
+All calls are under `/environments` and need a platform administrator unless
+noted.
+
+| Call                                                          | Purpose                                                                                                           |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `GET /environments/settings/registries`                       | List the registries with their status and the environments that select them                                       |
+| `POST /environments/settings/registries`                      | Test and add a registry. `saveAnyway: true` stores it without a passed test                                       |
+| `POST /environments/settings/registries/test`                 | Test the values of a form without storing anything                                                                |
+| `GET`, `PUT`, `DELETE /environments/settings/registries/{id}` | Read, change, or delete a registry. `PUT` carries the `revision` that was read; `DELETE` takes it as `?revision=` |
+| `POST /environments/settings/registries/{id}/test`            | Repeat the test with the stored values                                                                            |
+| `GET /environments/{environmentId}/registries`                | The selection. Other signed-in users get `{ registries: [{ name, family }] }` of a published environment          |
+| `PUT /environments/{environmentId}/registries`                | Save the selection: `{ registryIds, saveAnyway? }`                                                                |
+
+A save whose test did not pass answers `422` with
+`PACKAGE_REGISTRY_TEST_FAILED` and the test result; nothing is stored.
 
 ### Audit an intent's environment
 

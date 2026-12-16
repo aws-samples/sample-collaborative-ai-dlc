@@ -107,6 +107,7 @@ const TURN_REASONS = [
   'credential_quota_exhausted',
   'mcp_config_error',
   'mcp_secret_error',
+  'package_registry_error',
   'runtime_mcp_gateway_only',
   'cli_error',
   'cli_nonzero_exit',
@@ -164,6 +165,7 @@ describe('describeFailure for a native intent', () => {
     'credential_invalid',
     'credential_quota_exhausted',
     'mcp_secret_error',
+    'package_registry_error',
     'gateway_grant_retirement_failed',
   ])('keeps the wording of %s, which names no stage', (code) => {
     expect(native(code).sentence).toBe(FAILURE_SENTENCES[code]);
@@ -212,6 +214,25 @@ describe('describeFailure for a native intent', () => {
 });
 
 describe('failureDetail', () => {
+  it('names the package registry a stage could not prepare, beside its sentence', () => {
+    const detail =
+      'The package registry "Corp npm" no longer exists. A platform administrator deleted it after this intent started, and the intent cannot use it any more.';
+    const failure = describeFailure(
+      undefined,
+      `stage_failed: code-generation: package_registry_error: ${detail}`,
+    );
+
+    expect(failure).toMatchObject({
+      code: 'package_registry_error',
+      stageId: 'code-generation',
+      sentence: FAILURE_SENTENCES.package_registry_error,
+    });
+    expect(failureDetail(failure)).toContain('"Corp npm" no longer exists');
+    expect(failureDetail(describeFailure('package_registry_error', detail, { native: true }))).toBe(
+      detail,
+    );
+  });
+
   it('is what was recorded beside the code, with its lines', () => {
     expect(failureDetail(describeFailure('native_turn_timeout', 'line one\nline two'))).toBe(
       'line one\nline two',

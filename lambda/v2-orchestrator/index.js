@@ -1256,6 +1256,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       meta.mcpServersByTier ??
       (meta.customMcpServers ? { global: {}, project: meta.customMcpServers } : null);
     const customRules = meta.customRules ?? null;
+    // The package registries the execution captured at its start, as references
+    // `{ registryId, name, family }`: they tell the runtime to ask the
+    // credential broker, which reads the definitions. No URL and no secret is
+    // carried here. A row without the field sends none.
+    const packageRegistries = meta.packageRegistries ?? null;
     // Lane sync policy (shared/lane-sync-policy.js), snapshotted onto META at
     // create; run-stage applies it to unit lanes. null = none.
     const laneSyncPolicy = meta.laneSyncPolicy ?? null;
@@ -1351,6 +1356,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         conversationLanguage,
         requestedCli,
         mcpServersByTier,
+        packageRegistries,
         customRules,
         laneSyncPolicy,
         attachments,
@@ -3428,6 +3434,7 @@ const runStage = async (
     conversationLanguage = null,
     requestedCli,
     mcpServersByTier,
+    packageRegistries = null,
     customRules,
     laneSyncPolicy = null,
     attachments,
@@ -3596,6 +3603,7 @@ const runStage = async (
           ...(conversationLanguage ? { conversationLanguage } : {}),
           ...(requestedCli ? { requestedCli } : {}),
           ...(mcpServersByTier ? { mcpServersByTier } : {}),
+          ...(packageRegistries?.length ? { packageRegistries } : {}),
           ...(customRules ? { customRules } : {}),
           ...(laneSyncPolicy && laneSyncPolicy !== 'none' ? { laneSyncPolicy } : {}),
           ...(currentAttachments ? { attachments: currentAttachments } : {}),

@@ -406,6 +406,16 @@ describe('the update of an execution row', () => {
       'Sandbox settings can only be captured during the first conditional launch',
     ],
     [
+      'package registries outside of the first launch',
+      { packageRegistries: [{ registryId: 'reg-1', name: 'Corp npm', family: 'npm' }] },
+      'Package registries can only be captured during the first conditional launch',
+    ],
+    [
+      'package registries that are no list of references',
+      { ...firstLaunch, packageRegistries: [{ registryId: 'reg-1', name: 'Corp npm' }] },
+      'Package registries can only be captured during the first conditional launch',
+    ],
+    [
       'the methodology of a native intent outside of the first launch',
       { nativeMethodology: { id: 'aidlc', settings: null } },
       'The methodology of a native intent can only be captured during the first conditional launch',
@@ -516,6 +526,41 @@ describe('the update of an execution row', () => {
     );
 
     expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('captures the package registries of a first launch as references only', async () => {
+    await store.updateExecution({
+      executionId: 'e1',
+      ...firstLaunch,
+      packageRegistries: [
+        {
+          registryId: 'reg-1',
+          name: 'Corp npm',
+          family: 'npm',
+          url: 'https://nexus.example.com/repository/npm',
+          secret: 'not stored',
+        },
+      ],
+    });
+
+    expect(sent().UpdateExpression).toContain('packageRegistries = :pkgreg');
+    expect(sent().ExpressionAttributeValues[':pkgreg']).toEqual([
+      { registryId: 'reg-1', name: 'Corp npm', family: 'npm' },
+    ]);
+  });
+
+  it('removes the captured package registries when the first launch is rolled back', async () => {
+    await store.updateExecution({
+      executionId: 'e1',
+      projectId: 'p1',
+      startedAt: 'S',
+      status: 'DRAFT',
+      fromStatus: 'CREATED',
+      packageRegistries: null,
+    });
+
+    expect(sent().UpdateExpression).toMatch(/REMOVE .*packageRegistries/);
+    expect(sent().ExpressionAttributeValues).not.toHaveProperty(':pkgreg');
   });
 
   it('names the first field the row does not take when a caller gives several', async () => {

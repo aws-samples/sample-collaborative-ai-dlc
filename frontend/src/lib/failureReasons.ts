@@ -17,6 +17,8 @@ export const FAILURE_SENTENCES: Record<string, string> = {
   credential_unavailable: 'No usable agent credential was available for this run.',
   credential_quota_exhausted: 'The agent credential ran out of quota.',
   mcp_secret_error: 'A tool server secret is missing or misconfigured.',
+  package_registry_error:
+    'A package registry of the environment could not be prepared for the package tools.',
   methodology_body_unavailable:
     'The stage instructions could not be loaded from the AI-DLC release.',
   conductor_unavailable: 'The stage coordinator instructions could not be loaded.',

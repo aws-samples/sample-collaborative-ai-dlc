@@ -233,6 +233,7 @@ import {
 } from '../shared/agent-credential-service.js';
 import { credentialBindingDisplay } from '../shared/agent-auth-contracts.js';
 import { captureSandboxSettings, readSandboxSettings } from '../shared/sandbox-settings.js';
+import { createPackageRegistryStore } from '../shared/package-registry-store.js';
 import { SYSTEM_TENANT } from '../shared/tenant.js';
 import { fetchKnowledgeGraph } from './knowledge-graph.js';
 import { buildIntentAudit } from './audit.js';
@@ -293,6 +294,11 @@ const sessionCleanupStore = createSessionCleanupStore({
   tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
 });
 const store = createProcessStore({ ddb });
+const packageRegistryStore = createPackageRegistryStore({
+  ddb,
+  ssm,
+  tableName: process.env.ENVIRONMENT_REGISTRY_TABLE,
+});
 const logger = new Logger({ persistentKeys: { component: 'intents' } });
 
 // The only registry answers that mean "this deployment ref has no release a new
@@ -4269,12 +4275,15 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
       : meta.agentSandbox;
   const sandboxRefused = await sandboxRuntimeRefusal(meta, agentSandbox, response);
   if (sandboxRefused) return sandboxRefused;
+  const firstStart = meta.status === 'DRAFT';
+  // Captured once, like the sandbox policy: a restart keeps the list it has.
+  const packageRegistries = firstStart ? await capturePackageRegistries(meta, response) : null;
+  if (packageRegistries?.refused) return packageRegistries.refused;
   // A FAILED run may have ended on a grant it could not retire (recorded on
   // META before it reported FAILED). The relaunch writes no execution-level
   // retirement, so those jtis are retired first, or the start is refused.
   const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
   if (pendingRetirementRefused) return pendingRetirementRefused;
-  const firstStart = meta.status === 'DRAFT';
   return launchIntent({
     event,
     meta,
@@ -4288,6 +4297,7 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
             agentCli: selectedAgentCli,
             credentialBinding: selectedCredentialBinding,
             agentSandbox,
+            packageRegistries: packageRegistries.captured,
           }
         : {}),
       // Launch-time skip override (validated above; undefined = untouched).
@@ -4299,6 +4309,7 @@ const handleStartIntent = async ({ event, body, projectId, intentId, sub, g, res
           agentCli: meta.agentCli ?? null,
           credentialBinding: meta.credentialBinding ?? null,
           agentSandbox: meta.agentSandbox ?? null,
+          packageRegistries: meta.packageRegistries ?? null,
         }
       : {},
   });
@@ -4379,6 +4390,37 @@ const launchIntent = async ({ event, meta, intentId, projectId, response, captur
     throw err;
   }
   return response(202, mapIntent(updated));
+};
+
+// The package registries the environment of the intent selects, as the list
+// the execution keeps for its whole lifetime: `{ captured }` with references
+// `{ registryId, name, family }` (null for none), or `{ refused }`. No URL and
+// no secret is read here: a stage gets those from the credential broker. The
+// image of the pinned revision has to be able to configure registries; a
+// selection that names a deleted definition refuses the start. The Standard
+// environment selects none, and a deployment without the environment registry
+// has no selection to read.
+const capturePackageRegistries = async (meta, response) => {
+  const environmentId = meta.environment?.environmentId;
+  if (!environmentId || environmentId === 'standard' || !process.env.ENVIRONMENT_REGISTRY_TABLE) {
+    return { captured: null };
+  }
+  try {
+    const selected = await packageRegistryStore.captureEnvironmentRegistries(environmentId);
+    if (selected.length === 0) return { captured: null };
+    if (meta.environment.packageRegistries !== true) {
+      return {
+        refused: response(409, {
+          error: `The environment "${meta.environment.name ?? environmentId}" selects package registries, but the image this intent is pinned to is too old to configure them. A platform administrator must rebuild and publish the environment; then create the intent again.`,
+          code: 'PACKAGE_REGISTRY_RUNTIME_TOO_OLD',
+        }),
+      };
+    }
+    return { captured: selected };
+  } catch (error) {
+    if (error?.code !== 'PACKAGE_REGISTRY_SELECTION_STALE') throw error;
+    return { refused: response(409, { error: error.message, code: error.code }) };
+  }
 };
 
 // The runtime of the intent has to enforce a sandbox policy that is switched
@@ -4589,6 +4631,8 @@ const handleStartNativeIntent = async ({
   );
   const sandboxRefused = await sandboxRuntimeRefusal(meta, agentSandbox, response);
   if (sandboxRefused) return sandboxRefused;
+  const packageRegistries = await capturePackageRegistries(meta, response);
+  if (packageRegistries.refused) return packageRegistries.refused;
   const pendingRetirementRefused = await retirePendingGrantsOrRefuse(meta, response);
   if (pendingRetirementRefused) return pendingRetirementRefused;
   // The credential broker gives a Git credential only for an execution that
@@ -4608,12 +4652,14 @@ const handleStartNativeIntent = async ({
       agentCli: agent.agentCli,
       credentialBinding: agent.credentialBinding,
       agentSandbox,
+      packageRegistries: packageRegistries.captured,
       nativeMethodology: methodology.captured,
     },
     restored: {
       agentCli: meta.agentCli ?? null,
       credentialBinding: meta.credentialBinding ?? null,
       agentSandbox: meta.agentSandbox ?? null,
+      packageRegistries: meta.packageRegistries ?? null,
       nativeMethodology: null,
       orchestratorRunId: null,
     },

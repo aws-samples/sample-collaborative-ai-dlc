@@ -129,9 +129,18 @@ export interface ManagedEnvironment {
     currentVersionId: string;
     recommendedVersionId: string;
   }[];
+  // Selected package registries. Only platform administrators receive it;
+  // absent means none.
+  registryIds?: string[];
   createdAt: string;
   updatedAt: string;
 }
+
+// What the verification of a built image recorded. `packageRegistries` is true
+// when the image of the revision can configure package registries.
+export type EnvironmentRevisionVerification = Record<string, unknown> & {
+  packageRegistries?: boolean;
+};
 
 export interface EnvironmentRevision {
   environmentId: string;
@@ -162,7 +171,7 @@ export interface EnvironmentRevision {
     evaluatedAt?: string;
     imageDigest?: string;
   } | null;
-  verification?: Record<string, unknown> | null;
+  verification?: EnvironmentRevisionVerification | null;
   failure?: {
     reason?: string;
     detail?: string | null;

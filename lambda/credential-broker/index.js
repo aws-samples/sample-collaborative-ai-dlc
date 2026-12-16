@@ -42,6 +42,11 @@ import {
   runtimeAuthorityRequired,
   verifyBrokerGatewayGrant,
 } from './gateway-authority.js';
+import {
+  PACKAGE_REGISTRY_ERROR_CODES,
+  RESOLVE_PACKAGE_REGISTRIES,
+  resolvePackageRegistriesRequest,
+} from './package-registries.js';
 
 const logger = new Logger({ persistentKeys: { component: 'credential-broker' } });
 
@@ -297,6 +302,15 @@ export const handler = async (event, context) => {
     if (action === 'resolve-mcp-secrets') {
       return await authorizeMcpSecretRequest(event, { ddbClient: ddb, ssmClient: ssm });
     }
+    if (action === RESOLVE_PACKAGE_REGISTRIES) {
+      const resolved = await resolvePackageRegistriesRequest(event, {
+        ddbClient: ddb,
+        ssmClient: ssm,
+        logger,
+      });
+      if (!resolved.ok) logger.error('request denied', { code: resolved.code, action });
+      return resolved;
+    }
     if (isInvocationAccountingAction(action)) {
       return await authorizeInvocationAccountingRequest(event, { ddbClient: ddb, ssmClient: ssm });
     }
@@ -327,7 +341,8 @@ export const handler = async (event, context) => {
     const code =
       AUTHORITY_ERROR_CODES.has(error?.code) ||
       INVOCATION_ACCOUNTING_ERROR_CODES.has(error?.code) ||
-      MCP_SECRET_ERROR_CODES.has(error?.code)
+      MCP_SECRET_ERROR_CODES.has(error?.code) ||
+      PACKAGE_REGISTRY_ERROR_CODES.has(error?.code)
         ? error.code
         : isAgentCredentialAction(action)
           ? loggableAgentCredentialErrorCode(error)
@@ -338,6 +353,7 @@ export const handler = async (event, context) => {
         isAgentCredentialAction(action) ||
         isInvocationAccountingAction(action) ||
         action === 'resolve-mcp-secrets' ||
+        action === RESOLVE_PACKAGE_REGISTRIES ||
         action === 'source-control'
           ? action
           : 'unknown',

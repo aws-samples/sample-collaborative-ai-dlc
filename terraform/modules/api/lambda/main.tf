@@ -1539,6 +1539,19 @@ resource "aws_iam_role_policy" "credential_broker" {
         Resource = "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/git-token/*"
       },
       {
+        # Package registries of an intent: the runtime names its execution, the
+        # broker reads the definitions that execution captured at its start and
+        # their secrets. It writes neither.
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = var.environment_registry_table_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/package-registries/*"
+      },
+      {
         # AgentCore presents a signed, short-lived grant; the broker alone
         # decrypts the exact platform/space/user binding named by that grant.
         Effect = "Allow"
@@ -1620,6 +1633,7 @@ module "credential_broker_lambda" {
     POWERTOOLS_LOG_LEVEL               = var.powertools_log_level
     POWERTOOLS_LOGGER_LOG_EVENT        = tostring(var.powertools_log_event)
     V2_PROCESS_TABLE                   = var.v2_executions_table_name
+    ENVIRONMENT_REGISTRY_TABLE         = var.environment_registry_table_name
     SOURCE_CONTROL_BINDINGS_TABLE      = var.source_control_bindings_table_name
     GIT_CONNECTIONS_TABLE              = var.git_connections_table_name
     GIT_PROVIDER_CONNECTIONS_TABLE     = var.git_provider_connections_table_name

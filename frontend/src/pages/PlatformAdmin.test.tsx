@@ -25,6 +25,9 @@ vi.mock('@/components/admin/DefaultModelsCard', () => ({
 vi.mock('@/components/admin/tabs/EnvironmentsTab', () => ({
   EnvironmentsTab: () => <div data-testid="environments-tab" />,
 }));
+vi.mock('@/components/admin/tabs/PackageRegistriesTab', () => ({
+  PackageRegistriesTab: () => <div data-testid="package-registries-tab" />,
+}));
 vi.mock('@/components/admin/tabs/NotificationsTab', () => ({
   NotificationsTab: () => <div data-testid="notifications-tab" />,
 }));
@@ -96,6 +99,35 @@ describe('PlatformAdmin', () => {
   it('opens managed environments from the query parameter', async () => {
     renderAt('/admin?tab=environments');
     expect(await screen.findByTestId('environments-tab')).toBeInTheDocument();
+  });
+
+  it('offers the package registries as a tab beside Environments', async () => {
+    const user = userEvent.setup();
+    renderAt();
+    await screen.findByTestId('user-management-card');
+    expect(screen.queryByTestId('package-registries-tab')).not.toBeInTheDocument();
+
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.indexOf(screen.getByRole('tab', { name: 'Package registries' }))).toBe(
+      tabs.indexOf(screen.getByRole('tab', { name: 'Environments' })) + 1,
+    );
+
+    await user.click(screen.getByRole('tab', { name: 'Package registries' }));
+
+    expect(await screen.findByTestId('package-registries-tab')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Package registries' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.queryByTestId('user-management-card')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('environments-tab')).not.toBeInTheDocument();
+  });
+
+  it('opens the package registries from the query parameter', async () => {
+    // The link an environment shows when the catalogue is empty.
+    renderAt('/admin?tab=package-registries');
+    expect(await screen.findByTestId('package-registries-tab')).toBeInTheDocument();
+    expect(screen.queryByTestId('user-management-card')).not.toBeInTheDocument();
   });
 
   it('offers the notification settings as a tab of their own', async () => {

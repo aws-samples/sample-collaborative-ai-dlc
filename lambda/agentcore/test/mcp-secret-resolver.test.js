@@ -198,6 +198,22 @@ describe('resolveMcpSecrets — reserved-name guard (fail closed)', () => {
     }
   });
 
+  it('rejects a ref that shadows the CA bundle of the package registries', async () => {
+    // A stage with a private CA sets both (package-registry-setup.js); a secret
+    // of the same name would replace the bundle in the flat child env.
+    for (const name of ['SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS']) {
+      await expect(
+        resolveMcpSecrets({
+          survivingGlobal: {},
+          survivingProject: { p: { command: 'npx', env: { X: `\${${name}}` } } },
+          globalPath,
+          projectPath,
+          getParam: getter({}),
+        }),
+      ).rejects.toThrow(new RegExp(`${name}.*reserved`));
+    }
+  });
+
   it('rejects every case variant of the npm env-config family', async () => {
     // npm and pnpm read `npm_config_*` configuration from the environment in ANY
     // case, and pnpm prefers the uppercase form — `${NPM_CONFIG_STORE_DIR}` would

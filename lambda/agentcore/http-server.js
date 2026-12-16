@@ -439,6 +439,7 @@ const main = async () => {
   const { capabilities } = await import('./commands/capabilities.js');
   const { managedRuntimeCheck } = await import('./commands/managed-runtime-check.js');
   const { verifyMcp } = await import('./commands/verify-mcp.js');
+  const { verifyRegistry } = await import('./commands/verify-registry.js');
   const { catalogAccessFor } = await import('./block-loader.js');
   const { materializeStage, renderRulesDoc } = await import('./stage-materializer.js');
   const { checkoutRepos } = await import('./workspace.js');
@@ -498,6 +499,7 @@ const main = async () => {
     capabilities: capabilitiesHandlerFor({ capabilities, cliChecks }),
     managedRuntimeCheck: (p) => managedRuntimeCheck(p, { workspaceDir }),
     verifyMcp: (p) => verifyMcp(p),
+    verifyRegistry: (p) => verifyRegistry(p),
     ...authenticationCommandHandlers(),
     // WP3: freeze the approved unit DAG into UNITPLAN/UNIT rows + the graph
     // mirror. Dispatched by the orchestrator after the producing stage

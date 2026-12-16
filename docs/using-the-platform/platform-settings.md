@@ -94,6 +94,29 @@ administrator workflow: adding a tool, source provenance, build verification,
 security review, publication and recommendation, environment composition and
 updates, space assignment, and intent pinning.
 
+## Package registries
+
+The **Package registries** tab holds the internal npm, Maven, and Python
+registries, such as Nexus or Artifactory repositories, that agents install
+packages from. An administrator adds a registry with its URL, mode,
+authentication, and optional CA certificate; the platform tests the connection
+from the agent runtime before it saves, and shows each registry as
+**Verified**, **Not verified**, or **Failed**. A registry takes effect when a
+custom environment selects it under **Environments -> Environments -> Package
+registries**.
+
+Passwords and tokens are stored as SecureString parameters and are never
+returned. Use an account that can only read packages: agents can read the
+credential their package tools use. Users who are not platform administrators
+see only the name and tool family of the registries of a published
+environment. The platform holds at most 50 registries, and an environment
+selects at most 10.
+
+See [Package registries](managed-environments.md#package-registries) for the
+setup steps, both modes for each tool family, which repository settings take
+precedence for each tool, when a change reaches running intents, the
+connection test, and the limits.
+
 ## Source Control
 
 Platform-wide code-host configuration:
