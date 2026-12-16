@@ -221,5 +221,23 @@ resource "aws_lambda_event_source_mapping" "notification_delivery" {
   maximum_record_age_in_seconds  = 300
   bisect_batch_on_function_error = true
 
+  # Only a new notification invokes the function: a record that was created
+  # (INSERT), or replaced by a newer occurrence of its source event (a MODIFY
+  # whose new image is unread, has no delivery entry and no replaced display).
+  # The function's own delivery entries, a read and a redaction are each a
+  # MODIFY too; the function would leave them out (newNotificationOf in
+  # lambda/notification-delivery/index.js), so Lambda drops them before they
+  # take a turn in the stream. A channel the filter does not name only costs
+  # an invocation. lambda/notification-delivery/test/stream-filter.test.js
+  # checks the filter against the records the store writes.
+  filter_criteria {
+    dynamic "filter" {
+      for_each = jsondecode(file("${path.module}/notification-delivery-stream-filters.json"))
+      content {
+        pattern = jsonencode(filter.value)
+      }
+    }
+  }
+
   depends_on = [aws_iam_role_policy.notification_delivery]
 }
