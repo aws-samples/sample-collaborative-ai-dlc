@@ -2110,7 +2110,10 @@ export function ToolsRegistry() {
                     </Button>
                   </div>
 
+                  {/* Keyed by family, so a draft open on one family is dropped,
+                      never saved, when another family is selected. */}
                   <ToolReleaseFeedPanel
+                    key={selectedTool.toolId}
                     tool={selectedTool}
                     disabled={Boolean(busy)}
                     onChanged={() => load(selectedTool.toolId)}
