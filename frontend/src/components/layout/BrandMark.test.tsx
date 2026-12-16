@@ -1,6 +1,36 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@/test/query';
-import { BrandMark } from './BrandMark';
+import { BrandLogo, BrandMark } from './BrandMark';
+
+describe('BrandLogo', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('renders the built-in logo for the light and the dark theme', () => {
+    render(<BrandLogo className="h-6 w-6" />);
+    const [light, dark] = screen.getAllByRole('img', { name: 'AI-DLC' });
+    expect(light).toHaveAttribute('src', '/logo.svg');
+    expect(light).toHaveClass('h-6', 'w-6', 'dark:hidden');
+    expect(dark).toHaveAttribute('src', '/logo-dark.svg');
+    expect(dark).toHaveClass('h-6', 'w-6', 'hidden', 'dark:block');
+  });
+
+  it("renders a deployment's logo once, for both themes", () => {
+    vi.stubEnv('VITE_BRAND_LOGO', '/branding/logo.svg');
+    vi.stubEnv('VITE_BRAND_NAME', 'Example Corp');
+    render(<BrandLogo className="h-6 w-6" />);
+    const logo = screen.getByRole('img', { name: 'Example Corp' });
+    expect(logo).toHaveAttribute('src', '/branding/logo.svg');
+    expect(logo).not.toHaveClass('dark:hidden');
+  });
+
+  it('drops the alt text when the brand name is already visible as text (decorative)', () => {
+    render(<BrandLogo className="h-6 w-6" decorative />);
+    expect(screen.queryByRole('img', { name: 'AI-DLC' })).not.toBeInTheDocument();
+    const images = document.querySelectorAll('img');
+    expect(images).toHaveLength(2);
+    images.forEach((img) => expect(img).toHaveAttribute('alt', ''));
+  });
+});
 
 describe('BrandMark', () => {
   afterEach(() => vi.unstubAllEnvs());

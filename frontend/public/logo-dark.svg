@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <!-- The mark of logo.svg for dark surfaces: the same drawing with lighter
+       colours. Keep the two files in step. -->
+  <defs>
+    <linearGradient id="logo-person" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fcd34d"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="logo-agent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#d8b4fe"/>
+      <stop offset="1" stop-color="#a855f7"/>
+    </linearGradient>
+    <!-- The three sides of the cube share one gradient vector, so the eight
+         blocks are lit as one object: top light, left plain, right in shade. -->
+    <linearGradient id="logo-cube-top" gradientUnits="userSpaceOnUse" x1="108" y1="140" x2="404" y2="436">
+      <stop offset="0" stop-color="#a5a0fb"/>
+      <stop offset="1" stop-color="#c3a0fb"/>
+    </linearGradient>
+    <linearGradient id="logo-cube-left" gradientUnits="userSpaceOnUse" x1="108" y1="140" x2="404" y2="436">
+      <stop offset="0" stop-color="#7c74f3"/>
+      <stop offset="1" stop-color="#a070f6"/>
+    </linearGradient>
+    <linearGradient id="logo-cube-right" gradientUnits="userSpaceOnUse" x1="108" y1="140" x2="404" y2="436">
+      <stop offset="0" stop-color="#5b53dc"/>
+      <stop offset="1" stop-color="#8250e0"/>
+    </linearGradient>
+    <!-- An agent: a soft four-point spark, drawn around the origin -->
+    <path id="logo-spark" d="M0-65.4Q22.2-22.2 65.4 0Q22.2 22.2 0 65.4Q-22.2 22.2-65.4 0Q-22.2-22.2 0-65.4Z" fill="url(#logo-agent)" stroke="url(#logo-agent)" stroke-width="12" stroke-linejoin="round"/>
+  </defs>
+
+  <!-- The shared space: one ring that holds everyone -->
+  <circle cx="256" cy="280" r="198" stroke="#a78bfa" stroke-width="22" opacity="0.7"/>
+  <!-- The software they build: a cube of 2 x 2 x 2 blocks, four faces on each visible side -->
+  <g stroke-width="10" stroke-linejoin="round">
+    <path fill="url(#logo-cube-top)" stroke="url(#logo-cube-top)" d="M256 155L294.1 177L256 199L217.9 177ZM191.9 192L230 214L191.9 236L153.8 214ZM320.1 192L358.2 214L320.1 236L282 214ZM256 229L294.1 251L256 273L217.9 251Z"/>
+    <path fill="url(#logo-cube-left)" stroke="url(#logo-cube-left)" d="M140.8 236.5L178.9 258.5V302.5L140.8 280.5ZM204.9 273.5L243 295.5V339.5L204.9 317.5ZM140.8 310.5L178.9 332.5V376.5L140.8 354.5ZM204.9 347.5L243 369.5V413.5L204.9 391.5Z"/>
+    <path fill="url(#logo-cube-right)" stroke="url(#logo-cube-right)" d="M371.2 236.5L333.1 258.5V302.5L371.2 280.5ZM307.1 273.5L269 295.5V339.5L307.1 317.5ZM371.2 310.5L333.1 332.5V376.5L371.2 354.5ZM307.1 347.5L269 369.5V413.5L307.1 391.5Z"/>
+  </g>
+  <!-- A person -->
+  <circle cx="256" cy="82" r="58" fill="url(#logo-person)"/>
+  <!-- Two agents -->
+  <use href="#logo-spark" transform="translate(84.5 379)"/>
+  <use href="#logo-spark" transform="translate(427.5 379)"/>
+</svg>

@@ -1,98 +1,46 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <!-- People and agents building software together in one shared space:
+       a person and two agents sit on a ring around a cube that is assembled
+       from blocks. Three forms for three roles, and no fine lines: the mark
+       has to hold at 16 px. -->
   <defs>
-    <linearGradient id="aidlc-hexFill" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#4f46e5"/>
-      <stop offset="50%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#7c3aed"/>
+    <linearGradient id="logo-person" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fcd34d"/>
+      <stop offset="1" stop-color="#f59e0b"/>
     </linearGradient>
-    <linearGradient id="aidlc-hexStroke" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#a78bfa"/>
-      <stop offset="100%" stop-color="#c084fc"/>
+    <linearGradient id="logo-agent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c084fc"/>
+      <stop offset="1" stop-color="#9333ea"/>
     </linearGradient>
-    <linearGradient id="aidlc-circuit" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#c4b5fd" stop-opacity="0.6"/>
-      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.3"/>
+    <!-- The three sides of the cube share one gradient vector, so the eight
+         blocks are lit as one object: top light, left plain, right in shade. -->
+    <linearGradient id="logo-cube-top" gradientUnits="userSpaceOnUse" x1="108" y1="140" x2="404" y2="436">
+      <stop offset="0" stop-color="#766feb"/>
+      <stop offset="1" stop-color="#9965f1"/>
     </linearGradient>
-    <radialGradient id="aidlc-coreGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#e9d5ff" stop-opacity="0.9"/>
-      <stop offset="60%" stop-color="#a78bfa" stop-opacity="0.4"/>
-      <stop offset="100%" stop-color="#6366f1" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="aidlc-nodeGrad" cx="50%" cy="40%" r="60%">
-      <stop offset="0%" stop-color="#e9d5ff"/>
-      <stop offset="70%" stop-color="#a855f7"/>
-      <stop offset="100%" stop-color="#7c3aed"/>
-    </radialGradient>
-    <linearGradient id="aidlc-connGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#a855f7"/>
+    <linearGradient id="logo-cube-left" gradientUnits="userSpaceOnUse" x1="108" y1="140" x2="404" y2="436">
+      <stop offset="0" stop-color="#4f46e5"/>
+      <stop offset="1" stop-color="#7c3aed"/>
     </linearGradient>
-    <radialGradient id="aidlc-depthShadow" cx="50%" cy="60%" r="50%">
-      <stop offset="0%" stop-color="#1e1b4b" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#1e1b4b" stop-opacity="0"/>
-    </radialGradient>
-    <filter id="aidlc-glow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="blur"/>
-      <feMerge>
-        <feMergeNode in="blur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
+    <linearGradient id="logo-cube-right" gradientUnits="userSpaceOnUse" x1="108" y1="140" x2="404" y2="436">
+      <stop offset="0" stop-color="#433bbf"/>
+      <stop offset="1" stop-color="#6532c5"/>
+    </linearGradient>
+    <!-- An agent: a soft four-point spark, drawn around the origin -->
+    <path id="logo-spark" d="M0-65.4Q22.2-22.2 65.4 0Q22.2 22.2 0 65.4Q-22.2 22.2-65.4 0Q-22.2-22.2 0-65.4Z" fill="url(#logo-agent)" stroke="url(#logo-agent)" stroke-width="12" stroke-linejoin="round"/>
   </defs>
 
-  <!-- Depth shadow under hex -->
-  <ellipse cx="102" cy="108" rx="38" ry="12" fill="url(#aidlc-depthShadow)"/>
-
-  <!-- Outer dashed orbit ring -->
-  <circle cx="100" cy="100" r="78" stroke="url(#aidlc-hexStroke)" stroke-width="1.5" stroke-dasharray="10 5 3 5" opacity="0.4" fill="none"/>
-
-  <!-- Connection lines from hex center to collaborator nodes -->
-  <line x1="100" y1="100" x2="100" y2="26" stroke="url(#aidlc-connGrad)" stroke-width="2" stroke-linecap="round" opacity="0.5"/>
-  <line x1="100" y1="100" x2="36" y2="137" stroke="url(#aidlc-connGrad)" stroke-width="2" stroke-linecap="round" opacity="0.5"/>
-  <line x1="100" y1="100" x2="164" y2="137" stroke="url(#aidlc-connGrad)" stroke-width="2" stroke-linecap="round" opacity="0.5"/>
-
-  <!-- Interconnection arcs between collaborator nodes (dashed) -->
-  <path d="M100,26 A78,78 0 0,1 164,137" stroke="url(#aidlc-connGrad)" stroke-width="1.2" stroke-dasharray="4 4" fill="none" opacity="0.35"/>
-  <path d="M164,137 A78,78 0 0,1 36,137" stroke="url(#aidlc-connGrad)" stroke-width="1.2" stroke-dasharray="4 4" fill="none" opacity="0.35"/>
-  <path d="M36,137 A78,78 0 0,1 100,26" stroke="url(#aidlc-connGrad)" stroke-width="1.2" stroke-dasharray="4 4" fill="none" opacity="0.35"/>
-
-  <!-- Central glow behind hexagon -->
-  <circle cx="100" cy="100" r="44" fill="url(#aidlc-coreGlow)" opacity="0.6"/>
-
-  <!-- Hexagon body (AI core) -->
-  <polygon points="100,62 133,81 133,119 100,138 67,119 67,81" fill="url(#aidlc-hexFill)" stroke="url(#aidlc-hexStroke)" stroke-width="2.5" stroke-linejoin="round"/>
-
-  <!-- Inner depth hex outline -->
-  <polygon points="100,70 126,85 126,115 100,130 74,115 74,85" fill="none" stroke="#a78bfa" stroke-width="1" stroke-linejoin="round" opacity="0.5"/>
-
-  <!-- Circuit traces inside hex -->
-  <path d="M100,78 L100,92 M100,108 L100,122" stroke="url(#aidlc-circuit)" stroke-width="1.5" stroke-linecap="round"/>
-  <path d="M82,88 L92,94 M108,106 L118,112" stroke="url(#aidlc-circuit)" stroke-width="1.5" stroke-linecap="round"/>
-  <path d="M82,112 L92,106 M108,94 L118,88" stroke="url(#aidlc-circuit)" stroke-width="1.5" stroke-linecap="round"/>
-  <!-- Circuit junction dots -->
-  <circle cx="100" cy="92" r="2" fill="#c4b5fd" opacity="0.7"/>
-  <circle cx="100" cy="108" r="2" fill="#c4b5fd" opacity="0.7"/>
-  <circle cx="92" cy="94" r="1.5" fill="#c4b5fd" opacity="0.6"/>
-  <circle cx="108" cy="106" r="1.5" fill="#c4b5fd" opacity="0.6"/>
-  <circle cx="92" cy="106" r="1.5" fill="#c4b5fd" opacity="0.6"/>
-  <circle cx="108" cy="94" r="1.5" fill="#c4b5fd" opacity="0.6"/>
-
-  <!-- Central AI "eye" / core point -->
-  <circle cx="100" cy="100" r="6" fill="#1e1b4b" opacity="0.85"/>
-  <circle cx="100" cy="100" r="3.5" fill="#e9d5ff" filter="url(#aidlc-glow)"/>
-
-  <!-- Collaborator node: top (120° apart on orbit r=78) -->
-  <circle cx="100" cy="26" r="11" fill="url(#aidlc-nodeGrad)" stroke="#c084fc" stroke-width="1.5"/>
-  <circle cx="100" cy="26" r="5.5" fill="#1e1b4b"/>
-  <circle cx="100" cy="26" r="2.5" fill="#e9d5ff" opacity="0.9"/>
-
-  <!-- Collaborator node: bottom-left -->
-  <circle cx="36" cy="137" r="11" fill="url(#aidlc-nodeGrad)" stroke="#c084fc" stroke-width="1.5"/>
-  <circle cx="36" cy="137" r="5.5" fill="#1e1b4b"/>
-  <circle cx="36" cy="137" r="2.5" fill="#e9d5ff" opacity="0.9"/>
-
-  <!-- Collaborator node: bottom-right -->
-  <circle cx="164" cy="137" r="11" fill="url(#aidlc-nodeGrad)" stroke="#c084fc" stroke-width="1.5"/>
-  <circle cx="164" cy="137" r="5.5" fill="#1e1b4b"/>
-  <circle cx="164" cy="137" r="2.5" fill="#e9d5ff" opacity="0.9"/>
+  <!-- The shared space: one ring that holds everyone -->
+  <circle cx="256" cy="280" r="198" stroke="#c084fc" stroke-width="22" opacity="0.7"/>
+  <!-- The software they build: a cube of 2 x 2 x 2 blocks, four faces on each visible side -->
+  <g stroke-width="10" stroke-linejoin="round">
+    <path fill="url(#logo-cube-top)" stroke="url(#logo-cube-top)" d="M256 155L294.1 177L256 199L217.9 177ZM191.9 192L230 214L191.9 236L153.8 214ZM320.1 192L358.2 214L320.1 236L282 214ZM256 229L294.1 251L256 273L217.9 251Z"/>
+    <path fill="url(#logo-cube-left)" stroke="url(#logo-cube-left)" d="M140.8 236.5L178.9 258.5V302.5L140.8 280.5ZM204.9 273.5L243 295.5V339.5L204.9 317.5ZM140.8 310.5L178.9 332.5V376.5L140.8 354.5ZM204.9 347.5L243 369.5V413.5L204.9 391.5Z"/>
+    <path fill="url(#logo-cube-right)" stroke="url(#logo-cube-right)" d="M371.2 236.5L333.1 258.5V302.5L371.2 280.5ZM307.1 273.5L269 295.5V339.5L307.1 317.5ZM371.2 310.5L333.1 332.5V376.5L371.2 354.5ZM307.1 347.5L269 369.5V413.5L307.1 391.5Z"/>
+  </g>
+  <!-- A person -->
+  <circle cx="256" cy="82" r="58" fill="url(#logo-person)"/>
+  <!-- Two agents -->
+  <use href="#logo-spark" transform="translate(84.5 379)"/>
+  <use href="#logo-spark" transform="translate(427.5 379)"/>
 </svg>

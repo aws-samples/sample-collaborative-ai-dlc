@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { getBranding } from './branding';
 
 // The installed app's name and icons live in static files that nothing in the
 // bundle imports: a renamed or missing one fails silently, as an app without
@@ -53,12 +54,34 @@ describe('web app manifest', () => {
     expect(sizes('maskable')).toContain('512x512');
   });
 
-  it('gives iOS an opaque home-screen icon', () => {
+  it('gives iOS a home-screen icon that it can put on a tile of its own', () => {
     const icon = linkHref('apple-touch-icon');
     expect(icon).toBe('/apple-touch-icon.png');
     expect(existsSync(publicFile(icon ?? ''))).toBe(true);
     expect(pngSize(publicFile(icon ?? ''))).toBe('180x180');
-    // iOS paints transparent pixels black.
-    expect(hasAlphaChannel(publicFile(icon ?? ''))).toBe(false);
+    // iOS (seen on 27.2) puts a transparent icon on a white tile, on a dark
+    // one in the dark icon style and on glass in the clear and tinted styles.
+    // An icon with a background of its own keeps that in every style.
+    expect(hasAlphaChannel(publicFile(icon ?? ''))).toBe(true);
+  });
+});
+
+describe('logo files', () => {
+  it('exist for the light and the dark theme', () => {
+    const { logo, logoDark } = getBranding();
+    expect([logo, logoDark]).toEqual(['/logo.svg', '/logo-dark.svg']);
+    expect(existsSync(publicFile(logo))).toBe(true);
+    expect(existsSync(publicFile(logoDark ?? ''))).toBe(true);
+  });
+
+  it('draw the same mark, in different colours', () => {
+    // The dark logo is the light one in lighter colours. A shape changed in
+    // one file only would make the logo jump when the theme changes.
+    const shape = (url: string) =>
+      readFileSync(publicFile(url), 'utf8')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/#[0-9a-f]{6}\b/gi, '#')
+        .replace(/opacity="[^"]*"/g, 'opacity=""');
+    expect(shape('/logo-dark.svg')).toBe(shape('/logo.svg'));
   });
 });
