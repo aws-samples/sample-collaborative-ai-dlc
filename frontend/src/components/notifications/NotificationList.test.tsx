@@ -44,6 +44,30 @@ const location = () => screen.getByTestId('location').textContent;
 
 let backend: NotificationBackend;
 
+// Holds every mark-read request of the backend until `release` is called.
+function holdMarkRead() {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const answer = api.post.getMockImplementation();
+  api.post.mockImplementation(async (...args: unknown[]) => {
+    await held;
+    return answer?.(...args);
+  });
+  return { release: () => release() };
+}
+
+// Holds every list request of the backend, older pages included, until
+// `release` is called.
+function holdListRequests() {
+  let release = () => {};
+  backend.listGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { release: () => release() };
+}
+
 beforeEach(() => {
   projectsCache.projects = [];
   backend = notificationBackend(api);
@@ -90,6 +114,38 @@ describe('NotificationList entries', () => {
     expect(api.get).toHaveBeenCalledWith('/users/me/notifications?pageSize=20', {
       signal: expect.any(AbortSignal),
     });
+  });
+
+  it('has two Tab stops per entry, its link and "Mark as read", and none for its time', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    renderList();
+    const [first, second] = await rows();
+    const markAll = await screen.findByRole('button', { name: 'Mark all as read' });
+
+    await user.tab();
+    expect(markAll).toHaveFocus();
+    await user.tab();
+    expect(within(first).getByRole('link')).toHaveFocus();
+    await user.tab();
+    expect(within(first).getByRole('button', { name: /^Mark as read/ })).toHaveFocus();
+    await user.tab();
+    expect(within(second).getByRole('link')).toHaveFocus();
+    await user.tab();
+    expect(within(second).getByRole('button', { name: /^Mark as read/ })).toHaveFocus();
+    await user.tab();
+    expect(document.body).toHaveFocus();
+  });
+
+  it('describes the link of an entry with its read state, space and exact date', async () => {
+    projectsCache.projects = [{ project: { id: 'p1', name: 'Payments' } }];
+    backend.entries = [sampleNotification(1, { createdAt: Date.UTC(2026, 0, 15, 12) })];
+    renderList();
+    const [row] = await rows();
+
+    expect(within(row).getByRole('link')).toHaveAccessibleDescription(
+      /^Unread, Payments, 15 Jan 2026, \d\d:\d\d$/,
+    );
   });
 
   it('names the space only when it is one the person has, and makes no request per entry', async () => {
@@ -180,6 +236,69 @@ describe('NotificationList paging', () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  it('moves the focus to the first older entry once the last page is loaded and the control goes away', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(25, { readAt: NOTIFICATION_READ_AT });
+    renderList();
+    expect(await rows()).toHaveLength(20);
+
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: 'Author 21 mentioned you' })).toHaveFocus(),
+    );
+    expect(screen.getAllByTestId('notification-entry')).toHaveLength(25);
+    expect(
+      screen.queryByRole('button', { name: 'Load older notifications' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('leaves the focus on the entry the person moved to while older entries load', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(25, { readAt: NOTIFICATION_READ_AT });
+    renderList();
+    expect(await rows()).toHaveLength(20);
+    const answer = holdListRequests();
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+    await user.tab({ shift: true });
+    const moved = screen.getByRole('link', { name: 'Author 20 mentioned you' });
+    expect(moved).toHaveFocus();
+
+    answer.release();
+
+    await waitFor(() => expect(screen.getAllByTestId('notification-entry')).toHaveLength(25));
+    expect(moved).toHaveFocus();
+  });
+
+  it('moves the focus to an older entry once, not again when a refresh shows that entry anew', async () => {
+    const user = userEvent.setup();
+    backend.entries = [
+      sampleNotification(1),
+      sampleNotification(2),
+      ...sampleNotifications(25, { readAt: NOTIFICATION_READ_AT }).slice(2),
+    ];
+    renderList();
+    expect(await rows()).toHaveLength(20);
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: 'Author 21 mentioned you' })).toHaveFocus(),
+    );
+
+    // The refresh after a "Mark as read" drops the entry, the next one shows it again.
+    const [older] = backend.entries.splice(20, 1);
+    await user.click(screen.getByRole('button', { name: 'Mark as read: Author 1 mentioned you' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('link', { name: 'Author 21 mentioned you' }),
+      ).not.toBeInTheDocument(),
+    );
+    backend.entries.splice(20, 0, older);
+    await user.click(screen.getByRole('button', { name: 'Mark as read: Author 2 mentioned you' }));
+    await screen.findByRole('link', { name: 'Author 21 mentioned you' });
+
+    expect(screen.getByRole('link', { name: 'Author 2 mentioned you' })).toHaveFocus();
+  });
+
   it('keeps the shown entries when older ones fail to load, and repeats that page', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(30);
@@ -199,6 +318,39 @@ describe('NotificationList paging', () => {
 
     await waitFor(() => expect(screen.getAllByTestId('notification-entry')).toHaveLength(30));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('moves the focus to "Try again" when older entries fail to load', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(30);
+    backend.failing.add('older');
+    renderList();
+    expect(await rows()).toHaveLength(20);
+
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus());
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load older notifications.");
+  });
+
+  it('leaves the focus on the entry the person moved to while older entries fail to load', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(30, { readAt: NOTIFICATION_READ_AT });
+    backend.failing.add('older');
+    renderList();
+    expect(await rows()).toHaveLength(20);
+    const answer = holdListRequests();
+    await user.click(screen.getByRole('button', { name: 'Load older notifications' }));
+    await user.tab({ shift: true });
+    const moved = screen.getByRole('link', { name: 'Author 20 mentioned you' });
+    expect(moved).toHaveFocus();
+
+    answer.release();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't load older notifications.",
+    );
+    expect(moved).toHaveFocus();
   });
 
   it('shows an entry once when it is in two pages', async () => {
@@ -231,6 +383,80 @@ describe('NotificationList read state', () => {
     expect(screen.getAllByText('Unread')).toHaveLength(2);
     expect(location()).toBe('/dashboard|null');
     expect(backend.calls).toEqual({ list: 2, older: 0, count: 2 });
+  });
+
+  it('"Mark as read" moves the focus to the link of its entry, while the request is on its way and after', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    const answer = holdMarkRead();
+    renderList();
+    const [first] = await rows();
+    const link = within(first).getByRole('link', { name: 'Author 1 mentioned you' });
+
+    await user.click(within(first).getByRole('button', { name: /^Mark as read/ }));
+
+    expect(link).toHaveFocus();
+    answer.release();
+    await waitFor(() => expect(within(first).getByText('Read')).toBeInTheDocument());
+    expect(link).toHaveFocus();
+  });
+
+  it('"Mark as read" moves the focus to the text of an entry that leads nowhere', async () => {
+    const user = userEvent.setup();
+    backend.entries = [sampleNotification(1, { text: 'You have a notification', link: undefined })];
+    renderList();
+    const [row] = await rows();
+
+    await user.click(within(row).getByRole('button', { name: /^Mark as read/ }));
+
+    await waitFor(() => expect(within(row).getByText('Read')).toBeInTheDocument());
+    expect(within(row).getByText('You have a notification')).toHaveFocus();
+  });
+
+  it('"Mark as read" that fails leaves the focus on the link, with the error and the button for another try', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    backend.failing.add('markRead');
+    renderList();
+    const [first] = await rows();
+
+    await user.click(within(first).getByRole('button', { name: /^Mark as read/ }));
+
+    expect(await within(first).findByRole('alert')).toHaveTextContent(
+      "Couldn't mark this notification as read. Try again.",
+    );
+    expect(within(first).getByRole('link', { name: 'Author 1 mentioned you' })).toHaveFocus();
+    expect(within(first).getByRole('button', { name: /^Mark as read/ })).toBeEnabled();
+    expect(screen.queryByText(/^Marked as read/)).not.toBeInTheDocument();
+  });
+
+  it('"Mark as read" says that the entry was marked, as the focus is already on its link', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    renderList();
+    const [first] = await rows();
+
+    await user.click(within(first).getByRole('button', { name: /^Mark as read/ }));
+
+    const said = await screen.findByText('Marked as read: Author 1 mentioned you');
+    expect(said.closest('[aria-live]')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('"Mark as read" says it again for a second entry with the same text', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2, { text: 'Ana mentioned you' });
+    renderList();
+    const [first, second] = await rows();
+    await user.click(within(first).getByRole('button', { name: /^Mark as read/ }));
+    const firstSaid = await screen.findByText('Marked as read: Ana mentioned you');
+    const region = firstSaid.closest('[aria-live]');
+
+    await user.click(within(second).getByRole('button', { name: /^Mark as read/ }));
+
+    // A new node in the same live region is read out; an unchanged one is not.
+    await waitFor(() => expect(firstSaid).not.toBeInTheDocument());
+    const secondSaid = screen.getByText('Marked as read: Ana mentioned you');
+    expect(secondSaid.closest('[aria-live]')).toBe(region);
   });
 
   it('"Mark as read" on a reply leaves a newer reply of the thread unread', async () => {
@@ -322,6 +548,33 @@ describe('NotificationList read state', () => {
     expect(backend.calls).toEqual({ list: 2, older: 0, count: 2 });
   });
 
+  it('"Mark all as read" says that everything was marked, as its button goes away', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    renderList();
+    await rows();
+
+    await user.click(await screen.findByRole('button', { name: 'Mark all as read' }));
+
+    const said = await screen.findByText('Marked all as read');
+    expect(said.closest('[aria-live]')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('"Mark all as read" on the page moves the focus to the list, which has the heading outside', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    renderList();
+    await rows();
+
+    await user.click(await screen.findByRole('button', { name: 'Mark all as read' }));
+
+    expect(screen.getByRole('list', { name: 'Notifications' })).toHaveFocus();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Mark all as read' })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('list', { name: 'Notifications' })).toHaveFocus();
+  });
+
   it('shows the error next to "Mark all as read" when it fails, and still refreshes', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(2);
@@ -335,6 +588,23 @@ describe('NotificationList read state', () => {
     );
     expect(screen.getAllByText('Unread')).toHaveLength(2);
     await waitFor(() => expect(backend.calls).toEqual({ list: 2, older: 0, count: 2 }));
+  });
+
+  it('"Mark all as read" that fails gives the focus back to it, with the error', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(2);
+    backend.failing.add('markAll');
+    renderList();
+    const markAll = await screen.findByRole('button', { name: 'Mark all as read' });
+
+    await user.click(markAll);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't mark all as read. Try again.",
+    );
+    await waitFor(() => expect(markAll).toHaveFocus());
+    expect(markAll).toBeEnabled();
+    expect(screen.queryByText('Marked all as read')).not.toBeInTheDocument();
   });
 
   it('does not offer "Mark all as read" when nothing is unread', async () => {
