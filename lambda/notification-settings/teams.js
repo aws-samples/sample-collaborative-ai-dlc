@@ -4,7 +4,8 @@
 // accepted them (lambda/shared/teams/client.js), so a failed save stores nothing. A check
 // asks Entra ID again and records the result; a disconnect keeps the
 // credentials, and the next check connects again.
-import { GUID, TeamsSettingsError, changed, invalid } from '../shared/teams/client.js';
+import { TeamsSettingsError, changed, invalid } from '../shared/teams/client.js';
+import { GUID } from '../shared/teams/ids.js';
 import { teamsAccountCallbackUrl } from './teams-account.js';
 
 const onlyFields = (input, allowed) => {
@@ -17,9 +18,9 @@ const revisionOf = (input) => {
   return input.revision;
 };
 const guidOf = (value, message) => {
-  const text = typeof value === 'string' ? value.trim() : '';
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
   if (!GUID.test(text)) throw invalid(message);
-  return text.toLowerCase();
+  return text;
 };
 const secretOf = (value) => {
   const text = typeof value === 'string' ? value.trim() : '';

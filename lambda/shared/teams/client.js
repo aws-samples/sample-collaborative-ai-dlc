@@ -8,6 +8,7 @@
 // Teams in Account settings: it redeems the authorization code of that
 // sign-in and checks the ID token against the signing keys of the tenant.
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { GUID } from './ids.js';
 
 // Microsoft answers and fetch errors can contain trace data and request
 // values. Only fixed messages and allowlisted codes leave this adapter.
@@ -29,10 +30,6 @@ export const changed = () =>
   );
 export const invalid = (message = 'Invalid Microsoft Teams settings.') =>
   new TeamsSettingsError(400, 'TEAMS_SETTINGS_INVALID', message);
-
-// Entra ID identifies tenants, apps and users by GUIDs. A tenant ID is part of
-// the URL of every request, so nothing else may stand in its place.
-export const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const LOGIN_HOST = 'https://login.microsoftonline.com';
 
@@ -137,15 +134,15 @@ export const createTeamsClient = ({
         clockTolerance: 5,
         currentDate: new Date(clock()),
       });
+      const objectId = typeof payload.oid === 'string' ? payload.oid.toLowerCase() : '';
       const isExpected =
         payload.nonce === nonce &&
         payload.aud === clientId &&
         payload.tid === tenantId &&
-        typeof payload.oid === 'string' &&
-        GUID.test(payload.oid);
+        GUID.test(objectId);
       if (!isExpected) throw new Error('Unexpected identity');
       return {
-        objectId: payload.oid.toLowerCase(),
+        objectId,
         tenantId,
         displayName: displayNameOf(payload.name),
       };
