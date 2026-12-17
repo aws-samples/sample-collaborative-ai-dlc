@@ -1066,10 +1066,11 @@ Admin, personal and space settings use this one registry and one platform state.
 Slack supports platform setup, personal account linking and space destinations.
 Personal choices require a verified account for the connected app and workspace.
 The delivery function uses these settings for personal and shared Slack messages.
-Microsoft Teams supports platform setup and personal account linking, with
-`personalDelivery: false` and no space destination, so neither a person nor a
-space can choose it yet; whether it is selected by default is decided when the
-platform sends to Teams.
+Microsoft Teams supports platform setup, personal account linking and space
+destinations, with `personalDelivery: false`, so a person cannot choose it
+yet; whether it is selected by default is decided when the platform sends to
+Teams. Nothing sends to it yet: the delivery function has no Teams sender and
+leaves the channel out.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs
@@ -1130,7 +1131,7 @@ none that was left out.
 | A type of a person       | Enabled as the type says (`defaultEnabled`).                                         |
 | A channel of a type      | Selected as the channel says (`defaultSelected`).                                    |
 | A shared type in a space | Disabled.                                                                            |
-| Slack channel of a space | Empty.                                                                               |
+| Channel of a space       | Empty, for each provider.                                                            |
 
 A stored choice for a type or a channel that is no longer registered is ignored.
 A channel a person chose is in force only while it is configured.
@@ -1225,7 +1226,10 @@ of the person replaces the list with the map.
   write transaction. A provider disconnecting during a save keeps the saved
   choices; the current provider state is checked again before delivery.
   A nonempty Slack destination must be a shared channel ID (beginning with `C`
-  or `G`). Clearing it stops delivery while retaining notification choices.
+  or `G`). A nonempty Microsoft Teams destination must be a channel ID,
+  `19:` followed by up to 128 letters, digits, `-` or `_` and
+  `@thread.tacv2` or `@thread.skype`. Clearing it stops delivery while
+  retaining notification choices.
   Names, URLs, direct-message IDs and provider credentials are not accepted.
 - The space API returns only configured providers. Each provider's registration
   supplies its destination label, help text, placeholder and validation pattern
