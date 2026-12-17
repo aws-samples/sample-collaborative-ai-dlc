@@ -153,7 +153,7 @@ delivery choice for each kind. To find the channel ID:
 1. In Teams, open the menu of the channel (**⋯**) and select **Get link to channel**.
 2. Copy the part of the link that begins with `19:` and ends with
    `@thread.tacv2`; channels of older teams end with `@thread.skype` instead.
-   The link writes `:` as `%3A` and `@` as `%40`: write them back. For example,
+   In the link, `:` is written `%3A` and `@` is written `%40`: replace them. For example,
    the link `https://teams.microsoft.com/l/channel/19%3Aabc123%40thread.tacv2/General?groupId=…`
    holds the ID `19:abc123@thread.tacv2`.
 3. Enter the ID in the Microsoft Teams card and select **Save Microsoft Teams
@@ -169,6 +169,7 @@ posted to the Teams channel. To receive posts later, the Teams app of the bot
 must be installed in the team that holds the channel, because Teams accepts a
 message a bot sends on its own only in a team where its app is installed
 ([Microsoft documentation](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
+For a private or shared channel, the app must also be added to that channel.
 See [Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications).
 
 ### Members
