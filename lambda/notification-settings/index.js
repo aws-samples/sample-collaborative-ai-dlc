@@ -365,6 +365,13 @@ const defaultTeamsAccount = () => {
   });
   return sharedTeamsAccount;
 };
+// What a change left, for the log. For the bot, the state and the issue
+// code tell an egress outage from wrong credentials (codes from a fixed
+// list); for a person, whether their link counts. Never an identity.
+const teamsOutcomeOf = (scope, saved) =>
+  scope === 'personal'
+    ? { connected: saved.connected, available: saved.available }
+    : { state: saved.state, issueCode: saved.issue?.code };
 const TEAMS_METHODS = {
   'GET ': 'get',
   'PUT app': 'saveApp',
@@ -477,23 +484,20 @@ export const createNotificationSettingsService = ({
         : (teams ?? defaultTeams());
       const saved = await library[operation](body, userId);
       if (!['get', 'authorize'].includes(operation)) {
-        // The state and the issue code tell an egress outage from wrong
-        // credentials. The codes come from a fixed list.
         log.info('Teams settings changed', {
           operation,
           actorId: userId,
           scope,
-          state: saved.state,
-          issueCode: saved.issue?.code,
+          ...teamsOutcomeOf(scope, saved),
         });
       }
       return response(200, saved);
     } catch (error) {
       if (error instanceof TeamsSettingsError) {
-        log.warn('Teams settings refused', { operation, actorId: userId, code: error.code });
+        log.warn('Teams settings refused', { operation, actorId: userId, scope, code: error.code });
         return response(error.status, { error: error.message, code: error.code });
       }
-      log.error('Teams settings request failed', { operation, cause: error?.name });
+      log.error('Teams settings request failed', { operation, scope, cause: error?.name });
       return response(500, { error: 'Could not update Microsoft Teams settings. Try again.' });
     }
   };
