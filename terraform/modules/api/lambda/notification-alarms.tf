@@ -5,8 +5,7 @@
 # arrive twice. A gate notice or a discussion request that is not published
 # gives no notification at all, and a redaction that is not published leaves
 # an excerpt of the redacted text in the notifications. Like every alarm of
-# the platform they have no action; a deployment subscribes to them as it
-# needs.
+# the platform they notify alarm_actions when they fire and when they recover.
 # -----------------------------------------------------------------------------
 locals {
   # The metrics of the log lines of the notification services.
@@ -119,6 +118,8 @@ resource "aws_cloudwatch_metric_alarm" "notification_log" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "notification_delivery_dead_letters" {
@@ -133,6 +134,8 @@ resource "aws_cloudwatch_metric_alarm" "notification_delivery_dead_letters" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "notification_delivery_iterator_age" {
@@ -147,6 +150,8 @@ resource "aws_cloudwatch_metric_alarm" "notification_delivery_iterator_age" {
   threshold           = local.notification_delivery_record_age_seconds * 1000 / 2
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "notification_delivery_errors" {
@@ -161,4 +166,6 @@ resource "aws_cloudwatch_metric_alarm" "notification_delivery_errors" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
