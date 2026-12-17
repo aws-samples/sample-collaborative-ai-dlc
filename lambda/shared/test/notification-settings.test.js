@@ -557,9 +557,9 @@ describe('notification settings: a channel that needs no set-up', () => {
   });
 });
 
-describe('notification settings: Microsoft Teams before account linking and space channels', () => {
-  // Only a platform administrator sets the bot up so far: a configured bot is
-  // offered to no person and no space.
+describe('notification settings: Microsoft Teams before account linking', () => {
+  // A person cannot link a Teams account yet: a configured bot is offered to
+  // the channels of a space only (lambda/notification-settings/test/space-settings.test.js).
   const withTeamsConfigured = async () => {
     await setChannelStates({ teams: 'configured' });
     return createNotificationSettings({ ddb, tableName, types, clock: () => T0 });
@@ -588,26 +588,19 @@ describe('notification settings: Microsoft Teams before account linking and spac
     expect(refusal).toMatchObject({ field: 'channels', reason: 'unknown_channel' });
   });
 
-  it('is not among the channels of a space', async () => {
+  it('is among the channels of a space, with no channel ID until a Space Owner saves one', async () => {
     const settings = await withTeamsConfigured();
 
     const space = await settings.getSpaceSettings(randomUUID());
 
-    expect(space.channels.map(({ id }) => id)).not.toContain('teams');
-  });
-
-  it('cannot be chosen for a space', async () => {
-    const settings = await withTeamsConfigured();
-
-    const refusal = await rejectionOf(
-      settings.putSpaceSettings(
-        randomUUID(),
-        { types: { 'gate.pending': { enabled: true, channels: ['teams'] } } },
-        { actorId: 'owner-1' },
-      ),
-    );
-
-    expect(refusal).toMatchObject({ field: 'channels', reason: 'unknown_channel' });
+    expect(space.channels).toEqual([
+      expect.objectContaining({
+        id: 'teams',
+        state: 'configured',
+        channelId: '',
+        destination: expect.objectContaining({ label: 'Microsoft Teams channel ID' }),
+      }),
+    ]);
   });
 });
 

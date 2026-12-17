@@ -253,8 +253,8 @@ describe('notification channels', () => {
     });
   });
 
-  it('has Microsoft Teams registered for the platform set-up only: no person and no space chooses it yet', () => {
-    expect(notificationChannels.get(TEAMS_CHANNEL)).toEqual({
+  it('has Microsoft Teams registered for space channels only: no person chooses it yet', () => {
+    expect(notificationChannels.get(TEAMS_CHANNEL)).toMatchObject({
       id: 'teams',
       label: 'Microsoft Teams',
       description: 'Microsoft Teams bot used for notifications.',
@@ -262,7 +262,37 @@ describe('notification channels', () => {
       defaultState: 'not_configured',
       personalDelivery: false,
       showsSettings: false,
+      spaceDestination: expect.objectContaining({
+        label: 'Microsoft Teams channel ID',
+        placeholder: '19:abc123@thread.tacv2',
+      }),
     });
+  });
+
+  // The API and the space form both test a destination with this pattern.
+  const teamsDestination = () =>
+    new RegExp(notificationChannels.get(TEAMS_CHANNEL).spaceDestination.pattern);
+
+  it.each([
+    ['a current channel', '19:561fbdbbfca848a484f0a6f00ce9dbbd@thread.tacv2'],
+    ['a channel of an older team', '19:56eb04e133944cf69e603c5dac2d292e@thread.skype'],
+    ['the longest ID', `19:${'a'.repeat(128)}@thread.tacv2`],
+  ])('accepts the Teams channel ID of %s', (_name, id) => {
+    expect(teamsDestination().test(id)).toBe(true);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['the channel link', 'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/General'],
+    ['an ID left encoded as in the link', '19%3Aabc%40thread.tacv2'],
+    ['a channel name', 'General'],
+    ['a chat, not a channel', '19:abc@thread.v2'],
+    ['a wrong prefix', '20:abc@thread.tacv2'],
+    ['an ID with spaces', '19:abc def@thread.tacv2'],
+    ['an ID that is too long', `19:${'a'.repeat(129)}@thread.tacv2`],
+    ['an ID followed by a new line', '19:abc@thread.tacv2\n'],
+  ])('refuses %s as a Teams channel ID', (_name, id) => {
+    expect(teamsDestination().test(id)).toBe(false);
   });
 
   it('registers a channel, which needs a set-up and reaches no person unless its definition says so', () => {
