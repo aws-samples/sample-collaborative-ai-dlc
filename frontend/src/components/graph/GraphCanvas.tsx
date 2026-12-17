@@ -1,4 +1,5 @@
 import {
+  memo,
   useState,
   useEffect,
   useLayoutEffect,
@@ -6,27 +7,25 @@ import {
   useCallback,
   useMemo,
   type ReactNode,
+  type SetStateAction,
 } from 'react';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
 import { cn } from '@/lib/utils';
-import { Network, Loader2, Sparkles, Brain, Minimize2 } from 'lucide-react';
+import { Network, Loader2, Sparkles, Minimize2, Waypoints } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   NODE_TYPES,
   NODE_W,
   NODE_H,
-  NODE_RX,
-  ICON_SIZE,
-  LABEL_FONT_PX,
   MIN_READABLE_CARD_W,
   HIERARCHY_COL_GAP,
-  EDGE_LABELS,
   DENSE_GRAPH_THRESHOLD,
   TEAM_KNOWLEDGE_CLUSTER_ID,
   NO_INSETS,
   NARROW_CANVAS_PX,
-  getNodeCfg,
-  hullPath,
+  ZOOM_MIN_W,
+  ZOOM_MAX_W,
+  findRootNode,
   formatNodeLabels,
   clusterSharedKnowledge,
   nodeMatchesType,
@@ -35,13 +34,15 @@ import {
   layoutColumns,
   compactColumns,
   resolveOverlaps,
-  repelNodesFromEdges,
   clearEdgeCrossings,
   insetsFromOverlays,
   fitViewBox,
   fitWidthViewBox,
   focusedViewBoxWithin,
+  overviewViewBox,
   readableViewBox,
+  topViewBox,
+  fitsReadably,
   layoutDenseGraph,
   type Insets,
   type LayoutNode,
@@ -49,6 +50,18 @@ import {
   type ViewBox,
   type LayoutMode,
 } from './graphTypes';
+import { settleForceLayout } from './graphForce';
+import {
+  GLIDE_MIN_SPEED,
+  cameraPath,
+  clamp,
+  easeInOutCubic,
+  flightDuration,
+  glideDecay,
+  prefersReducedMotion,
+} from './graphMotion';
+import { lineageOf } from './graphRelations';
+import { buildReplayPlan, replayStepDelay, revealedIds } from './graphReplay';
 import { GraphToolbar } from './GraphToolbar';
 import { GraphFilterBar } from './GraphFilterBar';
 import { GraphNodePanel } from './GraphNodePanel';
@@ -57,61 +70,58 @@ import { GraphLegend } from './GraphLegend';
 import { GraphMinimap } from './GraphMinimap';
 import { GraphZoomControls } from './GraphZoomControls';
 import { GraphKeyboardHelp } from './GraphKeyboardHelp';
+import { GraphBackdrop } from './GraphBackdrop';
+import { GraphReplayBar } from './GraphReplayBar';
+import { GraphScene, type GraphSceneActions } from './GraphScene';
 
 // Re-export for consumers that imported NODE_TYPES from GraphCanvas
 export { NODE_TYPES };
 
-// Pull toward the center: strong enough that a dozen cards fit a laptop canvas
-// at the readable scale, weak enough that springs still shape the map.
-const CENTER_GRAVITY = 0.004;
-const FORCE_ITERATIONS = 300;
-const EDGE_REPEL_ITERATIONS = 50;
-
 const EDITABLE_TARGET = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
-// ---------------------------------------------------------------------------
-// Edge geometry
-// ---------------------------------------------------------------------------
+/** A card narrower than this on screen cannot be read: cards become tiles. */
+const FAR_CARD_PX = 84;
+/** A layout of more records than this changes at once instead of gliding. */
+const MORPH_NODE_LIMIT = 160;
+const MORPH_MS = 640;
+/** Camera move from the overview into the map when it opens. */
+const OPENING_MS = 1150;
+/** Records that arrive this long after the first paint still belong to the opening. */
+const BLOOM_MS = 1400;
+/** Movement (px) that turns a press into a drag. */
+const DRAG_THRESHOLD_PX = 6;
 
-type Point = Pick<LayoutNode, 'x' | 'y'>;
+// The panel renders a record's content: it does not need to render again on
+// every camera frame.
+const NodePanel = memo(GraphNodePanel);
 
-/** Segment between two card boundaries (edges meet the rectangle, even when nearly vertical). */
-function edgeEndpoints(s: Point, t: Point) {
-  const dx = t.x - s.x;
-  const dy = t.y - s.y;
-  const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
-  const pad = Math.min(
-    dist / 2,
-    Math.min(
-      ((NODE_W / 2) * dist) / Math.max(0.001, Math.abs(dx)),
-      ((NODE_H / 2) * dist) / Math.max(0.001, Math.abs(dy)),
-    ) + 3,
-  );
-  return {
-    sx: s.x + (dx / dist) * pad,
-    sy: s.y + (dy / dist) * pad,
-    tx: t.x - (dx / dist) * pad,
-    ty: t.y - (dy / dist) * pad,
-    dx,
-    dy,
-    dist,
-  };
+/** The same functions on every render; each call reaches the latest closure. */
+function useStableActions<T extends object>(actions: T): T {
+  const latest = useRef(actions);
+  latest.current = actions;
+  const [stable] = useState(() => {
+    const bound: Record<string, (...args: unknown[]) => unknown> = {};
+    for (const key of Object.keys(actions)) {
+      bound[key] = (...args) =>
+        (latest.current as Record<string, (...a: unknown[]) => unknown>)[key](...args);
+    }
+    return bound as T;
+  });
+  return stable;
 }
 
-const EDGE_LABEL_OFFSET = 12;
+const widen = (view: ViewBox, factor: number): ViewBox => ({
+  x: view.x - (view.width * (factor - 1)) / 2,
+  y: view.y - (view.height * (factor - 1)) / 2,
+  width: view.width * factor,
+  height: view.height * factor,
+});
 
-/** Pill beside the visible midpoint, along the edge normal; none when the edge is too short. */
-function edgeLabelPlacement(s: Point, t: Point, text: string) {
-  const { sx, sy, tx, ty, dx, dy, dist } = edgeEndpoints(s, t);
-  const width = text.length * 6.2 + 14;
-  if (Math.hypot(tx - sx, ty - sy) < width + 24) return null;
-  return {
-    x: (sx + tx) / 2 + (-dy / dist) * EDGE_LABEL_OFFSET,
-    y: (sy + ty) / 2 + (dx / dist) * EDGE_LABEL_OFFSET,
-    width,
-    text,
-  };
-}
+const sameView = (a: ViewBox, b: ViewBox) =>
+  Math.abs(a.x - b.x) < 0.01 &&
+  Math.abs(a.y - b.y) < 0.01 &&
+  Math.abs(a.width - b.width) < 0.01 &&
+  Math.abs(a.height - b.height) < 0.01;
 
 // ---------------------------------------------------------------------------
 // Props
@@ -125,6 +135,29 @@ export interface GraphCanvasProps {
   error?: string | null;
   emptyState?: ReactNode;
   headerLeading?: ReactNode;
+}
+
+interface PanGesture {
+  pointerId: number;
+  touch: boolean;
+  startX: number;
+  startY: number;
+  startViewBox: ViewBox;
+  nodeId?: string;
+  moved: boolean;
+  lastX: number;
+  lastY: number;
+  lastTime: number;
+  /** Smoothed pointer velocity, screen px per ms. */
+  vx: number;
+  vy: number;
+}
+
+interface PinchGesture {
+  startDistance: number;
+  startMidX: number;
+  startMidY: number;
+  startViewBox: ViewBox;
 }
 
 // ---------------------------------------------------------------------------
@@ -172,26 +205,30 @@ export function GraphCanvas({
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [nodeWithDOMFocus, setNodeWithDOMFocus] = useState<string | null>(null);
-  const [viewBox, setViewBox] = useState<ViewBox>({ x: -800, y: -450, width: 1600, height: 900 });
+  const [viewBox, setViewBoxState] = useState<ViewBox>({
+    x: -800,
+    y: -450,
+    width: 1600,
+    height: 900,
+  });
+  // The camera as of the latest change, ahead of the next render: several
+  // changes in one frame (zoom steps, a flight taking over a pan) build on it.
+  const viewBoxRef = useRef(viewBox);
   const [isPanning, setIsPanning] = useState(false);
-  const [panStart, setPanStart] = useState({ x: 0, y: 0, vbX: 0, vbY: 0 });
   const [dragNode, setDragNode] = useState<string | null>(null);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const [dragOriginX, setDragOriginX] = useState(0);
   const [dragOriginY, setDragOriginY] = useState(0);
   const dragNeighborIds = useRef<Set<string>>(new Set());
   const dragAnimRef = useRef<number>(0);
-  const pointerGestureRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    startViewBox: ViewBox;
-    nodeId?: string;
-    moved: boolean;
-  } | null>(null);
+  const panGestureRef = useRef<PanGesture | null>(null);
+  const pinchGestureRef = useRef<PinchGesture | null>(null);
+  const touchPointsRef = useRef(new Map<number, { x: number; y: number }>());
   const suppressClickRef = useRef(false);
   const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hoveredNode, setHoveredNode] = useState<string | null>(null);
+  // Highlight what a record comes from and leads to, instead of its neighbors.
+  const [traceLineage, setTraceLineage] = useState(false);
 
   // Filters
   const [search, setSearch] = useState('');
@@ -199,9 +236,11 @@ export function GraphCanvas({
   const [showFilters, setShowFilters] = useState(false);
   const [showKeyboardHelp, setShowKeyboardHelp] = useState(false);
 
+  // Replay: the records in the order they were created. `null` while it is off.
+  const [replayStep, setReplayStep] = useState<number | null>(null);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+
   const svgRef = useRef<SVGSVGElement>(null);
-  const animRef = useRef<number>(0);
-  const energyRef = useRef<number>(Infinity);
   const containerRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const nodeElements = useRef(new Map<string, SVGGElement>());
@@ -212,10 +251,154 @@ export function GraphCanvas({
     return { width: bounds?.width || 800, height: bounds?.height || 600 };
   }, []);
 
-  // ---- Settle layout when raw data changes ----
+  // ---- Camera: direct changes, flights and the glide after a pan ----
+  const cameraFrameRef = useRef(0);
+  /** Where a flight in progress will end. */
+  const cameraTargetRef = useRef<ViewBox | null>(null);
+  const commitViewBox = useCallback((next: ViewBox) => {
+    viewBoxRef.current = next;
+    setViewBoxState(next);
+  }, []);
+  const stopCamera = useCallback(() => {
+    cancelAnimationFrame(cameraFrameRef.current);
+    cameraFrameRef.current = 0;
+    cameraTargetRef.current = null;
+  }, []);
+  // A direct change (drag, wheel, slider) ends a flight in progress.
+  const setViewBox = useCallback(
+    (next: SetStateAction<ViewBox>) => {
+      stopCamera();
+      commitViewBox(typeof next === 'function' ? next(viewBoxRef.current) : next);
+    },
+    [stopCamera, commitViewBox],
+  );
+  /** Move the camera to `target` along a smooth path; a jump under reduced motion. */
+  const flyTo = useCallback(
+    (target: ViewBox, { from, duration }: { from?: ViewBox; duration?: number } = {}) => {
+      stopCamera();
+      const start = from ?? viewBoxRef.current;
+      if (prefersReducedMotion() || sameView(start, target)) {
+        commitViewBox(target);
+        return;
+      }
+      if (from) commitViewBox(from);
+      const path = cameraPath(start, target);
+      const total = duration ?? flightDuration(path);
+      const startedAt = performance.now();
+      cameraTargetRef.current = target;
+      const step = () => {
+        const t = Math.min(1, (performance.now() - startedAt) / total);
+        commitViewBox(path.at(easeInOutCubic(t)));
+        if (t < 1) {
+          cameraFrameRef.current = requestAnimationFrame(step);
+        } else {
+          cameraFrameRef.current = 0;
+          cameraTargetRef.current = null;
+        }
+      };
+      cameraFrameRef.current = requestAnimationFrame(step);
+    },
+    [stopCamera, commitViewBox],
+  );
+  /** Keep moving at (vx, vy) world units per ms and slow to a stop. */
+  const glide = useCallback(
+    (vx: number, vy: number) => {
+      stopCamera();
+      if (prefersReducedMotion()) return;
+      let last = performance.now();
+      let velocityX = vx;
+      let velocityY = vy;
+      const step = () => {
+        const now = performance.now();
+        const elapsed = Math.min(now - last, 48);
+        last = now;
+        const decay = glideDecay(elapsed);
+        velocityX *= decay;
+        velocityY *= decay;
+        const view = viewBoxRef.current;
+        commitViewBox({
+          ...view,
+          x: view.x + velocityX * elapsed,
+          y: view.y + velocityY * elapsed,
+        });
+        // Stop once the map moves less than a hundredth of a pixel per ms.
+        const unit = view.width / Math.max(1, svgRef.current?.clientWidth || 1);
+        const speed = Math.hypot(velocityX, velocityY) / unit;
+        cameraFrameRef.current = speed > 0.01 ? requestAnimationFrame(step) : 0;
+      };
+      cameraFrameRef.current = requestAnimationFrame(step);
+    },
+    [stopCamera, commitViewBox],
+  );
+  useEffect(() => stopCamera, [stopCamera]);
+
+  // ---- Layout: where the cards are, or are gliding to ----
+  const nodesRef = useRef<LayoutNode[]>([]);
+  nodesRef.current = nodes;
+  const layoutRef = useRef<LayoutNode[]>([]);
   const previousPositionsRef = useRef(new Map<string, { x: number; y: number }>());
+  const morphFrameRef = useRef(0);
+  const stopMorph = useCallback(() => {
+    cancelAnimationFrame(morphFrameRef.current);
+    morphFrameRef.current = 0;
+  }, []);
+  /** Show `target`: cards already on the map glide to their new places, new ones arrive there. */
+  const applyLayout = useCallback(
+    (target: LayoutNode[]) => {
+      stopMorph();
+      layoutRef.current = target;
+      previousPositionsRef.current = new Map(
+        target.map((node) => [node.id, { x: node.x, y: node.y }]),
+      );
+      const from = new Map(nodesRef.current.map((node) => [node.id, node]));
+      const moves = target.some((node) => {
+        const start = from.get(node.id);
+        return start && (Math.abs(start.x - node.x) > 0.5 || Math.abs(start.y - node.y) > 0.5);
+      });
+      if (!moves || target.length > MORPH_NODE_LIMIT || prefersReducedMotion()) {
+        setNodes(target);
+        return;
+      }
+      const startedAt = performance.now();
+      const step = () => {
+        const t = Math.min(1, (performance.now() - startedAt) / MORPH_MS);
+        const k = easeInOutCubic(t);
+        setNodes(
+          t >= 1
+            ? target
+            : target.map((node) => {
+                const start = from.get(node.id);
+                return start
+                  ? {
+                      ...node,
+                      x: start.x + (node.x - start.x) * k,
+                      y: start.y + (node.y - start.y) * k,
+                    }
+                  : node;
+              }),
+        );
+        morphFrameRef.current = t < 1 ? requestAnimationFrame(step) : 0;
+      };
+      morphFrameRef.current = requestAnimationFrame(step);
+    },
+    [stopMorph],
+  );
+  useEffect(() => stopMorph, [stopMorph]);
+
+  // A drag moves cards without a layout pass: follow it.
+  useEffect(() => {
+    if (morphFrameRef.current) return;
+    layoutRef.current = nodes;
+    previousPositionsRef.current = new Map(
+      nodes.map((node) => [node.id, { x: node.x, y: node.y }]),
+    );
+  }, [nodes]);
+
+  // ---- Settle layout when raw data changes ----
   useEffect(() => {
     if (rawNodes.length === 0) {
+      stopMorph();
+      layoutRef.current = [];
       setNodes([]);
       setEdges([]);
       setSettled(false);
@@ -233,126 +416,74 @@ export function GraphCanvas({
     );
 
     const labels = formatNodeLabels(rawNodes);
+    let target: LayoutNode[];
     if (rawNodes.length > DENSE_GRAPH_THRESHOLD) {
-      const laidOut = layoutDenseGraph(rawNodes, rawEdges).map((node) => ({
+      target = layoutDenseGraph(rawNodes, rawEdges).map((node) => ({
         ...node,
         label: labels.get(node.id) ?? node.label,
       }));
-      setNodes(laidOut);
-      setEdges(rawEdges);
-      const frame = requestAnimationFrame(() => {
-        setSettled(true);
-        setPainted(true);
-      });
-      return () => cancelAnimationFrame(frame);
-    }
-
-    // Records that stay keep their place; newcomers start next to a known
-    // neighbor (or on the circle) so an expansion does not rearrange the map.
-    const previous = previousPositionsRef.current;
-    const neighborOf = new Map<string, string[]>();
-    for (const edge of rawEdges) {
-      neighborOf.set(edge.source, [...(neighborOf.get(edge.source) ?? []), edge.target]);
-      neighborOf.set(edge.target, [...(neighborOf.get(edge.target) ?? []), edge.source]);
-    }
-    const layoutNodes: LayoutNode[] = rawNodes.map((node, i) => {
-      const kept = previous.get(node.id);
-      const anchor = (neighborOf.get(node.id) ?? []).map((id) => previous.get(id)).find(Boolean);
-      const angle = (2 * Math.PI * i) / Math.max(rawNodes.length, 1);
-      return {
-        ...node,
-        label: labels.get(node.id) ?? node.label,
-        x: kept?.x ?? (anchor ? anchor.x + 60 * Math.cos(angle) : 400 * Math.cos(angle)),
-        y: kept?.y ?? (anchor ? anchor.y + 60 * Math.sin(angle) : 400 * Math.sin(angle)),
-        vx: 0,
-        vy: 0,
-      };
-    });
-
-    // Run force simulation synchronously to settle the layout before rendering.
-    // Skipped when nothing new arrived (a filtered subset keeps its places) and
-    // in Hierarchy mode, which replaces these positions once settled.
-    const nodeMap = new Map<string, LayoutNode>();
-    layoutNodes.forEach((nd) => nodeMap.set(nd.id, nd));
-    const hierarchy = layoutModeRef.current === 'hierarchical';
-    const iterations =
-      hierarchy || rawNodes.every((node) => previous.has(node.id)) ? 0 : FORCE_ITERATIONS;
-
-    for (let iter = 0; iter < iterations; iter++) {
-      // Repulsion
-      for (let i = 0; i < layoutNodes.length; i++) {
-        for (let j = i + 1; j < layoutNodes.length; j++) {
-          const a = layoutNodes[i],
-            b = layoutNodes[j];
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
-          const force = 10000 / (dist * dist);
-          const fx = (dx / dist) * force;
-          const fy = (dy / dist) * force;
-          a.vx -= fx;
-          a.vy -= fy;
-          b.vx += fx;
-          b.vy += fy;
-        }
-      }
-      // Spring attraction along edges
+    } else {
+      // Records that stay keep their place; newcomers start next to a known
+      // neighbor (or on the circle) so an expansion does not rearrange the map.
+      const previous = previousPositionsRef.current;
+      const neighborOf = new Map<string, string[]>();
       for (const edge of rawEdges) {
-        const s = nodeMap.get(edge.source);
-        const t = nodeMap.get(edge.target);
-        if (!s || !t) continue;
-        const dx = t.x - s.x;
-        const dy = t.y - s.y;
-        const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
-        const force = (dist - 220) * 0.01;
-        const fx = (dx / dist) * force;
-        const fy = (dy / dist) * force;
-        s.vx += fx;
-        s.vy += fy;
-        t.vx -= fx;
-        t.vy -= fy;
+        neighborOf.set(edge.source, [...(neighborOf.get(edge.source) ?? []), edge.target]);
+        neighborOf.set(edge.target, [...(neighborOf.get(edge.target) ?? []), edge.source]);
       }
-      // O(edges × nodes): only once the springs have shaped the map.
-      if (iter >= FORCE_ITERATIONS - EDGE_REPEL_ITERATIONS) {
-        repelNodesFromEdges(layoutNodes, rawEdges);
-      }
-      // Center gravity + damping
-      for (const nd of layoutNodes) {
-        nd.vx += (0 - nd.x) * CENTER_GRAVITY;
-        nd.vy += (0 - nd.y) * CENTER_GRAVITY;
-        nd.vx *= 0.87;
-        nd.vy *= 0.87;
-        nd.x += nd.vx;
-        nd.y += nd.vy;
-      }
-    }
-    // Zero out velocities so the graph is static on first paint
-    const { width } = canvasSize();
-    const separated = hierarchy
-      ? layoutNodes
-      : width < NARROW_CANVAS_PX
-        ? layoutColumns(layoutNodes, compactColumns(width))
-        : clearEdgeCrossings(resolveOverlaps(layoutNodes), rawEdges).map((nd) => ({
-            ...nd,
-            vx: 0,
-            vy: 0,
-          }));
+      const layoutNodes: LayoutNode[] = rawNodes.map((node, i) => {
+        const kept = previous.get(node.id);
+        const anchor = (neighborOf.get(node.id) ?? []).map((id) => previous.get(id)).find(Boolean);
+        const angle = (2 * Math.PI * i) / Math.max(rawNodes.length, 1);
+        return {
+          ...node,
+          label: labels.get(node.id) ?? node.label,
+          x: kept?.x ?? (anchor ? anchor.x + 60 * Math.cos(angle) : 400 * Math.cos(angle)),
+          y: kept?.y ?? (anchor ? anchor.y + 60 * Math.sin(angle) : 400 * Math.sin(angle)),
+          vx: 0,
+          vy: 0,
+        };
+      });
 
-    setNodes(separated);
+      // Settle the forces before rendering. Skipped when nothing new arrived
+      // (a filtered subset keeps its places) and in Hierarchy mode, which
+      // replaces these positions once settled.
+      const hierarchy = layoutModeRef.current === 'hierarchical';
+      if (!hierarchy && !rawNodes.every((node) => previous.has(node.id))) {
+        settleForceLayout(layoutNodes, rawEdges, { rootId: findRootNode(rawNodes)?.id });
+      }
+      const { width } = canvasSize();
+      target = hierarchy
+        ? layoutNodes
+        : width < NARROW_CANVAS_PX
+          ? layoutColumns(layoutNodes, compactColumns(width))
+          : clearEdgeCrossings(resolveOverlaps(layoutNodes), rawEdges).map((node) => ({
+              ...node,
+              vx: 0,
+              vy: 0,
+            }));
+    }
+
     setEdges(rawEdges);
+    applyLayout(target);
     const frame = requestAnimationFrame(() => {
       setSettled(true);
       setPainted(true);
     });
     return () => cancelAnimationFrame(frame);
-  }, [rawNodes, rawEdges, canvasSize]);
+  }, [rawNodes, rawEdges, canvasSize, applyLayout, stopMorph]);
 
-  // ---- Initial viewBox from container ----
+  // The opening lasts a moment after the first paint: records that render in
+  // that time arrive in waves from the root.
+  const [blooming, setBlooming] = useState(true);
   useEffect(() => {
-    previousPositionsRef.current = new Map(
-      nodes.map((node) => [node.id, { x: node.x, y: node.y }]),
-    );
-  }, [nodes]);
+    if (!painted) {
+      setBlooming(true);
+      return;
+    }
+    const timer = setTimeout(() => setBlooming(false), BLOOM_MS);
+    return () => clearTimeout(timer);
+  }, [painted]);
 
   // ---- Camera: fit on data, scope, filter, layout and panel changes ----
   const zoomControlsRef = useRef<HTMLDivElement>(null);
@@ -380,186 +511,203 @@ export function GraphCanvas({
     return Math.max(3, Math.floor(freeWorld / HIERARCHY_COL_GAP));
   }, [canvasSize, overlayInsets]);
 
-  const nodesRef = useRef<LayoutNode[]>([]);
-  nodesRef.current = nodes;
   const filteredNodeIdsRef = useRef(new Set<string>());
   const selectedNodeRef = useRef<string | null>(null);
+  const replayingRef = useRef(false);
+  // The records of the lineage being traced; null when none is.
+  const tracedIdsRef = useRef<Set<string> | null>(null);
+  // The record a double click asked to see at actual size. It holds while that
+  // record stays open, so the refit that follows its panel opening lands there too.
+  const closeUpRef = useRef<string | null>(null);
   const fitCamera = useCallback(
-    (visibleIds?: Set<string>, layout: LayoutNode[] = nodesRef.current) => {
+    (visibleIds?: Set<string>, layout: LayoutNode[] = layoutRef.current, opening = false) => {
       const shown = visibleIds ? layout.filter((node) => visibleIds.has(node.id)) : layout;
       if (shown.length === 0) return;
       const { width, height } = canvasSize();
       const insets = overlayInsets();
+      // A replay shows everything on the map so far, however small.
+      if (replayingRef.current) {
+        flyTo(overviewViewBox(shown, width, height, insets));
+        return;
+      }
+      // A traced lineage is framed as a whole: where it starts and where it leads.
+      const traced = tracedIdsRef.current;
+      const lineageNodes = traced ? shown.filter((node) => traced.has(node.id)) : [];
+      if (lineageNodes.length > 1) {
+        flyTo(overviewViewBox(lineageNodes, width, height, insets));
+        return;
+      }
+      const closeUp = closeUpRef.current
+        ? shown.find((node) => node.id === closeUpRef.current)
+        : undefined;
+      if (closeUp) {
+        flyTo(focusedViewBoxWithin(closeUp, width, height, insets, NODE_W));
+        return;
+      }
       const preferred = selectedNodeRef.current
         ? shown.find((node) => node.id === selectedNodeRef.current)
         : undefined;
+      let target: ViewBox;
       if (width < NARROW_CANVAS_PX && layoutModeRef.current !== 'hierarchical') {
-        const view = fitWidthViewBox(shown, width, height, insets);
-        const unit = view.width / Math.max(320, width);
-        const freeTop = view.y + insets.top * unit;
-        const freeBottom = view.y + view.height - insets.bottom * unit;
+        target = fitWidthViewBox(shown, width, height, insets);
+        const unit = target.width / Math.max(320, width);
+        const freeTop = target.y + insets.top * unit;
+        const freeBottom = target.y + target.height - insets.bottom * unit;
         if (preferred && (preferred.y - NODE_H < freeTop || preferred.y + NODE_H > freeBottom)) {
-          view.y += preferred.y - (freeTop + freeBottom) / 2;
+          target.y += preferred.y - (freeTop + freeBottom) / 2;
         }
-        setViewBox(view);
+      } else if (
+        layoutModeRef.current === 'hierarchical' &&
+        !preferred &&
+        !fitsReadably(shown, width, height, insets)
+      ) {
+        // The hierarchy reads from the intent downward: start at its top.
+        target = topViewBox(shown, width, height, insets);
+      } else {
+        target = readableViewBox(shown, width, height, insets, preferred);
+      }
+      if (!opening) {
+        flyTo(target);
         return;
       }
-      setViewBox(readableViewBox(shown, width, height, insets, preferred));
+      // Opening shot: the whole map first, then in to where the cards can be read.
+      const overview = overviewViewBox(shown, width, height, insets);
+      flyTo(target, {
+        from: overview.width > target.width * 1.05 ? overview : widen(target, 1.16),
+        duration: OPENING_MS,
+      });
     },
-    [canvasSize, overlayInsets],
+    [canvasSize, overlayInsets, flyTo],
   );
   const fitCameraRef = useRef(fitCamera);
   fitCameraRef.current = fitCamera;
 
   // ---- Fit-to-content once settled ----
+  const openedRef = useRef(false);
   useEffect(() => {
+    if (nodes.length === 0) openedRef.current = false;
     if (!settled || nodes.length === 0 || layoutModeRef.current === 'hierarchical') return;
-    fitCameraRef.current();
-    // Runs once per settled layout (data or scope change), not per force frame.
+    fitCameraRef.current(undefined, undefined, !openedRef.current);
+    openedRef.current = true;
+    // Runs once per settled layout (data or scope change), not per frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settled]);
 
-  // ---- Force simulation ----
-  const simulate = useCallback(() => {
-    setNodes((prev) => {
-      const next = prev.map((n) => ({ ...n }));
-      const nodeMap = new Map(next.map((n) => [n.id, n]));
-
-      // Repulsion
-      for (let i = 0; i < next.length; i++) {
-        for (let j = i + 1; j < next.length; j++) {
-          const a = next[i],
-            b = next[j];
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
-          const force = 10000 / (dist * dist);
-          const fx = (dx / dist) * force;
-          const fy = (dy / dist) * force;
-          if (!a.pinned) {
-            a.vx -= fx;
-            a.vy -= fy;
-          }
-          if (!b.pinned) {
-            b.vx += fx;
-            b.vy += fy;
-          }
-        }
-      }
-
-      // Spring attraction along edges
-      for (const edge of edges) {
-        const s = nodeMap.get(edge.source);
-        const t = nodeMap.get(edge.target);
-        if (!s || !t) continue;
-        const dx = t.x - s.x;
-        const dy = t.y - s.y;
-        const dist = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
-        const force = (dist - 220) * 0.01;
-        const fx = (dx / dist) * force;
-        const fy = (dy / dist) * force;
-        if (!s.pinned) {
-          s.vx += fx;
-          s.vy += fy;
-        }
-        if (!t.pinned) {
-          t.vx -= fx;
-          t.vy -= fy;
-        }
-      }
-      repelNodesFromEdges(next, edges);
-
-      // Center gravity + damping
-      for (const n of next) {
-        if (n.pinned) continue;
-        n.vx += (0 - n.x) * CENTER_GRAVITY;
-        n.vy += (0 - n.y) * CENTER_GRAVITY;
-        n.vx *= 0.87;
-        n.vy *= 0.87;
-        n.x += n.vx;
-        n.y += n.vy;
-      }
-
-      // Recorded here (fresh post-integration values) because the settle loop's
-      // effect closure only sees a stale `nodes` snapshot — reading energy there
-      // reported 0 after a hierarchy switch and killed the re-settle instantly.
-      energyRef.current = next.reduce((sum, n) => sum + n.vx * n.vx + n.vy * n.vy, 0);
-
-      return next;
-    });
-  }, [edges]);
-
-  // ---- Layout mode: phase hierarchy, or a brief force re-settle after leaving it ----
+  // ---- Layout mode: phase hierarchy, or back to the map as it was ----
   const previousLayoutModeRef = useRef<LayoutMode>(layoutMode);
+  const mapPositionsRef = useRef(new Map<string, { x: number; y: number }>());
   useEffect(() => {
     if (nodes.length === 0 || !settled) return;
     const previousMode = previousLayoutModeRef.current;
     previousLayoutModeRef.current = layoutMode;
     layoutModeRef.current = layoutMode;
+    const current = layoutRef.current;
 
     if (layoutMode === 'hierarchical') {
-      const laid = layoutHierarchy(nodes, { maxColumns: hierarchyColumns() });
-      setNodes(laid.nodes);
+      if (previousMode !== 'hierarchical') {
+        mapPositionsRef.current = new Map(current.map((node) => [node.id, node]));
+      }
+      const laid = layoutHierarchy(current, { maxColumns: hierarchyColumns() });
       setPhaseBands(laid.bands);
-      const frame = requestAnimationFrame(() =>
-        fitCameraRef.current(filteredNodeIdsRef.current, laid.nodes),
-      );
-      return () => cancelAnimationFrame(frame);
+      applyLayout(laid.nodes);
+      openedRef.current = true;
+      fitCameraRef.current(filteredNodeIdsRef.current, laid.nodes);
+      return;
     }
 
     setPhaseBands([]);
     if (previousMode === layoutMode) return;
 
-    if (nodes.length > DENSE_GRAPH_THRESHOLD) {
+    let target: LayoutNode[];
+    if (current.length > DENSE_GRAPH_THRESHOLD) {
       const labels = formatNodeLabels(rawNodes);
-      const laid = layoutDenseGraph(rawNodes, rawEdges).map((node) => ({
+      target = layoutDenseGraph(rawNodes, rawEdges).map((node) => ({
         ...node,
         label: labels.get(node.id) ?? node.label,
       }));
-      setNodes(laid);
-      const frame = requestAnimationFrame(() =>
-        fitCameraRef.current(filteredNodeIdsRef.current, laid),
-      );
-      return () => cancelAnimationFrame(frame);
-    }
-
-    // Early-exit when total kinetic energy drops below threshold — most graphs
-    // converge well before the 120-frame cap, saving redundant force iterations.
-    // WARMUP_FRAMES lets repulsion re-inject velocity first: a hierarchy switch
-    // zeroes all velocities, so frame-1 energy is always ~0 and would exit early.
-    let frame = 0;
-    const ENERGY_THRESHOLD = 0.5;
-    const WARMUP_FRAMES = 15;
-    energyRef.current = Infinity;
-    const finish = () => {
+    } else {
+      // Every card returns to where it was on the map; records that arrived
+      // while the hierarchy was shown are settled in around them.
+      const remembered = mapPositionsRef.current;
+      const base = current.map((node) => ({
+        ...node,
+        x: remembered.get(node.id)?.x ?? node.x,
+        y: remembered.get(node.id)?.y ?? node.y,
+        vx: 0,
+        vy: 0,
+      }));
+      if (!base.every((node) => remembered.has(node.id)))
+        settleForceLayout(base, edges, { rootId: findRootNode(base)?.id });
       const { width } = canvasSize();
-      const resolved =
+      target =
         width < NARROW_CANVAS_PX
-          ? layoutColumns(nodesRef.current, compactColumns(width))
-          : clearEdgeCrossings(resolveOverlaps(nodesRef.current), edges).map((n) => ({
-              ...n,
+          ? layoutColumns(base, compactColumns(width))
+          : clearEdgeCrossings(resolveOverlaps(base), edges).map((node) => ({
+              ...node,
               vx: 0,
               vy: 0,
             }));
-      setNodes(resolved);
-      animRef.current = requestAnimationFrame(() =>
-        fitCameraRef.current(filteredNodeIdsRef.current, resolved),
-      );
-    };
-    const tick = () => {
-      if (frame >= 120) return finish();
-      simulate();
-      frame++;
-      if (frame > WARMUP_FRAMES && energyRef.current < ENERGY_THRESHOLD) return finish();
-      animRef.current = requestAnimationFrame(tick);
-    };
-    animRef.current = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(animRef.current);
-    // Re-run on a settled layout or a mode switch only, never per force frame.
+    }
+    applyLayout(target);
+    fitCameraRef.current(filteredNodeIdsRef.current, target);
+    // Re-run on a settled layout or a mode switch only, never per frame.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settled, layoutMode]);
 
+  // ---- Replay ----
+  const replayPlan = useMemo(() => buildReplayPlan(rawNodes), [rawNodes]);
+  const replayStepCount =
+    replayPlan && replayStep !== null ? Math.min(replayStep, replayPlan.steps.length) : null;
+  const revealed = useMemo(
+    () =>
+      replayPlan && replayStepCount !== null ? revealedIds(replayPlan, replayStepCount) : null,
+    [replayPlan, replayStepCount],
+  );
+  replayingRef.current = replayStepCount !== null;
+
+  const startReplay = () => {
+    if (!replayPlan) return;
+    // Start on what was there before the first dated record, or on that record.
+    setReplayStep(replayPlan.undated.length > 0 ? 0 : 1);
+    setReplayPlaying(true);
+  };
+  const endReplay = () => {
+    setReplayStep(null);
+    setReplayPlaying(false);
+  };
+  const toggleReplayPlaying = () => {
+    if (!replayPlan || replayStepCount === null) return;
+    if (!replayPlaying && replayStepCount >= replayPlan.steps.length) {
+      setReplayStep(replayPlan.undated.length > 0 ? 0 : 1);
+    }
+    setReplayPlaying((playing) => !playing);
+  };
+  const toggleReplay = () => (replayStepCount === null ? startReplay() : endReplay());
+
+  useEffect(() => {
+    if (!replayPlaying || !replayPlan || replayStepCount === null) return;
+    if (replayStepCount >= replayPlan.steps.length) {
+      setReplayPlaying(false);
+      return;
+    }
+    const timer = setTimeout(
+      () => setReplayStep((step) => (step === null ? step : step + 1)),
+      replayStepDelay(replayPlan),
+    );
+    return () => clearTimeout(timer);
+  }, [replayPlaying, replayPlan, replayStepCount]);
+
+  const toggleTraceLineage = () => setTraceLineage((tracing) => !tracing);
+
   // ---- Keyboard shortcuts ----
+  const shortcuts = useStableActions({
+    zoomIn: () => zoomIn(),
+    zoomOut: () => zoomOut(),
+    fitToContent: () => fitToContent(),
+    toggleReplay,
+    toggleTraceLineage,
+    endReplay,
+  });
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       // A menu or dialog already handled the key, a browser/OS shortcut is
@@ -574,6 +722,8 @@ export function GraphCanvas({
           searchRef.current?.focus();
           break;
         case 'Escape':
+          // The open record closes first; a replay ends on the next Escape.
+          if (!selectedNodeRef.current) shortcuts.endReplay();
           setSelectedNode(null);
           setSearch('');
           searchRef.current?.blur();
@@ -594,15 +744,21 @@ export function GraphCanvas({
         case 's':
           setShowStats((prev) => !prev);
           break;
+        case 'r':
+          shortcuts.toggleReplay();
+          break;
+        case 't':
+          shortcuts.toggleTraceLineage();
+          break;
         case '=':
         case '+':
-          zoomIn();
+          shortcuts.zoomIn();
           break;
         case '-':
-          zoomOut();
+          shortcuts.zoomOut();
           break;
         case '0':
-          fitToContentRef.current();
+          shortcuts.fitToContent();
           break;
         case '?':
           setShowKeyboardHelp((prev) => !prev);
@@ -611,8 +767,7 @@ export function GraphCanvas({
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [shortcuts]);
 
   // Keep one graph node in the page tab order. Arrow keys move through the
   // visible nodes, while the inspector provides direct navigation to neighbors.
@@ -631,6 +786,9 @@ export function GraphCanvas({
   // no card hides under it; positions stay where they were.
   const panelOpen = Boolean(selectedNode);
   selectedNodeRef.current = selectedNode;
+  useEffect(() => {
+    if (closeUpRef.current !== selectedNode) closeUpRef.current = null;
+  }, [selectedNode]);
   useLayoutEffect(() => {
     const container = containerRef.current;
     const heading = nodePanelHeadingRef.current;
@@ -673,20 +831,23 @@ export function GraphCanvas({
   const filteredNodeIds = useMemo(() => {
     const ids = new Set<string>();
     nodes.forEach((n) => {
+      if (revealed && !revealed.has(n.id)) return;
       if (nodeMatchesType(n, typeFilters) && nodeMatchesSearch(n, search)) ids.add(n.id);
     });
     return ids;
-  }, [nodes, typeFilters, search]);
+  }, [nodes, typeFilters, search, revealed]);
 
-  // A filter or search narrows the map: refit so what remains fills the canvas.
-  const filterKey = `${[...typeFilters].toSorted().join(',')}|${search.trim().toLowerCase()}`;
+  // A filter, a search or a replay step changes what is on the map: refit so
+  // it fills the canvas.
+  const filterKey = `${[...typeFilters].toSorted().join(',')}|${search.trim().toLowerCase()}|${replayStepCount ?? ''}`;
   const previousFilterKeyRef = useRef(filterKey);
   useEffect(() => {
     if (previousFilterKeyRef.current === filterKey) return;
     previousFilterKeyRef.current = filterKey;
     if (!settled) return;
     const ids = new Set<string>();
-    nodesRef.current.forEach((n) => {
+    layoutRef.current.forEach((n) => {
+      if (revealed && !revealed.has(n.id)) return;
       if (nodeMatchesType(n, typeFilters) && nodeMatchesSearch(n, search)) ids.add(n.id);
     });
     fitCameraRef.current(ids);
@@ -699,8 +860,8 @@ export function GraphCanvas({
     () => nodes.filter((node) => filteredNodeIds.has(node.id)),
     [nodes, filteredNodeIds],
   );
-  // Per-node drop shadows are the costliest part of a dense paint; keep them
-  // for maps people read card by card.
+  // Card shadows are extra shapes on every card; keep them for maps people
+  // read card by card.
   const paintShadows = visibleNodes.length <= 60;
 
   const toggleKnowledgeCluster = useCallback(() => {
@@ -773,7 +934,7 @@ export function GraphCanvas({
       const rx = (e.clientX - rect.left) / rect.width;
       const ry = (e.clientY - rect.top) / rect.height;
       setViewBox((v) => {
-        const newW = Math.max(300, Math.min(v.width * factor, 12000));
+        const newW = clamp(v.width * factor, ZOOM_MIN_W, ZOOM_MAX_W);
         const newH = v.height * (newW / v.width);
         const mx = v.x + rx * v.width;
         const my = v.y + ry * v.height;
@@ -796,6 +957,24 @@ export function GraphCanvas({
       container.removeEventListener('gestureend', preventGesture);
     };
     // The container is not rendered in the error state, so re-attach once it is.
+  }, [hasError, setViewBox]);
+
+  // ---- Canvas size: the grid behind the map and the level of detail follow it ----
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const measure = () => {
+      const { width, height } = container.getBoundingClientRect();
+      setStageSize((size) =>
+        size.width === width && size.height === height ? size : { width, height },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
   }, [hasError]);
 
   // ---- Interaction handlers ----
@@ -818,28 +997,99 @@ export function GraphCanvas({
     }
   };
 
+  /** The click that follows a drag must not open the card the drag started on. */
+  const suppressNextClick = () => {
+    suppressClickRef.current = true;
+    if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
+    suppressClickTimerRef.current = setTimeout(() => {
+      suppressClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 700);
+  };
+
+  const startPan = (
+    pointerId: number,
+    touch: boolean,
+    x: number,
+    y: number,
+    nodeId?: string,
+    moved = false,
+  ) => {
+    panGestureRef.current = {
+      pointerId,
+      touch,
+      startX: x,
+      startY: y,
+      startViewBox: viewBoxRef.current,
+      nodeId,
+      moved,
+      lastX: x,
+      lastY: y,
+      // The clock of the animation frames, not event.timeStamp, whose origin
+      // differs between browsers.
+      lastTime: performance.now(),
+      vx: 0,
+      vy: 0,
+    };
+  };
+
+  /** Two fingers: the distance between them zooms, their midpoint pans. */
+  const applyPinch = () => {
+    const pinch = pinchGestureRef.current;
+    const svg = svgRef.current;
+    const [a, b] = [...touchPointsRef.current.values()];
+    if (!pinch || !svg || !a || !b) return;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const start = pinch.startViewBox;
+    const distance = Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1);
+    const width = clamp(start.width * (pinch.startDistance / distance), ZOOM_MIN_W, ZOOM_MAX_W);
+    const height = start.height * (width / start.width);
+    // The world point that was between the fingers stays between them.
+    const worldX = start.x + ((pinch.startMidX - rect.left) / rect.width) * start.width;
+    const worldY = start.y + ((pinch.startMidY - rect.top) / rect.height) * start.height;
+    commitViewBox({
+      x: worldX - (((a.x + b.x) / 2 - rect.left) / rect.width) * width,
+      y: worldY - (((a.y + b.y) / 2 - rect.top) / rect.height) * height,
+      width,
+      height,
+    });
+  };
+
   const handlePointerDown = (e: React.PointerEvent, nodeId?: string) => {
     if (e.button !== 0) return;
+    // A press takes the camera over from a flight or a glide.
+    stopCamera();
     // Capturing on the svg retargets the click to the svg, so a mouse press on
     // a card is captured only once it turns into a drag (see handlePointerMove).
     if (!nodeId || e.pointerType !== 'mouse') capturePointer(e.pointerId);
 
     if (e.pointerType === 'touch' || e.pointerType === 'pen') {
       e.preventDefault();
-      pointerGestureRef.current = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        startViewBox: viewBox,
-        nodeId,
-        moved: false,
-      };
+      const points = touchPointsRef.current;
+      points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (points.size === 2) {
+        const [a, b] = [...points.values()];
+        // A pinch that starts on a card is not a tap on it.
+        if (panGestureRef.current?.nodeId || nodeId) suppressNextClick();
+        panGestureRef.current = null;
+        pinchGestureRef.current = {
+          startDistance: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1),
+          startMidX: (a.x + b.x) / 2,
+          startMidY: (a.y + b.y) / 2,
+          startViewBox: viewBoxRef.current,
+        };
+        setIsPanning(true);
+      } else if (points.size === 1) {
+        startPan(e.pointerId, true, e.clientX, e.clientY, nodeId);
+      }
       return;
     }
 
     if (nodeId) {
       const node = nodes.find((n) => n.id === nodeId);
       if (!node) return;
+      stopMorph();
       const world = svgToWorld(e.clientX, e.clientY);
       setDragNode(nodeId);
       setDragStart({ x: world.x, y: world.y });
@@ -884,7 +1134,8 @@ export function GraphCanvas({
             }
           }
 
-          return prev.map((n) => {
+          let moved = false;
+          const next = prev.map((n) => {
             if (!neighbors.has(n.id)) return n;
 
             const dx = draggedNode.x - n.x;
@@ -904,40 +1155,52 @@ export function GraphCanvas({
               mx += rep.fx;
               my += rep.fy;
             }
-
+            // A neighbor at rest keeps its identity, so its card is not drawn again.
+            if (Math.abs(mx) < 0.01 && Math.abs(my) < 0.01) return n;
+            moved = true;
             return { ...n, x: n.x + mx, y: n.y + my, vx: 0, vy: 0 };
           });
+          return moved ? next : prev;
         });
         dragAnimRef.current = requestAnimationFrame(pullTick);
       };
       dragAnimRef.current = requestAnimationFrame(pullTick);
     } else {
+      startPan(e.pointerId, false, e.clientX, e.clientY, undefined, true);
       setIsPanning(true);
-      setPanStart({ x: e.clientX, y: e.clientY, vbX: viewBox.x, vbY: viewBox.y });
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    const gesture = pointerGestureRef.current;
+    const points = touchPointsRef.current;
+    if (points.has(e.pointerId)) points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinchGestureRef.current) {
+      if (points.has(e.pointerId)) applyPinch();
+      return;
+    }
+
+    const gesture = panGestureRef.current;
     if (gesture?.pointerId === e.pointerId) {
       const dx = e.clientX - gesture.startX;
       const dy = e.clientY - gesture.startY;
-      if (!gesture.moved && Math.hypot(dx, dy) < 6) return;
+      if (!gesture.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
       if (!gesture.moved) {
         gesture.moved = true;
         setIsPanning(true);
-        if (gesture.nodeId) {
-          suppressClickRef.current = true;
-          if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
-          suppressClickTimerRef.current = setTimeout(() => {
-            suppressClickRef.current = false;
-            suppressClickTimerRef.current = null;
-          }, 700);
-        }
+        if (gesture.nodeId) suppressNextClick();
+      }
+      const now = performance.now();
+      const elapsed = now - gesture.lastTime;
+      if (elapsed > 0) {
+        gesture.vx = 0.6 * ((e.clientX - gesture.lastX) / elapsed) + 0.4 * gesture.vx;
+        gesture.vy = 0.6 * ((e.clientY - gesture.lastY) / elapsed) + 0.4 * gesture.vy;
+        gesture.lastX = e.clientX;
+        gesture.lastY = e.clientY;
+        gesture.lastTime = now;
       }
       const width = svgRef.current?.clientWidth || 1;
       const height = svgRef.current?.clientHeight || 1;
-      setViewBox({
+      commitViewBox({
         ...gesture.startViewBox,
         x: gesture.startViewBox.x - dx * (gesture.startViewBox.width / width),
         y: gesture.startViewBox.y - dy * (gesture.startViewBox.height / height),
@@ -949,33 +1212,47 @@ export function GraphCanvas({
       const world = svgToWorld(e.clientX, e.clientY);
       const dx = world.x - dragStart.x;
       const dy = world.y - dragStart.y;
-      if (Math.hypot(dx, dy) > 6) {
+      if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
         capturePointer(e.pointerId);
-        suppressClickRef.current = true;
-        if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
-        suppressClickTimerRef.current = setTimeout(() => {
-          suppressClickRef.current = false;
-          suppressClickTimerRef.current = null;
-        }, 700);
+        suppressNextClick();
       }
       setNodes((prev) =>
         prev.map((n) =>
           n.id === dragNode ? { ...n, x: dragOriginX + dx, y: dragOriginY + dy, vx: 0, vy: 0 } : n,
         ),
       );
-    } else if (isPanning) {
-      const dx = (e.clientX - panStart.x) * (viewBox.width / (svgRef.current?.clientWidth || 1));
-      const dy = (e.clientY - panStart.y) * (viewBox.height / (svgRef.current?.clientHeight || 1));
-      setViewBox((prev) => ({ ...prev, x: panStart.vbX - dx, y: panStart.vbY - dy }));
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
-    const gesture = pointerGestureRef.current;
+    const points = touchPointsRef.current;
+    const wasTouch = points.delete(e.pointerId);
+    if (pinchGestureRef.current) {
+      if (wasTouch && points.size < 2) {
+        pinchGestureRef.current = null;
+        // The finger that stays keeps panning from where the pinch left the map.
+        const [remaining] = [...points.entries()];
+        if (remaining) {
+          startPan(remaining[0], true, remaining[1].x, remaining[1].y, undefined, true);
+        } else {
+          setIsPanning(false);
+        }
+      }
+      releasePointer(e.pointerId);
+      return;
+    }
+
+    const gesture = panGestureRef.current;
     if (gesture?.pointerId === e.pointerId) {
-      pointerGestureRef.current = null;
+      panGestureRef.current = null;
       releasePointer(e.pointerId);
       setIsPanning(false);
+      // A pan released while moving carries on and slows down.
+      const unit = viewBoxRef.current.width / (svgRef.current?.clientWidth || 1);
+      const recent = performance.now() - gesture.lastTime < 80;
+      if (gesture.moved && recent && Math.hypot(gesture.vx, gesture.vy) >= GLIDE_MIN_SPEED) {
+        glide(-gesture.vx * unit, -gesture.vy * unit);
+      }
       return;
     }
     if (dragNode) {
@@ -990,68 +1267,51 @@ export function GraphCanvas({
 
   useEffect(
     () => () => {
-      const gesture = pointerGestureRef.current;
+      const gesture = panGestureRef.current;
       if (gesture) releasePointer(gesture.pointerId);
-      pointerGestureRef.current = null;
+      panGestureRef.current = null;
+      pinchGestureRef.current = null;
       if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
       cancelAnimationFrame(dragAnimRef.current);
     },
     [],
   );
 
-  const zoomIn = () => {
-    const f = 0.75;
-    setViewBox((v) => ({
-      x: v.x + (v.width * (1 - f)) / 2,
-      y: v.y + (v.height * (1 - f)) / 2,
-      width: v.width * f,
-      height: v.height * f,
-    }));
-  };
+  // Steps taken while the camera still moves build on where it is heading.
+  const zoomBy = (factor: number) =>
+    flyTo(widen(cameraTargetRef.current ?? viewBoxRef.current, factor), { duration: 220 });
+  const zoomIn = () => zoomBy(0.75);
+  const zoomOut = () => zoomBy(1.33);
 
-  const zoomOut = () => {
-    const f = 1.33;
-    setViewBox((v) => ({
-      x: v.x - (v.width * (f - 1)) / 2,
-      y: v.y - (v.height * (f - 1)) / 2,
-      width: v.width * f,
-      height: v.height * f,
-    }));
-  };
-
-  const fitToContent = useCallback(() => {
-    if (nodes.length === 0) return;
+  const fitToContent = () => {
+    const layout = layoutRef.current;
+    if (layout.length === 0) return;
+    closeUpRef.current = null;
     const { width, height } = canvasSize();
-    setViewBox(fitViewBox(nodes, width, height, 48, overlayInsets()));
-  }, [nodes, canvasSize, overlayInsets]);
+    flyTo(fitViewBox(layout, width, height, 48, overlayInsets()));
+  };
 
-  const ensureNodeVisible = useCallback(
-    (node: LayoutNode) => {
-      const { width, height } = canvasSize();
-      const insets = overlayInsets();
-      const unit = viewBox.width / Math.max(1, width);
-      const bounds = {
-        left: viewBox.x + insets.left * unit,
-        right: viewBox.x + viewBox.width - insets.right * unit,
-        top: viewBox.y + insets.top * unit,
-        bottom: viewBox.y + viewBox.height - insets.bottom * unit,
-      };
-      if (
-        node.x - NODE_W / 2 >= bounds.left &&
-        node.x + NODE_W / 2 <= bounds.right &&
-        node.y - NODE_H / 2 >= bounds.top &&
-        node.y + NODE_H / 2 <= bounds.bottom
-      ) {
-        return;
-      }
-      setViewBox(focusedViewBoxWithin(node, width, height, insets));
-    },
-    [viewBox, canvasSize, overlayInsets],
-  );
-
-  // Ref so the keyboard handler (registered once with []) always calls the latest fitToContent.
-  const fitToContentRef = useRef(fitToContent);
-  fitToContentRef.current = fitToContent;
+  const ensureNodeVisible = (node: LayoutNode) => {
+    const view = viewBoxRef.current;
+    const { width, height } = canvasSize();
+    const insets = overlayInsets();
+    const unit = view.width / Math.max(1, width);
+    const bounds = {
+      left: view.x + insets.left * unit,
+      right: view.x + view.width - insets.right * unit,
+      top: view.y + insets.top * unit,
+      bottom: view.y + view.height - insets.bottom * unit,
+    };
+    if (
+      node.x - NODE_W / 2 >= bounds.left &&
+      node.x + NODE_W / 2 <= bounds.right &&
+      node.y - NODE_H / 2 >= bounds.top &&
+      node.y + NODE_H / 2 <= bounds.bottom
+    ) {
+      return;
+    }
+    flyTo(focusedViewBoxWithin(node, width, height, insets));
+  };
 
   const toggleTypeFilter = (type: string) => {
     setTypeFilters((prev) => {
@@ -1065,6 +1325,7 @@ export function GraphCanvas({
   // ---- Derived ----
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selectedNodeData = selectedNode ? nodeMap.get(selectedNode) : null;
+  const rootId = useMemo(() => findRootNode(rawNodes)?.id, [rawNodes]);
   const typeCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     sourceNodes.forEach((n) => {
@@ -1084,17 +1345,59 @@ export function GraphCanvas({
     return map;
   }, [nodes, filteredNodeIds]);
 
+  // What stays bright: the neighbors of the hovered or selected record, or,
+  // when tracing, everything the selected record comes from and leads to.
   const highlightNodeId = hoveredNode || selectedNode;
-  const connectedNodeIds = useMemo(() => {
-    if (!highlightNodeId) return new Set<string>();
-    const ids = new Set<string>();
-    ids.add(highlightNodeId);
-    edges.forEach((e) => {
+  const lineage = useMemo(
+    () => (traceLineage && selectedNode ? lineageOf(selectedNode, filteredEdges) : null),
+    [traceLineage, selectedNode, filteredEdges],
+  );
+  // A record without lineage keeps its neighbors bright instead of an empty map.
+  const tracing =
+    lineage !== null &&
+    lineage.edgeIndexes.size > 0 &&
+    (!hoveredNode || hoveredNode === selectedNode);
+  const litNodes = useMemo(() => {
+    if (!highlightNodeId) return null;
+    if (tracing && lineage) {
+      return new Set([highlightNodeId, ...lineage.upstream, ...lineage.downstream]);
+    }
+    const ids = new Set([highlightNodeId]);
+    filteredEdges.forEach((e) => {
       if (e.source === highlightNodeId) ids.add(e.target);
       if (e.target === highlightNodeId) ids.add(e.source);
     });
     return ids;
-  }, [edges, highlightNodeId]);
+  }, [filteredEdges, highlightNodeId, tracing, lineage]);
+  // The camera follows the lineage: it frames the chain when tracing starts or
+  // moves to another record, and returns to the readable view when it ends.
+  const tracedIds = useMemo(
+    () =>
+      lineage && selectedNode && lineage.edgeIndexes.size > 0
+        ? new Set([selectedNode, ...lineage.upstream, ...lineage.downstream])
+        : null,
+    [lineage, selectedNode],
+  );
+  tracedIdsRef.current = tracedIds;
+  const tracedKey = tracedIds ? (selectedNode ?? '') : '';
+  const previousTracedKeyRef = useRef(tracedKey);
+  useEffect(() => {
+    if (previousTracedKeyRef.current === tracedKey) return;
+    previousTracedKeyRef.current = tracedKey;
+    if (settled) fitCameraRef.current(filteredNodeIdsRef.current);
+    // Follows the traced record only, not every layout or filter change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tracedKey]);
+
+  const litEdges = useMemo(() => {
+    if (!highlightNodeId) return null;
+    if (tracing && lineage) return lineage.edgeIndexes;
+    const indexes = new Set<number>();
+    filteredEdges.forEach((e, index) => {
+      if (e.source === highlightNodeId || e.target === highlightNodeId) indexes.add(index);
+    });
+    return indexes;
+  }, [filteredEdges, highlightNodeId, tracing, lineage]);
 
   const graphStats: GraphStats | null = useMemo(() => {
     if (!showStats || nodes.length === 0) return null;
@@ -1142,6 +1445,11 @@ export function GraphCanvas({
       worldBox: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
     };
   }, [nodes, showMinimap]);
+  const centerCameraOn = useCallback(
+    (x: number, y: number) =>
+      setViewBox((view) => ({ ...view, x: x - view.width / 2, y: y - view.height / 2 })),
+    [setViewBox],
+  );
 
   // Collect all present types (registered + unregistered) for the filter/legend UI
   const presentTypes = useMemo(() => {
@@ -1150,33 +1458,73 @@ export function GraphCanvas({
     return types;
   }, [sourceNodes]);
 
-  const handleGraphNodeKeyDown = (
-    event: React.KeyboardEvent<SVGGElement>,
-    nodeId: string,
-    index: number,
-  ) => {
-    if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) {
-      event.preventDefault();
-      const direction = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
-      const nextIndex = (index + direction + visibleNodes.length) % visibleNodes.length;
-      const nextNode = visibleNodes[nextIndex];
-      if (nextNode) {
-        setFocusedNodeId(nextNode.id);
-        ensureNodeVisible(nextNode);
-        nodeElements.current.get(nextNode.id)?.focus();
+  // ---- Card events (the scene keeps these functions across renders) ----
+  const sceneActions = useStableActions<GraphSceneActions>({
+    register: (id, element) => {
+      if (element) nodeElements.current.set(id, element);
+      else nodeElements.current.delete(id);
+    },
+    focus: (node) => {
+      setFocusedNodeId(node.id);
+      setNodeWithDOMFocus(node.id);
+      ensureNodeVisible(node);
+    },
+    blur: (id) => setNodeWithDOMFocus((current) => (current === id ? null : current)),
+    keyDown: (event, nodeId, index) => {
+      if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(event.key)) {
+        event.preventDefault();
+        const direction = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+        const nextIndex = (index + direction + visibleNodes.length) % visibleNodes.length;
+        const nextNode = visibleNodes[nextIndex];
+        if (nextNode) {
+          setFocusedNodeId(nextNode.id);
+          ensureNodeVisible(nextNode);
+          nodeElements.current.get(nextNode.id)?.focus();
+        }
+        return;
       }
-      return;
-    }
 
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      if (nodeId === TEAM_KNOWLEDGE_CLUSTER_ID) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        if (nodeId === TEAM_KNOWLEDGE_CLUSTER_ID) {
+          toggleKnowledgeCluster();
+          return;
+        }
+        setSelectedNode((current) => (current === nodeId ? null : nodeId));
+      }
+    },
+    pointerDown: (event, nodeId) => {
+      event.stopPropagation();
+      handlePointerDown(event, nodeId);
+    },
+    hover: setHoveredNode,
+    click: (event, node) => {
+      if (suppressClickRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        suppressClickRef.current = false;
+        if (suppressClickTimerRef.current) {
+          clearTimeout(suppressClickTimerRef.current);
+          suppressClickTimerRef.current = null;
+        }
+        return;
+      }
+      if (node.cluster) {
         toggleKnowledgeCluster();
         return;
       }
-      setSelectedNode((current) => (current === nodeId ? null : nodeId));
-    }
-  };
+      // The second click of a double click keeps the record open.
+      if (event.detail > 1) setSelectedNode(node.id);
+      else setSelectedNode((prev) => (prev === node.id ? null : node.id));
+    },
+    // A double click brings the record to the middle at actual size; its first
+    // click opened the record.
+    doubleClick: (node) => {
+      if (node.cluster) return;
+      closeUpRef.current = node.id;
+      fitCameraRef.current(filteredNodeIdsRef.current);
+    },
+  });
 
   // ---- Error state ----
   if (error) {
@@ -1191,6 +1539,17 @@ export function GraphCanvas({
       </div>
     );
   }
+
+  // Cards too small to read become tiles in the colour of their type.
+  const cardPx =
+    stageSize.width > 0 && stageSize.height > 0
+      ? NODE_W * Math.min(stageSize.width / viewBox.width, stageSize.height / viewBox.height)
+      : Infinity;
+  const lineageSummary = lineage
+    ? lineage.upstream.size + lineage.downstream.size === 0
+      ? 'No lineage on this map'
+      : `Comes from ${lineage.upstream.size} · leads to ${lineage.downstream.size}`
+    : null;
 
   // ---- Render ----
   return (
@@ -1283,15 +1642,20 @@ export function GraphCanvas({
         ) : (
           painted && (
             <>
+              <GraphBackdrop viewBox={viewBox} width={stageSize.width} height={stageSize.height} />
+
               {/* ===== SVG Canvas ===== */}
               <svg
                 ref={svgRef}
                 role="group"
                 aria-label={`Knowledge graph with ${visibleNodes.length} visible nodes`}
                 className={cn(
-                  'w-full h-full select-none',
+                  'relative w-full h-full select-none',
                   dragNode ? 'cursor-grabbing' : isPanning ? 'cursor-grabbing' : 'cursor-grab',
                 )}
+                data-graph-lod={cardPx < FAR_CARD_PX ? 'far' : 'near'}
+                data-graph-layout={layoutMode}
+                data-graph-highlight={litNodes ? '' : undefined}
                 style={{ touchAction: 'none' }}
                 viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`}
                 onPointerDown={(e) => handlePointerDown(e)}
@@ -1299,416 +1663,27 @@ export function GraphCanvas({
                 onPointerUp={handlePointerUp}
                 onPointerCancel={handlePointerUp}
               >
-                <defs>
-                  {/* Gradient definitions for each present node type */}
-                  {[...presentTypes].map((type) => {
-                    const cfg = getNodeCfg(type);
-                    return (
-                      <linearGradient
-                        key={`grad-${type}`}
-                        id={`grad-${type}`}
-                        x1="0"
-                        y1="0"
-                        x2="1"
-                        y2="1"
-                      >
-                        <stop offset="0%" stopColor={cfg.gradientFrom} />
-                        <stop offset="100%" stopColor={cfg.gradientTo} />
-                      </linearGradient>
-                    );
-                  })}
-
-                  {/* Arrow markers */}
-                  <marker
-                    id="arrow"
-                    markerWidth="10"
-                    markerHeight="7"
-                    refX="10"
-                    refY="3.5"
-                    orient="auto"
-                  >
-                    <polygon points="0 0, 10 3.5, 0 7" className="fill-muted-foreground/30" />
-                  </marker>
-                  <marker
-                    id="arrow-highlight"
-                    markerWidth="10"
-                    markerHeight="7"
-                    refX="10"
-                    refY="3.5"
-                    orient="auto"
-                  >
-                    <polygon points="0 0, 10 3.5, 0 7" className="fill-foreground/50" />
-                  </marker>
-
-                  {/* Filters */}
-                  <filter id="node-shadow" x="-20%" y="-20%" width="140%" height="140%">
-                    <feDropShadow dx="0" dy="3" stdDeviation="5" floodOpacity="0.12" />
-                  </filter>
-                  <filter id="node-glow" x="-40%" y="-40%" width="180%" height="180%">
-                    <feGaussianBlur stdDeviation="8" result="blur" />
-                    <feMerge>
-                      <feMergeNode in="blur" />
-                      <feMergeNode in="SourceGraphic" />
-                    </feMerge>
-                  </filter>
-                  <filter id="node-selected" x="-30%" y="-30%" width="160%" height="160%">
-                    <feGaussianBlur stdDeviation="4" result="blur" />
-                    <feFlood floodColor="var(--primary)" floodOpacity="0.3" result="color" />
-                    <feComposite in="color" in2="blur" operator="in" result="glow" />
-                    <feMerge>
-                      <feMergeNode in="glow" />
-                      <feMergeNode in="SourceGraphic" />
-                    </feMerge>
-                  </filter>
-
-                  {/* Animated dash pattern for flowing edges */}
-                  <pattern id="flow-pattern" width="20" height="4" patternUnits="userSpaceOnUse">
-                    <circle cx="2" cy="2" r="1.5" className="fill-foreground/30" />
-                  </pattern>
-                </defs>
-
-                {/* Grid pattern background */}
-                <pattern id="grid-dots" width="40" height="40" patternUnits="userSpaceOnUse">
-                  <circle cx="20" cy="20" r="0.6" className="fill-muted-foreground/8" />
-                </pattern>
-                <rect
-                  x={viewBox.x - 5000}
-                  y={viewBox.y - 5000}
-                  width={viewBox.width + 10000}
-                  height={viewBox.height + 10000}
-                  fill="url(#grid-dots)"
+                <GraphScene
+                  nodes={visibleNodes}
+                  edges={filteredEdges}
+                  nodeMap={nodeMap}
+                  layoutMode={layoutMode}
+                  phaseBands={phaseBands}
+                  hulls={showClusters ? nodesByType : null}
+                  presentTypes={presentTypes}
+                  rootId={rootId}
+                  selectedNode={selectedNode}
+                  hoveredNode={hoveredNode}
+                  focusedNode={nodeWithDOMFocus}
+                  rovingNodeId={rovingNodeId ?? undefined}
+                  litNodes={litNodes}
+                  litEdges={litEdges}
+                  knowledgeIsExpanded={knowledgeIsExpanded}
+                  blooming={blooming}
+                  paintShadows={paintShadows}
+                  denseEdges={denseEdges}
+                  actions={sceneActions}
                 />
-
-                {/* ===== Phase bands (hierarchy layout) ===== */}
-                {layoutMode === 'hierarchical' &&
-                  phaseBands.map((band) => (
-                    <g key={`band-${band.phase}`} aria-hidden="true">
-                      <rect
-                        x={band.x}
-                        y={band.y - 6}
-                        width={band.width}
-                        height={band.height + 12}
-                        rx={16}
-                        fill={band.token}
-                        fillOpacity={0.06}
-                        stroke={band.token}
-                        strokeOpacity={0.25}
-                        strokeWidth={1}
-                      />
-                      <circle cx={band.x + 20} cy={band.y + 6} r={4} fill={band.token} />
-                      <text
-                        x={band.x + 30}
-                        y={band.y + 10.5}
-                        className="select-none fill-muted-foreground font-semibold uppercase"
-                        fontSize={13}
-                        letterSpacing={0.6}
-                      >
-                        {band.label}
-                      </text>
-                    </g>
-                  ))}
-
-                {/* ===== Cluster hulls ===== */}
-                {showClusters &&
-                  Object.entries(nodesByType).map(([type, typeNodes]) => {
-                    if (typeNodes.length < 2) return null;
-                    const cfg = getNodeCfg(type);
-                    const path = hullPath(typeNodes, NODE_W * 0.8);
-                    if (!path) return null;
-                    return (
-                      <g key={`hull-${type}`} opacity={highlightNodeId ? 0.05 : 0.06}>
-                        <path
-                          d={path}
-                          fill={cfg.color}
-                          stroke={cfg.color}
-                          strokeWidth={1.5}
-                          strokeDasharray="6 4"
-                          strokeOpacity={0.3}
-                          fillOpacity={1}
-                        />
-                      </g>
-                    );
-                  })}
-
-                {/* ===== Edges ===== */}
-                {filteredEdges.map((edge, i) => {
-                  const s = nodeMap.get(edge.source);
-                  const t = nodeMap.get(edge.target);
-                  if (!s || !t) return null;
-                  const { sx, sy, tx, ty } = edgeEndpoints(s, t);
-                  const isHighlighted =
-                    highlightNodeId === edge.source || highlightNodeId === edge.target;
-                  const dimmed = highlightNodeId && !isHighlighted;
-
-                  return (
-                    <g
-                      key={`e-${i}`}
-                      className="transition-opacity duration-300"
-                      opacity={dimmed ? 0.08 : 1}
-                    >
-                      <line
-                        x1={sx}
-                        y1={sy}
-                        x2={tx}
-                        y2={ty}
-                        className={cn(
-                          isHighlighted
-                            ? 'text-foreground/70'
-                            : denseEdges
-                              ? 'text-muted-foreground/20'
-                              : 'text-muted-foreground/50',
-                        )}
-                        stroke="currentColor"
-                        strokeWidth={isHighlighted ? 2.5 : 1.5}
-                        strokeLinecap="round"
-                        markerEnd={isHighlighted ? 'url(#arrow-highlight)' : 'url(#arrow)'}
-                      />
-                    </g>
-                  );
-                })}
-
-                {/* ===== Nodes ===== */}
-                {visibleNodes.map((node, index) => {
-                  const cfg = getNodeCfg(node.type);
-                  const isCluster = Boolean(node.cluster);
-                  const isSelected = selectedNode === node.id;
-                  const isHovered = hoveredNode === node.id;
-                  const isConnected = connectedNodeIds.has(node.id);
-                  const dimmed = highlightNodeId && !isConnected;
-                  const IconComp = isCluster ? Brain : cfg.icon;
-                  const isFocused = nodeWithDOMFocus === node.id;
-                  const label = node.label || node.type;
-                  const accessibleName = isCluster
-                    ? `Team knowledge: ${node.cluster!.count} shared records. ${
-                        knowledgeIsExpanded ? 'Group them' : 'Show them'
-                      }`
-                    : `${cfg.label}: ${node.label}`;
-
-                  return (
-                    <g
-                      key={node.id}
-                      ref={(element) => {
-                        if (element) nodeElements.current.set(node.id, element);
-                        else nodeElements.current.delete(node.id);
-                      }}
-                      role="button"
-                      aria-label={accessibleName}
-                      aria-pressed={isCluster ? undefined : isSelected}
-                      aria-expanded={isCluster ? knowledgeIsExpanded : undefined}
-                      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter Space"
-                      tabIndex={node.id === rovingNodeId ? 0 : -1}
-                      transform={`translate(${node.x}, ${node.y})`}
-                      onFocus={() => {
-                        setFocusedNodeId(node.id);
-                        setNodeWithDOMFocus(node.id);
-                        ensureNodeVisible(node);
-                      }}
-                      onBlur={() =>
-                        setNodeWithDOMFocus((current) => (current === node.id ? null : current))
-                      }
-                      onKeyDown={(event) => handleGraphNodeKeyDown(event, node.id, index)}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        handlePointerDown(e, node.id);
-                      }}
-                      onMouseEnter={() => setHoveredNode(node.id)}
-                      onMouseLeave={() => setHoveredNode(null)}
-                      onClick={(event) => {
-                        if (suppressClickRef.current) {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          suppressClickRef.current = false;
-                          if (suppressClickTimerRef.current) {
-                            clearTimeout(suppressClickTimerRef.current);
-                            suppressClickTimerRef.current = null;
-                          }
-                          return;
-                        }
-                        if (isCluster) {
-                          toggleKnowledgeCluster();
-                          return;
-                        }
-                        setSelectedNode((prev) => (prev === node.id ? null : node.id));
-                      }}
-                      className="cursor-pointer focus:outline-none"
-                      opacity={dimmed ? 0.15 : 1}
-                      style={{ transition: 'opacity 300ms ease' }}
-                      filter={
-                        isSelected
-                          ? 'url(#node-selected)'
-                          : isHovered
-                            ? 'url(#node-glow)'
-                            : paintShadows
-                              ? 'url(#node-shadow)'
-                              : undefined
-                      }
-                    >
-                      {isFocused && (
-                        <rect
-                          x={-NODE_W / 2 - 5}
-                          y={-NODE_H / 2 - 5}
-                          width={NODE_W + 10}
-                          height={NODE_H + 10}
-                          rx={NODE_RX + 3}
-                          fill="none"
-                          stroke="var(--ring)"
-                          strokeWidth={2.5}
-                        />
-                      )}
-                      {isSelected && (
-                        <rect
-                          x={-NODE_W / 2 - 5}
-                          y={-NODE_H / 2 - 5}
-                          width={NODE_W + 10}
-                          height={NODE_H + 10}
-                          rx={NODE_RX + 3}
-                          fill="none"
-                          stroke={cfg.color}
-                          strokeWidth={2}
-                          strokeDasharray="5 4"
-                          opacity={0.7}
-                        >
-                          <animate
-                            attributeName="stroke-dashoffset"
-                            from="0"
-                            to="18"
-                            dur="1.5s"
-                            repeatCount="indefinite"
-                          />
-                        </rect>
-                      )}
-
-                      {isHovered && !isSelected && !isFocused && (
-                        <rect
-                          x={-NODE_W / 2 - 3}
-                          y={-NODE_H / 2 - 3}
-                          width={NODE_W + 6}
-                          height={NODE_H + 6}
-                          rx={NODE_RX + 2}
-                          fill="none"
-                          stroke={cfg.color}
-                          strokeWidth={1.5}
-                          opacity={0.4}
-                        />
-                      )}
-
-                      {isCluster && (
-                        <>
-                          <rect
-                            x={-NODE_W / 2 + 12}
-                            y={-NODE_H / 2 - 10}
-                            width={NODE_W - 24}
-                            height={NODE_H}
-                            rx={NODE_RX}
-                            fill="var(--card)"
-                            stroke={cfg.color}
-                            strokeOpacity={0.35}
-                          />
-                          <rect
-                            x={-NODE_W / 2 + 6}
-                            y={-NODE_H / 2 - 5}
-                            width={NODE_W - 12}
-                            height={NODE_H}
-                            rx={NODE_RX}
-                            fill="var(--card)"
-                            stroke={cfg.color}
-                            strokeOpacity={0.5}
-                          />
-                        </>
-                      )}
-
-                      <rect
-                        x={-NODE_W / 2}
-                        y={-NODE_H / 2}
-                        width={NODE_W}
-                        height={NODE_H}
-                        rx={NODE_RX}
-                        fill="var(--card)"
-                        stroke={
-                          isSelected || isHovered || isCluster
-                            ? cfg.gradientFrom
-                            : 'var(--muted-foreground)'
-                        }
-                        strokeWidth={isCluster ? 1.5 : 1}
-                        strokeOpacity={isSelected || isHovered || isCluster ? 1 : 0.6}
-                      />
-                      <circle
-                        cx={-NODE_W / 2 + 18}
-                        cy={0}
-                        r={11}
-                        fill={`url(#grad-${node.type})`}
-                      />
-                      <foreignObject
-                        x={-NODE_W / 2 + 18 - ICON_SIZE / 2}
-                        y={-ICON_SIZE / 2}
-                        width={ICON_SIZE}
-                        height={ICON_SIZE}
-                      >
-                        <IconComp className="h-full w-full text-white" />
-                      </foreignObject>
-                      <foreignObject
-                        x={-NODE_W / 2 + 36}
-                        y={-NODE_H / 2}
-                        width={NODE_W - 44}
-                        height={NODE_H}
-                        pointerEvents="none"
-                        aria-hidden="true"
-                      >
-                        <div
-                          className="flex h-full flex-col justify-center text-left font-medium text-card-foreground"
-                          style={{ fontSize: LABEL_FONT_PX, lineHeight: '15px' }}
-                        >
-                          <span className="line-clamp-2 break-words">{label}</span>
-                          {isCluster && (
-                            <span className="mt-0.5 text-2xs font-normal text-muted-foreground">
-                              {knowledgeIsExpanded ? 'Click to group' : 'Click to show'}
-                            </span>
-                          )}
-                        </div>
-                      </foreignObject>
-                    </g>
-                  );
-                })}
-
-                {/* ===== Relation labels of the highlighted node, above the cards ===== */}
-                {highlightNodeId &&
-                  filteredEdges.map((edge, i) => {
-                    if (highlightNodeId !== edge.source && highlightNodeId !== edge.target) {
-                      return null;
-                    }
-                    const s = nodeMap.get(edge.source);
-                    const t = nodeMap.get(edge.target);
-                    if (!s || !t) return null;
-                    const placement = edgeLabelPlacement(
-                      s,
-                      t,
-                      EDGE_LABELS[edge.label] || edge.label,
-                    );
-                    if (!placement) return null;
-                    const { x, y, width, text } = placement;
-                    return (
-                      <g key={`el-${i}`} aria-hidden="true" className="select-none">
-                        <rect
-                          x={x - width / 2}
-                          y={y - 9}
-                          width={width}
-                          height={18}
-                          rx={9}
-                          fill="var(--background)"
-                          stroke="var(--border)"
-                          strokeWidth={1}
-                        />
-                        <text
-                          x={x}
-                          y={y + 3.5}
-                          textAnchor="middle"
-                          className="fill-muted-foreground text-2xs font-medium"
-                        >
-                          {text}
-                        </text>
-                      </g>
-                    );
-                  })}
               </svg>
 
               {/* ===== Canvas Zoom Widget (hidden while a bottom sheet leaves only a strip) ===== */}
@@ -1722,6 +1697,57 @@ export function GraphCanvas({
                   onFitToContent={fitToContent}
                   offset={{ right: panelInsets.right ? panelInsets.right : undefined }}
                 />
+              )}
+
+              {/* ===== Replay: the map in the order it was built ===== */}
+              {replayPlan && !panelInsets.bottom && (
+                <GraphReplayBar
+                  plan={replayPlan}
+                  step={replayStepCount}
+                  playing={replayPlaying}
+                  shown={visibleNodes.length}
+                  total={nodes.filter((n) => nodeMatchesType(n, typeFilters)).length}
+                  onStart={startReplay}
+                  onTogglePlay={toggleReplayPlaying}
+                  onStep={(step) => {
+                    setReplayPlaying(false);
+                    setReplayStep(step);
+                  }}
+                  onExit={endReplay}
+                  insetRight={panelInsets.right}
+                />
+              )}
+
+              {/* ===== Lineage of the selected record ===== */}
+              {selectedNodeData && !selectedNodeData.cluster && (
+                <div
+                  className="absolute top-3 z-10 flex -translate-x-1/2 items-center gap-2"
+                  style={{ left: `calc((100% - ${panelInsets.right}px) / 2)` }}
+                >
+                  <Button
+                    type="button"
+                    variant={traceLineage ? 'secondary' : 'outline'}
+                    size="xs"
+                    className={cn(
+                      'shadow-sm backdrop-blur-sm',
+                      !traceLineage && 'bg-background/95',
+                    )}
+                    aria-pressed={traceLineage}
+                    onClick={toggleTraceLineage}
+                    title="Show what this record comes from and leads to (T)"
+                  >
+                    <Waypoints />
+                    Trace lineage
+                  </Button>
+                  {lineageSummary && (
+                    <span
+                      role="status"
+                      className="whitespace-nowrap rounded-md border bg-background/95 px-2 py-1 text-2xs text-muted-foreground shadow-sm backdrop-blur-sm"
+                    >
+                      {lineageSummary}
+                    </span>
+                  )}
+                </div>
               )}
 
               {/* ===== Team knowledge regroup (shown while the cluster is open) ===== */}
@@ -1754,6 +1780,7 @@ export function GraphCanvas({
                   viewBox={viewBox}
                   selectedNode={selectedNode}
                   worldBox={minimapData.worldBox}
+                  onNavigate={centerCameraOn}
                 />
               )}
 
@@ -1780,7 +1807,7 @@ export function GraphCanvas({
 
         {/* ==================== DETAIL PANEL ==================== */}
         {selectedNodeData && (
-          <GraphNodePanel
+          <NodePanel
             selectedNodeData={selectedNodeData}
             edges={edges}
             nodeMap={nodeMap}

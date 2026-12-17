@@ -34,9 +34,11 @@ export function GraphKeyboardHelp({ onClose }: GraphKeyboardHelpProps) {
               ['c', 'Group by type'],
               ['m', 'Toggle minimap'],
               ['s', 'Toggle statistics'],
+              ['r', 'Replay how the graph was built'],
+              ['t', 'Trace lineage of the open node'],
               ['+ / -', 'Zoom in / out'],
               ['0', 'Fit to content'],
-              ['Esc', 'Clear selection'],
+              ['Esc', 'Clear selection, end replay'],
               ['?', 'This help'],
             ].map(([key, desc]) => (
               <div key={key} className="flex items-center gap-2 py-0.5">

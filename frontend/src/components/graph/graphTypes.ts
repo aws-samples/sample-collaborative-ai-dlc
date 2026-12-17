@@ -23,6 +23,7 @@ import {
   FileSignature,
   Package,
   Map as MapIcon,
+  type LucideIcon,
 } from 'lucide-react';
 
 // ---------------------------------------------------------------------------
@@ -37,7 +38,7 @@ export const NODE_TYPES: Record<
     gradientFrom: string;
     gradientTo: string;
     textColor: string;
-    icon: React.ComponentType<{ className?: string }>;
+    icon: LucideIcon;
     label: string;
     shortLabel: string;
   }
@@ -965,6 +966,55 @@ export function insetsFromOverlays(container: Rect, overlays: Rect[]): Insets {
   return insets;
 }
 
+/** The record a map is about: the intent, or the sprint or project of a v1 graph. */
+export function findRootNode<T extends GraphNode>(nodes: readonly T[]): T | undefined {
+  return (
+    nodes.find((node) => node.type === 'Intent') ??
+    nodes.find((node) => node.type === 'Sprint' || node.type === 'Project') ??
+    nodes[0]
+  );
+}
+
+/**
+ * How far each record is from `rootId` along the relations (either direction),
+ * and the neighbor it was reached through. Records the root does not reach are
+ * placed one step beyond the farthest one, without a parent.
+ */
+export function graphDepths(
+  nodes: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+  rootId: string | undefined,
+): Map<string, { depth: number; parent: string | null }> {
+  const depths = new Map<string, { depth: number; parent: string | null }>();
+  const known = new Set(nodes.map((node) => node.id));
+  if (rootId === undefined || !known.has(rootId)) {
+    for (const node of nodes) depths.set(node.id, { depth: 0, parent: null });
+    return depths;
+  }
+  const adjacency = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (!known.has(edge.source) || !known.has(edge.target)) continue;
+    adjacency.set(edge.source, [...(adjacency.get(edge.source) ?? []), edge.target]);
+    adjacency.set(edge.target, [...(adjacency.get(edge.target) ?? []), edge.source]);
+  }
+  depths.set(rootId, { depth: 0, parent: null });
+  const queue = [rootId];
+  let farthest = 0;
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const depth = depths.get(queue[cursor])!.depth;
+    for (const neighbor of adjacency.get(queue[cursor]) ?? []) {
+      if (depths.has(neighbor)) continue;
+      depths.set(neighbor, { depth: depth + 1, parent: queue[cursor] });
+      farthest = Math.max(farthest, depth + 1);
+      queue.push(neighbor);
+    }
+  }
+  for (const node of nodes) {
+    if (!depths.has(node.id)) depths.set(node.id, { depth: farthest + 1, parent: null });
+  }
+  return depths;
+}
+
 export const DENSE_GRAPH_THRESHOLD = 80;
 const DENSE_RING_SPACING = 232;
 const denseNodePriority = (node: GraphNode) => (SHARED_KNOWLEDGE_TYPES.has(node.type) ? 1 : 0);
@@ -990,10 +1040,7 @@ export function layoutDenseGraph(rawNodes: GraphNode[], edges: GraphEdge[]): Lay
     adjacency.get(edge.target)!.add(edge.source);
   }
 
-  const root =
-    nodes.find((node) => node.type === 'Intent') ??
-    nodes.find((node) => node.type === 'Sprint' || node.type === 'Project') ??
-    nodes[0];
+  const root = findRootNode(nodes)!;
   const seen = new Set([root.id]);
   const ordered: LayoutNode[] = [];
   const queue = [root];
@@ -1051,6 +1098,8 @@ export function fitViewBox(
   height: number,
   padding = 48,
   insets: Insets = NO_INSETS,
+  /** Smallest world length of one screen pixel: keeps a fit from zooming in further. */
+  minUnit = 0,
 ): ViewBox {
   if (nodes.length === 0) return { x: -400, y: -300, width: 800, height: 600 };
   const canvasWidth = Math.max(320, width);
@@ -1066,13 +1115,29 @@ export function fitViewBox(
   else worldHeight = worldWidth / aspect;
   const centerX = (Math.max(...xs) + Math.min(...xs)) / 2;
   const centerY = (Math.max(...ys) + Math.min(...ys)) / 2;
-  const unit = worldWidth / freeWidth;
+  const unit = Math.max(worldWidth / freeWidth, minUnit);
+  worldWidth = freeWidth * unit;
+  worldHeight = freeHeight * unit;
   return {
     x: centerX - worldWidth / 2 - insets.left * unit,
     y: centerY - worldHeight / 2 - insets.top * unit,
     width: worldWidth + (insets.left + insets.right) * unit,
     height: worldHeight + (insets.top + insets.bottom) * unit,
   };
+}
+
+/**
+ * The whole map in the free canvas area, however small the cards get, and
+ * never closer than actual size. The overview a camera flight starts from, and
+ * the frame of a replay.
+ */
+export function overviewViewBox(
+  nodes: Array<Pick<LayoutNode, 'x' | 'y'>>,
+  width: number,
+  height: number,
+  insets: Insets = NO_INSETS,
+): ViewBox {
+  return fitViewBox(nodes, width, height, 48, insets, 1);
 }
 
 /** Center `node` in the part of the canvas left free by overlays, at a readable scale. */
@@ -1099,6 +1164,43 @@ export function focusedViewBoxWithin(
 }
 
 /**
+ * The start of a layout that reads downward (the phase hierarchy) at a readable
+ * scale: centered sideways in the free canvas area, its first row just below
+ * the top edge with room for the band heading.
+ */
+export function topViewBox(
+  nodes: Array<Pick<LayoutNode, 'x' | 'y'>>,
+  width: number,
+  height: number,
+  insets: Insets = NO_INSETS,
+): ViewBox {
+  const canvasWidth = Math.max(320, width);
+  const canvasHeight = Math.max(240, height);
+  const unit = NODE_W / MIN_READABLE_CARD_W;
+  const xs = nodes.map((node) => node.x);
+  const centerX = nodes.length > 0 ? (Math.max(...xs) + Math.min(...xs)) / 2 : 0;
+  const top = nodes.length > 0 ? Math.min(...nodes.map((node) => node.y)) - 70 : 0;
+  const freeCenterX = (insets.left + (canvasWidth - insets.right)) / 2;
+  return {
+    x: centerX - freeCenterX * unit,
+    y: top - insets.top * unit,
+    width: canvasWidth * unit,
+    height: canvasHeight * unit,
+  };
+}
+
+/** Whether a camera fit of `nodes` keeps cards at or above the 11px type floor. */
+export function fitsReadably(
+  nodes: Array<Pick<LayoutNode, 'x' | 'y'>>,
+  width: number,
+  height: number,
+  insets: Insets = NO_INSETS,
+): boolean {
+  const fit = fitViewBox(nodes, width, height, 48, insets);
+  return (NODE_W * Math.max(320, width)) / fit.width >= MIN_READABLE_CARD_W;
+}
+
+/**
  * Fit everything when cards stay at or above the 11px type floor; otherwise
  * center the preferred node (selection, else the intent) at a readable scale.
  */
@@ -1109,16 +1211,10 @@ export function readableViewBox(
   insets: Insets = NO_INSETS,
   preferred?: Pick<LayoutNode, 'x' | 'y'> | null,
 ): ViewBox {
-  const fit = fitViewBox(nodes, width, height, 48, insets);
-  if (nodes.length === 0) return fit;
-  const fittedCardWidth = (NODE_W * Math.max(320, width)) / fit.width;
-  if (fittedCardWidth >= MIN_READABLE_CARD_W) return fit;
-  const root =
-    preferred ??
-    nodes.find((node) => node.type === 'Intent') ??
-    nodes.find((node) => node.type === 'Sprint' || node.type === 'Project') ??
-    nodes[0];
-  return focusedViewBoxWithin(root, width, height, insets);
+  if (nodes.length === 0 || fitsReadably(nodes, width, height, insets)) {
+    return fitViewBox(nodes, width, height, 48, insets);
+  }
+  return focusedViewBoxWithin(preferred ?? findRootNode(nodes)!, width, height, insets);
 }
 
 // ---------------------------------------------------------------------------

@@ -4,9 +4,12 @@ import {
   clearEdgeCrossings,
   clusterSharedKnowledge,
   compactColumns,
+  findRootNode,
+  fitsReadably,
   fitViewBox,
   fitWidthViewBox,
   formatNodeLabels,
+  graphDepths,
   insetsFromOverlays,
   LABEL_FONT_PX,
   layoutColumns,
@@ -17,10 +20,12 @@ import {
   NODE_W,
   nodeMatchesSearch,
   nodeMatchesType,
+  overviewViewBox,
   phaseOfNode,
   repelNodesFromEdges,
   resolveOverlaps,
   TEAM_KNOWLEDGE_CLUSTER_ID,
+  topViewBox,
 } from './graphTypes';
 
 describe('dense graph layout and camera', () => {
@@ -371,5 +376,99 @@ describe('edge clearance (G3)', () => {
     expect(Math.abs(nodes[0].vy)).toBeLessThan(nodes[2].vy);
     expect(Math.abs(nodes[1].vy)).toBeLessThan(nodes[2].vy);
     expect(nodes[3]).toMatchObject({ vx: 0, vy: 0 });
+  });
+});
+
+describe('the record a map is about', () => {
+  const node = (id: string, type: string): GraphNode => ({ id, type, label: id });
+
+  it('is the intent, else the sprint or project, else the first record', () => {
+    expect(
+      findRootNode([node('a', 'Artifact'), node('i', 'Intent'), node('s', 'Sprint')])?.id,
+    ).toBe('i');
+    expect(findRootNode([node('a', 'Artifact'), node('s', 'Sprint')])?.id).toBe('s');
+    expect(findRootNode([node('a', 'Artifact'), node('b', 'Story')])?.id).toBe('a');
+    expect(findRootNode([])).toBeUndefined();
+  });
+
+  it('counts the steps from it along the relations, in either direction', () => {
+    const nodes = ['intent', 'doc', 'item', 'question', 'island'].map((id) => node(id, 'Artifact'));
+    const edges: GraphEdge[] = [
+      { source: 'intent', target: 'doc', label: 'CONTAINS' },
+      { source: 'doc', target: 'item', label: 'HAS_ITEM' },
+      { source: 'question', target: 'doc', label: 'DISCUSSES' },
+      { source: 'doc', target: 'gone', label: 'CONSUMES' },
+    ];
+    const depths = graphDepths(nodes, edges, 'intent');
+    expect(depths.get('intent')).toEqual({ depth: 0, parent: null });
+    expect(depths.get('doc')).toEqual({ depth: 1, parent: 'intent' });
+    expect(depths.get('item')).toEqual({ depth: 2, parent: 'doc' });
+    expect(depths.get('question')).toEqual({ depth: 2, parent: 'doc' });
+    // Not reachable: one step beyond the farthest record, from nowhere.
+    expect(depths.get('island')).toEqual({ depth: 3, parent: null });
+    expect(depths.has('gone')).toBe(false);
+  });
+
+  it('treats every record alike when the root is not on the map', () => {
+    const nodes = [node('a', 'Artifact'), node('b', 'Artifact')];
+    const depths = graphDepths(nodes, [{ source: 'a', target: 'b', label: 'CONSUMES' }], 'intent');
+    expect([...depths.values()]).toEqual([
+      { depth: 0, parent: null },
+      { depth: 0, parent: null },
+    ]);
+  });
+});
+
+describe('overview and reading-start cameras', () => {
+  const spread = [
+    { x: -2000, y: -900 },
+    { x: 2000, y: 900 },
+  ];
+  const close = [
+    { x: -150, y: 0 },
+    { x: 150, y: 0 },
+  ];
+
+  it('shows a large map whole and a small one at actual size, never closer', () => {
+    const whole = overviewViewBox(spread, 1200, 800);
+    expect(whole).toEqual(fitViewBox(spread, 1200, 800, 48));
+    expect(whole.width).toBeGreaterThan(4000);
+    const small = overviewViewBox(close, 1200, 800);
+    expect(small.width).toBeCloseTo(1200);
+    expect(small.height).toBeCloseTo(800);
+    expect(small.x + small.width / 2).toBeCloseTo(0);
+    expect(small.y + small.height / 2).toBeCloseTo(0);
+  });
+
+  it('keeps the overview clear of a docked panel', () => {
+    const insets = { top: 0, right: 320, bottom: 0, left: 0 };
+    const view = overviewViewBox(close, 1200, 800, insets);
+    const unit = view.width / 1200;
+    // The cards are centered in the 880px the panel leaves free.
+    expect((0 - view.x) / unit).toBeCloseTo(440);
+  });
+
+  it('knows whether a fit keeps the labels readable', () => {
+    expect(fitsReadably(close, 1200, 800)).toBe(true);
+    expect(fitsReadably(spread, 1200, 800)).toBe(false);
+  });
+
+  it('starts a downward layout at its top, centered, at the readable scale', () => {
+    const rows = [
+      { x: -456, y: -1000 },
+      { x: 456, y: -1000 },
+      { x: 0, y: 1000 },
+    ];
+    const insets = { top: 0, right: 200, bottom: 0, left: 0 };
+    const view = topViewBox(rows, 1200, 800, insets);
+    const unit = view.width / 1200;
+    expect(NODE_W / unit).toBeCloseTo(MIN_READABLE_CARD_W);
+    // First row below the top edge with room for the band heading, not cut off.
+    const firstRowTop = (-1000 - NODE_H / 2 - view.y) / unit;
+    expect(firstRowTop).toBeGreaterThan(24);
+    expect(firstRowTop).toBeLessThan(80);
+    // Centered in the free width.
+    expect((0 - view.x) / unit).toBeCloseTo(500);
+    expect(view.height / view.width).toBeCloseTo(800 / 1200);
   });
 });

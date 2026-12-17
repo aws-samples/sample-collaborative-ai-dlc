@@ -19,12 +19,14 @@ const EDGES: GraphEdge[] = [
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  // The toolbar reads a desktop media query; jsdom has no matchMedia.
+  // The toolbar reads a desktop media query; jsdom has no matchMedia. Motion
+  // is reduced, so the camera and the layout land at once: these tests read
+  // where they end up. GraphCanvas.motion.test.tsx covers how they get there.
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
-      matches: query.includes('min-width'),
+      matches: query.includes('min-width') || query.includes('prefers-reduced-motion'),
       media: query,
       onchange: null,
       addEventListener: vi.fn(),
@@ -770,7 +772,7 @@ describe('GraphCanvas network legibility (G1, G2, G3)', () => {
     expect(text).not.toContain('…');
   });
 
-  it('shows the relation label in a pill beside a highlighted edge, above the cards and clear of the arrow head', async () => {
+  it('shows the relation label in a pill beside a highlighted edge, above the cards and clear of its ends', async () => {
     const { container } = await renderNetwork();
     await act(async () => {
       fireEvent.mouseEnter(screen.getByRole('button', { name: 'Artifact: Architecture' }));
@@ -786,12 +788,15 @@ describe('GraphCanvas network legibility (G1, G2, G3)', () => {
       Boolean(lastCard.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
     const [lx, ly] = [Number(label.getAttribute('x')), Number(label.getAttribute('y'))];
-    const nearestArrowHead = Math.min(
-      ...[...svg.querySelectorAll('line')].map((line) =>
-        Math.hypot(lx - Number(line.getAttribute('x2')), ly - Number(line.getAttribute('y2'))),
-      ),
-    );
-    expect(nearestArrowHead).toBeGreaterThan(30);
+    // A highlighted relation is a path "M sx sy Q cx cy tx ty" between two cards.
+    const litLines = [...svg.querySelectorAll('path.graph-edge-lit-line')];
+    expect(litLines).toHaveLength(1);
+    const [sx, sy, , , tx, ty] = litLines[0]
+      .getAttribute('d')!
+      .match(/-?\d+(\.\d+)?/g)!
+      .map(Number);
+    expect(Math.hypot(lx - tx, ly - ty)).toBeGreaterThan(30);
+    expect(Math.hypot(lx - sx, ly - sy)).toBeGreaterThan(30);
   });
 
   it('expands the cluster on click into its members and offers to group them again', async () => {
@@ -902,5 +907,292 @@ describe('GraphCanvas network legibility (G1, G2, G3)', () => {
       expect(box.top, box.name!).toBeGreaterThanOrEqual(0);
       expect(box.bottom, box.name!).toBeLessThanOrEqual(900);
     }
+  });
+});
+
+describe('GraphCanvas relations, lineage and replay', () => {
+  const START = Date.parse('2026-12-14T09:00:00Z');
+  const at = (minutes: number) => new Date(START + minutes * 60_000).toISOString();
+  const story: GraphNode[] = [
+    { id: 'intent', type: 'Intent', label: 'Saved payment methods', createdAt: at(0) },
+    { id: 'requirements', type: 'Artifact', label: 'Requirements', createdAt: at(10) },
+    { id: 'fr-1', type: 'Requirement', label: 'FR-1 Save a card', createdAt: at(10.3) },
+    { id: 'fr-2', type: 'Requirement', label: 'FR-2 List cards', createdAt: at(10.4) },
+    { id: 'stories', type: 'Artifact', label: 'User stories', createdAt: at(30) },
+    { id: 'design', type: 'Artifact', label: 'Application design', createdAt: at(50) },
+    // No creation time: on the map before the replay starts.
+    { id: 'steering', type: 'Steering', label: 'Delete the token first' },
+  ];
+  const storyEdges: GraphEdge[] = [
+    { source: 'intent', target: 'requirements', label: 'CONTAINS' },
+    { source: 'intent', target: 'stories', label: 'CONTAINS' },
+    { source: 'intent', target: 'design', label: 'CONTAINS' },
+    { source: 'intent', target: 'steering', label: 'CONTAINS' },
+    { source: 'requirements', target: 'fr-1', label: 'HAS_ITEM' },
+    { source: 'requirements', target: 'fr-2', label: 'HAS_ITEM' },
+    { source: 'stories', target: 'requirements', label: 'DERIVED_FROM' },
+    { source: 'design', target: 'stories', label: 'CONSUMES' },
+    { source: 'steering', target: 'design', label: 'INFLUENCES' },
+  ];
+  const WIDTH = 1180;
+  const HEIGHT = 780;
+
+  async function renderStory() {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains('flex-1') && this.classList.contains('relative')) {
+        return {
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          width: WIDTH,
+          height: HEIGHT,
+          right: WIDTH,
+          bottom: HEIGHT,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(
+        <TooltipProvider>
+          <GraphCanvas nodes={story} edges={storyEdges} />
+        </TooltipProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(32);
+    });
+    const svg = result!.container.querySelector('svg[role="group"]') as SVGSVGElement;
+    return { ...result!, svg };
+  }
+
+  const card = (name: string) => screen.getByRole('button', { name });
+  const litCards = (svg: SVGSVGElement) =>
+    [...svg.querySelectorAll('g[role="button"][data-lit]')]
+      .map((element) => element.getAttribute('aria-label')!.replace(/^[^:]+: /, ''))
+      .toSorted();
+  const pills = (svg: SVGSVGElement) =>
+    [...svg.querySelectorAll('text')].map((text) => text.textContent).toSorted();
+  const visibleCount = (svg: SVGSVGElement) =>
+    Number(svg.getAttribute('aria-label')!.match(/with (\d+) visible/)![1]);
+  const key = (value: string) =>
+    act(async () => {
+      fireEvent.keyDown(window, { key: value });
+    });
+  const wait = (ms: number) =>
+    act(async () => {
+      vi.advanceTimersByTime(ms);
+    });
+
+  it('draws membership faintly without an arrow, lineage solid and context dashed', async () => {
+    const { svg } = await renderStory();
+    const count = (selector: string) => svg.querySelectorAll(selector).length;
+    expect(count('.graph-edge-structure')).toBe(6);
+    expect(count('.graph-edge-flow')).toBe(2);
+    expect(count('.graph-edge-context')).toBe(1);
+    expect(count('.graph-edge-structure .graph-edge-head')).toBe(0);
+    expect(count('.graph-edge-flow .graph-edge-head')).toBe(2);
+    expect(count('.graph-edge-context .graph-edge-head')).toBe(1);
+    // An arrow head sits where its relation ends.
+    const flow = svg.querySelector('.graph-edge-flow')!;
+    const [, , , , tx, ty] = flow
+      .querySelector('.graph-edge-line')!
+      .getAttribute('d')!
+      .match(/-?\d+(\.\d+)?/g)!
+      .map(Number);
+    expect(flow.querySelector('.graph-edge-head')!.getAttribute('transform')).toContain(
+      `translate(${tx} ${ty})`,
+    );
+  });
+
+  it('keeps a hovered record and its neighbors bright and lets the rest step back', async () => {
+    const { svg } = await renderStory();
+    expect(svg).not.toHaveAttribute('data-graph-highlight');
+    expect(litCards(svg)).toEqual([]);
+
+    await act(async () => {
+      fireEvent.mouseEnter(card('Artifact: Requirements'));
+    });
+    expect(svg).toHaveAttribute('data-graph-highlight');
+    expect(litCards(svg)).toEqual([
+      'FR-1 Save a card',
+      'FR-2 List cards',
+      'Requirements',
+      'Saved payment methods',
+      'User stories',
+    ]);
+    // Its four relations are drawn in colour; those long enough carry their label.
+    expect(svg.querySelectorAll('.graph-edge[data-lit]')).toHaveLength(4);
+    expect(svg.querySelectorAll('.graph-edge-lit-line')).toHaveLength(4);
+    expect(pills(svg).length).toBeGreaterThan(0);
+    expect(['contains', 'derived from', 'has item']).toEqual(expect.arrayContaining(pills(svg)));
+
+    await act(async () => {
+      fireEvent.mouseLeave(card('Artifact: Requirements'));
+    });
+    expect(svg).not.toHaveAttribute('data-graph-highlight');
+    expect(litCards(svg)).toEqual([]);
+    expect(svg.querySelectorAll('.graph-edge-lit-line')).toHaveLength(0);
+  });
+
+  it('traces what the open record comes from and leads to', async () => {
+    const { svg } = await renderStory();
+    expect(screen.queryByRole('button', { name: 'Trace lineage' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(card('Artifact: User stories'));
+    });
+    const toggle = screen.getByRole('button', { name: 'Trace lineage' });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    // Until then the neighbors are bright, the intent among them.
+    expect(litCards(svg)).toContain('Saved payment methods');
+
+    await key('t');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('status')).toHaveTextContent('Comes from 1 · leads to 1');
+    expect(litCards(svg)).toEqual(['Application design', 'Requirements', 'User stories']);
+    // Labels name the relations of the chain only, not the intent's membership.
+    expect(pills(svg).length).toBeGreaterThan(0);
+    expect(['consumes', 'derived from']).toEqual(expect.arrayContaining(pills(svg)));
+
+    // The chain is followed through other records: the design comes from the
+    // stories, the requirements they were derived from, and the steering.
+    await act(async () => {
+      fireEvent.click(card('Artifact: Application design'));
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('Comes from 3 · leads to 0');
+    expect(litCards(svg)).toEqual([
+      'Application design',
+      'Delete the token first',
+      'Requirements',
+      'User stories',
+    ]);
+
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('frames the traced lineage and keeps the neighbors of a record without one', async () => {
+    const { svg } = await renderStory();
+    await act(async () => {
+      fireEvent.click(card('Artifact: User stories'));
+      vi.advanceTimersByTime(32);
+    });
+    await key('t');
+    await wait(32);
+    // Every record of the chain is inside the canvas.
+    const [vx, vy, vw, vh] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    for (const name of [
+      'Artifact: User stories',
+      'Artifact: Requirements',
+      'Artifact: Application design',
+    ]) {
+      const [, x, y] = card(name)
+        .getAttribute('transform')!
+        .match(/translate\(([^,]+), ([^)]+)\)/)!
+        .map(Number);
+      expect(x - NODE_W / 2, name).toBeGreaterThanOrEqual(vx);
+      expect(x + NODE_W / 2, name).toBeLessThanOrEqual(vx + vw);
+      expect(y - 28, name).toBeGreaterThanOrEqual(vy);
+      expect(y + 28, name).toBeLessThanOrEqual(vy + vh);
+    }
+
+    // The intent only contains the others: nothing to trace, nothing hidden.
+    await act(async () => {
+      fireEvent.click(card('Intent: Saved payment methods'));
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('No lineage on this map');
+    expect(litCards(svg)).toHaveLength(5);
+  });
+
+  it('replays the records in the order they were created', async () => {
+    const { svg } = await renderStory();
+    expect(visibleCount(svg)).toBe(7);
+    expect(screen.queryByRole('group', { name: 'Replay' })).not.toBeInTheDocument();
+
+    await key('r');
+    const bar = screen.getByRole('group', { name: 'Replay' });
+    // The record without a creation time is there before the first step.
+    expect(visibleCount(svg)).toBe(1);
+    expect(bar).toHaveTextContent('Before the first record');
+    expect(bar).toHaveTextContent('1 of 7 records');
+
+    const seen = [visibleCount(svg)];
+    for (let step = 0; step < 4; step++) {
+      await wait(900);
+      seen.push(visibleCount(svg));
+    }
+    // The intent, then the requirements with their two items, the stories, the design.
+    expect(seen).toEqual([1, 2, 5, 6, 7]);
+    await wait(900);
+    expect(screen.getByRole('button', { name: 'Replay from the start' })).toBeInTheDocument();
+
+    // Scrubbing pauses on that moment, and the camera shows all of it.
+    await act(async () => {
+      fireEvent.change(screen.getByRole('slider', { name: 'Replay position' }), {
+        target: { value: '2' },
+      });
+      vi.advanceTimersByTime(32);
+    });
+    expect(visibleCount(svg)).toBe(5);
+    expect(screen.getByRole('button', { name: 'Play replay' })).toBeInTheDocument();
+    await wait(2000);
+    expect(visibleCount(svg)).toBe(5);
+    const [vx, vy, vw, vh] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+    for (const element of svg.querySelectorAll('g[role="button"]')) {
+      const [, x, y] = element
+        .getAttribute('transform')!
+        .match(/translate\(([^,]+), ([^)]+)\)/)!
+        .map(Number);
+      expect(x).toBeGreaterThan(vx);
+      expect(x).toBeLessThan(vx + vw);
+      expect(y).toBeGreaterThan(vy);
+      expect(y).toBeLessThan(vy + vh);
+    }
+  });
+
+  it('closes the open record before Escape ends the replay', async () => {
+    const { svg } = await renderStory();
+    await key('r');
+    await wait(900);
+    await act(async () => {
+      fireEvent.click(card('Intent: Saved payment methods'));
+    });
+    expect(screen.getByRole('region', { name: /Intent details/ })).toBeInTheDocument();
+
+    await key('Escape');
+    expect(screen.queryByRole('region', { name: /Intent details/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Replay' })).toBeInTheDocument();
+
+    await key('Escape');
+    expect(screen.queryByRole('group', { name: 'Replay' })).not.toBeInTheDocument();
+    expect(visibleCount(svg)).toBe(7);
+  });
+
+  it('offers no replay for a graph without a history', async () => {
+    await renderCanvas();
+    expect(screen.queryByRole('button', { name: 'Replay' })).not.toBeInTheDocument();
+    await key('r');
+    expect(screen.queryByRole('group', { name: 'Replay' })).not.toBeInTheDocument();
+  });
+
+  it('turns cards into tiles when they are too small to read', async () => {
+    const { svg } = await renderStory();
+    expect(svg).toHaveAttribute('data-graph-lod', 'near');
+    for (let step = 0; step < 8; step++) await key('-');
+    expect(svg).toHaveAttribute('data-graph-lod', 'far');
+    // The cards and their names stay available to keyboard and screen reader.
+    expect(card('Artifact: Requirements')).toBeInTheDocument();
+    await key('0');
+    expect(svg).toHaveAttribute('data-graph-lod', 'near');
   });
 });
