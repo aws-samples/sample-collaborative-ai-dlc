@@ -214,6 +214,16 @@ it('keeps the optional note and attachments inside the question block before sub
   );
 });
 
+it('insets the optional note inside a bordered box so the caret clears its edge', async () => {
+  renderGate('question');
+  await userEvent.click(screen.getByRole('button', { name: 'Add a note to the agent (optional)' }));
+  expect(screen.getByRole('textbox', { name: 'Add a note to the agent (optional)' })).toHaveClass(
+    'border',
+    'px-3',
+    'py-2',
+  );
+});
+
 it('blocks supported gate decisions while files are processing', () => {
   state.upload.busy = true;
   renderGate('approval');

@@ -584,6 +584,13 @@ run "gate_notices_reach_the_intents_function" {
   }
   assert {
     condition = (
+      length(coalesce(aws_cloudwatch_metric_alarm.intents_dead_letters.alarm_actions, [])) == 0 &&
+      length(coalesce(aws_cloudwatch_metric_alarm.intents_dead_letters.ok_actions, [])) == 0
+    )
+    error_message = "Without alarm_actions, the intents dead-letter alarm notifies no one, like every alarm of the platform."
+  }
+  assert {
+    condition = (
       aws_cloudwatch_event_rule.gate_notifications.event_bus_name == aws_cloudwatch_event_bus.notifications.name &&
       jsondecode(aws_cloudwatch_event_rule.gate_notifications.event_pattern) == {
         source        = [local.notification_request_source]
@@ -656,6 +663,24 @@ run "gate_notices_reach_the_intents_function" {
   assert {
     condition     = local.intents_environment.NOTIFICATION_REQUEST_BUS == aws_cloudwatch_event_bus.notifications.name
     error_message = "The intents function must know the event bus its notification requests go to."
+  }
+}
+
+run "intents_dead_letter_alarm_notifies_configured_actions" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    alarm_actions = ["arn:aws:sns:us-east-1:123456789012:ops-alerts"]
+  }
+  plan_options {
+    target = [aws_cloudwatch_metric_alarm.intents_dead_letters]
+  }
+  assert {
+    condition = (
+      tolist(aws_cloudwatch_metric_alarm.intents_dead_letters.alarm_actions) == tolist(["arn:aws:sns:us-east-1:123456789012:ops-alerts"]) &&
+      tolist(aws_cloudwatch_metric_alarm.intents_dead_letters.ok_actions) == tolist(["arn:aws:sns:us-east-1:123456789012:ops-alerts"])
+    )
+    error_message = "The intents dead-letter alarm must notify the configured actions when it fires and when it recovers, like every alarm of the platform."
   }
 }
 
@@ -970,9 +995,57 @@ run "lost_notifications_raise_alarms" {
         aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
         aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
         aws_cloudwatch_metric_alarm.notification_delivery_errors,
-      ]) : length(coalesce(alarm.alarm_actions, [])) == 0
+      ]) : length(coalesce(alarm.alarm_actions, [])) == 0 && length(coalesce(alarm.ok_actions, [])) == 0
     ])
-    error_message = "Like every alarm of the platform, the notification alarms have no action: a deployment subscribes to them as it needs."
+    error_message = "Without alarm_actions, the notification alarms notify no one, as before the setting existed."
+  }
+}
+
+run "notification_alarms_notify_configured_actions" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    alarm_actions = ["arn:aws:sns:us-east-1:123456789012:ops-alerts"]
+  }
+  override_module {
+    target = module.notification_delivery_lambda
+    outputs = {
+      lambda_function_arn              = "arn:aws:lambda:us-east-1:123456789012:function:notification-delivery"
+      lambda_function_name             = "notification-delivery"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/notification-delivery"
+    }
+  }
+  override_module {
+    target = module.intents_lambda
+    outputs = {
+      lambda_function_name             = "intents"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/intents"
+    }
+  }
+  override_module {
+    target = module.v2_orchestrator_lambda
+    outputs = {
+      lambda_function_name             = "v2-orchestrator"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/v2-orchestrator"
+    }
+  }
+  plan_options {
+    target = [
+      aws_cloudwatch_metric_alarm.notification_log,
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+      aws_cloudwatch_metric_alarm.notification_delivery_errors,
+    ]
+  }
+  assert {
+    condition = length(aws_cloudwatch_metric_alarm.notification_log) == 9 && alltrue([
+      for alarm in concat(values(aws_cloudwatch_metric_alarm.notification_log), [
+        aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+        aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+        aws_cloudwatch_metric_alarm.notification_delivery_errors,
+      ]) : tolist(alarm.alarm_actions) == var.alarm_actions && tolist(alarm.ok_actions) == var.alarm_actions
+    ])
+    error_message = "Every notification alarm must notify the configured actions when it fires and when it recovers."
   }
 }
 

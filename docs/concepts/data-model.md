@@ -1959,8 +1959,8 @@ shard and the range of sequence numbers, not the records. The stream keeps
 the records for 24 hours, so a message cannot be replayed later. The queue
 keeps a message for 4 days and is encrypted with the key of SQS. Its alarm
 counts the messages sent to the queue: each batch that is left out raises it
-again, and it clears by itself. Alarms, without an action like every alarm
-of the platform:
+again, and it clears by itself. Alarms, which notify `alarm_actions` like
+every alarm of the platform:
 
 | Alarm (`<project>-notification-…-<environment>`) | Raised when                                                                                                                                   |
 | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -621,6 +621,8 @@ module "lambda" {
   notification_event_bus_name = var.notification_event_bus_name
   notification_event_source   = var.notification_event_source
 
+  alarm_actions = var.alarm_actions
+
   iam_role_path                = var.iam_role_path
   iam_permissions_boundary_arn = var.iam_permissions_boundary_arn
 
@@ -884,7 +886,7 @@ module "yjs_server" {
   cognito_user_pool_id          = module.auth.user_pool_id
   cognito_client_id             = module.auth.user_pool_client_id
   realtime_doc_secret_param_arn = module.realtime.realtime_doc_secret_param_arn
-  scaling                       = var.yjs_scaling
+  scaling                       = local.yjs_scaling
   documents_table_name          = module.dynamodb.yjs_documents_table_name
   documents_table_arn           = module.dynamodb.yjs_documents_table_arn
   snapshots_bucket_name         = module.s3.artifacts_bucket_name

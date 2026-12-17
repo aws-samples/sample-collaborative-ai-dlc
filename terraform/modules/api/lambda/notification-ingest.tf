@@ -240,4 +240,6 @@ resource "aws_cloudwatch_metric_alarm" "notification_ingest_dead_letters" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
