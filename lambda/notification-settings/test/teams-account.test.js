@@ -150,6 +150,7 @@ describe('connecting a Microsoft account', () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({
       response_type: 'code',
       response_mode: 'query',
+      prompt: 'select_account',
       scope: 'openid profile',
       client_id: CLIENT,
       redirect_uri: REDIRECT,

@@ -55,6 +55,9 @@ const authorizeUrl = (app, redirectUri, { state, nonce, codeVerifier }) => {
   url.search = new URLSearchParams({
     response_type: 'code',
     response_mode: 'query',
+    // A browser signed in to another Microsoft account would otherwise link
+    // that one without asking.
+    prompt: 'select_account',
     scope: 'openid profile',
     client_id: app.clientId,
     redirect_uri: redirectUri,
