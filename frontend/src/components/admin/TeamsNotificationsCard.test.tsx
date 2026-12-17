@@ -66,6 +66,17 @@ const enterCredentials = async () => {
 };
 
 describe('Microsoft Teams admin card', () => {
+  it('shows the Microsoft icon beside the title, hidden from screen readers', async () => {
+    const { container } = render(<TeamsNotificationsCard />);
+
+    await screen.findByLabelText('Client secret');
+    const icon = container.querySelector('svg[aria-label="Microsoft"]');
+    expect(icon).not.toBeNull();
+    expect(icon?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(screen.queryByRole('img', { name: 'Microsoft' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Microsoft Teams' })).toBeInTheDocument();
+  });
+
   it('asks for the three bot credentials, with the secret hidden, before it can save', async () => {
     render(<TeamsNotificationsCard />);
 
