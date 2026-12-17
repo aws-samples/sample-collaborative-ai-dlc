@@ -9,12 +9,12 @@ output "sessions_table_arn" {
 }
 
 output "notifications_table_name" {
-  description = "Name of the notifications table"
+  description = "Name of the unused notifications table: no code reads or writes it, and no role has access to it"
   value       = aws_dynamodb_table.notifications.name
 }
 
 output "notifications_table_arn" {
-  description = "ARN of the notifications table"
+  description = "ARN of the unused notifications table: no code reads or writes it, and no role has access to it"
   value       = aws_dynamodb_table.notifications.arn
 }
 
