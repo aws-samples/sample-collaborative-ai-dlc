@@ -11,7 +11,8 @@
 #
 # The orchestrator therefore reads no membership, no business role and no
 # notification setting. Its role and the role of the intents function gain one
-# permission each: to put events on the bus.
+# permission each: to put on the bus the events they publish, and no others
+# (internal_event_types in main.tf).
 #
 # A notice that is not handled is tried again: by the bus while it cannot hand
 # the event to the function, and by Lambda while the function fails. A notice
@@ -44,12 +45,8 @@ resource "aws_iam_role_policy" "gate_notifications" {
   name     = "gate-notifications"
   role     = each.value
   policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Effect   = "Allow"
-      Action   = ["events:PutEvents"]
-      Resource = aws_cloudwatch_event_bus.notifications.arn
-    }]
+    Version   = "2012-10-17"
+    Statement = [local.internal_event_publish_statements[each.key]]
   })
 }
 
