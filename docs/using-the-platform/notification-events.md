@@ -10,11 +10,13 @@ Set in your Terraform variables:
 notification_events_enabled = true
 
 # Optional:
-notification_event_bus_name = ""                     # empty: <project_name>-<environment>-events
+notification_event_bus_name = ""                     # the platform's event bus; empty: <project_name>-<environment>-events
 notification_event_source   = "collaborative-ai-dlc" # the events' source, for rule patterns
 ```
 
-The deployment creates the bus and lets the publishing Lambdas (projects, users, discussions and the v2 orchestrator) put events on it. It creates no rules or targets. Add your own, in this deployment or another, matching on the source and detail types below. The bus name and ARN are in the `notification_event_bus_name` and `notification_event_bus_arn` outputs.
+The events go to the event bus of the platform, which every deployment has. Enabling them lets the publishing Lambdas (projects, users, discussions and the v2 orchestrator) put events on it. It creates no rules or targets for them. Add your own, in this deployment or another, matching on the source and detail types below. The bus name and ARN are in the `notification_event_bus_name` and `notification_event_bus_arn` outputs.
+
+The platform uses the same bus for itself: its services publish the notifications of the [bell](notifications.md) there as events with the source `collaborative-ai-dlc.internal`, whether or not this feed is enabled. They are not part of this feed and can change with any release. A rule that matches on `notification_event_source` does not receive them, and `notification_event_source` cannot be set to that value.
 
 ## Delivery
 

@@ -5,6 +5,7 @@ const SPRINT_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const PROJECT_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
 const ARTIFACT_ID = 'a3bb189e-8bf9-3888-9912-ace4e6543002';
 const INTENT_ID = 'b1e0f2a4-1c3d-4e5f-8a9b-0c1d2e3f4a5b';
+const USER_SUB = '9b2f6d0e-6f1c-4f2a-9a57-3a8f0c1d2e3f';
 
 // Inventory: every doc-name format in the codebase → expected scope.
 // Sources (grep-verified):
@@ -44,6 +45,7 @@ const YJS_DOC_VECTORS = [
   ['', null],
   [`sprint:${SPRINT_ID}`, null], // app-WS channel format is NOT a Yjs doc name
   [`intent:${INTENT_ID}`, null], // app-WS channel format is NOT a Yjs doc name
+  [`user:${USER_SUB}`, null], // the personal channel is NOT a Yjs doc name
   [`presence-`, null],
   [`presence-not-a-uuid`, null],
   [`inception-${PROJECT_ID}-extra`, null],
@@ -56,9 +58,15 @@ const CHANNEL_VECTORS = [
   [`sprint:${SPRINT_ID}`, `sprint:${SPRINT_ID}`],
   [`intent:${INTENT_ID}`, `intent:${INTENT_ID}`],
   [PROJECT_ID, `project:${PROJECT_ID}`],
+  // The personal channel of a person: its scope names that person.
+  [`user:${USER_SUB}`, `user:${USER_SUB}`],
+  [`user:${USER_SUB.toUpperCase()}`, `user:${USER_SUB}`],
   // Unknown formats → deny (null)
   ['default', null],
   ['', null],
+  ['user:', null],
+  ['user:me', null],
+  [`user:${USER_SUB}:extra`, null],
   [`sprint:not-a-uuid`, null],
   [`intent:not-a-uuid`, null],
   [`sprint:`, null],
@@ -81,6 +89,16 @@ describe('realtime scopes', () => {
     expect(realtime.requiredScopeForYjsDoc(null)).toBe(null);
     expect(realtime.requiredScopeForChannel(undefined)).toBe(null);
     expect(realtime.requiredScopeForChannel(null)).toBe(null);
+  });
+});
+
+describe('the personal channel of a person', () => {
+  it('is the channel and the scope of that person, in lower case', () => {
+    expect(realtime.personalChannel(USER_SUB)).toBe(`user:${USER_SUB}`);
+    expect(realtime.personalChannel(USER_SUB.toUpperCase())).toBe(`user:${USER_SUB}`);
+    expect(realtime.requiredScopeForChannel(realtime.personalChannel(USER_SUB))).toBe(
+      realtime.personalChannel(USER_SUB),
+    );
   });
 });
 

@@ -11,6 +11,7 @@ import { AppHeader } from '@/components/layout/AppHeader';
 import {
   FOLDED_PANEL_WIDTH,
   FoldedPanelStrip,
+  PanelEdgeDivider,
   PanelEdgeHandle,
 } from '@/components/layout/PanelEdgeHandle';
 import { ACTIVITY_PANEL_ID } from '@/components/layout/activityPanelId';
@@ -42,6 +43,7 @@ const SprintPipelineBar = lazyWithPreload(() =>
 );
 import { StatusBar } from '@/components/layout/StatusBar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
+import { NotificationToasts } from '@/components/notifications/NotificationToasts';
 import { DiscussionProvider, useDiscussions } from '@/components/discussion/DiscussionProvider';
 import { IntentProvider, useIntentOptional } from '@/contexts/IntentContext';
 import { isAgentRunning } from '@/lib/nativeIntent';
@@ -108,9 +110,6 @@ export { ACTIVITY_PANEL_ID };
 
 export const MAIN_CONTENT_ID = 'main-content';
 
-const RESIZE_HANDLE_CLASS =
-  'absolute inset-y-0 z-10 w-1.5 cursor-col-resize touch-none hover:bg-primary/30 active:bg-primary/40 focus-visible:bg-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring';
-
 /**
  * Initial open state of the activity panel. Narrow viewports always start
  * closed; wide viewports honor the persisted desktop preference when there is
@@ -146,8 +145,10 @@ function writePersistedActivityPanelOpen(open: boolean) {
   }
 }
 
-// Side panel sizing: user-resizable on large screens (drag the inner edge,
-// double-click to reset), persisted across sessions.
+// Side panel sizing: user-resizable on large screens from the panel's handle
+// (a drag on the grip or on the divider line, the arrow keys while the grip
+// has focus, a double click on the line to reset), persisted across sessions.
+// A docked panel without a grip is resized from its divider line alone.
 // The activity panel can grow until only the sidebar and MAIN_MIN_WIDTH of
 // main content are left, so wide previews (tables, diagrams) fit beside it.
 const ACTIVITY_PANEL_SIZING = {
@@ -218,7 +219,16 @@ const DRAWER_GRIP_CLASS = 'top-12 bottom-6';
 
 type EdgeHandleProps = Pick<
   ComponentProps<typeof PanelEdgeHandle>,
-  'open' | 'offset' | 'pageScrollbar' | 'onToggle' | 'onResizeStart' | 'drawer' | 'className' | 'id'
+  | 'open'
+  | 'offset'
+  | 'pageScrollbar'
+  | 'onToggle'
+  | 'onResizeStart'
+  | 'onResizeKey'
+  | 'onResizeReset'
+  | 'drawer'
+  | 'className'
+  | 'id'
 >;
 
 function SidebarEdgeHandle(props: EdgeHandleProps) {
@@ -260,6 +270,18 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export function AppShell() {
+  return (
+    <>
+      {/* Next to the layout, not inside it: the layout remounts everything
+      below its space permissions when the space changes, which would drop the
+      toasts on screen and reopen the personal connection. */}
+      <NotificationToasts />
+      <AppShellLayout />
+    </>
+  );
+}
+
+function AppShellLayout() {
   const { sprintId, projectId, intentId } = useParams<{
     sprintId: string;
     projectId: string;
@@ -297,8 +319,8 @@ export function AppShell() {
   }, [intentId, location.pathname]);
 
   const panelsInline = usePanelsInline();
-  // The page's own scrollbar runs down the activity side of the page: that
-  // panel's grip stands clear of it.
+  // The page's own scrollbar runs down the activity side of the page: the grip
+  // a closed activity drawer leaves on that screen edge stands clear of it.
   const [pageScrollerRef, pageScrollbar] = useScrollbarWidth();
   const navigate = useNavigate();
   const openCreateSpace = useCallback(() => {
@@ -520,6 +542,11 @@ export function AppShell() {
         ? foldedColumn
         : null;
   const gridColumns = [leftColumn, 'minmax(0, 1fr)', rightColumn].filter(Boolean).join(' ');
+  // The activity grip and its centred divider stand in the 24 px page gutter.
+  // 20 px of it lie outside the scroller, which leaves the page's scrollbar
+  // to the left of the whole handle; the scroller keeps the other 4 px as
+  // padding, so the page's content does not touch that scrollbar.
+  const activityGripDocked = Boolean(rightColumn) && activityToggleAvailable;
   // What the activity panel shows, docked or as a drawer. Where the reader may
   // toggle the panel, its grip is the one control that closes it, so the panel
   // shows no button of its own.
@@ -544,8 +571,8 @@ export function AppShell() {
       <CreateSpaceContext.Provider value={openCreateSpace}>
         <TooltipProvider delayDuration={200}>
           {/* DiscussionProvider sits above BOTH the routed pages and the
-          ActivityPanel so the Discussions tab, the entry-point buttons, the
-          panel-hosted thread and the mention toasts share one state.
+          ActivityPanel so the Discussions tab, the entry-point buttons and the
+          panel-hosted thread share one state.
           IntentProvider is likewise always mounted (inert off intent routes)
           so the routed IntentView and the AppShell-hosted IntentActivityPanel
           share one fetch/realtime/output-buffer state. */}
@@ -573,40 +600,26 @@ export function AppShell() {
                   className="relative flex-1 overflow-hidden grid"
                   style={{ gridTemplateColumns: gridColumns }}
                 >
-                  {/* Sidebar - inline column on lg+, with a resize handle */}
+                  {/* Sidebar - inline column on lg+. Its divider is the line of
+                  its handle, which also resizes it. */}
                   {showSidebar && panelsInline && (
                     <aside
                       id="app-sidebar"
                       aria-label="Main navigation"
-                      className="relative flex border-r overflow-hidden"
+                      className="relative flex overflow-hidden"
                     >
                       <AppSidebar onCreateSpace={openCreateSpace} />
-                      <div
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label="Resize sidebar"
-                        aria-controls="app-sidebar"
-                        aria-valuenow={sidebarPanel.width}
-                        aria-valuemin={SIDEBAR_SIZING.minWidth}
-                        aria-valuemax={sidebarPanel.effectiveMaxWidth}
-                        aria-valuetext={`${sidebarPanel.width} pixels`}
-                        tabIndex={0}
-                        onPointerDown={sidebarPanel.handleResizeStart}
-                        onKeyDown={sidebarPanel.handleResizeKey}
-                        onDoubleClick={sidebarPanel.resetWidth}
-                        className={cn(RESIZE_HANDLE_CLASS, 'right-0')}
-                      />
                     </aside>
                   )}
-                  {!showSidebar && panelsInline && (
-                    <FoldedPanelStrip side="left" onOpen={toggleSidebar} />
-                  )}
+                  {!showSidebar && panelsInline && <FoldedPanelStrip onOpen={toggleSidebar} />}
                   {leftColumn && (
                     <SidebarEdgeHandle
                       open={showSidebar}
                       offset={leftColumn}
                       onToggle={toggleSidebar}
                       onResizeStart={sidebarPanel.handleResizeStart}
+                      onResizeKey={sidebarPanel.handleResizeKey}
+                      onResizeReset={sidebarPanel.resetWidth}
                     />
                   )}
                   {/* Below the breakpoint the sidebar is a drawer. Closed, it leaves
@@ -647,51 +660,59 @@ export function AppShell() {
                       data-slot="page-scroller"
                       className={cn(
                         'relative flex-1 overflow-y-auto min-w-0',
-                        onGraphPage ? 'overflow-hidden' : 'px-6 py-6',
+                        onGraphPage
+                          ? 'overflow-hidden'
+                          : activityGripDocked
+                            ? 'mr-5 py-6 pl-6 pr-1'
+                            : 'px-6 py-6',
                       )}
                     >
                       <Outlet />
                     </div>
                   </main>
 
-                  {/* Activity panel - inline column on lg+, with a resize handle */}
-                  {rightColumn && activityToggleAvailable && (
+                  {/* Activity panel - inline column on lg+. Its divider is the
+                  line of its handle, which also resizes it. */}
+                  {rightColumn && activityGripDocked && (
                     <ActivityEdgeHandle
                       open={showActivity}
                       offset={rightColumn}
-                      pageScrollbar={pageScrollbar}
                       onToggle={toggleActivity}
                       onResizeStart={activityPanel.handleResizeStart}
+                      onResizeKey={activityPanel.handleResizeKey}
+                      onResizeReset={activityPanel.resetWidth}
+                    />
+                  )}
+                  {/* Where the reader closes the panel from a button of its own
+                  (the discussion thread during intent creation, the panel of a
+                  space page) there is no grip: the line alone resizes. */}
+                  {rightColumn && showActivity && !activityGripDocked && (
+                    <PanelEdgeDivider
+                      side="right"
+                      offset={rightColumn}
+                      label={creatingIntent ? 'Resize discussion panel' : 'Resize activity panel'}
+                      controls={ACTIVITY_PANEL_ID}
+                      width={activityPanel.width}
+                      minWidth={ACTIVITY_PANEL_SIZING.minWidth}
+                      maxWidth={activityPanel.effectiveMaxWidth}
+                      onResizeStart={activityPanel.handleResizeStart}
+                      onResizeKey={activityPanel.handleResizeKey}
+                      onResizeReset={activityPanel.resetWidth}
                     />
                   )}
                   {showActivity && panelsInline && (
                     <aside
                       id={ACTIVITY_PANEL_ID}
                       aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
-                      className="relative flex min-w-0 overflow-hidden border-l border-border shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)]"
+                      // The handle owns the divider. Suppress the panel body's
+                      // border here; drawers keep their own edge styling.
+                      className="relative flex min-w-0 overflow-hidden shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)] [&>*]:border-l-0"
                     >
-                      <div
-                        role="separator"
-                        aria-orientation="vertical"
-                        aria-label={
-                          creatingIntent ? 'Resize discussion panel' : 'Resize activity panel'
-                        }
-                        aria-controls={ACTIVITY_PANEL_ID}
-                        aria-valuenow={activityPanel.width}
-                        aria-valuemin={ACTIVITY_PANEL_SIZING.minWidth}
-                        aria-valuemax={activityPanel.effectiveMaxWidth}
-                        aria-valuetext={`${activityPanel.width} pixels`}
-                        tabIndex={0}
-                        onPointerDown={activityPanel.handleResizeStart}
-                        onKeyDown={activityPanel.handleResizeKey}
-                        onDoubleClick={activityPanel.resetWidth}
-                        className={cn(RESIZE_HANDLE_CLASS, 'left-0')}
-                      />
                       {activityPanelBody}
                     </aside>
                   )}
                   {!showActivity && panelsInline && activityToggleAvailable && (
-                    <FoldedPanelStrip side="right" onOpen={toggleActivity} />
+                    <FoldedPanelStrip onOpen={toggleActivity} />
                   )}
 
                   {/* Below the breakpoint both panels are drawers of the same kind: the

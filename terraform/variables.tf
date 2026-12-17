@@ -643,13 +643,13 @@ variable "enable_mcp_gateway" {
 }
 
 variable "notification_events_enabled" {
-  description = "Create an EventBridge bus and publish best-effort notification events to it (discussion.message, discussion.resolved, gate.pending, space.created) for integrations such as chat notifications. See docs/using-the-platform/notification-events.md."
+  description = "Publish best-effort notification events (discussion.message, discussion.resolved, gate.pending, space.created) to the event bus of the platform, for integrations such as chat notifications. See docs/using-the-platform/notification-events.md."
   type        = bool
   default     = false
 }
 
 variable "notification_event_bus_name" {
-  description = "With notification_events_enabled: the event bus name. Empty uses <project_name>-<environment>-events."
+  description = "Name of the event bus of the platform, which every deployment creates and notification events are published to. Empty uses <project_name>-<environment>-events."
   type        = string
   default     = ""
 
@@ -667,6 +667,11 @@ variable "notification_event_source" {
   validation {
     condition     = can(regex("^[A-Za-z0-9._-]{1,256}$", var.notification_event_source)) && !startswith(var.notification_event_source, "aws.")
     error_message = "notification_event_source must be 1-256 characters of A-Z, a-z, 0-9, ., _ and -, and must not start with aws."
+  }
+
+  validation {
+    condition     = var.notification_event_source != "collaborative-ai-dlc.internal"
+    error_message = "notification_event_source must not be collaborative-ai-dlc.internal: the platform publishes its own events to the bus with that source."
   }
 }
 
@@ -728,4 +733,11 @@ variable "mcp_gateway_custom_targets" {
   }))
   default  = {}
   nullable = false
+}
+
+variable "alarm_actions" {
+  description = "Existing CloudWatch alarm-action ARNs, typically SNS topics, that every platform alarm notifies when it fires and when it recovers. [] sends no alarm notifications. yjs_scaling.alarm_actions, when set, overrides it for the Yjs worker alarm."
+  type        = list(string)
+  default     = []
+  nullable    = false
 }

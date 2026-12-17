@@ -159,6 +159,54 @@ describe('ws-connection handler', () => {
       expect(res.statusCode).toBe(403);
     });
 
+    describe('the personal channel of a person', () => {
+      const ADA = '9b2f6d0e-6f1c-4f2a-9a57-3a8f0c1d2e3f';
+      const GRACE = '3d6f0a1c-5b7e-4c8d-9e2f-1a2b3c4d5e6f';
+      const personal = (sub) => `user:${sub}`;
+      const connectAs = (sub, documentId, token) =>
+        connectEvent({
+          authorizer: { userId: sub, userName: 'ada' },
+          docToken: token,
+          queryStringParameters: { documentId },
+        });
+      const tokenFor = (sub, scopes) => signRealtimeToken({ sub, scopes }, SECRET).token;
+
+      it('admits the person with a token for their own channel', async () => {
+        ddbMock.on(PutItemCommand).resolves({});
+        const handler = await loadHandler();
+
+        const res = await handler(connectAs(ADA, personal(ADA), tokenFor(ADA, [personal(ADA)])));
+
+        expect(res).toEqual({ statusCode: 200 });
+        expect(ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item).toMatchObject({
+          userId: { S: ADA },
+          documentId: { S: personal(ADA) },
+        });
+      });
+
+      it.each([
+        ['their own token', () => tokenFor(ADA, [personal(ADA)])],
+        ['a token of that person', () => tokenFor(GRACE, [personal(GRACE)])],
+        ['a token for a space they belong to', () => tokenFor(ADA, [`project:${PROJECT_ID}`])],
+      ])('refuses the channel of another person with %s', async (_token, mint) => {
+        const handler = await loadHandler();
+
+        const res = await handler(connectAs(ADA, personal(GRACE), mint()));
+
+        expect(res.statusCode).toBe(403);
+        expect(ddbMock).toHaveReceivedCommandTimes(PutItemCommand, 0);
+      });
+
+      it('refuses a channel that names no person', async () => {
+        const handler = await loadHandler();
+
+        const res = await handler(connectAs(ADA, 'user:me', tokenFor(ADA, ['user:me'])));
+
+        expect(res.statusCode).toBe(403);
+        expect(ddbMock).toHaveReceivedCommandTimes(PutItemCommand, 0);
+      });
+    });
+
     it('rejects an unknown documentId format (deny-by-default)', async () => {
       const handler = await loadHandler();
       const res = await handler(connectEvent({ queryStringParameters: { documentId: 'doc-42' } }));
@@ -176,22 +224,16 @@ describe('ws-connection handler', () => {
       expect(res.statusCode).toBe(403);
     });
 
-    it('allows and logs (without tokenExp) when DOC_TOKEN_ENFORCE=false', async () => {
+    // The DOC_TOKEN_ENFORCE switch that let a connection in without a token
+    // is gone: setting the variable changes nothing.
+    it('rejects a connection without a token even when DOC_TOKEN_ENFORCE=false is set', async () => {
       vi.stubEnv('DOC_TOKEN_ENFORCE', 'false');
-      ddbMock.on(PutItemCommand).resolves({});
 
       const handler = await loadHandler();
-      const res = await handler(
-        makeEvent('$connect', {
-          authorizer: { userId: SUB, userName: 'alice' },
-          queryStringParameters: { documentId: 'doc-42' },
-        }),
-      );
+      const res = await handler(connectEvent({ docToken: null }));
 
-      expect(res).toEqual({ statusCode: 200 });
-      const item = ddbMock.commandCalls(PutItemCommand)[0].args[0].input.Item;
-      expect(item.documentId).toEqual({ S: 'doc-42' });
-      expect(item.tokenExp).toBeUndefined();
+      expect(res.statusCode).toBe(403);
+      expect(ddbMock).toHaveReceivedCommandTimes(PutItemCommand, 0);
     });
 
     it('fetches the secret from SSM when REALTIME_DOC_SECRET is unset', async () => {

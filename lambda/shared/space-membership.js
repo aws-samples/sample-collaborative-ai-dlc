@@ -7,6 +7,7 @@ import {
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
+  BatchGetCommand,
   DeleteCommand,
   GetCommand,
   PutCommand,
@@ -46,6 +47,9 @@ const MAX_ITEM_BYTES = 350_000;
 // Accepted only at the API/migration boundary. Persisted access roles are owner, member, and viewer.
 export const normalizeMembershipRole = (role) => (role === 'admin' ? 'owner' : role);
 const validRole = (role) => ['owner', 'member', 'viewer'].includes(role);
+// A batch read takes 100 keys, and may leave some of them for the next call.
+const BATCH_READ_KEYS = 100;
+const BATCH_READ_ATTEMPTS = 5;
 const conflict = () =>
   Object.assign(new Error('Membership changed. Reload and try again.'), { statusCode: 409 });
 
@@ -92,6 +96,33 @@ export const createMembershipStore = ({
       }),
     );
     return validRole(result.Item?.membershipRole) ? result.Item : null;
+  };
+  // The people of `userIds` who are members of the space, in the order given:
+  // one read per 100 people. The writer of the notification store asks this
+  // before it writes a record (lambda/shared/notification-ingest.js).
+  const membersAmong = async (spaceId, userIds) => {
+    const people = [...new Set(userIds)];
+    const members = new Set();
+    for (let start = 0; start < people.length; start += BATCH_READ_KEYS) {
+      let Keys = people
+        .slice(start, start + BATCH_READ_KEYS)
+        .map((userId) => membershipKey(spaceId, userId));
+      for (let attempt = 0; Keys.length > 0; attempt += 1) {
+        if (attempt === BATCH_READ_ATTEMPTS) {
+          throw new Error('The access table did not answer every key');
+        }
+        const { Responses, UnprocessedKeys } = await ddb.send(
+          new BatchGetCommand({
+            RequestItems: { [accessTable]: { Keys, ConsistentRead: true } },
+          }),
+        );
+        for (const item of Responses?.[accessTable] ?? []) {
+          if (validRole(item.membershipRole)) members.add(item.userId);
+        }
+        Keys = UnprocessedKeys?.[accessTable]?.Keys ?? [];
+      }
+    }
+    return people.filter((userId) => members.has(userId));
   };
   const listMembers = (spaceId, token) =>
     query(
@@ -209,6 +240,7 @@ export const createMembershipStore = ({
       accessRequest,
     },
     userDeletion = false,
+    finalWrites = [],
   ) => {
     if (role !== null && !validRole(role)) throw new Error('Invalid membership role');
     // Role-list updates change exactly one field and leave membership intact.
@@ -323,7 +355,7 @@ export const createMembershipStore = ({
     }
     if (remainingOwner) writes.push(userNotDeleting(remainingOwner.userId));
     try {
-      await ddb.send(new TransactWriteCommand({ TransactItems: writes }));
+      await ddb.send(new TransactWriteCommand({ TransactItems: [...writes, ...finalWrites] }));
     } catch (error) {
       if (
         error.name === 'TransactionCanceledException' &&
@@ -918,7 +950,7 @@ export const createMembershipStore = ({
   const deleteSpaceMembers = async (
     spaceId,
     actorId,
-    { keepActor = false, beforeRemove = async () => {} } = {},
+    { keepActor = false, beforeRemove = async () => {}, finalWrites = [] } = {},
   ) => {
     await deleteSpaceRequests(spaceId);
     let nextToken;
@@ -942,19 +974,26 @@ export const createMembershipStore = ({
       const before = await get(spaceId, actorId);
       if (before) {
         await beforeRemove(actorId);
-        await change({
-          spaceId,
-          userId: actorId,
-          actorId,
-          role: null,
-          before,
-          action: 'space-deleted',
-        });
+        // Remove space settings atomically with the final Owner's membership:
+        // saves check that membership, and a failed cleanup remains retryable.
+        await change(
+          {
+            spaceId,
+            userId: actorId,
+            actorId,
+            role: null,
+            before,
+            action: 'space-deleted',
+          },
+          false,
+          finalWrites,
+        );
       }
     }
   };
   return {
     get,
+    membersAmong,
     listMembers,
     listOwners,
     listUserSpaces,

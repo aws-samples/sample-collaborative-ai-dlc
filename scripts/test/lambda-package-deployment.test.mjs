@@ -17,6 +17,13 @@ import test from 'node:test';
 import { stubPublicEcr } from './helpers/public-ecr.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+// The scripts mask deployment values when GITHUB_ACTIONS is true, which CI
+// sets for this process too; each test that wants the masks sets it itself.
+delete process.env.GITHUB_ACTIONS;
+// Colour is decided from these and from the terminal; the tests read plain text.
+for (const name of ['AIDLC_COLOR', 'FORCE_COLOR', 'CLICOLOR_FORCE', 'NO_COLOR', 'TERM']) {
+  delete process.env[name];
+}
 const workflow = readFileSync(join(root, '.github/workflows/deploy-demo.yml'), 'utf8');
 const stepSource = (name) => workflow.split(`      - name: ${name}\n`)[1]?.split('\n      - ')[0];
 const step = (name) => {
@@ -50,6 +57,9 @@ const deploymentFixture = (t) => {
     'scripts/deploy-terraform.sh',
     'scripts/deploy-frontend.sh',
     'scripts/generate-env.sh',
+    'scripts/lib/terraform-outputs.sh',
+    'scripts/lib/terraform-filters.sh',
+    'scripts/lib/ui.sh',
     'scripts/inspect-terraform-plan.mjs',
     'scripts/check-active-executions.mjs',
     'scripts/with-public-ecr-auth.mjs',
@@ -115,8 +125,16 @@ const assert = require('node:assert/strict');
 let args = process.argv.slice(2);
 if (args[0].startsWith('-chdir=')) process.chdir(args.shift().slice(7));
 const command = args[0];
+// The scripts pass -no-color when colour is off; record it and compare the rest.
+if (args.includes('-no-color')) fs.appendFileSync(process.env.EVENTS + '.no-color', command + '\\n');
+args = args.filter((arg) => arg !== '-no-color');
+// A filter holds back a prompt, which has no line end, so the commands the
+// scripts filter must not ask for input; record it and compare the rest.
+if (args.includes('-input=false')) fs.appendFileSync(process.env.EVENTS + '.no-input', command + '\\n');
+args = args.filter((arg) => arg !== '-input=false');
 assert.equal(process.cwd(), ${JSON.stringify(join(directory, 'terraform'))});
 if (command === 'output') {
+  fs.appendFileSync(process.env.EVENTS, args.join(' ') + '\\n');
   // The plan compares with the deployed epoch; older states lack the output.
   if (args.at(-1) === 'os_packages_epoch' && !fs.existsSync(${JSON.stringify(join(directory, 'applied'))})) {
     if (!process.env.FAKE_DEPLOYED_EPOCH) process.exit(1);
@@ -128,9 +146,16 @@ if (command === 'output') {
     user_pool_id: 'test-pool', user_pool_client_id: 'test-client', auth_mode: 'local',
     application_url: 'https://test.example.invalid', application_domain: 'test.example.invalid',
     s3_bucket_name: 'test-frontend', cloudfront_distribution_id: 'test-distribution',
-    v2_executions_table_name: 'test-inventory', seed_blocks_lambda_name: 'test-seed', sso_providers: '[]',
-    os_packages_epoch: process.env.FAKE_EPOCH_OUTPUT || '', prebuilt_images: process.env.FAKE_PREBUILT || '[]' };
-  process.stdout.write(outputs[args.at(-1)] || '');
+    v2_executions_table_name: 'test-inventory', seed_blocks_lambda_name: 'test-seed', sso_providers: [],
+    os_packages_epoch: process.env.FAKE_EPOCH_OUTPUT || '', prebuilt_images: JSON.parse(process.env.FAKE_PREBUILT || '[]') };
+  const [format, name] = args.slice(1);
+  if (!name) {
+    process.stdout.write(JSON.stringify(Object.fromEntries(
+      Object.entries(outputs).map(([key, value]) => [key, { sensitive: false, value }]))));
+    process.exit(0);
+  }
+  if (!Object.hasOwn(outputs, name)) process.exit(1);
+  process.stdout.write(format === '-json' ? JSON.stringify(outputs[name]) : String(outputs[name]));
   process.exit(0);
 }
 fs.appendFileSync(process.env.EVENTS, command + '\\n');
@@ -139,12 +164,25 @@ assert.equal(process.env.TF_INPUT, 'false');
 const config = JSON.parse(fs.readFileSync(process.env.DOCKER_CONFIG + '/config.json'));
 assert.ok(config.auths['public.ecr.aws'].auth);
 if (process.env.FAIL_PHASE === command) process.exit(42);
-if (command === 'init') assert.ok(args.includes('-backend-config=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.s3.tfbackend'));
+if (command === 'init') {
+  assert.ok(args.includes('-backend-config=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.s3.tfbackend'));
+  // A managed install and CI never run terraform/tests, so init skips their
+  // modules there; a developer's checkout keeps them for terraform validate.
+  const skipsTests = process.env.AIDLC_MANAGED_INSTALL === '1' || process.env.GITHUB_ACTIONS === 'true';
+  assert.equal(args.includes('-test-directory=.terraform/no-tests'), skipsTests, 'init test modules: ' + args.join(' '));
+  // Terraform warns "Test directory does not exist" for a missing folder.
+  if (skipsTests) assert.deepEqual(fs.readdirSync('.terraform/no-tests'), []);
+  fs.writeFileSync(process.env.EVENTS + '.automation', process.env.TF_IN_AUTOMATION ?? '<unset>');
+  // One line per module, which the deployment prints as a count.
+  process.stdout.write('Initializing modules...\\n- api in modules/api\\nDownloading registry.terraform.io/x/lambda/aws 1.0.0 for api.handler...\\n- api.handler in .terraform/modules/api.handler\\n\\nTerraform has been successfully initialized!\\n');
+}
 else if (command === 'plan') {
   assert.ok(args.includes('-var-file=' + process.env.AIDLC_CONFIG_DIR + '/environments/prod.tfvars'));
   assert.ok(args.includes('-out=' + process.env.AIDLC_PLAN_FILE));
   fs.writeFileSync(process.env.PLAN_EPOCH, process.env.TF_VAR_os_packages_epoch ?? '<unset>');
   fs.writeFileSync(process.env.AIDLC_PLAN_FILE, 'saved plan');
+  // A refresh line with a resource ID, which the deployment must not print.
+  process.stdout.write('\\x1b[0m\\x1b[1mmodule.lambda.aws_lambda_function.this[0]: Refreshing state... [id=marker-function]\\x1b[0m\\nPlan: 0 to add, 1 to change, 0 to destroy.\\n');
 } else if (command === 'show' && args.length === 2) {
   // The deployed code check reads the applied state.
   assert.deepEqual(args.slice(1), ['-json']);
@@ -155,8 +193,13 @@ else if (command === 'plan') {
   process.stdout.write(fs.readFileSync(process.env.PLAN_JSON));
 } else if (command === 'apply') {
   assert.deepEqual(args.slice(1), [process.env.AIDLC_PLAN_FILE]);
+  // A slow apply, for the heartbeat tests.
+  const pause = Number(process.env.FAKE_APPLY_SECONDS || 0) * 1000;
+  if (pause) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pause);
   assert.equal(fs.readFileSync(args[1], 'utf8'), 'saved plan');
   fs.writeFileSync(${JSON.stringify(join(directory, 'applied'))}, 'applied');
+  // Terraform's coloured output list, which the deployment must not print.
+  process.stdout.write('\\x1b[0m\\x1b[1m\\x1b[32m\\nApply complete!\\x1b[0m\\n\\x1b[0m\\x1b[1m\\x1b[32m\\nOutputs:\\n\\n\\x1b[0mmarker_arn = "arn:aws:iam::000000000000:role/marker"\\n');
 } else process.exit(98);
 `,
   );
@@ -164,9 +207,10 @@ else if (command === 'plan') {
     join(directory, 'bin/npm'),
     `#!/bin/bash
 set -eu
-if [[ "$*" == 'ci --ignore-scripts' ]]; then
+# --no-fund: the deployment output has no funding appeal.
+if [[ "$*" == 'ci --ignore-scripts --no-fund' ]]; then
   [[ "$PWD" == */frontend ]] && echo frontend-ci >> "$EVENTS" || echo root-ci >> "$EVENTS"
-elif [[ "$PWD" == */frontend && "$*" == 'run build' ]]; then
+elif [[ "$PWD" == */frontend && "$*" == 'run build -- --logLevel warn' ]]; then
   [[ -f .env ]]
   echo frontend-build >> "$EVENTS"
   mkdir -p dist/assets
@@ -177,8 +221,11 @@ fi
   write(
     join(directory, 'bin/node'),
     `#!/bin/bash
+# Slow checks, for the heartbeat tests.
+[[ "$1" == */inspect-terraform-plan.mjs ]] && sleep "\${FAKE_INSPECT_SECONDS:-0}"
 if [[ "$1" == */verify-deployed-code.mjs ]]; then
   cat > /dev/null
+  sleep "\${FAKE_VERIFY_SECONDS:-0}"
   echo verify >> "$EVENTS"
   [[ "\${FAIL_PHASE:-}" == verify ]] && exit 1
   exit 0
@@ -203,8 +250,18 @@ set -eu
 case "$1 $2" in
   'ecs describe-clusters') echo None ;;
   'lambda invoke') echo seed >> "$EVENTS"; echo None ;;
-  's3 sync') [[ -d "$3" ]]; echo "upload $4" >> "$EVENTS" ;;
-  'cloudfront create-invalidation') echo invalidate >> "$EVENTS" ;;
+  's3 sync') [[ -d "$3" && " $* " == *' --only-show-errors '* ]] || exit 97; echo "upload $4" >> "$EVENTS" ;;
+  'cloudfront create-invalidation')
+    echo invalidate >> "$EVENTS"
+    if [[ -n "\${FAKE_INVALIDATION_EXIT:-}" ]]; then
+      echo 'An error occurred (AccessDenied) when calling the CreateInvalidation operation' >&2
+      exit "$FAKE_INVALIDATION_EXIT"
+    fi
+    # The AWS CLI prints the whole response unless asked for one field.
+    if [[ " $* " == *' --query Invalidation.Id --output text '* ]]; then echo I2EXAMPLE
+    else echo '{"Location": "https://cloudfront.example.invalid/I2EXAMPLE", "Invalidation": {"Id": "I2EXAMPLE", "InvalidationBatch": {"Paths": {"Items": ["/*"]}}}}'
+    fi
+    ;;
   *) exit 98 ;;
 esac
 `,
@@ -239,14 +296,18 @@ test('MAIN runs one saved plan/apply through the scripts and hands outputs to th
   assert.deepEqual(events(fixture), [
     'root-ci',
     'init',
+    'output -raw os_packages_epoch',
     'plan',
     'show',
     'apply',
+    'output -json',
     'show',
     'verify',
     'inventory',
     'seed',
     'prepare-releases',
+    'output -json',
+    'output -json',
     'frontend-ci',
     'frontend-build',
     'upload s3://test-frontend/assets/',
@@ -264,6 +325,256 @@ test('MAIN runs one saved plan/apply through the scripts and hands outputs to th
       .filter((line) => line === 'login').length,
     1,
   );
+});
+
+test('a managed install reads the outputs once per script', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { AIDLC_MANAGED_INSTALL: '1' });
+  assert.equal(result.status, 0, result.stderr);
+  // The deployed epoch before the plan, then one read each for
+  // deploy-terraform.sh, generate-env.sh and deploy-frontend.sh.
+  assert.deepEqual(
+    events(fixture).filter((event) => event.startsWith('output ')),
+    ['output -raw os_packages_epoch', 'output -json', 'output -json', 'output -json'],
+  );
+});
+
+const outputsHint = /^Terraform outputs are not printed; list them with: /m;
+const assertOutputListHidden = (result) => {
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Apply complete!/);
+  assert.doesNotMatch(result.stdout, /marker_arn|000000000000/);
+  // The plan keeps its plan line and drops the refresh line with its ID.
+  assert.match(result.stdout, /^Refreshed 1 resources and read 0 data sources\.$/m);
+  assert.match(result.stdout, /^Plan: 0 to add, 1 to change, 0 to destroy\.$/m);
+  assert.doesNotMatch(result.stdout, /Refreshing state|marker-function/);
+};
+
+test('run on its own the deployment numbers its phases and names the environment once', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.match(/^\[\d\/\d\] .*$/gm), [
+    '[1/4] Prepare',
+    '[2/4] Plan',
+    '[3/4] Apply',
+    '[4/4] After apply',
+  ]);
+  // The script runs again under the Public ECR wrapper before it prints it.
+  assert.equal(result.stdout.match(/^Deploying environment: prod \(all\)$/gm)?.length, 1);
+});
+
+test('under the installer the deployment prints no phase headers of its own', (t) => {
+  const result = deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /^\[\d\/\d\] /m);
+});
+
+test('the deployment names the silent steps before it runs them', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^Checking the plan for deletions and active executions\.\.\.$/m);
+  assert.match(
+    result.stdout,
+    /^Checking that AWS runs the code this deployment built\.\.\.\n {2}Reading the applied state\.\.\.$/m,
+  );
+});
+
+const noColorCommands = ({ env }) =>
+  existsSync(`${env.EVENTS}.no-color`)
+    ? readFileSync(`${env.EVENTS}.no-color`, 'utf8').trim().split('\n')
+    : [];
+
+test('in a pipe the deployment prints no colour and asks Terraform for none', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(noColorCommands(fixture), ['init', 'plan', 'apply']);
+  assert.match(result.stdout, /^\[1\/4\] Prepare$/m);
+});
+
+for (const [name, value] of [
+  ['NO_COLOR', '1'],
+  ['TERM', 'dumb'],
+]) {
+  test(`${name}=${value} keeps colour off even in GitHub Actions`, (t) => {
+    const fixture = deploymentFixture(t);
+    const result = deploy(fixture, { GITHUB_ACTIONS: 'true', [name]: value });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(noColorCommands(fixture), ['init', 'plan', 'apply']);
+    // The fake Terraform colours its own lines; the scripts add none.
+    assert.equal(result.stdout.includes('\u001b[1;36m'), false);
+  });
+}
+
+test('in GitHub Actions the deployment keeps Terraform colours and colours its phase headers', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { GITHUB_ACTIONS: 'true' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(noColorCommands(fixture), []);
+  assert.ok(
+    result.stdout.split('\n').includes('\u001b[1;36m[1/4]\u001b[0m \u001b[1mPrepare\u001b[0m'),
+    result.stdout,
+  );
+});
+
+test('FORCE_COLOR=1 turns colour on in a pipe', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { FORCE_COLOR: '1' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(noColorCommands(fixture), []);
+  assert.ok(result.stdout.includes('\u001b[1;36m[2/4]'), result.stdout);
+});
+
+const slowly = { AIDLC_HEARTBEAT_SECONDS: '1' };
+
+test('the heartbeat covers the whole plan check, not only reading the plan', (t) => {
+  const result = deploy(deploymentFixture(t), { ...slowly, FAKE_INSPECT_SECONDS: '2.5' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^ {2}\.\.\. still checking the plan \(1s\)$/m);
+});
+
+test('the heartbeat covers the state read and the deployed code check', (t) => {
+  const result = deploy(deploymentFixture(t), { ...slowly, FAKE_VERIFY_SECONDS: '2.5' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^ {2}\.\.\. still checking the deployed code \(1s\)$/m);
+});
+
+test('an apply with resource changes gets no heartbeat: Terraform prints its own progress', (t) => {
+  const result = deploy(deploymentFixture(t), { ...slowly, FAKE_APPLY_SECONDS: '2.5' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /still applying/);
+});
+
+test('an apply without resource changes gets the heartbeat', (t) => {
+  const fixture = deploymentFixture(t);
+  write(
+    fixture.env.PLAN_JSON,
+    JSON.stringify({
+      resource_changes: [{ address: 'data.aws_region.current', change: { actions: ['read'] } }],
+    }),
+  );
+  const result = deploy(fixture, { ...slowly, FAKE_APPLY_SECONDS: '2.5' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /^ {2}\.\.\. still applying \(1s\)$/m);
+});
+
+test('with colour on, errors get a bold red prefix and notes a dim one', (t) => {
+  const fixture = deploymentFixture(t);
+  writeFileSync(
+    tfvarsPath(fixture),
+    `${readFileSync(tfvarsPath(fixture), 'utf8')}os_packages_epoch = "2026-W40"\n`,
+  );
+  const result = deploy(fixture, {
+    FORCE_COLOR: '1',
+    FAIL_PHASE: 'verify',
+    FAKE_ISO_WEEK: '2026-W48',
+  });
+  assert.equal(result.status, 1);
+  assert.ok(
+    result.stderr.includes('\u001b[1;31mError:\u001b[0m Terraform applied the plan,'),
+    result.stderr,
+  );
+  assert.ok(result.stderr.includes('\u001b[2mNote:\u001b[0m the images'), result.stderr);
+});
+
+test('with colour off, errors and notes stay plain text', (t) => {
+  const result = deploy(deploymentFixture(t), { FAIL_PHASE: 'verify' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^Error: Terraform applied the plan,/m);
+});
+
+test('the deployment prints the init module list as one count', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stdout,
+    /^Initializing modules\.\.\.\nInstalled 2 modules \(1 downloaded\)\.\n\nTerraform has been successfully initialized!$/m,
+  );
+  assert.doesNotMatch(result.stdout, /api\.handler/);
+});
+
+test('the deployment runs Terraform in automation mode even when the caller does not', (t) => {
+  // Terraform then leaves out the "terraform apply" and init advice.
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture, { TF_IN_AUTOMATION: '' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(`${fixture.env.EVENTS}.automation`, 'utf8'), '1');
+});
+
+test('the workflow prints the apply without its output list', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assertOutputListHidden(result);
+  // The filter resets the colour Terraform leaves open before the hint.
+  assert.match(result.stdout.replaceAll('\u001b[0m', ''), outputsHint);
+});
+
+test('the workflow runs Terraform without the setup-terraform wrapper', () => {
+  // The wrapper would sit between Terraform and the output filters, die on a
+  // cancel, and copy the hidden output list into the step outputs.
+  const setups = workflow.split('uses: hashicorp/setup-terraform@').slice(1);
+  assert.ok(setups.length > 0, 'the workflow sets up Terraform');
+  for (const setup of setups) {
+    assert.match(setup.split('\n      - ')[0], /^\s+terraform_wrapper: false$/m);
+  }
+});
+
+test('the filtered init and plan ask for no input, so a prompt cannot hide behind the filter', (t) => {
+  const fixture = deploymentFixture(t);
+  const result = deploy(fixture);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readFileSync(`${fixture.env.EVENTS}.no-input`, 'utf8').split('\n'), [
+    'init',
+    'plan',
+    '',
+  ]);
+});
+
+test('in GitHub Actions each deployment script masks the values it loads', (t) => {
+  const result = deploy(deploymentFixture(t), { GITHUB_ACTIONS: 'true' });
+  assert.equal(result.status, 0, result.stderr);
+  // deploy-terraform.sh after the apply, then generate-env.sh and deploy-frontend.sh.
+  assert.equal(result.stdout.match(/^::add-mask::test-pool$/gm)?.length, 3);
+  const lines = result.stdout.split('\n');
+  assert.ok(
+    lines.indexOf('::add-mask::test-pool') <
+      lines.indexOf('Deploying frontend for environment: prod'),
+  );
+});
+
+test('outside GitHub Actions the deployment scripts mask nothing', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /::add-mask::/);
+});
+
+test('a managed install prints the apply without its output list or the hint to list it', (t) => {
+  // The installer has its own summary and the status command, and the
+  // checkout path in the hint changes with every update.
+  const result = deploy(deploymentFixture(t), { AIDLC_MANAGED_INSTALL: '1' });
+  assertOutputListHidden(result);
+  assert.doesNotMatch(result.stdout.replaceAll('\u001b[0m', ''), outputsHint);
+});
+
+test('the frontend deployment prints the CloudFront invalidation as one line', (t) => {
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^CloudFront invalidation requested for \/\*$/m);
+  assert.doesNotMatch(result.stdout, /InvalidationBatch|"Location"/);
+});
+
+test('the deployment output names neither the frontend bucket nor the invalidation', (t) => {
+  // Public CI logs carry this output, and both identify the deployment.
+  const result = deploy(deploymentFixture(t));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^Uploading the frontend\.\.\.$/m);
+  assert.doesNotMatch(result.stdout, /test-frontend|I2EXAMPLE/);
+});
+
+test('a failed CloudFront invalidation fails the frontend deployment', (t) => {
+  const result = deploy(deploymentFixture(t), { FAKE_INVALIDATION_EXIT: '255' });
+  assert.equal(result.status, 255);
+  assert.match(result.stderr, /AccessDenied.*CreateInvalidation/);
+  assert.doesNotMatch(result.stdout, /Frontend deployment complete/);
 });
 
 const tfvarsPath = (fixture) => join(fixture.directory, 'config/environments/prod.tfvars');
@@ -297,10 +608,9 @@ test('a tfvars epoch takes precedence over TF_VAR and notes an older week', (t) 
     FAKE_EPOCH_OUTPUT: '2026-W40',
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.ok(
-    result.stdout.includes(`OS package epoch: 2026-W40 (${tfvarsPath(fixture)})`),
-    result.stdout,
-  );
+  // The file name only: the full path is long and names the home folder.
+  assert.match(result.stdout, /^OS package epoch: 2026-W40 \(prod\.tfvars\)$/m);
+  assert.ok(!result.stdout.includes(tfvarsPath(fixture)), result.stdout);
   assert.match(result.stderr, /last refreshed in 2026-W40\..*--var os_packages_epoch=2026-W48/);
   assert.match(result.stdout, /OS packages: +refreshed for epoch 2026-W40/);
 });

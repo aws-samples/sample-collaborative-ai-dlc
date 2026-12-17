@@ -5,18 +5,36 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 
-const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
+const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn() }));
 vi.mock('@/services/api', () => ({ api, ApiError: class ApiError extends Error {} }));
 vi.mock('../SlackNotificationsCard', () => ({ SlackNotificationsCard: () => <h2>Slack</h2> }));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ user: { userId: 'admin-1', email: 'admin@example.com' } }),
+}));
 
 import { queryClient } from '@/lib/queryClient';
-import type { PlatformNotificationSettings } from '@/services/notificationSettings';
+import type {
+  NotificationChannel,
+  PlatformNotificationSettings,
+} from '@/services/notificationSettings';
 import { NotificationsTab } from './NotificationsTab';
 
 const PATH = '/admin/notification-settings';
+const PUSH_PATH = `${PATH}/web-push`;
+const GENERATED_AT = 1_800_000_000_000;
 
 let stored: PlatformNotificationSettings;
-let failing: Set<'read' | 'save'>;
+let failing: Set<'read' | 'save' | 'push'>;
+// How many key pairs the service generated.
+let generated: number;
+
+const webPush = (settings?: NotificationChannel['settings']): NotificationChannel => ({
+  id: 'web-push',
+  label: 'Browser push',
+  description: 'A notification of your browser or device.',
+  state: settings ? 'configured' : 'not_configured',
+  ...(settings ? { settings } : {}),
+});
 
 beforeEach(() => {
   queryClient.clear();
@@ -26,15 +44,41 @@ beforeEach(() => {
     channels: [],
   };
   failing = new Set();
+  generated = 0;
   api.get.mockReset().mockImplementation(async (path: string) => {
     if (path !== PATH) throw new Error(`Unexpected GET ${path}`);
     if (failing.has('read')) throw new Error('Service unavailable');
     return structuredClone(stored);
   });
   api.put.mockReset().mockImplementation(async (path: string, body: unknown) => {
+    if (path === PUSH_PATH) {
+      if (failing.has('push')) throw new Error('Service unavailable');
+      const channel = stored.channels.find(({ id }) => id === 'web-push');
+      if (!channel?.settings) throw new Error('No key pair');
+      channel.settings.contact = (body as { contact: string }).contact;
+      return structuredClone(stored);
+    }
     if (path !== PATH) throw new Error(`Unexpected PUT ${path}`);
     if (failing.has('save')) throw new Error('Service unavailable');
     stored.retentionDays = (body as { retentionDays: number }).retentionDays;
+    return structuredClone(stored);
+  });
+  // The service keeps the private key to itself: an answer holds the public
+  // key only.
+  api.post.mockReset().mockImplementation(async (path: string, body: unknown) => {
+    if (path !== `${PUSH_PATH}/keys`) throw new Error(`Unexpected POST ${path}`);
+    if (failing.has('push')) throw new Error('Service unavailable');
+    generated += 1;
+    stored.channels = stored.channels.map((channel) =>
+      channel.id === 'web-push'
+        ? webPush({
+            publicKey: `public-key-${generated}`,
+            contact: (body as { contact: string }).contact,
+            generatedAt: GENERATED_AT + generated,
+            generatedBy: 'admin-1',
+          })
+        : channel,
+    );
     return structuredClone(stored);
   });
 });
@@ -145,5 +189,131 @@ describe('NotificationsTab', () => {
       ['Teams', 'Not configured'],
     ]);
     expect(screen.getByRole('heading', { name: 'Slack' })).toBeVisible();
+  });
+});
+
+describe('the set-up of browser push', () => {
+  const contact = () => screen.findByRole('textbox', { name: 'Contact' });
+  const keyState = () => screen.getByTestId('browser-push-key-state');
+  // The state next to the title of the card; the list of channels shows one too.
+  const state = async () =>
+    (await screen.findByRole('heading', { level: 2, name: 'Browser push' })).parentElement!;
+  const withKeys = () => {
+    stored.channels = [
+      webPush({
+        publicKey: 'public-key-0',
+        contact: 'mailto:platform@example.com',
+        generatedAt: GENERATED_AT,
+        generatedBy: 'admin-1',
+      }),
+    ];
+  };
+
+  it('generates the key pair in the application, with the address of the administrator as the contact', async () => {
+    const user = userEvent.setup();
+    stored.channels = [webPush()];
+    render(<NotificationsTab />);
+
+    expect(await contact()).toHaveValue('mailto:admin@example.com');
+    expect(keyState()).toHaveTextContent('No key pair yet.');
+    expect(within(await state()).getByText('Not configured')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Generate key pair' }));
+
+    expect(await screen.findByText('Key pair generated')).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledExactlyOnceWith(`${PUSH_PATH}/keys`, {
+      contact: 'mailto:admin@example.com',
+    });
+    await waitFor(() => expect(keyState()).toHaveTextContent('A key pair exists.'));
+    expect(keyState()).toHaveTextContent('The private key is stored as a secret and is not shown.');
+    expect(within(await state()).getByText('Configured')).toBeInTheDocument();
+    // From here on a further key pair is asked about first.
+    expect(screen.queryByRole('button', { name: 'Generate key pair' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Generate a new key pair' })).toBeEnabled();
+  });
+
+  it.each(['', 'admin@example.com', 'http://example.com/contact', 'mailto:admin'])(
+    'does not offer to generate with the contact "%s"',
+    async (text) => {
+      const user = userEvent.setup();
+      stored.channels = [webPush()];
+      render(<NotificationsTab />);
+      await user.clear(await contact());
+      if (text) await user.type(await contact(), text);
+
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Enter an address that starts with mailto: or https://.',
+      );
+      expect(screen.getByRole('button', { name: 'Generate key pair' })).toBeDisabled();
+    },
+  );
+
+  it('asks before it generates a key pair again, and does nothing on "Cancel"', async () => {
+    const user = userEvent.setup();
+    withKeys();
+    render(<NotificationsTab />);
+    await contact();
+
+    await user.click(screen.getByRole('button', { name: 'Generate a new key pair' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Generate a new key pair?' });
+    expect(dialog).toHaveTextContent(
+      'Every device that has browser push turned on stops receiving it',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(api.post).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Generate a new key pair' }));
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', {
+        name: 'Generate a new key pair',
+      }),
+    );
+
+    expect(await screen.findByText('Key pair generated')).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledExactlyOnceWith(`${PUSH_PATH}/keys`, {
+      contact: 'mailto:platform@example.com',
+    });
+    expect(generated).toBe(1);
+  });
+
+  it('saves another contact without a new key pair', async () => {
+    const user = userEvent.setup();
+    withKeys();
+    render(<NotificationsTab />);
+    const save = () => screen.getByRole('button', { name: 'Save contact' });
+    expect(await contact()).toHaveValue('mailto:platform@example.com');
+    expect(save()).toBeDisabled();
+
+    await user.clear(await contact());
+    await user.type(await contact(), 'https://example.com/contact');
+    await user.click(save());
+
+    expect(await screen.findByText('Saved')).toBeInTheDocument();
+    expect(api.put).toHaveBeenCalledExactlyOnceWith(PUSH_PATH, {
+      contact: 'https://example.com/contact',
+    });
+    expect(api.post).not.toHaveBeenCalled();
+    await waitFor(() => expect(save()).toBeDisabled());
+    expect(await contact()).toHaveValue('https://example.com/contact');
+  });
+
+  it('keeps a failed change visible', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    stored.channels = [webPush()];
+    failing.add('push');
+    render(<NotificationsTab />);
+    await contact();
+
+    await user.click(screen.getByRole('button', { name: 'Generate key pair' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't change the set-up of browser push. Try again.",
+    );
+    expect(keyState()).toHaveTextContent('No key pair yet.');
+    expect(screen.getByRole('button', { name: 'Generate key pair' })).toBeEnabled();
+    vi.restoreAllMocks();
   });
 });

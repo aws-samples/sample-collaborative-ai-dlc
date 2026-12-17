@@ -8,6 +8,7 @@ import gremlin from 'gremlin';
 import { create } from 'neptune-lambda-client';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
+import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { SSMClient } from '@aws-sdk/client-ssm';
 import { S3Client } from '@aws-sdk/client-s3';
@@ -40,8 +41,16 @@ export const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 export const ssm = new SSMClient();
 export const s3 = new S3Client();
 export const agentcore = new BedrockAgentCoreClient({});
+// Publishing the notification requests is one step of a post. A bus that
+// does not answer must not hold the post: the publisher aborts the request at
+// its deadline (lambda/shared/notification-publisher.js). A request timeout
+// here would only log a warning. A connection that cannot be opened is given
+// up in time for the second attempt.
+export const eventBridge = new EventBridgeClient({
+  maxAttempts: 2,
+  requestHandler: { connectionTimeout: 1000 },
+});
 
 export const locksTable = () => process.env.LOCKS_TABLE;
 export const readStateTable = () => process.env.READ_STATE_TABLE;
-export const notificationStoreTable = () => process.env.NOTIFICATION_STORE_TABLE;
-export const notificationSettingsTable = () => process.env.NOTIFICATION_SETTINGS_TABLE;
+export const notificationRequestBus = () => process.env.NOTIFICATION_REQUEST_BUS;

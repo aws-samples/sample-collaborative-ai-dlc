@@ -1,3 +1,4 @@
+import { withRepositoryDiscovery } from './git-providers/repository-discovery.js';
 // GitHub App discovery routes for the create-space flow. The App path must
 // work without any personal OAuth connection, so these routes authenticate
 // with the platform App credentials (JWT → per-installation metadata-read
@@ -12,7 +13,11 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import { buildResponse } from './response.js';
 import { getUserId } from './git-oauth.js';
 import { getGitHubAppConfig } from './github-auth-config.js';
-import { getInstallationReadToken, listAppInstallations } from './git-token.js';
+import {
+  getInstallationReadToken,
+  listAppInstallations,
+  listAppInstallationsPage,
+} from './git-token.js';
 import githubProvider from './git-providers/github.js';
 import { githubInstanceAppSecrets } from './git-providers/github-instance.js';
 
@@ -51,13 +56,43 @@ const handleAppStatus = async (response, instance) => {
 // GET /github/app/repos — repositories across every installation of the App.
 // Installation scoping IS the allowlist: only repos an admin granted the App
 // appear here.
-const handleAppRepos = async (response, instance) => {
+const handleAppRepos = async (response, event, discovery) => {
+  const instance = event.queryStringParameters?.instance;
   const { appId, configured } = await isAppConfigured(instance);
   if (!configured) {
     return response(409, {
       error: 'GitHub App is not configured — set it up on the Admin page',
       code: 'APP_NOT_CONFIGURED',
     });
+  }
+  if (discovery) {
+    const ctx = {
+      ...discovery,
+      instance,
+      discoveryScope: [getUserId(event), appId],
+      listInstallations: (page) =>
+        listAppInstallationsPage({
+          secrets,
+          appId,
+          instance,
+          page,
+          fetchImpl: discovery.fetchImpl,
+        }),
+      installationToken: (installationId) =>
+        getInstallationReadToken({
+          secrets,
+          appId,
+          installationId,
+          instance,
+          fetchImpl: discovery.fetchImpl,
+        }),
+    };
+    return response(
+      200,
+      await githubProvider.listAppReposProgressive(ctx, {
+        cursor: event.queryStringParameters?.cursor,
+      }),
+    );
   }
   const installations = await listAppInstallations({ secrets, appId, instance });
   const repoLists = await Promise.all(
@@ -86,7 +121,13 @@ export const handleGitHubAppDiscovery = async (event) => {
   try {
     const instance = event.queryStringParameters?.instance;
     if (event.path?.endsWith('/app/status')) return await handleAppStatus(response, instance);
-    if (event.path?.endsWith('/app/repos')) return await handleAppRepos(response, instance);
+    if (event.path?.endsWith('/app/repos')) {
+      return await (event.queryStringParameters?.pagination === 'cursor'
+        ? withRepositoryDiscovery((discovery) => handleAppRepos(response, event, discovery), {
+            githubOrigin: instance ? `https://${instance}` : undefined,
+          })
+        : handleAppRepos(response, event));
+    }
     return response(404, { error: 'Not found' });
   } catch (error) {
     if (error.code === 'APP_PRIVATE_KEY_INVALID') {
@@ -96,6 +137,8 @@ export const handleGitHubAppDiscovery = async (event) => {
       return response(409, { error: 'GitHub App is not configured', code: 'APP_NOT_CONFIGURED' });
     }
     logger.error('error', error);
+    if (error.name === 'ProviderError')
+      return response(error.status, { error: error.message, ...error.extra });
     return response(502, { error: 'GitHub App repository discovery failed' });
   }
 };

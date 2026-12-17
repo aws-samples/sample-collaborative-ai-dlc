@@ -44,10 +44,6 @@ vi.mock('@/services/realtime', () => ({
   },
 }));
 
-vi.mock('./MentionToasts', () => ({
-  MentionToasts: () => null,
-}));
-
 import { DiscussionProvider, useDiscussions } from './DiscussionProvider';
 
 function CurrentRole() {

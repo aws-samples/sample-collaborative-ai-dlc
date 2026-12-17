@@ -1,11 +1,14 @@
-// Agent gates publish gate.pending from inside the existing
-// gate-answered-early step, on the real durable runner.
+// Agent gates publish gate.pending, and the notice that notifies the people
+// who may answer, from inside the existing gate-answered-early step, on the
+// real durable runner.
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import {
   LocalDurableTestRunner,
   WaitingOperationStatus,
 } from '@aws/durable-execution-sdk-js-testing';
+import { GATE_PENDING_DETAIL_TYPE } from '../../shared/gate-pending-notice.js';
+import { NOTIFICATION_REQUEST_SOURCE } from '../../shared/notification-publisher.js';
 import { __durableHandler } from './fixtures/completion-handler.js';
 
 const send = vi.hoisted(() => vi.fn(async () => ({ FailedEntryCount: 0 })));
@@ -25,6 +28,25 @@ const published = () =>
     const [entry] = command.input.Entries;
     return [entry.DetailType, JSON.parse(entry.Detail)];
   });
+
+// The published events with the bus and the source each one went to.
+const entries = () =>
+  send.mock.calls.map(([command]) => {
+    const [entry] = command.input.Entries;
+    return {
+      bus: entry.EventBusName,
+      source: entry.Source,
+      type: entry.DetailType,
+      detail: JSON.parse(entry.Detail),
+    };
+  });
+
+const NOTICE = {
+  bus: 'platform-bus',
+  source: NOTIFICATION_REQUEST_SOURCE,
+  type: GATE_PENDING_DETAIL_TYPE,
+  detail: { version: 1, projectId: 'p1', intentId: 'i1', executionId: 'i1', humanTaskId: 'h1' },
+};
 
 beforeAll(async () => {
   await LocalDurableTestRunner.setupTestEnvironment();
@@ -193,5 +215,52 @@ describe('agent gate notification event', () => {
     expect(upgraded).toEqual(baseline);
     // The gate was already waiting, and is answered by the time the run replays.
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('publishes the notice of the gate to the bus of the platform once, without adding a durable operation', async () => {
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', '');
+    const withoutBus = await runThroughGate();
+    expect(send).not.toHaveBeenCalled();
+
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'platform-bus');
+    const withBus = await runThroughGate();
+    expect(withBus).toEqual(withoutBus);
+    // The notice names the gate and holds nothing of it.
+    expect(entries()).toEqual([NOTICE]);
+  });
+
+  it('publishes the notice next to the outbound event, each to its own bus and source', async () => {
+    vi.stubEnv('NOTIFICATION_EVENT_BUS', 'feed-bus');
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'platform-bus');
+    await runThroughGate();
+
+    expect(entries().toSorted((a, b) => a.bus.localeCompare(b.bus))).toEqual([
+      expect.objectContaining({
+        bus: 'feed-bus',
+        source: 'collaborative-ai-dlc',
+        type: 'gate.pending',
+      }),
+      NOTICE,
+    ]);
+  });
+
+  it('publishes no notice for a gate that was already waiting when the run replays', async () => {
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', '');
+    const baseline = await runThroughGate();
+
+    const upgraded = await runThroughGate({
+      atGate: () => vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'platform-bus'),
+    });
+    expect(upgraded).toEqual(baseline);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('parks on the gate when the bus does not take the notice', async () => {
+    vi.stubEnv('NOTIFICATION_REQUEST_BUS', 'platform-bus');
+    send.mockRejectedValueOnce(new Error('bus down'));
+
+    // The run reaches its gate, is answered and completes.
+    await runThroughGate();
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

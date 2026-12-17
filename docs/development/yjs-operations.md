@@ -23,7 +23,8 @@ yjs_scaling = {
     min_capacity = 2
     max_capacity = 8
   }
-  # Add existing SNS topic ARNs to receive capacity/error alarms:
+  # Capacity/error alarms notify the root alarm_actions; set this only to
+  # send them somewhere else:
   # alarm_actions = ["arn:aws:sns:REGION:ACCOUNT:TOPIC"]
 }
 ```
@@ -53,8 +54,8 @@ Owners and Members can edit; Viewers can read. The projects Lambda checks access
 when a document opens. For each sync or save message, the worker reads current
 membership directly from DynamoDB and applies the shared Cedar policy
 (`lambda/shared/policies/space.cedar`) locally.
-Membership is not cached. Disabling `DOC_TOKEN_ENFORCE` does not bypass identity
-or membership checks.
+Membership is not cached. Every connection needs a valid scope token bound to the
+signed-in user; a missing, expired or mismatched token is rejected (403).
 
 Temporary permission lookup failures cause a retryable disconnect (1013).
 The browser keeps its last known permissions and unsent edits during network
@@ -119,8 +120,8 @@ within that window.
 ## Metrics and incident checks
 
 Run `terraform output -json yjs_scaling` for sizing and the CloudWatch service
-name. Metrics use the `CollaborativeAI/Yjs` namespace. Configure `alarm_actions`
-to receive notifications.
+name. Metrics use the `CollaborativeAI/Yjs` namespace. Set the root `alarm_actions` (or
+`yjs_scaling.alarm_actions` to override it) to receive notifications.
 
 | Symptom                           | Check                                                                                  |
 | --------------------------------- | -------------------------------------------------------------------------------------- |

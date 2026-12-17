@@ -5,10 +5,18 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 import {
+  MESSAGE_GUARD_PENDING_SECONDS,
+  NOTIFICATION_REDACTION_REPEAT_SECONDS,
   PENDING_NOTIFICATION_ATTRIBUTE,
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
   PENDING_NOTIFICATIONS_INDEX,
 } from '../../lambda/discussions/constants.js';
+import { GATE_PENDING_DETAIL_TYPE } from '../../lambda/shared/gate-pending-notice.js';
+import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
+import {
+  NOTIFICATION_REQUEST_DETAIL_TYPE,
+  NOTIFICATION_REQUEST_SOURCE,
+} from '../../lambda/shared/notification-publisher.js';
 import {
   NOTIFICATION_CREATED_AT_INDEX,
   NOTIFICATION_PARTITION_KEY,
@@ -245,6 +253,109 @@ test('the discussion locks table has the index the notification recovery pass qu
   );
 });
 
+test('the rule of the notification writer matches the event the publisher sends, within the time a redaction waits', () => {
+  const ingest = read('terraform/modules/api/lambda/notification-ingest.tf');
+  const local = (name) => ingest.match(new RegExp(`^  ${name}\\s*=\\s*(.+)$`, 'm'))?.[1];
+
+  assert.equal(local('notification_request_source'), `"${NOTIFICATION_REQUEST_SOURCE}"`);
+  assert.equal(local('notification_request_detail_type'), `"${NOTIFICATION_REQUEST_DETAIL_TYPE}"`);
+
+  // An integration puts its rules on the source of the outbound notification
+  // events. That source is never the one of the requests: not by default, and
+  // not by the choice of a deployment.
+  const variables = read('terraform/variables.tf');
+  const source = variables.slice(variables.indexOf('variable "notification_event_source" {'));
+  const outbound = source.slice(0, source.indexOf('\n}\n'));
+  assert.notEqual(outbound.match(/^  default\s*=\s*"([^"]+)"$/m)?.[1], NOTIFICATION_REQUEST_SOURCE);
+  assert.ok(
+    outbound.includes(`var.notification_event_source != "${NOTIFICATION_REQUEST_SOURCE}"`),
+    'a deployment must not be able to give the outbound events the source of the requests',
+  );
+
+  // Three times that depend on each other. The bus and the function try a
+  // request for no longer than the writer stores it with its excerpt, so no
+  // request loses its text on the way. And the discussions function repeats
+  // the requests of a redaction later than that, so a request the writer
+  // stores with its excerpt is corrected afterwards. The room in between is
+  // for a request that is published after the redaction began, by a run that
+  // read the message before: a run of that function ends within the pending
+  // window of its message guard.
+  const seconds = [
+    'notification_ingest_delivery_seconds',
+    'notification_ingest_retry_seconds',
+    'notification_ingest_timeout_seconds',
+  ].map((name) => Number(local(name)));
+  assert.ok(seconds.every((value) => Number.isInteger(value) && value > 0));
+  assert.ok(seconds.reduce((sum, value) => sum + value) <= NOTIFICATION_MESSAGE_FRESH_SECONDS);
+  assert.ok(
+    NOTIFICATION_MESSAGE_FRESH_SECONDS + MESSAGE_GUARD_PENDING_SECONDS <=
+      NOTIFICATION_REDACTION_REPEAT_SECONDS,
+  );
+});
+
+test('the rule of the gate notices matches the event the orchestrator sends and hands it to the intents function', () => {
+  const gates = read('terraform/modules/api/lambda/gate-notifications.tf');
+  const main = read('terraform/modules/api/lambda/main.tf');
+  const block = (source, header) => {
+    const start = source.indexOf(header);
+    assert.notEqual(start, -1, `${header} is missing`);
+    return source.slice(start, source.indexOf('\n}\n', start));
+  };
+
+  // The notice has the source of the notification requests and a detail type
+  // of its own: the rule of the writer and a rule of an integration on the
+  // outbound `gate.pending` event never get it.
+  assert.equal(
+    gates.match(/^  gate_pending_detail_type\s*=\s*(.+)$/m)?.[1],
+    `"${GATE_PENDING_DETAIL_TYPE}"`,
+  );
+  assert.notEqual(GATE_PENDING_DETAIL_TYPE, NOTIFICATION_REQUEST_DETAIL_TYPE);
+  assert.notEqual(GATE_PENDING_DETAIL_TYPE, 'gate.pending');
+  const rule = block(gates, 'resource "aws_cloudwatch_event_rule" "gate_notifications" {');
+  assert.match(rule, /event_bus_name\s*=\s*aws_cloudwatch_event_bus\.notifications\.name/);
+  assert.match(rule, /source\s*=\s*\[local\.notification_request_source\]/);
+  assert.match(rule, /"detail-type"\s*=\s*\[local\.gate_pending_detail_type\]/);
+
+  // The intents function owns the rule of who may act on a gate. A notice the
+  // bus cannot hand over ends in the dead-letter queue of that function, whose
+  // policy lets the bus send from this rule.
+  const target = block(gates, 'resource "aws_cloudwatch_event_target" "gate_notifications" {');
+  assert.match(target, /arn\s*=\s*module\.intents_lambda\.lambda_function_arn/);
+  assert.match(target, /arn\s*=\s*aws_sqs_queue\.intents_attachment_events_dlq\.arn/);
+  const permission = block(gates, 'resource "aws_lambda_permission" "gate_notifications" {');
+  assert.match(permission, /function_name\s*=\s*module\.intents_lambda\.lambda_function_name/);
+  assert.match(permission, /source_arn\s*=\s*aws_cloudwatch_event_rule\.gate_notifications\.arn/);
+  assert.match(
+    block(main, 'resource "aws_sqs_queue_policy" "intents_attachment_events_dlq" {'),
+    /aws_cloudwatch_event_rule\.gate_notifications\.arn/,
+  );
+
+  // The orchestrator publishes the notice and the intents function the
+  // notification requests: each is told the bus and may put events on it, and
+  // the orchestrator still reads no membership.
+  const publishers = gates.match(/\bgate_notification_publishers\s*=\s*\{[^}]*\}/)?.[0];
+  assert.deepEqual(
+    [...publishers.matchAll(/aws_iam_role\.([^.]+)\.id/g)].map(([, role]) => role),
+    ['v2_orchestrator', 'intents'],
+  );
+  assert.match(
+    block(gates, 'resource "aws_iam_role_policy" "gate_notifications" {'),
+    /Action\s*=\s*\["events:PutEvents"\]\s*Resource\s*=\s*aws_cloudwatch_event_bus\.notifications\.arn/,
+  );
+  const busName = /NOTIFICATION_REQUEST_BUS\s*=\s*aws_cloudwatch_event_bus\.notifications\.name/;
+  assert.match(block(main, 'module "v2_orchestrator_lambda" {'), busName);
+  assert.match(block(main, '  intents_environment = merge({'), busName);
+  const membership = read('terraform/modules/api/lambda/membership.tf');
+  assert.doesNotMatch(
+    membership.match(/\bmembership_readers\s*=\s*\{[^}]*\}/)[0],
+    /v2_orchestrator/,
+  );
+  assert.doesNotMatch(
+    block(main, 'module "v2_orchestrator_lambda" {'),
+    /ACCESS_TABLE|SSO_ROLE_CONFIG/,
+  );
+});
+
 test('Neptune and production S3 resources resist accidental deletion', () => {
   const neptune = read('terraform/modules/data/neptune/main.tf');
   assert.match(neptune, /deletion_protection\s+= var\.deletion_protection/);
@@ -393,6 +504,8 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
     'terraform/modules/api/lambda/main.tf',
     'terraform/modules/api/lambda/notifications.tf',
     'terraform/modules/api/lambda/notification-settings.tf',
+    'terraform/modules/api/lambda/notification-ingest.tf',
+    'terraform/modules/api/lambda/notification-delivery.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',
@@ -441,11 +554,11 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
     /enable_public_egress\s+= contains\(\["public-egress", "all"\], var\.lambda_vpc_scope\)/,
   );
 
+  // The deployment summary prints the NAT addresses for every scope: with
+  // "required", source-control, trackers and the AgentCore runtime use them.
   const deploy = read('scripts/deploy-terraform.sh');
-  assert.match(
-    deploy,
-    /"\$lambda_vpc_scope" == "public-egress" \|\| "\$lambda_vpc_scope" == "all"/,
-  );
+  assert.match(deploy, /nat_ips="\$\(tf_output_value nat_egress_public_ips json /);
+  assert.doesNotMatch(deploy, /"\$lambda_vpc_scope" == "public-egress"/);
 });
 
 test('every Lambda module log group expires its events', () => {
@@ -630,6 +743,8 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
               'membership.tf',
               'notifications.tf',
               'notification-settings.tf',
+              'notification-ingest.tf',
+              'notification-delivery.tf',
               'user-access-cleanup.tf',
             ]
               .map((file) => read(`terraform/modules/api/lambda/${file}`))
@@ -746,7 +861,10 @@ test('teardown covers every protected data store and cannot automate production'
     /terraform -chdir="\$TF_DIR" plan[\s\S]*?"\$\{EXISTING_PROTECTION_TARGETS\[@\]\}"/,
   );
   assert.match(destroy, /--deletion-protection-only/);
-  assert.match(destroy, /terraform -chdir="\$TF_DIR" apply -auto-approve "\$PREPARATION_PLAN"/);
+  assert.match(
+    destroy,
+    /terraform -chdir="\$TF_DIR" apply \$\{TF_COLOR_ARGS\[@\]\+"\$\{TF_COLOR_ARGS\[@\]\}"\} -auto-approve "\$PREPARATION_PLAN"/,
+  );
 
   const installer = read('scripts/install.sh');
   assert.match(installer, /destroy_command\(\)[\s\S]*?\[\[ "\$ENVIRONMENT" == "prod" \]\]/);

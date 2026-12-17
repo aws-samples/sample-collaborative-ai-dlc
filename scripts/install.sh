@@ -55,6 +55,7 @@ PERSISTED_AUTH_MODE="local"
 SOURCE=""
 ASSUME_YES="${AIDLC_YES:-0}"
 ALLOW_DOWNGRADE="${AIDLC_ALLOW_DOWNGRADE:-0}"
+BACKUP_KEEP="${AIDLC_BACKUP_KEEP:-10}"
 REAPPLY=0
 REFRESH_OS_PACKAGES=0
 
@@ -428,7 +429,7 @@ validate_domain_config() {
     fi
 
     for host in "${DOMAIN_HOSTS[@]}"; do
-        if ! printf '%s' "$host" | grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'; then
+        if ! grep -qE '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' <<<"$host"; then
             echo "Invalid hostname '$host'. Use a bare lowercase hostname without scheme, port or path (e.g. aidlc.example.com)." >&2
             exit 2
         fi
@@ -549,7 +550,7 @@ validate_hosted_zone() {
 validate_alias_availability() {
     local checkout="${1:-}" distributions distribution_id current_id="" host
     if ! distributions="$(aws cloudfront list-distributions --output json 2>/dev/null)"; then
-        echo "Warning: could not list CloudFront distributions to check hostname availability; continuing." >&2
+        echo "$(ui_style '1;33' Warning:) could not list CloudFront distributions to check hostname availability; continuing." >&2
         return 0
     fi
     # AWS CLI v2 pagination prints nothing when the account has no
@@ -577,8 +578,18 @@ validate_alias_availability() {
     done
 }
 
+# The S3 state backend written by bootstrap.sh uses native locking
+# (use_lockfile), which Terraform supports from 1.10 and made generally
+# available in 1.11, and terraform init loads terraform/tests, which use
+# override_during (1.11). Keep in step with required_version in terraform/.
+# This is the minimum to deploy; running the Terraform tests themselves needs
+# 1.12 or later (some asserts rely on && short-circuiting), and CI pins a newer
+# version.
+TERRAFORM_MINIMUM_VERSION="1.11.0"
+
 require_terraform_version() {
     local version
+    local required="Terraform ${TERRAFORM_MINIMUM_VERSION%.0} or later is required (terraform/tests use override_during, and the S3 state backend uses native locking)"
     if ! version="$(terraform version -json 2>/dev/null | node -e '
       let input = "";
       process.stdin.setEncoding("utf8");
@@ -593,15 +604,15 @@ require_terraform_version() {
         }
       });
     ')"; then
-        echo "Could not determine the Terraform version; Terraform 1.4 or later is required." >&2
+        echo "Could not determine the Terraform version; $required." >&2
         return 1
     fi
     if ! is_semver "$version"; then
-        echo "Could not parse Terraform version '$version'; Terraform 1.4 or later is required." >&2
+        echo "Could not parse Terraform version '$version'; $required." >&2
         return 1
     fi
-    if [[ "$(version_cmp "$version" "1.4.0")" -lt 0 ]]; then
-        echo "Terraform 1.4 or later is required; found $version." >&2
+    if [[ "$(version_cmp "$version" "$TERRAFORM_MINIMUM_VERSION")" -lt 0 ]]; then
+        echo "$required; found $version. Upgrade Terraform: https://developer.hashicorp.com/terraform/install" >&2
         return 1
     fi
 }
@@ -623,6 +634,7 @@ require_commands() {
 require_destroy_commands() {
     [[ "${AIDLC_TEST_MODE:-0}" == 1 ]] && return
     # The destroy plan builds the Lambda packages: node and npm as well.
+    # destroy.sh also checks the state backup with node before it destroys anything.
     local missing=0 command
     for command in terraform node npm; do
         if ! command -v "$command" >/dev/null 2>&1; then
@@ -630,7 +642,9 @@ require_destroy_commands() {
             missing=1
         fi
     done
-    return "$missing"
+    [[ "$missing" == 0 ]] || return 1
+    # Check before the destroy confirmation, not after the operator answers it.
+    require_terraform_version
 }
 
 confirm() {
@@ -651,7 +665,7 @@ confirm_destroy() {
         echo "Destruction requires an interactive terminal or --yes." >&2
         return 1
     fi
-    echo "WARNING: This permanently destroys all AI-DLC resources and application data"
+    echo "$(ui_style '1;33' WARNING:) This permanently destroys all AI-DLC resources and application data"
     echo "for environment '$ENVIRONMENT'. Local configuration and the state bucket are retained."
     read -r -p "Type the environment name '$ENVIRONMENT' to continue: " answer
     [[ "$answer" == "$ENVIRONMENT" ]]
@@ -835,6 +849,18 @@ checkout_ref() {
     TARGET_CHECKOUT="$destination"
 }
 
+# Says what the checkout fetches: a clone prints nothing (--quiet) and can
+# take a while, and an error from it then shows under this line.
+announce_checkout() {
+    if [[ -n "$REF" ]]; then
+        echo "Fetching branch '$REF'..."
+    elif [[ -n "$VERSION" ]]; then
+        echo "Fetching AI-DLC v$VERSION..."
+    else
+        echo "Fetching the latest AI-DLC release..."
+    fi
+}
+
 select_checkout() {
     if [[ -n "$REF" ]]; then
         checkout_ref "$REF"
@@ -871,7 +897,7 @@ tfvars_upsert() {
     if grep -qE "^[[:space:]]*${key}[[:space:]]*=" "$file"; then
         existing="$(grep -m 1 -E "^[[:space:]]*${key}[[:space:]]*=" "$file")"
         if [[ "$warn_on_change" == 1 && "$existing" != "$key = $value" ]]; then
-            echo "Warning: managed installer is updating '$key' in $file to match installer configuration." >&2
+            echo "$(ui_style '1;33' Warning:) managed installer is updating '$key' in $file to match installer configuration." >&2
         fi
         # Backslash, ampersand and the delimiter are special in a sed replacement.
         escaped_value="$(printf '%s' "$value" | sed 's/[\\&|]/\\&/g')"
@@ -907,7 +933,7 @@ refresh_os_packages_epoch() {
             echo "Resuming the unfinished OS package refresh for epoch $epoch, started ${started:-at an unknown time}."
             echo "To start a new refresh instead, delete $OS_PACKAGES_REFRESH_PENDING."
         else
-            echo "Warning: ignoring the invalid OS package refresh marker $OS_PACKAGES_REFRESH_PENDING." >&2
+            echo "$(ui_style '1;33' Warning:) ignoring the invalid OS package refresh marker $OS_PACKAGES_REFRESH_PENDING." >&2
             epoch=""
         fi
     fi
@@ -923,7 +949,7 @@ refresh_os_packages_epoch() {
         fi
     done
     if [[ -n "$pinned" ]]; then
-        echo "Warning: the refresh does not rebuild pinned images ($pinned in $tfvars). Remove their *_image_tag variables from it to refresh them." >&2
+        echo "$(ui_style '1;33' Warning:) the refresh does not rebuild pinned images ($pinned in $tfvars). Remove their *_image_tag variables from it to refresh them." >&2
     fi
 }
 
@@ -979,17 +1005,130 @@ use_terraform_plugin_cache() {
 
 terraform_init() {
     local checkout="$1"
-    terraform -chdir="$checkout/terraform" init -reconfigure \
+    # A managed checkout never runs terraform/tests: skip their modules, as
+    # deploy-terraform.sh does in a managed install (empty folder, see there).
+    mkdir -p "$checkout/terraform/.terraform/no-tests"
+    terraform -chdir="$checkout/terraform" init -reconfigure -test-directory=.terraform/no-tests \
         -backend-config="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
 }
 
+# Prints one setting of an .s3.tfbackend file, without quotes.
+backend_setting() {
+    awk -v name="$2" '
+      $0 ~ "^[[:space:]]*" name "[[:space:]]*=" {
+        sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]*$/, ""); gsub(/^"|"$/, ""); print; exit
+      }' "$1"
+}
+
+# Writes the state to $2 only when the pull is complete and is a Terraform
+# state: a failed or cut-off pull never leaves a file under the backup's name.
+pull_state_backup() {
+    local tf_dir="$1" backup="$2" partial="$2.partial"
+    if ! terraform -chdir="$tf_dir" state pull > "$partial"; then
+        rm -f "$partial"
+        echo "$(ui_style '1;31' Error:) terraform state pull failed; no state backup was written." >&2
+        return 1
+    fi
+    if ! node -e '
+      let state;
+      try { state = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); } catch {}
+      const valid = state?.version === 4 && typeof state.lineage === "string" &&
+        state.lineage !== "" && Number.isInteger(state.serial) && state.serial >= 0 &&
+        Array.isArray(state.resources);
+      process.exit(valid ? 0 : 1);
+    ' "$partial"; then
+        rm -f "$partial"
+        echo "$(ui_style '1;31' Error:) terraform state pull returned an empty or incomplete state; no state backup was written." >&2
+        return 1
+    fi
+    chmod 600 "$partial"
+    mv "$partial" "$backup"
+}
+
+# Checked when the update starts, before it changes anything.
+require_valid_backup_keep() {
+    [[ "$BACKUP_KEEP" =~ ^[1-9][0-9]{0,3}$ ]] && return
+    echo "AIDLC_BACKUP_KEEP must be a whole number from 1 to 9999; found '$BACKUP_KEEP'." >&2
+    return 1
+}
+
+# Keeps the newest AIDLC_BACKUP_KEEP update backups of each kind. Pre-destroy
+# copies have another name and are never removed. A partial copy is never a
+# backup: one is left only by a run interrupted during the pull.
+prune_backups() {
+    local suffix name names=() i
+    rm -f "$DATA_ROOT/backups"/terraform-*.partial
+    for suffix in json tfstate; do
+        names=()
+        while IFS= read -r name; do
+            [[ "$name" =~ ^terraform-[0-9]{8}T[0-9]{6}Z\.$suffix$ ]] && names+=("$name")
+        done < <(ls -1 "$DATA_ROOT/backups" | sort -r)
+        for ((i = BACKUP_KEEP; i < ${#names[@]}; i++)); do
+            rm -f "$DATA_ROOT/backups/${names[i]}"
+        done
+    done
+}
+
+# Prints the state bucket's versioning status, or "unknown" and the first line
+# of the CLI error, so the warning can say why no version was recorded. The
+# line ends at the operation name: the rest of an AccessDenied names the
+# caller's account and role.
+state_bucket_versioning() {
+    local bucket="$1" region="$2" error status
+    error="$(mktemp)"
+    if status="$(aws s3api get-bucket-versioning --bucket "$bucket" --region "$region" \
+        --query Status --output text 2>"$error")"; then
+        echo "$status"
+    else
+        echo "unknown: $(grep -m 1 . "$error" | sed 's/ operation: .*/ operation/')"
+    fi
+    rm -f "$error"
+}
+
+# The state bucket keeps every earlier state when versioning is on
+# (scripts/bootstrap.sh turns it on), so the backup records the version of the
+# state object instead of copying it. A bucket without versioning gets a local
+# copy of the state.
 backup_state() {
-    local checkout="$1" backup
-    backup="$DATA_ROOT/backups/terraform-$(date -u +%Y%m%dT%H%M%SZ).tfstate"
-    terraform_init "$checkout" >/dev/null
-    terraform -chdir="$checkout/terraform" state pull > "$backup"
-    chmod 600 "$backup"
-    echo "Terraform state backup: $backup"
+    local checkout="$1" backend bucket key region versioning="" stamp record head version
+    backend="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.s3.tfbackend"
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    bucket="$(backend_setting "$backend" bucket)"
+    key="$(backend_setting "$backend" key)"
+    region="$(backend_setting "$backend" region)"
+    region="${region:-$REGION}"
+    if [[ -n "$bucket" && -n "$key" ]]; then
+        versioning="$(state_bucket_versioning "$bucket" "$region")"
+    fi
+    if [[ "$versioning" == Enabled ]] &&
+        head="$(aws s3api head-object --bucket "$bucket" --key "$key" --region "$region" --output json)"; then
+        record="$DATA_ROOT/backups/terraform-$stamp.json"
+        version="$(node -e '
+          const fs = require("node:fs");
+          const [record, bucket, key, region] = process.argv.slice(1);
+          const head = JSON.parse(fs.readFileSync(0, "utf8"));
+          if (!head.VersionId) process.exit(1);
+          fs.writeFileSync(`${record}.partial`, JSON.stringify({
+            bucket, key, region, versionId: head.VersionId, eTag: head.ETag,
+            contentLength: head.ContentLength, lastModified: head.LastModified,
+          }, null, 2) + "\n", { mode: 0o600 });
+          fs.renameSync(`${record}.partial`, record);
+          process.stdout.write(head.VersionId);
+        ' "$record" "$bucket" "$key" "$region" <<< "$head")" || version=""
+    fi
+    if [[ -n "${version:-}" ]]; then
+        echo "Terraform state backup: version $version of s3://$bucket/$key (record: $record)"
+        echo "  To restore it, see \"Restore the Terraform state\" in docs/getting-started/setup.md:"
+        # The key comes from an editable backend file, so the command is quoted to paste safely.
+        printf '  aws s3api get-object --bucket %q --key %q --region %q --version-id %q <file>\n' \
+            "$bucket" "$key" "$region" "$version"
+    else
+        echo "$(ui_style '1;33' Warning:) could not record a version of the Terraform state in s3://${bucket:-?}/${key:-?} (bucket versioning: ${versioning:-unknown}); saving a local copy instead." >&2
+        terraform_init "$checkout" >/dev/null
+        pull_state_backup "$checkout/terraform" "$DATA_ROOT/backups/terraform-$stamp.tfstate"
+        echo "Terraform state backup: $DATA_ROOT/backups/terraform-$stamp.tfstate"
+    fi
+    prune_backups
 }
 
 deploy_v1() {
@@ -1038,19 +1177,115 @@ deploy_v1() {
     rm -f "$plan"
 }
 
+# Copies of scripts/lib/ui.sh, which a downloaded installer does not have.
+# Decides once whether the output uses colour and exports AIDLC_COLOR=1 or 0,
+# so a child script whose stdout is a pipe (a filter, tee) follows the
+# outermost script. A value already set is kept. Colour is on in a terminal
+# and in GitHub Actions, whose log viewer shows it, and off with NO_COLOR or
+# TERM=dumb; FORCE_COLOR=1 or CLICOLOR_FORCE=1 turn it on in a pipe.
+ui_color_decide() {
+    if [[ -z "${AIDLC_COLOR:-}" ]]; then
+        AIDLC_COLOR=0
+        # bash sets TERM=dumb for itself when the environment has no TERM, as
+        # in GitHub Actions, so only an exported TERM counts.
+        if [[ -n "${NO_COLOR:-}" || "$(printenv TERM)" == dumb ]]; then
+            AIDLC_COLOR=0
+        elif [[ "${FORCE_COLOR:-}" == 1 || "${CLICOLOR_FORCE:-}" == 1 || "${GITHUB_ACTIONS:-}" == true ]]; then
+            AIDLC_COLOR=1
+        elif [[ -t 1 ]]; then
+            AIDLC_COLOR=1
+        fi
+    fi
+    export AIDLC_COLOR
+}
+
+# ui_style SGR TEXT
+# Prints TEXT in the style SGR when colour is on, plain otherwise. Only the
+# basic codes, which light and dark terminal themes both map to readable
+# shades: 1 bold, 2 dim, 31 red, 32 green, 33 yellow, 36 cyan (and their
+# combinations, such as 1;36). Style a prefix or one word, not a sentence.
+ui_style() {
+    if [[ "${AIDLC_COLOR:-0}" == 1 ]]; then
+        printf '\033[%sm%s\033[0m' "$1" "$2"
+    else
+        printf '%s' "$2"
+    fi
+}
+
+# ui_phase INDEX TOTAL TITLE
+# Prints the header of a numbered phase, such as "[3/6] Plan".
+ui_phase() {
+    printf '%s %s\n' "$(ui_style '1;36' "[$1/$2]")" "$(ui_style 1 "$3")"
+}
+
+# The phases of this command, set by announce_phases. timed_phase numbers
+# them in its headers and adds up their time for the summary.
+PHASES=()
+PHASE_INDEX=0
+PHASE_SECONDS=""
+PHASE_TIMES=()
+
+announce_phases() {
+    local list
+    PHASES=("$@")
+    list="$(printf ', %s' "$@")"
+    printf '%s\n' "$(ui_style 2 "Steps: ${list:2}")"
+}
+
+print_phase_header() {
+    local name="$1"
+    [[ ${#PHASES[@]} -gt 0 ]] || return 0
+    PHASE_INDEX=$((PHASE_INDEX + 1))
+    ui_phase "$PHASE_INDEX" "${#PHASES[@]}" "$(printf '%s' "${name:0:1}" | tr '[:lower:]' '[:upper:]')${name:1}"
+}
+
 # Prints how long a deployment phase took, so that updates can be compared.
 # Call it as a plain statement: inside `if`, `||` or `&&`, bash ignores errexit
 # in the phase, which would then run past a failure and still print its time.
 timed_phase() {
-    local name="$1" start="$SECONDS" elapsed
+    local name="$1" start="$SECONDS"
     shift
+    print_phase_header "$name"
     "$@"
-    elapsed=$((SECONDS - start))
+    report_phase_time "$name" "$start"
+}
+
+# report_phase_time NAME START: prints the phase's time and adds it to the
+# summary's total.
+report_phase_time() {
+    local name="$1" elapsed=$((SECONDS - $2))
+    PHASE_SECONDS=$((${PHASE_SECONDS:-0} + elapsed))
+    PHASE_TIMES+=("$name $(short_duration "$elapsed")")
     printf 'Phase %s took %dm%02ds.\n' "$name" $((elapsed / 60)) $((elapsed % 60))
+}
+
+# 42 -> 42s, 238 -> 3m58s.
+short_duration() {
+    if [[ "$1" -lt 60 ]]; then
+        printf '%ds' "$1"
+    else
+        printf '%dm%02ds' $(($1 / 60)) $(($1 % 60))
+    fi
+}
+
+# The time of each finished phase, for the summary: "checkout 3s, plan 3m58s".
+phase_times() {
+    local list
+    list="$(printf ', %s' "${PHASE_TIMES[@]}")"
+    printf '%s' "${list:2}"
 }
 
 deploy_v2_phase() {
     local checkout="$1" phase="$2" plan="$3"
+    # The installer from main also deploys older releases, so the variables it
+    # passes to a release's scripts are a contract with every release; keep
+    # their names and meaning:
+    # - AIDLC_MANAGED_INSTALL=1: the installer numbers the phases and prints
+    #   the summary, so the script prints its steps without headers of its own.
+    # - AIDLC_COLOR (1 or 0, exported by ui_color_decide): the scripts follow
+    #   the installer's colour decision, since their stdout may be a pipe.
+    # - AIDLC_HEARTBEAT_SECONDS (from the operator's environment): the
+    #   interval of the "... still" lines, 0 for none.
     AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 \
         "$checkout/scripts/deploy-terraform.sh" "$ENVIRONMENT" --phase "$phase" --plan-file "$plan"
 }
@@ -1064,7 +1299,8 @@ deploy_v2() {
 deploy_frontend() {
     local checkout="$1"
     if [[ "${VERSION%%.*}" -ge 2 ]]; then
-        AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" "$checkout/scripts/deploy-frontend.sh" "$ENVIRONMENT"
+        AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_FRONTEND_BUILD_CACHE="$DATA_ROOT/frontend-build" \
+            "$checkout/scripts/deploy-frontend.sh" "$ENVIRONMENT"
         return
     fi
     local tf="$checkout/terraform" frontend="$checkout/frontend" pool client domain bucket distribution
@@ -1092,10 +1328,109 @@ EOF
     fi
 }
 
+# Every `terraform output` call reads the whole state, which takes seconds on a
+# deployed stack, so the installer reads all outputs of a checkout with one
+# call and looks them up locally. This file is downloaded on its own and can
+# deploy a checkout without scripts/lib/terraform-outputs.sh, so it keeps its
+# own copy of the lookup. The cache is a snapshot: read it only after the
+# deployment step of the command.
+TERRAFORM_OUTPUTS_CHECKOUT=""
+TERRAFORM_OUTPUTS_JSON=""
+TERRAFORM_OUTPUTS_ERROR=""
+
+# Loads the outputs once per checkout. Call it in the current shell before the
+# lookups: a load inside a command substitution is lost with the subshell.
+load_terraform_outputs() {
+    local checkout="$1" stderr_file
+    [[ "$TERRAFORM_OUTPUTS_CHECKOUT" == "$checkout" ]] && return 0
+    stderr_file="$(mktemp "${TMPDIR:-/tmp}/aidlc-tf-outputs.XXXXXX")"
+    if TERRAFORM_OUTPUTS_JSON="$(terraform -chdir="$checkout/terraform" output -json 2>"$stderr_file")"; then
+        TERRAFORM_OUTPUTS_ERROR=""
+    else
+        TERRAFORM_OUTPUTS_JSON=""
+        TERRAFORM_OUTPUTS_ERROR="$(cat "$stderr_file")"
+    fi
+    rm -f "$stderr_file"
+    TERRAFORM_OUTPUTS_CHECKOUT="$checkout"
+}
+
+# terraform_output CHECKOUT NAME [raw|json]
+# raw (the default) prints a string, number or bool like `terraform output -raw
+# NAME`; json prints the value like `terraform output -json NAME`. Both fail
+# with Terraform's message when the state cannot be read or has no such
+# output, and raw also fails for a list or map. The node program is the one of
+# tf_output_value in scripts/lib/terraform-outputs.sh; a test keeps them equal.
+terraform_output() {
+    local checkout="$1" name="$2" format="${3:-raw}"
+    load_terraform_outputs "$checkout"
+    if [[ -n "$TERRAFORM_OUTPUTS_ERROR" ]]; then
+        printf '%s\n' "$TERRAFORM_OUTPUTS_ERROR" >&2
+        return 1
+    fi
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | node -e '
+      const [name, format] = process.argv.slice(1);
+      const fail = (summary, detail) => {
+        console.error(`Error: ${summary}\n\n${detail}`);
+        process.exit(1);
+      };
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        if (!input) fail("Terraform outputs not loaded", "Call tf_outputs_load first.");
+        const outputs = JSON.parse(input);
+        if (!Object.hasOwn(outputs, name)) {
+          fail(`Output "${name}" not found`, "The output variable requested could not be found in the state file.");
+        }
+        const { value } = outputs[name];
+        if (format === "json") return process.stdout.write(JSON.stringify(value));
+        if (typeof value === "object") {
+          fail("Unsupported value for raw output", `The -raw option only supports strings, numbers, and boolean values, but output value "${name}" is not one.`);
+        }
+        process.stdout.write(String(value));
+      });
+    ' "$name" "$format"
+}
+
+# printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
+# In GitHub Actions, registers with ::add-mask:: the values of the summary
+# that identify the deployment: the SSO endpoints with the Cognito domain and
+# user pool ID in them, the CloudFront hostname DNS records point at, and the
+# NAT egress addresses. Same code as tf_mask_outputs_in_ci in
+# scripts/lib/terraform-outputs.sh: it reads the outputs on stdin, and
+# elsewhere reads them and masks nothing.
+mask_terraform_outputs_in_ci() {
+    if [[ "${GITHUB_ACTIONS:-}" != "true" ]]; then
+        cat >/dev/null
+        return 0
+    fi
+    node -e '
+      const names = ["oidc_idp_callback_url", "saml_acs_url", "saml_entity_id",
+        "cognito_hosted_ui_domain", "user_pool_id", "dns_target", "nat_egress_public_ips"];
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        if (!input) return;
+        const outputs = JSON.parse(input);
+        const values = new Set();
+        for (const value of names.flatMap((name) => [outputs[name]?.value ?? []].flat())) {
+          // None of these has whitespace; a line break would start another
+          // workflow command, so such a value is not echoed at all.
+          if (typeof value !== "string" || !value || /\s/.test(value)) continue;
+          values.add(value);
+          // The bare hostname of a URL, which a line can print on its own.
+          if (URL.canParse(value) && new URL(value).host) values.add(new URL(value).host);
+        }
+        // The runner decodes %25 in a command, so a literal % is sent as %25
+        // and the registered mask matches the printed value.
+        for (const value of values) console.log(`::add-mask::${value.replaceAll("%", "%25")}`);
+      });
+    '
+}
+
 configure_administrator() {
     local checkout="$1" role="$2" create_user="$3" pool pool_region caller_account profile_label
-    pool="$(terraform -chdir="$checkout/terraform" output -raw user_pool_id)"
-    pool_region="$(terraform -chdir="$checkout/terraform" output -raw aws_region)"
+    load_terraform_outputs "$checkout"
+    printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
+    pool="$(terraform_output "$checkout" user_pool_id)"
+    pool_region="$(terraform_output "$checkout" aws_region)"
     if ! aws cognito-idp describe-user-pool \
         --user-pool-id "$pool" --region "$pool_region" >/dev/null 2>&1; then
         caller_account="$(aws sts get-caller-identity --query Account --output text 2>/dev/null || printf 'unknown')"
@@ -1153,35 +1488,68 @@ current_version() {
 
 application_url() {
     local checkout="$1" url domain
-    url="$(terraform -chdir="$checkout/terraform" output -raw application_url 2>/dev/null || true)"
+    url="$(terraform_output "$checkout" application_url 2>/dev/null || true)"
     if [[ -z "$url" ]]; then
-        domain="$(terraform -chdir="$checkout/terraform" output -raw cloudfront_domain_name 2>/dev/null || true)"
+        domain="$(terraform_output "$checkout" cloudfront_domain_name 2>/dev/null || true)"
         [[ -n "$domain" ]] && url="https://$domain"
     fi
     printf '%s\n' "$url"
 }
 
+# Prints the NAT egress addresses, comma-separated: operators add them to
+# external allowlists. Every lambda_vpc_scope uses them: with "required",
+# source-control, trackers and the AgentCore runtime go out through NAT.
+nat_egress_ips() {
+    local checkout="$1" ips
+    ips="$(terraform_output "$checkout" nat_egress_public_ips json 2>/dev/null)" || return 0
+    printf '%s' "$ips" | node -e '
+      let input = "";
+      process.stdin.on("data", (chunk) => (input += chunk)).on("end", () => {
+        const ips = JSON.parse(input);
+        if (Array.isArray(ips)) process.stdout.write(ips.join(", "));
+      });
+    '
+}
+
+# The deployed OS package epoch, with the refresh command when it is older
+# than this week. deploy-terraform.sh notes it before the plan, where it
+# scrolls away; the summary repeats it.
+os_packages_summary() {
+    local checkout="$1" epoch
+    epoch="$(terraform_output "$checkout" os_packages_epoch 2>/dev/null || true)"
+    [[ -n "$epoch" ]] || return 0
+    printf 'last refreshed %s' "$epoch"
+    if [[ "$epoch" =~ ^[0-9]{4}-W[0-9]{2}$ && "$epoch" < "$(date -u +%G-W%V)" ]]; then
+        printf '; refresh with update --refresh-os-packages'
+    fi
+}
+
 print_managed_summary() {
-    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id=""
+    local operation="$1" checkout="$2" url="" oidc_callback="" saml_acs="" saml_entity_id="" nat_ips="" os_packages=""
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
+        load_terraform_outputs "$checkout"
+        printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
         url="$(application_url "$checkout")"
         if [[ "${VERSION%%.*}" -ge 2 ]]; then
-            oidc_callback="$(terraform -chdir="$checkout/terraform" output -raw oidc_idp_callback_url 2>/dev/null || true)"
-            saml_acs="$(terraform -chdir="$checkout/terraform" output -raw saml_acs_url 2>/dev/null || true)"
-            saml_entity_id="$(terraform -chdir="$checkout/terraform" output -raw saml_entity_id 2>/dev/null || true)"
+            oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
+            saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
+            saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
+            nat_ips="$(nat_egress_ips "$checkout")"
+            os_packages="$(os_packages_summary "$checkout")"
         fi
     fi
 
     echo ""
-    echo "$operation complete"
-    printf '  Release:         %s\n' "$(target_description)"
-    printf '  Environment:     %s\n' "$ENVIRONMENT"
-    printf '  Region:          %s\n' "$REGION"
+    ui_style '1;32' "$operation complete"
+    echo
     if [[ -n "$url" ]]; then
-        printf '  Application URL: %s\n' "$url"
+        printf '  Application URL: %s\n' "$(ui_style 1 "$url")"
     else
         echo "  Application URL: unavailable; run the status command after Terraform is initialized."
     fi
+    printf '  Release:         %s\n' "$(target_description)"
+    printf '  Environment:     %s\n' "$ENVIRONMENT"
+    printf '  Region:          %s\n' "$REGION"
     if domain_configured; then
         printf '  Custom domain:   %s\n' "$APP_DOMAIN"
         [[ -n "$APP_DOMAIN_ALIASES" ]] && printf '  Also serving:    %s\n' "${APP_DOMAIN_ALIASES//,/, }"
@@ -1199,6 +1567,13 @@ print_managed_summary() {
     [[ -n "$oidc_callback" ]] && printf '  OIDC callback:   %s\n' "$oidc_callback"
     [[ -n "$saml_acs" ]] && printf '  SAML ACS:        %s\n' "$saml_acs"
     [[ -n "$saml_entity_id" ]] && printf '  SAML entity ID:  %s\n' "$saml_entity_id"
+    [[ -n "$nat_ips" ]] && printf '  NAT egress IPs:  %s\n' "$nat_ips"
+    [[ -n "$os_packages" ]] && printf '  OS packages:     %s\n' "$os_packages"
+    if [[ -n "$PHASE_SECONDS" ]]; then
+        printf '  Duration:        %dm%02ds (the phases above, without the confirmation prompt)\n' \
+            $((PHASE_SECONDS / 60)) $((PHASE_SECONDS % 60))
+        printf '  Phase times:     %s\n' "$(ui_style 2 "$(phase_times)")"
+    fi
     printf '  Status:          bash %q status\n' "$SCRIPT_DIR/install.sh"
 }
 
@@ -1209,7 +1584,7 @@ print_dns_instructions() {
     local checkout="$1" target host
     [[ -n "$ROUTE53_ZONE_ID" ]] && return 0
     [[ "${AIDLC_TEST_MODE:-0}" == 1 ]] && return 0
-    target="$(terraform -chdir="$checkout/terraform" output -raw dns_target 2>/dev/null || true)"
+    target="$(terraform_output "$checkout" dns_target 2>/dev/null || true)"
     [[ -z "$target" ]] && return 0
 
     echo ""
@@ -1232,10 +1607,11 @@ install_command() {
     aws_environment
     use_terraform_plugin_cache
     local checkout plan role plan_id
+    announce_checkout
     select_checkout
     checkout="$TARGET_CHECKOUT"
     if [[ -n "$REF" ]]; then
-        echo "Warning: --ref tracks mutable branch '$REF'; this is a non-release test deployment."
+        echo "$(ui_style '1;33' Warning:) --ref tracks mutable branch '$REF'; this is a non-release test deployment."
     fi
     validate_domain_config
     validate_sso_config "$checkout"
@@ -1250,8 +1626,10 @@ install_command() {
         if [[ "${VERSION%%.*}" -ge 2 ]]; then deploy_v2 "$checkout" "$plan"; else deploy_v1 "$checkout" "$plan"; fi
         role="owner"
         [[ "${VERSION%%.*}" -ge 2 ]] && role="platform-admin"
-        [[ "$AUTH_MODE" == "sso-only" ]] || configure_administrator "$checkout" "$role" 1
-        deploy_frontend "$checkout"
+        if [[ "$AUTH_MODE" != "sso-only" ]]; then
+            timed_phase administrator configure_administrator "$checkout" "$role" 1
+        fi
+        timed_phase frontend deploy_frontend "$checkout"
     fi
     write_config
     switch_current "$checkout"
@@ -1295,7 +1673,20 @@ adopt_command() {
     echo "Adopted v1 deployment as managed AI-DLC v$VERSION."
 }
 
+# The phases of a v2 update, printed once the checkout has shown that the
+# update runs. A v1 release, the frozen path, deploys in one untimed step,
+# so its update numbers nothing.
+announce_update_phases() {
+    [[ "$VERSION" != 1.* ]] || return 0
+    if [[ "$AUTH_MODE" == "sso-only" ]]; then
+        announce_phases checkout "state backup" plan apply frontend
+    else
+        announce_phases checkout "state backup" plan apply administrator frontend
+    fi
+}
+
 update_command() {
+    require_valid_backup_keep
     require_commands
     load_config
     aws_environment
@@ -1305,7 +1696,12 @@ update_command() {
     [[ -n "$old_checkout" ]] || { echo "No managed installation. Run install or adopt first." >&2; exit 1; }
     old_version="$(current_version)"
     old_commit="$(git -C "$old_checkout" rev-parse HEAD)"
-    timed_phase checkout select_checkout
+    # The checkout tells whether the update runs at all (already on the
+    # target, a downgrade, a v1 release), so the phase list and the header of
+    # this first phase are printed after it.
+    local checkout_started="$SECONDS"
+    announce_checkout
+    select_checkout
     checkout="$TARGET_CHECKOUT"
     [[ "$REFRESH_OS_PACKAGES" == 1 ]] && require_os_packages_epoch_support "$checkout"
     cmp="$(version_cmp "$VERSION" "$old_version")"
@@ -1330,6 +1726,9 @@ update_command() {
             exit 0
         fi
     fi
+    announce_update_phases
+    print_phase_header checkout
+    report_phase_time checkout "$checkout_started"
     validate_sso_config "$checkout"
     if [[ "$AUTH_MODE" != "sso-only" ]]; then
         prompt_admin
@@ -1339,7 +1738,7 @@ update_command() {
         fi
     fi
     if [[ -n "$REF" ]]; then
-        echo "Warning: update is following mutable branch '$REF'."
+        echo "$(ui_style '1;33' Warning:) update is following mutable branch '$REF'."
     fi
     validate_domain_config "$old_checkout"
     if [[ "$REAPPLY" == 1 && "$RESOLVED_COMMIT" == "$old_commit" ]]; then
@@ -1357,7 +1756,9 @@ update_command() {
         if [[ "${VERSION%%.*}" -ge 2 ]]; then deploy_v2 "$checkout" "$plan"; else deploy_v1 "$checkout" "$plan"; fi
         local role="owner"
         [[ "${VERSION%%.*}" -ge 2 ]] && role="platform-admin"
-        [[ "$AUTH_MODE" == "sso-only" ]] || configure_administrator "$checkout" "$role" "$create_local_admin"
+        if [[ "$AUTH_MODE" != "sso-only" ]]; then
+            timed_phase administrator configure_administrator "$checkout" "$role" "$create_local_admin"
+        fi
         timed_phase frontend deploy_frontend "$checkout"
     fi
     write_config
@@ -1401,6 +1802,7 @@ destroy_command() {
     if [[ "${AIDLC_TEST_MODE:-0}" != 1 ]]; then
         AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" \
             AIDLC_BACKUP_DIR="$DATA_ROOT/backups" \
+            AIDLC_MANAGED_INSTALL=1 \
             AIDLC_YES=1 \
             bash "$destroy_script" "$ENVIRONMENT" --yes
     fi
@@ -1416,7 +1818,7 @@ destroy_command() {
 
 status_command() {
     load_config
-    local checkout version url="" commit oidc_callback="" saml_acs="" saml_entity_id=""
+    local checkout version url="" commit oidc_callback="" saml_acs="" saml_entity_id="" nat_ips=""
     checkout="$(current_checkout)"
     if [[ -z "$checkout" ]]; then
         echo "AI-DLC is not managed on this machine."
@@ -1424,13 +1826,17 @@ status_command() {
     fi
     version="$(current_version)"
     if command -v terraform >/dev/null 2>&1; then
+        load_terraform_outputs "$checkout"
+        printf '%s' "$TERRAFORM_OUTPUTS_JSON" | mask_terraform_outputs_in_ci
         url="$(application_url "$checkout")"
         if [[ "${version%%.*}" -ge 2 ]]; then
-            oidc_callback="$(terraform -chdir="$checkout/terraform" output -raw oidc_idp_callback_url 2>/dev/null || true)"
-            saml_acs="$(terraform -chdir="$checkout/terraform" output -raw saml_acs_url 2>/dev/null || true)"
-            saml_entity_id="$(terraform -chdir="$checkout/terraform" output -raw saml_entity_id 2>/dev/null || true)"
+            oidc_callback="$(terraform_output "$checkout" oidc_idp_callback_url 2>/dev/null || true)"
+            saml_acs="$(terraform_output "$checkout" saml_acs_url 2>/dev/null || true)"
+            saml_entity_id="$(terraform_output "$checkout" saml_entity_id 2>/dev/null || true)"
+            nat_ips="$(nat_egress_ips "$checkout")"
         fi
     fi
+    [[ -n "$url" ]] && echo "URL:         $url"
     echo "Version:     $version"
     echo "Environment: $ENVIRONMENT"
     echo "Region:      $REGION"
@@ -1466,12 +1872,16 @@ status_command() {
     else
         echo "Domain:      CloudFront default (no custom domain)"
     fi
-    [[ -n "$url" ]] && echo "URL:         $url"
     [[ -n "$oidc_callback" ]] && echo "OIDC callback: $oidc_callback"
     [[ -n "$saml_acs" ]] && echo "SAML ACS:      $saml_acs"
     [[ -n "$saml_entity_id" ]] && echo "SAML entity:   $saml_entity_id"
+    [[ -n "$nat_ips" ]] && echo "NAT egress IPs: $nat_ips"
     return 0
 }
+
+# Decided once here; deploy-terraform.sh and the other child scripts follow
+# the exported AIDLC_COLOR.
+ui_color_decide
 
 case "$COMMAND" in
     versions)

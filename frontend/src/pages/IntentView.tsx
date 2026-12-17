@@ -778,17 +778,12 @@ export default function IntentView() {
           onBack={() => navigate(`/space/${projectId}/intent/${intentId}`)}
         />
       ) : reviewGateId ? (
-        <ErrorState
-          size="section"
+        // A warning, not an error: nothing failed. Somebody else answered, or
+        // the run moved on, and a notification of the gate still leads here.
+        <Alert
+          tone="warning"
           title="This review is no longer pending"
-          description={
-            reviewGate?.status === 'superseded'
-              ? 'It was retired without an answer when the run was cancelled or rewound. The intent page shows where the work stands now.'
-              : reviewGate
-                ? `It was answered${reviewGate.answeredByName || reviewGate.answeredBy ? ` by ${reviewGate.answeredByName || reviewGate.answeredBy}` : ''}. The intent page shows where the work stands now.`
-                : 'It may have been retired by a cancel or rewind, or it belongs to another intent run.'
-          }
-          secondaryAction={
+          action={
             <Button
               variant="outline"
               size="sm"
@@ -797,7 +792,15 @@ export default function IntentView() {
               Back to intent
             </Button>
           }
-        />
+        >
+          <AlertDescription>
+            {reviewGate?.status === 'superseded'
+              ? 'It was retired without an answer when the run was cancelled or rewound. The intent page shows where the work stands now.'
+              : reviewGate
+                ? `It was answered${reviewGate.answeredByName || reviewGate.answeredBy ? ` by ${reviewGate.answeredByName || reviewGate.answeredBy}` : ''}. The intent page shows where the work stands now.`
+                : 'It may have been retired by a cancel or rewind, or it belongs to another intent run.'}
+          </AlertDescription>
+        </Alert>
       ) : (
         <>
           {/* Pending human gates — tabs: one GateCard at a time */}

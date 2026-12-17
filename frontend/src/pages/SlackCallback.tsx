@@ -2,11 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { OAuthCallbackShell } from '@/components/OAuthCallbackShell';
 import { Button } from '@/components/ui/button';
-import { slackNotificationSettingsService } from '@/services/notificationSettings';
+import {
+  slackNotificationSettingsService,
+  slackAccountService,
+} from '@/services/notificationSettings';
 
 export const SLACK_ADMIN_PATH = '/admin?tab=notifications';
 
-export default function SlackCallback() {
+export default function SlackCallback({ personal = false }: { personal?: boolean }) {
+  const callbackPath = personal ? '/slack/account/callback' : '/slack/callback';
+  const returnPath = personal ? '/account/settings' : SLACK_ADMIN_PATH;
+  const settingsLabel = personal ? 'Account settings' : 'Platform Admin';
   const location = useLocation();
   const navigate = useNavigate();
   const [params] = useState(() => new URLSearchParams(location.search));
@@ -14,7 +20,7 @@ export default function SlackCallback() {
   const request = useRef<Promise<void> | null>(null);
   useEffect(() => {
     // Capture once, then remove the one-use authorization code from history.
-    navigate('/slack/callback', { replace: true });
+    navigate(callbackPath, { replace: true });
     if (!request.current) {
       const code = params.get('code');
       const state = params.get('state');
@@ -23,11 +29,13 @@ export default function SlackCallback() {
           ? Promise.reject(
               new Error(
                 params.has('error')
-                  ? 'Slack authorization was not approved. Try again from Platform Admin.'
-                  : 'The authorization link is incomplete. Try again from Platform Admin.',
+                  ? `Slack authorization was not approved. Try again from ${settingsLabel}.`
+                  : `The authorization link is incomplete. Try again from ${settingsLabel}.`,
               ),
             )
-          : slackNotificationSettingsService.callback(code, state).then(() => {});
+          : (personal ? slackAccountService : slackNotificationSettingsService)
+              .callback(code, state)
+              .then(() => {});
     }
     let active = true;
     request.current.then(
@@ -42,12 +50,12 @@ export default function SlackCallback() {
     return () => {
       active = false;
     };
-  }, [params, navigate]);
+  }, [params, navigate, personal, callbackPath, settingsLabel]);
   useEffect(() => {
     if (!result?.success) return;
-    const timer = setTimeout(() => navigate(SLACK_ADMIN_PATH, { replace: true }), 1200);
+    const timer = setTimeout(() => navigate(returnPath, { replace: true }), 1200);
     return () => clearTimeout(timer);
-  }, [result, navigate]);
+  }, [result, navigate, returnPath]);
   if (!result) return <OAuthCallbackShell status="loading" providerLabel="Slack" />;
   if (result.success) return <OAuthCallbackShell status="success" providerLabel="Slack" />;
   return (
@@ -57,8 +65,8 @@ export default function SlackCallback() {
         {result.error}
       </p>
       <Button asChild variant="outline">
-        <Link to={SLACK_ADMIN_PATH} replace>
-          Back to Platform Admin
+        <Link to={returnPath} replace>
+          Back to {settingsLabel}
         </Link>
       </Button>
     </OAuthCallbackShell>

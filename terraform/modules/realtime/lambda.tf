@@ -107,7 +107,6 @@ module "connection_lambda" {
     CONNECTIONS_TABLE       = var.connections_table_name
     WEBSOCKET_ENDPOINT      = "https://${aws_apigatewayv2_api.websocket.id}.execute-api.${data.aws_region.current.region}.${local.realtime_dns_suffix}/${var.websocket_stage_name}"
     REALTIME_SECRET_PARAM   = aws_ssm_parameter.realtime_doc_secret.name
-    DOC_TOKEN_ENFORCE       = var.doc_token_enforce ? "true" : "false"
   }
 
   depends_on = [aws_iam_role_policy_attachment.lambda_vpc]

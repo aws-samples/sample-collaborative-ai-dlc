@@ -23,6 +23,7 @@ interface ConnectionRequest {
 const targetKey = (target: RealtimeScopeTarget): string => {
   if ('sprintId' in target) return `sprint:${target.sprintId}`;
   if ('intentId' in target) return `intent:${target.intentId}:${target.projectId}`;
+  if ('userId' in target) return `user:${target.userId}`;
   return `project:${target.projectId}`;
 };
 
@@ -368,3 +369,8 @@ export class RealtimeService {
 }
 
 export const realtimeService = new RealtimeService();
+
+// A socket is bound to one channel, and the one above follows the page that
+// is open. The personal channel of the signed-in person is open on every page,
+// so it has a socket of its own.
+export const personalRealtimeService = new RealtimeService();

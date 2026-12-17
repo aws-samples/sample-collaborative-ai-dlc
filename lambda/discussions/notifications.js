@@ -1,43 +1,62 @@
-// lambda/discussions — notification records for the messages of intent
-// discussions, stored in the notification store (lambda/shared/notification-store.js).
+// lambda/discussions — notifications for the messages of intent discussions.
+// This module is a producer: it publishes notification requests to the event
+// bus of the platform (lambda/shared/notification-publisher.js). It does not
+// write to the notification store and reads no notification setting; the
+// writer of the store does both (lambda/shared/notification-ingest.js).
 //
-// A saved message gives two kinds of record. Both are registered notification
-// types (lambda/shared/notification-registry.js), which say how a record reads
-// in the inbox and where it leads:
-//   mention  one record per mentioned member, for that message. It is created
-//            once and never changed by a later message.
-//   reply    one record per member and thread, which always shows the latest
-//            reply. Every member who is not the author and is not mentioned in
-//            the message has it. A completed Quorum answer is a reply for
+// A saved message gives two requests. Both are registered notification types
+// (lambda/shared/notification-registry.js), which say how a record is stored,
+// how it reads in the inbox and where it leads:
+//   mention  for every mentioned member, for that message. Its record is
+//            created once and never changed by a later message.
+//   reply    for every member who is not the author and is not mentioned in
+//            the message. Its record is one per member and thread and always
+//            shows the latest reply. A completed Quorum answer is a reply for
 //            every member, the one who asked included.
 //
-// Every write works from what is stored at that moment: the message is read
+// Every publish works from what is stored at that moment: the message is read
 // again, and the members of the space are read again. A redacted message gives
-// records without message text; a message that is gone gives none.
+// requests without message text; a message that is gone gives none.
+//
+// Who is to be notified is decided here. Whether a member gets the record is
+// decided by the writer: a member who has switched the type off gets none,
+// and neither does a person who is no longer a member when the request is
+// handled.
 //
 // Redaction. The records of a message hold an excerpt of it. When the message
-// is redacted, the text is taken out of them as well: out of its mention
-// records, and out of the reply record of every member whose record still
-// shows this message. A reply record that shows a later reply is not touched.
-//
-// A record is written whatever the recipient has chosen in their notification
-// settings: the settings choose the channels a record is delivered on, not
-// whether it is in the inbox. The one setting this module reads is the
-// retention period of the platform, which decides when a new record expires.
+// is redacted, this module asks the writer to take the text out of them as
+// well: out of its mention records, and out of the reply record of every
+// member whose record still shows this message. A reply record that shows a
+// later reply is not touched.
 //
 // Durability. Before a message is written, a marker is put in the locks table.
-// The post request writes the records after its broadcast and clears the
-// marker. When it could not (a crash, a failed write, no time left), the marker
-// stays, and the scheduled recovery pass writes the records. A Quorum answer
-// is completed outside this service, so its marker is always settled by the
-// pass, once the answer is complete. Writing the records again is safe: a
-// mention record is created once, and the reply record is replaced only by a
-// newer reply.
+// The post request publishes after its broadcast and clears the marker.
+//
+// Publishing a new notification is best effort, and is tried once. A publish
+// has a deadline (lambda/shared/notification-publisher.js), so a bus that
+// does not answer holds a post for that long and no longer. What the bus did
+// not take is given up: it is logged, the marker is cleared all the same, and
+// the notifications of that message are lost. A post never fails because of
+// them.
+//
+// The marker stays when the request ended before it published (a crash), or
+// when it could not read what to publish. The scheduled recovery pass
+// publishes then, once as well. A Quorum answer is completed outside this
+// service, so its marker is always settled by the pass, once the answer is
+// complete. Publishing again is safe: the writer creates a mention record
+// once and replaces a reply record with a newer reply only.
 //
 // A redaction has a marker of its own, put before the message is redacted. The
-// redact request takes the text out of the records right away and leaves the
-// marker: the recovery pass does it once more and clears the marker. The
-// second run reaches a record that was being written during the first one.
+// redact request publishes the requests right away. The bus does not keep
+// the order of its events, and a request that was published before the
+// redaction, with the text, can still be on its way to the writer. The marker
+// therefore stays until the requests of the redaction were published once
+// more, at least NOTIFICATION_REDACTION_REPEAT_SECONDS after the redaction:
+// by then, a request from before it was written or was given up. A request
+// that was given up and is handled again later is written without its
+// excerpt (lambda/shared/notification-ingest.js). The requests of a redaction
+// are not given up: while the bus does not take them, the marker stays and
+// the pass publishes them again.
 //
 // Removal. The records a member has of a space are deleted when the member is
 // removed from it. The members route does that, not this module
@@ -48,30 +67,22 @@
 import { randomUUID } from 'node:crypto';
 import { DeleteCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { NOTIFICATION_REPLACE_DISPLAY } from '../shared/notification-message.js';
+import { createNotificationPublisher } from '../shared/notification-publisher.js';
 import { DISCUSSION_MENTION_TYPE, DISCUSSION_REPLY_TYPE } from '../shared/notification-registry.js';
-import { createNotificationSettings } from '../shared/notification-settings.js';
-import { createNotificationStore } from '../shared/notification-store.js';
 import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
   NOTIFICATION_TARGET_MAX_BYTES,
-  personalRecipientKey,
 } from '../shared/notification-store-record.js';
-import {
-  ddb,
-  query,
-  locksTable,
-  notificationSettingsTable,
-  notificationStoreTable,
-} from './clients.js';
+import { ddb, eventBridge, query, locksTable, notificationRequestBus } from './clients.js';
 import {
   MENTION_EXCERPT_LENGTH,
   NOTIFICATION_ASSIST_WAIT_SECONDS,
   NOTIFICATION_AUTHOR_NAME_LENGTH,
-  NOTIFICATION_INLINE_BUDGET_MS,
   NOTIFICATION_MARKER_DELAY_SECONDS,
+  NOTIFICATION_REDACTION_REPEAT_SECONDS,
   NOTIFICATION_RETRY_BASE_SECONDS,
   NOTIFICATION_RETRY_MAX_SECONDS,
-  NOTIFICATION_WRITE_CONCURRENCY,
   PENDING_NOTIFICATIONS_INDEX,
   PENDING_NOTIFICATION_ATTRIBUTE,
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
@@ -99,7 +110,7 @@ const markerKey = (discussionId, messageId) => `notify:${discussionId}:${message
 const redactionMarkerKey = (discussionId, messageId) =>
   `notify-redaction:${discussionId}:${messageId}`;
 
-// ─── Record content ───
+// ─── Notification content ───
 
 const isHighSurrogate = (unit) => unit >= 0xd800 && unit <= 0xdbff;
 
@@ -162,30 +173,25 @@ const answerCompletedAt = (vertex, message) =>
   getVal(vertex, 'assist_completed_at') ||
   (message.redacted ? message.createdAt : message.updatedAt);
 
-// ─── Writing the records of one message ───
+// ─── Publishing the notifications of one message ───
 
-// The platform sets how long a record is kept. The settings library reads the
-// period for the first record and keeps it for some minutes, so the records of
-// one message share one read at most.
-let cachedStore;
-const notificationStore = () => {
-  const tableName = notificationStoreTable();
-  const settingsTableName = notificationSettingsTable();
-  if (cachedStore?.tableName !== tableName || cachedStore.settingsTableName !== settingsTableName) {
-    const settings = createNotificationSettings({ ddb, tableName: settingsTableName });
-    cachedStore = {
-      tableName,
-      settingsTableName,
-      store: createNotificationStore({ ddb, tableName, retentionDays: settings.retentionDays }),
+let cachedPublisher;
+const notificationPublisher = () => {
+  const busName = notificationRequestBus();
+  if (cachedPublisher?.busName !== busName) {
+    cachedPublisher = {
+      busName,
+      publisher: createNotificationPublisher({ eventBridge, busName }),
     };
   }
-  return cachedStore.store;
+  return cachedPublisher.publisher;
 };
 
 const errorFields = (error) => ({
   errorName: error?.name,
   ...(error?.code ? { errorCode: error.code } : {}),
   ...(error?.field ? { errorField: error.field, errorReason: error.reason } : {}),
+  ...(error?.failed ? { failed: error.failed } : {}),
   ...(error?.cause?.name ? { causeName: error.cause.name } : {}),
 });
 
@@ -194,16 +200,20 @@ const idsOf = ({ intentId, discussionId, messageId }) => ({ intentId, discussion
 const SETTLED = { status: 'settled' };
 const WAITING = { status: 'waiting' };
 
-// Writes the records of one message as the message, its thread and the space
-// are stored now. With `redaction`, it takes the message text out of the
-// records that show the message instead, and creates none. Resolves to
-// `{ status }`:
-//   settled     nothing is left to write: every record is stored, or the
-//               message gives none (it is gone, or it is a failed answer)
+// Publishes the notification requests of one message as the message, its
+// thread and the space are stored now. With `redaction`, the requests take the
+// message text out of the records that show the message instead, and create
+// none. Resolves to `{ status }`:
+//   settled     nothing is left to publish: the bus took the requests, the
+//               message gives none (it is gone, or it is a failed answer), or
+//               its requests are given up (they are not valid and never will
+//               be, or they are the requests of a new notification and the
+//               bus did not take them)
 //   waiting     a Quorum answer that is still running
-//   incomplete  a write failed or the time ran out; a later run completes it
+//   incomplete  the bus did not take every request of a redaction; a later
+//               run publishes them again
 // A failed read rejects.
-const recordMessageNotifications = async (ids, { projectId, discussion, deadline }) => {
+const publishMessageNotifications = async (ids, { projectId, discussion } = {}) => {
   const { intentId, discussionId, messageId, redaction = false } = ids;
   const spaceId = projectId ?? (await query((g) => fetchProjectIdForIntent(g, intentId)));
   if (!spaceId) return SETTLED;
@@ -227,112 +237,86 @@ const recordMessageNotifications = async (ids, { projectId, discussion, deadline
   // A Quorum answer has no member as its author, and counts from the time it
   // was completed.
   const authorId = fromQuorum ? null : message.authorId;
-  const occurredAt = Date.parse(
-    fromQuorum ? answerCompletedAt(vertex, message) : message.createdAt,
-  );
   const members = [...new Set(await query((g) => fetchProjectMemberIds(g, spaceId)))].filter(
     (userId) => userId !== authorId,
   );
   const mentions = new Set(message.mentions);
-  const recipients = members.map((userId) => ({
-    userId,
-    kind: mentions.has(userId) ? 'mention' : 'reply',
-  }));
-  if (redaction) {
-    // A mention record can be with a person who is no longer a member of the
-    // space: the records of a deleted user stay until they expire.
-    const left = message.mentions.filter(
-      (userId) => userId !== authorId && !members.includes(userId),
-    );
-    recipients.push(...[...new Set(left)].map((userId) => ({ userId, kind: 'mention' })));
-  }
-
-  const store = notificationStore();
   const content = {
     projectId: spaceId,
     intentId,
     target: recordTarget(thread, discussionId, messageId),
     display: recordDisplay(message),
   };
-  // The display content of a redacted message holds no message text.
-  const withdraw = ({ userId, kind }) =>
-    store.replaceNotificationDisplay({
-      recipientKey: personalRecipientKey(userId),
-      display: content.display,
-      ...(kind === 'mention'
-        ? { sourceEventId: mentionSourceEventId(discussionId, messageId) }
-        : { sourceEventId: replySourceEventId(discussionId), occurrenceId: messageId }),
-    });
-  const create = ({ userId, kind }) =>
-    kind === 'mention'
-      ? store.createNotification({
-          ...content,
-          recipientKey: personalRecipientKey(userId),
-          sourceEventId: mentionSourceEventId(discussionId, messageId),
-          eventType: DISCUSSION_MENTION_TYPE,
-        })
-      : store.putLatestNotification({
-          ...content,
-          recipientKey: personalRecipientKey(userId),
-          sourceEventId: replySourceEventId(discussionId),
-          eventType: DISCUSSION_REPLY_TYPE,
-          occurredAt,
-          occurrenceId: messageId,
-        });
-  const write = redaction ? withdraw : create;
 
-  const failures = { mention: [], reply: [] };
-  let next = 0;
-  const worker = async () => {
-    while (next < recipients.length && Date.now() < deadline) {
-      const recipient = recipients[next];
-      next += 1;
-      try {
-        await write(recipient);
-      } catch (error) {
-        failures[recipient.kind].push(error);
-      }
-    }
+  const mention = {
+    eventType: DISCUSSION_MENTION_TYPE,
+    sourceEventId: mentionSourceEventId(discussionId, messageId),
   };
-  await Promise.all(Array.from({ length: NOTIFICATION_WRITE_CONCURRENCY }, worker));
+  const reply = {
+    eventType: DISCUSSION_REPLY_TYPE,
+    sourceEventId: replySourceEventId(discussionId),
+    occurrenceId: messageId,
+    recipients: members.filter((userId) => !mentions.has(userId)),
+  };
+  const requests = redaction
+    ? [
+        {
+          ...mention,
+          action: NOTIFICATION_REPLACE_DISPLAY,
+          // The display content of a redacted message holds no message text.
+          display: content.display,
+          // A mention record can be with a person who is no longer a member
+          // of the space: the records of a deleted user stay until they expire.
+          recipients: message.mentions.filter((userId) => userId !== authorId),
+        },
+        { ...reply, action: NOTIFICATION_REPLACE_DISPLAY, display: content.display },
+      ]
+    : [
+        {
+          ...content,
+          ...mention,
+          recipients: members.filter((userId) => mentions.has(userId)),
+        },
+        {
+          ...content,
+          ...reply,
+          occurredAt: Date.parse(
+            fromQuorum ? answerCompletedAt(vertex, message) : message.createdAt,
+          ),
+        },
+      ];
 
-  let retry = next < recipients.length;
-  for (const [kind, errors] of Object.entries(failures)) {
-    if (errors.length === 0) continue;
-    // A request the store rejects is rejected again by every later run.
-    const rejected = errors.filter((error) => error?.code === NOTIFICATION_STORE_VALIDATION_ERROR);
-    if (rejected.length < errors.length) retry = true;
-    const [first] = errors;
-    logger.error('Discussion notification writes failed', {
-      event: 'DiscussionNotificationWriteFailed',
+  try {
+    await notificationPublisher().publish(requests);
+  } catch (error) {
+    // A request that is not valid is not valid in any later run either. A new
+    // notification is best effort: what the bus did not take, or did not
+    // answer for by the deadline, is given up. Only the requests of a
+    // redaction are published again.
+    const rejected = error?.code === NOTIFICATION_STORE_VALIDATION_ERROR;
+    const dropped = rejected || !redaction;
+    logger.error('Discussion notifications not published', {
+      event: 'DiscussionNotificationPublishFailed',
       projectId: spaceId,
       ...idsOf(ids),
-      kind,
-      operation: first?.operation ?? (kind === 'mention' ? 'create' : 'putLatest'),
-      failed: errors.length,
-      rejected: rejected.length,
-      ...errorFields(first),
+      operation: 'publish',
+      rejected,
+      dropped,
+      ...errorFields(error),
     });
+    return dropped ? SETTLED : { status: 'incomplete' };
   }
-  if (next < recipients.length) {
-    logger.warn('Discussion notification writes left to recovery', {
-      event: 'DiscussionNotificationWritesDeferred',
-      projectId: spaceId,
-      ...idsOf(ids),
-      remaining: recipients.length - next,
-    });
-  }
-  return retry ? { status: 'incomplete' } : SETTLED;
+  return SETTLED;
 };
 
 // ─── Markers (locks table) ───
 
 const notificationsEnabled = (scope) =>
-  scope?.kind === 'intent' && Boolean(notificationStoreTable());
+  scope?.kind === 'intent' && Boolean(notificationRequestBus());
 
 // Puts the marker of a message that is about to be written, or of a Quorum
-// answer that is about to start. Resolves to the marker, or to `null` when no
-// records are stored for this scope (a v1 sprint, or no table configured).
+// answer that is about to start. Resolves to the marker, or to `null` when
+// this scope gives no notifications (a v1 sprint, or no bus configured).
 // A failure rejects: the caller must not write the message without its marker.
 export const markPendingNotification = async (
   scope,
@@ -380,7 +364,9 @@ const clearMarker = (marker) =>
     }),
   );
 
-const rearmMarker = (marker) => {
+// Makes the marker due again: at `dueAt`, or after the delay of a failed
+// attempt.
+const rearmMarker = (marker, dueAt) => {
   const attempts = Number.isInteger(marker.attempts) ? marker.attempts : 0;
   const delay = Math.min(
     NOTIFICATION_RETRY_BASE_SECONDS * 2 ** Math.min(attempts, 16),
@@ -398,46 +384,59 @@ const rearmMarker = (marker) => {
         '#markerToken': 'markerToken',
       },
       ExpressionAttributeValues: {
-        ':dueAt': nowSeconds() + delay,
-        ':attempts': attempts + 1,
+        ':dueAt': dueAt ?? nowSeconds() + delay,
+        ':attempts': dueAt === undefined ? attempts + 1 : attempts,
         ':token': marker.markerToken,
       },
     }),
   );
 };
 
-const logRecordingFailure = (ids, operation, error) =>
-  logger.error('Discussion notification recording failed', {
-    event: 'DiscussionNotificationWriteFailed',
+const logPublishFailure = (ids, operation, error) =>
+  logger.error('Discussion notifications not published', {
+    event: 'DiscussionNotificationPublishFailed',
     ...idsOf(ids),
-    kind: 'all',
     operation,
     ...errorFields(error),
   });
 
+// What happens to a marker whose requests the bus took. It is cleared; the
+// marker of a redaction is cleared by a publish that is late enough to be the
+// last one, and is made due at that time by an earlier one. Resolves to what
+// was done.
+const settlePublished = async (marker) => {
+  const repeatAt = marker.redaction
+    ? (marker.markedAt ?? 0) + NOTIFICATION_REDACTION_REPEAT_SECONDS
+    : 0;
+  if (nowSeconds() < repeatAt) {
+    await rearmMarker(marker, repeatAt);
+    return 'rearmed';
+  }
+  await clearMarker(marker);
+  return 'cleared';
+};
+
 // ─── The post request ───
 
-// Writes the records of a message the request has just saved, within a time
-// budget, and clears the marker when nothing is left. Never rejects: whatever
-// is missing afterwards is written by the recovery pass, and the post answers
-// as it does without this step.
-export const recordPostedMessageNotifications = async (marker, { projectId, discussion }) => {
+// Publishes the notifications of a message the request has just saved, and
+// settles the marker: when the bus took them, and when it did not and they
+// are given up. Never rejects, and a bus that does not answer holds it for
+// the deadline of a publish at most: the post answers as it does without
+// this step. The marker stays for the recovery pass when the message could
+// not be read, and for the requests of a redaction the bus did not take.
+export const publishPostedMessageNotifications = async (marker, { projectId, discussion }) => {
   if (!marker) return;
   try {
-    const { status } = await recordMessageNotifications(marker, {
-      projectId,
-      discussion,
-      deadline: Date.now() + NOTIFICATION_INLINE_BUDGET_MS,
-    });
+    const { status } = await publishMessageNotifications(marker, { projectId, discussion });
     if (status !== 'settled') return;
   } catch (error) {
-    logRecordingFailure(marker, 'read', error);
+    logPublishFailure(marker, 'read', error);
     return;
   }
   try {
-    await clearMarker(marker);
+    await settlePublished(marker);
   } catch (error) {
-    logRecordingFailure(marker, 'clearMarker', error);
+    logPublishFailure(marker, marker.redaction ? 'rearmMarker' : 'clearMarker', error);
   }
 };
 
@@ -449,30 +448,20 @@ export const recordPostedMessageNotifications = async (marker, { projectId, disc
 export const markPendingRedaction = (scope, discussionId, messageId) =>
   markPendingNotification(scope, discussionId, messageId, { redaction: true });
 
-// Takes the message text out of the records of a message the request has just
-// redacted, within a time budget. Never rejects. The marker stays: the
-// recovery pass takes the text out once more and clears it.
-export const withdrawRedactedMessageText = async (marker, { projectId, discussion }) => {
-  if (!marker) return;
-  try {
-    await recordMessageNotifications(marker, {
-      projectId,
-      discussion,
-      deadline: Date.now() + NOTIFICATION_INLINE_BUDGET_MS,
-    });
-  } catch (error) {
-    logRecordingFailure(marker, 'read', error);
-  }
-};
+// Publishes the requests that take the message text out of the records of a
+// message the request has just redacted. Never rejects. The marker stays: the
+// recovery pass publishes the requests once more and clears it.
+export const withdrawRedactedMessageText = (marker, context) =>
+  publishPostedMessageNotifications(marker, context);
 
 // ─── The recovery pass ───
 
-const settleMarker = async (marker, deadline) => {
+const settleMarker = async (marker) => {
   let status;
   try {
-    ({ status } = await recordMessageNotifications(marker, { deadline }));
+    ({ status } = await publishMessageNotifications(marker));
   } catch (error) {
-    logRecordingFailure(marker, 'read', error);
+    logPublishFailure(marker, 'read', error);
     status = 'incomplete';
   }
   if (
@@ -485,26 +474,21 @@ const settleMarker = async (marker, deadline) => {
     });
     status = 'settled';
   }
-  if (status === 'settled') {
-    await clearMarker(marker);
-    return 'cleared';
-  }
+  if (status === 'settled') return settlePublished(marker);
   await rearmMarker(marker);
   return 'rearmed';
 };
 
-// Settles the markers that are due: writes the records of each message and
-// clears its marker, or makes the marker due again later. Stops when the time
-// budget is used; the markers that are left are due at the next pass. Resolves
-// to the counts of the pass. A failure of the locks table rejects.
+// Settles the markers that are due: publishes the notifications of each
+// message and clears its marker, or makes the marker due again later. Stops
+// when the time budget is used; the markers that are left are due at the next
+// pass. Resolves to the counts of the pass. A failure of the locks table
+// rejects.
 export const recoverPendingNotifications = async ({ timeBudgetMs }) => {
   const deadline = Date.now() + timeBudgetMs;
   const summary = { due: 0, cleared: 0, rearmed: 0 };
-  if (!notificationStoreTable()) {
-    throw new Error('NOTIFICATION_STORE_TABLE is not configured');
-  }
-  if (!notificationSettingsTable()) {
-    throw new Error('NOTIFICATION_SETTINGS_TABLE is not configured');
+  if (!notificationRequestBus()) {
+    throw new Error('NOTIFICATION_REQUEST_BUS is not configured');
   }
   let ExclusiveStartKey;
   do {
@@ -525,7 +509,7 @@ export const recoverPendingNotifications = async ({ timeBudgetMs }) => {
     for (const marker of page.Items ?? []) {
       if (Date.now() >= deadline) return summary;
       summary.due += 1;
-      const outcome = await settleMarker(marker, deadline);
+      const outcome = await settleMarker(marker);
       summary[outcome] += 1;
     }
     ExclusiveStartKey = page.LastEvaluatedKey;

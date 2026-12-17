@@ -1,3 +1,10 @@
+import {
+  refreshFor,
+  repositoryCursor,
+  pageNumber,
+  offsetNumber,
+  discoveryJson,
+} from './repository-discovery.js';
 // Bitbucket provider — encapsulates every Bitbucket Cloud-specific detail behind the
 // uniform git-provider contract (see ../git-providers.js for the contract docs).
 //
@@ -69,19 +76,6 @@ const apiHeaders = (token, extra = {}) => ({
 // - a 401 for a token ctx has already replaced retries with the current token;
 // - a 401 while (or after) that token's refresh runs shares its outcome, so a
 //   genuine rejection is reported, and its bindings invalidated, only once.
-const refreshFor = (ctx, rejectedToken) => {
-  if (ctx.token !== rejectedToken) return Promise.resolve(ctx.token);
-  if (ctx.refreshing?.from !== rejectedToken) {
-    const promise = Promise.resolve()
-      .then(() => ctx.onRefresh())
-      .then((newToken) => {
-        ctx.token = newToken;
-        return newToken;
-      });
-    ctx.refreshing = { from: rejectedToken, promise };
-  }
-  return ctx.refreshing.promise;
-};
 
 // ctx = { token, fetchImpl?, onRefresh? }
 //   onRefresh: async () => newAccessToken  — supplied by the handler to refresh
@@ -303,6 +297,71 @@ const listWorkspaceRepos = async (ctx, workspaceSlug) => {
 // Cross-workspace repository listing. First get user's workspaces, then list repos per workspace.
 // A failed workspace request does not identify the token type. Personal OAuth
 // can fail here too (revoked grant, missing consumer permission, upstream change).
+const nextDiscoveryPage = (next, page) => {
+  if (!next) return null;
+  let number;
+  try {
+    number = Number(new URL(next).searchParams.get('page'));
+  } catch {
+    /* Invalid upstream link. */
+  }
+  if (!pageNumber(number) || number <= page)
+    throw new ProviderError(502, 'Invalid Bitbucket continuation');
+  return number;
+};
+
+// Re-read one membership page to resolve the current workspace under the
+// current authorization. Cursors contain positions, never arbitrary URLs.
+const listReposProgressive = async (ctx, options = {}) => {
+  const cursor = repositoryCursor(
+    ctx,
+    'bitbucket',
+    options,
+    { workspacePage: 1, workspaceIndex: 0, repoPage: 1 },
+    (s) =>
+      pageNumber(s?.workspacePage) &&
+      offsetNumber(s?.workspaceIndex) &&
+      s.workspaceIndex < 100 &&
+      pageNumber(s?.repoPage),
+  );
+  const { workspacePage, workspaceIndex, repoPage } = cursor.state;
+  const workspaces = await discoveryJson(
+    await bbFetch(
+      ctx,
+      `${API_BASE}/user/workspaces?pagelen=100&page=${workspacePage}&fields=next,values.workspace.slug,values.slug`,
+    ),
+    'values',
+  );
+  const nextWorkspacePage = nextDiscoveryPage(workspaces.next, workspacePage);
+  const workspace = workspaces.values[workspaceIndex];
+  if (!workspace) {
+    if (workspaceIndex !== 0)
+      throw new ProviderError(409, 'Workspace inventory changed; restart discovery');
+    return cursor.result(
+      [],
+      nextWorkspacePage
+        ? { workspacePage: nextWorkspacePage, workspaceIndex: 0, repoPage: 1 }
+        : null,
+    );
+  }
+  const slug = workspace.workspace?.slug ?? workspace.slug;
+  if (typeof slug !== 'string' || !slug)
+    throw new ProviderError(502, 'Invalid Bitbucket workspace');
+  const data = await discoveryJson(
+    await bbFetch(ctx, workspaceReposUrl(encodeURIComponent(slug), repoPage)),
+    'values',
+  );
+  const nextRepoPage = nextDiscoveryPage(data.next, repoPage);
+  const next = nextRepoPage
+    ? { workspacePage, workspaceIndex, repoPage: nextRepoPage }
+    : workspaceIndex + 1 < workspaces.values.length
+      ? { workspacePage, workspaceIndex: workspaceIndex + 1, repoPage: 1 }
+      : nextWorkspacePage
+        ? { workspacePage: nextWorkspacePage, workspaceIndex: 0, repoPage: 1 }
+        : null;
+  return cursor.result(data.values.map(mapRepo), next);
+};
+
 const listRepos = async (ctx) => {
   // First, get user workspaces
   const workspacesRes = await bbFetch(ctx, `${API_BASE}/user/workspaces?pagelen=100`);
@@ -1215,6 +1274,7 @@ export {
   oauth,
   mapRepo,
   listRepos,
+  listReposProgressive,
   listBranches,
   getDefaultBranch,
   getAuthenticatedUser,
@@ -1253,6 +1313,7 @@ export default {
   oauth,
   mapRepo,
   listRepos,
+  listReposProgressive,
   listBranches,
   getDefaultBranch,
   getAuthenticatedUser,

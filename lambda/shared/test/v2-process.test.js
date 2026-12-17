@@ -1209,6 +1209,101 @@ describe('createProcessStore', () => {
     expect(input.ExpressionAttributeValues[':wait']).toBe(12_000);
   });
 
+  it('advanceStageAttempt moves a FAILED stage to the next attempt and zeroes its repair counters', async () => {
+    ddb.on(UpdateCommand).resolves({});
+    const next = await store.advanceStageAttempt({
+      executionId: 'e1',
+      stageInstanceId: 'si-1',
+      fromAttempt: 2,
+    });
+    expect(next).toBe(3);
+    const input = ddb.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(input.Key).toEqual(stageKey('e1', 'si-1'));
+    expect(input.UpdateExpression).toContain('attempt = :next');
+    expect(input.UpdateExpression).toContain('summaryRepairAttempts = :zero');
+    expect(input.UpdateExpression).toContain('planApprovalRepairAttempts = :zero');
+    // The row stays FAILED with its session, commits and error for the retry to read.
+    expect(input.UpdateExpression).not.toContain('#state =');
+    expect(input.UpdateExpression).not.toContain('cliSessionId');
+    expect(input.UpdateExpression).not.toContain('pendingCodeCommitRefs');
+    expect(input.UpdateExpression).not.toContain('runtimeError');
+    expect(input.ConditionExpression).toBe(
+      'attribute_exists(pk) AND #state = :failed AND attempt = :from',
+    );
+    expect(input.ExpressionAttributeValues).toMatchObject({
+      ':next': 3,
+      ':from': 2,
+      ':failed': 'FAILED',
+      ':zero': 0,
+    });
+  });
+
+  it('advanceStageAttempt advances a first attempt that has no attempt field to 1', async () => {
+    ddb.on(UpdateCommand).resolves({});
+    expect(
+      await store.advanceStageAttempt({
+        executionId: 'e1',
+        stageInstanceId: 'si-1',
+        fromAttempt: 0,
+      }),
+    ).toBe(1);
+    const input = ddb.commandCalls(UpdateCommand)[0].args[0].input;
+    expect(input.ConditionExpression).toContain('attribute_not_exists(attempt) OR attempt = :from');
+  });
+
+  it('advanceStageAttempt returns null when the row moved on', async () => {
+    ddb
+      .on(UpdateCommand)
+      .rejects(Object.assign(new Error('no'), { name: 'ConditionalCheckFailedException' }));
+    expect(
+      await store.advanceStageAttempt({
+        executionId: 'e1',
+        stageInstanceId: 'si-1',
+        fromAttempt: 2,
+      }),
+    ).toBeNull();
+  });
+
+  it('advanceStageAttempt checks run ownership in the same transaction', async () => {
+    ddb.on(TransactWriteCommand).resolves({});
+    ddb.on(GetCommand).resolves({ Item: { attempt: 3, state: 'FAILED' } });
+    expect(
+      await store.advanceStageAttempt({
+        executionId: 'e1',
+        stageInstanceId: 'si-1',
+        fromAttempt: 2,
+        ifOrchestratorRunId: 'run-1',
+      }),
+    ).toBe(3);
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(0);
+    const items = ddb.commandCalls(TransactWriteCommand)[0].args[0].input.TransactItems;
+    expect(
+      items.some((item) => item.ConditionCheck?.ExpressionAttributeValues?.[':run'] === 'run-1'),
+    ).toBe(true);
+    expect(items.find((item) => item.Update)?.Update.ExpressionAttributeValues[':next']).toBe(3);
+  });
+
+  it('advanceStageAttempt returns null when the run no longer owns the execution', async () => {
+    ddb
+      .on(TransactWriteCommand)
+      .rejects(Object.assign(new Error('no'), { name: 'TransactionCanceledException' }));
+    expect(
+      await store.advanceStageAttempt({
+        executionId: 'e1',
+        stageInstanceId: 'si-1',
+        fromAttempt: 2,
+        ifOrchestratorRunId: 'run-1',
+      }),
+    ).toBeNull();
+  });
+
+  it('advanceStageAttempt rethrows an unexpected failure', async () => {
+    ddb.on(UpdateCommand).rejects(new Error('throttled'));
+    await expect(
+      store.advanceStageAttempt({ executionId: 'e1', stageInstanceId: 'si-1', fromAttempt: 2 }),
+    ).rejects.toThrow('throttled');
+  });
+
   it('resetStageRow clears the wait accounting for the next attempt', async () => {
     ddb.on(GetCommand).resolves({ Item: { attempt: 0, waitMs: 9000, parkedAt: 'T' } });
     ddb.on(UpdateCommand).resolves({ Attributes: {} });

@@ -3,7 +3,9 @@
 // notification types and channels.
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DeleteCommand, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, GetCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { Logger } from '@aws-lambda-powertools/logger';
+import { seedMembership } from '../../../test/seed-membership.js';
 import { createNotificationSettings } from '../../shared/notification-settings.js';
 import {
   cleanup,
@@ -20,10 +22,29 @@ const ADMIN = '/admin/notification-settings';
 const PLATFORM_KEY = { pk: 'platform', sk: 'settings' };
 const userKey = (userId) => ({ pk: `user#${userId}`, sk: 'settings' });
 
+// The in-app channel needs no set-up: it is configured where nothing is stored.
+const IN_APP = {
+  id: 'in-app',
+  label: 'In-app',
+  description: 'A message that appears in the application while you have it open.',
+  state: 'configured',
+};
+
+// Browser push needs a key pair of the platform (test/web-push.test.js).
+const WEB_PUSH = {
+  id: 'web-push',
+  label: 'Browser push',
+  description:
+    'A notification of your browser or device, also while the application is closed, on the devices you turned it on for.',
+  state: 'not_configured',
+};
+
 const DEFAULT_PLATFORM = {
   retentionDays: 30,
   retentionLimits: { minDays: 7, maxDays: 90, defaultDays: 30 },
   channels: [
+    IN_APP,
+    WEB_PUSH,
     {
       id: 'slack',
       label: 'Slack',
@@ -81,25 +102,41 @@ const enabledOf = ({ body }) =>
   Object.fromEntries(body.types.map(({ id, enabled }) => [id, enabled]));
 
 describe('notification settings service: a person', () => {
-  it('lists every registered type, enabled, for a person who never saved anything', async () => {
+  it('lists every registered type, enabled and on the in-app channel, for a person who never saved anything', async () => {
     const { service } = setup();
 
     const answer = await call(service, person(), 'GET', USER);
 
     expect(answer.status).toBe(200);
-    expect(answer.body.channels).toEqual([]);
+    expect(answer.body.channels).toEqual([
+      IN_APP,
+      WEB_PUSH,
+      expect.objectContaining({ id: 'slack', state: 'not_configured' }),
+    ]);
     expect(answer.body.types).toEqual([
       expect.objectContaining({
         id: 'discussion.mention',
         label: 'Mentions',
         enabled: true,
-        channels: [],
+        channels: ['in-app'],
       }),
       expect.objectContaining({
         id: 'discussion.reply',
         label: 'Replies',
         enabled: true,
-        channels: [],
+        channels: ['in-app'],
+      }),
+      expect.objectContaining({
+        id: 'gate.question',
+        label: 'Questions',
+        enabled: true,
+        channels: ['in-app'],
+      }),
+      expect.objectContaining({
+        id: 'gate.approval',
+        label: 'Gates',
+        enabled: true,
+        channels: ['in-app'],
       }),
     ]);
     for (const type of answer.body.types) {
@@ -123,8 +160,35 @@ describe('notification settings service: a person', () => {
     const reloaded = await call(setup().service, me, 'GET', USER);
 
     expect(saved.status).toBe(200);
-    expect(enabledOf(saved)).toEqual({ 'discussion.mention': true, 'discussion.reply': false });
+    expect(enabledOf(saved)).toEqual({
+      'discussion.mention': true,
+      'discussion.reply': false,
+      'gate.question': true,
+      'gate.approval': true,
+    });
     expect(reloaded.body).toEqual(saved.body);
+  });
+
+  it('lets a person take a type off the in-app channel and keeps the type switched on', async () => {
+    const me = person();
+    const { service } = setup();
+
+    const saved = await call(service, me, 'PUT', USER, {
+      body: { types: { 'discussion.reply': { enabled: true, channels: [] } } },
+    });
+    const reloaded = await call(setup().service, me, 'GET', USER);
+
+    expect(saved.status).toBe(200);
+    expect(
+      Object.fromEntries(
+        reloaded.body.types.map(({ id, enabled, channels }) => [id, { enabled, channels }]),
+      ),
+    ).toEqual({
+      'discussion.mention': { enabled: true, channels: ['in-app'] },
+      'discussion.reply': { enabled: true, channels: [] },
+      'gate.question': { enabled: true, channels: ['in-app'] },
+      'gate.approval': { enabled: true, channels: ['in-app'] },
+    });
   });
 
   it('takes the person from the identity only: nobody reads or changes the settings of another person', async () => {
@@ -178,6 +242,34 @@ describe('notification settings service: a person', () => {
     expect(await rawItem(userKey(me))).toBeUndefined();
     expect(logger.error).not.toHaveBeenCalled();
   });
+});
+
+it('returns 409 without an error log when a platform update conflicts, then allows a retry', async () => {
+  const { client, logger, service } = setup();
+  const send = client.send;
+  let conflict = true;
+  client.send = async (command) => {
+    if (command instanceof UpdateCommand && conflict) {
+      conflict = false;
+      throw Object.assign(new Error('Transaction conflict'), {
+        name: 'TransactionConflictException',
+      });
+    }
+    return send(command);
+  };
+  const admin = person();
+  const input = { admin: true, body: { retentionDays: 14 } };
+  expect(await call(service, admin, 'PUT', ADMIN, input)).toEqual({
+    status: 409,
+    body: {
+      error: 'Notification settings changed. Try again.',
+      code: 'NOTIFICATION_SETTINGS_WRITE_CONFLICT',
+    },
+  });
+  expect(logger.error).not.toHaveBeenCalled();
+  expect(await rawItem(PLATFORM_KEY)).toBeUndefined();
+  expect((await call(service, admin, 'PUT', ADMIN, input)).status).toBe(200);
+  expect((await rawItem(PLATFORM_KEY)).retentionDays).toBe(14);
 });
 
 describe('notification settings service: the platform', () => {
@@ -330,6 +422,8 @@ describe('notification settings handler', () => {
     ['PUT', USER],
     ['GET', ADMIN],
     ['PUT', ADMIN],
+    ['GET', '/projects/space-id/notification-settings'],
+    ['PUT', '/projects/space-id/notification-settings'],
   ])('refuses %s %s without an authenticated identity with 401', async (httpMethod, path) => {
     vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
 
@@ -349,7 +443,7 @@ describe('notification settings handler', () => {
     expect(JSON.parse(answer.body)).toEqual({ error: 'Notification settings not configured' });
   });
 
-  it('serves the caller from the configured table, and allows GET and PUT only', async () => {
+  it('serves the caller from the configured table, and allows the methods of its routes', async () => {
     const me = person();
     vi.stubEnv('CORS_ALLOWED_ORIGINS', 'https://app.example.com');
     vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
@@ -372,7 +466,29 @@ describe('notification settings handler', () => {
     expect(preflight.statusCode).toBe(200);
     expect(preflight.headers).toMatchObject({
       'Access-Control-Allow-Origin': 'https://app.example.com',
-      'Access-Control-Allow-Methods': 'GET,PUT,OPTIONS',
+      'Access-Control-Allow-Methods': 'GET,PUT,POST,DELETE,OPTIONS',
     });
+  });
+
+  it('never passes a rejected destination to the event logger', async () => {
+    const me = person();
+    const spaceId = randomUUID();
+    await seedMembership(spaceId, me);
+    vi.stubEnv('NOTIFICATION_SETTINGS_TABLE', tableName);
+    const logged = vi.spyOn(Logger.prototype, 'logEventIfEnabled').mockImplementation(() => {});
+    try {
+      const path = `/projects/${spaceId}/notification-settings`;
+      const answer = await handler(
+        event('PUT', path, me, {
+          types: { 'gate.pending': { enabled: true } },
+          channels: { slack: { channelId: 'https://example.test/pasted-webhook-marker' } },
+        }),
+      );
+      expect(answer.statusCode).toBe(400);
+      expect(logged).toHaveBeenCalledWith(expect.objectContaining({ path }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain('pasted-webhook-marker');
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

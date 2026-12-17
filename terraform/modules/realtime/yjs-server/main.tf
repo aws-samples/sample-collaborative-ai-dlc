@@ -327,10 +327,6 @@ resource "aws_ecs_task_definition" "yjs_server" {
         value = var.cognito_client_id
       },
       {
-        name  = "DOC_TOKEN_ENFORCE"
-        value = var.doc_token_enforce ? "true" : "false"
-      },
-      {
         name  = "POWERTOOLS_SERVICE_NAME"
         value = var.powertools_service_name
       },

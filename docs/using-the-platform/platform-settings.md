@@ -98,7 +98,7 @@ updates, space assignment, and intent pinning.
 
 Platform-wide code-host configuration:
 
-- **GitHub** — GitHub OAuth app status and GitHub App identity/private-key configuration are shown simultaneously. Spaces choose OAuth or App independently; there is no global mode or installation ID. See [Git integration → Space-bound authentication](git-integration.md#space-bound-authentication).
+- **GitHub** — GitHub OAuth app status and GitHub App identity/private-key configuration are shown simultaneously. Spaces choose OAuth or App independently; there is no global mode or installation ID. See [Git integration → Space-bound authentication](../development/git-integration.md#space-bound-authentication).
 - **GitLab** — the GitLab OAuth app credentials.
 - **AWS CodeCommit** — one shared connection for the whole deployment: the IAM role ARN and region every space uses. The card shows the platform principals, the deployment external ID, and the trust and permissions policies to hand to the AWS admin who owns the repositories; paste the role ARN and region and click **Test & save** to verify the trust and store the connection. Spaces then pick CodeCommit repositories from the usual list, with no ARN or IAM to supply. There is no per-user external ID. See [Git integration → CodeCommit](git-integration.md#codecommit) and [Setup → CodeCommit](../getting-started/setup.md#codecommit-code-host).
 - **Default PR strategy** — **Intent PR** opens only the final intent-to-base review; **PR per unit** also opens draft unit-to-intent reviews and integrates them in dependency order. Spaces may inherit or override this default. The default is **Intent PR**.
@@ -110,7 +110,7 @@ Issue-tracker OAuth apps and data migrations:
 
 - **Jira Cloud** — the Atlassian OAuth 2.0 integration credentials.
 - **Source-control trackers** — configuration status of GitHub Issues and GitLab Issues (these reuse the Source Control OAuth apps).
-- **Tracker Migration** — the one-time bulk migration for installs with pre-#194 data; shows a live count of legacy records and a **Migrate all** action. See [Git integration → Migrating from legacy issue integration](git-integration.md#migrating-from-legacy-issue-integration).
+- **Tracker Migration** — the one-time bulk migration for installs with pre-#194 data; shows a live count of legacy records and a **Migrate all** action. See [Git integration → Migrating from legacy issue integration](../development/git-integration.md#migrating-from-legacy-issue-integration).
 
 Until a provider shows **Configured** here, its **Connect** buttons across the product stay disabled with a hint pointing back to this page.
 
@@ -120,7 +120,27 @@ Settings of the [notifications](notifications.md) every person finds behind the 
 
 - **Retention** — how many days a notification is kept before it expires: a whole number from 7 to 90, and 30 until it is changed. A new period applies to the notifications written after it, within a few minutes; a notification that already exists keeps the expiry it was written with. Each change is logged with the administrator who made it.
 - **Slack** — configure the app's Client ID and Client Secret, then select **Add to Slack** to connect a workspace. Saving app credentials alone does not connect the workspace. The card shows **Configured**, **Needs attention** or **Not configured**. **Check connection** verifies the saved token without sending a message. **Rotate** replaces app credentials; **Reconnect** repeats Slack authorization; **Disconnect** stops using the connection while keeping app credentials and notification choices. See [Slack setup](../getting-started/setup.md#configure-slack-notifications).
-- **Delivery channels** — other registered notification providers appear here. Personal choices only include providers with implemented personal delivery. Connecting Slack does not yet add a personal Slack option or send space notifications.
+- **Delivery channels** — the channels the platform can deliver a notification on besides the bell, each with its state: **Configured**, **Needs attention** or **Not configured**. People can select a channel in their account settings only while it is configured and delivers to a person. **In-app**, the toasts in the open application, needs no set-up and is always **Configured**. **Browser push** is **Not configured** until its key pair exists. After Slack is connected, members can verify their Slack account in **Account settings → Slack**. This makes Slack available in their personal notification choices. Selected notifications are sent to linked members and configured space channels.
+
+### Browser push
+
+Browser push delivers a notification to the browsers and devices of a person, also while the application is closed (see [Browser push](notifications.md#browser-push) in the guide for users). To send a push message, the platform needs a key pair that identifies it to the push services of the browser vendors (a VAPID key pair). The platform generates the pair itself: no other website, tool or account is involved.
+
+To set it up:
+
+1. Open **Platform Admin → Notifications → Browser push**.
+2. Check the **Contact**. It is an address that starts with `mailto:` or `https://`. Every push message gives it to the push service, which can use it to reach the operator of this platform when something is wrong. Your own address is offered; a shared mailbox or a page is the better choice.
+3. Select **Generate key pair**.
+
+The channel then shows **Configured**, and every person can turn push on under **Account settings → Browser push**. Nobody is subscribed by the set-up itself.
+
+- **Where the keys are.** The public key is a platform setting and is given to every browser that subscribes. The private key is stored encrypted as a `SecureString` parameter of AWS Systems Manager Parameter Store, `/<project_name>/<environment>/notifications/web-push/vapid-private-key`. It is never sent to a browser, shown or logged. The function behind this page can write the parameter and cannot read it; the function that sends push messages can read it and cannot write it.
+- **Changing the contact.** Change it and select **Save contact**. The key pair and the devices stay as they are.
+- **Generating a new key pair.** Do this when the private key may have become known to somebody. The page asks first, because every device that has push turned on stops receiving it: a device works only with the key pair it subscribed with. Each browser subscribes again by itself the next time its person opens the application; until then that person gets no push notification there. Notifications still arrive behind the bell.
+- **Without a key pair** nobody can turn push on and nothing is sent.
+- **What a message holds.** What the toast shows: the line of the notification, the start of the message for a mention or a reply, and the path it opens. A message is encrypted for the browser it goes to, so a push service passes it on and cannot read it.
+- **Network.** The platform sends each message over HTTPS to the push service of the vendor of the browser: `fcm.googleapis.com` (Chrome and the browsers built on it), `updates.push.services.mozilla.com` (Firefox), `*.push.apple.com` (Safari, and the application on the Home Screen of an iPhone or iPad) and `*.notify.windows.com` (Edge on Windows). An address of any other host is refused when a browser registers and when a message is sent. With [`lambda_vpc_scope`](../getting-started/setup.md#lambda_vpc_scope) set to `all` in a network of your own, the private subnets must have a way out to these hosts.
+- **Logs.** Generating a key pair and changing the contact are logged with the administrator who did it, without the keys.
 
 ## Related operator surfaces
 

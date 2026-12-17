@@ -1,0 +1,225 @@
+# -----------------------------------------------------------------------------
+# Notification delivery (lambda/notification-delivery): delivers a new
+# notification on the channels of its recipient. The function runs on the
+# stream of the notification store, so it sees every record the writer has
+# written (notification-ingest.tf), whatever produced it. Before it sends a
+# notification it reads the record as it is stored at that time, so a
+# notification that was deleted or replaced in the meantime is not sent, and
+# text that was taken out of it is not in what is sent.
+#
+# Three channels are delivered today. Slack posts to verified accounts or
+# configured space channels. In-app: the notification is sent to the
+# personal channel of the recipient on the WebSocket API, where the open
+# applications of that person show it. Browser push: the notification is sent
+# as a Web Push message to every device the recipient registered, through the
+# push service of the browser vendor. All three are best effort. A record that
+# keeps failing is tried again a few times and then given up, so that it
+# cannot hold back the notifications after it: the notification is in the
+# personal inbox either way.
+#
+# The role of the function holds what it needs and nothing else: it reads the
+# stream, a notification record, the notification settings, the devices of a
+# recipient, the private key of browser push and the connections of a channel,
+# it removes a device that is gone, reserves Slack attempts and refreshes the
+# Slack token. It cannot list notifications or write the browser-push private key.
+#
+# It needs no private resource, so it is placed in the VPC only when
+# lambda_vpc_scope is "public-egress" or "all". Browser push needs a way
+# out to the push services over HTTPS (fcm.googleapis.com,
+# updates.push.services.mozilla.com, *.push.apple.com, *.notify.windows.com):
+# outside the VPC the function has one, and inside it the private subnets must
+# route to the internet, as the subnets the platform creates do.
+# -----------------------------------------------------------------------------
+resource "aws_iam_role" "notification_delivery" {
+  path                 = var.iam_role_path
+  permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
+  name                 = "${var.project_name}-notification-delivery-${var.environment}"
+  assume_role_policy   = local.lambda_assume_role_policy
+}
+
+resource "aws_iam_role_policy_attachment" "notification_delivery_basic" {
+  role       = aws_iam_role.notification_delivery.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+resource "aws_iam_role_policy_attachment" "notification_delivery_vpc" {
+  count = local.enable_public_egress ? 1 : 0
+
+  role       = aws_iam_role.notification_delivery.name
+  policy_arn = "arn:${local.partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
+
+resource "aws_iam_role_policy" "notification_delivery" {
+  name = "notification-stream-to-channels"
+  role = aws_iam_role.notification_delivery.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # What the event source mapping needs to read the stream of the
+        # notification store.
+        Effect = "Allow"
+        Action = [
+          "dynamodb:DescribeStream",
+          "dynamodb:GetRecords",
+          "dynamodb:GetShardIterator",
+          "dynamodb:ListStreams",
+        ]
+        Resource = "${var.notification_store_table_arn}/stream/*"
+      },
+      {
+        # The record of a notification as it is stored when the function is
+        # about to send it. The indexes stay closed, and the function never
+        # deletes or lists a record. Updates reserve and finish Slack attempts
+        # and record the in-app and browser push channels a notification was
+        # sent on.
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+        Resource = var.notification_store_table_arn
+      },
+      {
+        # The channels a person chose for a type, and the state of each
+        # channel. Slack refresh updates are scoped to the platform item below.
+        Effect   = "Allow"
+        Action   = ["dynamodb:GetItem"]
+        Resource = var.notification_settings_table_arn
+      },
+      {
+        # Refresh the installed Slack token without changing user preferences.
+        Effect    = "Allow"
+        Action    = ["dynamodb:UpdateItem"]
+        Resource  = var.notification_settings_table_arn
+        Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["platform"] } }
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [aws_secretsmanager_secret.slack_app.arn, aws_secretsmanager_secret.slack_tokens.arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:PutSecretValue"]
+        Resource = aws_secretsmanager_secret.slack_tokens.arn
+      },
+      {
+        # Recheck access immediately before sending a personal Slack message.
+        Effect    = "Allow"
+        Action    = ["dynamodb:GetItem"]
+        Resource  = var.access_table_arn
+        Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["SPACE#*"] } }
+      },
+      {
+        # Browser push: the devices of the recipient, which are items in the
+        # partition of that person, and the removal of one that is gone. The
+        # item of the platform is out of reach of both.
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query", "dynamodb:DeleteItem"]
+        Resource = var.notification_settings_table_arn
+        Condition = {
+          "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["user#*"] }
+        }
+      },
+      {
+        # Browser push: the private key a message is signed with. The function
+        # reads it and cannot write it.
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = local.notification_vapid_private_key_arn
+      },
+      {
+        # In-app channel: the connections of the personal channel of a person.
+        Effect   = "Allow"
+        Action   = ["dynamodb:Query"]
+        Resource = "${var.connections_table_arn}/index/DocumentIdIndex"
+      },
+      {
+        # In-app channel: send the notification to those connections.
+        Effect   = "Allow"
+        Action   = ["execute-api:ManageConnections"]
+        Resource = "${var.websocket_execution_arn}/*"
+      },
+    ]
+  })
+}
+
+locals {
+  notification_delivery_environment = {
+    POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
+
+    AWS_SDK_UA_APP_ID           = var.aws_sdk_ua_app_id
+    POWERTOOLS_SERVICE_NAME     = local.powertools_service_name
+    POWERTOOLS_LOG_LEVEL        = var.powertools_log_level
+    POWERTOOLS_LOGGER_LOG_EVENT = tostring(var.powertools_log_event)
+    NOTIFICATION_STORE_TABLE    = var.notification_store_table_name
+    NOTIFICATION_SETTINGS_TABLE = var.notification_settings_table_name
+    ACCESS_TABLE                = var.access_table_name
+    PLATFORM_URL                = var.application_url
+    SLACK_APP_SECRET_ARN        = aws_secretsmanager_secret.slack_app.arn
+    SLACK_TOKEN_SECRET_ARN      = aws_secretsmanager_secret.slack_tokens.arn
+    CONNECTIONS_TABLE           = var.connections_table_name
+    WEBSOCKET_ENDPOINT          = var.websocket_api_endpoint_https
+
+    NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER = local.notification_vapid_private_key_name
+  }
+}
+
+module "notification_delivery_package" {
+  source     = "../../lambda-package"
+  source_dir = "lambda/notification-delivery"
+}
+
+module "notification_delivery_lambda" {
+  source  = "terraform-aws-modules/lambda/aws"
+  version = "8.13.4"
+
+  function_name = "${var.project_name}-notification-delivery-${var.environment}"
+  description   = "Delivery of notifications: sends each new record of the notification store on the channels of its recipient"
+  handler       = "index.handler"
+  runtime       = "nodejs24.x"
+  # Ten notifications are delivered concurrently, but Slack posts to the same
+  # conversation are serialized. Ten posts with an eight-second request,
+  # one retry and cooldowns can take 190 seconds. Leave time for settings
+  # reads, token refresh and publication as well.
+  timeout = 300
+
+  create_package         = false
+  local_existing_package = module.notification_delivery_package.filename
+
+  create_role = false
+  lambda_role = aws_iam_role.notification_delivery.arn
+
+  vpc_subnet_ids         = local.enable_public_egress ? var.private_subnet_ids : null
+  vpc_security_group_ids = local.enable_public_egress ? [aws_security_group.lambda.id] : null
+
+  environment_variables = local.notification_delivery_environment
+
+  depends_on = [
+    aws_iam_role_policy.notification_delivery,
+    aws_iam_role_policy_attachment.notification_delivery_basic,
+    aws_iam_role_policy_attachment.notification_delivery_vpc,
+    module.dynamodb_kms_runtime_access,
+  ]
+
+  cloudwatch_logs_retention_in_days = var.environment == "prod" ? 30 : 7
+}
+
+resource "aws_lambda_event_source_mapping" "notification_delivery" {
+  event_source_arn = var.notification_store_stream_arn
+  function_name    = module.notification_delivery_lambda.lambda_function_arn
+  # Only what is written from now on is delivered: a notification that was
+  # written before the function existed is in the inbox.
+  starting_position = "LATEST"
+  batch_size        = 10
+  # The function answers with the records that failed: the stream is read
+  # again from the first of them.
+  function_response_types = ["ReportBatchItemFailures"]
+
+  # A record of a stream that keeps failing holds back every record after it.
+  # A message in the open application is of use for a short time only, so a
+  # record is tried a few times, for a few minutes, and then left out.
+  maximum_retry_attempts         = 3
+  maximum_record_age_in_seconds  = 300
+  bisect_batch_on_function_error = true
+
+  depends_on = [aws_iam_role_policy.notification_delivery]
+}

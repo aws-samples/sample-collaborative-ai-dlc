@@ -75,6 +75,7 @@ import { repoProvider as sharedRepoProvider } from '../shared/repo-provider.js';
 import { parseChoice } from '../shared/gate-answer.js';
 import { laneSessionIdFor } from '../shared/runtime-session-ids.js';
 import { notifyGatePending } from '../shared/notification-events.js';
+import { publishGatePendingNotice } from '../shared/gate-pending-notice.js';
 import {
   GATEWAY_GRANT_RETIREMENT_FAILURE,
   GatewayGrantRetirementExhaustedError,
@@ -404,17 +405,21 @@ export const awaitEngineGate = async (
     } catch {
       /* live fan-out is best-effort */
     }
-    // Notification event: a human is needed. Inside this step, so the step
-    // sequence is unchanged and a replay doesn't publish again. Never throws;
-    // does nothing without a bus.
-    await notifyGatePending(store, {
-      projectId,
-      intentId,
-      executionId,
-      humanTaskId,
-      stage: stageLabel ?? engineGateLabel(name),
-      gate: { kind, prompt },
-    });
+    // A human is needed: the notification event of the outbound feed, and the
+    // notice that gives the people who may answer their notification. Inside
+    // this step, so the step sequence is unchanged and a replay doesn't publish
+    // again. Neither throws; each does nothing without its bus.
+    await Promise.all([
+      notifyGatePending(store, {
+        projectId,
+        intentId,
+        executionId,
+        humanTaskId,
+        stage: stageLabel ?? engineGateLabel(name),
+        gate: { kind, prompt },
+      }),
+      publishGatePendingNotice({ projectId, intentId, executionId, humanTaskId }),
+    ]);
     return true;
   });
   if (opened === false) return { superseded: true };
@@ -2503,6 +2508,21 @@ export const runParallelSection = async (segment, toolkit) => {
       if (!choice && ask < HALT_REASK_LIMIT) continue;
       const retry = choice === 'retry' || choice === 'request-changes';
       await laneCtx.step(`lane-retry-decided-${tag}`, async () => {
+        // The retry is a new attempt of the stage, so its checkpoint rounds start
+        // afresh instead of sharing the failed attempt's. Done inside the step so a
+        // replay does not advance the attempt twice.
+        if (retry) {
+          const stageInstanceId = toolkit.stageInstanceIdFor(stage.stageId, slug, segment.index);
+          const row = await store.getStage(executionId, stageInstanceId, { consistentRead: true });
+          if (row?.state === 'FAILED') {
+            await store.advanceStageAttempt({
+              executionId,
+              stageInstanceId,
+              fromAttempt: Number(row.attempt ?? 0),
+              ...(runId ? { ifOrchestratorRunId: runId } : {}),
+            });
+          }
+        }
         try {
           await store.updateUnitState({
             executionId,

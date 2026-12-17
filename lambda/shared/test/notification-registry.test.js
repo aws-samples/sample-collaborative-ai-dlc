@@ -4,8 +4,12 @@ import { describe, expect, it } from 'vitest';
 import {
   DISCUSSION_MENTION_TYPE,
   DISCUSSION_REPLY_TYPE,
+  GATE_APPROVAL_TYPE,
+  GATE_QUESTION_TYPE,
   createNotificationChannelRegistry,
   createNotificationTypeRegistry,
+  IN_APP_CHANNEL,
+  WEB_PUSH_CHANNEL,
   notificationChannels,
   notificationTypes,
 } from '../notification-registry.js';
@@ -29,16 +33,19 @@ const type = (fields = {}) => ({
 });
 
 describe('registered notification types', () => {
-  it('holds the two discussion types, enabled unless a person chooses otherwise', () => {
+  it('holds the discussion and the gate types, enabled unless a person chooses otherwise: a reply is stored as the latest of its thread, every other type once', () => {
     expect(
-      notificationTypes.list.map(({ id, label, defaultEnabled }) => ({
+      notificationTypes.list.map(({ id, label, defaultEnabled, storage }) => ({
         id,
         label,
         defaultEnabled,
+        storage,
       })),
     ).toEqual([
-      { id: 'discussion.mention', label: 'Mentions', defaultEnabled: true },
-      { id: 'discussion.reply', label: 'Replies', defaultEnabled: true },
+      { id: 'discussion.mention', label: 'Mentions', defaultEnabled: true, storage: 'once' },
+      { id: 'discussion.reply', label: 'Replies', defaultEnabled: true, storage: 'latest' },
+      { id: 'gate.question', label: 'Questions', defaultEnabled: true, storage: 'once' },
+      { id: 'gate.approval', label: 'Gates', defaultEnabled: true, storage: 'once' },
     ]);
     for (const { description } of notificationTypes.list) expect(description).not.toBe('');
   });
@@ -73,6 +80,93 @@ describe('registered notification types', () => {
     expect(notificationTypes.describe(record(fields)).link).toBeUndefined();
   });
 
+  describe('of a gate', () => {
+    const gateRecord = (fields = {}) => ({
+      eventType: GATE_QUESTION_TYPE,
+      projectId: 'space 1',
+      intentId: 'intent/1',
+      target: { humanTaskId: 'q-1?' },
+      display: { intentTitle: 'Customer portal', excerpt: 'Which database?' },
+      ...fields,
+    });
+
+    // A question opens the intent with that question selected; a decision
+    // opens the page of the gate, which is the review of a stage.
+    const QUESTION_LINK = '/space/space%201/intent/intent%2F1?gate=q-1%3F';
+    const DECISION_LINK = '/space/space%201/intent/intent%2F1/review/q-1%3F';
+
+    it.each([
+      [GATE_QUESTION_TYPE, 'Question in “Customer portal”', QUESTION_LINK],
+      [GATE_APPROVAL_TYPE, 'Decision needed in “Customer portal”', DECISION_LINK],
+    ])(
+      'shows a %s record with its intent, its excerpt and the gate it opens',
+      (eventType, text, link) => {
+        expect(notificationTypes.describe(gateRecord({ eventType }))).toEqual({
+          text,
+          excerpt: 'Which database?',
+          link,
+        });
+      },
+    );
+
+    it.each([
+      [GATE_QUESTION_TYPE, 'Question', QUESTION_LINK],
+      [GATE_APPROVAL_TYPE, 'Decision needed', DECISION_LINK],
+    ])(
+      'names no intent and shows no excerpt for a %s record without stored text',
+      (eventType, text, link) => {
+        expect(notificationTypes.describe(gateRecord({ eventType, display: undefined }))).toEqual({
+          text,
+          link,
+        });
+      },
+    );
+
+    it('says how many questions a gate asks when it asks several', () => {
+      const several = (display) =>
+        notificationTypes.describe(gateRecord({ display: { questionCount: '3', ...display } }));
+
+      expect(several({ intentTitle: 'Customer portal', excerpt: 'Which database?' })).toEqual({
+        text: '3 questions in “Customer portal”',
+        excerpt: 'Which database?',
+        link: QUESTION_LINK,
+      });
+      expect(several({}).text).toBe('3 questions');
+    });
+
+    it.each([['1'], ['0'], ['-2'], ['1.5'], ['many'], ['']])(
+      'reads a question record with the count %j as one question',
+      (questionCount) => {
+        const display = { intentTitle: 'Customer portal', questionCount };
+
+        expect(notificationTypes.describe(gateRecord({ display })).text).toBe(
+          'Question in “Customer portal”',
+        );
+      },
+    );
+
+    it('counts no questions for a decision', () => {
+      const display = { intentTitle: 'Customer portal', questionCount: '3' };
+
+      expect(
+        notificationTypes.describe(gateRecord({ eventType: GATE_APPROVAL_TYPE, display })).text,
+      ).toBe('Decision needed in “Customer portal”');
+    });
+
+    describe.each([[GATE_QUESTION_TYPE], [GATE_APPROVAL_TYPE]])('of the type %s', (eventType) => {
+      it.each([
+        ['the space', { projectId: undefined }],
+        ['the intent', { intentId: undefined }],
+        ['the gate', { target: {} }],
+        ['a target', { target: undefined }],
+      ])('gives no link for a record without %s', (_missing, fields) => {
+        expect(
+          notificationTypes.describe(gateRecord({ eventType, ...fields })).link,
+        ).toBeUndefined();
+      });
+    });
+  });
+
   it('shows a record of a type that is not registered with its stored text and without a link', () => {
     const stored = record({ eventType: 'future.event' });
 
@@ -96,6 +190,7 @@ describe('registering a notification type', () => {
     expect(registry.list.map(({ id }) => id)).toEqual(['test.second', 'test.first']);
     expect(registry.get('test.second').defaultEnabled).toBe(false);
     expect(registry.get('test.first').defaultEnabled).toBe(true);
+    expect(registry.get('test.first').storage).toBe('once');
     expect(registry.get('test.third')).toBeUndefined();
   });
 
@@ -107,6 +202,7 @@ describe('registering a notification type', () => {
     ['no link', { link: undefined }],
     ['no text', { text: 'Something happened' }],
     ['a default that is not true or false', { defaultEnabled: 'yes' }],
+    ['a storage that is not known', { storage: 'always' }],
     ['a field that is not known', { channel: 'mail' }],
   ])('refuses a type with %s', (_reason, fields) => {
     expect(() => createNotificationTypeRegistry([type(fields)])).toThrow(TypeError);
@@ -125,22 +221,49 @@ describe('notification channels', () => {
     ...fields,
   });
 
-  it('registers Slack for platform setup without enabling personal delivery', () => {
-    expect(notificationChannels.list).toEqual([
-      expect.objectContaining({ id: 'slack', personalDelivery: false, defaultSelected: false }),
-    ]);
+  it('has the in-app channel registered: configured without a set-up, and selected by default', () => {
+    expect(notificationChannels.list[0]).toEqual({
+      id: 'in-app',
+      label: 'In-app',
+      description: 'A message that appears in the application while you have it open.',
+      defaultSelected: true,
+      defaultState: 'configured',
+      personalDelivery: true,
+      showsSettings: false,
+    });
+    expect(notificationChannels.list.at(-1)).toEqual(
+      expect.objectContaining({ id: 'slack', personalDelivery: true, defaultSelected: true }),
+    );
+    expect(notificationChannels.get(IN_APP_CHANNEL)).toBe(notificationChannels.list[0]);
     expect(notificationChannels.get('push')).toBeUndefined();
   });
 
-  it('registers a channel, which no person is reached on unless its definition says so', () => {
+  it('has browser push registered: it needs a set-up, and is selected by default once it has one', () => {
+    expect(notificationChannels.list.map(({ id }) => id)).toEqual(['in-app', 'web-push', 'slack']);
+    expect(notificationChannels.get(WEB_PUSH_CHANNEL)).toMatchObject({
+      label: 'Browser push',
+      defaultSelected: true,
+      defaultState: 'not_configured',
+    });
+  });
+
+  it('registers a channel, which needs a set-up and reaches no person unless its definition says so', () => {
     const registry = createNotificationChannelRegistry([
       channel(),
       channel({ id: 'slack', label: 'Slack', defaultSelected: true }),
+      channel({ id: 'banner', label: 'Banner', defaultState: 'configured' }),
     ]);
 
-    expect(registry.list.map(({ id, defaultSelected }) => [id, defaultSelected])).toEqual([
-      ['push', false],
-      ['slack', true],
+    expect(
+      registry.list.map(({ id, defaultSelected, defaultState }) => [
+        id,
+        defaultSelected,
+        defaultState,
+      ]),
+    ).toEqual([
+      ['push', false, 'not_configured'],
+      ['slack', true, 'not_configured'],
+      ['banner', false, 'configured'],
     ]);
     expect(registry.get('slack').label).toBe('Slack');
   });
@@ -149,6 +272,7 @@ describe('notification channels', () => {
     ['an ID the notification store does not accept', { id: 'Browser Push' }],
     ['no label', { label: '' }],
     ['a field that is not known', { state: 'configured' }],
+    ['a default state that is not a channel state', { defaultState: 'ready' }],
   ])('refuses a channel with %s', (_reason, fields) => {
     expect(() => createNotificationChannelRegistry([channel(fields)])).toThrow(TypeError);
   });
@@ -157,5 +281,28 @@ describe('notification channels', () => {
     expect(() => createNotificationChannelRegistry([channel(), channel()])).toThrow(
       /registered twice/,
     );
+  });
+
+  it('keeps provider destination metadata for the space form and rejects invalid definitions', () => {
+    const spaceDestination = {
+      label: 'Channel ID',
+      description: 'Enter a channel ID.',
+      placeholder: 'C123',
+      pattern: '^C[0-9]+$',
+    };
+    const registry = createNotificationChannelRegistry([
+      channel({ id: 'slack', spaceDestination }),
+    ]);
+    expect(registry.get('slack').spaceDestination).toEqual(spaceDestination);
+    expect(Object.isFrozen(registry.get('slack').spaceDestination)).toBe(true);
+    for (const invalid of [
+      { ...spaceDestination, label: '' },
+      { ...spaceDestination, pattern: '[' },
+      { ...spaceDestination, token: 'not-a-supported-field' },
+    ]) {
+      expect(() =>
+        createNotificationChannelRegistry([channel({ id: 'slack', spaceDestination: invalid })]),
+      ).toThrow(TypeError);
+    }
   });
 });

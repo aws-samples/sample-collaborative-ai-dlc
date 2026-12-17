@@ -1,6 +1,10 @@
 terraform {
-  # terraform_data (used for plan-time configuration guards) requires 1.4.
-  required_version = ">= 1.4"
+  # The S3 backend uses native state locking (use_lockfile, generally
+  # available in 1.11), and the tests in tests/ use override_during (1.11), so
+  # init needs 1.11. This is the minimum to deploy: running the tests needs
+  # 1.12 or later (some asserts rely on && short-circuiting).
+  # scripts/install.sh checks the same minimum.
+  required_version = ">= 1.11"
   required_providers {
     aws = {
       source  = "hashicorp/aws"
@@ -131,6 +135,16 @@ locals {
   auth_certificate_arn = var.auth_certificate_arn != "" ? var.auth_certificate_arn : var.acm_certificate_arn
 
   sso_enabled = var.auth_mode != "local"
+
+  # Tables the agents Lambda role may read and write (module.lambda puts them
+  # in the role policy); a local so tests/agents-table-access.tftest.hcl can
+  # check the list. Only the tables the Lambda reads: QUESTIONS_TABLE and
+  # AGENT_OUTPUTS_TABLE in modules/api/agents.tf. Dropping a table from this
+  # list changes only this role: the table and its data stay.
+  agents_lambda_table_arns = [
+    module.dynamodb.agent_questions_table_arn,
+    module.dynamodb.agent_outputs_table_arn
+  ]
 
   # Infrastructure mappings and connection metadata. Business roles combine this
   # read-only baseline with UI additions stored independently in DynamoDB.
@@ -600,6 +614,8 @@ module "lambda" {
   notification_event_bus_name = var.notification_event_bus_name
   notification_event_source   = var.notification_event_source
 
+  alarm_actions = var.alarm_actions
+
   iam_role_path                = var.iam_role_path
   iam_permissions_boundary_arn = var.iam_permissions_boundary_arn
 
@@ -623,13 +639,7 @@ module "lambda" {
   aidlc_custom_source_gitlab_url              = var.aidlc_custom_source_gitlab_url
   aidlc_custom_source_gitlab_token_secret_arn = var.aidlc_custom_source_gitlab_token_secret_arn
 
-  dynamodb_table_arns = [
-    module.dynamodb.sessions_table_arn,
-    module.dynamodb.notifications_table_arn,
-    module.dynamodb.agent_questions_table_arn,
-    module.dynamodb.yjs_documents_table_arn,
-    module.dynamodb.agent_outputs_table_arn
-  ]
+  dynamodb_table_arns                      = local.agents_lambda_table_arns
   kms_key_arn                              = var.kms_key_arn
   artifacts_bucket_name                    = module.s3.artifacts_bucket_name
   artifacts_bucket_arn                     = module.s3.artifacts_bucket_arn
@@ -702,6 +712,7 @@ module "lambda" {
   discussion_locks_table_arn       = module.dynamodb.discussion_locks_table_arn
   notification_store_table_name    = module.dynamodb.notification_store_table_name
   notification_store_table_arn     = module.dynamodb.notification_store_table_arn
+  notification_store_stream_arn    = module.dynamodb.notification_store_stream_arn
   notification_settings_table_name = module.dynamodb.notification_settings_table_name
   notification_settings_table_arn  = module.dynamodb.notification_settings_table_arn
   discussion_read_state_table_name = module.dynamodb.discussion_read_state_table_name
@@ -870,7 +881,7 @@ module "yjs_server" {
   cognito_user_pool_id          = module.auth.user_pool_id
   cognito_client_id             = module.auth.user_pool_client_id
   realtime_doc_secret_param_arn = module.realtime.realtime_doc_secret_param_arn
-  scaling                       = var.yjs_scaling
+  scaling                       = local.yjs_scaling
   documents_table_name          = module.dynamodb.yjs_documents_table_name
   documents_table_arn           = module.dynamodb.yjs_documents_table_arn
   snapshots_bucket_name         = module.s3.artifacts_bucket_name
