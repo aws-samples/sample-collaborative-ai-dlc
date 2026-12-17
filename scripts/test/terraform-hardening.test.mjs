@@ -356,6 +356,64 @@ test('the rule of the gate notices matches the event the orchestrator sends and 
   );
 });
 
+// The entries of notification_log_alarms, by key: the counted event and the
+// field it is filtered on.
+const notificationLogAlarms = () => {
+  const alarms = read('terraform/modules/api/lambda/notification-alarms.tf');
+  const start = alarms.indexOf('  notification_log_alarms = {');
+  assert.notEqual(start, -1, 'notification_log_alarms is missing');
+  const map = alarms.slice(start, alarms.indexOf('\n  }\n', start));
+  const parsed = [...map.matchAll(/^ {4}([\w-]+) = \{\n([\s\S]*?)^ {4}\}$/gm)];
+  assert.equal(parsed.length, count(map, /^ {4}\S+\s*=/gm), 'an entry was not parsed');
+  for (const [, key, body] of parsed) {
+    if (/^\s*when\s*=/m.test(body)) {
+      assert.match(body, /^\s*when\s*=\s*\{[^}]*\bfield\s*=\s*"[^"]+"/m, `${key}: no field`);
+    }
+  }
+  return {
+    entries: Object.fromEntries(
+      parsed.map(([, key, body]) => [
+        key,
+        {
+          event: body.match(/^\s*event\s*=\s*"([^"]+)"$/m)?.[1],
+          field: body.match(/^\s*when\s*=\s*\{[^}]*\bfield\s*=\s*"([^"]+)"/m)?.[1],
+        },
+      ]),
+    ),
+  };
+};
+
+// Runs on every pull request, so a change to the code of a function cannot
+// silence an alarm while the Terraform checks, which run only on changes to
+// terraform/, do not see it.
+test('every counted notification log line, and the field it is filtered on, is still written by its function', () => {
+  const sources = {
+    'delivery-failed': 'lambda/notification-delivery/index.js',
+    'delivery-not-recorded': 'lambda/notification-delivery/index.js',
+    'slack-failed': 'lambda/notification-delivery/slack.js',
+    'slack-connection-failed': 'lambda/notification-delivery/slack.js',
+    'gate-notice-not-published': 'lambda/shared/gate-pending-notice.js',
+    'gate-notifications-failed': 'lambda/intents/gate-notifications.js',
+    'gate-notice-rejected': 'lambda/intents/gate-notifications.js',
+    'discussion-publish-failed': 'lambda/discussions/notifications.js',
+    'discussion-redaction-publish-failed': 'lambda/discussions/notifications.js',
+  };
+  const { entries } = notificationLogAlarms();
+  assert.deepEqual(Object.keys(entries).toSorted(), Object.keys(sources).toSorted());
+  for (const [key, { event, field }] of Object.entries(entries)) {
+    const source = read(sources[key]);
+    assert.ok(event, `${key} names no event`);
+    assert.ok(source.includes(`event: '${event}'`), `${sources[key]} no longer logs ${event}`);
+    if (field) {
+      // Not assert.match: it would print the whole source as the actual value.
+      assert.ok(
+        new RegExp(`^\\s*${field},$`, 'm').test(source),
+        `${sources[key]} no longer logs ${field}`,
+      );
+    }
+  }
+});
+
 test('Neptune and production S3 resources resist accidental deletion', () => {
   const neptune = read('terraform/modules/data/neptune/main.tf');
   assert.match(neptune, /deletion_protection\s+= var\.deletion_protection/);
