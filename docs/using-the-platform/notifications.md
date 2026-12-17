@@ -182,7 +182,7 @@ once the account is connected, and **Unlink** removes the link and keeps your
 notification choices. If the administrator connects a bot of another app or
 tenant, the card shows **Not linked**: connect again. A guest of the tenant of
 the bot can connect too. If your organization has to approve the app first,
-the page asks you to turn to a platform administrator. Microsoft Teams does
+the page asks you to turn to your Microsoft administrator. Microsoft Teams does
 not appear in your notification settings yet: sending messages to Teams is not
 implemented.
 
