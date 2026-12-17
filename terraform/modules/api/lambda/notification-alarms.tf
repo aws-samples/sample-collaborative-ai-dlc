@@ -78,9 +78,11 @@ locals {
       when      = { field = "dropped", is = false }
       # The requests of a redaction are published again by the recovery pass,
       # with no limit, so one failure does not raise the alarm: failures that
-      # go on do.
-      periods     = { evaluated = 3, breaching = 2 }
-      description = "The discussions service keeps failing to publish the requests that take the text of a redacted message out of its notifications (DiscussionNotificationPublishFailed with dropped: false in 2 of the last 3 periods of 5 minutes): until one is published, the notification records still hold an excerpt of the redacted text. The recovery pass tries again, up to 15 minutes apart, so the alarm can clear while the text is still there. Check the notifications event bus of the platform and the discussions Lambda logs for DiscussionNotificationPublishFailed, whose error names the reason."
+      # go on do. The pass tries them again at most 15 minutes apart, plus
+      # the minute between two passes, so the 45 minutes looked at always
+      # hold two failures while they go on, and the alarm stays raised.
+      periods     = { evaluated = 9, breaching = 2 }
+      description = "The discussions service keeps failing to publish the requests that take the text of a redacted message out of its notifications (DiscussionNotificationPublishFailed with dropped: false in 2 of the last 9 periods of 5 minutes): until one is published, the notification records still hold an excerpt of the redacted text. The recovery pass tries again about 16 minutes apart (more while many markers are due), so the alarm stays raised while the failures go on, and clears about 30 minutes after the last one. Check the notifications event bus of the platform and the discussions Lambda logs for DiscussionNotificationPublishFailed, whose error names the reason."
     }
   }
 }
