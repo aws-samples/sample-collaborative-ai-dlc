@@ -107,13 +107,32 @@ const singleLineKeymap = Prec.highest(
   ]),
 );
 
-// A browser moves focus away from content that stops being editable. Content
-// that is locked while it has focus stays focusable, so typing continues at
-// the same caret once the lock is lifted.
+// A browser moves focus away from content the moment it stops being editable,
+// before any other attribute could keep it focusable. Content that is locked
+// while it has focus therefore stays editable for the browser and is read-only
+// for the editor: it takes no input, and typing continues at the same caret
+// once the lock is lifted.
 const lockExtension = (locked: boolean, keepFocus: boolean) => [
   EditorState.readOnly.of(locked),
-  EditorView.editable.of(!locked),
-  ...(locked && keepFocus ? [EditorView.contentAttributes.of({ tabindex: '-1' })] : []),
+  EditorView.editable.of(!locked || keepFocus),
+];
+
+// The undo history belongs to Yjs and does not honour read-only. A locked
+// editor takes neither the undo keys nor the browser's own Undo, which also
+// reaches an editor that does not have focus.
+const lockedUndoGuard = [
+  keymap.of(
+    yUndoManagerKeymap.map(({ key, mac }) => ({
+      key,
+      mac,
+      run: (view: EditorView) => view.state.readOnly,
+    })),
+  ),
+  EditorView.domEventHandlers({
+    beforeinput: (event, view) =>
+      view.state.readOnly &&
+      (event.inputType === 'historyUndo' || event.inputType === 'historyRedo'),
+  }),
 ];
 
 const hintExtension = (text: string | undefined) => (text ? placeholderExtension(text) : []);
@@ -206,6 +225,7 @@ export function CollaborativeTextarea({
       editorTheme,
       editable.of(lockExtension(disabledRef.current, false)),
       placeholderText.of(hintExtension(placeholderRef.current)),
+      lockedUndoGuard,
       keymap.of([...yUndoManagerKeymap, ...defaultKeymap]),
       yCollab(yText, awareness, { undoManager }),
       EditorView.contentAttributes.of({

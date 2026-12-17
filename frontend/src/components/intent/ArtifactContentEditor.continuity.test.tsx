@@ -209,6 +209,14 @@ function expectReadOnly(element: HTMLElement) {
   expect(element).toHaveAttribute('aria-readonly', 'true');
 }
 
+// An editor that is locked while it has focus stays editable for the browser,
+// which would otherwise move focus away from it (jsdom never does); the editor
+// itself takes no input.
+function expectLockedInPlace(element: HTMLElement) {
+  expect(element).toHaveAttribute('contenteditable', 'true');
+  expect(element).toHaveAttribute('aria-readonly', 'true');
+}
+
 beforeEach(() => {
   Object.assign(page, {
     synced: true,
@@ -404,7 +412,7 @@ describe('ArtifactContentEditor with the real shared editor', () => {
       show(artifact);
 
       expectSameSurface(element, view);
-      expectReadOnly(element);
+      expectLockedInPlace(element);
       expect(screen.getByText('Connecting…')).toBeInTheDocument();
       expect(doneButton()).toBeDisabled();
       enterText(element, 'dropped');
@@ -421,6 +429,9 @@ describe('ArtifactContentEditor with the real shared editor', () => {
       page.synced = false;
       show(artifact);
       expectSamePlace(element, view);
+      expectLockedInPlace(element);
+      undo(element);
+      expect(liveText()).toBe(`${stored} typed`);
 
       page.synced = true;
       show(artifact);
@@ -583,7 +594,7 @@ describe('ArtifactContentEditor with the real shared editor', () => {
       show(artifact);
 
       expectSameSurface(element, view);
-      expectReadOnly(element);
+      expectLockedInPlace(element);
       expect(doneButton()).toBeDisabled();
       enterText(element, 'dropped');
       expect(liveText()).toBe(stored);

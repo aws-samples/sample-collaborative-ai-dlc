@@ -306,6 +306,17 @@ describe('CollaborativeTextarea', () => {
       view.state.selection.main.anchor,
       view.state.selection.main.head,
     ];
+    const pressUndo = (editor: HTMLElement) =>
+      fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    const pressRedo = (editor: HTMLElement) =>
+      fireEvent.keyDown(editor, { key: 'y', code: 'KeyY', ctrlKey: true });
+    // What a browser sends for its own Undo and Redo (Edit menu, or the keys
+    // pressed outside the editor).
+    const browserHistory = (editor: HTMLElement, inputType: 'historyUndo' | 'historyRedo') =>
+      fireEvent(
+        editor,
+        new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }),
+      );
 
     function renderShared(
       initial: string,
@@ -404,7 +415,6 @@ describe('CollaborativeTextarea', () => {
       update({ disabled: true });
       expect(screen.getByRole('textbox')).toBe(editor);
       expect(EditorView.findFromDOM(editor)).toBe(view);
-      expect(editor).toHaveAttribute('contenteditable', 'false');
       expect(editor).toHaveAttribute('aria-readonly', 'true');
       expect(selectionOf(view)).toEqual([2, 7]);
       enterText(editor, 'dropped');
@@ -422,19 +432,52 @@ describe('CollaborativeTextarea', () => {
       dispose();
     });
 
-    it('keeps focus on an editor that is locked while it has focus', () => {
+    it('keeps an editor that is locked while it has focus editable for the browser', () => {
       const { editor, view, update, dispose } = renderShared('hello world');
       view.focus();
 
-      // A browser moves focus away from an element that can no longer take it,
-      // so the locked content stays focusable for as long as the lock lasts.
+      // A browser moves focus away from content the moment it stops being
+      // editable. jsdom never does, so asserting focus would pass either way:
+      // what counts is that the attribute stays as it is while the lock lasts.
       update({ disabled: true });
-      expect(editor).toHaveFocus();
-      expect(editor).toHaveAttribute('tabindex', '-1');
+      expect(editor).toHaveAttribute('contenteditable', 'true');
+      expect(editor).toHaveAttribute('aria-readonly', 'true');
+      expect(editor).not.toHaveAttribute('tabindex');
 
       update({ disabled: false });
-      expect(editor).toHaveFocus();
-      expect(editor).not.toHaveAttribute('tabindex');
+      expect(editor).toHaveAttribute('contenteditable', 'true');
+      expect(editor).not.toHaveAttribute('aria-readonly');
+
+      dispose();
+    });
+
+    it.each([
+      { state: 'has focus', leave: false },
+      { state: 'does not have focus', leave: true },
+    ])('leaves the undo history alone while a locked editor $state', ({ leave }) => {
+      const { shared, editor, view, update, dispose } = renderShared('hello world');
+      view.focus();
+      view.dispatch({ selection: { anchor: 11 } });
+      enterText(editor, ' again');
+      if (leave) editor.blur();
+
+      update({ disabled: true });
+      pressUndo(editor);
+      browserHistory(editor, 'historyUndo');
+      expect(shared.text.toString()).toBe('hello world again');
+
+      update({ disabled: false });
+      pressUndo(editor);
+      expect(shared.text.toString()).toBe('hello world');
+
+      update({ disabled: true });
+      pressRedo(editor);
+      browserHistory(editor, 'historyRedo');
+      expect(shared.text.toString()).toBe('hello world');
+
+      update({ disabled: false });
+      browserHistory(editor, 'historyRedo');
+      expect(shared.text.toString()).toBe('hello world again');
 
       dispose();
     });
