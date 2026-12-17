@@ -538,7 +538,7 @@ describe('when Microsoft refuses or fails the code exchange', () => {
     [
       'a used or expired code',
       providerError('invalid_grant', 400),
-      400,
+      409,
       'TEAMS_ACCOUNT_AUTHORIZATION_INVALID',
     ],
     [
@@ -576,6 +576,21 @@ describe('when Microsoft refuses or fails the code exchange', () => {
       expect((await raw(userKey(s.userId))).teamsAccount).toBeUndefined();
     },
   );
+
+  it('answers a code Microsoft no longer accepts like a sign-in the platform no longer accepts', async () => {
+    const s = setup();
+    const { code, state } = await s.start();
+    failWith(s, providerError('invalid_grant', 400));
+    const byMicrosoft = await s.call('POST', 'callback', { code, state });
+
+    const byPlatform = await s.call('POST', 'callback', { code, state });
+
+    expect(byMicrosoft).toEqual(byPlatform);
+    expect(byPlatform).toMatchObject({
+      status: 409,
+      body: { code: 'TEAMS_ACCOUNT_AUTHORIZATION_INVALID' },
+    });
+  });
 
   it('gives up on Microsoft within its time budget', async () => {
     const fetchImpl = vi.fn(

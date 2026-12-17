@@ -62,12 +62,13 @@ const errorCodesOf = (data) =>
   Array.isArray(data?.error_codes) ? data.error_codes.filter(Number.isInteger) : [];
 
 // Why the sign-in of a person could not be completed. The text of Microsoft
-// stays out, as it does for the credentials of the bot.
-const expiredSignIn = () =>
+// stays out, as it does for the credentials of the bot. A sign-in that is no
+// longer valid answers the same whether the platform or Microsoft noticed.
+export const signInNoLongerValid = () =>
   new TeamsSettingsError(
-    400,
+    409,
     'TEAMS_ACCOUNT_AUTHORIZATION_INVALID',
-    'This Microsoft sign-in expired or was already used. Connect Microsoft Teams again from Account settings.',
+    'This Microsoft sign-in is no longer valid. Connect Microsoft Teams again from Account settings.',
   );
 const refusedSignIn = () =>
   new TeamsSettingsError(
@@ -203,7 +204,8 @@ export const createTeamsClient = ({
         scope: 'openid profile',
       });
       if (status === 429 || status >= 500) throw unavailable();
-      if (status !== 200) throw data?.error === 'invalid_grant' ? expiredSignIn() : refusedSignIn();
+      if (status !== 200)
+        throw data?.error === 'invalid_grant' ? signInNoLongerValid() : refusedSignIn();
       return verifyIdentity(data?.id_token, { tenantId, clientId, nonce: attempt.nonce });
     },
   };
