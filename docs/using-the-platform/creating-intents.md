@@ -168,6 +168,12 @@ AI-DLC options, and Git overrides remain optional.
 
 Scope, **Compose with AI**, and stages share one block. Expand **AI-DLC options** to change the methodology settings or output language. It starts collapsed when using defaults, and opens for existing overrides.
 
+### Repositories
+
+When the space has more than one repository, the configuration step lists them under **Repositories**. All of them start selected, and the intent works on the selected ones only: it clones them, creates the intent branch in them, pushes to them and opens pull requests in them. Repositories you clear are not touched. The primary repository, which holds the framework files and records, is always included and cannot be cleared. With the native engine it is the repository you pick as **Primary repository**.
+
+The selection is saved on the draft and applies to the Git step too, so base branches and directories are offered for the selected repositories only. You can change it while the intent is a draft. It is fixed once the intent starts: the API refuses the change with `settings_locked`. A space with a single repository shows no list, and a request that sends no selection works on every repository of the space, as before.
+
 Select the desired published environment in **Space Settings -> Environment** before using the configuration. See [Managed tools and environments](managed-environments.md#select-an-environment-for-a-space).
 
 ### Agent CLI

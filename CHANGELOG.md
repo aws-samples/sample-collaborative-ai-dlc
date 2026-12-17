@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Choose the repositories an intent works on.** The new-intent configuration step lists the space's repositories, all selected, and the intent clones, branches, pushes and opens pull requests only in the selected ones. The primary repository is always included. The selection can be changed while the intent is a draft and is fixed once it starts. Creating or configuring an intent through the API accepts `repositories`, a subset of the space's repositories; omitting it keeps every repository of the space. See [Repositories](docs/using-the-platform/creating-intents.md#repositories) (closes [#1041](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/1041)).
+
 ## [2.6.0-dev] - TBD
 
 ## [2.5.1] - 2026-12-10

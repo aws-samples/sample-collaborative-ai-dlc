@@ -59,6 +59,8 @@ Jira and Azure Boards receive comments without changing the issue's state.
 
 ## Branches and reviews
 
+An intent works on the repositories of its space that you select when you create it (all of them by default; see [Repositories](creating-intents.md#repositories)). Working branches, clones, pushes and pull or merge requests apply to those repositories only. The selection is fixed once the intent starts.
+
 The platform creates working branches and saves code changes during execution.
 The workflow determines how you review them:
 
