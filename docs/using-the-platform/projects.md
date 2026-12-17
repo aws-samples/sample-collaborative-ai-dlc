@@ -104,8 +104,8 @@ and do not depend on whether business roles are assigned.
 Each kind has an on/off switch and a choice of delivery channels, like personal
 notification settings. Only providers configured by a platform administrator
 appear as choices and destination cards. The page reads the provider list and
-destination fields from the API. Slack is the first supported provider; its
-channel ID belongs to the space.
+destination fields from the API. Slack and Microsoft Teams are the supported
+providers; each channel ID belongs to the space.
 
 First, a Platform Admin connects a workspace in
 [Platform Admin → Notifications → Slack](platform-settings.md#notifications).
@@ -144,6 +144,32 @@ the saved channel. The channel receives one post per event, independently of
 assigned roles and personal notification choices. New members include people
 added directly and people whose access request is approved. The app must be a
 member of the Slack channel.
+
+Once a Platform Admin has connected the bot in
+[Platform Admin → Notifications → Microsoft Teams](platform-settings.md#notifications),
+a **Microsoft Teams** card appears as well, and Microsoft Teams becomes a
+delivery choice for each kind. To find the channel ID:
+
+1. In Teams, open the menu of the channel (**⋯**) and select **Get link to channel**.
+2. Copy the part of the link that begins with `19:` and ends with
+   `@thread.tacv2`; channels of older teams end with `@thread.skype` instead.
+   The link writes `:` as `%3A` and `@` as `%40`: write them back. For example,
+   the link `https://teams.microsoft.com/l/channel/19%3Aabc123%40thread.tacv2/General?groupId=…`
+   holds the ID `19:abc123@thread.tacv2`.
+3. Enter the ID in the Microsoft Teams card and select **Save Microsoft Teams
+   channel**. The link itself and the channel name are refused.
+
+To remove the channel, clear the field and save. Disconnecting the bot, or a
+check that finds its credentials refused, hides the Microsoft Teams choices and
+card; the saved choices and channel ID remain for when the bot is connected
+again.
+
+The channel ID is saved, but delivery to Teams is not available yet: nothing is
+posted to the Teams channel. To receive posts later, the Teams app of the bot
+must be installed in the team that holds the channel, because Teams accepts a
+message a bot sends on its own only in a team where its app is installed
+([Microsoft documentation](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
+See [Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications).
 
 ### Members
 
