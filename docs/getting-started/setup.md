@@ -98,8 +98,6 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`aidlc_release_pinning`](#aidlc_release_pinning)                                             | Enable methodology-version selection for new intents.                                      |
 | [`aidlc_repo_ref`](#aidlc_repo_ref)                                                           | Upstream methodology ref used by the baseline seed and runtime.                            |
 | [`api_access_log_identity`](#api_access_log_identity)                                         | Record the caller's Cognito user ID in the REST API access log.                            |
-| [`api_probe_throttling_burst_limit`](#api_probe_throttling)                                   | Burst allowed on the API routes that open a runtime session.                               |
-| [`api_probe_throttling_rate_limit`](#api_probe_throttling)                                    | Requests per second allowed on the API routes that open a runtime session.                 |
 | [`app_domain`](#app_domain)                                                                   | Canonical custom application hostname.                                                     |
 | [`app_domain_aliases`](#app_domain_aliases)                                                   | Additional hostnames served by the application distribution.                               |
 | [`auth_access_token_validity_minutes`](#auth_access_token_validity_minutes)                   | Lifetime of newly issued Cognito access tokens.                                            |
@@ -919,7 +917,7 @@ AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
 
 The installer skips the test modules by pointing `terraform init` at the empty folder `terraform/.terraform/no-tests`; do not put files there. Because of this, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
 
-The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), the generated settings, the branding assets, the `VITE_*` and `NODE_ENV` environment and the Node.js version are all unchanged; a checkout with local changes, or a saved build that cannot be read, always builds. It holds one build, is kept after `destroy`, and is safe to delete. Do not run two updates that share the data directory at the same time. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
+The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), `scripts/deploy-frontend.sh` (the build commands), the generated settings, the branding assets, the `VITE_*` and `NODE_ENV` environment and the Node.js version are all unchanged; a checkout with local changes, or a saved build that cannot be read, always builds. It holds one build, is kept after `destroy`, and is safe to delete. Do not run two updates that share the data directory at the same time. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
 
 ### Update a manual installation
 
@@ -1294,16 +1292,6 @@ Set `api_access_log_identity = true` to add two fields from the Cognito authoriz
 - `clientId`: the app client of an access token, for API clients that use one. It is empty (`-`) for the ID tokens the web application sends, and for routes without the Cognito authorizer.
 
 Leaving it unset enables it when `environment` is `prod` and disables it otherwise, so updating an existing `prod` deployment starts recording `sub`. Set it to `false` to keep the previous format. The flag never adds email addresses, usernames or tokens. The log group uses CloudWatch Logs default encryption, and any principal allowed to read CloudWatch Logs in the account can read it: restrict that access and apply your personal-data retention rules to it.
-
-<span id="api_probe_throttling"></span>
-
-#### `api_probe_throttling_rate_limit` and `api_probe_throttling_burst_limit`
-
-**Type:** number. **Defaults:** `2` requests per second, burst `5`.
-
-Some API routes open a new AgentCore runtime session per call: `GET /agents/capabilities`, `GET /projects/{projectId}/agent-capabilities`, `POST /agents/verify-mcp`, the connection check of `POST /agents/authentication-setup`, `POST /projects/{projectId}/intents/{intentId}/compose` and `POST /projects/{projectId}/intents/{intentId}/discussions/{discussionId}/assist` (one session per discussion). Compose and assist may also first check the runtime's authentication support in another session. Each session counts against the account's runtime session quota until it ends, and stage dispatches use the same quota. API Gateway throttles each of these routes at the stage, before the Lambda runs, and answers `429 Too Many Requests` above the limit. This caps the rate at which a client calling them in a loop opens sessions; how many stay open at once also depends on how long each one lives.
-
-The limit is shared by all callers of a route: while one client calls it in a loop, other users of that route get 429 too, and a page that loads the CLI list (such as the intent compose page) shows the error until the loop stops. A compose request above the limit, from the compose panel or the reshape dialog of a running intent, shows **Too Many Requests**. Discussion assist has one limit for the whole installation, across all discussions and Spaces: above it, the Summarize, Explain and Brainstorm buttons do nothing visible, and a request written with @Quorum in the composer shows **Quorum request not confirmed — retry**. Every other route is unaffected. Raise the limits when many users load the agent settings or the CLI picker at the same time and see 429 responses.
 
 <span id="vpc-flow-logs"></span>
 

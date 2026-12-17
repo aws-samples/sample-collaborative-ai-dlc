@@ -7,8 +7,13 @@
 // returns it. Opening it marks the notification read, as opening it in the
 // list does; dismissing it, or letting it pass, leaves the notification
 // unread under the bell.
+//
+// A toast never takes the focus. While the pointer or the focus is on it, it
+// stays; when one that has the focus goes away, the focus goes back to where
+// it was before the person moved into the toasts. "Open" is the exception: it
+// goes to another page, which the focus follows as it does any other link.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent } from 'react';
 import { Link } from 'react-router';
 import { Bell, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -96,39 +101,99 @@ export function NotificationToasts() {
     [],
   );
 
+  // The element that had the focus before it moved into the toasts.
+  const focusBefore = useRef<HTMLElement | null>(null);
+  const rememberFocusBefore = (event: FocusEvent<HTMLElement>) => {
+    const previous = event.relatedTarget;
+    if (!event.currentTarget.contains(previous)) {
+      focusBefore.current = previous instanceof HTMLElement ? previous : null;
+    }
+  };
+  const restoreFocus = useCallback(() => {
+    if (focusBefore.current?.isConnected) focusBefore.current.focus();
+  }, []);
+
   return (
     <div
       aria-live="polite"
       data-testid="notification-toasts"
+      onFocus={rememberFocusBefore}
       // `bottom-10` keeps the stack clear of the status bar (`h-6`) of the shell.
       className="pointer-events-none fixed bottom-10 right-4 z-50 flex w-[min(20rem,calc(100vw-2rem))] flex-col gap-2"
     >
       {toasts.map(({ key, entry }) => (
-        <NotificationToast key={key} entry={entry} onClose={() => remove(key)} />
+        <NotificationToast
+          key={key}
+          entry={entry}
+          onClose={() => remove(key)}
+          onFocusLost={restoreFocus}
+        />
       ))}
     </div>
   );
 }
 
-function NotificationToast({ entry, onClose }: { entry: NotificationEntry; onClose: () => void }) {
+function NotificationToast({
+  entry,
+  onClose,
+  onFocusLost,
+}: {
+  entry: NotificationEntry;
+  onClose: () => void;
+  /** Called when the toast goes away while it has the focus. */
+  onFocusLost: () => void;
+}) {
   const close = useRef(onClose);
   close.current = onClose;
+  const node = useRef<HTMLDivElement>(null);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
 
+  // The time starts again in full once the pointer and the focus leave.
   useEffect(() => {
+    if (paused) return;
     const timer = window.setTimeout(() => close.current(), NOTIFICATION_TOAST_MS);
     return () => clearTimeout(timer);
+  }, [paused]);
+
+  // A layout effect, so the toast is still in the page when this runs and
+  // `contains` tells whether it had the focus.
+  // Read through a ref, so that only the unmount runs the cleanup.
+  const focusLost = useRef(onFocusLost);
+  focusLost.current = onFocusLost;
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    const toast = node.current;
+    return () => {
+      if (!opened.current && toast?.contains(document.activeElement)) focusLost.current();
+    };
   }, []);
+
+  // Going to another window takes the focus away from the page only for a
+  // while: the toast keeps it, and its time does not start again.
+  const leaveFocus = (event: FocusEvent<HTMLElement>) => {
+    const isWindowBlur = event.relatedTarget === null && !document.hasFocus();
+    if (isWindowBlur) return;
+    if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+  };
 
   // A mark-read that fails leaves the entry unread and never holds the
   // navigation back.
   const open = () => {
+    opened.current = true;
     void notificationsService.markRead(entry.notificationId).catch(() => {});
     onClose();
   };
 
   return (
     <div
+      ref={node}
       data-testid="notification-toast"
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={leaveFocus}
       className="pointer-events-auto flex items-start gap-2 rounded-lg border bg-background p-3 shadow-lg animate-in slide-in-from-bottom-2"
     >
       <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10">

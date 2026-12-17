@@ -5,7 +5,7 @@
 // Time is an injected clock; no test waits.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { DeleteCommand } from '@aws-sdk/lib-dynamodb';
+import { DeleteCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { createTestMembershipStore } from '../../../test/membership-store.js';
 import { createMembershipStore } from '../space-membership.js';
 import {
@@ -27,6 +27,7 @@ import {
   NOTIFICATION_STORE_VALIDATION_ERROR,
   deriveNotificationId,
   personalRecipientKey,
+  spaceRecipientKey,
 } from '../notification-store-record.js';
 import {
   allItems,
@@ -158,7 +159,7 @@ describe('ingesting a notification message', () => {
     const published = request({ recipients: [grace, edsger] });
     const [message] = await messagesOf(published);
 
-    expect(await ingest(message)).toEqual({ recipients: 2, written: 2 });
+    expect(await ingest(message)).toEqual({ recipients: 2, written: 2, expired: 0 });
 
     for (const userId of [grace, edsger]) {
       expect(await recordOf(store, userId, published)).toMatchObject({
@@ -187,8 +188,8 @@ describe('ingesting a notification message', () => {
     const quiet = request({ eventType: 'test.quiet', recipients: [off, on, silent] });
     const [loudMessage, quietMessage] = await messagesOf(loud, quiet);
 
-    expect(await ingest(loudMessage)).toEqual({ recipients: 3, written: 2 });
-    expect(await ingest(quietMessage)).toEqual({ recipients: 3, written: 1 });
+    expect(await ingest(loudMessage)).toEqual({ recipients: 3, written: 2, expired: 0 });
+    expect(await ingest(quietMessage)).toEqual({ recipients: 3, written: 1, expired: 0 });
 
     expect(await recordOf(store, off, loud)).toBeNull();
     expect(await recordOf(store, on, loud)).not.toBeNull();
@@ -256,7 +257,7 @@ describe('ingesting a notification message', () => {
     const { notificationId, recipientKey } = await recordOf(store, me, published);
     await store.markNotificationRead({ recipientKey, notificationId });
 
-    expect(await ingest(message)).toEqual({ recipients: 1, written: 1 });
+    expect(await ingest(message)).toEqual({ recipients: 1, written: 1, expired: 0 });
 
     expect((await recordOf(store, me, published)).readAt).toBe(T0);
     expect(
@@ -290,6 +291,26 @@ describe('ingesting a notification message', () => {
     expect(await recordOf(store, recipients[0], published)).not.toBeNull();
     expect(await recordOf(store, recipients[249], published)).not.toBeNull();
   });
+
+  it('keeps the newer of two occurrences the bus took in the same second', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    // The bus gives the time it took a message to the second.
+    const second = T0 - (T0 % 1000);
+    const thread = { eventType: 'test.latest', recipients: [me], sourceEventId: 'test:thread' };
+    const older = request({ ...thread, occurredAt: second + 100, occurrenceId: 'm-z' });
+    const newer = request({ ...thread, occurredAt: second + 600, occurrenceId: 'm-a' });
+    const [olderMessage, newerMessage] = await messagesOf(older, newer);
+    time.now = second + 900;
+
+    await ingest(olderMessage, { publishedAt: second });
+    await ingest(newerMessage, { publishedAt: second });
+
+    expect(await recordOf(store, me, newer)).toMatchObject({
+      createdAt: second + 600,
+      occurrenceId: 'm-a',
+    });
+  });
 });
 
 // What a producer publishes when the text of its event was purged.
@@ -312,8 +333,16 @@ describe('a message that is handled late', () => {
     const [first, second] = await messagesOf(published, replayed);
     time.now = T0 + FRESH_MS;
 
-    expect(await ingest(first, { publishedAt: T0 })).toEqual({ recipients: 1, written: 1 });
-    expect(await ingest(second, { publishedAt: T0 - 1 })).toEqual({ recipients: 1, written: 1 });
+    expect(await ingest(first, { publishedAt: T0 })).toEqual({
+      recipients: 1,
+      written: 1,
+      expired: 0,
+    });
+    expect(await ingest(second, { publishedAt: T0 - 1 })).toEqual({
+      recipients: 1,
+      written: 1,
+      expired: 0,
+    });
 
     expect((await recordOf(store, intime, published)).display).toEqual(published.display);
     // The notification is there, with everything but the text of its source.
@@ -323,11 +352,151 @@ describe('a message that is handled late', () => {
       intentId: 'intent-1',
       target: replayed.target,
       display: { authorName: 'Ada Lovelace' },
-      createdAt: time.now,
+      createdAt: T0 - 1,
     });
     expect(await store.countUnreadNotifications({ recipientKey: personalRecipientKey(late) })).toBe(
       1,
     );
+  });
+
+  it('is dated by the time it was published, so a message from the dead-letter queue does not show as new', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    const published = request({ recipients: [me] });
+    const [message] = await messagesOf(published);
+    time.now = T0 + 3 * NOTIFICATION_DAY_MS;
+    const newer = request({ recipients: [me] });
+    await ingest((await messagesOf(newer))[0]);
+
+    // An operator invokes the function with the event of the queue.
+    await ingest(message, { publishedAt: T0 });
+
+    expect(await recordOf(store, me, published)).toMatchObject({
+      createdAt: T0,
+      expiresAt: T0 + 30 * NOTIFICATION_DAY_MS,
+    });
+    const { notifications } = await store.listNotifications({
+      recipientKey: personalRecipientKey(me),
+      pageSize: 10,
+    });
+    expect(notifications.map(({ sourceEventId }) => sourceEventId)).toEqual([
+      newer.sourceEventId,
+      published.sourceEventId,
+    ]);
+  });
+
+  it('dates the shared record of a space by the time it was published', async () => {
+    const { ingest, store, time } = setup();
+    const spaceId = `space-${randomUUID()}`;
+    const put = (Item) => ddb.send(new PutCommand({ TableName: settingsTableName, Item }));
+    await put({
+      pk: 'platform',
+      sk: 'settings',
+      recordVersion: 1,
+      channels: { slack: { state: 'configured' } },
+    });
+    await put({
+      pk: `space#${spaceId}`,
+      sk: 'settings',
+      recordVersion: 1,
+      'channel#slack': 'C123',
+      types: { 'gate.pending': { enabled: true, channels: ['slack'] } },
+    });
+    const gate = {
+      audience: 'space',
+      eventType: 'gate.pending',
+      sourceEventId: `gate:${randomUUID()}`,
+      projectId: spaceId,
+    };
+    const [message] = await messagesOf(gate);
+    time.now = T0 + 3 * NOTIFICATION_DAY_MS;
+
+    // An operator invokes the function with the event of the queue.
+    await ingest(message, { publishedAt: T0 });
+
+    const recipientKey = spaceRecipientKey(spaceId);
+    expect(
+      await store.getNotification({
+        recipientKey,
+        notificationId: deriveNotificationId({ recipientKey, sourceEventId: gate.sourceEventId }),
+      }),
+    ).toMatchObject({ createdAt: T0, expiresAt: T0 + 30 * NOTIFICATION_DAY_MS });
+  });
+
+  it('is not written after the retention period of its records, and counts them apart', async () => {
+    const { ingest, settings, store, time } = setup();
+    await settings.putPlatformSettings({ retentionDays: 7 }, { actorId: 'sub-admin' });
+    const [grace, edsger] = [person(), person()];
+    const published = request({ recipients: [grace, edsger] });
+    const [message] = await messagesOf(published);
+    // The dead-letter queue keeps a message for 14 days.
+    time.now = T0 + 10 * NOTIFICATION_DAY_MS;
+
+    // An operator invokes the function with the event of the queue.
+    expect(await ingest(message, { publishedAt: T0 })).toEqual({
+      recipients: 2,
+      written: 0,
+      expired: 2,
+    });
+
+    expect(await recordOf(store, grace, published)).toBeNull();
+    expect(await recordOf(store, edsger, published)).toBeNull();
+  });
+
+  it('is never dated after it is written, so mark all read reaches it', async () => {
+    const { ingest, store } = setup();
+    const me = person();
+    const published = request({ recipients: [me] });
+    const [message] = await messagesOf(published);
+
+    await ingest(message, { publishedAt: T0 + NOTIFICATION_DAY_MS });
+
+    expect(await recordOf(store, me, published)).toMatchObject({ createdAt: T0 });
+    const recipientKey = personalRecipientKey(me);
+    expect(await store.markAllNotificationsRead({ recipientKey })).toBe(1);
+    expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
+  });
+
+  it('dates an occurrence that names a later time by the time of its write, so mark all read reaches it', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    const reply = request({
+      eventType: 'test.latest',
+      recipients: [me],
+      occurredAt: T0 + NOTIFICATION_DAY_MS,
+      occurrenceId: 'm-1',
+    });
+    const [message] = await messagesOf(reply);
+    time.now = T0 + 1000;
+
+    await ingest(message, { publishedAt: T0 });
+
+    expect(await recordOf(store, me, reply)).toMatchObject({ createdAt: T0 + 1000 });
+    const recipientKey = personalRecipientKey(me);
+    expect(await store.markAllNotificationsRead({ recipientKey })).toBe(1);
+    expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
+  });
+
+  it('changes nothing when such an occurrence, with no time of its message, is handled again later', async () => {
+    const { ingest, store, time } = setup();
+    const me = person();
+    const reply = request({
+      eventType: 'test.latest',
+      recipients: [me],
+      occurredAt: T0 + NOTIFICATION_DAY_MS,
+      occurrenceId: 'm-1',
+    });
+    const [message] = await messagesOf(reply);
+    await ingest(message, {});
+    const recipientKey = personalRecipientKey(me);
+    await store.markAllNotificationsRead({ recipientKey });
+    const read = await recordOf(store, me, reply);
+
+    time.now = T0 + 60_000;
+    await ingest(message, {});
+
+    expect(await recordOf(store, me, reply)).toEqual(read);
+    expect(await store.countUnreadNotifications({ recipientKey })).toBe(0);
   });
 
   it('does not bring back the text of a message that was redacted while it waited in the dead-letter queue', async () => {
@@ -393,7 +562,10 @@ describe('a message that is handled late', () => {
 
     await (options === undefined ? ingest(message) : ingest(message, options));
 
-    expect((await recordOf(store, me, published)).display).toEqual({ authorName: 'Ada Lovelace' });
+    expect(await recordOf(store, me, published)).toMatchObject({
+      display: { authorName: 'Ada Lovelace' },
+      createdAt: T0,
+    });
   });
 });
 
@@ -430,7 +602,7 @@ describe('a recipient who is no longer a member of the space', () => {
       action: 'member-removed',
     });
 
-    expect(await ingest(message)).toEqual({ recipients: 3, written: 1 });
+    expect(await ingest(message)).toEqual({ recipients: 3, written: 1, expired: 0 });
     expect(await recordOf(store, owner, mention)).not.toBeNull();
     expect(await recordOf(store, removed, mention)).toBeNull();
     expect(await recordOf(store, elsewhere, mention)).toBeNull();
@@ -441,6 +613,7 @@ describe('a recipient who is no longer a member of the space', () => {
     expect(await ingest(message, { publishedAt: published })).toEqual({
       recipients: 3,
       written: 1,
+      expired: 0,
     });
     expect(await recordOf(store, removed, mention)).toBeNull();
     expect(
@@ -576,6 +749,12 @@ describe('a message that cannot be ingested', () => {
       'unknown_type',
     ],
     [
+      'a request that names no space',
+      { version: 1, eventType: 'test.once', sourceEventId: 'e', recipients: ['sub-a'] },
+      'projectId',
+      'required',
+    ],
+    [
       'an action that is not known',
       {
         version: 1,
@@ -636,7 +815,7 @@ describe('a message that cannot be ingested', () => {
     expect(await recordOf(store, me, published)).toBeNull();
 
     unreadable = false;
-    expect(await ingest(message)).toEqual({ recipients: 1, written: 1 });
+    expect(await ingest(message)).toEqual({ recipients: 1, written: 1, expired: 0 });
     expect(await recordOf(store, me, published)).not.toBeNull();
   });
 
@@ -668,7 +847,7 @@ describe('a message that cannot be ingested', () => {
     expect(written.filter(Boolean)).toHaveLength(4);
 
     failing = false;
-    expect(await ingest(message)).toEqual({ recipients: 5, written: 5 });
+    expect(await ingest(message)).toEqual({ recipients: 5, written: 5, expired: 0 });
     for (const userId of recipients) {
       expect(await recordOf(store, userId, published)).not.toBeNull();
     }
