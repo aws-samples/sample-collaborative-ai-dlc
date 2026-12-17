@@ -25,6 +25,18 @@
 
 import gremlin from 'gremlin';
 import { randomUUID } from 'node:crypto';
+import {
+  DOWNSTREAM_EDGES,
+  CLOSURE_MAX_DEPTH,
+  CLOSURE_MAX_NODES,
+  collectDownstreamClosure,
+} from './artifact-closure.js';
+export {
+  DOWNSTREAM_EDGES,
+  CLOSURE_MAX_DEPTH,
+  CLOSURE_MAX_NODES,
+  collectDownstreamClosure,
+} from './artifact-closure.js';
 import { flattenVertexMap } from './graph-rows.js';
 import {
   artifactLogicalKeyFromRow,
@@ -38,71 +50,8 @@ import {
 const { cardinality, t: T } = gremlin.process;
 const __ = gremlin.process.statics;
 
-// The edges that make an artifact "downstream" of another. All three are
-// evidence of consumption/derivation the system already records: agents wire
-// CONSUMES/DERIVED_FROM via link_artifacts; CITES is materialized by the
-// derive step from actual wikilink citations in the prose.
-export const DOWNSTREAM_EDGES = ['CONSUMES', 'DERIVED_FROM', 'CITES'];
-
-// Guards for the closure walk — an intent's artifact graph is small (tens of
-// vertices), so these are corruption backstops, never expected limits.
-export const CLOSURE_MAX_DEPTH = 12;
-export const CLOSURE_MAX_NODES = 250;
-
 // Artifact edit origins (who changed the content post-hoc).
 export const EDIT_ORIGINS = ['human', 'quorum'];
-
-/**
- * Pure BFS over an injected async neighbor fetcher. Returns the downstream
- * closure of `rootId` (root excluded) in BFS order, each row annotated with
- * `depth` (1 = direct consumer/derivation) and `via` (the edge labels that
- * reached it, deduped). Cycle-safe: a visited id is never re-expanded.
- *
- * @param {{
- *   neighborsOf: (id: string) => Promise<{ id: string, edges?: string[] }[]>,
- *   rootId: string,
- *   maxDepth?: number,
- *   maxNodes?: number,
- * }} opts
- */
-export const collectDownstreamClosure = async ({
-  neighborsOf,
-  rootId,
-  maxDepth = CLOSURE_MAX_DEPTH,
-  maxNodes = CLOSURE_MAX_NODES,
-}) => {
-  const seen = new Set([rootId]);
-  const out = [];
-  const byId = new Map();
-  let frontier = [rootId];
-  for (let depth = 1; depth <= maxDepth && frontier.length > 0; depth += 1) {
-    const next = [];
-    for (const id of frontier) {
-      const neighbors = await neighborsOf(id);
-      for (const n of neighbors ?? []) {
-        if (!n?.id) continue;
-        if (seen.has(n.id)) {
-          // Already collected on a shorter/equal path — just merge the edge
-          // evidence so `via` names every relation that reaches it.
-          const existing = byId.get(n.id);
-          if (existing) {
-            existing.via = [...new Set([...existing.via, ...(n.edges ?? [])])];
-          }
-          continue;
-        }
-        seen.add(n.id);
-        const row = { ...n, depth, via: [...new Set(n.edges ?? [])] };
-        delete row.edges;
-        byId.set(n.id, row);
-        out.push(row);
-        if (out.length >= maxNodes) return out;
-        next.push(n.id);
-      }
-    }
-    frontier = next;
-  }
-  return out;
-};
 
 // Gremlin-bound neighbor fetcher: CURRENT artifacts one in-edge hop downstream
 // of the selected head, with the edge labels that connect them. Resolve each

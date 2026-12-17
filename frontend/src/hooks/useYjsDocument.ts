@@ -251,7 +251,8 @@ export function useYjsDocument(
         return;
       }
       if (superseded()) return;
-      if (!session?.idToken) {
+      const apiToken = session?.apiToken ?? session?.idToken;
+      if (!apiToken) {
         console.error('Yjs: no Cognito session, cannot connect');
         scheduleReconnect();
         return;
@@ -267,7 +268,7 @@ export function useYjsDocument(
       }
       if (superseded()) return;
 
-      const yjsUrl = realtimeService.getYjsUrl(documentId, session.idToken, docToken.token);
+      const yjsUrl = realtimeService.getYjsUrl(documentId, apiToken, docToken.token);
       let ws;
       try {
         ws = new WebSocket(yjsUrl);

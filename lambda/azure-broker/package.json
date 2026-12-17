@@ -1,0 +1,14 @@
+{
+  "name": "azure-broker",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "build": "node ../../scripts/package-azure.mjs azure-broker"
+  },
+  "dependencies": {
+    "@aidlc/platform-adapters": "file:../shared/platform",
+    "@azure/functions": "4.17.1",
+    "@azure/identity": "4.14.1"
+  }
+}

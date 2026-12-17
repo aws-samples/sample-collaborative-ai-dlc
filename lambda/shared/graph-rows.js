@@ -5,6 +5,11 @@
 
 import { REGISTRY } from './artifact-extractors.js';
 
+export const compactArtifact = (artifact = {}) => {
+  const { content, ...rest } = artifact;
+  return { ...rest, contentLength: Buffer.byteLength(String(content ?? ''), 'utf8') };
+};
+
 // Typed item vertex labels the derive step mirrors out of artifact structured
 // blocks. Derived from the extraction REGISTRY (the single source of truth for
 // item types) so a new registered artifact type automatically extends every

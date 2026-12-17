@@ -53,6 +53,8 @@ export default function WorkflowList() {
   const [showCreate, setShowCreate] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<WorkflowSummary | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [authoringSupported, setAuthoringSupported] = useState<boolean | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // The stable release's workflow, when release pinning is on (issue #607):
   // what a new intent on the release's workflow runs, read-only.
@@ -67,12 +69,16 @@ export default function WorkflowList() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
+    setAuthoringSupported(null);
     try {
       const data = await workflowsService.list();
       setWorkflows(data.workflows);
+      setAuthoringSupported(data.authoringSupported !== false);
     } catch (error) {
       console.error('Failed to load workflows:', error);
       setWorkflows([]);
+      setLoadError(error instanceof Error ? error.message : 'Failed to load workflows');
     } finally {
       setLoading(false);
     }
@@ -127,7 +133,8 @@ export default function WorkflowList() {
 
   // A workflow created under a selected version is authored against it, so
   // every way to create one waits until that version has been read.
-  const releaseReady = !selectedLibraryRelease || Boolean(selectedReleaseLabel);
+  const releaseReady =
+    authoringSupported === true && (!selectedLibraryRelease || Boolean(selectedReleaseLabel));
   const openCreate = () => {
     if (releaseReady) setShowCreate(true);
   };
@@ -167,6 +174,18 @@ export default function WorkflowList() {
           </Button>
         </div>
 
+        {authoringSupported === false && (
+          <p role="status" className="mb-4 text-sm text-muted-foreground">
+            Workflow reading and previews are available. Authoring is not supported on this
+            platform.
+          </p>
+        )}
+        {loadError && (
+          <p role="alert" className="mb-4 text-sm text-destructive">
+            {loadError}
+          </p>
+        )}
+
         {selectedReleaseError && (
           <p role="alert" className="mb-4 text-sm text-destructive">
             The selected AI-DLC version could not be loaded for workflow authoring. Choose another
@@ -190,7 +209,7 @@ export default function WorkflowList() {
               </Card>
             ))}
           </div>
-        ) : workflows.length === 0 ? (
+        ) : loadError ? null : workflows.length === 0 ? (
           <Card className="border-dashed">
             <CardContent className="flex flex-col items-center justify-center py-16">
               <div className="h-14 w-14 rounded-full bg-muted flex items-center justify-center mb-4">
@@ -198,7 +217,9 @@ export default function WorkflowList() {
               </div>
               <h3 className="text-lg font-semibold mb-1">No workflows yet</h3>
               <p className="text-sm text-muted-foreground mb-6 text-center max-w-sm">
-                Create a workflow to arrange library blocks into your own phases and flow.
+                {authoringSupported === false
+                  ? 'There are no published workflows in this catalog.'
+                  : 'Create a workflow to arrange library blocks into your own phases and flow.'}
               </p>
               <Button onClick={openCreate} className="gap-2" disabled={!releaseReady}>
                 <Plus className="h-4 w-4" />
@@ -231,6 +252,8 @@ export default function WorkflowList() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        aria-label={`Delete ${wf.name}`}
+                        disabled={authoringSupported !== true || wf.authoringSupported === false}
                         className="h-7 w-7 opacity-0 group-hover:opacity-100 shrink-0"
                         onClick={(e) => {
                           e.stopPropagation();

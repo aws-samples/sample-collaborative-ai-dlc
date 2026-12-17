@@ -53,6 +53,7 @@ export interface Block {
   permissions?: StagePermissions | null;
   version: number;
   readOnly: boolean;
+  authoringSupported?: boolean;
   hasBody: boolean;
   bodyBytes: number;
   // A SENSOR's executable check rides in scriptRef, separate from its body.
@@ -79,7 +80,9 @@ export interface BlockInput {
 
 export const blocksService = {
   list: (type: BlockType) =>
-    api.get<{ blocks: Block[]; businessRoles?: BusinessRole[] }>(`/blocks/${type}`),
+    api.get<{ blocks: Block[]; businessRoles?: BusinessRole[]; authoringSupported?: boolean }>(
+      `/blocks/${type}`,
+    ),
   get: (type: BlockType, id: string) => api.get<Block>(`/blocks/${type}/${id}`),
   getBody: (type: BlockType, id: string) => api.get<{ body: string }>(`/blocks/${type}/${id}/body`),
   getScript: (type: BlockType, id: string) =>

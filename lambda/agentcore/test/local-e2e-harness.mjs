@@ -25,6 +25,7 @@ import { ensureRuntimeExcludes } from '../git-engine.js';
 import { LOCAL_E2E_CLIS, localE2eModelFor } from './local-e2e-config.js';
 import { BEDROCK_GATEWAY_TOKEN_ENV } from '../cli/backend-adapters.js';
 import { bedrockGatewayUrl } from '../../shared/agent-credential-lease.js';
+import { installProcessGroupShutdown } from '../cli/spawn.js';
 
 const execFileAsync = promisify(execFile);
 const command = process.argv[2];
@@ -32,6 +33,24 @@ const cli = process.argv[3] || process.env.E2E_CLI;
 const tableName = process.env.V2_PROCESS_TABLE || 'aidlc-local-e2e';
 const workspaceDir = process.env.V2_WORKSPACE_DIR || '/mnt/workspace';
 const mcpEntry = process.env.V2_MCP_ENTRY || '/opt/agentcore/mcp/index.js';
+const copilotProof = cli === 'copilot';
+const taskFile = copilotProof ? process.env.V2_COPILOT_TASK_FILE : null;
+const task = taskFile ? JSON.parse(await readFile(taskFile, 'utf8')) : null;
+const stageId = task ? 'local-task-stage' : 'local-e2e-stage';
+const workflowId = task ? 'local-copilot-task' : 'local-e2e';
+const artifactType = task ? 'implementation-result' : 'e2e-result';
+let localDependencies = {};
+let manualAnswerFor;
+if (copilotProof) {
+  const local = await import('./local-copilot.js');
+  local.assertLocalCopilotEnvironment(process.env);
+  localDependencies = taskFile
+    ? local.taskCopilotDependencies({ taskFile, writable: command === 'resume' })
+    : local.localCopilotDependencies;
+  manualAnswerFor = (gate, input) =>
+    local.manualCopilotAnswer(gate, input, task ? 'Approve plan' : 'Proceed');
+  installProcessGroupShutdown();
+}
 
 const loadSecretFile = async () => {
   const filename = process.env.E2E_SECRET_FILE || '/run/secrets/aidlc-e2e.env';
@@ -54,18 +73,23 @@ const loadSecretFile = async () => {
   }
 };
 
-await loadSecretFile();
+if (!copilotProof) await loadSecretFile();
 
-const idsFor = (selectedCli) => ({
-  projectId: `local-e2e-project-${selectedCli}`,
-  intentId: `local-e2e-intent-${selectedCli}`,
-  executionId: `local-e2e-execution-${selectedCli}`,
-  artifactId: `local-e2e-${selectedCli}-artifact`,
-  outputFile: `agent-output-${selectedCli}.txt`,
-});
+const idsFor = (selectedCli) => {
+  const suffix =
+    copilotProof && process.env.V2_LOCAL_E2E_RUN_ID ? `-${process.env.V2_LOCAL_E2E_RUN_ID}` : '';
+  return {
+    projectId: `local-e2e-project-${selectedCli}${suffix}`,
+    intentId: `local-e2e-intent-${selectedCli}${suffix}`,
+    executionId: `local-e2e-execution-${selectedCli}${suffix}`,
+    artifactId: `local-e2e-${selectedCli}-artifact${suffix}`,
+    planId: `local-plan-${selectedCli}${suffix}`,
+    outputFile: `agent-output-${selectedCli}.txt`,
+  };
+};
 
 const assertCli = () => {
-  if (!LOCAL_E2E_CLIS.includes(cli)) {
+  if (!copilotProof && !LOCAL_E2E_CLIS.includes(cli)) {
     throw new Error(`expected CLI argument claude|kiro|opencode|codex, got ${cli || '(missing)'}`);
   }
 };
@@ -161,27 +185,59 @@ Call these tools exactly once and in this order:
 Then end with a short non-empty final sentence.
 `.trim();
 
+const codingTaskBody = (ids) =>
+  `
+Work on this user-requested local coding task:
+Title: ${task.title}
+Source: committed HEAD ${task.baseSha}.${task.useCommittedHead ? ' Uncommitted source edits were explicitly excluded.' : ' A clean source checkout was required.'}
+Goal:
+${task.prompt}
+
+The repository is available ONLY through the workspace MCP server. The CLI
+directory is an engine control directory, not the repository. Never run shell,
+Git, network, installation, or publishing operations.
+
+First leg (before human approval):
+1. Use workspace list_files/read_file to inspect the relevant source and tests.
+2. Create a local-plan artifact with id "${ids.planId}" and title "Implementation plan".
+   Its content MUST be a single JSON object (optionally fenced as json) with
+   "summary": a concise implementation/testing plan, and "files": the exact
+   relative paths you need to write (1-10 ordinary source-file paths).
+   Do not weaken existing tests. Do not edit files yet.
+3. Call ask_question exactly once: text "Approve this implementation plan?",
+   type "single", options [{ "label": "Approve plan" }].
+4. When parked:true is returned, STOP. End the turn with no further tool calls.
+
+Resumed leg (only after the recorded human approval):
+1. Implement the approved goal with workspace read_file/write_file. Writes are
+   restricted to approved paths. Supply each file's read_file sha256 as
+   expectedSha256; use null for a new file. Do not change the approved plan.
+2. The engine will run ${task.checks === 'node-test' ? 'node --test in a network-isolated container' : 'no automatic checks, as selected by the user'} after you exit.
+   Do not claim tests passed: you have not run them.
+3. Create an "${artifactType}" artifact with id "${ids.artifactId}", title
+   "Implementation result", and an honest summary of changes and limitations.
+4. Call send_output with a concise completion summary and end the turn.
+`.trim();
+
 const libraryFor = (selectedCli) => {
   const ids = idsFor(selectedCli);
   return {
     workflow: {
-      id: 'local-e2e',
+      id: workflowId,
       version: 1,
-      placements: [
-        { stageId: 'local-e2e-stage', order: 0, scopeMembership: { feature: 'EXECUTE' } },
-      ],
+      placements: [{ stageId, order: 0, scopeMembership: { feature: 'EXECUTE' } }],
       ruleRefs: [],
       scopeRefs: [{ scopeId: 'feature' }],
     },
     library: {
       stagesById: {
-        'local-e2e-stage': {
-          id: 'local-e2e-stage',
+        [stageId]: {
+          id: stageId,
           version: 1,
           phase: 'inception',
           mode: 'inline',
           leadAgent: 'local-e2e-agent',
-          produces: ['e2e-result'],
+          produces: [artifactType],
           consumes: [],
           sensors: [],
           humanValidation: 'none',
@@ -198,18 +254,21 @@ const libraryFor = (selectedCli) => {
       },
       sensorsById: {},
       rulesById: {},
-      artifactsById: { 'e2e-result': { id: 'e2e-result', terminal: true } },
+      artifactsById: { [artifactType]: { id: artifactType, terminal: true } },
       knowledgeById: {},
     },
-    stageText: stageBody({
-      selectedCli,
-      artifactId: ids.artifactId,
-      outputFile: ids.outputFile,
-    }),
+    stageText: task
+      ? codingTaskBody(ids)
+      : stageBody({
+          selectedCli,
+          artifactId: ids.artifactId,
+          outputFile: ids.outputFile,
+        }),
   };
 };
 
 const modelFor = (selectedCli) => {
+  if (selectedCli === 'copilot') return process.env.COPILOT_E2E_MODEL || 'auto';
   return localE2eModelFor({
     cli: selectedCli,
     bedrockModel: process.env.BEDROCK_MODEL,
@@ -224,8 +283,8 @@ const runLifecycleLeg = async ({ selectedCli, resumeFrom = null }) => {
   return runStage(
     {
       ...ids,
-      stageId: 'local-e2e-stage',
-      workflowId: 'local-e2e',
+      stageId,
+      workflowId,
       workflowVersion: 1,
       scope: 'feature',
       requestedCli: selectedCli,
@@ -242,9 +301,9 @@ const runLifecycleLeg = async ({ selectedCli, resumeFrom = null }) => {
         library: fixture.library,
       }),
       loadBlockBody: async (block) =>
-        block?.id === 'local-e2e-stage'
+        block?.id === stageId
           ? fixture.stageText
-          : 'You execute the local lifecycle test exactly as instructed.',
+          : 'You follow the scoped local workflow, respecting human approval and tool boundaries.',
       loadConductor: async () => '',
       materializeStage,
       materializeMcpConfig,
@@ -256,6 +315,7 @@ const runLifecycleLeg = async ({ selectedCli, resumeFrom = null }) => {
       availableClis: [selectedCli],
       env: process.env,
       broadcast: async () => {},
+      ...localDependencies,
     },
   );
 };
@@ -311,12 +371,14 @@ const handlers = {
       projectId: ids.projectId,
       intentId: ids.intentId,
       status: 'CREATED',
-      workflowId: 'local-e2e',
+      workflowId,
       workflowVersion: 1,
       scope: 'feature',
       startedBy: 'local-e2e',
-      title: `Local ${cli} E2E`,
-      prompt: `Validate ${cli} park/resume across containers.`,
+      title: task?.title ?? `Local ${cli} E2E`,
+      prompt:
+        task?.prompt ??
+        `Validate ${cli} park/resume across ${copilotProof ? 'worker processes' : 'containers'}.`,
       agentCli: cli,
       cliModels: { [cli]: modelFor(cli) },
       repos: [],
@@ -328,7 +390,7 @@ const handlers = {
         g,
         projectId: ids.projectId,
         intentId: ids.intentId,
-        title: `Local ${cli} E2E`,
+        title: task?.title ?? `Local ${cli} E2E`,
         now: new Date().toISOString(),
       });
     } finally {
@@ -357,6 +419,7 @@ const handlers = {
       state: result.state,
       humanTaskId: gate.humanTaskId,
       hasSession: true,
+      ...(copilotProof ? { workerPid: process.pid } : {}),
     };
   },
 
@@ -365,6 +428,16 @@ const handlers = {
     const ids = idsFor(cli);
     const gate = await latestGate(ids.executionId, 'pending');
     if (!gate) throw new Error(`no pending ${cli} gate to answer`);
+    let answer = { text: 'Should the local E2E continue?', answer: 'Proceed' };
+    if (copilotProof && process.env.V2_COPILOT_MANUAL_GATE === '1') {
+      let body = '';
+      for await (const chunk of process.stdin) {
+        body += chunk;
+        if (body.length > 4096) throw new Error('Local gate answer is too large');
+      }
+      const input = JSON.parse(body);
+      answer = manualAnswerFor(gate, input);
+    }
     const stage = (await store.getExecutionRecords(ids.executionId)).stages[0];
     if (!stage?.cliSessionId) throw new Error(`${cli} stage has no session before answer`);
     await doc.send(
@@ -378,16 +451,18 @@ const handlers = {
         },
       }),
     );
-    await store.answerHumanTask({
+    const answered = await store.answerHumanTask({
       executionId: ids.executionId,
       humanTaskId: gate.humanTaskId,
       status: 'answered',
       answer: {
-        perQuestion: [{ text: 'Should the local E2E continue?', answer: 'Proceed' }],
+        perQuestion: [answer],
       },
-      answeredBy: 'local-e2e',
-      answeredByName: 'Local E2E',
+      answeredBy: process.env.V2_COPILOT_MANUAL_GATE === '1' ? 'local-browser' : 'local-e2e',
+      answeredByName:
+        process.env.V2_COPILOT_MANUAL_GATE === '1' ? 'Local browser user' : 'Local E2E',
     });
+    if (!answered) throw new Error('The gate was already answered; refusing another resume');
     await store.updateExecution({
       executionId: ids.executionId,
       status: 'RUNNING',
@@ -422,7 +497,12 @@ const handlers = {
         })}`,
       );
     }
-    return { ok: true, cli, state: result.state };
+    return {
+      ok: true,
+      cli,
+      state: result.state,
+      ...(copilotProof ? { workerPid: process.pid } : {}),
+    };
   },
 
   async verify() {
@@ -471,9 +551,11 @@ const handlers = {
     ) {
       throw new Error(`${cli} measured CLI usage is missing`);
     }
-    const outputFile = await readFile(`${workspaceDir}/${ids.outputFile}`, 'utf8');
-    if (outputFile.trim() !== `agent output parser fixture for ${cli}`) {
-      throw new Error(`${cli} native filesystem edit has unexpected content`);
+    if (!task) {
+      const outputFile = await readFile(`${workspaceDir}/${ids.outputFile}`, 'utf8');
+      if (outputFile.trim() !== `agent output parser fixture for ${cli}`) {
+        throw new Error(`${cli} native filesystem edit has unexpected content`);
+      }
     }
 
     let g;

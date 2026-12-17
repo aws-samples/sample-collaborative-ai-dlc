@@ -157,12 +157,7 @@ import {
 import { repoProvider as sharedRepoProvider } from '../shared/repo-provider.js';
 import { normalizeComposedGrid, pruneSkipsForGrid } from '../shared/composed-grid.js';
 import { matchScopeByKeywords } from '../shared/compose-match.js';
-import {
-  makePriceResolver,
-  costForMetrics,
-  modelFamily,
-  parsePriceTable,
-} from '../shared/model-pricing.js';
+import { makePriceResolver, parsePriceTable } from '../shared/model-pricing.js';
 import { aggregateMetrics, rollupAggregates } from '../shared/metric-classification.js';
 import { qualifyAgentAuthRuntime } from '../shared/agent-auth-runtime-capabilities.js';
 import { broadcastToIntentChannel } from '../shared/ws-fanout.js';
@@ -174,7 +169,6 @@ import {
 } from '../shared/artifact-edit.js';
 import {
   archiveArtifactsForStages,
-  artifactAliases,
   artifactLogicalKeyFromRow,
   readCheckpointArtifactVersions,
   readArtifactContents,
@@ -220,7 +214,28 @@ import {
   resolveSelectedAgentCredential,
   prepareAgentInvocation,
 } from '../shared/agent-credential-service.js';
-import { credentialBindingDisplay } from '../shared/agent-auth-contracts.js';
+import { mapIntent, mapSteering } from '../shared/intent-dto.js';
+import { readIntentOutputs } from '../shared/intent-output-view.js';
+import {
+  mapCompose,
+  mapQuorumEdit,
+  mapHumanTask,
+  mapFeedbackBatch,
+  mapMetricsWithCost,
+  resumeOwed,
+  questionText,
+  gateAnswerEvent,
+  storedIntentDetail,
+} from '../shared/intent-detail-dto.js';
+import { validateBusinessDraft } from '../shared/business-draft.js';
+import { artifactCollaborationKey } from '../shared/artifact-identity.js';
+import { mapArtifactHead, artifactHistoryDto, artifactVersionDto } from '../shared/artifact-dto.js';
+import {
+  DEFAULT_ARTIFACT_CONTENT_PAGE_BYTES,
+  DEFAULT_ARTIFACT_CONTENT_ENTRY_BYTES,
+  envelopeBytes,
+  readArtifactContentPage,
+} from '../shared/artifact-content-page.js';
 import { captureSandboxSettings, readSandboxSettings } from '../shared/sandbox-settings.js';
 import { SYSTEM_TENANT } from '../shared/tenant.js';
 import { fetchKnowledgeGraph } from './knowledge-graph.js';
@@ -866,15 +881,6 @@ const getVal = (vertexMap, key) => {
   return Array.isArray(v) ? v[0] : v;
 };
 
-const safeJsonParse = (value, fallback = null) => {
-  if (value == null || value === '') return fallback;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return fallback;
-  }
-};
-
 const getResponder = (event) => {
   const claims = event?.requestContext?.authorizer?.claims || {};
   return {
@@ -882,30 +888,6 @@ const getResponder = (event) => {
     displayName: claims['custom:display_name'] || claims.name || claims.email || claims.sub || '',
     email: claims.email || null,
   };
-};
-
-const answerText = (answer) => {
-  if (answer == null) return 'answered';
-  if (typeof answer === 'string') return answer;
-  if (Array.isArray(answer?.answers)) {
-    const parts = answer.answers
-      .map(
-        (a) => a.freeText || (Array.isArray(a.selectedOptions) ? a.selectedOptions.join(', ') : ''),
-      )
-      .filter(Boolean);
-    return parts.join('; ') || 'answered';
-  }
-  return 'answered';
-};
-
-const questionText = (questionsJson) => {
-  try {
-    const parsed = JSON.parse(questionsJson ?? '[]');
-    const first = Array.isArray(parsed) ? parsed[0]?.text : null;
-    return first ? String(first) : 'question';
-  } catch {
-    return 'question';
-  }
 };
 
 // ── Project / repo reads (mirror lambda/projects shapes) ──
@@ -1112,30 +1094,6 @@ const fetchComposeLlmBypass = async () => {
   }
 };
 
-// Map a COMPOSE# row (composer session) to the wire shape.
-const mapCompose = (c) => ({
-  composeId: c.composeId,
-  mode: c.mode,
-  state: c.state,
-  source: c.source ?? null,
-  requestedBy: c.requestedBy ?? null,
-  requestedByName: c.requestedByName ?? null,
-  instructions: c.instructions ?? null,
-  reportKey: c.reportKey ?? null,
-  proposal: c.proposal ?? null,
-  validation: c.validation ?? null,
-  // The scope whose authored settings this proposal was validated against, and
-  // that scope's authored defaults, so Apply normalises the accepted values
-  // against the same authored map the validation used. Omitted for a proposal
-  // that resolved none.
-  ...(c.settingsScope ? { settingsScope: c.settingsScope } : {}),
-  ...(c.settingsAuthored ? { settingsAuthored: c.settingsAuthored } : {}),
-  failureReason: c.failureReason ?? null,
-  createdAt: c.createdAt ?? null,
-  updatedAt: c.updatedAt ?? null,
-  completedAt: c.completedAt ?? null,
-});
-
 // Parse a raw JSON string into a name-keyed server OBJECT (refs-only). Non-object
 // / unparseable input → {}. Used to snapshot each MCP tier separately.
 const parseServerMap = (raw) => {
@@ -1292,54 +1250,6 @@ const fetchArtifacts = async (g, intentId) =>
   (await readArtifactHeads(g, intentId)).map(({ group, head, collaborationKey }) =>
     mapArtifactHead(head, group.length - 1, collaborationKey),
   );
-
-// Keep old and refreshed tabs in one room. Aliases and historical heads count
-// toward ambiguity just as they do for API requests.
-const artifactCollaborationKey = (rows, intentId, head) => {
-  const logicalKey = artifactLogicalKeyFromRow(head, intentId);
-  try {
-    const group = resolveArtifactGroup(rows, intentId, head.id);
-    if (group.length && artifactLogicalKeyFromRow(group[0], intentId) === logicalKey)
-      return head.id;
-  } catch (error) {
-    if (error?.code !== 'ambiguous_artifact') throw error;
-  }
-  return logicalKey;
-};
-
-const mapArtifactHead = (row, legacyVersionCount = 0, collaborationKey) => ({
-  id: row.id,
-  contentKey: artifactLogicalKeyFromRow(row),
-  collaborationKey,
-  artifactType: row.artifact_type ?? null,
-  title: row.title ?? null,
-  createdByExecutionId: row.created_by_execution_id ?? null,
-  createdByStageInstanceId: row.created_by_stage_instance_id ?? null,
-  sectionIndex:
-    row.section_index === undefined || row.section_index === '' ? null : Number(row.section_index),
-  unitSlug: row.unit_slug || null,
-  repository: row.repository || null,
-  stageAttempt: Number(row.stage_attempt) || 0,
-  generation: Math.max(1, Number(row.generation) || 1),
-  collaborationEpoch: row.collaboration_epoch ?? null,
-  editRevision: row.edit_revision ?? null,
-  versionCount: Math.max(0, Number(row.version_count) || 0) + legacyVersionCount,
-  aliases: artifactAliases(row),
-  createdAt: row.created_at ?? null,
-  staleSince: row.stale_since ?? null,
-  staleReason: row.stale_reason ?? null,
-  editedBy: row.edited_by ?? null,
-  editedByName: row.edited_by_name ?? null,
-  editedAt: row.edited_at ?? null,
-  editOrigin: row.edit_origin ?? null,
-  verifiedBy: row.verified_by ?? null,
-  verifiedByName: row.verified_by_name ?? null,
-  verifiedAt: row.verified_at ?? null,
-  summaryGist: row.summary_gist ?? null,
-  summaryClaims: safeJsonParse(row.summary_claims, []),
-  enrichmentModel: row.enrichment_model ?? null,
-  content: row.content ?? null,
-});
 
 const mapCheckpointArtifact = (row) =>
   mapArtifactHead(
@@ -1515,63 +1425,12 @@ const mirrorSteeringVertex = async ({ g, intentId, steer }) => {
   }
 };
 
-// The only `detail` fields a durable timeline event forwards to the browser.
-// Round counters and a document reference: the rest of `detail` is verbatim
-// agent text, authorization ids and sensor internals the feed must not leak.
-const TIMELINE_DETAIL_NUMBERS = ['round', 'maxRounds'];
-
-const timelineEventDetail = (detail) => {
-  if (!detail || typeof detail !== 'object') return {};
-  const picked = {};
-  for (const key of TIMELINE_DETAIL_NUMBERS) {
-    const value = Number(detail[key]);
-    if (Number.isFinite(value)) picked[key] = value;
-  }
-  if (typeof detail.artifactId === 'string' && detail.artifactId.trim()) {
-    picked.artifactId = detail.artifactId;
-  }
-  return Object.keys(picked).length > 0 ? { detail: picked } : {};
-};
-
-// Sensor `detail` as the detail DTO carries it. Coverage sensors record every
-// artifact they checked (headings, consumes, counts) and script sensors their
-// file provenance: megabytes on a long run, none of it rendered. Keep only the
-// artifact entries that explain a failure (`reason`), in the fields the UI reads.
-const sensorRunDetail = (detail) => {
-  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return detail ?? null;
-  const { artifacts, provenance: _provenance, ...rest } = detail;
-  if (!Array.isArray(artifacts)) return artifacts === undefined ? rest : { ...rest, artifacts };
-  return {
-    ...rest,
-    artifacts: artifacts
-      .filter((a) => a && typeof a === 'object' && a.reason)
-      .map((a) => ({ artifact: a.artifact, reason: a.reason, id: a.id ?? null })),
-  };
-};
-
 const buildGateAnswerEvents = async (g, gates) => {
   const answered = gates.filter((gate) => gate.kind === 'question' && gate.answeredAt);
   const events = [];
   for (const gate of answered) {
     const artifacts = await fetchInfluencedArtifacts(g, gate.humanTaskId).catch(() => []);
-    const who = gate.answeredByName || gate.answeredBy || 'Someone';
-    const q = questionText(gate.questions);
-    const a = answerText(gate.answer);
-    events.push({
-      eventId: `human-answer-${gate.humanTaskId}`,
-      type: 'v2.question.answered',
-      stageInstanceId: gate.stageInstanceId ?? null,
-      actor: gate.answeredByName || gate.answeredBy || null,
-      summary: `${who} answered "${q}" with "${a}"`,
-      timestamp: gate.answeredAt,
-      humanTaskId: gate.humanTaskId,
-      questions: gate.questions ?? null,
-      answer: gate.answer ?? null,
-      attachments: gate.attachments ?? [],
-      answeredBy: gate.answeredBy ?? null,
-      answeredByName: gate.answeredByName ?? null,
-      artifacts,
-    });
+    events.push(gateAnswerEvent(gate, artifacts));
   }
   return events;
 };
@@ -1598,145 +1457,6 @@ const normalizeSource = (raw, trackers) => {
 };
 
 // ── DTO assembly ──
-
-const CREDENTIAL_FAILURE_CODES = [
-  'credential_unavailable',
-  'credential_invalid',
-  'credential_quota_exhausted',
-];
-
-// New execution rows persist a structured failure. Older rows only have the
-// concatenated failureReason string, so normalize those once at the API
-// boundary instead of making every client parse backend wording.
-const mapExecutionFailure = (meta) => {
-  const structured = meta.failure;
-  if (
-    structured &&
-    typeof structured === 'object' &&
-    !Array.isArray(structured) &&
-    typeof structured.code === 'string' &&
-    structured.code &&
-    typeof structured.message === 'string' &&
-    structured.message
-  ) {
-    return { code: structured.code, message: structured.message };
-  }
-
-  const legacyReason =
-    typeof meta.failureReason === 'string' && meta.failureReason ? meta.failureReason : null;
-  if (!legacyReason) return null;
-  for (const code of CREDENTIAL_FAILURE_CODES) {
-    const marker = `${code}: `;
-    const markerIndex = legacyReason.indexOf(marker);
-    if (markerIndex >= 0) {
-      return {
-        code,
-        message: legacyReason.slice(markerIndex + marker.length),
-      };
-    }
-  }
-  return {
-    code: /^[a-z][a-z0-9_]*$/.test(legacyReason) ? legacyReason : 'execution_failed',
-    message: legacyReason,
-  };
-};
-
-// Map a process-store META row to the wire shape the frontend consumes.
-const mapIntent = (meta) => ({
-  id: meta.intentId,
-  executionId: meta.executionId,
-  projectId: meta.projectId,
-  title: meta.title ?? null,
-  prompt: meta.prompt ?? null,
-  draftRevision: meta.draftRevision ?? 0,
-  // startedBy is the creator until Start replaces it with the run's starter.
-  ...(meta.status === 'DRAFT' ? { draftCreatorId: meta.startedBy ?? null } : {}),
-  ...(meta.configurationPending ? { configurationPending: true } : {}),
-  ...(meta.configurationPending && meta.draftSetup ? { draftSetup: meta.draftSetup } : {}),
-  status: meta.status,
-  // Only a native intent carries `engine` and `primaryRepo`. OMITTED, not
-  // nulled, for a platform intent, so its DTO stays byte-identical.
-  ...(meta.engine ? { engine: meta.engine } : {}),
-  ...(meta.primaryRepo ? { primaryRepo: meta.primaryRepo } : {}),
-  branch: meta.branch ?? null,
-  baseBranch: meta.baseBranch ?? null,
-  baseBranches: meta.baseBranches ?? null,
-  sparseCheckout: meta.sparseCheckout ?? null,
-  repos: meta.repos ?? null,
-  repoProviders: meta.repoProviders ?? null,
-  gitProvider: meta.gitProvider ?? null,
-  workflowId: meta.workflowId,
-  workflowVersion: meta.workflowVersion ?? null,
-  aidlcRepoRef: meta.aidlcRepoRef ?? null,
-  ...(meta.methodologyReleaseTest ? { methodologyReleaseTest: true } : {}),
-  methodologyRelease: meta.methodologyRelease
-    ? {
-        ...meta.methodologyRelease,
-        // Display-only label from the allowlist; never persisted in the pin.
-        upstreamVersion: profileFor(meta.methodologyRelease.sourceSha)?.upstreamVersion ?? null,
-      }
-    : null,
-  scope: meta.scope ?? null,
-  currentPhase: meta.currentPhase ?? null,
-  currentStage: meta.currentStage ?? null,
-  pendingHumanTaskId: meta.pendingHumanTaskId ?? null,
-  failureReason: meta.failureReason ?? null,
-  failure: mapExecutionFailure(meta),
-  rewindFromStageId: meta.rewindFromStageId ?? null,
-  // Set only while a recorded gate answer still needs its durable callback
-  // completed — the frontend renders the Resume run action off this. The
-  // callback id is run-control authority (whoever holds it can complete or fail
-  // the parked run), so it stays in META and is never part of the DTO.
-  resumeRequired: meta.resumeRequired
-    ? {
-        humanTaskId: meta.resumeRequired.humanTaskId ?? null,
-        answeredAt: meta.resumeRequired.answeredAt ?? null,
-      }
-    : null,
-  agentCli: meta.agentCli ?? null,
-  credentialSource: meta.credentialBinding?.source ?? null,
-  credentialConnection:
-    meta.status === 'DRAFT' && !meta.credentialBinding
-      ? null
-      : credentialBindingDisplay(meta.credentialBinding, meta.agentCli),
-  cliModels: meta.cliModels ?? null,
-  tierModels: meta.tierModels ?? null,
-  environment: meta.environment ?? null,
-  parkReleaseSeconds: meta.parkReleaseSeconds ?? null,
-  maxParallelUnits: meta.maxParallelUnits ?? null,
-  constructionAutonomyMode: meta.constructionAutonomyMode ?? null,
-  constructionGateAutonomy: meta.constructionGateAutonomy ?? null,
-  prStrategy: meta.prStrategy ?? null,
-  stageSkipping: meta.stageSkipping ?? null,
-  laneSyncPolicy: meta.laneSyncPolicy ?? null,
-  skipStageIds: meta.skipStageIds ?? null,
-  composedGrid: meta.composedGrid ?? null,
-  // The stock scope a composed grid runs on, so a reopened draft resolves the
-  // same policy and settings context the save verified. OMITTED, not nulled,
-  // for every selection that names its scope directly — which is every intent
-  // created before this field existed.
-  ...(meta.policyScope ? { policyScope: meta.policyScope } : {}),
-  // The per-intent AI-DLC settings: the OVERRIDES recorded for this intent, as
-  // plain values. OMITTED, not nulled, for an intent that has none: every
-  // unpinned, 2.3.3, 2.8.2 and 2.9.0 intent falls in that case, and their DTOs
-  // stay byte-identical to what a deployed client already parses.
-  ...(meta.aidlcSettings ? { aidlcSettings: meta.aidlcSettings } : {}),
-  // Conversation language for agent prose (#784). OMITTED, not nulled, for an
-  // intent that has none, so existing DTOs stay byte-identical.
-  ...(meta.conversationLanguage ? { conversationLanguage: meta.conversationLanguage } : {}),
-  source: meta.source ?? null,
-  planWarnings: meta.planWarnings ?? null,
-  attachments: executionAttachments(meta),
-  attachmentRevision: Number(meta.attachmentRevision ?? 0),
-  gateAttachmentsSupported: supportsGateAttachments(meta),
-  createdAt: meta.startedAt ?? null,
-  updatedAt: meta.updatedAt ?? null,
-  completedAt: meta.completedAt ?? null,
-  // Set when an orchestrator run claims the execution (cleared on relaunch).
-  // Lets the client tell a long workspace initialization from a hand-off that
-  // never reached an orchestrator.
-  orchestratorStartedAt: meta.orchestratorStartedAt ?? null,
-});
 
 const NATIVE_EXPORT_HARNESSES = new Set(['claude', 'codex', 'kiro', 'kiro-ide', 'opencode']);
 const NATIVE_EXPORT_BLOCKED_STATUSES = new Set(['DRAFT', 'CREATED']);
@@ -2306,30 +2026,6 @@ const loadNativeExportPlan = async (meta) => {
   });
 };
 
-// Map a QEDIT# row (Quorum-supported artifact edit session) to the wire shape.
-const mapQuorumEdit = (q) => ({
-  editId: q.editId,
-  artifactId: q.artifactId,
-  artifactType: q.artifactType ?? null,
-  artifactTitle: q.artifactTitle ?? null,
-  changeDescription: q.changeDescription ?? null,
-  state: q.state,
-  plan: q.plan ?? null,
-  requestedBy: q.requestedBy ?? null,
-  requestedByName: q.requestedByName ?? null,
-  decidedBy: q.decidedBy ?? null,
-  decidedByName: q.decidedByName ?? null,
-  decidedAt: q.decidedAt ?? null,
-  approvedArtifactIds: q.approvedArtifactIds ?? null,
-  updatedArtifactIds: q.updatedArtifactIds ?? null,
-  verifiedArtifactIds: q.verifiedArtifactIds ?? null,
-  failedArtifactIds: q.failedArtifactIds ?? null,
-  failureReason: q.failureReason ?? null,
-  createdAt: q.createdAt ?? null,
-  updatedAt: q.updatedAt ?? null,
-  completedAt: q.completedAt ?? null,
-});
-
 // ── Authorization ──
 const authorize = async (g, projectId, sub, response) => {
   if (!sub) return { res: response(401, { error: 'Unauthorized' }) };
@@ -2838,38 +2534,7 @@ const handleArtifactVersions = async ({ projectId, intentId, artifactId, g, resp
   }
   const history = await fetchArtifactHistory(g, intentId, artifactId);
   if (!history) return response(404, { error: 'Artifact not found' });
-  const current = mapArtifactHead(history.head);
-  return response(200, {
-    artifactId: history.head.id,
-    current: history.head.superseded_at
-      ? null
-      : {
-          versionId: 'current',
-          artifactId: history.head.id,
-          generation: current.generation,
-          artifactType: current.artifactType,
-          title: current.title,
-          stageInstanceId: current.createdByStageInstanceId,
-          stageAttempt: current.stageAttempt,
-          sectionIndex: current.sectionIndex,
-          unitSlug: current.unitSlug,
-          archivedAt: null,
-          restartId: null,
-          restartReason: null,
-          actor: null,
-          createdAt: current.createdAt,
-          editedAt: current.editedAt,
-          editedByName: current.editedByName,
-          contentLength: Buffer.byteLength(String(current.content ?? ''), 'utf8'),
-          contentType: 'text/markdown',
-          contentHash: createHash('sha256')
-            .update(String(current.content ?? ''))
-            .digest('hex'),
-          legacy: false,
-          current: true,
-        },
-    versions: history.versions.map(({ summary }) => ({ ...summary, current: false })),
-  });
+  return response(200, artifactHistoryDto(history));
 };
 
 const handleArtifactVersion = async ({
@@ -2887,17 +2552,7 @@ const handleArtifactVersion = async ({
   const history = await fetchArtifactHistory(g, intentId, artifactId);
   const archived = history?.versions.find(({ summary }) => summary.versionId === versionId);
   if (!archived) return response(404, { error: 'Artifact version not found' });
-  return response(200, {
-    ...archived.summary,
-    current: false,
-    content: archived.row.content ?? null,
-    relationships: safeJsonParse(archived.row.relationships, []),
-    editedBy: archived.row.edited_by ?? null,
-    editOrigin: archived.row.edit_origin ?? null,
-    verifiedBy: archived.row.verified_by ?? null,
-    verifiedByName: archived.row.verified_by_name ?? null,
-    verifiedAt: archived.row.verified_at ?? null,
-  });
+  return response(200, artifactVersionDto(archived));
 };
 
 // GET .../artifacts/{artifactId}/impact — the pre-edit drift warning data:
@@ -7344,20 +6999,6 @@ const handleIntentAudit = async ({ projectId, intentId, response }) => {
 // put is not skipped. Do not shorten it to that range: a chunk whose put
 // lands after the grace period is missed by catch-up until a reload. A longer
 // period only means more re-reads behind a gap that will never fill.
-const OUTPUT_GAP_GRACE_MS = 5 * 60 * 1000;
-const outputsCursor = (rows, afterSeq, nowMs) => {
-  let cursor = Math.max(0, Math.floor(afterSeq));
-  for (const row of rows) {
-    const seq = Number(row.seq);
-    if (seq <= cursor) continue;
-    const written = Date.parse(row.timestamp);
-    const gapAbandoned = Number.isFinite(written) && nowMs - written > OUTPUT_GAP_GRACE_MS;
-    if (seq !== cursor + 1 && !gapAbandoned) break;
-    cursor = seq;
-  }
-  return cursor;
-};
-
 // A long run's transcript is tens of MB, so /outputs pages: a response holds
 // about OUTPUTS_PAGE_BYTES (as encoded in the Lambda response) and, when it
 // stops short, `more: true` with the `cursor` to send as the next afterSeq.
@@ -7368,74 +7009,25 @@ const outputsPageBytes = () => {
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_OUTPUTS_PAGE_BYTES;
 };
 
-const mapOutput = (o) => ({
-  seq: o.seq,
-  stageInstanceId: o.stageInstanceId ?? null,
-  unitSlug: o.unitSlug ?? null,
-  sectionIndex: o.sectionIndex ?? null,
-  kind: o.kind,
-  content: o.content,
-  timestamp: o.timestamp,
-  ...(o.display ? { display: o.display } : {}),
-});
-
-// The leading rows that fit `budget` (at least one); `next` is the first row left out.
-const fitOutputs = (rows, budget) => {
-  let used = 0;
-  for (let i = 0; i < rows.length; i += 1) {
-    used += envelopeBytes(rows[i]);
-    if (i > 0 && used > budget) return { rows: rows.slice(0, i), next: rows[i] };
-  }
-  return { rows, next: null };
-};
-
 const handleIntentOutputs = async ({ event, projectId, intentId, response }) => {
   const meta = await store.getExecution(intentId);
   if (!meta || meta.projectId !== projectId) {
     return response(404, { error: 'Intent not found' });
   }
-  const qs = event.queryStringParameters ?? {};
-  const rawStage = qs.stageInstanceId ?? undefined;
-  const afterSeq = qs.afterSeq != null && qs.afterSeq !== '' ? Number(qs.afterSeq) : null;
-  if (afterSeq != null && !Number.isFinite(afterSeq)) {
-    return response(400, { error: 'afterSeq must be a number' });
+  try {
+    return response(
+      200,
+      await readIntentOutputs({
+        store,
+        executionId: intentId,
+        query: event.queryStringParameters ?? {},
+        budget: outputsPageBytes(),
+      }),
+    );
+  } catch (error) {
+    if (error.code === 'INVALID_OUTPUT_CURSOR') return response(400, { error: error.message });
+    throw error;
   }
-  // "intent" is the UI's bucket key for stage-less (init-ws) output.
-  const stageFilter =
-    rawStage !== undefined
-      ? { stageInstanceId: rawStage === 'intent' ? null : rawStage, filterByStage: true }
-      : {};
-  const budget = outputsPageBytes();
-  let page;
-  let cursor;
-  let more;
-  if (afterSeq == null) {
-    const read = await store.getOutputsPage(intentId, { ...stageFilter, maxBytes: budget });
-    page = fitOutputs(read.items.map(mapOutput), budget);
-    more = read.more || page.next !== null;
-    // Rows of other stages are not this pane's, so the last row returned is
-    // a complete cursor for it. (A read that found no rows drained the range.)
-    if (more) cursor = page.rows.at(-1).seq;
-  } else {
-    // Catch-up reads every chunk after the cursor (the stage filter is applied
-    // here, not in DynamoDB) so the response can carry a `cursor` covering
-    // other stages' chunks too. Without it a pane for a finished stage would
-    // re-read every later chunk of the run on each poll.
-    const read = await store.getOutputsPage(intentId, { afterSeq, maxBytes: budget });
-    cursor = outputsCursor(read.items, afterSeq, Date.now());
-    const rows = stageFilter.filterByStage
-      ? read.items.filter((o) => (o.stageInstanceId ?? null) === stageFilter.stageInstanceId)
-      : read.items;
-    page = fitOutputs(rows.map(mapOutput), budget);
-    // Never move the cursor past a row left out of this page.
-    if (page.next) cursor = Math.min(cursor, Number(page.next.seq) - 1);
-    more = read.more || page.next !== null;
-  }
-  return response(200, {
-    ...(cursor !== undefined ? { cursor } : {}),
-    ...(more ? { more: true } : {}),
-    outputs: page.rows,
-  });
 };
 
 // GET /projects/{projectId}/intents/{intentId}/artifacts — current artifact
@@ -7444,11 +7036,6 @@ const handleIntentOutputs = async ({ event, projectId, intentId, response }) => 
 // `contentKey` to match the detail's artifacts; `cursor` is opaque. A body over
 // the page budget gets a page to itself; only one too large for any response is
 // returned as `content: null, contentOmitted`.
-const DEFAULT_ARTIFACT_CONTENT_PAGE_BYTES = 4 * 1024 * 1024;
-// Below the 6 MB Lambda response limit, with room for the envelope's headers.
-const DEFAULT_ARTIFACT_CONTENT_ENTRY_BYTES = 5.75 * 1024 * 1024;
-const ARTIFACT_CONTENT_BATCH = 25;
-
 const positiveEnvNumber = (name, fallback) => {
   const configured = Number(process.env[name]);
   return Number.isFinite(configured) && configured > 0 ? configured : fallback;
@@ -7460,10 +7047,6 @@ const artifactContentEntryBytes = () =>
     artifactContentPageBytes(),
     positiveEnvNumber('ARTIFACT_CONTENT_ENTRY_BYTES', DEFAULT_ARTIFACT_CONTENT_ENTRY_BYTES),
   );
-
-// Bytes an entry adds to the proxy envelope: the body is JSON inside a JSON
-// string, so its escapes are escaped again.
-const envelopeBytes = (value) => Buffer.byteLength(JSON.stringify(JSON.stringify(value)));
 
 const handleIntentArtifactContents = async ({ event, projectId, intentId, g, response }) => {
   const meta = await store.getExecution(intentId);
@@ -7480,46 +7063,16 @@ const handleIntentArtifactContents = async ({ event, projectId, intentId, g, res
   const entryLimit = artifactContentEntryBytes();
   // Heads come without bodies; bodies are read in small batches, so a page
   // reads only (about) the bodies it returns.
-  const heads = (await readArtifactHeads(g, intentId, { withContent: false }))
-    .filter(({ logicalKey }) => after === null || logicalKey > after)
-    .toSorted((a, b) => (a.logicalKey < b.logicalKey ? -1 : a.logicalKey > b.logicalKey ? 1 : 0));
-  const artifacts = [];
-  let used = 0;
-  let last = null;
-  let full = false;
-  for (let start = 0; start < heads.length && !full; start += ARTIFACT_CONTENT_BATCH) {
-    const batch = heads.slice(start, start + ARTIFACT_CONTENT_BATCH);
-    const contents = await readArtifactContents(
-      g,
-      batch.map(({ head }) => head.vertexId),
-    );
-    for (const { logicalKey, head } of batch) {
-      const content = contents.get(head.vertexId) ?? null;
-      let entry = { id: head.id, contentKey: logicalKey, content };
-      let size = envelopeBytes(entry);
-      if (size > entryLimit) {
-        entry = { id: head.id, contentKey: logicalKey, content: null, contentOmitted: 'too_large' };
-        size = envelopeBytes(entry);
-      }
-      const alone = size > budget;
-      if (artifacts.length > 0 && (alone || used + size > budget)) {
-        full = true;
-        break;
-      }
-      artifacts.push(entry);
-      used += size;
-      last = logicalKey;
-      if (alone) {
-        full = true;
-        break;
-      }
-    }
-  }
-  const more = last !== null && heads.at(-1)?.logicalKey !== last;
-  return response(200, {
-    artifacts,
-    nextCursor: more ? Buffer.from(last, 'utf8').toString('base64url') : null,
-  });
+  return response(
+    200,
+    await readArtifactContentPage({
+      heads: await readArtifactHeads(g, intentId, { withContent: false }),
+      after,
+      budget,
+      entryLimit,
+      readContents: (ids) => readArtifactContents(g, ids),
+    }),
+  );
 };
 
 const DETAIL_RESPONSE_WARN_BYTES = 4 * 1024 * 1024;
@@ -7561,80 +7114,16 @@ const handleGetIntent = async ({ event, projectId, intentId, g, response }) => {
   }));
   const answerEvents = await buildGateAnswerEvents(g, gates);
   const priceFor = await getPriceResolver();
-  const dto = {
-    intent: mapIntent({
-      ...records.meta,
-      answerAttachments: currentAnswerAttachments(records.meta, records),
-    }),
-    stages: records.stages.map((stage) => ({
-      ...mapStage(stage),
-      // Judged here, on the server's clock, with the rule /repair uses.
-      laneResuming: isLaneResumeInFlight({
-        stage,
-        gates: records.humanTasks ?? [],
-        executionStatus: records.meta.status,
-        resumeRequired: records.meta.resumeRequired ?? null,
-      }),
-    })),
-    // Activity feed: lifecycle events (workspace init, failures, completion)
-    // newest-last in emit order, so the UI can show what's happening — init-ws
-    // is otherwise invisible (it creates no stage row).
-    events: [
-      ...(records.events ?? []).map((e) => ({
-        eventId: e.eventId,
-        type: e.eventType,
-        stageInstanceId: e.stageInstanceId ?? null,
-        unitSlug: e.unitSlug ?? null,
-        sectionIndex: e.sectionIndex ?? null,
-        actor: e.actor ?? null,
-        summary: e.summary ?? null,
-        timestamp: e.timestamp,
-        // A WHITELIST of `detail` fields the timeline renders — never the
-        // whole object, which carries verbatim agent text and internal ids.
-        // Dissent round counters and the document id for a direct preview.
-        ...timelineEventDetail(e.detail),
-      })),
-      ...answerEvents,
-    ].toSorted((a, b) => String(a.timestamp).localeCompare(String(b.timestamp))),
-    gates,
-    steering: (records.steering ?? []).map(mapSteering),
-    metrics: mapMetricsWithCost(records.metrics, records.stages, priceFor),
-    outputs: [],
-    sensorRuns: records.sensorRuns.map((s) => ({
-      sensorRunId: s.sensorRunId,
-      stageInstanceId: s.stageInstanceId ?? null,
-      unitSlug: s.unitSlug ?? null,
-      sectionIndex: s.sectionIndex ?? null,
-      sensorId: s.sensorId,
-      result: s.result,
-      severity: s.severity,
-      held: s.held,
-      // The sensor's structured verdict (missing artifacts, unreferenced
-      // upstreams, violations …). Surfaced so the UI can explain WHY a
-      // non-PASS verdict fired — an advisory INCONCLUSIVE still matters even
-      // though it did not hold the stage.
-      detail: sensorRunDetail(s.detail),
-      timestamp: s.timestamp,
-    })),
+  const dto = storedIntentDetail({
+    records,
     artifacts,
-    // Fan-in PR record(s) — a run-level output, surfaced as a work product.
     pullRequests,
-    // Quorum-supported artifact edit sessions (post-hoc document editing):
-    // plan approval + progress render from these rows.
-    quorumEdits: (records.quorumEdits ?? []).map(mapQuorumEdit),
-    // Composer sessions (proposal + authoritative validation) — the
-    // compose page renders these; compose.updated broadcasts keep it live.
-    composes: (records.composes ?? []).map(mapCompose),
-    // Unit lanes (docs/v2-parallel.md WP4): the promoted UNITPLAN snapshot
-    // + the live UNIT lane rows, so the UI can render the lane board and
-    // attribute per-unit stage instances. Both null/empty pre-promotion.
-    unitCompletion: completion,
-    unitPlan: mapUnitPlan(records.unitPlan),
+    completion,
+    gates,
+    answerEvents,
+    priceFor,
     delivery: deliveryView(records.meta, recordedPullRequests(records, pullRequests)),
-    units: (records.units ?? []).map(mapUnit),
-    unitPrs: (records.unitPrs ?? []).map(mapUnitPr),
-    feedbackBatches: (records.feedbackBatches ?? []).map(mapFeedbackBatch),
-  };
+  });
   // The DTO still grows with the run (events, gates, sensor runs); say so
   // before it reaches the Lambda response limit and the intent stops opening.
   const bytes = envelopeBytes(dto);
@@ -7902,34 +7391,8 @@ const readDraftSource = async (g, projectId, raw) => {
 };
 
 const handleCreateBusinessDraft = async ({ data, projectId, sub, g, response }) => {
-  if (
-    (data.title != null && typeof data.title !== 'string') ||
-    (data.prompt != null && typeof data.prompt !== 'string') ||
-    (!data.title?.trim() && !data.prompt?.trim())
-  )
-    return response(400, { error: 'A title or prompt is required' });
-  const unexpected = Object.keys(data).filter(
-    (key) => !['draftOnly', 'title', 'prompt', 'source', 'draftSetup'].includes(key),
-  );
-  if (unexpected.length)
-    return response(400, { error: 'Configure the draft after creating it', fields: unexpected });
-  if (data.draftSetup != null) {
-    const setup = data.draftSetup;
-    if (
-      typeof setup !== 'object' ||
-      Array.isArray(setup) ||
-      Object.keys(setup).some(
-        (key) => !['requestedReleaseId', 'testReleaseMode', 'fromIntentId'].includes(key),
-      ) ||
-      ['requestedReleaseId', 'fromIntentId'].some(
-        (key) =>
-          setup[key] !== undefined &&
-          (typeof setup[key] !== 'string' || !setup[key].trim() || setup[key].length > 512),
-      ) ||
-      (setup.testReleaseMode !== undefined && typeof setup.testReleaseMode !== 'boolean')
-    )
-      return response(400, { error: 'draftSetup contains invalid setup choices' });
-  }
+  const invalid = validateBusinessDraft(data);
+  if (invalid) return response(400, invalid);
   const project = await g.V().has('Project', 'id', projectId).valueMap(true).next();
   if (project.done || getVal(project.value, 'kind') !== 'v2')
     return response(400, { error: 'Project is not a v2 project' });
@@ -10036,134 +9499,6 @@ const retireParkedRun = async (executionId, reason) => {
   }
 };
 
-const mapStage = (s) => ({
-  stageInstanceId: s.stageInstanceId,
-  stageId: s.stageId ?? null,
-  unitSlug: s.unitSlug ?? null,
-  sectionIndex: s.sectionIndex ?? null,
-  phase: s.phase ?? null,
-  state: s.state,
-  attempt: s.attempt ?? 0,
-  cli: s.cli ?? null,
-  resolvedModel: s.resolvedModel ?? null,
-  runtimeError: s.runtimeError ?? null,
-  startedAt: s.startedAt ?? null,
-  completedAt: s.completedAt ?? null,
-  updatedAt: s.updatedAt ?? null,
-  // Human-wait accounting: accumulated parked ms + the open park's start (null
-  // unless currently WAITING_FOR_HUMAN). The UI derives agent-active duration
-  // as (completedAt ?? now) − startedAt − waitMs − any open park window.
-  waitMs: s.waitMs ?? 0,
-  parkedAt: s.parkedAt ?? null,
-  pendingHumanTaskId: s.pendingHumanTaskId ?? null,
-});
-
-// Unit lanes (docs/v2-parallel.md WP4): the promoted scheduling snapshot and
-// the per-lane rows, in wire shape. Null/[] before promotion.
-const mapUnitPlan = (p) =>
-  p
-    ? {
-        units: p.units ?? [],
-        batches: p.batches ?? [],
-        unitCount: p.unitCount ?? (p.units ?? []).length,
-        skipMatrix: p.skipMatrix ?? {},
-        walkingSkeleton: p.walkingSkeleton ?? null,
-        autonomyMode: p.autonomyMode ?? null,
-        promotedAt: p.promotedAt ?? null,
-      }
-    : null;
-
-const mapUnit = (u) => ({
-  sectionIndex: u.sectionIndex ?? null,
-  slug: u.slug,
-  dependsOn: u.dependsOn ?? [],
-  state: u.state,
-  batchIndex: u.batchIndex ?? 0,
-  branch: u.branch ?? null,
-  startedAt: u.startedAt ?? null,
-  mergedAt: u.mergedAt ?? null,
-  failureReason: u.failureReason ?? null,
-  blockedOn: u.blockedOn ?? null,
-  integrationOwner: Boolean(u.integrationOwner),
-  blockedReason: u.blockedReason ?? null,
-  updatedAt: u.updatedAt ?? null,
-});
-
-const mapUnitPr = (pr) => ({
-  sectionIndex: pr.sectionIndex,
-  unitSlug: pr.unitSlug,
-  repository: pr.repository,
-  provider: pr.provider,
-  providerId: pr.providerId ?? null,
-  number: pr.number ?? null,
-  url: pr.url ?? null,
-  sourceBranch: pr.sourceBranch,
-  targetBranch: pr.targetBranch,
-  headSha: pr.headSha ?? null,
-  readyHeadSha: pr.readyHeadSha ?? null,
-  targetSha: pr.targetSha ?? null,
-  state: pr.state,
-  mergeable: pr.mergeable ?? null,
-  commentCount: pr.commentCount ?? 0,
-  repositoryOutcome: pr.repositoryOutcome ?? null,
-  createdAt: pr.createdAt ?? null,
-  updatedAt: pr.updatedAt ?? null,
-  mergedAt: pr.mergedAt ?? null,
-  closedAt: pr.closedAt ?? null,
-});
-
-const mapFeedbackBatch = (batch) => ({
-  sectionIndex: batch.sectionIndex,
-  unitSlug: batch.unitSlug,
-  batchId: batch.batchId,
-  comments: batch.comments ?? [],
-  state: batch.state,
-  requestedBy: batch.requestedBy,
-  requestedByName: batch.requestedByName ?? null,
-  stageInstanceId: batch.stageInstanceId ?? null,
-  output: batch.output ?? null,
-  changedFileProvenance: batch.changedFileProvenance ?? null,
-  changedFiles: batch.changedFiles ?? null,
-  verification: batch.verification ?? null,
-  commitSha: batch.commitSha ?? null,
-  failureReason: batch.failureReason ?? null,
-  createdAt: batch.createdAt ?? null,
-  updatedAt: batch.updatedAt ?? null,
-  completedAt: batch.completedAt ?? null,
-});
-
-// Map metric rows to the DTO shape, attaching the model in effect and its cost.
-// The model comes from the metric row's own stamp (trusted, set by the bridge),
-// falling back to the resolvedModel joined from its stage row. Cost is computed
-// server-side so intent + project views agree; an unpriced model (newer / Kiro)
-// yields `cost.priced: false` rather than a misleading $0. A Kiro `credits`
-// sample carries its own stamped $/credit rate and prices as an ESTIMATE
-// (`cost.estimated: true`). A sample recorded after the CLI ended without its
-// usage report is a lower bound (`incomplete: true`).
-const mapMetricsWithCost = (metrics = [], stages = [], priceFor) => {
-  const modelByStage = new Map(stages.map((s) => [s.stageInstanceId, s.resolvedModel ?? null]));
-  return metrics.map((m) => {
-    const model = m.resolvedModel ?? modelByStage.get(m.stageInstanceId) ?? null;
-    const cacheInput = (m.metrics?.tokensCacheRead ?? 0) + (m.metrics?.tokensCacheWrite ?? 0);
-    return {
-      metricId: m.metricId,
-      stageInstanceId: m.stageInstanceId ?? null,
-      // Claude's stored input count excludes cache tokens. The UI's input and
-      // total counts include them; cost below still uses the billing categories.
-      // Codex already includes cached tokens in its input count.
-      metrics:
-        cacheInput > 0 && modelFamily(model)?.startsWith('claude-')
-          ? { ...m.metrics, tokensInput: (m.metrics?.tokensInput ?? 0) + cacheInput }
-          : (m.metrics ?? {}),
-      timestamp: m.timestamp,
-      model,
-      ...(m.measured ? { measured: true } : {}),
-      ...(m.incomplete ? { incomplete: true } : {}),
-      cost: costForMetrics(m.metrics ?? {}, model, priceFor, m.creditRate ?? null),
-    };
-  });
-};
-
 // Fold one execution's metric samples into an aggregated bag (tokens summed,
 // gauges peaked) + a total cost. Used per-intent for the project rollup.
 // `priced` is true only if every sample that carried spend (tokens or credits)
@@ -10199,90 +9534,4 @@ const summarizeExecutionMetrics = (metrics = [], stages = [], priceFor) => {
   };
 };
 
-// Whether a recorded answer still needs its durable callback re-sent. The gate
-// must hold an answer whose callback was never consumed, the run must be live
-// (RUNNING or WAITING: not finished, cancelled, failed, or relaunching after a
-// rewind), and the run must still be parked on that gate: either META points
-// at it (an engine gate or a once-per-workflow question) or the stage that
-// asked it is WAITING_FOR_HUMAN on it (a unit-lane question parks only its own
-// stage, while META stays RUNNING for the sibling lanes), or it is a lane gate
-// of the current run (it parks only its unit).
-const resumeOwed = ({ meta, gate, stageRow = null }) =>
-  Boolean(
-    gate &&
-    isHumanTaskAnswerStatus(gate.status) &&
-    gate.callbackId &&
-    !gate.callbackConsumedAt &&
-    ['RUNNING', 'WAITING'].includes(meta?.status) &&
-    (meta.pendingHumanTaskId === gate.humanTaskId ||
-      (gate.laneGate === true && gate.orchestratorRunId === meta.orchestratorRunId) ||
-      (stageRow?.state === 'WAITING_FOR_HUMAN' &&
-        stageRow.pendingHumanTaskId === gate.humanTaskId)),
-  );
-
-const mapHumanTask = (h) => ({
-  humanTaskId: h.humanTaskId,
-  stageInstanceId: h.stageInstanceId ?? null,
-  unitSlug: h.unitSlug ?? null,
-  sectionIndex: h.sectionIndex ?? null,
-  kind: h.kind,
-  status: h.status,
-  resumeAvailable:
-    isHumanTaskAnswerStatus(h.status) && Boolean(h.callbackId) && !h.callbackConsumedAt,
-  prompt: h.prompt ?? null,
-  options: h.options ?? null,
-  skipTargets: h.skipTargets ?? null,
-  recomposeTargets: h.recomposeTargets ?? null,
-  findings: h.findings ?? null,
-  // The learnings ritual rides this gate: the review UI offers the
-  // optional "anything to add for next time?" field only when the flag is set.
-  // Absent (not false) on every gate that does not run it, so the UI's own
-  // default decides rather than a value the backend never computed.
-  ...('learningsRitual' in h ? { learningsRitual: h.learningsRitual ?? false } : {}),
-  // The stage a `loop-back` answer sends the run back to. Absent
-  // (not null) on every gate that does not offer the option, so the review panel
-  // renders no third button rather than one with an empty target.
-  ...('loopBackTarget' in h ? { loopBackTarget: h.loopBackTarget ?? null } : {}),
-  // The agent's reason, the offer rule's outcome, and that outcome in one
-  // sentence. Present whenever the agent recommended a loop-back, INCLUDING the
-  // outcomes that offer no option — those are the ones the reviewer was shown
-  // nothing about. Absent (not null) on every other gate.
-  ...('loopBackReason' in h ? { loopBackReason: h.loopBackReason ?? null } : {}),
-  ...('loopBackStatus' in h ? { loopBackStatus: h.loopBackStatus ?? null } : {}),
-  ...('loopBackNote' in h ? { loopBackNote: h.loopBackNote ?? null } : {}),
-  // The computed next stage a plain approve continues to (upstream 2.2.6):
-  // string = stageId, null = approving completes the workflow. Omitted (not
-  // null) on legacy rows / gates where it was never computed, so the UI can
-  // keep its generic labels instead of falsely claiming "Complete workflow".
-  ...('nextStageId' in h ? { nextStageId: h.nextStageId ?? null } : {}),
-  questions: h.questions ?? null,
-  // The shared, unsubmitted answer (and note), only while it can still be used.
-  draftAnswer: h.status === 'pending' ? (h.draftAnswer ?? null) : null,
-  answer: h.answer ?? null,
-  attachments: h.attachments ?? [],
-  answeredBy: h.answeredBy ?? null,
-  answeredByName: h.answeredByName ?? null,
-  answeredAt: h.answeredAt ?? null,
-  createdAt: h.createdAt ?? null,
-  // Steering (docs/v2-steering.md): a revised answer keeps its original payload
-  // and points at the correction; a superseded gate was retired by cancel/rewind.
-  revisedAt: h.revisedAt ?? null,
-  revisionSteerId: h.revisionSteerId ?? null,
-  supersededAt: h.supersededAt ?? null,
-  supersededBy: h.supersededBy ?? null,
-});
-
 // Map a STEER row to the wire shape (docs/v2-steering.md).
-const mapSteering = (s) => ({
-  steerId: s.steerId,
-  kind: s.kind,
-  status: s.status,
-  message: s.message ?? null,
-  targetGateId: s.targetGateId ?? null,
-  targetStageId: s.targetStageId ?? null,
-  createdBy: s.createdBy ?? null,
-  createdByName: s.createdByName ?? null,
-  createdAt: s.createdAt ?? null,
-  consumedAt: s.consumedAt ?? null,
-  consumedByStageInstanceId: s.consumedByStageInstanceId ?? null,
-});

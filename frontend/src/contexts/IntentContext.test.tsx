@@ -5,6 +5,7 @@ import { ArtifactEditControls } from '@/components/intent/ArtifactEditControls';
 import { StagePermissionNotice } from '@/components/intent/StagePermissionNotice';
 import { queryClient } from '@/lib/queryClient';
 import { renderHook } from '@/test/query';
+import * as graphCache from '@/hooks/useIntentGraph';
 
 // Capture the realtime callback so tests can push events into the provider.
 let capturedOnEvent: ((e: Record<string, unknown>) => void) | null = null;
@@ -355,6 +356,41 @@ describe('IntentContext', () => {
     vi.useRealTimers();
     Reflect.deleteProperty(document, 'visibilityState');
   });
+
+  it.each([false, true])(
+    'disables hosted decisions while respecting the separate document history fence (%s)',
+    async (readOnly) => {
+      get.mockResolvedValue(detail({ executionEnabled: false, readOnly }));
+      getResponsibilities.mockResolvedValue({
+        stages: [
+          { stageId: 'code', stageInstanceId: 'si-1', access: { edit: true, decide: true } },
+        ],
+      });
+      function ControlsProbe() {
+        const current = useIntent();
+        return (
+          <div data-testid="controls">
+            {JSON.stringify({
+              control: current.mayControlStage('code'),
+              gate: current.gateAccess({ humanTaskId: 'g1', stageInstanceId: 'si-1' }).access
+                ?.decide,
+              document: current.stageAccess('si-1')?.decide,
+            })}
+          </div>
+        );
+      }
+      renderProvider(<ControlsProbe />);
+      await waitFor(() =>
+        expect(screen.getByTestId('controls')).toHaveTextContent(
+          JSON.stringify({
+            control: false,
+            gate: false,
+            document: !readOnly,
+          }),
+        ),
+      );
+    },
+  );
 
   it('signals shared attachment refreshes through the existing intent subscription', async () => {
     get.mockResolvedValue(detail({ status: 'WAITING' }));
@@ -1125,6 +1161,43 @@ describe('IntentContext', () => {
       afterSeq: 5,
     });
     expect(screen.getByTestId('out')).toHaveTextContent('si-1=abcd');
+  });
+
+  it('refreshes the graph on a persisted discussion hint without refetching execution state', async () => {
+    get.mockResolvedValue(detail());
+    const invalidate = vi.spyOn(graphCache, 'invalidateIntentGraph');
+    try {
+      renderProvider();
+      await waitFor(() => expect(screen.getByTestId('rows')).toBeInTheDocument());
+      const before = get.mock.calls.length;
+      act(() => capturedOnEvent?.({ action: 'discussion.updated', intentId: 'i1' }));
+      expect(invalidate).toHaveBeenCalledWith('p1', 'i1');
+      expect(get).toHaveBeenCalledTimes(before);
+    } finally {
+      invalidate.mockRestore();
+    }
+  });
+
+  it('refreshes stored decision history on lifecycle hints and reconnect, but not streamed output', async () => {
+    get.mockResolvedValue(detail());
+    const invalidate = vi.spyOn(graphCache, 'invalidateIntentGraph');
+    try {
+      renderProvider();
+      await waitFor(() => expect(screen.getByTestId('rows')).toBeInTheDocument());
+      act(() => {
+        capturedOnEvent?.({ action: 'agent.question', humanTaskId: 'history-question' });
+        capturedOnEvent?.({ action: 'agent.steering', steerIds: ['history-steering'] });
+        capturedOnEvent?.({ action: 'agent.note', noteType: 'v2.artifact.edited' });
+        capturedOnEvent?.({ action: 'agent.execution', status: 'CANCELLED' });
+        capturedStatus?.('connected');
+      });
+      expect(invalidate).toHaveBeenCalledTimes(5);
+      expect(invalidate).toHaveBeenLastCalledWith('p1', 'i1');
+      act(() => capturedOnEvent?.({ action: 'agent.output', seq: 1, content: 'Stream chunk' }));
+      expect(invalidate).toHaveBeenCalledTimes(5);
+    } finally {
+      invalidate.mockRestore();
+    }
   });
 
   it('refetches the detail on agent.note — debounced (the realtime path for artifact creation)', async () => {

@@ -42,9 +42,14 @@ const stageRows: IntentStageRow[] = [
   },
 ];
 
-const ctx = vi.hoisted(() => ({ intentId: 'i1', derivedItems: [] as IntentGraphNode[] }));
+const ctx = vi.hoisted(() => ({
+  intentId: 'i1',
+  derivedItems: [] as IntentGraphNode[],
+  graphError: null as string | null,
+}));
 beforeEach(() => {
   ctx.derivedItems = [];
+  ctx.graphError = null;
 });
 vi.mock('@/contexts/IntentContext', () => ({
   useIntent: () => ({
@@ -61,6 +66,7 @@ vi.mock('@/hooks/useIntentGraph', () => ({
     getNeighbors: () => [],
     derivedItems: ctx.derivedItems,
     itemsByArtifact: new Map(),
+    error: ctx.graphError,
   }),
 }));
 vi.mock('@/components/intent/HistorySection', () => ({ HistorySection: () => null }));
@@ -108,6 +114,15 @@ const detail = (over: Partial<IntentDetail> = {}): IntentDetail =>
   }) as unknown as IntentDetail;
 
 describe('WorkProductsSection — filter', () => {
+  it('shows a derivation failure instead of implying there are no extracted items', () => {
+    ctx.graphError = 'The knowledge graph needs rebuilding for the latest artifact revision.';
+    render(<WorkProductsSection detail={detail()} gates={[]} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('needs rebuilding');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Filter documents' }), {
+      target: { value: 'Market research' },
+    });
+    expect(screen.getByText('Market research')).toBeInTheDocument();
+  });
   beforeEach(() => {
     ctx.intentId = 'i1';
   });

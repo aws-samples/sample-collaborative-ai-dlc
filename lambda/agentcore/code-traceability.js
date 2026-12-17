@@ -5,13 +5,14 @@
 
 import path from 'node:path';
 import { lstat, readFile } from 'node:fs/promises';
-import { traceabilitySlug } from './mcp/graph-writer.js';
+import { traceabilitySlug, normalizeWorkspacePath } from '../shared/code-file-contract.js';
 import { closeEngineGraph, engineGraphOpener } from './engine-graph.js';
 import { repoTargetDir } from './repo-paths.js';
 
 // Re-exported from the persistence module so collection and persistence share
 // ONE slug implementation (they must agree to match evidence to vertices).
 export { traceabilitySlug };
+export { normalizeWorkspacePath };
 
 const TRACEABILITY_FILE = 'traceability.json';
 
@@ -38,17 +39,6 @@ export const isConcurrentModification = (error) =>
   /ConcurrentModification|ConcurrentModificationException|concurrent(?:ly)? modif/i.test(
     `${error?.name ?? ''} ${error?.message ?? ''} ${error?.code ?? ''}`,
   );
-
-export const normalizeWorkspacePath = (value) => {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const portable = value.trim().replaceAll('\\', '/');
-  if (portable.startsWith('/') || /^[a-zA-Z]:\//.test(portable)) return null;
-  const normalized = path.posix.normalize(portable).replace(/^\.\//, '');
-  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
-    return null;
-  }
-  return normalized;
-};
 
 export const classifyFileKind = (filePath) => {
   const normalized = String(filePath ?? '').toLowerCase();

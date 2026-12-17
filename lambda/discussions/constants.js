@@ -25,15 +25,17 @@ export const ANCHOR_LABELS = {
   generalinfo: 'GeneralInfo',
 };
 
-export const MESSAGE_ID_RE = /^dm-[a-z0-9-]{8,64}$/;
-export const MAX_CONTENT_LENGTH = 10_000;
-export const DEFAULT_PAGE_SIZE = 100;
-export const MAX_PAGE_SIZE = 200;
-export const UNREAD_CAP = 99;
-export const SEARCH_MIN_QUERY = 3;
-export const SEARCH_MAX_LIMIT = 25;
-export const REDACTION_PLACEHOLDER = (name) => `[redacted by ${name}]`;
-export const MENTION_EXCERPT_LENGTH = 140;
+export {
+  MESSAGE_ID_RE,
+  MAX_CONTENT_LENGTH,
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  UNREAD_CAP,
+  SEARCH_MIN_QUERY,
+  SEARCH_MAX_LIMIT,
+  REDACTION_PLACEHOLDER,
+  MENTION_EXCERPT_LENGTH,
+} from '../shared/discussion-contract.js';
 
 export const CREATION_GUARD_SECONDS = 30;
 export const MESSAGE_GUARD_PENDING_SECONDS = 120;

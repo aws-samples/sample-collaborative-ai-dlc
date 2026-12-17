@@ -70,6 +70,21 @@ export const isLoopBackAnswer = (gate, stageId) =>
   gate.loopBackTarget === stageId &&
   parseChoice(gate?.answer, [LOOP_BACK_OPTION]) !== null;
 
+// Answers and discussion anchors refer to the question order captured when asked.
+export const questionAnswerAt = (raw, index, count) => {
+  if (!raw) return null;
+  let answer;
+  try {
+    answer = JSON.parse(raw);
+  } catch {
+    // A plain-text answer identifies one question only when the gate asked one.
+    return count === 1 ? raw : null;
+  }
+  if (Array.isArray(answer?.answers)) return answer.answers[index] ?? null;
+  if (Array.isArray(answer?.perQuestion)) return answer.perQuestion[index] ?? null;
+  return count === 1 ? answer : null;
+};
+
 export default {
   GATE_ANSWER_MAX_BYTES,
   GATE_CHOICES,

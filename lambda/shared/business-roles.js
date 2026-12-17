@@ -113,3 +113,16 @@ export const combineMemberRoles = ({ ssoRoles = [], localRoles = [], excludedRol
     ...new Set([...ssoRoles.filter((role) => !excluded.has(role)), ...localRoles]),
   ].toSorted();
 };
+
+export const memberRoleView = (member, ssoRoles = []) => ({
+  userId: member.userId,
+  role: member.membershipRole,
+  localRoles: member.localRoles || [],
+  excludedRoles: member.excludedRoles || [],
+  ssoRoles,
+  effectiveRoles: combineMemberRoles({
+    ssoRoles,
+    localRoles: member.localRoles || [],
+    excludedRoles: member.excludedRoles || [],
+  }),
+});

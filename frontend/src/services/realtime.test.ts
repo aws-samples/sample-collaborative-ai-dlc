@@ -6,7 +6,9 @@ const mocks = vi.hoisted(() => ({
   getRealtimeToken: vi.fn(),
   invalidateRealtimeToken: vi.fn(),
   msUntilRefresh: vi.fn(),
+  post: vi.fn(),
 }));
+vi.mock('./api', () => ({ api: { post: (...args: unknown[]) => mocks.post(...args) } }));
 
 vi.mock('./auth', () => ({
   authService: { resolveSession: (...args: unknown[]) => mocks.resolveSession(...args) },
@@ -85,6 +87,55 @@ describe('RealtimeService', () => {
       .mockResolvedValue({ token: 'scope-token', exp: 123, scopes: [] });
     mocks.invalidateRealtimeToken.mockReset();
     mocks.msUntilRefresh.mockReset().mockReturnValue(10_000);
+    mocks.post.mockReset();
+  });
+
+  it('negotiates receive-only Azure events and renews the exact intent without sending Entra tokens to Web PubSub', async () => {
+    mocks.post.mockResolvedValue({
+      url: 'wss://sample.webpubsub.azure.com/client/hubs/aidlc?access_token=fixture-only',
+      expiresInSeconds: 600,
+    });
+    const service = new RealtimeService(false, 'azure-web-pubsub');
+    const target = { projectId: 'project-1', intentId: 'intent-1' };
+    const event = vi.fn();
+    service.on('discussion.message', event);
+    const ready = service.connect('intent:intent-1', target);
+    await flushPromises();
+    const socket = MockWebSocket.instances[0];
+    socket.open();
+    await ready;
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/projects/project-1/intents/intent-1/realtime-connect',
+      {},
+    );
+    expect(socket.url).not.toContain('id-token');
+    expect(mocks.getRealtimeToken).not.toHaveBeenCalled();
+    socket.onmessage?.({
+      data: JSON.stringify({ action: 'discussion.message', discussionId: 'thread', refresh: true }),
+    });
+    expect(event).toHaveBeenCalledWith(expect.objectContaining({ discussionId: 'thread' }));
+    expect(() => service.send('joinGroup', {})).toThrow(/receive-only/);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flushPromises();
+    expect(mocks.post).toHaveBeenCalledTimes(2);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    service.disconnect();
+  });
+
+  it('refuses unknown Azure channels and non-service connection URLs without an AWS fallback', async () => {
+    const service = new RealtimeService(false, 'azure-web-pubsub');
+    await expect(service.connect('project-1', { projectId: 'project-1' })).rejects.toThrow(
+      /intent scope/,
+    );
+    expect(mocks.post).not.toHaveBeenCalled();
+    service.disconnect();
+    mocks.post.mockResolvedValue({ url: 'wss://untrusted.invalid/client', expiresInSeconds: 600 });
+    await expect(
+      service.connect('intent:intent-1', { projectId: 'project-1', intentId: 'intent-1' }),
+    ).rejects.toThrow(/Invalid managed/);
+    expect(MockWebSocket.instances).toHaveLength(0);
+    expect(mocks.getRealtimeToken).not.toHaveBeenCalled();
+    service.disconnect();
   });
 
   afterEach(() => {

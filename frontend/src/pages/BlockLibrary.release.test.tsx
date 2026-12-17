@@ -439,3 +439,46 @@ describe('BlockEditor', () => {
     expect(screen.getByTestId('picker-release-note')).toHaveTextContent('AI-DLC 2.11.3');
   });
 });
+
+it('keeps unsupported catalog writes disabled without labelling user blocks as SYSTEM', async () => {
+  const item = block('view-only-agent', 'default', { authoringSupported: false });
+  list.mockResolvedValue({ blocks: [item], authoringSupported: false });
+  get.mockResolvedValue(item);
+  renderAt('/blocks/agent');
+  expect(await screen.findByRole('status')).toHaveTextContent('Authoring is not supported');
+  expect(screen.getByRole('button', { name: 'New Agent' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Delete view-only-agent' })).toBeDisabled();
+  await userEvent.click(screen.getByText('view-only-agent', { selector: 'h3' }));
+  expect(await screen.findByRole('button', { name: 'Save' })).toBeDisabled();
+  expect(screen.getByDisplayValue('view-only-agent')).toBeDisabled();
+  expect(screen.queryByText('SYSTEM · read-only')).not.toBeInTheDocument();
+  expect(update).not.toHaveBeenCalled();
+});
+
+it('checks authoring availability for a direct new-block URL', async () => {
+  list.mockResolvedValue({ blocks: [], authoringSupported: false });
+  renderAt('/blocks/agent/new');
+  expect(await screen.findByRole('status')).toHaveTextContent('not supported');
+  expect(screen.getByRole('button', { name: 'Create Agent' })).toBeDisabled();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it('does not let an old block-type response restore authoring or replace the current catalog', async () => {
+  let finish!: (value: unknown) => void;
+  list.mockImplementation((type) =>
+    type === 'agent'
+      ? new Promise((resolve) => {
+          finish = resolve;
+        })
+      : Promise.resolve({ blocks: [block('current-rule', 'default')], authoringSupported: false }),
+  );
+  renderAt('/blocks/agent');
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  await userEvent.click(screen.getByRole('tab', { name: 'Rules' }));
+  expect(await screen.findByText('current-rule', { selector: 'h3' })).toBeInTheDocument();
+  await act(async () =>
+    finish({ blocks: [block('late-agent', 'default')], authoringSupported: true }),
+  );
+  expect(screen.getByRole('button', { name: 'New Rule' })).toBeDisabled();
+  expect(screen.queryByText('late-agent', { selector: 'h3' })).not.toBeInTheDocument();
+});

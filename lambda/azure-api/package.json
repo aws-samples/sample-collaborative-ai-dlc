@@ -1,0 +1,14 @@
+{
+  "name": "azure-api",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "build": "node ../../scripts/package-azure.mjs"
+  },
+  "dependencies": {
+    "@aidlc/platform-adapters": "file:../shared/platform",
+    "@azure/functions": "4.17.1",
+    "@cedar-policy/cedar-wasm": "4.14.0"
+  }
+}

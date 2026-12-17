@@ -105,19 +105,4 @@ const questionSetTitles = async (store, intentId, gateIds) => {
   return titles;
 };
 
-// A gate's question order is fixed when it is asked. Its answers and discussion
-// anchors both refer to that same order, including after the gate is answered.
-export const questionAnswerAt = (raw, index, count) => {
-  if (!raw) return null;
-  let answer;
-  try {
-    answer = JSON.parse(raw);
-  } catch {
-    // A plain-text answer can only be attributed to an individual question
-    // when it is the sole question in the gate.
-    return count === 1 ? raw : null;
-  }
-  if (Array.isArray(answer?.answers)) return answer.answers[index] ?? null;
-  if (Array.isArray(answer?.perQuestion)) return answer.perQuestion[index] ?? null;
-  return count === 1 ? answer : null;
-};
+export { questionAnswerAt } from './gate-answer.js';

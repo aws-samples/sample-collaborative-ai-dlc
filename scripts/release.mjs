@@ -54,6 +54,8 @@ const componentManifests = (dir = root) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (ignored.has(entry.name)) continue;
     const path = join(dir, entry.name);
+    // Retained local runs contain user worktrees, not release components.
+    if (path === join(root, 'test', 'e2e', 'artifacts')) continue;
     if (entry.isDirectory()) manifests.push(...componentManifests(path));
     if (entry.isFile() && entry.name === 'package.json' && path !== join(root, 'package.json')) {
       manifests.push(path);

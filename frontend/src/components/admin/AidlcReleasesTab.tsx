@@ -498,6 +498,12 @@ export function AidlcReleasesTab() {
           )),
     );
   const pinningEnabled = channels?.pinningEnabled;
+  const executionDisabled = channels?.executionEnabled === false;
+  const seedPublication =
+    channels?.publicationMode === undefined || channels.publicationMode === 'aws-seed';
+  const publicationRunbook = seedPublication
+    ? OPERATOR_RUNBOOK_PATH
+    : 'docs/development/azure-platform.md';
   const unpublishedProfiles = profiles.filter((profile) => !profile.published);
 
   const handleCopyPublishCommand = async (profileId: string) => {
@@ -566,7 +572,9 @@ export function AidlcReleasesTab() {
                 Approve for use
               </Button>
               <p className="text-xs text-muted-foreground">
-                Let users choose this version. Compatibility is checked automatically.
+                {executionDisabled
+                  ? 'Record catalog approval after compatibility checks. Hosted execution remains disabled.'
+                  : 'Let users choose this version. Compatibility is checked automatically.'}
               </p>
             </div>
           )}
@@ -610,6 +618,7 @@ export function AidlcReleasesTab() {
               variant="outline"
               disabled={
                 rowBusy ||
+                executionDisabled ||
                 pinningEnabled !== true ||
                 promotionGaps.length > 0 ||
                 !!cannotUse ||
@@ -658,7 +667,7 @@ export function AidlcReleasesTab() {
                 className="text-[11px] text-muted-foreground"
                 data-testid={`release-evidence-refreshing-${release.releaseId}`}
               >
-                Capability evidence is being refreshed for this record; the server verifies its
+                Capability evidence is out of date for this record; the server verifies its
                 immutable closure before promotion.
               </p>
             )}
@@ -788,9 +797,13 @@ export function AidlcReleasesTab() {
                         <>
                           {' '}
                           Publish the revision {currentImporterRevision} closure first:
-                          <code className="mt-1 block break-all rounded bg-muted px-2 py-1 font-mono text-[11px] text-foreground">
-                            {republishCommand(release.profileId, currentImporterRevision)}
-                          </code>
+                          {seedPublication ? (
+                            <code className="mt-1 block break-all rounded bg-muted px-2 py-1 font-mono text-[11px] text-foreground">
+                              {republishCommand(release.profileId, currentImporterRevision)}
+                            </code>
+                          ) : (
+                            <span> Use the verified-bundle procedure in {publicationRunbook}.</span>
+                          )}
                         </>
                       )}
                     </span>
@@ -934,21 +947,25 @@ export function AidlcReleasesTab() {
         </div>
       )}
 
-      {pinningEnabled !== true && (
+      {(executionDisabled || pinningEnabled !== true) && (
         <div
           role="status"
           className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm"
         >
-          {pinningEnabled === false
-            ? 'Version selection is disabled for this deployment. Enable AI-DLC release pinning before testing or using a version. Existing pinned intents are unchanged.'
-            : 'Version selection availability could not be confirmed. Refresh before testing or using a version.'}
+          {executionDisabled
+            ? 'Catalog administration and read-only previews are available. Hosted execution and new-intent release pinning are disabled; approvals and channel changes do not enable them.'
+            : pinningEnabled === false
+              ? 'Version selection is disabled for this deployment. Enable AI-DLC release pinning before testing or using a version. Existing pinned intents are unchanged.'
+              : 'Version selection availability could not be confirmed. Refresh before testing or using a version.'}
         </div>
       )}
       <section aria-label="Supported versions" className="space-y-4">
         <div>
           <h2 className="text-base font-semibold">Supported versions</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Stable is the default for new intents. Existing intents keep their version.
+            {executionDisabled
+              ? 'Stored catalog decisions do not start work or change existing intent versions.'
+              : 'Stable is the default for new intents. Existing intents keep their version.'}
           </p>
         </div>
         <div
@@ -1186,16 +1203,26 @@ export function AidlcReleasesTab() {
           <SettingsCard
             icon={<Milestone />}
             title="Release channels"
-            description="Named pointers new intents can follow — the stable channel is the default pin for every new intent."
+            description={
+              executionDisabled
+                ? 'Stored release pointers; new-intent auto-pinning and hosted execution are disabled.'
+                : 'Named pointers new intents can follow — the stable channel is the default pin for every new intent.'
+            }
           >
             {pinningEnabled === false && (
               <div className="mb-3 flex items-start gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-600 dark:text-amber-400">
                 <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>
-                  Per-intent release selection is currently disabled (
-                  <code className="font-mono">AIDLC_RELEASE_PINNING</code> is off). New intents
-                  ignore these channels and use the platform baseline; already-pinned intents keep
-                  their release.
+                  {executionDisabled ? (
+                    'Channel changes are stored configuration only. They do not enable hosted execution or new-intent auto-pinning.'
+                  ) : (
+                    <>
+                      Per-intent release selection is currently disabled (
+                      <code className="font-mono">AIDLC_RELEASE_PINNING</code> is off). New intents
+                      ignore these channels and use the platform baseline; already-pinned intents
+                      keep their release.
+                    </>
+                  )}
                 </span>
               </div>
             )}
@@ -1347,6 +1374,12 @@ export function AidlcReleasesTab() {
                           size="sm"
                           variant="ghost"
                           className="h-7 gap-1.5 text-xs"
+                          disabled={!seedPublication}
+                          title={
+                            seedPublication
+                              ? undefined
+                              : 'Use the PostgreSQL/Blob verified-bundle operator procedure'
+                          }
                           onClick={() => void handleCopyPublishCommand(profile.profileId)}
                           aria-label={`Copy publish command for ${profile.profileId}`}
                         >
@@ -1381,18 +1414,26 @@ export function AidlcReleasesTab() {
               <div className="mt-3 space-y-2 rounded-md border bg-muted/20 px-3 py-2.5">
                 <p className="text-xs font-medium">How a profile becomes published</p>
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  Publishing happens outside this page: the seed lambda&apos;s
-                  <span className="font-mono"> importRelease </span>
-                  mode fetches the pinned upstream commit and writes its immutable closure to S3.
-                  Preview with <span className="font-mono">dryRun</span> first, then re-run without
-                  it:
+                  {seedPublication ? (
+                    <>
+                      Publishing happens outside this page: the seed lambda&apos;s
+                      <span className="font-mono"> importRelease </span>
+                      mode fetches the pinned upstream commit and writes its immutable closure to
+                      S3. Preview with <span className="font-mono">dryRun</span> first, then re-run
+                      without it:
+                    </>
+                  ) : (
+                    'This deployment registers reviewed immutable bundles already stored in PostgreSQL/Blob. Local bundle validation and publication use npm run platform:release. Upstream fetching and hosted publication are not enabled; registration does not start an agent.'
+                  )}
                 </p>
-                <code className="block break-all rounded bg-muted px-2 py-1.5 font-mono text-[11px]">
-                  {publishCommand(unpublishedProfiles[0].profileId)}
-                </code>
+                {seedPublication && (
+                  <code className="block break-all rounded bg-muted px-2 py-1.5 font-mono text-[11px]">
+                    {publishCommand(unpublishedProfiles[0].profileId)}
+                  </code>
+                )}
                 <p className="text-[11px] leading-relaxed text-muted-foreground">
                   Full sequence and verification commands: see the operator runbook in
-                  <span className="font-mono"> {OPERATOR_RUNBOOK_PATH}</span>.
+                  <span className="font-mono"> {publicationRunbook}</span>.
                 </p>
               </div>
             )}
@@ -1459,14 +1500,23 @@ export function AidlcReleasesTab() {
                 Register fork
               </Button>
               <p className="text-[11px] text-muted-foreground">
-                The fork&apos;s closure must already be published by the seed lambda&apos;s
-                <span className="font-mono"> importRelease </span>
-                custom mode. The base dialect only says how the fork&apos;s frontmatter is parsed —
-                it grants no trust. The record is recorded T0 and import-only. Promoting it to
-                selectable or certified runs the same guard as an official release: it is refused
-                while the fork authors behavior this build cannot honour, and the record lists those
-                gaps. Once promoted, the fork is offered to every project, and its sensor scripts
-                and their commands run in the agent runtime with the runtime&apos;s own permissions.
+                {seedPublication ? (
+                  <>
+                    The fork&apos;s closure must already be published by the seed lambda&apos;s
+                    <span className="font-mono"> importRelease </span>
+                    custom mode.
+                  </>
+                ) : (
+                  'The verified fork bundle must already be published in PostgreSQL/Blob.'
+                )}{' '}
+                The base dialect only says how the fork&apos;s frontmatter is parsed — it grants no
+                trust. The record is recorded T0 and import-only. Promoting it to selectable or
+                certified runs the same guard as an official release: it is refused while the fork
+                authors behavior this build cannot honour, and the record lists those gaps. Once
+                promoted, the fork is offered to every project.{' '}
+                {executionDisabled
+                  ? "Hosted execution remains disabled. If enabled later, the fork's sensor scripts and commands use the runtime's permissions."
+                  : "Its sensor scripts and their commands run in the agent runtime with the runtime's own permissions."}{' '}
                 Promote only a fork whose sources you would run as your own sensors.
               </p>
             </div>

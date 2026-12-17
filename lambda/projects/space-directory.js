@@ -10,34 +10,13 @@ import { listOwnerContacts } from '../shared/space-membership.js';
 
 const __ = gremlin.process.statics;
 
-export const MAX_DESCRIPTION_LENGTH = 500;
+export { MAX_DESCRIPTION_LENGTH, normalizeDirectoryInput } from '../shared/project-settings.js';
 const DIRECTORY_CONCURRENCY = 10;
 
 export const readDirectorySettings = (v) => ({
   description: getVal(v, 'description') || '',
   discoverable: getVal(v, 'discoverable') === 'true',
 });
-
-// Validates the directory fields of a settings update. Absent fields stay absent.
-export const normalizeDirectoryInput = (data) => {
-  const value = {};
-  if (data.discoverable !== undefined) {
-    if (typeof data.discoverable !== 'boolean')
-      return { valid: false, error: 'discoverable must be a boolean' };
-    value.discoverable = data.discoverable;
-  }
-  if (data.description !== undefined) {
-    if (typeof data.description !== 'string')
-      return { valid: false, error: 'description must be a string' };
-    value.description = data.description.trim();
-    if (value.description.length > MAX_DESCRIPTION_LENGTH)
-      return {
-        valid: false,
-        error: `description must be at most ${MAX_DESCRIPTION_LENGTH} characters`,
-      };
-  }
-  return { valid: true, value };
-};
 
 const field = (row, key) => (row instanceof Map ? row.get(key) : row[key]);
 const rowId = (row) => field(row, 'id');

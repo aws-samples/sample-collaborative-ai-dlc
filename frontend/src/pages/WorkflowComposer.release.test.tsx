@@ -763,3 +763,26 @@ it('clears a selected-version check failure once a later check succeeds', async 
   expect(await screen.findByTestId('composer-library-release')).toBeInTheDocument();
   expect(screen.queryByText(/could not be checked for this scope/)).toBeNull();
 });
+
+it('disables authoring a user-owned workflow when the platform exposes only catalog reads', async () => {
+  stableCatalog.mockResolvedValue(null);
+  get.mockResolvedValue({
+    id: 'my-flow',
+    workflowId: 'my-flow',
+    name: 'View-only flow',
+    objective: '',
+    owner: 'default',
+    readOnly: false,
+    authoringSupported: false,
+    version: 1,
+    phases: [],
+    placements: [],
+    scopeRefs: [],
+    ruleRefs: [],
+  });
+  renderComposer();
+  expect(await screen.findByRole('status')).toHaveTextContent('Catalog authoring is not supported');
+  expect(screen.getByRole('button', { name: 'Save workflow' })).toBeDisabled();
+  expect(screen.queryByText('SYSTEM · read-only')).not.toBeInTheDocument();
+  expect(update).not.toHaveBeenCalled();
+});

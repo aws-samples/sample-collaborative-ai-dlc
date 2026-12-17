@@ -143,6 +143,8 @@ export default function BlockEditor() {
   const [body, setBody] = useState('');
   const [script, setScript] = useState('');
   const [readOnly, setReadOnly] = useState(false);
+  const [authoringSupported, setAuthoringSupported] = useState<boolean | null>(null);
+  const editingDisabled = readOnly || authoringSupported === false;
   const [referenceOptions, setReferenceOptions] = useState<StageReferenceOptions>({});
   const [pickerReleaseError, setPickerReleaseError] = useState<string | null>(null);
   const [pickerReleaseLoading, setPickerReleaseLoading] = useState(false);
@@ -161,6 +163,7 @@ export default function BlockEditor() {
     const generation = ++loadGeneration.current;
     setError(null);
     setReadOnly(Boolean(releaseId));
+    setAuthoringSupported(null);
     // A new stage has no role mapping until roles are chosen: empty role lists
     // would be a configured mapping that makes Space Owners decide.
     setForm(isNew && blockType === 'stage' ? { permissions: null } : {});
@@ -168,6 +171,18 @@ export default function BlockEditor() {
     setScript('');
     if (isNew || !id) {
       setLoading(false);
+      try {
+        const catalog = await blocksService.list(blockType);
+        if (generation === loadGeneration.current)
+          setAuthoringSupported(catalog.authoringSupported !== false);
+      } catch (error) {
+        if (generation === loadGeneration.current)
+          setError(
+            error instanceof Error
+              ? error.message
+              : 'Could not check catalog authoring availability',
+          );
+      }
       return;
     }
     setLoading(true);
@@ -175,6 +190,7 @@ export default function BlockEditor() {
       const detail = await loadBlockContent(blockType, id, releaseId);
       if (generation !== loadGeneration.current) return;
       setReadOnly(Boolean(releaseId) || detail.block.readOnly);
+      setAuthoringSupported(detail.block.authoringSupported !== false);
       setForm(detail.block);
       setBody(detail.body);
       setScript(detail.script);
@@ -241,6 +257,7 @@ export default function BlockEditor() {
       tenantId,
       version,
       readOnly: _ro,
+      authoringSupported: _authoring,
       hasBody,
       bodyBytes,
       hasScript,
@@ -255,6 +272,7 @@ export default function BlockEditor() {
     void tenantId;
     void version;
     void _ro;
+    void _authoring;
     void hasBody;
     void bodyBytes;
     void hasScript;
@@ -271,6 +289,8 @@ export default function BlockEditor() {
     e.preventDefault();
     setError(null);
     setSuccess(null);
+    if (editingDisabled || authoringSupported !== true)
+      return setError('Catalog authoring is not available for this block.');
 
     const name = str('name').trim();
     if (!name) return setError('Name is required.');
@@ -320,6 +340,11 @@ export default function BlockEditor() {
           readOnly={readOnly}
           onBack={() => navigate(backTo)}
         />
+        {authoringSupported === false && (
+          <p role="status" className="text-sm text-muted-foreground">
+            This block can be viewed, but catalog authoring is not supported on this platform.
+          </p>
+        )}
 
         {/* Messages */}
         {error && (
@@ -377,7 +402,7 @@ export default function BlockEditor() {
                       value={str('id')}
                       onChange={(e) => setField('id', e.target.value)}
                       placeholder="kebab-case-id"
-                      disabled={readOnly}
+                      disabled={editingDisabled}
                     />
                     <p className="text-xs text-muted-foreground">
                       Permanent identifier; lowercase letters, digits, hyphens.
@@ -390,7 +415,7 @@ export default function BlockEditor() {
                     value={str('name')}
                     onChange={(e) => setField('name', e.target.value)}
                     placeholder={`${labels.singular} name`}
-                    disabled={readOnly}
+                    disabled={editingDisabled}
                   />
                 </div>
                 <div className="grid gap-2">
@@ -399,7 +424,7 @@ export default function BlockEditor() {
                     value={str('description')}
                     onChange={(e) => setField('description', e.target.value)}
                     placeholder="One-line summary"
-                    disabled={readOnly}
+                    disabled={editingDisabled}
                   />
                 </div>
               </CardContent>
@@ -413,7 +438,7 @@ export default function BlockEditor() {
                   <CardTitle className="text-sm">Responsibilities</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {readOnly ? (
+                  {editingDisabled ? (
                     <StageResponsibilitiesFields
                       value={(form.permissions as StagePermissions | null | undefined) ?? null}
                       roles={businessRoles}
@@ -439,7 +464,7 @@ export default function BlockEditor() {
                   <CardTitle className="text-sm">Configuration</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
-                  {pickerRelease && !readOnly && (
+                  {pickerRelease && !editingDisabled && (
                     <StagePickerNotice
                       pickerRelease={pickerRelease}
                       libraryReleaseId={libraryReleaseId}
@@ -448,7 +473,9 @@ export default function BlockEditor() {
                   <StageEditor
                     value={form as StageForm}
                     onChange={(next) => setForm(next as Record<string, unknown>)}
-                    disabled={readOnly || pickerReleaseLoading || Boolean(pickerReleaseError)}
+                    disabled={
+                      editingDisabled || pickerReleaseLoading || Boolean(pickerReleaseError)
+                    }
                     referenceOptions={referenceOptions}
                   />
                 </CardContent>
@@ -486,14 +513,14 @@ export default function BlockEditor() {
                               value={raw}
                               onChange={(e) => onChange(e.target.value)}
                               placeholder={field.placeholder}
-                              disabled={readOnly}
+                              disabled={editingDisabled}
                             />
                           ) : (
                             <Input
                               value={raw}
                               onChange={(e) => onChange(e.target.value)}
                               placeholder={field.placeholder}
-                              disabled={readOnly}
+                              disabled={editingDisabled}
                             />
                           )}
                           {field.help && (
@@ -526,7 +553,7 @@ export default function BlockEditor() {
                     onChange={(e) => setBody(e.target.value)}
                     placeholder="Markdown..."
                     className="min-h-[320px] font-mono text-xs"
-                    disabled={readOnly}
+                    disabled={editingDisabled}
                   />
                   {!isStage && typeForm?.bodyHelp && (
                     <p className="text-xs text-muted-foreground">{typeForm.bodyHelp}</p>
@@ -548,7 +575,7 @@ export default function BlockEditor() {
                     onChange={(e) => setScript(e.target.value)}
                     placeholder="TypeScript..."
                     className="min-h-[320px] font-mono text-xs"
-                    disabled={readOnly}
+                    disabled={editingDisabled}
                   />
                   {typeForm.scriptHelp && (
                     <p className="text-xs text-muted-foreground">{typeForm.scriptHelp}</p>
@@ -568,7 +595,10 @@ export default function BlockEditor() {
             <Button
               type="submit"
               disabled={
-                saving || (isStage && (pickerReleaseLoading || Boolean(pickerReleaseError)))
+                editingDisabled ||
+                authoringSupported !== true ||
+                saving ||
+                (isStage && (pickerReleaseLoading || Boolean(pickerReleaseError)))
               }
             >
               {saving ? 'Saving…' : isNew ? `Create ${labels.singular}` : 'Save'}

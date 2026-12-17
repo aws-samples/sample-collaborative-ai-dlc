@@ -72,6 +72,36 @@ beforeEach(() => {
 });
 
 describe('UserManagementCard role ownership', () => {
+  it('confirms application-only retirement without claiming to delete or recreate the Entra identity', async () => {
+    list.mockResolvedValue([
+      {
+        userId: 'app-user',
+        username: 'app-user',
+        email: 'member@example.invalid',
+        displayName: 'App Member',
+        enabled: false,
+        status: 'REMOVAL_PENDING',
+        platformAdmin: false,
+        identitySource: 'sso',
+        identityProvider: 'Microsoft Entra ID',
+        mappedRoles: [],
+        roleManagedExternally: true,
+        accessGranted: false,
+        deletionMode: 'application-access',
+        retirementPending: true,
+      },
+    ]);
+    render(<UserManagementCard />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove access for App Member' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Their Entra identity is not deleted');
+    expect(dialog).toHaveTextContent('subsequent sign-in here stays blocked');
+    expect(dialog).not.toHaveTextContent('return as a new account');
+    expect(screen.getByText(/Access removal is pending/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove access' }));
+    await waitFor(() => expect(deleteUser).toHaveBeenCalledWith('app-user', 'app-user'));
+  });
+
   it('marks federated roles read-only while retaining local Cognito controls', async () => {
     render(<UserManagementCard />);
 

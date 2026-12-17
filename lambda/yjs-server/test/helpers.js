@@ -86,11 +86,11 @@ export class MemoryStore {
 export const connectClient = async (
   service,
   name = DOCUMENT,
-  { doc = new Y.Doc(), user = 'alice', token } = {},
+  { doc = new Y.Doc(), user = 'alice', token, jwt = user } = {},
 ) => {
   const credential =
     token ?? signRealtimeToken({ sub: user, scopes: [requiredScopeForYjsDoc(name)] }, SECRET).token;
-  const url = `ws://127.0.0.1:${service.server.address().port}/yjs/${name}?token=${user}&docToken=${credential}`;
+  const url = `ws://127.0.0.1:${service.server.address().port}/yjs/${name}?token=${encodeURIComponent(jwt)}&docToken=${credential}`;
   const ws = new WebSocket(url);
   const awareness = new awarenessProtocol.Awareness(doc);
   awareness.setLocalStateField('user', { name: user });
@@ -178,6 +178,33 @@ export const connectClient = async (
     doc,
     awareness,
     frames,
+    sync() {
+      return new Promise((resolve, reject) => {
+        const finish = (error) => {
+          clearTimeout(timer);
+          ws.off('message', receive);
+          ws.off('close', closed);
+          if (error) reject(error);
+          else resolve();
+        };
+        const receive = (data) => {
+          const decoder = decoding.createDecoder(new Uint8Array(data));
+          if (
+            decoding.readVarUint(decoder) === 0 &&
+            decoding.readVarUint(decoder) === syncProtocol.messageYjsSyncStep2
+          )
+            finish();
+        };
+        const closed = () => finish(new Error('Disconnected while synchronizing'));
+        const timer = setTimeout(() => finish(new Error('Sync response timed out')), 5000);
+        ws.on('message', receive);
+        ws.once('close', closed);
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, 0);
+        syncProtocol.writeSyncStep1(encoder, doc);
+        send(encoding.toUint8Array(encoder));
+      });
+    },
     flush() {
       if (!persistence) throw new Error('Persistence not supported');
       const id = ++request;

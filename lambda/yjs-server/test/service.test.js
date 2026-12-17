@@ -28,7 +28,13 @@ const start = async ({
     ? new ClusterCoordinator({ store, id, clock, logger, heartbeatMs: 1_000_000 })
     : null;
   const service = createCollaborationServer({
-    config: { ...readConfig({}), port: 0, shutdownMs: 1000, clusterEnabled: !!store, ...config },
+    config: {
+      ...readConfig({ YJS_BIND_HOST: '127.0.0.1' }),
+      port: 0,
+      shutdownMs: 1000,
+      clusterEnabled: !!store,
+      ...config,
+    },
     cluster,
     authorize,
     authorizeMessage,

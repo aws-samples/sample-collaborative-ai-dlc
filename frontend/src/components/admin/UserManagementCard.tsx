@@ -179,7 +179,7 @@ export function UserManagementCard() {
           </span>
         )
       }
-      description="Manage user accounts, Cognito roles, and roles supplied by enterprise identity providers."
+      description="Manage application accounts and provider-managed roles."
     >
       <div className="space-y-3">
         {loading ? (
@@ -192,6 +192,12 @@ export function UserManagementCard() {
           <p className="text-xs text-destructive">{loadError}</p>
         ) : (
           <>
+            {users.some((u) => u.deletionMode === 'application-access') && (
+              <p className="text-xs text-muted-foreground">
+                This directory lists people who have signed into this application, not every Entra
+                account. Platform role flags reflect their last verified sign-in.
+              </p>
+            )}
             <Input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
@@ -241,6 +247,9 @@ export function UserManagementCard() {
                             </span>
                           </p>
                         )}
+                        {u.retirementPending && (
+                          <p>Access removal is pending. Retry to finish cleanup.</p>
+                        )}
                       </div>
                     </div>
                     {u.platformAdmin && (
@@ -280,8 +289,14 @@ export function UserManagementCard() {
                       size="icon"
                       className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
                       disabled={isSelf(u) || togglingUsername !== null || deleting}
-                      title={isSelf(u) ? 'You cannot delete your own account' : 'Delete user'}
-                      aria-label={`Delete ${u.displayName || u.email || u.username}`}
+                      title={
+                        isSelf(u)
+                          ? 'You cannot delete your own account'
+                          : u.deletionMode === 'application-access'
+                            ? 'Remove application access'
+                            : 'Delete user'
+                      }
+                      aria-label={`${u.deletionMode === 'application-access' ? 'Remove access for' : 'Delete'} ${u.displayName || u.email || u.username}`}
                       onClick={() => {
                         setDeleteError(null);
                         setBlockingSpaces([]);
@@ -305,15 +320,32 @@ export function UserManagementCard() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete user?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {deleteTarget?.deletionMode === 'application-access'
+                ? 'Remove application access?'
+                : 'Delete user?'}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              Delete {deleteTarget?.displayName || deleteTarget?.email || deleteTarget?.username}{' '}
-              from the platform and remove their access to every space. This cannot be undone.
-              {deleteTarget?.roleManagedExternally && (
+              {deleteTarget?.deletionMode === 'application-access' ? (
                 <>
-                  {' '}
-                  Their enterprise identity is unchanged. If their identity provider still allows
-                  sign-in, they can return as a new account without any space memberships.
+                  Block {deleteTarget.displayName || deleteTarget.email || deleteTarget.username}{' '}
+                  from this application and remove access to every space. Their Entra identity is
+                  not deleted, but subsequent sign-in here stays blocked. Authored artifacts and
+                  audit history are retained.
+                </>
+              ) : (
+                <>
+                  Delete{' '}
+                  {deleteTarget?.displayName || deleteTarget?.email || deleteTarget?.username} from
+                  the platform and remove their access to every space. This cannot be undone.
+                  {deleteTarget?.roleManagedExternally && (
+                    <>
+                      {' '}
+                      Their enterprise identity is unchanged. If their identity provider still
+                      allows sign-in, they can return as a new account without any space
+                      memberships.
+                    </>
+                  )}
                 </>
               )}
             </AlertDialogDescription>
@@ -336,7 +368,13 @@ export function UserManagementCard() {
           <AlertDialogFooter>
             <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
             <Button variant="destructive" disabled={deleting} onClick={deleteUser}>
-              {deleting ? 'Deleting…' : 'Delete user'}
+              {deleteTarget?.deletionMode === 'application-access'
+                ? deleting
+                  ? 'Removing…'
+                  : 'Remove access'
+                : deleting
+                  ? 'Deleting…'
+                  : 'Delete user'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

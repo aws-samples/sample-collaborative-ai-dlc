@@ -1,6 +1,6 @@
 import { spacePermissions } from '../shared/space-permissions.js';
 import gremlin from 'gremlin';
-import { BUSINESS_ROLES, combineMemberRoles } from '../shared/business-roles.js';
+import { BUSINESS_ROLES, memberRoleView } from '../shared/business-roles.js';
 import { createSsoRoleResolver } from '../shared/member-role-resolver.js';
 import { getStageResponsibilities } from './stage-responsibilities.js';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
@@ -23,19 +23,6 @@ import { Logger } from '@aws-lambda-powertools/logger';
 const DriverRemoteConnection = gremlin.driver.DriverRemoteConnection;
 const traversal = gremlin.process.AnonymousTraversalSource.traversal;
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-
-const memberRoleView = (member, ssoRoles = []) => ({
-  userId: member.userId,
-  role: member.membershipRole,
-  localRoles: member.localRoles || [],
-  excludedRoles: member.excludedRoles || [],
-  ssoRoles,
-  effectiveRoles: combineMemberRoles({
-    ssoRoles,
-    localRoles: member.localRoles || [],
-    excludedRoles: member.excludedRoles || [],
-  }),
-});
 
 const logger = new Logger({ persistentKeys: { component: 'users' } });
 

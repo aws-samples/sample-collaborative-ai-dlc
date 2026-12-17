@@ -75,6 +75,17 @@ beforeEach(() => {
   mocks.configured.mockReset();
 });
 describe('AI-DLC wizard configuration', () => {
+  it('disables unimplemented execution setup without trying a platform-default fallback', async () => {
+    renderConfiguration({
+      intent: { id: 'i1', configurationPending: true, executionEnabled: false },
+    });
+    const button = screen.getByRole('button', { name: 'Use this configuration' });
+    expect(button).toBeDisabled();
+    await userEvent.click(button);
+    expect(mocks.channels).not.toHaveBeenCalled();
+    expect(mocks.beforeSave).not.toHaveBeenCalled();
+    expect(mocks.configure).not.toHaveBeenCalled();
+  });
   it('edits the pinned version instead of silently following a changed stable channel', async () => {
     mocks.nativeExecution = true;
     renderConfiguration({

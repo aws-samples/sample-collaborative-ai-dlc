@@ -5,6 +5,15 @@ const RESHAPE_STATUSES: ReadonlySet<Intent['status']> = new Set(['WAITING', 'FAI
 
 /** Why a Viewer's intent action is disabled: they read the run but change nothing (#777). */
 export const VIEW_ONLY_REASON = 'You have view-only access to this space.';
+export const HISTORY_READ_ONLY_REASON = 'This intent is read-only history in this deployment.';
+
+export function intentExecutionDisabledReason(
+  intent?: Pick<Intent, 'executionEnabled' | 'readOnly'> | null,
+): string | undefined {
+  if (intent?.readOnly) return HISTORY_READ_ONLY_REASON;
+  if (intent?.executionEnabled === false) return 'Agent execution is not enabled on this platform.';
+  return undefined;
+}
 
 /**
  * Why "Reshape remaining stages" is unavailable, undefined when it is offered.
@@ -13,8 +22,13 @@ export const VIEW_ONLY_REASON = 'You have view-only access to this space.';
  * to pick.
  */
 export function reshapeDisabledReason(
-  intent: Pick<Intent, 'status' | 'constructionAutonomyMode' | 'workflowId'>,
+  intent: Pick<
+    Intent,
+    'status' | 'constructionAutonomyMode' | 'workflowId' | 'executionEnabled' | 'readOnly'
+  >,
 ): string | undefined {
+  const disabled = intentExecutionDisabledReason(intent);
+  if (disabled) return disabled;
   // A native intent has no workflow, so there are no stages to pick from.
   if (!intent.workflowId) return 'Not available for an intent without a workflow';
   if (intent.constructionAutonomyMode === 'autonomous') {

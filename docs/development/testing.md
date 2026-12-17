@@ -832,6 +832,205 @@ rm -rf '<log-directory>'
 
 The temporary credential file is deleted even when `KEEP_E2E=1`.
 
+### Local Copilot agent proof
+
+This opt-in proof uses the host's GitHub Copilot CLI with the existing governed
+`runStage` runner and scoped MCP tools. It is **not the web application** and
+does not enable Copilot in production, the native-methodology engine, or the
+AgentCore image. It uses real Copilot inference and consumes your Copilot
+allowance; it does not provision AWS resources or call Bedrock.
+
+Requirements: Node.js 22.22+ or 24, backend dependencies (`npm ci`), a running
+local Docker engine, and a Copilot account. The proof uses the repository's
+exactly pinned `@github/copilot` development dependency (1.0.99-2), disables
+auto-update, and verifies its version before inference. It neither changes nor
+falls back to your global CLI. Run these commands from the repository root:
+
+```bash
+# One-time, supported CLI device login; no application credentials are copied.
+node scripts/copilot-agent-e2e.mjs --login
+
+# Two short inference legs against a throwaway sample workspace.
+node scripts/copilot-agent-e2e.mjs
+```
+
+Sign-in and conversation state are isolated under the gitignored
+`test/e2e/artifacts/copilot-home/`. The launcher does not inherit GitHub tokens,
+AWS credentials/profiles, custom model providers, user plugins, or the normal
+Copilot configuration. The CLI manages its own login, including its credential
+store; never copy tokens into source files or the Bedrock settings.
+
+The proof starts task-owned DynamoDB Local and Gremlin containers on random
+**127.0.0.1-only** ports. The first worker asks the agent to read and create a
+sample file, call `ask_question`, and park. A separate worker records `Proceed`
+in the real process store, then a fresh worker and CLI process resume the saved
+conversation and create an artifact and `send_output`. Verification requires
+the same session ID, a successful stage, a graph-linked artifact, output rows,
+the file edit, timestamps, and measured usage. Each inference leg has a
+three-minute timeout, and the CLI session has a 30-AI-credit **soft** limit (the
+CLI's minimum, not a price or a guarantee of zero overage). Shell and URL tools
+are denied; only the required scoped MCP tools are approved.
+
+Per-run evidence and logs are written under `test/e2e/artifacts/copilot-*/`.
+Containers are removed on completion, failure, or Ctrl+C; no persistent local
+server is needed. The isolated CLI home is retained for subsequent runs and
+must remain private. A forced process/host termination can bypass cleanup;
+inspect only containers labelled `aidlc.local-copilot` and remove the specific
+containers belonging to the interrupted run, not other Docker resources.
+
+Run the focused, credential-free regression tests with loopback-only stores:
+
+```bash
+npx vitest run --config vitest.copilot-proof.config.js --project=agentcore \
+  test/local-copilot.test.js test/local-e2e.test.js test/drivers.test.js \
+  test/run-stage.test.js
+```
+
+The local adapter is injected by the test harness; the production CLI and
+credential registries are unchanged. This proof does not validate production
+credential leasing, durable Lambda scheduling, multi-user isolation, full-dashboard
+integration, repository delivery, or Copilot's native-engine support.
+
+#### Persistent local task control panel
+
+Install the frontend dependencies (`npm --prefix frontend ci`), complete the
+isolated Copilot CLI login above, keep Docker Desktop running, and start:
+
+```bash
+node scripts/copilot-local-ui.mjs
+```
+
+Open the **private file URL** printed at startup. To print that launcher again:
+
+```bash
+node scripts/copilot-local-ui.mjs --open
+```
+
+The launcher authenticates this browser's origin and redirects to
+**<http://127.0.0.1:5197/copilot-local.html>**. It contains a local access key;
+do not share the launcher or the `copilot-ui/` configuration directory.
+The key is kept in a private file and origin-scoped browser storage, never
+printed or sent to the agent. It is not a Copilot/GitHub credential. API reads
+and writes require it; writes additionally require the exact local origin and
+per-server request token. The server refuses an occupied port instead of
+replacing another process. Both the API and databases bind only to loopback.
+
+Enter an absolute path to a local Git repository, a title, and a goal
+in the shared intent fields. **Require a clean checkout** is the default.
+If the repository contains local edits, explicitly select **Source snapshot ->
+Use committed HEAD only** to exclude staged, unstaged, and untracked work.
+Those edits and the index stay untouched: the runner never stashes, commits,
+resets, or copies them. The choice resets when you select another repository,
+and both the source policy and captured commit are retained with the run.
+
+**Plan task** creates a detached worktree at the
+source's captured HEAD. The source checkout remains unchanged. Copilot first
+has read-only access through scoped filesystem MCP tools and saves a plan with
+an exact file list. Select **Approve plan**, then **Submit answer**, to enable
+writes only to those paths and cold-resume the saved conversation.
+
+The first local version deliberately limits repositories to 1-1000 tracked
+files and plans to 1-10 ordinary relative source-file paths. Square brackets
+in dynamic-route names such as `src/pages/[...id].astro` are treated literally,
+not as patterns. Unsupported paths are identified before planning starts. Symlinks,
+submodules, checkout filters, conditional Git configuration, partial clones,
+secret-file paths, and binary/oversized files
+are refused. Copilot runs in a separate engine-control directory; it does not
+load the target repository's hooks or receive a host shell. File writes
+require the hash from the preceding read, preventing stale overwrites.
+
+After implementation, review the actual Git diff, agent artifacts, and
+engine-produced test results. **Keep worktree** records your review of that
+exact diff; it does not merge, commit, or push. Worktrees are retained even if
+you stop or tests fail. If you edit a worktree manually after its review was
+generated, the stale review cannot be accepted; inspect the retained files
+manually or start a new task.
+
+Automatic checks currently support Node's built-in test runner only:
+`node --test --test-reporter=tap`. The Node image ID is captured per task.
+Checks run in a read-only, no-network container without application
+credentials, with CPU/memory limits and a one-minute timeout. No dependency
+installation or arbitrary test command is supported. Other stacks can select
+**Review only**; this is reported as `not_run`, never as a pass. Empty test
+suites, failed checks, and timeouts are reported explicitly.
+
+**Start sample** still runs the fixed diagnostic workflow. No inference starts
+on server startup, page open, history selection, or restoration. Planning and
+implementation consume your Copilot allowance, with three minutes per agent
+leg and a 30-AI-credit soft session cap. **Stop run** cancels the active or
+parked run. Only one run may be active; duplicate or stale answers are refused.
+
+The panel reuses the dashboard's presentation rather than maintaining a second
+implementation. `IntentDescriptionFields` is shared with the cloud
+`NewIntentPage`. `StructuredAnswerForm` is shared by the cloud `QuestionEditor`
+(used by `GateCard`) and the local gate adapter; option rendering, completeness
+checks, submission state, and error feedback live there once. `ArtifactCard`
+is shared by the cloud `ArtifactViewer` and the local panel, including Markdown
+and HTML handling, body loading/error states, and expansion. Agent transcripts
+already use the shared `AgentOutputTranscript`.
+
+Cloud containers retain permission checks, Yjs synchronization, draft saving,
+attachments, editing, history, and discussions. The local adapter supplies
+only its supported data and answer action; it does not fake those contexts or
+enable cloud-only controls. Local gates offer only their supported approval
+option, not arbitrary steering. Full methodology composition, integrations,
+multi-repository delivery, and production Copilot support are not enabled.
+
+Run history, goals, artifacts, outputs, and worktrees persist. DynamoDB Local
+and Gremlin use worktree-scoped named Docker volumes; graph checkpoints are
+written at parked/completed boundaries. Private `run.json`, `task.json`,
+`ui-state.json`, and logs live under `test/e2e/artifacts/copilot-*/`.
+Earlier preview runs, when present, are imported as read-only
+snapshots rather than fabricated live executions.
+
+Ctrl+C closes the server and removes only its containers, **not its volumes or
+worktrees**. Parked plan approvals and final reviews restore after a normal
+restart, without inference. Work interrupted during an active leg is retained
+and marked interrupted, not silently retried. Stop that run before starting
+another. This is checkpointed local persistence, not durable Lambda replay or
+crash-proof production storage. Do not prune the volumes if you need the data.
+If Docker Desktop stops, start it and restart the UI to reconnect the stores.
+CLI sign-in remains private under `copilot-home/`.
+
+This is a single-user local development workflow, **not the full product
+dashboard** or a multi-user deployment. No Cognito replacement, real AWS
+resource, repository token, or automatic remote publishing is introduced.
+
+Focused control-panel checks, without inference:
+
+```bash
+node --test scripts/test/copilot-local-ui.test.mjs scripts/test/local-copilot-workspace.test.mjs
+npm --prefix frontend test -- src/dev/LocalCopilotPanel.test.tsx \
+  src/pages/NewIntentPage.test.tsx \
+  src/components/QuestionEditor.test.tsx src/components/StructuredAnswerForm.test.tsx \
+  src/components/intent/GateCard src/components/intent/ArtifactViewer.test.tsx
+npm --prefix frontend run build
+```
+
+#### Collaboration UI preview
+
+With the local UI server running, open
+<http://127.0.0.1:5197/collaboration-preview.html>. The development-only page
+reuses the product's `CollaborativeTextarea`, `PresenceAvatars`,
+`DiscussionThread`, `DiscussionInput`, `ArtifactCard`, and structured answer
+form. It is separate from the real task control panel.
+
+Use **Edit Together** to type in either of two locally linked Yjs editors.
+Use **Team Discussion** to post as either demo participant, then **Human
+Decision** to record an example review decision. Text and awareness updates
+really synchronize between two independent in-memory documents; the people,
+AI response, and implementation plan are explicitly illustrative.
+
+The preview makes no application API calls, starts no AI, and cannot approve
+or modify a real task. All preview state is discarded on refresh. It does
+not demonstrate authenticated multi-user access, cross-device transport,
+durable history, or live agent events; those still require the services
+described in [Real-time collaboration](../using-the-platform/real-time-collaboration.md).
+
+```bash
+npm --prefix frontend test -- src/dev/CollaborationPreview.test.tsx
+```
+
 ### Deployed-stack diagnostics
 
 [`scripts/phaseb.sh`](https://github.com/aws-samples/sample-collaborative-ai-dlc/blob/main/scripts/phaseb.sh)

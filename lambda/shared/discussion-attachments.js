@@ -1,20 +1,24 @@
 import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { executionMetaKey, executionPk } from './v2-process-keys.js';
-
-export const MAX_DISCUSSION_ATTACHMENTS = 20;
-export const MAX_DISCUSSION_ATTACHMENT_BYTES = 10 * 1024 * 1024;
-export const DISCUSSION_UPLOAD_SECONDS = 300;
-export const DISCUSSION_ABANDONED_MS = 24 * 60 * 60 * 1000;
-export const DISCUSSION_ATTACHMENT_CLEANUP = 'DISCUSSION_ATTACHMENTS';
-const uuid = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
-const draftAttachmentId = new RegExp(`^(${uuid})\\.(${uuid})$`, 'i');
-const attachmentIdPattern = new RegExp(`^(?:${uuid}\\.)?${uuid}$`, 'i');
-export const isDiscussionAttachmentId = (id) =>
-  typeof id === 'string' && attachmentIdPattern.test(id);
-// New file IDs carry the draft ID so commit, remove and message retries can
-// find the same upload. Plain UUIDs still identify files from older clients.
-export const discussionAttachmentDraftId = (id) =>
-  typeof id === 'string' ? draftAttachmentId.exec(id)?.[1] : undefined;
+export { canonicalAttachmentReferences } from './discussion-contract.js';
+import {
+  DISCUSSION_ABANDONED_MS,
+  DISCUSSION_ATTACHMENT_CLEANUP,
+  discussionAttachmentDraftId,
+  DiscussionAttachmentError,
+  checkDiscussionQuota as checkQuota,
+} from './discussion-attachment-contract.js';
+export {
+  MAX_DISCUSSION_ATTACHMENTS,
+  MAX_DISCUSSION_ATTACHMENT_BYTES,
+  DISCUSSION_UPLOAD_SECONDS,
+  DISCUSSION_ABANDONED_MS,
+  DISCUSSION_ATTACHMENT_CLEANUP,
+  isDiscussionAttachmentId,
+  discussionAttachmentDraftId,
+  DiscussionAttachmentError,
+  fileReference,
+} from './discussion-attachment-contract.js';
 export const attachmentRecordKey = (intentId, discussionId, draftId) => ({
   pk: executionPk(intentId),
   sk: draftId
@@ -28,23 +32,8 @@ const messageKey = (intentId, discussionId, messageId) => ({
 export const discussionAttachmentKey = (area, intentId, discussionId, attachmentId, extension) =>
   `discussion-attachments/${area}/${intentId}/${discussionId}/${attachmentId}${extension}`;
 
-export class DiscussionAttachmentError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.name = 'DiscussionAttachmentError';
-    this.status = status;
-  }
-}
 const fail = (status, message) => {
   throw new DiscussionAttachmentError(status, message);
-};
-const checkQuota = (files, label = 'A discussion') => {
-  if (
-    files.length > MAX_DISCUSSION_ATTACHMENTS ||
-    files.reduce((sum, file) => sum + file.size, 0) > MAX_DISCUSSION_ATTACHMENT_BYTES
-  ) {
-    fail(400, `${label} can hold at most 20 files and 10 MiB combined`);
-  }
 };
 const conditionalFailure = (error) =>
   error.name === 'ConditionalCheckFailedException' || error.name === 'TransactionCanceledException';
@@ -55,34 +44,6 @@ const dueIndex = (row, due) =>
         GSI3SK: `${new Date(due).toISOString()}#${row.pk}#${row.sk}`,
       }
     : {};
-export const fileReference = (file) => ({
-  kind: 'file',
-  attachmentId: file.attachmentId,
-  versionId: file.s3VersionId,
-  filename: file.filename,
-  mimeType: file.mimeType,
-  size: file.size,
-  uploadedAt: file.uploadedAt,
-  uploadedBy: file.uploadedBy,
-});
-export const canonicalAttachmentReferences = (attachments = []) =>
-  attachments
-    .map((attachment) =>
-      attachment.kind === 'artifact'
-        ? {
-            kind: 'artifact',
-            artifactId: attachment.artifactId,
-            versionId: attachment.versionId,
-            ...(attachment.logicalKey !== undefined ? { logicalKey: attachment.logicalKey } : {}),
-          }
-        : {
-            kind: 'file',
-            attachmentId: attachment.attachmentId,
-            versionId: attachment.versionId,
-          },
-    )
-    .toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-
 // Files belong to a discussion. Separate message claims make reference counting
 // atomic and keep a failed Neptune append recoverable without an unbounded list
 // of message ids on each file.

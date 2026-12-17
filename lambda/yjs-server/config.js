@@ -7,6 +7,7 @@ const integer = (env, name, fallback, min = 1) => {
 export const readConfig = (env = process.env) => {
   const config = {
     port: integer(env, 'PORT', 1234, 0),
+    host: env.YJS_BIND_HOST,
     maxConnections: integer(env, 'YJS_MAX_CONNECTIONS', 2000),
     maxDocuments: integer(env, 'YJS_MAX_DOCUMENTS', 256),
     maxPayloadBytes: integer(env, 'YJS_MAX_PAYLOAD_BYTES', 10 * 1024 * 1024),

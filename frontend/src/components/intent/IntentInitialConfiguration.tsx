@@ -10,6 +10,7 @@ import {
 import { intentsService, type Intent } from '@/services/intents';
 import type { Project } from '@/services/projects';
 import { ApiError } from '@/services/api';
+import { intentExecutionDisabledReason } from '@/lib/intentActions';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import {
@@ -23,7 +24,7 @@ import {
 export function IntentInitialConfiguration({
   project,
   intent,
-  disabled,
+  disabled: suppliedDisabled,
   requestedReleaseId,
   testReleaseMode,
   fromIntentId,
@@ -41,6 +42,8 @@ export function IntentInitialConfiguration({
   onConfigured: (intent: Intent, result?: { releaseSelectionFallback: boolean }) => void;
   onCancel?: () => void;
 }) {
+  const executionReason = intentExecutionDisabledReason(intent);
+  const disabled = suppliedDisabled || Boolean(executionReason);
   const editing = !intent.configurationPending;
   const currentReleaseId = intent.methodologyRelease?.releaseId ?? null;
   const { role, nativeExecution } = useSpacePermissions();
@@ -59,6 +62,11 @@ export function IntentInitialConfiguration({
   const [saving, setSaving] = useState(false);
   const [autonomous, setAutonomous] = useState(intent.constructionGateAutonomy === 'autonomous');
   useEffect(() => {
+    if (executionReason) {
+      setLoading(false);
+      setLoadError(null);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
@@ -106,7 +114,14 @@ export function IntentInitialConfiguration({
     return () => {
       cancelled = true;
     };
-  }, [requestedReleaseId, testReleaseMode, editing, currentReleaseId, loadAttempt]);
+  }, [
+    requestedReleaseId,
+    testReleaseMode,
+    editing,
+    currentReleaseId,
+    loadAttempt,
+    executionReason,
+  ]);
   const defaultFallback =
     registryUnavailable && !requestedReleaseId && !testReleaseMode && !editing;
   const effectiveSelected = defaultFallback ? null : selected;
@@ -184,7 +199,7 @@ export function IntentInitialConfiguration({
     }
   };
   return (
-    <div className="space-y-4 rounded-md border p-4">
+    <div className="space-y-4 rounded-md border p-4" aria-description={executionReason}>
       {!editing &&
         (nativeExecution || engine === 'native') &&
         !requestedReleaseId &&

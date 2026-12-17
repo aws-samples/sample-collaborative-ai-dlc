@@ -101,15 +101,22 @@ import {
   invalidateProjectBindingsByDelegator,
   listProjectBindings,
 } from '../shared/source-control-bindings.js';
+import { DEFAULT_PR_STRATEGY, normalizeProjectPrStrategy } from '../shared/pr-strategy.js';
+import { normalizeProjectLaneSyncPolicy } from '../shared/lane-sync-policy.js';
 import {
-  PROJECT_PR_STRATEGIES,
-  DEFAULT_PR_STRATEGY,
-  normalizeProjectPrStrategy,
-} from '../shared/pr-strategy.js';
-import {
-  PROJECT_LANE_SYNC_POLICIES,
-  normalizeProjectLaneSyncPolicy,
-} from '../shared/lane-sync-policy.js';
+  DEFAULT_V2_WORKFLOW_ID,
+  DEFAULT_PARK_RELEASE_SECONDS,
+  DEFAULT_MAX_PARALLEL_UNITS,
+  DEFAULT_STAGE_SKIPPING,
+  normalizeLaneSyncPolicy,
+  normalizeParkReleaseSeconds,
+  normalizeMaxParallelUnits,
+  normalizePrStrategy,
+  normalizeStageSkipping,
+  derivePrimaryRepo,
+  validateRepoRoleAndProvider,
+  guessRole,
+} from '../shared/project-settings.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
@@ -176,100 +183,6 @@ export const LEGACY_GITHUB_BINDING_ID = 'legacy-github';
 // with project-level admin ops (rename/delete/membership) still allowed.
 // v2 projects run the AI-DLC v2 block/workflow runtime (intents, dynamic
 // phases/stages) and carry the extra settings below.
-const DEFAULT_V2_WORKFLOW_ID = 'aidlc-v2';
-// Seconds a parked (waiting-for-human) stage's compute lingers before release.
-// Default 5 min; bounded by the runtime idle backstop (900s) — see v2-open.md D1.
-const DEFAULT_PARK_RELEASE_SECONDS = 300;
-const MAX_PARK_RELEASE_SECONDS = 900;
-// Concurrency cap for parallel unit lanes (docs/v2-parallel.md WP5).
-// 0 = unbounded (the unit DAG is the only limit). Bounded well below the
-// AgentCore session quotas (2.5k+ active sessions) — a workflow fan-out past
-// this is a smell, not a need.
-const DEFAULT_MAX_PARALLEL_UNITS = 0;
-const MAX_MAX_PARALLEL_UNITS = 64;
-// Project PR strategy override. `default` inherits the platform SSM setting;
-// executions snapshot the resolved strategy at intent creation.
-const DEFAULT_PROJECT_PR_STRATEGY = 'default';
-// Per-project stage-skipping override (shared/stage-skip.js): 'default'
-// inherits the platform Admin setting; enabled/disabled override it for
-// intents of THIS project. The effective value is resolved + snapshotted onto
-// each execution META row at intent create.
-const STAGE_SKIPPING_OVERRIDES = ['default', 'enabled', 'disabled'];
-const DEFAULT_STAGE_SKIPPING = 'default';
-
-// Validate + normalize the project-level lane sync override
-// (shared/lane-sync-policy.js): 'default' inherits the platform setting.
-const normalizeLaneSyncPolicy = (raw) => {
-  const value = normalizeProjectLaneSyncPolicy(raw);
-  return value
-    ? { valid: true, value }
-    : {
-        valid: false,
-        error: `laneSyncPolicy must be one of: ${PROJECT_LANE_SYNC_POLICIES.join(', ')}`,
-      };
-};
-
-// Validate + normalize park_release_seconds. Returns { valid, value?, error? }.
-const normalizeParkReleaseSeconds = (raw) => {
-  if (raw === undefined || raw === null || raw === '') {
-    return { valid: true, value: DEFAULT_PARK_RELEASE_SECONDS };
-  }
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0 || n > MAX_PARK_RELEASE_SECONDS) {
-    return {
-      valid: false,
-      error: `parkReleaseSeconds must be an integer between 0 and ${MAX_PARK_RELEASE_SECONDS}`,
-    };
-  }
-  return { valid: true, value: n };
-};
-
-// Validate + normalize max_parallel_units. Returns { valid, value?, error? }.
-const normalizeMaxParallelUnits = (raw) => {
-  if (raw === undefined || raw === null || raw === '') {
-    return { valid: true, value: DEFAULT_MAX_PARALLEL_UNITS };
-  }
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0 || n > MAX_MAX_PARALLEL_UNITS) {
-    return {
-      valid: false,
-      error: `maxParallelUnits must be an integer between 0 (unbounded) and ${MAX_MAX_PARALLEL_UNITS}`,
-    };
-  }
-  return { valid: true, value: n };
-};
-
-// Validate + normalize the project-level PR strategy override.
-const normalizePrStrategy = (raw, { legacyDefault = false } = {}) => {
-  if (raw === undefined || raw === null || raw === '') {
-    return {
-      valid: true,
-      value: legacyDefault ? DEFAULT_PR_STRATEGY : DEFAULT_PROJECT_PR_STRATEGY,
-    };
-  }
-  const value = normalizeProjectPrStrategy(raw);
-  return value
-    ? { valid: true, value }
-    : {
-        valid: false,
-        error: `prStrategy must be one of: ${PROJECT_PR_STRATEGIES.join(', ')}`,
-      };
-};
-
-// Validate + normalize stage_skipping. Returns { valid, value?, error? }.
-const normalizeStageSkipping = (raw) => {
-  if (raw === undefined || raw === null || raw === '') {
-    return { valid: true, value: DEFAULT_STAGE_SKIPPING };
-  }
-  if (!STAGE_SKIPPING_OVERRIDES.includes(raw)) {
-    return {
-      valid: false,
-      error: `stageSkipping must be one of: ${STAGE_SKIPPING_OVERRIDES.join(', ')}`,
-    };
-  }
-  return { valid: true, value: raw };
-};
-
 // Assemble the v2 settings block returned on a project DTO. Reads are
 // defaulted so a v1 project (no v2 properties) still produces a coherent shape
 // without these fields surfacing.
@@ -374,12 +287,6 @@ const fetchRepos = async (g, projectId) => {
 };
 
 // Backward-compat: derive the legacy `gitRepo` field from the repos list.
-const derivePrimaryRepo = (repos, legacyGitRepo) => {
-  if (repos.length === 0) return legacyGitRepo || '';
-  const primary = repos.find((r) => r.role === 'primary') || repos[0];
-  return primary.url;
-};
-
 // Reconcile repo role labels so exactly one repo carries `primary`. The
 // matching repo is promoted; any stale `primary` is demoted to `secondary`;
 // other roles are left untouched. Callers that already hold the repo list can
@@ -410,46 +317,6 @@ const syncPrimaryRepo = async (g, projectId, primaryUrl, preloadedRepos) => {
 // SSH URLs). We can't tighten it to owner/repo without breaking that contract,
 // but it still flows into the v2 workspace `git clone`. The shell/traversal-safe
 // guard lives in shared/ so it can't drift (esbuild bundles ../shared).
-
-// Canonical repository role + provider vocabularies. Keep in sync with
-// `RepoRole` and `ProjectRepo.provider` in frontend/src/services/projects.ts.
-const ALLOWED_REPO_ROLES = new Set([
-  'primary',
-  'secondary',
-  'frontend',
-  'backend',
-  'api',
-  'infra',
-  'shared',
-  'docs',
-  'unknown',
-]);
-const ALLOWED_PROVIDERS = new Set(['github', 'gitlab', 'bitbucket', 'azure-devops', 'codecommit']);
-
-// Validate a single repo input's role/provider against the canonical
-// vocabularies. Returns an error string when invalid, or null when valid.
-// Shared by POST /projects/:id/repos and POST /projects so the two paths can't
-// drift. `url` validation differs per caller, so it's intentionally excluded.
-const validateRepoRoleAndProvider = ({ role, provider }) => {
-  if (role && !ALLOWED_REPO_ROLES.has(role)) {
-    return `Invalid role "${role}". Allowed: ${[...ALLOWED_REPO_ROLES].join(', ')}`;
-  }
-  if (provider && !ALLOWED_PROVIDERS.has(provider)) {
-    return `Invalid provider "${provider}". Allowed: ${[...ALLOWED_PROVIDERS].join(', ')}`;
-  }
-  return null;
-};
-
-// Auto-detect role from repo URL patterns (lightweight heuristic).
-const guessRole = (url) => {
-  const lower = (url || '').toLowerCase();
-  if (/front|ui|web|app|client|dashboard/.test(lower)) return 'frontend';
-  if (/back|api|server|service|lambda/.test(lower)) return 'backend';
-  if (/infra|terraform|cdk|deploy|devops|platform/.test(lower)) return 'infra';
-  if (/shared|common|lib|util|pkg/.test(lower)) return 'shared';
-  if (/doc|wiki|guide/.test(lower)) return 'docs';
-  return 'unknown';
-};
 
 // Ensure a HAS_REPO edge + Repository vertex exists for a legacy git_repo value.
 // Called lazily on read — idempotent.

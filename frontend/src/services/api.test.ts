@@ -20,6 +20,56 @@ vi.mock('./sessionExpiry', () => ({
 import { api, ApiError } from './api';
 import { endUserCache } from '@/lib/persistentCache';
 
+it('keeps binary transfers on the application origin, uses the API token, and refuses redirects', async () => {
+  mocks.resolveSession.mockReset().mockResolvedValue({
+    session: { apiToken: 'application-token', idToken: 'identity-token' },
+    expired: false,
+  });
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValue({ ok: true, status: 204, arrayBuffer: async () => new ArrayBuffer(0) });
+  vi.stubGlobal('fetch', fetchMock);
+  const blob = new Blob(['bytes']);
+  const controller = new AbortController();
+  await api.putBinary('/file-content', blob, 'text/plain', controller.signal);
+  expect(fetchMock.mock.calls[0][1]).toMatchObject({
+    method: 'PUT',
+    body: blob,
+    redirect: 'error',
+    signal: controller.signal,
+    headers: { Authorization: 'Bearer application-token', 'Content-Type': 'text/plain' },
+  });
+  await expect(api.getBlob('https://outside.example.invalid/file')).rejects.toThrow(
+    /application API path/,
+  );
+  await expect(api.getBlob('//outside.example.invalid/file')).rejects.toThrow(
+    /application API path/,
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('discards a binary body completed after logout', async () => {
+  mocks.resolveSession
+    .mockReset()
+    .mockResolvedValue({ session: { apiToken: 'application-token' }, expired: false });
+  let complete!: (value: Blob) => void;
+  const response = {
+    ok: true,
+    status: 200,
+    blob: () =>
+      new Promise<Blob>((resolve) => {
+        complete = resolve;
+      }),
+  };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+  const pending = api.getBlob('/file-content');
+  await vi.waitFor(() => expect(complete).toBeTypeOf('function'));
+  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  endUserCache('logout');
+  complete(new Blob(['prior user content']));
+  await rejected;
+});
+
 const session = {
   accessToken: 'access',
   idToken: 'id',

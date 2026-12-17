@@ -1,5 +1,6 @@
 import { AgentCredentialScopeCard } from '@/components/settings/AgentCredentialScopeCard';
 import { ChangePasswordCard } from '@/components/settings/ChangePasswordCard';
+import { CopilotAuthorizationCard } from '@/components/settings/CopilotAuthorizationCard';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/contexts/AuthContext';
 import type { User } from '@/services/auth';
@@ -38,6 +39,7 @@ export default function AccountSettings() {
           ) : null}
         </div>
         {localAccount && <ChangePasswordCard />}
+        {import.meta.env.VITE_COPILOT_CONSENT_ENABLED === 'true' && <CopilotAuthorizationCard />}
         <AgentCredentialScopeCard scope="personal" />
       </div>
     </div>

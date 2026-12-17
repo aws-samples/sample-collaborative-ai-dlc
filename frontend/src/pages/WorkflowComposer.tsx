@@ -185,6 +185,8 @@ export default function WorkflowComposer() {
   const releaseRulesRef = useRef<ReleaseBlock[] | null>(null);
 
   const readOnly = workflow?.readOnly ?? false;
+  const authoringUnavailable = workflow?.authoringSupported === false;
+  const editingDisabled = readOnly || authoringUnavailable;
 
   // The workflow and release the loaded state belongs to. Until the current
   // request key has loaded, nothing from a previous key may be shown, edited
@@ -976,10 +978,16 @@ export default function WorkflowComposer() {
           )}
         </div>
 
-        {readOnly && (
+        {readOnly && !authoringUnavailable && (
           <p className="text-xs text-muted-foreground">
             This is a shipped baseline workflow and cannot be edited. Fork it from the Workflows
             list to customize.
+          </p>
+        )}
+        {authoringUnavailable && (
+          <p role="status" className="text-sm text-muted-foreground">
+            This workflow can be viewed and previewed. Catalog authoring is not supported on this
+            platform.
           </p>
         )}
 
@@ -1031,7 +1039,7 @@ export default function WorkflowComposer() {
           workflow={workflow}
           name={name}
           objective={objective}
-          readOnly={readOnly}
+          readOnly={editingDisabled}
           activeScope={activeScope}
           preview={preview}
           saving={saving}
@@ -1048,7 +1056,7 @@ export default function WorkflowComposer() {
             <Button
               variant="outline"
               size="sm"
-              disabled={saving}
+              disabled={saving || authoringUnavailable}
               onClick={async () => {
                 if (!workflowId) return;
                 setSaving(true);
@@ -1108,7 +1116,7 @@ export default function WorkflowComposer() {
                   variant="outline"
                   size="sm"
                   className="h-8 gap-1.5 text-xs"
-                  disabled={readOnly}
+                  disabled={editingDisabled}
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Add existing stage
@@ -1118,7 +1126,7 @@ export default function WorkflowComposer() {
                 <BlockPalette
                   stages={visibleStageLib}
                   placedStageIds={placedStageIds}
-                  readOnly={readOnly}
+                  readOnly={editingDisabled}
                   onAdd={(stageId) => addPlacement(stageId)}
                 />
               </PopoverContent>
@@ -1132,7 +1140,7 @@ export default function WorkflowComposer() {
               phases={workflow.phases}
               placements={workflow.placements}
               stagesById={stagesById}
-              readOnly={readOnly}
+              readOnly={editingDisabled}
               compiled={compiled}
               branchIssues={branchIssuesByStage}
               onDropStage={onDropStage}
@@ -1155,7 +1163,7 @@ export default function WorkflowComposer() {
               scopeLib={scopeLib}
               stagesById={stagesById}
               activeScope={activeScope}
-              readOnly={readOnly}
+              readOnly={editingDisabled}
               preview={preview}
               onSelectScope={setActiveScope}
               onRemoveScope={removeScope}
@@ -1170,7 +1178,7 @@ export default function WorkflowComposer() {
               unresolved={compiled?.rules.unresolved ?? []}
               inapplicable={compiled?.rules.inapplicable ?? []}
               unplaced={compiled?.rules.unplaced ?? []}
-              readOnly={readOnly}
+              readOnly={editingDisabled}
               saving={saving}
               onAddRule={addRule}
               onRemoveRule={removeRule}
@@ -1189,7 +1197,7 @@ export default function WorkflowComposer() {
                   scopeDescriptions={scopeDescriptions}
                   stageMeta={stageMeta}
                   phases={visiblePhases}
-                  readOnly={readOnly}
+                  readOnly={editingDisabled}
                   onToggleScope={toggleCell}
                 />
               ) : (
@@ -1218,7 +1226,7 @@ export default function WorkflowComposer() {
                     workflow.placements.find((placement) => placement.stageId === editingStageId)
                       ?.permissions ?? null,
                   roles: workflow.businessRoles ?? [],
-                  readOnly: workflow.readOnly,
+                  readOnly: editingDisabled,
                   onSave: async (permissions) => {
                     await workflowsService.updatePlacement(workflowId!, editingStageId!, {
                       permissions,

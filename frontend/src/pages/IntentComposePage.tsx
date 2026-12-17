@@ -11,6 +11,8 @@ import {
 import { IntentWizardProgress } from '@/components/intent/IntentWizardProgress';
 import type { SelectedSourceIssue } from '@/components/intent/TrackerSourceLabel';
 import { IntentInitialConfiguration } from '@/components/intent/IntentInitialConfiguration';
+import { IntentExecutionNotice } from '@/components/intent/IntentExecutionNotice';
+import { intentExecutionDisabledReason } from '@/lib/intentActions';
 import {
   IntentGitConfiguration,
   normalizedGitSelection,
@@ -77,7 +79,6 @@ function IntentComposePageContent() {
   const { readOnly: spaceReadOnly, role } = useSpacePermissions();
   const [advancing, setAdvancing] = useState(false);
   const [changingSource, setChangingSource] = useState(false);
-  const readOnly = spaceReadOnly || advancing || changingSource;
 
   const [intent, setIntent] = useState<Intent | null>(null);
   const routeState = location.state as {
@@ -100,6 +101,9 @@ function IntentComposePageContent() {
       ? routeState.createdIntent
       : null;
   const displayedIntent = intent ?? createdIntent;
+  const executionReason = intentExecutionDisabledReason(displayedIntent);
+  const readOnly =
+    spaceReadOnly || advancing || changingSource || displayedIntent?.readOnly === true;
   const [wizardStep, setWizardStep] = useState(routeState?.wizardStep === 1 ? 1 : 2);
   const [editingVersion, setEditingVersion] = useState(false);
   const [runOptionsToggled, setRunOptionsToggled] = useState<boolean | null>(null);
@@ -131,14 +135,16 @@ function IntentComposePageContent() {
   useEffect(() => setTrackerImportBusy(false), [intentId]);
   const [removingAttachmentId, setRemovingAttachmentId] = useState<string | null>(null);
   // The shared capability read; the New Intent page usually started it already.
-  const capabilities = useProjectCapabilities(projectId);
-  const agentCapabilities: AgentCapabilities | null = capabilities.data ?? null;
+  const capabilities = useProjectCapabilities(executionReason ? undefined : projectId);
+  const agentCapabilities: AgentCapabilities | null = executionReason
+    ? null
+    : (capabilities.data ?? null);
   // "No answer yet" — a re-read in the background keeps showing the last one.
-  const capabilitiesLoading = capabilities.isPending;
+  const capabilitiesLoading = !executionReason && capabilities.isPending;
   // An error is shown only in place of an answer. A re-read that fails keeps
   // the last answer on screen, and what that answer says still holds.
   const capabilitiesError =
-    !agentCapabilities && capabilities.error
+    !executionReason && !agentCapabilities && capabilities.error
       ? capabilities.error instanceof Error
         ? capabilities.error.message
         : 'Failed to load agent CLIs'
@@ -167,7 +173,7 @@ function IntentComposePageContent() {
   const { initFromIntent } = draft;
   const draftReady = intent !== null && draft.synced && draft.hydrated;
   const draftDisabled = readOnly || !draftReady;
-  const configurationDisabled = draftDisabled || starting || savingGit;
+  const configurationDisabled = draftDisabled || starting || savingGit || Boolean(executionReason);
   const displayedTitle = draft.hydrated ? draft.title : (displayedIntent?.title ?? '');
   const displayedPrompt = draft.hydrated ? draft.prompt : (displayedIntent?.prompt ?? '');
   const changeSource = async (issue: TrackerIssue, binding: TrackerBinding) => {
@@ -604,6 +610,7 @@ function IntentComposePageContent() {
           }
         />
 
+        <IntentExecutionNotice intent={displayedIntent} />
         <IntentWizardProgress
           step={wizardStep}
           onStepClick={setWizardStep}
@@ -967,12 +974,13 @@ function IntentComposePageContent() {
                 }));
               }}
               onSave={saveGit}
-              disabled={readOnly || starting || savingGit}
+              disabled={configurationDisabled}
             />
           )}
           <IntentWizardNavigation
             wizardStep={wizardStep}
             readOnly={readOnly}
+            executionDisabledReason={executionReason}
             advancing={advancing}
             changingSource={changingSource}
             starting={starting}
@@ -998,7 +1006,8 @@ function IntentComposePageContent() {
                 user?.userId &&
                 displayedIntent.draftCreatorId === user.userId &&
                 role === 'owner' &&
-                !spaceReadOnly
+                !spaceReadOnly &&
+                !displayedIntent.readOnly
               ) {
                 // Leave immediately; listWrite refreshes the space when deletion finishes.
                 void intentsService.delete(projectId!, intentId!).catch(() => {});

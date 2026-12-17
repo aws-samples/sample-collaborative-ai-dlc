@@ -19,6 +19,7 @@ export interface WorkflowSummary {
   status: string;
   version: number;
   readOnly: boolean;
+  authoringSupported?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -278,7 +279,7 @@ export const workflowsService = {
   // Raw reads: cached callers go through lib/authoringQueries.ts, which uses
   // these as fetchers (a cached read here would deadlock a same-key fetcher).
   list: (options?: ApiGetOptions) =>
-    api.get<{ workflows: WorkflowSummary[] }>('/workflows', options),
+    api.get<{ workflows: WorkflowSummary[]; authoringSupported?: boolean }>('/workflows', options),
   get: (id: string, version?: number, options?: ApiGetOptions) =>
     api.get<Workflow>(`/workflows/${id}${version ? `?version=${version}` : ''}`, options),
   create: (input: CreateWorkflowInput) =>

@@ -610,7 +610,7 @@ describe('AidlcReleasesTab', () => {
 
     expect(
       await screen.findByTestId('release-evidence-refreshing-aidlc:aaa111bbb222'),
-    ).toHaveTextContent(/evidence is being refreshed/i);
+    ).toHaveTextContent(/evidence is out of date/i);
     expect(screen.queryByTestId('release-promotion-gaps-aidlc:aaa111bbb222')).toBeNull();
     await user.click(screen.getByLabelText('Support state for 1.2.0'));
     expect(screen.getByRole('option', { name: 'Selectable' })).not.toHaveAttribute(
@@ -720,6 +720,38 @@ describe('AidlcReleasesTab', () => {
     render(<AidlcReleasesTab />);
     await screen.findByText('Supported versions');
     expect(screen.queryByText('How a profile becomes published')).not.toBeInTheDocument();
+  });
+
+  it('keeps foundation publication provider-specific and blocks hosted test actions', async () => {
+    channels.mockResolvedValue({
+      ...emptyChannels,
+      pinningEnabled: true,
+      executionEnabled: false,
+      publicationMode: 'operator-bundle',
+    });
+    profiles.mockResolvedValue({
+      profiles: [profile({ published: false, registered: false, supportState: null })],
+    });
+    list.mockResolvedValue({
+      releases: [release({ importerStale: true })],
+      currentImporterRevision: 2,
+    });
+    const user = userEvent.setup();
+    const { container } = render(<AidlcReleasesTab />);
+    expect(
+      await screen.findByText(/Catalog administration and read-only previews are available/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Copy publish command for aidlc-1.2.0' }),
+    ).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Manage version 1.2.0' }));
+    expect(screen.getByRole('button', { name: 'Test version' })).toBeDisabled();
+    expect(container).not.toHaveTextContent('aws lambda invoke');
+    expect(container).toHaveTextContent('docs/development/azure-platform.md');
+    expect(container).toHaveTextContent(
+      'Local bundle validation and publication use npm run platform:release',
+    );
+    expect(container).toHaveTextContent('Upstream fetching and hosted publication are not enabled');
   });
 
   it('clears a channel pointer with its CAS revision, after confirmation', async () => {

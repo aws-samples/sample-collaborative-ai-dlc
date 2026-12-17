@@ -16,6 +16,7 @@ import { completionExplanation } from '@/lib/completionExplanation';
 import { deriveIntentStatus } from '@/lib/statusModel';
 import {
   reshapeDisabledReason,
+  intentExecutionDisabledReason,
   resumeOrExplain,
   VIEW_ONLY_REASON,
   type ResumeNotice,
@@ -31,6 +32,7 @@ import { UnitLaneBoard, isFanoutActive } from '@/components/intent/UnitLaneBoard
 import { AgentProgressCard } from '@/components/intent/AgentProgressCard';
 import { IntentOutcomeCallout } from '@/components/intent/IntentOutcomeCallout';
 import { IntentPageHeader } from '@/components/intent/IntentPageHeader';
+import { IntentExecutionNotice } from '@/components/intent/IntentExecutionNotice';
 import { isNativeIntent } from '@/lib/nativeIntent';
 import { describeFailure } from '@/lib/failureReasons';
 import { aidlcReleasesService } from '@/services/aidlcReleases';
@@ -228,7 +230,9 @@ export default function IntentView() {
   // Role gate for the destructive delete (owner — the API enforces it
   // too; hiding the button just avoids a guaranteed 403).
   const { project } = useProjectCache(projectId ?? null);
-  const { readOnly, canManage } = useSpacePermissions();
+  const { readOnly: spaceReadOnly, canManage } = useSpacePermissions();
+  const executionReason = intentExecutionDisabledReason(detail?.intent);
+  const readOnly = spaceReadOnly || Boolean(executionReason);
   const canDelete = canManage ?? project?.userRole === 'owner';
   // Recovery (repair, delivery retry, resume, failed-run retry) is open to
   // every writer; the server still decides whether anything needs recovering.
@@ -441,7 +445,7 @@ export default function IntentView() {
     (activeStages.length
       ? activeStages.every((r) => mayControlStage(r.stageId))
       : mayControlStage(intent.currentStage ?? firstNonAutomaticStageId));
-  const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
+  const reshapeBlockedReason = spaceReadOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
   const mayRecover =
     intent.failure?.code !== 'section_aborted' ||
@@ -494,6 +498,7 @@ export default function IntentView() {
 
   return (
     <div className="flex flex-col gap-6">
+      <IntentExecutionNotice intent={intent} />
       <IntentPageHeader
         intent={intent}
         lastActivityAt={lastActivityAt}
@@ -537,7 +542,7 @@ export default function IntentView() {
                       )
                   : undefined
               }
-              onCancel={canCancel ? handleCancel : undefined}
+              onCancel={canCancel || (executionReason && !spaceReadOnly) ? handleCancel : undefined}
               onDelete={canDelete ? handleDelete : undefined}
             />
           </>

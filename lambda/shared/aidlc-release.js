@@ -18,17 +18,12 @@ import {
   OFFICIAL_AIDLC_REPOSITORY,
   analyzeAidlcCompatibility,
   blockTypeForPath,
-  fidelityGapsFromCatalog,
-  invokeCommandCollector,
   normalizeAidlcFrontmatter,
   profileFor,
 } from './aidlc-compatibility.js';
-import { unmappedFieldGaps } from './aidlc-capabilities.js';
-import { parseRepositorySlug } from './aidlc-custom-source.js';
-import { annexReachingBlocks } from './annex-reach.js';
-import { buildFromFiles, CONDUCTOR_REPO_PATH } from './block-mappers.js';
-import { buildBodyRef, buildScriptRef, RELEASE_LIBRARY_TYPES, sha256 } from './blocks.js';
-import { isCommitSha } from './aidlc-ref.js';
+import { buildFromFiles } from './block-mappers.js';
+import { buildBodyRef, buildScriptRef, sha256 } from './blocks.js';
+import { readReleaseFidelityGaps as readFidelityEvidence } from './aidlc-release-fidelity.js';
 import { mapWithConcurrency } from './concurrency.js';
 import {
   bodyToString,
@@ -45,104 +40,25 @@ import {
   pinnedMapperFingerprint,
 } from './aidlc-release-importer.js';
 
-const AIDLC_RELEASE_SCHEMA_VERSION = 1;
+import {
+  AIDLC_RELEASE_SCHEMA_VERSION,
+  AidlcReleaseError,
+  assertSha,
+  assertImporterRevision,
+  assertManifestProvenance,
+  releaseKeyPrefix,
+  releaseKeyArgs,
+  releaseManifestKey,
+  releaseCatalogKey,
+  runtimeObjectKey,
+  validateReleaseManifest,
+} from './aidlc-release-contract.js';
 
 const RELEASE_IO_CONCURRENCY = 8;
 // A manifest is JSON fully buffered into the heap before anything about it can be
 // validated. A real manifest is tens of KB; the cap stops a corrupted or hostile
 // object from exhausting the Lambda's memory.
 const RELEASE_MANIFEST_MAX_BYTES = 20 * 1024 * 1024;
-const RELEASE_OBJECT_MAX_BYTES = 5 * 1024 * 1024;
-const RELEASE_OBJECTS_MAX_BYTES = 50 * 1024 * 1024;
-const RELEASE_EVIDENCE_IO_CONCURRENCY = 4;
-const SHA256_RE = /^[0-9a-f]{64}$/;
-
-class AidlcReleaseError extends Error {
-  constructor(code, message, { cause, diagnostics = null, keys = null } = {}) {
-    super(message, cause ? { cause } : undefined);
-    this.name = 'AidlcReleaseError';
-    this.code = code;
-    this.diagnostics = diagnostics;
-    this.keys = keys;
-  }
-}
-
-const assertSha = (sha) => {
-  if (!isCommitSha(sha)) {
-    throw new AidlcReleaseError(
-      'release_sha_invalid',
-      `aidlc-release: source ref must be a full commit SHA, got "${String(sha)}"`,
-    );
-  }
-  return String(sha).toLowerCase();
-};
-
-const assertImporterRevision = (revision) => {
-  if (!Number.isInteger(revision) || revision < 1) {
-    throw new AidlcReleaseError(
-      'release_importer_revision_invalid',
-      `aidlc-release: importerRevision must be a positive integer, got "${String(revision)}"`,
-    );
-  }
-  return revision;
-};
-
-/**
- * All release bytes live under one versioned prefix keyed by the exact source
- * SHA and the importer revision that produced them.
- *
- * A custom fork gets its own `custom/<owner>/<name>/` segment (GitHub), or
- * `custom/gitlab/<url-encoded project path>/` (GitLab). That is a hard
- * separation, not a convention: the official layout puts the SHA directly under
- * `v1/`, so no custom repository — whatever it is named — can ever produce a key
- * that an official release would also produce, and an official reader can never
- * be handed custom bytes.
- */
-const releaseKeyPrefix = ({
-  sha,
-  importerRevision = AIDLC_RELEASE_IMPORTER_REVISION,
-  custom = false,
-  sourceRepository = null,
-}) => {
-  const root = `aidlc-releases/v${AIDLC_RELEASE_SCHEMA_VERSION}`;
-  const tail = `${assertSha(sha)}/i${assertImporterRevision(importerRevision)}`;
-  if (!custom) return `${root}/${tail}`;
-  const { repository, keySegments } = parseRepositorySlug(sourceRepository);
-  if (repository === OFFICIAL_AIDLC_REPOSITORY) {
-    throw new AidlcReleaseError(
-      'release_source_invalid',
-      `aidlc-release: ${OFFICIAL_AIDLC_REPOSITORY} cannot be stored under the custom prefix`,
-    );
-  }
-  return `${root}/custom/${keySegments.join('/')}/${tail}`;
-};
-
-// The key arguments implied by an already-built manifest, so every writer and
-// reader derives the same prefix from the same recorded provenance.
-const releaseKeyArgs = (manifest) => ({
-  sha: manifest.sourceSha,
-  importerRevision: manifest.importerRevision,
-  custom: manifest.custom === true,
-  sourceRepository: manifest.sourceRepository ?? null,
-});
-
-const releaseManifestKey = (args) => `${releaseKeyPrefix(args)}/manifest.json`;
-const releaseCatalogKey = (args) => `${releaseKeyPrefix(args)}/catalog.json`;
-
-/**
- * Runtime files are content-addressed (not pinned per commit) so two releases
- * sharing an unchanged engine file share one immutable object.
- */
-const runtimeObjectKey = (hash) => {
-  if (!SHA256_RE.test(String(hash ?? ''))) {
-    throw new AidlcReleaseError(
-      'release_object_hash_invalid',
-      `aidlc-release: runtime object hash must be a sha256 hex digest, got "${String(hash)}"`,
-    );
-  }
-  return `aidlc-releases/v${AIDLC_RELEASE_SCHEMA_VERSION}/runtime/sha256/${hash}`;
-};
-
 const runtimeContentType = (path) => (/\.(?:ts|js)$/.test(path) ? 'text/plain' : 'text/markdown');
 
 const sortByKey = (items) => items.toSorted((left, right) => left.key.localeCompare(right.key));
@@ -226,39 +142,6 @@ const assertMapperFingerprintPinned = (importerRevision) => {
     );
   }
   return actual;
-};
-
-/**
- * Revision-1 manifests predate the fingerprint and must not carry one; later
- * revisions must record a well-formed one, and — for every revision this code
- * knows — exactly the pinned value. A revision newer than this code is accepted
- * on shape alone so a lambda rollback cannot strand closures a newer importer
- * already published; the closureDigest still guards their integrity.
- */
-const assertManifestFingerprint = (manifest) => {
-  const recorded = manifest.mapperFingerprint;
-  if (manifest.importerRevision < FIRST_FINGERPRINTED_IMPORTER_REVISION) {
-    if (recorded !== undefined) {
-      throw new AidlcReleaseError(
-        'release_manifest_invalid',
-        `aidlc-release: a revision-${manifest.importerRevision} manifest cannot carry a mapper fingerprint`,
-      );
-    }
-    return;
-  }
-  if (!SHA256_RE.test(String(recorded ?? ''))) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      `aidlc-release: a revision-${manifest.importerRevision} manifest must record a sha256 mapperFingerprint`,
-    );
-  }
-  const pinned = pinnedMapperFingerprint(manifest.importerRevision);
-  if (pinned && pinned !== recorded) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      `aidlc-release: manifest mapperFingerprint does not match the fingerprint pinned for importer revision ${manifest.importerRevision}`,
-    );
-  }
 };
 
 const releaseCompatibility = (report) => ({
@@ -407,80 +290,6 @@ const buildReleaseBundle = ({
   return { manifest, catalog, objects };
 };
 
-const recomputeClosureDigest = (manifest) => {
-  const { closureDigest: _closureDigest, ...base } = manifest;
-  return sha256(canonicalJson(base));
-};
-
-const validateReleaseManifest = (manifest) => {
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      'aidlc-release: manifest is not an object',
-    );
-  }
-  if (manifest.schemaVersion !== AIDLC_RELEASE_SCHEMA_VERSION) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      `aidlc-release: unsupported manifest schema ${String(manifest.schemaVersion)}`,
-    );
-  }
-  if (!isCommitSha(manifest.sourceSha) || manifest.sourceSha !== manifest.sourceSha.toLowerCase()) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      `aidlc-release: manifest sourceSha "${String(manifest.sourceSha)}" is not a lowercase commit SHA`,
-    );
-  }
-  assertImporterRevision(manifest.importerRevision);
-  assertManifestFingerprint(manifest);
-  if (manifest.custom !== undefined && manifest.custom !== true) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      'aidlc-release: manifest custom flag may only be absent or literally true',
-    );
-  }
-  // A custom manifest must name a resolvable non-official fork: the repository
-  // is what decides its storage prefix, so an unusable value would make the
-  // manifest unaddressable.
-  if (manifest.custom === true) {
-    releaseKeyPrefix(releaseKeyArgs(manifest));
-  } else if (manifest.sourceRepository !== OFFICIAL_AIDLC_REPOSITORY) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      `aidlc-release: a non-custom manifest must record ${OFFICIAL_AIDLC_REPOSITORY} (got "${String(manifest.sourceRepository)}")`,
-    );
-  }
-  if (!Array.isArray(manifest.objects) || !SHA256_RE.test(String(manifest.closureDigest ?? ''))) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      'aidlc-release: manifest objects or closureDigest are malformed',
-    );
-  }
-  let previousKey = '';
-  for (const object of manifest.objects) {
-    if (!object?.key || !SHA256_RE.test(String(object.sha256 ?? ''))) {
-      throw new AidlcReleaseError(
-        'release_manifest_invalid',
-        `aidlc-release: manifest object entry ${String(object?.key)} is malformed`,
-      );
-    }
-    if (previousKey && object.key.localeCompare(previousKey) <= 0) {
-      throw new AidlcReleaseError(
-        'release_manifest_invalid',
-        `aidlc-release: manifest object keys must be sorted and unique (${object.key})`,
-      );
-    }
-    previousKey = object.key;
-  }
-  if (recomputeClosureDigest(manifest) !== manifest.closureDigest) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      `aidlc-release: manifest closureDigest does not match its contents (${manifest.sourceSha})`,
-    );
-  }
-  return manifest;
-};
-
 const getObjectText = async ({
   s3,
   bucket,
@@ -504,8 +313,6 @@ const getObjectText = async ({
   return bodyToStringWithin(result.Body, maxBytes, tooLarge);
 };
 
-const bodyKeys = (blocks) => blocks.map((block) => block?.bodyRef?.s3Key).filter(Boolean);
-
 // Preserve the published manifest bytes while recovering the analyzer's
 // promotion evidence from its immutable closure. The catalog holds mapped
 // frontmatter values; content-addressed objects hold the source bodies that
@@ -513,143 +320,11 @@ const bodyKeys = (blocks) => blocks.map((block) => block?.bodyRef?.s3Key).filter
 // record holds the third kind of evidence: the execution-relevant fields no
 // mapper consumed, which no catalog or body can show because nothing mapped
 // them.
-const readReleaseFidelityGaps = async ({ s3, bucket, manifest }) => {
-  let catalog;
-  try {
-    catalog = JSON.parse(
-      await getObjectText({
-        s3,
-        bucket,
-        key: manifest.catalog.key,
-        maxBytes: RELEASE_MANIFEST_MAX_BYTES,
-        tooLargeCode: 'release_catalog_too_large',
-      }),
-    );
-  } catch (error) {
-    throw new AidlcReleaseError(
-      'release_closure_mismatch',
-      `aidlc-release: cannot read catalog ${manifest.catalog.key} to verify release capabilities`,
-      { cause: error, keys: [manifest.catalog.key] },
-    );
-  }
-  if (
-    sha256(canonicalJson(catalog)) !== manifest.catalog.sha256 ||
-    !catalog?.blocks ||
-    typeof catalog.blocks !== 'object'
-  ) {
-    throw new AidlcReleaseError(
-      'release_closure_mismatch',
-      `aidlc-release: catalog ${manifest.catalog.key} failed capability evidence verification`,
-      { keys: [manifest.catalog.key] },
-    );
-  }
-
-  let totalBytes = 0;
-  // Each body is folded into the invoke evidence and then dropped, so at most
-  // RELEASE_EVIDENCE_IO_CONCURRENCY objects are resident at a time. Retaining all
-  // of them made the capability check cost the whole closure in heap at once,
-  // which a 128 MB Lambda cannot afford for a multi-release page.
-  //
-  // Only what reaches a prompt is engine-command evidence: the bodies of the
-  // blocks a release library resolves (stages, agents, knowledge, rules, …) and
-  // the conductor, which every stage prompt renders. Other `runtime` objects are
-  // the upstream engine's own sources, hooks and protocols; SKILL and TEMPLATE
-  // bodies are imported for the library but never rendered into a prompt; and a
-  // `script` object is a sensor's script. The `{{INVOKE}}` strings those carry
-  // are not behavior the release authors for an agent. Block types, `role` and
-  // `path` are covered by the closure digest, and the digest check below still
-  // covers EVERY object.
-  const promptBodyKeys = new Set(
-    Object.keys(RELEASE_LIBRARY_TYPES).flatMap((type) => bodyKeys(catalog.blocks[type] ?? [])),
-  );
-  // A prompt carries the engine-command annex only when a part that instructs
-  // the agent carries the token. `annex-reach.js` names those bodies for both
-  // this guard and the prompt builders; a command the annex answers is answered
-  // only there, and in any other body (a rule, a scope) it reaches a prompt with
-  // no annex and keeps holding promotion.
-  //
-  // Coverage is decided per CONSUMING BLOCK, not per object key: bodies are
-  // content-addressed, so one object can be the body of several blocks, and a
-  // body shared by a stage and a rule is still read by the rule's session.
-  // Reading coverage off the key alone let deduplication — a storage detail —
-  // decide the compatibility verdict.
-  const reachingBlockIds = new Set(
-    annexReachingBlocks({ blocks: catalog.blocks }).map((block) => block?.blockId),
-  );
-  const unreachedBodyKeys = new Set(
-    Object.keys(RELEASE_LIBRARY_TYPES)
-      .flatMap((type) => catalog.blocks[type] ?? [])
-      .filter((block) => !reachingBlockIds.has(block?.blockId))
-      .map((block) => block?.bodyRef?.s3Key)
-      .filter(Boolean),
-  );
-  const invokes = invokeCommandCollector();
-  await mapWithConcurrency(
-    manifest.objects ?? [],
-    RELEASE_EVIDENCE_IO_CONCURRENCY,
-    async (object, index) => {
-      if (Number(object.bytes ?? 0) > RELEASE_OBJECT_MAX_BYTES) {
-        throw new AidlcReleaseError(
-          'release_object_too_large',
-          `aidlc-release: object ${object.key} exceeds the ${RELEASE_OBJECT_MAX_BYTES}-byte capability-evidence cap`,
-          { keys: [object.key] },
-        );
-      }
-      let body;
-      try {
-        body = await getObjectText({
-          s3,
-          bucket,
-          key: object.key,
-          maxBytes: RELEASE_OBJECT_MAX_BYTES,
-          tooLargeCode: 'release_object_too_large',
-        });
-      } catch (error) {
-        if (error instanceof AidlcReleaseError) throw error;
-        throw new AidlcReleaseError(
-          'release_closure_mismatch',
-          `aidlc-release: cannot read object ${object.key} to verify release capabilities`,
-          { cause: error, keys: [object.key] },
-        );
-      }
-      totalBytes += Buffer.byteLength(body);
-      if (totalBytes > RELEASE_OBJECTS_MAX_BYTES) {
-        throw new AidlcReleaseError(
-          'release_closure_too_large',
-          `aidlc-release: release objects exceed the ${RELEASE_OBJECTS_MAX_BYTES}-byte capability-evidence cap`,
-        );
-      }
-      if (sha256(body) !== object.sha256) {
-        throw new AidlcReleaseError(
-          'release_closure_mismatch',
-          `aidlc-release: object ${object.key} failed capability evidence verification`,
-          { keys: [object.key] },
-        );
-      }
-      const conductor = object.path === CONDUCTOR_REPO_PATH;
-      if (promptBodyKeys.has(object.key) || conductor) {
-        // No consuming block means the conductor, which every stage prompt
-        // renders and gates on, so it reaches.
-        invokes.add(`closure/body-${index}.md`, body, {
-          annexReaches: !unreachedBodyKeys.has(object.key),
-        });
-      }
-    },
-  );
-
-  return [
-    ...unmappedFieldGaps(manifest.compatibility?.executionRelevantUnmappedFields ?? []),
-    ...fidelityGapsFromCatalog({
-      catalog,
-      invokeCommands: invokes.commands(),
-      runtimeFilePaths: (manifest.runtimeFiles ?? []).map(({ path }) => path),
-    }),
-  ].toSorted((left, right) =>
-    `${left.blockType}:${left.field}:${left.value}`.localeCompare(
-      `${right.blockType}:${right.field}:${right.value}`,
-    ),
-  );
-};
+const readReleaseFidelityGaps = ({ s3, bucket, manifest }) =>
+  readFidelityEvidence({
+    manifest,
+    readText: (key, options) => getObjectText({ s3, bucket, key, ...options }),
+  });
 
 const putJsonIfAbsent = async ({ s3, bucket, key, value }) => {
   try {
@@ -760,55 +435,6 @@ const publishReleaseBundle = async ({ s3, bucket, bundle, verify = true }) => {
     closureDigest: manifest.closureDigest,
     objectCount: objects.length,
   };
-};
-
-/**
- * A manifest is addressed by (sourceSha, importerRevision[, repository]), so the
- * bytes found at that key MUST describe exactly that provenance. Anything else
- * means the object was written under the wrong prefix — or swapped — and the
- * caller would otherwise trust a different release than the one it asked for.
- */
-const assertManifestProvenance = ({
-  manifest,
-  sha,
-  importerRevision,
-  custom,
-  sourceRepository,
-}) => {
-  const expectedSha = String(sha ?? '').toLowerCase();
-  const mismatched = [];
-  if (manifest.sourceSha !== expectedSha) mismatched.push('sourceSha');
-  if (Number(manifest.importerRevision) !== Number(importerRevision)) {
-    mismatched.push('importerRevision');
-  }
-  if (custom) {
-    const { repository } = parseRepositorySlug(sourceRepository);
-    if (manifest.sourceRepository !== repository) mismatched.push('sourceRepository');
-  }
-  if (mismatched.length > 0) {
-    throw new AidlcReleaseError(
-      'release_manifest_invalid',
-      `aidlc-release: the manifest stored for ${expectedSha}/i${importerRevision} describes a different release (${mismatched.join(', ')})`,
-      {
-        diagnostics: [
-          {
-            fields: mismatched,
-            requested: {
-              sourceSha: expectedSha,
-              importerRevision: Number(importerRevision),
-              sourceRepository: custom ? (sourceRepository ?? null) : OFFICIAL_AIDLC_REPOSITORY,
-            },
-            manifest: {
-              sourceSha: manifest.sourceSha ?? null,
-              importerRevision: manifest.importerRevision ?? null,
-              sourceRepository: manifest.sourceRepository ?? null,
-            },
-          },
-        ],
-      },
-    );
-  }
-  return manifest;
 };
 
 const readReleaseManifest = async ({

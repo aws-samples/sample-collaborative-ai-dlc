@@ -96,17 +96,22 @@ export function GateCard({
   // has none, and nothing would deliver the note, so it is not offered. Files
   // with an answer sit in the same block; a native intent takes none either.
   const offersNote = !isNativeIntent(detail?.intent);
+  const executionDisabled = Boolean(intentExecutionDisabledReason(detail?.intent));
   const readOnly =
-    spaceReadOnly || !permission.access?.decide || (supportsAttachments && upload.busy);
-  const cannotEdit = spaceReadOnly || !permission.access?.edit;
+    executionDisabled ||
+    spaceReadOnly ||
+    !permission.access?.decide ||
+    (supportsAttachments && upload.busy);
+  const cannotEdit = executionDisabled || spaceReadOnly || !permission.access?.edit;
   // Recovery: any writer may choose Retry on the engine's failed-unit
   // questions; every other option keeps its decision permission.
   const recoveryRetry = (option: string) =>
     option === 'retry' && gate.humanTaskId.startsWith('eg-') && !spaceReadOnly;
   const optionDisabled = (option: string) =>
-    ['override-and-approve', 'grant-autonomy', 'autonomous'].includes(option)
+    executionDisabled ||
+    (['override-and-approve', 'grant-autonomy', 'autonomous'].includes(option)
       ? role !== 'owner'
-      : readOnly && !recoveryRetry(option);
+      : readOnly && !recoveryRetry(option));
   const resolvedStageName = gate.stageInstanceId ? gateStageNameOf(gate.stageInstanceId) : null;
   const stageLabel =
     resolvedStageName && resolvedStageName !== gate.stageInstanceId
@@ -467,3 +472,4 @@ export function GateCard({
     </div>
   );
 }
+import { intentExecutionDisabledReason } from '@/lib/intentActions';

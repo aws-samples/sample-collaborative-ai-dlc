@@ -14,6 +14,9 @@ const sha256 = (value = '') =>
     .update(String(value ?? ''))
     .digest('hex');
 
+export const derivedItemId = ({ label, intentId, slug }) =>
+  `${String(label).toLowerCase()}:${intentId}:${String(slug)}`;
+
 // A section slug is part of its graph vertex id (`section:<artifact>:<slug>`),
 // so it must be unique within the artifact. It keeps the letters and digits of
 // every script: methodology releases write headings in the conversation

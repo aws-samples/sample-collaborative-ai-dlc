@@ -17,18 +17,16 @@
 // stamped from the TRUSTED container ENV scope, never from agent tool args. Any
 // caller-supplied reserved prop is dropped.
 
-import { createHash } from 'node:crypto';
 import gremlin from 'gremlin';
 import { randomUUID } from 'node:crypto';
 import {
   DERIVED_ITEM_LABELS,
   flattenVertexMap,
   isCurrentRow,
-  jsonListProp as jsonList,
+  compactArtifact,
 } from '../graph-rows.js';
 import {
   artifactAliases,
-  artifactLogicalKey,
   artifactLogicalKeyFromRow,
   readCurrentArtifactHeads,
   readIntentArtifactEntries,
@@ -37,9 +35,17 @@ import {
   selectCurrentArtifactHeads,
   VERSIONED_RELATIONSHIP_EDGES,
 } from '../artifact-versioning.js';
-import { validateStructuredBlock } from '../artifact-extractors.js';
+import { validateStructuredBlock, derivedItemId as derivedId } from '../artifact-extractors.js';
 import { htmlArtifactRefusal } from '../html-artifact.js';
 import { contributionArtifactId } from '../ensemble-contribution.js';
+import { planArtifactHead } from '../artifact-identity.js';
+import { buildItemCoverage, planItemEdges } from '../artifact-item-graph.js';
+import { sanitizeProps } from '../graph-properties.js';
+import { codeFileIdentity, traceabilitySlug } from '../code-file-contract.js';
+export { codeFileIdentity, traceabilitySlug } from '../code-file-contract.js';
+import { LEARNING_LAYERS, knowledgeStamp as stampKnowledge } from '../knowledge-contract.js';
+export { sanitizeProps } from '../graph-properties.js';
+export { LEARNING_LAYERS } from '../knowledge-contract.js';
 
 const __ = gremlin.process.statics;
 const { cardinality } = gremlin.process;
@@ -98,16 +104,6 @@ export const UNIT_OF_WORK_LABEL = 'UnitOfWork';
 export const CODE_FILE_LABEL = 'CodeFile';
 export const IMPLEMENTED_BY_EDGE = 'IMPLEMENTED_BY';
 
-// Deterministic slug used to match a coverage evidence id to a graph vertex's
-// `slug` property. Single implementation shared with code-traceability.js so
-// the collection and persistence sides can never drift out of agreement.
-export const traceabilitySlug = (value) =>
-  String(value ?? '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-
 // Pull-request record: the run-level output opened at fan-in, anchored
 // Intent --HAS_PR--> PullRequest. One vertex per repo. The id embeds the
 // intentId + repo, so it is globally unique (not intent-scoped).
@@ -118,7 +114,6 @@ export const HAS_UNIT_PR_EDGE = 'HAS_UNIT_PR';
 
 // The two runtime learnings layers V2's resolver interleaves. Mirrors the
 // learnings half of shared/blocks.js RULE_LAYERS.
-export const LEARNING_LAYERS = ['team-learnings', 'project-learnings'];
 
 // Anchor edge: Intent --CONTAINS--> Artifact (scope membership).
 export const ANCHOR_EDGE = 'CONTAINS';
@@ -173,50 +168,6 @@ const assertId = (id) => {
   return id;
 };
 
-// Props the agent may never set — they are the trusted provenance stamp. Dropped
-// from any caller-supplied bag before write.
-const RESERVED_PROPS = new Set([
-  'id',
-  'artifact_type',
-  'project_id',
-  'intent_id',
-  'created_by_execution_id',
-  'created_by_stage_instance_id',
-  'updated_by_stage_instance_id',
-  'section_index',
-  'unit_slug',
-  'stage_attempt',
-  'artifact_logical_key',
-  'artifact_aliases',
-  'generation',
-  'collaboration_epoch',
-  'edit_revision',
-  'version_count',
-  'created_at',
-  'updated_at',
-  // Supersede bookkeeping is owned by the rewind flow (intents lambda) + the
-  // un-supersede below — never settable from agent tool args. (`status` stays
-  // agent-settable: it is an existing free-form prop, e.g. 'draft'.)
-  'superseded_at',
-  'superseded_by',
-  // Post-hoc edit bookkeeping (shared/artifact-edit.js): drift markers, edit
-  // provenance and verification stamps are server-owned trust anchors — an
-  // agent must never spoof "a human edited/verified this" or clear a drift
-  // marker by prop-writing. The stale marker IS cleared on update, but via the
-  // dedicated rehabilitation below, never from the props bag.
-  'stale_since',
-  'stale_reason',
-  'edited_by',
-  'edited_by_name',
-  'edited_at',
-  'edit_origin',
-  'edit_ref',
-  'verified_by',
-  'verified_by_name',
-  'verified_at',
-  'verify_note',
-]);
-
 // The server-owned `status` of a contribution a persona wrote itself (a gap stub
 // the platform wrote carries `gap`).
 const CONTRIBUTION_RECORDED_STATUS = 'recorded';
@@ -239,31 +190,13 @@ const GENERATION_METADATA_PROPS = [
   'enriched_at',
 ];
 
-export const sanitizeProps = (properties = {}) => {
-  const clean = {};
-  for (const [k, v] of Object.entries(properties)) {
-    if (RESERVED_PROPS.has(k)) continue;
-    if (v === undefined || v === null) continue;
-    clean[k] = typeof v === 'string' ? v : JSON.stringify(v);
-  }
-  return clean;
-};
-
 // Normalization/currency-filter/JSON-list helpers live in shared/graph-rows.js
 // (see the re-export at the top). Reads must NEVER surface stale rows — an
 // agent acting on a superseded section is worse than one with no graph at all.
 // Explicit-id getArtifact is the one deliberate exception (a needle read may
 // target history).
 
-const byteLength = (value = '') => Buffer.byteLength(String(value ?? ''), 'utf8');
-
-export const compactArtifact = (artifact = {}) => {
-  const { content, ...rest } = artifact;
-  return {
-    ...rest,
-    contentLength: byteLength(content),
-  };
-};
+export { compactArtifact };
 
 const artifactToc = (artifact = {}) => {
   const headings = [];
@@ -275,22 +208,10 @@ const artifactToc = (artifact = {}) => {
   return { ...compactArtifact(artifact), headings };
 };
 
-const derivedId = ({ label, intentId, slug }) =>
-  `${String(label).toLowerCase()}:${intentId}:${String(slug)}`;
-
-export const codeFileIdentity = ({ intentId, repository, commitRef, filePath }) => {
-  const digest = createHash('sha256')
-    .update(JSON.stringify([intentId, repository, commitRef, filePath]))
-    .digest('hex');
-  return `codefile:${digest}`;
-};
-
 // The searchable text of an artifact row: title/body/type plus enrichment
 // summaries, so a query phrased in the summary's wording still hits.
 const searchCorpus = (a) =>
   `${a.title ?? ''}\n${a.content ?? ''}\n${a.artifact_type ?? ''}\n${a.summary_gist ?? ''}\n${a.summary_claims ?? ''}`;
-
-const briefItem = (i) => ({ slug: i.slug, title: i.title ?? '' });
 
 const snippetFor = (text = '', needle = '', radius = 180) => {
   const body = String(text ?? '');
@@ -616,47 +537,8 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
         ? (scope.agentRef ?? (scope.systemWriter === true ? props.collaborator : null))
         : null;
     const identity = logicalIdentity(artifactType, contributionPersona);
-    const baseLogicalKey = artifactLogicalKey(identity);
-    let logicalKey = baseLogicalKey;
     const rows = await readIntentArtifactEntries(g, scope.intentId);
-    let logicalRows = rows.filter((row) => sameLogicalArtifact(row, identity));
-    const sameTupleRows = rows.filter(
-      (row) =>
-        String(row.created_by_stage_instance_id ?? '') === String(scope.stageInstanceId ?? '') &&
-        String(row.artifact_type ?? '') === artifactType &&
-        (row.section_index === undefined ||
-          row.section_index === null ||
-          String(row.section_index) === String(scope.sectionIndex ?? '')) &&
-        (row.unit_slug === undefined ||
-          row.unit_slug === null ||
-          String(row.unit_slug) === String(scope.unitSlug ?? '')),
-    );
-    const requestedRows = sameTupleRows.filter(
-      (row) => row.id === id || artifactAliases(row).includes(id),
-    );
-    const requestedLogicalKeys = new Set(
-      requestedRows.map((row) => artifactLogicalKeyFromRow(row, scope.intentId)),
-    );
-    let head = selectCanonicalArtifact(
-      rows.filter((row) =>
-        requestedLogicalKeys.has(artifactLogicalKeyFromRow(row, scope.intentId)),
-      ),
-    );
-    if (!head) {
-      const baseHead = selectCanonicalArtifact(logicalRows);
-      if (baseHead?.superseded_at) {
-        // A rerun may choose a new id. With one superseded logical head, that
-        // id becomes an alias and the stable public head is reused.
-        head = baseHead;
-      } else if (baseHead) {
-        // Compatibility: one stage attempt may deliberately emit multiple
-        // documents of the same artifact type. Keep those current siblings in
-        // deterministic slots; restart canonicalization still applies to each.
-        logicalKey = `${baseLogicalKey}#${id}`;
-        logicalRows = rows.filter((row) => row.artifact_logical_key === logicalKey);
-        head = selectCanonicalArtifact(logicalRows);
-      }
-    }
+    let { head, logicalKey } = planArtifactHead({ rows, identity, id });
     const contributionProps =
       artifactType === 'contribution'
         ? contributionPropsFor({ id, props, head, isCreate: true })
@@ -1037,13 +919,7 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
   // Provenance for a team-knowledge entry: project scope + which run produced it.
   // Unlike an artifact (stamped with the owning intent), knowledge is project
   // data, so `created_by_intent_id` is provenance, not scope.
-  const knowledgeStamp = () => ({
-    project_id: scope.projectId ?? '',
-    created_by_intent_id: scope.intentId ?? '',
-    created_by_execution_id: scope.executionId ?? '',
-    created_by_stage_instance_id: scope.stageInstanceId ?? '',
-    created_at: now(),
-  });
+  const knowledgeStamp = () => stampKnowledge(scope, now());
 
   // Record a durable learning for the project. Upserts the Project anchor (it is
   // normally created by the projects service, but a v2 project may predate the
@@ -1705,113 +1581,8 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
   //   (covers/mappings pointing at slugs that do not exist).
   // `unitSlug` narrows the story/contract view to one lane. Compact by
   // construction (slug/title lists, never bodies).
-  const getCoverage = async ({ unitSlug = null } = {}) => {
-    const items = await getItems({ limit: 500 });
-    const byLabel = (label) => items.filter((i) => (i.label ?? '') === label);
-    const requirements = byLabel('Requirement');
-    const stories = byLabel('Story');
-    const mappings = byLabel('StoryMapEntry');
-    const contracts = byLabel('Contract');
-    const components = byLabel('Component');
-
-    const storySlugs = new Set(stories.map((s) => s.slug));
-    const requirementSlugs = new Set(requirements.map((r) => r.slug));
-
-    const coveredRequirements = new Set(stories.flatMap((s) => jsonList(s.covers)));
-    const uncovered = requirements.filter((r) => !coveredRequirements.has(r.slug));
-    const uncoveredMustHave = uncovered.filter((r) =>
-      String(r.priority ?? '')
-        .toLowerCase()
-        .startsWith('must'),
-    );
-
-    const mappedStories = new Set(mappings.flatMap((m) => jsonList(m.stories)));
-    const unmappedStories = stories.filter((s) => !mappedStories.has(s.slug));
-
-    const unknownRefs = [];
-    for (const s of stories) {
-      for (const ref of jsonList(s.covers)) {
-        if (!requirementSlugs.has(ref))
-          unknownRefs.push({ kind: 'story-covers-unknown-requirement', from: s.slug, ref });
-      }
-    }
-    for (const m of mappings) {
-      for (const ref of jsonList(m.stories)) {
-        if (!storySlugs.has(ref))
-          unknownRefs.push({ kind: 'mapping-references-unknown-story', from: m.slug, ref });
-      }
-    }
-    const componentSlugs = new Set(components.map((c) => c.slug));
-    for (const c of components) {
-      for (const ref of jsonList(c.depends_on)) {
-        if (!componentSlugs.has(ref))
-          unknownRefs.push({ kind: 'component-depends-unknown-component', from: c.slug, ref });
-      }
-    }
-
-    // Component dependency cycles — Kahn's algorithm over the KNOWN deps; any
-    // node never freed sits on a cycle. Unknown deps are already reported
-    // above and excluded here so one bad reference doesn't fake a cycle.
-    const componentCycles = (() => {
-      const deps = new Map(
-        components.map((c) => [
-          c.slug,
-          jsonList(c.depends_on).filter((d) => componentSlugs.has(d)),
-        ]),
-      );
-      const remaining = new Set(deps.keys());
-      let progressed = true;
-      while (progressed) {
-        progressed = false;
-        // Live Set iteration is safe for deletes; the outer loop re-runs until
-        // a full pass frees nothing.
-        for (const slug of remaining) {
-          if (deps.get(slug).every((d) => !remaining.has(d))) {
-            remaining.delete(slug);
-            progressed = true;
-          }
-        }
-      }
-      return [...remaining].toSorted();
-    })();
-
-    const out = {
-      counts: {
-        requirements: requirements.length,
-        stories: stories.length,
-        mappings: mappings.length,
-        contracts: contracts.length,
-        components: components.length,
-      },
-      uncoveredRequirements: uncovered.map(briefItem),
-      uncoveredMustHave: uncoveredMustHave.map(briefItem),
-      unmappedStories: unmappedStories.map(briefItem),
-      unknownReferences: unknownRefs,
-      componentCycles,
-    };
-    if (unitSlug) {
-      const unitStoryIds = new Set(
-        mappings.filter((m) => (m.unit ?? '') === unitSlug).flatMap((m) => jsonList(m.stories)),
-      );
-      out.unit = {
-        slug: unitSlug,
-        stories: stories.filter((s) => unitStoryIds.has(s.slug)).map(briefItem),
-        storyIds: [...unitStoryIds].toSorted(),
-        contracts: contracts
-          .filter(
-            (c) => (c.provider ?? '') === unitSlug || jsonList(c.consumers).includes(unitSlug),
-          )
-          .map((c) => ({
-            slug: c.slug,
-            title: c.title ?? '',
-            role: (c.provider ?? '') === unitSlug ? 'provides' : 'consumes',
-            provider: c.provider ?? '',
-            consumers: jsonList(c.consumers),
-          })),
-      };
-    }
-    return out;
-  };
+  const getCoverage = async ({ unitSlug = null } = {}) =>
+    buildItemCoverage(await getItems({ limit: 500 }), { unitSlug });
 
   // ── Item↔item traceability edges ──
   // Materialize the slug references the structure contracts already make
@@ -1853,86 +1624,18 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
       .map(flattenValueMap)
       .filter(isCurrentRow);
 
-    // slug → vertex id per label, CURRENT rows only — an edge is only created
-    // when its target currently exists, and stale targets lose their edges on
-    // the next sweep via the drop pass below.
-    const bySlug = new Map(DERIVED_ITEM_LABELS.map((l) => [l, new Map()]));
-    bySlug.set(UNIT_OF_WORK_LABEL, new Map(unitRows.map((u) => [u.slug, u.id])));
-    for (const i of items) bySlug.get(i.label)?.set(i.slug, i.id);
-    const target = (label, slug) => bySlug.get(label)?.get(String(slug)) ?? null;
-
-    // Managed labels per source — ONLY these are dropped on the sweep, so
-    // edges owned elsewhere survive (UnitOfWork DEPENDS_ON from mirrorUnitDag,
-    // item DERIVED_FROM from mirrorArtifactDerivations).
-    const managed = {
-      Story: ['COVERS', 'FOR_PERSONA', 'DEPENDS_ON'],
-      Component: ['DEPENDS_ON'],
-      StoryMapEntry: ['IMPLEMENTS'],
-      [UNIT_OF_WORK_LABEL]: ['EXPOSES', 'CONSUMES_CONTRACT'],
-    };
-    // Refs per source row: [edge, toLabel, slugs[]].
-    const refs = {
-      Story: (r) => [
-        ['COVERS', 'Requirement', jsonList(r.covers)],
-        ['FOR_PERSONA', 'Persona', r.persona ? [r.persona] : []],
-        ['DEPENDS_ON', 'Story', jsonList(r.depends_on)],
-      ],
-      Component: (r) => [['DEPENDS_ON', 'Component', jsonList(r.depends_on)]],
-      StoryMapEntry: (r) => [
-        ['IMPLEMENTS', 'Story', jsonList(r.stories)],
-        ['IMPLEMENTS', UNIT_OF_WORK_LABEL, r.unit ? [r.unit] : []],
-      ],
-    };
-    // Contract wiring is INVERTED (the unit is the acting side): resolve the
-    // unit-sourced edges from the Contract rows' provider/consumers props.
-    const unitContractRefs = new Map(); // unitId → [{ edge, toId }]
-    for (const c of items.filter((i) => i.label === 'Contract')) {
-      const link = (unitSlug, edge) => {
-        const unitVertex = target(UNIT_OF_WORK_LABEL, unitSlug);
-        if (!unitVertex) return;
-        if (!unitContractRefs.has(unitVertex)) unitContractRefs.set(unitVertex, []);
-        unitContractRefs.get(unitVertex).push({ edge, toId: c.id });
-      };
-      if (c.provider) link(c.provider, 'EXPOSES');
-      for (const consumer of jsonList(c.consumers)) link(consumer, 'CONSUMES_CONTRACT');
-    }
-
     let edges = 0;
-    const sweep = async ({ label, id, planned }) => {
+    for (const { label, id, managed, links } of planItemEdges(items, unitRows)) {
       // Drop-then-recreate keeps the sweep idempotent AND removes edges whose
-      // ref disappeared. Managed labels only (see above).
+      // ref disappeared. Preserve DAG and DERIVED_FROM edges owned elsewhere.
       await vAt(label, id)
-        .outE(...managed[label])
+        .outE(...managed)
         .drop()
         .next();
-      const seen = new Set();
-      for (const { edge, toLabel, toId } of planned) {
-        const key = `${edge}→${toId}`;
-        if (!toId || toId === id || seen.has(key)) continue;
-        seen.add(key);
+      for (const { edge, toLabel, toId } of links) {
         await ensureEdge({ fromLabel: label, fromId: id, toLabel, toId, edge });
         edges += 1;
       }
-    };
-
-    for (const item of items) {
-      const plan = refs[item.label];
-      if (!plan) continue;
-      const planned = plan(item).flatMap(([edge, toLabel, slugs]) =>
-        slugs.map((slug) => ({ edge, toLabel, toId: target(toLabel, slug) })).filter((p) => p.toId),
-      );
-      await sweep({ label: item.label, id: item.id, planned });
-    }
-    for (const u of unitRows) {
-      await sweep({
-        label: UNIT_OF_WORK_LABEL,
-        id: u.id,
-        planned: (unitContractRefs.get(u.id) ?? []).map((r) => ({
-          edge: r.edge,
-          toLabel: 'Contract',
-          toId: r.toId,
-        })),
-      });
     }
     return { edges };
   };

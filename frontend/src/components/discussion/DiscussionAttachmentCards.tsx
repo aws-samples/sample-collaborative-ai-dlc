@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Download } from 'lucide-react';
@@ -35,6 +35,11 @@ export function DiscussionAttachmentCards({
       {attachments.map((attachment) => (
         <AttachmentCard
           key={JSON.stringify([
+            scope.kind,
+            scope.kind === 'intent' ? scope.projectId : null,
+            scope.kind === 'intent' ? scope.intentId : scope.sprintId,
+            discussionId,
+            messageId,
             attachment.kind,
             attachment.kind === 'file'
               ? attachment.attachmentId
@@ -67,10 +72,25 @@ function AttachmentCard({
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const [artifact, setArtifact] = useState<DiscussionArtifactRead | null>(null);
+  const lifetime = useRef(0);
+  useEffect(
+    () => () => {
+      lifetime.current++;
+    },
+    [],
+  );
+  useEffect(
+    () => () => {
+      if (preview?.startsWith('blob:')) URL.revokeObjectURL(preview);
+    },
+    [preview],
+  );
   const artifactId = attachment.kind === 'artifact' ? attachment.artifactId : null;
+  const logicalKey = attachment.kind === 'artifact' ? attachment.logicalKey : undefined;
   const versionId = attachment.versionId;
   const image =
     attachment.kind === 'file' &&
+    attachment.previewSupported !== false &&
     ['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'].includes(attachment.mimeType);
   const artifactStatus = [
     artifact?.hasNewerVersion && 'Newer version available',
@@ -84,7 +104,12 @@ function AttachmentCard({
     let cancelled = false;
     const refresh = () => {
       discussionsService
-        .readArtifact(scope, discussionId, { artifactId, versionId }, { includeContent: false })
+        .readArtifact(
+          scope,
+          discussionId,
+          { artifactId, versionId, ...(logicalKey ? { logicalKey } : {}) },
+          { includeContent: false },
+        )
         .then((result) => {
           if (!cancelled) {
             setArtifact((previous) => ({
@@ -102,13 +127,15 @@ function AttachmentCard({
     return () => {
       cancelled = true;
     };
-  }, [artifactId, versionId, scope, discussionId]);
+  }, [artifactId, logicalKey, versionId, scope, discussionId]);
   const run = async (action: 'preview' | 'download') => {
+    const active = lifetime.current;
     setBusy(true);
     setError(null);
     try {
       if (attachment.kind === 'artifact') {
         const result = await discussionsService.readArtifact(scope, discussionId, attachment);
+        if (active !== lifetime.current) return;
         setArtifact(result);
         setOpen(true);
       } else {
@@ -119,6 +146,10 @@ function AttachmentCard({
           attachment.attachmentId,
           action === 'preview',
         );
+        if (active !== lifetime.current) {
+          if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+          return;
+        }
         if (action === 'preview') {
           setPreview(url);
           setOpen(true);
@@ -128,12 +159,14 @@ function AttachmentCard({
           link.download = attachment.filename;
           link.rel = 'noopener noreferrer';
           link.click();
+          if (url.startsWith('blob:')) window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'File access failed');
+      if (active === lifetime.current)
+        setError(reason instanceof Error ? reason.message : 'File access failed');
     } finally {
-      setBusy(false);
+      if (active === lifetime.current) setBusy(false);
     }
   };
   return (

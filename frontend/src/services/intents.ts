@@ -86,6 +86,10 @@ export interface IntentDraftSetup {
 }
 
 export interface Intent {
+  /** Omitted by legacy hosts; false explicitly disables execution controls. */
+  executionEnabled?: boolean;
+  /** Imported or foreign-host history whose authored state cannot be changed here. */
+  readOnly?: boolean;
   configurationPending?: boolean;
   draftSetup?: IntentDraftSetup;
   draftRevision?: number;
@@ -741,7 +745,8 @@ export interface ArtifactImpact {
   downstream: ArtifactImpactDownstream[];
   executionActive: boolean;
   editBlocked: boolean;
-  blockReason: 'execution_active' | 'quorum_edit_active' | null;
+  blockReason: 'execution_active' | 'quorum_edit_active' | 'platform_read_only' | null;
+  declaredEvidenceAvailable?: boolean;
   activeQuorumEditId: string | null;
 }
 
@@ -1132,6 +1137,19 @@ export interface IntentGraphEdge {
 export interface IntentKnowledgeGraph {
   nodes: IntentGraphNode[];
   edges: IntentGraphEdge[];
+  /** Present when the provider implements only this explicitly bounded graph surface. */
+  scope?:
+    | 'artifacts-and-units'
+    | 'artifacts-units-and-project-knowledge'
+    | 'artifacts-units-project-knowledge-and-discussions'
+    | 'stored-knowledge';
+  unavailableDomains?: ('artifact-influence' | 'code-files' | 'pull-requests')[];
+  warnings?: (
+    | 'ambiguous-delivery'
+    | 'unresolved-code-evidence'
+    | 'stale-code-evidence'
+    | 'stale-influence-evidence'
+  )[];
 }
 
 // Per-intent usage+cost summary within a project rollup.

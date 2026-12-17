@@ -7,11 +7,17 @@ vi.mock('@/components/discussion/DiscussButton', () => ({ DiscussButton: () => n
 vi.mock('@/components/intent/IntentGraphPopover', () => ({ IntentGraphPopover: () => null }));
 vi.mock('@/components/intent/DerivedItemCountChip', () => ({ DerivedItemCountChip: () => null }));
 vi.mock('@/components/intent/ArtifactEditControls', () => ({
-  ArtifactEditControls: () => null,
+  ArtifactEditControls: ({ onStartEdit }: { onStartEdit: () => void }) => (
+    <button onClick={onStartEdit}>Edit artifact</button>
+  ),
   ArtifactStaleBadge: () => null,
 }));
 vi.mock('@/components/intent/ArtifactHistoryDrawer', () => ({ ArtifactHistoryDrawer: () => null }));
-vi.mock('@/components/intent/ArtifactContentEditor', () => ({ ArtifactContentEditor: () => null }));
+vi.mock('@/components/intent/ArtifactContentEditor', () => ({
+  ArtifactContentEditor: ({ onDone }: { onDone: () => void }) => (
+    <button onClick={onDone}>Finish editing</button>
+  ),
+}));
 vi.mock('@/components/intent/ArtifactContent', () => ({
   ArtifactContent: ({ content }: { content: string }) => <div>{content}</div>,
 }));
@@ -28,6 +34,17 @@ const artifact: IntentArtifact = {
 };
 
 describe('ArtifactViewer body states', () => {
+  it('keeps cloud editing controls around the shared card and restores the body afterward', async () => {
+    const user = userEvent.setup();
+    render(<ArtifactViewer artifact={{ ...artifact, content: '# Design' }} />);
+    await user.click(screen.getByRole('button', { name: 'Edit artifact' }));
+    expect(screen.queryByText('# Design')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit artifact' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Finish editing' }));
+    expect(screen.getByText('# Design')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit artifact' })).toBeInTheDocument();
+  });
+
   it('says the body is loading until it arrives', () => {
     const { rerender } = render(<ArtifactViewer artifact={artifact} />);
     expect(screen.getByRole('status')).toHaveTextContent('Loading document…');

@@ -127,6 +127,8 @@ export interface ReleaseChannels {
   candidate: ReleaseChannelPointer | null;
   preview: ReleaseChannelPointer | null;
   pinningEnabled?: boolean;
+  executionEnabled?: boolean;
+  publicationMode?: 'aws-seed' | 'operator-bundle';
 }
 
 // An allowlisted compatibility profile an admin may register, annotated with

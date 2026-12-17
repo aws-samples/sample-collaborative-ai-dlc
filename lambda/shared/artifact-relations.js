@@ -1,0 +1,8 @@
+export const VERSIONED_RELATIONSHIP_EDGES = [
+  'PRODUCES',
+  'CONSUMES',
+  'DERIVED_FROM',
+  'RELATES_TO',
+  'DEPENDS_ON',
+  'CITES',
+];

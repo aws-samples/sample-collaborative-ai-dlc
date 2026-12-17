@@ -49,6 +49,7 @@ export function useArtifactEditability(artifact: IntentArtifact): string | null 
   const { detail, stageAccess } = useIntent();
   const { readOnly } = useSpacePermissions();
   if (readOnly) return 'You have view-only access to this space.';
+  if (detail?.intent.readOnly) return HISTORY_READ_ONLY_REASON;
   if (!stageAccess(artifact.createdByStageInstanceId)?.decide)
     return 'You need decision permission for this stage to edit the document.';
   if (artifact.supersededAt) return 'Superseded by a rewind — edit its replacement instead';
@@ -146,8 +147,9 @@ export function ArtifactEditControls({
   onStartEdit: () => void;
   className?: string;
 }) {
-  const { projectId, intentId, reload } = useIntent();
+  const { projectId, intentId, reload, detail } = useIntent();
   const blocked = useArtifactEditability(artifact);
+  const quorumBlocked = blocked || intentExecutionDisabledReason(detail?.intent);
 
   const [impact, setImpact] = useState<ArtifactImpact | null>(null);
   const [impactLoading, setImpactLoading] = useState(false);
@@ -210,6 +212,15 @@ export function ArtifactEditControls({
 
   const consumedBy = impact?.consumingStages ?? [];
   const downstream = impact?.downstream ?? [];
+  const currentBlock =
+    blocked ||
+    (impact?.editBlocked
+      ? impact.blockReason === 'platform_read_only'
+        ? 'This execution is historical or belongs to a different platform.'
+        : impact.blockReason === 'quorum_edit_active'
+          ? 'A Quorum edit is in progress for this intent.'
+          : 'The execution is active; wait for it to park or finish.'
+      : null);
 
   return (
     // Local provider — see ArtifactStaleBadge.
@@ -247,7 +258,7 @@ export function ArtifactEditControls({
                 size="icon"
                 className="h-6 w-6"
                 aria-label="Edit with Quorum"
-                disabled={Boolean(blocked)}
+                disabled={Boolean(quorumBlocked)}
                 onClick={(e) => {
                   e.stopPropagation();
                   setError(null);
@@ -259,7 +270,7 @@ export function ArtifactEditControls({
             </span>
           </TooltipTrigger>
           <TooltipContent className="text-xs">
-            {blocked ?? 'Edit with Quorum — it plans and applies the downstream updates too'}
+            {quorumBlocked ?? 'Edit with Quorum — it plans and applies the downstream updates too'}
           </TooltipContent>
         </Tooltip>
         {error && (
@@ -278,10 +289,18 @@ export function ArtifactEditControls({
               </DialogTitle>
               <DialogDescription asChild>
                 <div className="space-y-3 pt-1 text-left text-sm">
+                  {currentBlock && <p role="alert">{currentBlock}</p>}
+                  {impact?.declaredEvidenceAvailable === false && (
+                    <p role="status" className="text-muted-foreground">
+                      Declared inputs could not be checked. This warning shows recorded reads and
+                      relationships only.
+                    </p>
+                  )}
                   {consumedBy.length === 0 && downstream.length === 0 ? (
                     <p>
-                      No other work depends on this document yet. You can edit it directly; later
-                      stages will read the new version.
+                      {impact?.declaredEvidenceAvailable === false
+                        ? 'No consuming stages or relationships are recorded for this document.'
+                        : 'No other work depends on this document yet. You can edit it directly; later stages will read the new version.'}
                     </p>
                   ) : (
                     <>
@@ -342,7 +361,7 @@ export function ArtifactEditControls({
                 Cancel
               </Button>
               <Button
-                disabled={Boolean(blocked)}
+                disabled={Boolean(currentBlock)}
                 variant="outline"
                 size="sm"
                 className="gap-1.5"
@@ -355,7 +374,7 @@ export function ArtifactEditControls({
                 Edit anyway
               </Button>
               <Button
-                disabled={Boolean(blocked)}
+                disabled={Boolean(currentBlock) || Boolean(quorumBlocked)}
                 size="sm"
                 className="gap-1.5"
                 onClick={() => {
@@ -385,7 +404,7 @@ export function ArtifactEditControls({
               </DialogDescription>
             </DialogHeader>
             <Textarea
-              disabled={Boolean(blocked)}
+              disabled={Boolean(quorumBlocked)}
               value={changeDescription}
               onChange={(e) => setChangeDescription(e.target.value)}
               placeholder="e.g. Reposition the product for the EU market instead of the US market; adjust the competitor list accordingly…"
@@ -400,7 +419,7 @@ export function ArtifactEditControls({
               <Button
                 size="sm"
                 className="gap-1.5"
-                disabled={Boolean(blocked) || !changeDescription.trim() || submitting}
+                disabled={Boolean(quorumBlocked) || !changeDescription.trim() || submitting}
                 onClick={startQuorum}
               >
                 {submitting ? (
@@ -446,3 +465,4 @@ function ImpactList({ title, lines }: { title: string; lines: string[] }) {
     </div>
   );
 }
+import { HISTORY_READ_ONLY_REASON, intentExecutionDisabledReason } from '@/lib/intentActions';

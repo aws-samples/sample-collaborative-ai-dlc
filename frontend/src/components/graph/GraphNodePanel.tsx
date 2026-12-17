@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { X, ArrowRight, ArrowLeft, ChevronRight } from 'lucide-react';
 import { type LayoutNode, getNodeCfg, EDGE_LABELS } from './graphTypes';
+import { formatGateAnswer } from '@/lib/gateAnswerText';
 
 // ---------------------------------------------------------------------------
 // Props
@@ -254,6 +255,42 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
   const type = node.type;
 
   switch (type) {
+    case 'Discussion': {
+      const entityType = str(node, 'entityType');
+      const status = str(node, 'status');
+      const questionIndex = node.questionIndex;
+      const unavailable = str(node, 'anchorUnavailableReason');
+      return (
+        <div className="space-y-3">
+          {entityType && (
+            <DetailField label="Topic">
+              <DetailText value={entityType} />
+            </DetailField>
+          )}
+          {status && (
+            <DetailField label="Status">
+              <StatusBadge status={status} />
+            </DetailField>
+          )}
+          {typeof questionIndex === 'number' &&
+            Number.isInteger(questionIndex) &&
+            questionIndex >= 0 && (
+              <DetailField label="Question">
+                <DetailText value={String(questionIndex + 1)} />
+              </DetailField>
+            )}
+          {unavailable && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {unavailable === 'ambiguous-artifact'
+                ? 'The artifact reference is ambiguous; no topic link is shown.'
+                : 'The original topic is not present in this graph. The discussion remains attached to this intent.'}
+            </p>
+          )}
+          {!entityType && !status && !unavailable && <EmptyContent />}
+        </div>
+      );
+    }
+
     case 'Requirement': {
       const description = str(node, 'description');
       const criteria = str(node, 'acceptance_criteria');
@@ -342,6 +379,16 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       const traceabilitySource = str(node, 'traceability_source');
       return (
         <div className="space-y-3">
+          {node.recordedOnly === true && (
+            <p role="status" className="text-xs text-muted-foreground">
+              File metadata is from a recorded commit, not a current filesystem inspection.
+              {node.evidenceStale === true &&
+                ' Some implementation references point to older revisions.'}
+              {typeof node.unresolvedEvidenceCount === 'number' &&
+                node.unresolvedEvidenceCount > 0 &&
+                ' Some declared references were unresolved when recorded.'}
+            </p>
+          )}
           {filePath && (
             <DetailField label="File Path">
               <code className="text-[11px] font-mono bg-muted/40 rounded px-1.5 py-0.5 break-all">
@@ -429,7 +476,9 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
     case 'Question': {
       const rawQuestions = str(node, 'questions');
       const agent = str(node, 'agent');
-      const rawAnswer = str(node, 'structured_answer');
+      const rawAnswer = str(node, 'answer') || str(node, 'structured_answer');
+      const status = str(node, 'status');
+      const answeredBy = str(node, 'answeredByName') || str(node, 'answeredBy');
       const parsedQuestions = tryParseJson(rawQuestions) as Array<{
         text?: string;
         question?: string;
@@ -440,9 +489,31 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
         answers?: Array<{ selectedOptions?: number[]; freeText?: string }>;
       } | null;
       const answerItems = parsedAnswer?.answers;
+      const plainAnswer =
+        rawAnswer && rawAnswer !== 'null' && !Array.isArray(answerItems)
+          ? formatGateAnswer(
+              parsedAnswer ?? rawAnswer,
+              Array.isArray(parsedQuestions) ? parsedQuestions : [],
+            )
+          : '';
 
       return (
         <div className="space-y-3">
+          {status && (
+            <DetailField label="Status">
+              <StatusBadge status={status} />
+            </DetailField>
+          )}
+          {answeredBy && (
+            <DetailField label="Answered by">
+              <DetailText value={answeredBy} />
+            </DetailField>
+          )}
+          {plainAnswer && (
+            <DetailField label="Recorded answer">
+              <DetailText value={plainAnswer} />
+            </DetailField>
+          )}
           {agent && (
             <DetailField label="Asked by">
               <span className="text-xs font-medium capitalize">{agent} agent</span>
@@ -454,8 +525,12 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
                 const questionText = q?.text || q?.question || '';
                 const options = q?.options;
                 const a = Array.isArray(answerItems) ? answerItems[i] : null;
-                const selectedIdxs = a?.selectedOptions || [];
-                const freeText = a?.freeText || '';
+                const selectedIdxs = Array.isArray(a?.selectedOptions)
+                  ? a.selectedOptions
+                      .map(Number)
+                      .filter((value) => Number.isInteger(value) && value >= 0)
+                  : [];
+                const freeText = typeof a?.freeText === 'string' ? a.freeText : '';
                 const hasAnswer = selectedIdxs.length > 0 || !!freeText;
 
                 return (
@@ -497,10 +572,14 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
                       </div>
                     )}
 
-                    {!hasAnswer && (
+                    {!hasAnswer && !plainAnswer && (
                       <div className="px-3 py-2">
                         <span className="text-[10px] text-muted-foreground/50 italic">
-                          Awaiting answer
+                          {status === 'superseded'
+                            ? 'Question retired'
+                            : status && status !== 'pending'
+                              ? 'No answer recorded for this question'
+                              : 'Awaiting answer'}
                         </span>
                       </div>
                     )}
@@ -510,6 +589,37 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
             </div>
           )}
           {!Array.isArray(parsedQuestions) && !agent && <EmptyContent />}
+        </div>
+      );
+    }
+
+    case 'Steering': {
+      const kind = str(node, 'kind');
+      const status = str(node, 'status');
+      const author = str(node, 'createdByName') || str(node, 'createdBy');
+      const target = str(node, 'targetStageId');
+      return (
+        <div className="space-y-3">
+          {kind && (
+            <DetailField label="Correction type">
+              <DetailText value={kind} />
+            </DetailField>
+          )}
+          {status && (
+            <DetailField label="Status">
+              <StatusBadge status={status} />
+            </DetailField>
+          )}
+          {author && (
+            <DetailField label="Recorded by">
+              <DetailText value={author} />
+            </DetailField>
+          )}
+          {target && (
+            <DetailField label="Target stage">
+              <DetailText value={target} />
+            </DetailField>
+          )}
         </div>
       );
     }
@@ -548,6 +658,11 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       const state = str(node, 'state');
       return (
         <div className="space-y-3">
+          {node.recordedOnly === true && (
+            <p role="status" className="text-xs text-muted-foreground">
+              This is saved delivery evidence. The provider has not been checked for current status.
+            </p>
+          )}
           {unitSlug && (
             <DetailField label="Unit">
               <span className="text-xs font-semibold">

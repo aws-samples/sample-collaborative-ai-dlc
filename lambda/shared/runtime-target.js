@@ -6,7 +6,21 @@
 // provider that owns the sessions' persistent EBS volumes. Callers that only
 // need SDK input use runtimeTargetInput; callers that manage session lifecycle
 // (shared/runtime-session.js) read capacityProviderArn from the full target.
+import { executionPlatform, PlatformError } from './platform/contracts.js';
+
 export const resolveRuntimeTarget = (meta, fallbackRuntimeArn = '') => {
+  const platform = executionPlatform(meta);
+  if (
+    platform.provider !== 'aws' ||
+    platform.workflowHost !== 'lambda-durable' ||
+    !['legacy', 'lambda-v1'].includes(platform.workflowVersion) ||
+    platform.runtimeProfile !== 'agentcore'
+  )
+    throw new PlatformError(
+      'EXECUTION_PLATFORM_MISMATCH',
+      'This execution cannot be dispatched or resumed through the AWS runtime host',
+      409,
+    );
   const snapshot = meta?.environment ?? meta?.environmentSnapshot ?? null;
   return {
     agentRuntimeArn: snapshot?.runtimeArn || fallbackRuntimeArn || '',

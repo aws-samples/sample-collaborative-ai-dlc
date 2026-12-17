@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { AlertCircle, Loader2, Sparkles } from 'lucide-react';
+import { intentExecutionDisabledReason } from '@/lib/intentActions';
 
 interface Props {
   open: boolean;
@@ -53,6 +54,7 @@ export function RecomposePanel({
   workflowVersion,
   onRelaunched,
 }: Props) {
+  const executionDisabled = Boolean(intentExecutionDisabledReason(intent));
   const [compiled, setCompiled] = useState<CompiledWorkflow | null>(null);
   const [phases, setPhases] = useState<PhaseNode[]>([]);
   const [grid, setGrid] = useState<Record<string, 'EXECUTE' | 'SKIP'> | null>(null);
@@ -337,14 +339,14 @@ export function RecomposePanel({
               onChange={(e) => setInstructions(e.target.value)}
               placeholder="Optional steering for the composer, e.g. skip the NFR work…"
               className="text-sm"
-              disabled={composing || pending || applying}
+              disabled={executionDisabled || composing || pending || applying}
               data-testid="recompose-instructions"
             />
             <Button
               type="button"
               variant="secondary"
               onClick={askComposer}
-              disabled={composing || pending || applying}
+              disabled={executionDisabled || composing || pending || applying}
               data-testid="recompose-ask-composer"
             >
               {composing || pending ? (
@@ -391,6 +393,7 @@ export function RecomposePanel({
                   applyAndRelaunch(latestInflight.proposal!.grid!, latestInflight.proposal!.scope)
                 }
                 disabled={
+                  executionDisabled ||
                   applying ||
                   !canRelaunch(latestInflight.proposal.grid!) ||
                   droppedRequired(latestInflight.proposal.grid!).length > 0
@@ -428,7 +431,7 @@ export function RecomposePanel({
                 grid={effectiveGrid}
                 lockedStageIds={lockedStageIds}
                 lockReasons={lockReasons}
-                disabled={applying}
+                disabled={executionDisabled || applying}
                 onToggle={toggleStage}
               />
               {dirty && (
@@ -437,7 +440,7 @@ export function RecomposePanel({
                     type="button"
                     size="sm"
                     onClick={() => applyAndRelaunch(grid!, gridScope ?? intent.scope ?? 'composed')}
-                    disabled={applying || !canRelaunch(effectiveGrid)}
+                    disabled={executionDisabled || applying || !canRelaunch(effectiveGrid)}
                     data-testid="recompose-apply-manual"
                   >
                     {applying && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}

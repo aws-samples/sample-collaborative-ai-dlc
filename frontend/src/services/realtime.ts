@@ -1,4 +1,5 @@
 import { authService } from './auth';
+import { api } from './api';
 import { currentSessionEpoch, notifySessionExpired } from './sessionExpiry';
 import {
   getRealtimeToken,
@@ -13,6 +14,13 @@ const YJS_URL = import.meta.env.VITE_YJS_SERVER_URL;
 
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'error';
 type MessageHandler = (data: any) => void;
+type RealtimeTransport = 'aws' | 'azure-web-pubsub';
+const configuredTransport = (): RealtimeTransport => {
+  const value = import.meta.env.VITE_REALTIME_PROVIDER ?? 'aws';
+  if (value !== 'aws' && value !== 'azure-web-pubsub')
+    throw new Error('Unsupported realtime provider');
+  return value;
+};
 
 interface ConnectionRequest {
   documentId: string;
@@ -27,6 +35,7 @@ const targetKey = (target: RealtimeScopeTarget): string => {
 };
 
 export class RealtimeService {
+  private readonly transport: RealtimeTransport;
   private ws: WebSocket | null = null;
   private status: ConnectionStatus = 'idle';
   private handlers: Map<string, Set<MessageHandler>> = new Map();
@@ -43,7 +52,8 @@ export class RealtimeService {
   private tokenExp: number | null = null;
   private cancelPendingHandshake: (() => void) | null = null;
 
-  constructor(listenForResume = true) {
+  constructor(listenForResume = true, transport: RealtimeTransport = configuredTransport()) {
+    this.transport = transport;
     if (!listenForResume || typeof window === 'undefined' || typeof document === 'undefined')
       return;
     window.addEventListener('focus', this.resumeConnection);
@@ -149,15 +159,53 @@ export class RealtimeService {
   }
 
   private async doConnect(request: ConnectionRequest): Promise<void> {
+    if (this.transport === 'azure-web-pubsub') {
+      if (!('intentId' in request.scopeTarget))
+        throw new Error('Azure application events currently require an intent scope');
+      const { projectId, intentId } = request.scopeTarget;
+      if (request.documentId !== `intent:${intentId}`)
+        throw new Error('Application event channel does not match the requested intent');
+      const connected = await api.post<{ url: string; expiresInSeconds: number }>(
+        `/projects/${encodeURIComponent(projectId)}/intents/${encodeURIComponent(intentId)}/realtime-connect`,
+        {},
+      );
+      if (!this.isCurrent(request)) return;
+      const url = new URL(connected.url);
+      if (
+        url.protocol !== 'wss:' ||
+        !url.hostname.endsWith('.webpubsub.azure.com') ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        !Number.isSafeInteger(connected.expiresInSeconds) ||
+        connected.expiresInSeconds < 1 ||
+        connected.expiresInSeconds > 600
+      )
+        throw new Error('Invalid managed application-event connection');
+      return this.openTransport(
+        request,
+        url.toString(),
+        Math.floor(Date.now() / 1000) + connected.expiresInSeconds,
+      );
+    }
     const epoch = currentSessionEpoch();
     const { session, expired } = await authService.resolveSession();
     if (expired) notifySessionExpired(epoch);
-    if (!session?.idToken) throw new Error('Not authenticated');
+    const apiToken = session?.apiToken ?? session?.idToken;
+    if (!apiToken) throw new Error('Not authenticated');
 
     const docToken = await getRealtimeToken(request.scopeTarget);
     if (!this.isCurrent(request)) return;
 
-    const url = `${WS_URL}?token=${session.idToken}&documentId=${encodeURIComponent(request.documentId)}&docToken=${encodeURIComponent(docToken.token)}`;
+    const url = `${WS_URL}?token=${encodeURIComponent(apiToken)}&documentId=${encodeURIComponent(request.documentId)}&docToken=${encodeURIComponent(docToken.token)}`;
+    return this.openTransport(request, url, docToken.exp);
+  }
+
+  private async openTransport(
+    request: ConnectionRequest,
+    url: string,
+    expiresAt: number,
+  ): Promise<void> {
     if (import.meta.env.DEV) console.log('[WebSocket] Connecting to:', request.documentId);
     const ws = new WebSocket(url);
     this.ws = ws;
@@ -193,8 +241,8 @@ export class RealtimeService {
         if (import.meta.env.DEV) console.log('[WebSocket] Connected to:', request.documentId);
         this.setStatus('connected');
         this.reconnectAttempts = 0;
-        this.tokenExp = docToken.exp;
-        this.scheduleTokenRefresh(request, docToken.exp);
+        this.tokenExp = expiresAt;
+        this.scheduleTokenRefresh(request, expiresAt);
         settle();
       };
 
@@ -245,6 +293,10 @@ export class RealtimeService {
   }
 
   send(action: string, data: any): void {
+    if (this.transport === 'azure-web-pubsub')
+      throw new Error(
+        'Application events are receive-only; use the authenticated REST API for writes',
+      );
     if (this.ws?.readyState !== WebSocket.OPEN) {
       if (import.meta.env.DEV) console.log('WebSocket not open, cannot send:', action);
       return;

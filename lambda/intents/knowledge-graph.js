@@ -26,11 +26,20 @@ import {
   DERIVED_ITEM_LABELS,
   flattenVertexMap,
   isCurrentRow as isCurrent,
-  jsonListProp,
 } from '../shared/graph-rows.js';
 import { selectCurrentArtifactHeads } from '../shared/artifact-versioning.js';
-import { REGISTRY } from '../shared/artifact-extractors.js';
 import { legacyQuestionAnchors } from '../shared/question-discussion.js';
+import {
+  artifactGraphNode,
+  derivedItemGraphNode,
+  projectKnowledgeGraphNode,
+  discussionGraphNode,
+  questionGraphNode,
+  steeringGraphNode,
+  pullRequestGraphNode,
+  unitPullRequestGraphNode,
+  codeFileGraphNode,
+} from '../shared/knowledge-graph-dto.js';
 
 const __ = gremlin.process.statics;
 const { t: T } = gremlin.process;
@@ -51,76 +60,6 @@ const flatten = flattenVertexMap;
 // EXPOSES / CONSUMES_CONTRACT Contract.
 export const ITEM_EDGES = ['COVERS', 'FOR_PERSONA', 'DEPENDS_ON', 'IMPLEMENTS'];
 export const UNIT_CONTRACT_EDGES = ['EXPOSES', 'CONSUMES_CONTRACT'];
-
-// Vertex-label → doc.fields lookup, built once from the extraction REGISTRY (the
-// single source of truth for typed-item schemas). Drives the generic itemFields
-// projection so a newly registered artifact type surfaces its fields for free.
-const ITEM_FIELDS_BY_LABEL = Object.freeze(
-  Object.fromEntries(Object.values(REGISTRY).map((spec) => [spec.label, spec.doc.fields])),
-);
-
-// Field names kept OUT of itemFields:
-//  - identity/label (id/title/name) — already carried as the node label; `name`
-//    is never a vertex prop (extractor maps it into title/label), so it's empty.
-//  - meta fields (priority/status) — surfaced as the flat node props the section
-//    chips + preview meta chips read; keeping them here would render them twice.
-//  - relation-backed fields — materialized as graph EDGES and rendered as
-//    clickable relationship rows; showing raw ids here would duplicate them.
-const ITEM_FIELD_EXCLUDE = new Set([
-  'id',
-  'title',
-  'name',
-  'priority',
-  'status',
-  'covers',
-  'depends_on',
-  'persona',
-  'stories',
-  'consumers',
-  'provider',
-  'unit',
-]);
-
-// Build the generic itemFields projection for a derived-item row from its type's
-// doc.fields: list fields (example is an array) parse via jsonListProp; text
-// fields stay strings. Empty values are skipped so the card stays tidy.
-const buildItemFields = (row) => {
-  const fields = ITEM_FIELDS_BY_LABEL[row.label];
-  if (!fields) return [];
-  const out = [];
-  for (const field of fields) {
-    if (ITEM_FIELD_EXCLUDE.has(field.name)) continue;
-    const raw = row[field.name];
-    if (Array.isArray(field.example)) {
-      const value = jsonListProp(raw);
-      if (value.length === 0) continue;
-      out.push({ name: field.name, description: field.description, kind: 'list', value });
-    } else {
-      const value = raw == null ? '' : String(raw);
-      if (!value) continue;
-      out.push({ name: field.name, description: field.description, kind: 'text', value });
-    }
-  }
-  return out;
-};
-
-// Bounded content preview for node payloads (full content stays on the detail DTO).
-const PREVIEW_CHARS = 400;
-const preview = (content) => {
-  const s = String(content ?? '');
-  return s.length > PREVIEW_CHARS ? `${s.slice(0, PREVIEW_CHARS)}…` : s;
-};
-
-// A Question vertex has no title — label it with the first question's text.
-const questionLabel = (questionsJson) => {
-  try {
-    const parsed = JSON.parse(questionsJson ?? '[]');
-    const first = Array.isArray(parsed) ? parsed[0]?.text : null;
-    return first ? String(first) : 'Question';
-  } catch {
-    return 'Question';
-  }
-};
 
 // Map edge-projection rows ({source,target,label} gremlin Maps) to plain
 // objects, keeping only edges whose BOTH endpoints are rendered nodes.
@@ -205,89 +144,14 @@ export const fetchKnowledgeGraph = async (g, { projectId, intentId, store }) => 
       label: intentVm.title || 'Intent',
       createdAt: intentVm.created_at ?? null,
     },
-    ...artifacts.map((a) => ({
-      id: a.id,
-      type: 'Artifact',
-      label: a.title || a.id,
-      artifactType: a.artifact_type ?? null,
-      createdByStageInstanceId: a.created_by_stage_instance_id ?? null,
-      createdAt: a.created_at ?? null,
-      updatedAt: a.updated_at ?? null,
-      contentPreview: preview(a.content),
-      contentLength: String(a.content ?? '').length,
-    })),
-    ...questions.map((q) => ({
-      id: q.id,
-      type: 'Question',
-      label: questionLabel(q.questions),
-      questions: q.questions ?? null,
-      answer: q.structured_answer ?? null,
-      answeredBy: q.answered_by ?? null,
-      answeredByName: q.answered_by_name ?? null,
-      answeredAt: q.answered_at ?? null,
-      createdAt: q.created_at ?? null,
-    })),
-    ...steering.map((s) => ({
-      id: s.id,
-      type: 'Steering',
-      label: preview(s.message) || 'Course correction',
-      kind: s.kind ?? null,
-      targetGateId: s.target_gate_id || null,
-      targetStageId: s.target_stage_id || null,
-      createdBy: s.created_by || null,
-      createdByName: s.created_by_name || null,
-      createdAt: s.created_at ?? null,
-    })),
-    ...discussions.map((d) => {
-      const anchor = legacyAnchors.get(d.id);
-      const questionIndex = anchor?.questionIndex ?? d.question_index;
-      return {
-        id: d.id,
-        type: 'Discussion',
-        label: anchor?.entityTitle || d.entity_title || 'Discussion',
-        ...(questionIndex != null ? { questionIndex } : {}),
-        entityType: d.entity_type ?? null,
-        status: d.status ?? null,
-        createdAt: d.created_at ?? null,
-      };
-    }),
-    ...knowledge.map((k) => ({
-      id: k.id,
-      type: 'TeamKnowledge',
-      label: k.title || k.id,
-      agentRef: k.agent_ref ?? null,
-      createdByIntentId: k.created_by_intent_id ?? null,
-      createdAt: k.created_at ?? null,
-      contentPreview: preview(k.content),
-      contentLength: String(k.content ?? '').length,
-    })),
-    ...learnings.map((l) => ({
-      id: l.id,
-      type: 'LearningRule',
-      label: l.title || l.id,
-      layer: l.layer ?? null,
-      pairing: l.pairing ?? null,
-      createdByIntentId: l.created_by_intent_id ?? null,
-      createdAt: l.created_at ?? null,
-      contentPreview: preview(l.content),
-      contentLength: String(l.content ?? '').length,
-    })),
+    ...artifacts.map(artifactGraphNode),
+    ...questions.map(questionGraphNode),
+    ...steering.map(steeringGraphNode),
+    ...discussions.map((row) => discussionGraphNode(row, legacyAnchors.get(row.id))),
+    ...knowledge.map((row) => projectKnowledgeGraphNode({ ...row, label: 'TeamKnowledge' })),
+    ...learnings.map((row) => projectKnowledgeGraphNode({ ...row, label: 'LearningRule' })),
     // ── Derived layer (UI-toggleable via graphLayer) ──
-    ...derivedItemRows.map((i) => ({
-      id: i.id,
-      // The vertex label IS the item type (Story/Requirement/…), surfaced by
-      // flatten() from T.label.
-      type: i.label || 'Item',
-      graphLayer: 'derived',
-      label: i.title || i.slug || i.id,
-      slug: i.slug ?? null,
-      artifactId: i.artifact_id ?? null,
-      artifactType: i.artifact_type ?? null,
-      priority: i.priority ?? null,
-      status: i.status ?? null,
-      itemFields: buildItemFields(i),
-      createdAt: i.created_at ?? null,
-    })),
+    ...derivedItemRows.map(derivedItemGraphNode),
     ...units.map((u) => ({
       id: u.id,
       type: 'UnitOfWork',
@@ -296,50 +160,9 @@ export const fetchKnowledgeGraph = async (g, { projectId, intentId, store }) => 
       slug: u.slug ?? null,
       createdAt: u.created_at ?? null,
     })),
-    ...codeFiles.map((file) => ({
-      id: file.id,
-      type: 'CodeFile',
-      graphLayer: 'implementation',
-      label: file.file_path || file.id,
-      file_path: file.file_path ?? null,
-      repository: file.repository ?? null,
-      commit_ref: file.commit_ref ?? null,
-      summary: file.summary ?? null,
-      intent_id: file.intent_id ?? null,
-      unit_slug: file.unit_slug ?? null,
-      stage_instance_id: file.stage_instance_id ?? null,
-      file_kind: file.file_kind ?? null,
-      traceability_source: file.traceability_source ?? null,
-      createdAt: file.created_at ?? null,
-      updatedAt: file.updated_at ?? null,
-    })),
-    ...prs.map((p) => ({
-      id: p.id,
-      type: 'PullRequest',
-      label: p.pr_number ? `PR #${p.pr_number}` : p.repository || 'Pull Request',
-      pr_url: p.pr_url ?? null,
-      pr_number: p.pr_number ?? null,
-      repository: p.repository ?? null,
-      branch: p.branch ?? null,
-      base_branch: p.base_branch ?? null,
-      createdAt: p.created_at ?? null,
-    })),
-    ...unitPrs.map((p) => ({
-      id: p.id,
-      type: 'UnitPullRequest',
-      label: `${p.unit_slug || 'Unit'} #${p.pr_number || '?'}`,
-      pr_url: p.pr_url ?? null,
-      pr_number: p.pr_number ?? null,
-      repository: p.repository ?? null,
-      provider: p.provider ?? null,
-      section_index: p.section_index ?? null,
-      unit_slug: p.unit_slug ?? null,
-      source_branch: p.source_branch ?? null,
-      target_branch: p.target_branch ?? null,
-      head_sha: p.head_sha ?? null,
-      state: p.state ?? null,
-      createdAt: p.created_at ?? null,
-    })),
+    ...codeFiles.map(codeFileGraphNode),
+    ...prs.map(pullRequestGraphNode),
+    ...unitPrs.map(unitPullRequestGraphNode),
   ];
   const nodeIds = new Set(nodes.map((n) => n.id));
 

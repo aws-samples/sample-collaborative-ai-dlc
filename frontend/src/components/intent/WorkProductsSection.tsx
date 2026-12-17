@@ -31,7 +31,13 @@ const NO_DOCUMENTS_COPY: Partial<Record<IntentDetail['intent']['status'], string
 export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps) {
   const { openArtifactPreview, openItemPreview, projectId, intentId, stageRows, phaseNameOf } =
     useIntent();
-  const { getNeighbors, derivedItems, itemsByArtifact } = useIntentGraph(projectId, intentId);
+  const {
+    getNeighbors,
+    derivedItems,
+    itemsByArtifact,
+    error: graphError,
+    scopeNote,
+  } = useIntentGraph(projectId, intentId);
 
   const questionGates = useMemo(
     () => gates.filter((g) => g.kind === 'question' || g.attachments?.length),
@@ -171,6 +177,17 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
         )}
       </CardHeader>
       <CardContent className="space-y-3">
+        {graphError ? (
+          <p role="alert" className="text-sm text-destructive">
+            {graphError}
+          </p>
+        ) : (
+          scopeNote && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {scopeNote}
+            </p>
+          )
+        )}
         <ProvenanceTree
           detail={detail}
           stageRows={stageRows}

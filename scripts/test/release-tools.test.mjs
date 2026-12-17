@@ -3324,3 +3324,35 @@ test('installer prints external DNS records when Route53 is not managed', () => 
     /www\.aidlc\.example\.com\s+A\s+-> d111111abcdef8\.cloudfront\.net/,
   );
 });
+
+test('release metadata ignores retained user worktrees but still checks source packages', (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'aidlc-retained-release-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const version = '2.0.0-preview0';
+  mkdirSync(join(fixture, 'scripts'));
+  cpSync(join(root, 'scripts/release.mjs'), join(fixture, 'scripts/release.mjs'));
+  writeJson(join(fixture, 'package.json'), { name: 'aidlc', version, private: true });
+  writeJson(join(fixture, 'package-lock.json'), {
+    name: 'aidlc',
+    version,
+    lockfileVersion: 3,
+    packages: { '': { name: 'aidlc', version } },
+  });
+  writeFileSync(join(fixture, 'CHANGELOG.md'), `# Changelog\n\n## [${version}] - TBD\n`);
+  const retained = join(fixture, 'test/e2e/artifacts/run/worktree');
+  mkdirSync(retained, { recursive: true });
+  const preserved = '{ "name": "user-project", "version": "9.0.0", "private": false }\n';
+  writeFileSync(join(retained, 'package.json'), preserved);
+  const checked = run('node', ['scripts/release.mjs', 'check', version], { cwd: fixture });
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.equal(readFileSync(join(retained, 'package.json'), 'utf8'), preserved);
+  mkdirSync(join(fixture, 'lambda/component'), { recursive: true });
+  writeJson(join(fixture, 'lambda/component/package.json'), {
+    name: 'component',
+    version: '1.0.0',
+    private: true,
+  });
+  const invalid = run('node', ['scripts/release.mjs', 'check', version], { cwd: fixture });
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /lambda\/component\/package.json must not define a version/);
+});

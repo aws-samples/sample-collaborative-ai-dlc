@@ -378,3 +378,14 @@ describe('StageEditModal reference lists', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 });
+
+it('keeps a user stage read-only when platform catalog authoring is unavailable', async () => {
+  get.mockResolvedValue(stageBlock({ authoringSupported: false }));
+  renderModal();
+  expect(await screen.findByRole('status')).toHaveTextContent('Catalog authoring is not supported');
+  const save = screen.getByRole('button', { name: 'Save' });
+  expect(save).toBeDisabled();
+  expect(screen.queryByText('SYSTEM')).not.toBeInTheDocument();
+  await userEvent.click(save);
+  expect(update).not.toHaveBeenCalled();
+});

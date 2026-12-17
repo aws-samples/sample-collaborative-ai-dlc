@@ -44,6 +44,7 @@ import { latestActivityAt } from '@/lib/statusModel';
 import { getIntentStageSelection } from '@/lib/intentStageSelection';
 import { intentCompiledQuery, intentDetailQuery } from '@/lib/intentEntry';
 import { isNativeIntent } from '@/lib/nativeIntent';
+import { intentExecutionDisabledReason } from '@/lib/intentActions';
 import { workflowDetailQuery } from '@/lib/authoringQueries';
 import {
   applyArtifactContents,
@@ -982,9 +983,10 @@ export function IntentProvider({
         if (status === 'connected') {
           catchUpSeededOutputs();
           setAttachmentVersion((version) => version + 1);
+          if (projectId && intentId) invalidateIntentGraph(projectId, intentId);
         }
       }),
-    [catchUpSeededOutputs],
+    [catchUpSeededOutputs, projectId, intentId],
   );
   useVisiblePoll(catchUpVisibleOutputs, pollStatus === 'RUNNING' ? OUTPUT_CATCH_UP_MS : null);
 
@@ -996,6 +998,18 @@ export function IntentProvider({
   // Realtime: refetch on lifecycle transitions; accumulate questions + output live.
   const onEvent = useCallback(
     (evt: IntentEvent) => {
+      if (
+        evt.action === 'agent.question' ||
+        evt.action === 'agent.steering' ||
+        evt.action === 'agent.unit-pr' ||
+        evt.action === 'agent.execution' ||
+        (evt.action === 'agent.note' &&
+          ['v2.artifact.edited', 'v2.steering.recorded', 'v2.question.answered'].includes(
+            evt.noteType ?? '',
+          ))
+      ) {
+        invalidateIntentGraph(projectId, intentId);
+      }
       if (evt.action === 'agent.question' && evt.humanTaskId) {
         setLiveGates((prev) => {
           const next = new Map(prev);
@@ -1080,9 +1094,12 @@ export function IntentProvider({
         setOutputVersion((n) => n + 1);
         return;
       }
-      // A completed derive changed the knowledge graph's derived layer —
-      // refresh the shared graph cache (popovers, derived-items section).
-      if (evt.action === 'agent.derived') {
+      // Refresh shared graph consumers after projection or discussion changes.
+      if (
+        evt.action === 'agent.derived' ||
+        evt.action === 'discussion.updated' ||
+        evt.action === 'knowledge.changed'
+      ) {
         invalidateIntentGraph(projectId, intentId);
         return;
       }
@@ -1516,15 +1533,24 @@ export function IntentProvider({
           (stage) => !stage.permissions?.automatic,
         )?.stageId,
         mayControlStage: (id) =>
-          project?.userRole === 'owner' ||
-          !!accessFor(currentAccess?.stages.find((stage) => stage.stageId === id))?.decide,
+          !intentExecutionDisabledReason(detail?.intent) &&
+          (project?.userRole === 'owner' ||
+            !!accessFor(currentAccess?.stages.find((stage) => stage.stageId === id))?.decide),
         stageAccessLoading: accessQuery.isLoading,
-        stageAccess: (id) => accessFor(stageForInstance(id)),
+        stageAccess: (id) =>
+          detail?.intent.readOnly
+            ? { edit: false, decide: false }
+            : accessFor(stageForInstance(id)),
         gateAccess: (gate) => {
           const stage =
             currentAccess?.sectionGates?.[gate.humanTaskId] ??
             stageForInstance(gate.stageInstanceId);
-          return { stage, access: accessFor(stage) };
+          return {
+            stage,
+            access: intentExecutionDisabledReason(detail?.intent)
+              ? { edit: false, decide: false }
+              : accessFor(stage),
+          };
         },
         stageRows,
         stageEdges,

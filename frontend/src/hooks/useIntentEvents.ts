@@ -23,12 +23,15 @@ export type IntentEventAction =
   | 'agent.derived'
   // The fan-in PR(s) were recorded in the graph — a new work product + node.
   | 'agent.pr'
+  | 'discussion.updated'
+  | 'knowledge.changed'
   | 'intent.attachments';
 
 export interface IntentEvent {
   action: IntentEventAction;
   executionId?: string;
   intentId?: string;
+  sprintId?: string;
   projectId?: string;
   stageInstanceId?: string;
   stageId?: string;
@@ -94,12 +97,14 @@ const INTENT_EVENTS: IntentEventAction[] = [
   'agent.feedback',
   'agent.derived',
   'agent.pr',
+  'discussion.updated',
+  'knowledge.changed',
   'intent.attachments',
 ];
 
 /**
- * Subscribe to an intent's realtime channel and forward every agent.* event to
- * `onEvent`. The channel is `intent:<intentId>`; the token endpoint is
+ * Subscribe to an intent's realtime channel and forward agent events and
+ * scoped knowledge/discussion hints to `onEvent`. The channel is `intent:<intentId>`; the token endpoint is
  * project-scoped, so the projectId is supplied explicitly for the scope target.
  *
  * D3 (multiple pending gates): this hook does NOT collapse questions — it
@@ -128,6 +133,13 @@ export function useIntentEvents(
 
     const unsubs = INTENT_EVENTS.map((action) =>
       realtimeService.on(action, (data: IntentEvent) => {
+        if (data.projectId && data.projectId !== projectId) return;
+        if (action === 'discussion.updated' || action === 'knowledge.changed') {
+          // Discussion events retain the legacy sprintId spelling on both
+          // transports. Require an explicit matching scope for graph hints.
+          if (data.intentId !== intentId && data.sprintId !== intentId) return;
+          if (data.sprintId && data.sprintId !== intentId) return;
+        }
         // Some events may omit intentId; fire for those, else match.
         if (!data.intentId || data.intentId === intentId) onEventRef.current({ ...data, action });
       }),

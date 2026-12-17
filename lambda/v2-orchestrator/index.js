@@ -26,6 +26,8 @@ import {
   executionAttachments,
 } from '../shared/intent-attachment-keys.js';
 import { buildApprovalGuidance } from '../shared/approval-guidance.js';
+import { buildGateOptions, livePayloadFor } from '../shared/workflow-decisions.js';
+export { buildGateOptions } from '../shared/workflow-decisions.js';
 import { randomUUID } from 'node:crypto';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -159,33 +161,6 @@ export { GATEWAY_GRANT_RETIREMENT_FAILURE, GATEWAY_GRANT_RETIREMENT_RETRY };
 
 const logger = new Logger({ persistentKeys: { component: 'v2-orchestrator' } });
 
-// Keep the gate's answer set in one pure function so the orchestrator and the
-// offline release matrix exercise the same three-outcome contract. A single
-// non-overridable block withholds `override-and-approve` even when other
-// blocking findings are overridable: offering it would let one answer waive a
-// finding no human is allowed to waive.
-export const buildGateOptions = ({
-  findings = [],
-  loopBackOffered = false,
-  autonomyGrantOffered = false,
-} = {}) => {
-  const blocking = findings.filter((item) => item.severity === 'blocking');
-  const everyBlockOverridable = blocking.every((item) => item.overridable);
-  const blocked = blocking.length > 0;
-  return [
-    ...(blocking.length === 0
-      ? ['approve', 'request-changes']
-      : everyBlockOverridable && overridableFindings(findings).length > 0
-        ? ['request-changes', 'override-and-approve']
-        : ['request-changes']),
-    ...(loopBackOffered ? [LOOP_BACK_OPTION] : []),
-    // The autonomy escalation is an APPROVAL of this stage plus a grant for the
-    // rest of construction, so a blocked gate never offers it: the grant would
-    // waive gates the human is, right now, being told they must not waive.
-    ...(autonomyGrantOffered && !blocked ? [GRANT_AUTONOMY_OPTION] : []),
-  ];
-};
-
 const RUNTIME_ARN = () => process.env.AGENTCORE_RUNTIME_ARN;
 const BLOCKS_TABLE = () => process.env.BLOCKS_TABLE;
 const ARTIFACTS_BUCKET = () => process.env.ARTIFACTS_BUCKET || '';
@@ -290,32 +265,6 @@ const defaultSourceControlOperation = async ({
     });
   }
   return body.result;
-};
-
-// Map a timeline event type to the live broadcast payload the UI routes on
-// (useIntentEvents → refetch on agent.workspace / agent.execution). The
-// orchestrator is NOT VPC-attached and reaches the connections table over the
-// public DDB endpoint, so it can fan out directly (unlike its Neptune access
-// which must tunnel through the runtime).
-const livePayloadFor = (type, summary) => {
-  if (type.startsWith('v2.workspace.')) {
-    return {
-      action: 'agent.workspace',
-      state: type === 'v2.workspace.initialized' ? 'INITIALIZED' : 'INITIALIZING',
-      summary,
-    };
-  }
-  if (type === 'v2.execution.failed')
-    return { action: 'agent.execution', status: 'FAILED', summary };
-  if (type === 'v2.execution.succeeded')
-    return { action: 'agent.execution', status: 'SUCCEEDED', summary };
-  // Unit-lane lifecycle (docs/v2-parallel.md WP4): its own action so the UI can
-  // route lane transitions without string-matching note types. The caller's
-  // `extra` merges unitSlug + the lane state into the payload.
-  if (type.startsWith('v2.unit.')) return { action: 'agent.unit', noteType: type, summary };
-  if (type.startsWith('v2.unit_pr.')) return { action: 'agent.unit-pr', noteType: type, summary };
-  if (type.startsWith('v2.feedback.')) return { action: 'agent.feedback', noteType: type, summary };
-  return { action: 'agent.note', noteType: type, summary };
 };
 
 // The orchestrator's collaborators, injectable for tests. Provider operations

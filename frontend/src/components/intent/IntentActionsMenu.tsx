@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import type { Intent } from '@/services/intents';
 import { cn } from '@/lib/utils';
+import { HISTORY_READ_ONLY_REASON, intentExecutionDisabledReason } from '@/lib/intentActions';
 
 /** Mirrors lambda/intents/index.js handleCancelIntent: anything else is a 409. */
 const CANCELLABLE_STATUSES: ReadonlySet<Intent['status']> = new Set([
@@ -140,7 +141,7 @@ function ReasonedItem({
 }
 
 export interface IntentRunActionItemsProps {
-  intent: Pick<Intent, 'status'>;
+  intent: Pick<Intent, 'status' | 'executionEnabled' | 'readOnly'>;
   /** Omit to leave Cancel out of this menu. */
   onCancel?: (event: Event) => void;
   /** Owner-only — the caller resolves the role and omits it otherwise. */
@@ -158,10 +159,13 @@ export interface IntentRunActionItemsProps {
 function runActionItems({ intent, onCancel, onDelete, variant }: IntentRunActionItemsProps) {
   const cancel = onCancel ? intentCancelAction(intent.status) : null;
   const remove = onDelete ? intentDeleteAction(intent.status, { canDelete: true }) : null;
+  if (cancel)
+    cancel.disabledReason = intentExecutionDisabledReason(intent) ?? cancel.disabledReason;
+  if (remove?.allowed && intent.readOnly) remove.disabledReason = HISTORY_READ_ONLY_REASON;
   const page = variant === 'page';
   return {
     cancel: cancel && !(page && (cancel.finished || intent.status === 'DRAFT')) ? cancel : null,
-    remove: remove?.allowed && !(page && remove.disabledReason !== null) ? remove : null,
+    remove: remove?.allowed && !(page && intent.status === 'RUNNING') ? remove : null,
   };
 }
 
@@ -201,7 +205,7 @@ export function hasIntentRunActions(props: IntentRunActionItemsProps): boolean {
 }
 
 export interface IntentActionsMenuProps {
-  intent: Pick<Intent, 'status' | 'title'>;
+  intent: Pick<Intent, 'status' | 'title' | 'executionEnabled' | 'readOnly'>;
   onConfiguration?: () => void;
   onReshape?: () => void;
   /** When set, "Reshape remaining stages" is shown disabled with this reason. */

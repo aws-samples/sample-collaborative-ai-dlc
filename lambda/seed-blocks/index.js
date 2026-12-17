@@ -668,7 +668,10 @@ const alreadyPublished = async (event) => {
       },
     });
   } catch (error) {
-    if (!isAccessDenied(error) && !isNotFound(error?.cause)) throw error;
+    const missingCatalog =
+      error?.code === 'release_closure_mismatch' &&
+      error.details?.missingObjectKey === manifest.catalog.key;
+    if (!missingCatalog && !isAccessDenied(error) && !isNotFound(error?.cause)) throw error;
     logger.warn('published release catalog is missing; building it again', {
       profile: profile.id,
     });

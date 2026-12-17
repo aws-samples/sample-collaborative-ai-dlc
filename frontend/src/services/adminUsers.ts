@@ -1,5 +1,5 @@
 // Platform-admin user management (Admin → User Management card).
-// Backed by the cognito-users Lambda:
+// Existing routes are served by Cognito or the selected platform identity adapter:
 //   GET /admin/users                                — directory + role flags
 //   GET /admin/users/{username}/spaces              — space membership preview
 //   PUT /admin/users/{username}/platform-admin      — grant/revoke the role
@@ -10,12 +10,15 @@ import { api } from './api';
 import type { UserPoolIdentity } from './projects';
 
 export interface AdminUser extends UserPoolIdentity {
-  // Cognito username — the key for group operations (distinct from the sub).
+  // Identity-adapter route key: Cognito username or an Entra application user ID.
   username: string;
   platformAdmin: boolean;
   mappedRoles: string[];
   roleManagedExternally: boolean;
   accessGranted: boolean;
+  deletionMode?: 'application-access';
+  retirementPending?: boolean;
+  platformRoleObserved?: boolean;
 }
 
 export interface AdminUserSpace {

@@ -7,7 +7,7 @@ import { requiredScopeForYjsDoc, verifyRealtimeAccess } from '../shared/realtime
 import { routeHeader, verifyRoute } from './cluster.js';
 import { RoomManager } from './rooms.js';
 import { closeConnection, send } from './protocol.js';
-import { createConnectionPermissionCheck } from './permissions.js';
+import { createConnectionPermissionCheck } from './permission-check.js';
 
 const reject = (socket, code) => {
   if (!socket.destroyed) {
@@ -48,10 +48,19 @@ export const createCollaborationServer = ({
   allowLoopback = false,
   authorize = null,
   authorizeMessage = authorize,
+  stagePermissionCacheMs,
+  authorizeOutbound = false,
 }) => {
   if (enforceScope && !secret) throw new Error('REALTIME_DOC_SECRET is required');
   if (config.clusterEnabled && !cluster) throw new Error('Cluster storage is required');
-  const rooms = new RoomManager({ config, cluster, logger });
+  if (
+    stagePermissionCacheMs !== undefined &&
+    (!Number.isSafeInteger(stagePermissionCacheMs) || stagePermissionCacheMs < 0)
+  )
+    throw new Error('Stage permission cache duration must be a non-negative integer');
+  if (typeof authorizeOutbound !== 'boolean' || (authorizeOutbound && !authorizeMessage))
+    throw new Error('Outbound authorization requires a permission lookup');
+  const rooms = new RoomManager({ config, cluster, logger, authorizeOutbound });
   const upgrades = new Set();
   const peers = new Map();
   let draining = false;
@@ -225,6 +234,7 @@ export const createCollaborationServer = ({
             { ...permissionTarget, spaceId: permissions.spaceId },
             authorize ? permissions : null,
             checkedAt,
+            stagePermissionCacheMs,
           );
         rooms.attach(room, conn, access.payload?.exp, permissions, checkPermissions);
       });
@@ -305,7 +315,7 @@ export const createCollaborationServer = ({
   const listen = async () => {
     await new Promise((resolve, rejectPromise) => {
       server.once('error', rejectPromise);
-      server.listen(config.port, () => {
+      server.listen(config.port, config.host ?? (allowLoopback ? '127.0.0.1' : undefined), () => {
         server.removeListener('error', rejectPromise);
         resolve();
       });

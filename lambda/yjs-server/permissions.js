@@ -3,21 +3,7 @@ import { parseStageDocument } from '../shared/realtime-token.js';
 import { spacePermissions } from '../shared/space-permissions.js';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 
-const STAGE_PERMISSION_TTL_MS = 30_000;
-
-// Reuse this socket's stage decision from the start of the lookup, including room load time.
-export const createConnectionPermissionCheck = (lookup, target, permissions, checkedAt) => {
-  if (!parseStageDocument(target.docName)) return () => lookup(target);
-  let expiresAt = checkedAt + STAGE_PERMISSION_TTL_MS;
-  return async () => {
-    const now = Date.now();
-    if (!permissions || now >= expiresAt) {
-      permissions = await lookup(target);
-      expiresAt = now + STAGE_PERMISSION_TTL_MS;
-    }
-    return permissions;
-  };
-};
+export { createConnectionPermissionCheck } from './permission-check.js';
 
 export const createPermissionLookup = ({
   client = new LambdaClient({}),

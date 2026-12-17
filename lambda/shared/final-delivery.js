@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { repoProvider } from './repo-provider.js';
 import {
   completionMessage,
   completionSections,
@@ -10,8 +9,21 @@ import {
 import { openIntentPrs } from './intent-pr.js';
 import { newDeliveryMarker, withDeliveryMarker } from './delivery-marker.js';
 import { canonicalJson } from './workflow-checkpoint.js';
+import {
+  isDeliveryRepositoryDone as done,
+  deliveryTargets as targets,
+  currentDelivery,
+  deliveryStatus,
+  recordedPullRequests,
+} from './final-delivery-view.js';
+export {
+  currentDelivery,
+  deliveryStatus,
+  deliveryView,
+  recordedPullRequests,
+  usesLegacyPrRecords,
+} from './final-delivery-view.js';
 
-const done = (repo) => ['succeeded', 'no_change'].includes(repo.status);
 const fail = (code, message) => Object.assign(new Error(message), { code, statusCode: 409 });
 const safeError = (error) => {
   const code = error?.code;
@@ -30,63 +42,6 @@ const safeError = (error) => {
     ? 'Check access to this repository in project settings, then try again.'
     : 'Couldn’t reach the repository. Check your connection and repository access, then try again.';
 };
-export const deliveryStatus = (repositories) => {
-  if (!repositories.length || repositories.every((r) => r.status === 'no_change'))
-    return 'no_change';
-  if (repositories.every(done)) return 'succeeded';
-  if (repositories.some(done)) return 'partial';
-  return 'failed';
-};
-export const deliveryView = (meta, delivery) => {
-  if (!delivery)
-    return {
-      status: 'unknown',
-      repositories: [],
-      message: 'Couldn’t confirm whether a pull request was opened.',
-    };
-  const expired =
-    delivery.status === 'in_progress' && Date.parse(delivery.leaseUntil) <= Date.now();
-  return {
-    status: expired ? 'unknown' : delivery.status,
-    message: expired
-      ? 'The last attempt stopped responding. Check for an existing pull request.'
-      : null,
-    leaseUntil: delivery.leaseUntil,
-    repositories: (delivery.repositories ?? []).map(
-      ({
-        repoId,
-        provider,
-        branch,
-        baseBranch,
-        status,
-        reason,
-        retryable,
-        pr,
-        prMatch,
-        prState,
-        conflictingPrUrls,
-      }) => ({
-        repoId,
-        provider,
-        branch,
-        baseBranch,
-        status,
-        reason,
-        retryable,
-        ...(prState ? { prState } : {}),
-        ...(conflictingPrUrls ? { conflictingPrUrls } : {}),
-        // Only a published or reconciled PR, or one this run's marker proves.
-        // Rows from earlier heads may name an earlier run's pull request.
-        pr: status === 'succeeded' || prMatch ? pr : undefined,
-      }),
-    ),
-    updatedAt: delivery.updatedAt,
-  };
-};
-export const currentDelivery = (records) =>
-  (records.deliveries ?? []).find((d) => d.orchestratorRunId === records.meta?.orchestratorRunId) ??
-  null;
-
 // Resolve the pinned workflow before offering publication of old terminal rows.
 // A missing row is unfinished, including when an entire parallel section is absent.
 export const assertDeliveryComplete = async (meta, records, plan) => {
@@ -152,85 +107,6 @@ export const assertDeliveryComplete = async (meta, records, plan) => {
   return completion;
 };
 
-const targets = (meta) => {
-  if (!Array.isArray(meta.repos))
-    throw fail(
-      'delivery_repositories_unknown',
-      'This run has no saved repository list. Check its settings.',
-    );
-  return meta.repos.map((repo) => {
-    const repoId = typeof repo === 'string' ? repo : repo.url;
-    return {
-      repoId,
-      provider: repoProvider(repoId, meta.gitProvider, meta.repoProviders),
-      branch: meta.branch,
-      baseBranch: meta.baseBranches?.[repoId] ?? meta.baseBranch ?? null,
-      status: 'pending',
-    };
-  });
-};
-export const usesLegacyPrRecords = ({ meta, deliveries }) =>
-  meta?.status === 'SUCCEEDED' &&
-  !meta.deliveryPolicyVersion &&
-  !meta.rewindFromStageId &&
-  !deliveries?.length;
-
-// Legacy tracker and graph records belong to the intent, which keeps its branch
-// across rewinds. Only use these as a substitute on an original legacy run.
-export const recordedPullRequests = (records, graphPrs = []) => {
-  const { meta, trackerSync } = records;
-  const current = currentDelivery(records);
-  const legacy = !current && usesLegacyPrRecords(records);
-  if (!current && (!legacy || !Array.isArray(meta.repos))) return null;
-  const tracked = trackerSync?.pullRequests ?? [];
-  const repositories = (current?.repositories ?? targets(meta)).map((repo) => {
-    const matches = tracked.filter((pr) => pr.repoId === repo.repoId && pr.branch === repo.branch);
-    const graph = graphPrs.filter(
-      (pr) => pr.repository === repo.repoId && pr.branch === repo.branch,
-    );
-    const candidates = [...matches, ...graph].filter((pr) => pr.prUrl && pr.prNumber != null);
-    const urls = new Set(candidates.map((p) => p.prUrl));
-    if (legacy && urls.size > 1)
-      return {
-        ...repo,
-        status: 'uncertain',
-        retryable: false,
-        conflictingPrUrls: [...urls].toSorted(),
-        reason:
-          'Several pull requests were recorded for this branch. Check the requests in the repository.',
-      };
-    const pr = repo.pr ?? (legacy ? candidates[0] : null);
-    if (!pr) return legacy ? { ...repo, status: 'unknown' } : repo;
-    const trackedPr = matches.some((p) => p.prUrl === pr.prUrl);
-    const merged = trackedPr && ['PR_MERGED', 'COMPLETED'].includes(trackerSync.state);
-    // A multi-PR tracker only says that *one* closed, without identifying it.
-    const closed =
-      trackedPr &&
-      tracked.length === 1 &&
-      trackerSync.lastError?.code === 'PR_CLOSED_WITHOUT_MERGE';
-    return {
-      ...repo,
-      ...(legacy
-        ? {
-            status: 'succeeded',
-            retryable: false,
-            pr: {
-              repoId: repo.repoId,
-              provider: repo.provider,
-              prUrl: pr.prUrl,
-              prNumber: pr.prNumber,
-              branch: pr.branch,
-              baseBranch: pr.baseBranch ?? null,
-            },
-          }
-        : {}),
-      ...(merged || closed ? { prState: merged ? 'merged' : 'closed' } : {}),
-    };
-  });
-  if (current) return { ...current, repositories };
-  if (!repositories.some((r) => done(r) || r.conflictingPrUrls)) return null;
-  return { repositories, status: deliveryStatus(repositories) };
-};
 const callFor = (operation, meta, repo, name, args) =>
   operation({
     projectId: meta.projectId,

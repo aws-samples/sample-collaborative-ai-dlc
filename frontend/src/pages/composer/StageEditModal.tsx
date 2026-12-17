@@ -5,6 +5,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -56,6 +57,8 @@ export function StageEditModal({
   const [form, setForm] = useState<StageForm>({});
   const [stageName, setStageName] = useState('');
   const [readOnly, setReadOnly] = useState(false);
+  const [authoringSupported, setAuthoringSupported] = useState<boolean | null>(null);
+  const editingDisabled = readOnly || authoringSupported !== true;
   const [referenceOptions, setReferenceOptions] = useState<StageReferenceOptions>({});
   const [referenceOptionsLoading, setReferenceOptionsLoading] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -71,12 +74,16 @@ export function StageEditModal({
 
   useEffect(() => {
     if (!stageId) return;
+    let cancelled = false;
     setLoading(true);
+    setAuthoringSupported(null);
     setError(null);
     setSaveError(null);
     loadStage(stageId, stageReleaseId)
       .then((block) => {
+        if (cancelled) return;
         setReadOnly(Boolean(stageReleaseId) || block.readOnly);
+        setAuthoringSupported(block.authoringSupported !== false);
         setStageName(block.name);
         const {
           id: _,
@@ -85,6 +92,7 @@ export function StageEditModal({
           tenantId: _tn,
           version: _v,
           readOnly: _r,
+          authoringSupported: _authoring,
           hasBody: _h,
           bodyBytes: _bb,
           createdAt: _c,
@@ -98,8 +106,15 @@ export function StageEditModal({
         setForm(rest as StageForm);
         setLoadedBlock({ name: block.name, form: rest as StageForm });
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load stage'))
-      .finally(() => setLoading(false));
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load stage');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [stageId, stageReleaseId]);
 
   useEffect(() => {
@@ -108,11 +123,15 @@ export function StageEditModal({
 
   useEffect(() => {
     if (!stageId) return;
+    let cancelled = false;
     setError(null);
     setReferenceOptionsLoading(Boolean(libraryReleaseId));
     loadStageReferenceOptions(stageId, libraryReleaseId)
-      .then(({ options }) => setReferenceOptions(options))
+      .then(({ options }) => {
+        if (!cancelled) setReferenceOptions(options);
+      })
       .catch((e) => {
+        if (cancelled) return;
         setReferenceOptions({});
         // Without a selected version the pickers only offer suggestions; they
         // stay empty and typed ids still save.
@@ -123,11 +142,16 @@ export function StageEditModal({
             : 'The selected AI-DLC version could not be loaded.',
         );
       })
-      .finally(() => setReferenceOptionsLoading(false));
+      .finally(() => {
+        if (!cancelled) setReferenceOptionsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [stageId, libraryReleaseId]);
 
   const handleSave = async () => {
-    if (!stageId || readOnly || referenceOptionsLoading || error) return;
+    if (!stageId || editingDisabled || referenceOptionsLoading || error) return;
     setSaving(true);
     setSaveError(null);
     try {
@@ -183,6 +207,7 @@ export function StageEditModal({
               )
             )}
           </DialogTitle>
+          <DialogDescription>Stage configuration and responsibilities.</DialogDescription>
         </DialogHeader>
 
         {loading && (
@@ -217,6 +242,11 @@ export function StageEditModal({
         )}
 
         {(error ?? saveError) && <p className="text-xs text-destructive">{error ?? saveError}</p>}
+        {!loading && authoringSupported === false && (
+          <p role="status" className="text-sm text-muted-foreground">
+            Catalog authoring is not supported on this platform.
+          </p>
+        )}
 
         {!loading && (
           <div className="flex-1 overflow-y-auto pr-1">
@@ -224,15 +254,17 @@ export function StageEditModal({
               key={stageId}
               value={form}
               onChange={setForm}
-              disabled={readOnly || referenceOptionsLoading || Boolean(error)}
+              disabled={editingDisabled || referenceOptionsLoading || Boolean(error)}
               referenceOptions={referenceOptions}
               responsibilities={
                 responsibilities && (
                   <StageResponsibilitiesFields
                     value={permissions}
                     roles={responsibilities.roles}
-                    readOnly={readOnly || responsibilities.readOnly}
-                    disabled={saving || referenceOptionsLoading || Boolean(error)}
+                    readOnly={editingDisabled || responsibilities.readOnly}
+                    disabled={
+                      editingDisabled || saving || referenceOptionsLoading || Boolean(error)
+                    }
                     onChange={setPermissions}
                   />
                 )
@@ -248,7 +280,7 @@ export function StageEditModal({
             </Button>
             <Button
               size="sm"
-              disabled={saving || referenceOptionsLoading || Boolean(error)}
+              disabled={editingDisabled || saving || referenceOptionsLoading || Boolean(error)}
               onClick={handleSave}
             >
               {saving && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}

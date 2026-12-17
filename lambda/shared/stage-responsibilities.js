@@ -1,6 +1,6 @@
 import { unitStageSkipReason } from './unit-kind-pruning.js';
 import { BUSINESS_ROLES, normalizeStagePermissions } from './business-roles.js';
-import { validateCedarPolicies, createCedarPolicyEvaluator } from './space-permissions.js';
+import { validateCedarPolicies, createCedarPolicyEvaluator } from './cedar-policy.js';
 import { buildStagePolicies } from './stage-responsibility-defaults.js';
 export { normalizeStagePermissions } from './business-roles.js';
 export { DEFAULT_STAGE_PERMISSIONS } from './stage-responsibility-defaults.js';

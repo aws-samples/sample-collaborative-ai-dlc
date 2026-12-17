@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@/test/query';
 import { MemoryRouter } from 'react-router';
 
 const { audit, context } = vi.hoisted(() => ({

@@ -9,30 +9,7 @@ import {
   selectCanonicalArtifact,
 } from './artifact-versioning.js';
 import { flattenVertexMap } from './graph-rows.js';
-
-const versionSummary = (row, { versionId = row.id, legacy = false } = {}) => ({
-  versionId,
-  artifactId: row.artifact_id ?? row.id,
-  generation: Math.max(1, Number(row.generation) || 1),
-  artifactType: row.artifact_type ?? null,
-  title: row.title ?? null,
-  stageInstanceId: row.created_by_stage_instance_id ?? null,
-  stageAttempt: Number(row.stage_attempt) || 0,
-  sectionIndex:
-    row.section_index === undefined || row.section_index === '' ? null : Number(row.section_index),
-  unitSlug: row.unit_slug || null,
-  archivedAt: row.archived_at ?? row.updated_at ?? row.created_at ?? null,
-  restartId: row.restart_id ?? null,
-  restartReason: row.restart_reason ?? (legacy ? 'Legacy artifact record' : null),
-  actor: row.archived_by ?? null,
-  createdAt: row.created_at ?? null,
-  editedAt: row.edited_at ?? null,
-  editedByName: row.edited_by_name ?? null,
-  contentLength: Number(row.content_length) || Buffer.byteLength(String(row.content ?? ''), 'utf8'),
-  contentType: row.content_type ?? 'text/markdown',
-  contentHash: row.content_hash ?? null,
-  legacy,
-});
+import { artifactVersionSummary as versionSummary } from './artifact-dto.js';
 
 export const fetchArtifactHistory = async (
   g,

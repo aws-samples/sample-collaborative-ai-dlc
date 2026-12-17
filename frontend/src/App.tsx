@@ -16,7 +16,13 @@ import { TRACKER_PROVIDERS } from './lib/trackerProviders';
 import { UnsavedChangesGuard } from './components/UnsavedChangesGuard';
 import { RouteFallback } from './components/RouteFallback';
 import { APP_ROUTES, type RouteEntry } from './routes/registry';
-import { AppShell, GitOAuthCallback, JiraCallback, NotFound } from './routes/pages';
+import {
+  AppShell,
+  GitOAuthCallback,
+  JiraCallback,
+  CopilotAuthCallback,
+  NotFound,
+} from './routes/pages';
 // Side effect: starts the bounded prefetch scheduler.
 import './lib/prefetch';
 
@@ -57,6 +63,16 @@ function AppRouteTree() {
           {/* Public routes (no shell) */}
           <Route path="/login" element={<Login />} />
           <Route path="/auth/callback" element={<AuthCallback />} />
+          {import.meta.env.VITE_COPILOT_CONSENT_ENABLED === 'true' && (
+            <Route
+              path="/auth/copilot/callback"
+              element={
+                <ProtectedRoute>
+                  <CopilotAuthCallback />
+                </ProtectedRoute>
+              }
+            />
+          )}
           {/* Git provider OAuth callbacks (GitHub, GitLab) — same shape,
                   driven from the tracker registry. Jira differs (auth-gated +
                   its own component) so it stays a separate route below. */}

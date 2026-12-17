@@ -20,7 +20,7 @@ import {
 } from './protocol.js';
 
 export class RoomManager {
-  constructor({ config, cluster = null, logger = console }) {
+  constructor({ config, cluster = null, logger = console, authorizeOutbound = false }) {
     this.config = config;
     this.cluster = cluster;
     this.logger = logger;
@@ -29,6 +29,8 @@ export class RoomManager {
     this.updateBytes = 0;
     this.updates = 0;
     this.persistenceErrors = 0;
+    this.authorizeOutbound = authorizeOutbound;
+    this.connections = new WeakMap();
   }
 
   async get(name, lease = null) {
@@ -110,7 +112,54 @@ export class RoomManager {
   }
 
   send(conn, message) {
-    return send(conn, message, this.config.maxBufferedBytes);
+    if (!this.authorizeOutbound) return send(conn, message, this.config.maxBufferedBytes);
+    const state = this.connections.get(conn);
+    if (!state?.checkPermissions) {
+      closeConnection(conn, 4403, 'read authorization required');
+      return false;
+    }
+    if (state.outboundBytes + message.byteLength > this.config.maxBufferedBytes) {
+      closeConnection(conn, 1013, 'permission queue full; reconnect');
+      return false;
+    }
+    state.outboundBytes += message.byteLength;
+    // The reader may be idle when another member edits. Revalidate outgoing
+    // frames too, preserving their wire order while the lookup is in flight.
+    state.outbound = state.outbound
+      .then(async () => {
+        const { room } = state;
+        if (conn.readyState !== 1 || room.closing || !room.connections.has(conn)) return;
+        const current = await state.checkPermissions();
+        if (!current.read) {
+          closeConnection(conn, 4403, 'space access removed');
+          return;
+        }
+        if (conn.readyState !== 1 || room.closing || !room.connections.has(conn)) return;
+        if (this.cluster && !this.cluster.owns(room.lease)) {
+          closeConnection(conn, 1012, 'document moving; reconnect');
+          return;
+        }
+        if (current.write !== state.permissions.write) {
+          state.permissions = current;
+          if (
+            !send(
+              conn,
+              persistenceMessage(PERMISSIONS, current.write ? 1 : 0),
+              this.config.maxBufferedBytes,
+            )
+          )
+            return;
+        }
+        send(conn, message, this.config.maxBufferedBytes);
+      })
+      .catch((error) => {
+        this.logger.warn('Yjs read authorization unavailable:', error.name);
+        closeConnection(conn, 1013, 'permissions unavailable; reconnect');
+      })
+      .finally(() => {
+        state.outboundBytes -= message.byteLength;
+      });
+    return true;
   }
 
   scheduleEviction(room) {
@@ -184,7 +233,18 @@ export class RoomManager {
         )
       : null;
     expiryTimer?.unref?.();
-    room.connections.set(conn, { clientId: null, expiryTimer, flushing: false });
+    const state = {
+      clientId: null,
+      expiryTimer,
+      flushing: false,
+      permissions,
+      checkPermissions,
+      room,
+      outbound: Promise.resolve(),
+      outboundBytes: 0,
+    };
+    room.connections.set(conn, state);
+    this.connections.set(conn, state);
     conn.on('error', () => conn.terminate());
     let pending = Promise.resolve();
     let queuedBytes = 0;
@@ -217,7 +277,10 @@ export class RoomManager {
           const type = decoding.readVarUint(decoder);
           // Awareness is ephemeral presence; sync step 1 only requests server state.
           // Both step 2 and update contain client writes, including offline edits.
-          if (checkPermissions && (type === SYNC || type === PERSISTENCE)) {
+          if (
+            checkPermissions &&
+            (type === SYNC || type === PERSISTENCE || this.authorizeOutbound)
+          ) {
             let current;
             try {
               current = await checkPermissions();
@@ -230,16 +293,18 @@ export class RoomManager {
               closeConnection(conn, 4403, 'space access removed');
               return;
             }
-            if (current.write !== permissions.write) {
-              permissions = current;
+            if (current.write !== state.permissions.write) {
+              state.permissions = current;
               this.send(conn, persistenceMessage(PERMISSIONS, current.write ? 1 : 0));
             }
-            const subtype = decoding.readVarUint(decoder);
-            if (
-              !current.write &&
-              (type === PERSISTENCE || subtype !== syncProtocol.messageYjsSyncStep1)
-            ) {
-              return; // Reject before applyUpdate, broadcast, or persistence.
+            if (type === SYNC || type === PERSISTENCE) {
+              const subtype = decoding.readVarUint(decoder);
+              if (
+                !current.write &&
+                (type === PERSISTENCE || subtype !== syncProtocol.messageYjsSyncStep1)
+              ) {
+                return; // Reject before applyUpdate, broadcast, or persistence.
+              }
             }
           }
           // The lookup may outlive the connection or the room ownership lease.
@@ -259,10 +324,10 @@ export class RoomManager {
         });
     });
     conn.on('close', () => {
-      const state = room.connections.get(conn);
-      if (!state) return;
+      if (!room.connections.has(conn)) return;
       clearTimeout(state.expiryTimer);
       room.connections.delete(conn);
+      this.connections.delete(conn);
       if (state.clientId !== null && room.awarenessOwners.get(state.clientId) === conn) {
         room.awarenessOwners.delete(state.clientId);
         awarenessProtocol.removeAwarenessStates(room.awareness, [state.clientId], conn);

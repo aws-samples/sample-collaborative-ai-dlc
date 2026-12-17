@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import {
   blocksService,
@@ -40,6 +40,9 @@ export default function BlockLibrary() {
   const [searchQuery, setSearchQuery] = useState('');
   const [deleting, setDeleting] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Block | null>(null);
+  const [authoringSupported, setAuthoringSupported] = useState<boolean | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadGeneration = useRef(0);
 
   // The release shown beside the library (issue #607): the one named by
   // `?release=`, else the stable release when pinning is on. Its blocks are
@@ -54,20 +57,30 @@ export default function BlockLibrary() {
   );
 
   const loadBlocks = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     setLoading(true);
+    setLoadError(null);
+    setAuthoringSupported(null);
     try {
       const data = await blocksService.list(activeType);
+      if (generation !== loadGeneration.current) return;
       setBlocks(data.blocks);
+      setAuthoringSupported(data.authoringSupported !== false);
     } catch (error) {
+      if (generation !== loadGeneration.current) return;
       console.error('Failed to load blocks:', error);
       setBlocks([]);
+      setLoadError(error instanceof Error ? error.message : 'Failed to load catalog');
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   }, [activeType]);
 
   useEffect(() => {
     loadBlocks();
+    return () => {
+      loadGeneration.current++;
+    };
   }, [loadBlocks]);
 
   const handleDeleteConfirm = async () => {
@@ -121,12 +134,26 @@ export default function BlockLibrary() {
           <Button
             onClick={() => navigate(`/blocks/${activeType}/new${authoringQuery}`)}
             className="gap-2"
-            disabled={Boolean((requestedLibraryRelease || requestedRelease) && releaseError)}
+            disabled={
+              authoringSupported !== true ||
+              Boolean((requestedLibraryRelease || requestedRelease) && releaseError)
+            }
           >
             <Plus className="h-4 w-4" />
             New {labels.singular}
           </Button>
         </div>
+
+        {authoringSupported === false && (
+          <p role="status" className="mb-4 text-sm text-muted-foreground">
+            Catalog reading is available. Authoring is not supported on this platform.
+          </p>
+        )}
+        {loadError && (
+          <p role="alert" className="mb-4 text-sm text-destructive">
+            {loadError}
+          </p>
+        )}
 
         {/* Type tabs */}
         <Tabs value={activeType} className="mb-6">
@@ -166,7 +193,7 @@ export default function BlockLibrary() {
               </Card>
             ))}
           </div>
-        ) : filtered.length === 0 ? (
+        ) : loadError ? null : filtered.length === 0 ? (
           <Card className="border-dashed">
             <CardContent className="flex flex-col items-center justify-center py-16">
               <div className="h-14 w-14 rounded-full bg-muted flex items-center justify-center mb-4">
@@ -180,14 +207,17 @@ export default function BlockLibrary() {
               {blocks.length === 0 && (
                 <>
                   <p className="text-sm text-muted-foreground mb-6 text-center max-w-sm">
-                    Create a {labels.singular.toLowerCase()} to add it to the shared library.
+                    {authoringSupported === false
+                      ? 'There are no published blocks in this catalog.'
+                      : `Create a ${labels.singular.toLowerCase()} to add it to the shared library.`}
                   </p>
                   <Button
                     onClick={() => navigate(`/blocks/${activeType}/new${authoringQuery}`)}
                     className="gap-2"
-                    disabled={Boolean(
-                      (requestedLibraryRelease || requestedRelease) && releaseError,
-                    )}
+                    disabled={
+                      authoringSupported !== true ||
+                      Boolean((requestedLibraryRelease || requestedRelease) && releaseError)
+                    }
                   >
                     <Plus className="h-4 w-4" />
                     New {labels.singular}
@@ -221,6 +251,8 @@ export default function BlockLibrary() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        aria-label={`Delete ${block.name}`}
+                        disabled={authoringSupported !== true || block.authoringSupported === false}
                         className="h-7 w-7 opacity-0 group-hover:opacity-100 shrink-0"
                         onClick={(e) => {
                           e.stopPropagation();

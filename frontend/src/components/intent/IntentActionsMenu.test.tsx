@@ -31,6 +31,26 @@ const openMenu = async () => {
 const menuItemNames = () => screen.getAllByRole('menuitem').map((item) => item.textContent?.trim());
 
 describe('IntentActionsMenu', () => {
+  it('keeps forbidden history actions disabled without invoking their handlers', async () => {
+    const { handlers } = renderMenu({
+      intent: {
+        status: 'WAITING',
+        title: 'Imported history',
+        readOnly: true,
+        executionEnabled: false,
+      },
+    });
+    await openMenu();
+    const cancel = screen.getByRole('menuitem', { name: /Cancel run/ });
+    const remove = screen.getByRole('menuitem', { name: /Delete intent/ });
+    expect(cancel).toHaveAttribute('aria-disabled', 'true');
+    expect(remove).toHaveAttribute('aria-disabled', 'true');
+    expect(cancel).toHaveTextContent('read-only history');
+    await userEvent.click(cancel);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(handlers.onCancel).not.toHaveBeenCalled();
+    expect(handlers.onDelete).not.toHaveBeenCalled();
+  });
   it('is one labelled menu with the shared items in a stable order', async () => {
     renderMenu();
     await openMenu();

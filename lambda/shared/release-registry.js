@@ -41,18 +41,46 @@ import {
   AIDLC_RELEASE_IMPORTER_REVISION,
   readReleaseFidelityGaps,
   readReleaseManifest,
-  releaseCatalogKey,
   releaseKeyArgs,
   releaseManifestKey,
 } from './aidlc-release.js';
 import {
   AIDLC_COMPATIBILITY_PROFILES,
-  OFFICIAL_AIDLC_REPOSITORY,
   customProfile,
   profileFor,
 } from './aidlc-compatibility-profiles.js';
-import { protocolCapabilitiesFromEvidence, unhonouredValues } from './aidlc-capabilities.js';
-import { constructionAutonomyApplies } from './construction-autonomy.js';
+import { unhonouredValues } from './aidlc-capabilities.js';
+import {
+  SUPPORT_STATES,
+  SELECTABLE_SUPPORT_STATES,
+  RELEASE_CHANNELS,
+  FIDELITY_EVIDENCE_REVISION,
+  ReleaseRegistryError,
+  isReleaseRegistryError,
+  assertChannel,
+  assertRevision,
+  paddedUpstreamVersion,
+  profileIsRunnable,
+  isImporterStale,
+  hasCurrentFidelityEvidence,
+  offersConstructionAutonomy,
+  releaseToApi,
+  releaseToSelectionApi,
+  channelToApi,
+  channelToSelectionApi,
+  releasePinFromRecord,
+  assertManifestMatchesProfile,
+  initialReleaseRecord,
+  assertFidelityGapsHonoured,
+  isSelectableRecord,
+  isStableEligible,
+  satisfiesChannel,
+  channelsBrokenBy,
+  assertSelectableRecord,
+  prepareReleaseUpdate,
+  prepareReleaseUpgrade,
+  assertReleaseUpgradeProvenance,
+} from './release-registry-contract.js';
 import { mapWithConcurrency } from './concurrency.js';
 
 const logger = new Logger({ persistentKeys: { component: 'release-registry' } });
@@ -64,25 +92,6 @@ const RELEASES_GSI1PK = 'AIDLC_RELEASES';
 
 const RELEASE_ITEM_TYPE = 'AidlcRelease';
 const CHANNEL_ITEM_TYPE = 'AidlcReleaseChannel';
-
-// The compatibility vocabulary (docs/concepts/aidlc-release-compatibility.md). These
-// states are not a ladder the registry may infer: `certified` and `selectable`
-// are explicit product decisions, and `existing-only` is the safe state for a
-// release that must stay resolvable without being offered again.
-const SUPPORT_STATES = Object.freeze([
-  'importable',
-  'structurally-valid',
-  'certified',
-  'selectable',
-  'existing-only',
-]);
-
-// The only two states a new intent may be created against.
-const SELECTABLE_SUPPORT_STATES = Object.freeze(['selectable', 'certified']);
-
-const RELEASE_CHANNELS = Object.freeze(['stable', 'candidate', 'preview']);
-
-const VERSION_SEGMENT_WIDTH = 6;
 
 // How many legacy records the admin listing may re-verify from object storage at
 // once. One closure's catalog and objects are buffered per verification, so this
@@ -110,17 +119,6 @@ const RELEASE_LIST_EVIDENCE_BUDGET = 1;
 // unverifiable rows costs this much wall clock rather than one attempt per row.
 const RELEASE_LIST_EVIDENCE_BUDGET_MS = 6000;
 
-class ReleaseRegistryError extends Error {
-  constructor(code, message, { cause, details = null } = {}) {
-    super(message, cause ? { cause } : undefined);
-    this.name = 'ReleaseRegistryError';
-    this.code = code;
-    this.details = details;
-  }
-}
-
-const isReleaseRegistryError = (error) => error instanceof ReleaseRegistryError;
-
 const isConditionalCheckFailed = (error) => error?.name === 'ConditionalCheckFailedException';
 
 const isTransactionCancelled = (error) => error?.name === 'TransactionCanceledException';
@@ -128,178 +126,10 @@ const isTransactionCancelled = (error) => error?.name === 'TransactionCanceledEx
 const releasePk = (releaseId) => `${RELEASE_PK_PREFIX}${releaseId}`;
 const channelPk = (channel) => `${CHANNEL_PK_PREFIX}${channel}`;
 
-/**
- * Zero-pads the numeric segments of an upstream version so the GSI1 sort key
- * orders `2.10.0` after `2.9.0` instead of before it. Non-numeric segments are
- * kept verbatim: they are labels, and the release id is the tiebreaker anyway.
- */
-const paddedUpstreamVersion = (upstreamVersion) =>
-  String(upstreamVersion ?? '')
-    .split('.')
-    .map((segment) =>
-      /^\d+$/.test(segment) ? segment.padStart(VERSION_SEGMENT_WIDTH, '0') : segment,
-    )
-    .join('.');
-
 const releaseGsi1Sk = ({ upstreamVersion, releaseId }) =>
   `${paddedUpstreamVersion(upstreamVersion)}#${releaseId}`;
 
 const nowIso = () => new Date().toISOString();
-
-const assertChannel = (channel) => {
-  if (!RELEASE_CHANNELS.includes(channel)) {
-    throw new ReleaseRegistryError(
-      'release_channel_invalid',
-      `release-registry: channel must be one of ${RELEASE_CHANNELS.join(', ')}`,
-      { details: { channel: String(channel ?? '') } },
-    );
-  }
-  return channel;
-};
-
-const assertSupportState = (supportState) => {
-  if (!SUPPORT_STATES.includes(supportState)) {
-    throw new ReleaseRegistryError(
-      'release_state_invalid',
-      `release-registry: supportState must be one of ${SUPPORT_STATES.join(', ')}`,
-      { details: { supportState: String(supportState ?? '') } },
-    );
-  }
-  return supportState;
-};
-
-const assertRevision = (revision, field) => {
-  if (!Number.isInteger(revision) || revision < 1) {
-    throw new ReleaseRegistryError(
-      'release_revision_invalid',
-      `release-registry: ${field} must be a positive integer`,
-      { details: { [field]: revision ?? null } },
-    );
-  }
-  return revision;
-};
-
-/**
- * Runnability at registration is a property of provenance: an allowlisted
- * official profile above T0 is runnable as imported. A custom fork (T0) is
- * recorded non-runnable; the only way it becomes runnable is the explicit admin
- * promotion in `updateRelease`, which first passes it through the same fidelity
- * guard as an official release. It is never patchable directly.
- */
-const profileIsRunnable = (profile) => Boolean(profile) && profile.trustTier !== 'T0';
-
-const isImporterStale = (item) =>
-  Number(item?.importerRevision ?? AIDLC_RELEASE_IMPORTER_REVISION) <
-  AIDLC_RELEASE_IMPORTER_REVISION;
-
-// Whether an intent pinned to this release may be created with an autonomous
-// construction grant: the same capability the create path checks, read from the
-// record's stored evidence so the listing never loads a closure. Evidence stored
-// before the protocol entries existed reads as false until an admin listing or a
-// promotion re-verifies it; the admin listing below recomputes it, the non-admin
-// one does not, which only ever hides the opt-in.
-const offersConstructionAutonomy = (fidelityGaps) =>
-  constructionAutonomyApplies({ capabilities: protocolCapabilitiesFromEvidence(fidelityGaps) });
-
-const releaseToApi = (item) =>
-  item
-    ? {
-        releaseId: item.releaseId,
-        sourceSha: item.sourceSha,
-        importerRevision: item.importerRevision,
-        closureDigest: item.closureDigest,
-        manifestKey: item.manifestKey,
-        catalogKey: item.catalogKey,
-        profileId: item.profileId,
-        sourceRepository: item.sourceRepository ?? null,
-        custom: item.custom === true,
-        upstreamVersion: item.upstreamVersion ?? null,
-        upstreamChannel: item.upstreamChannel ?? null,
-        trustTier: item.trustTier ?? null,
-        supportState: item.supportState,
-        structurallyValid: item.structurallyValid === true,
-        visible: item.visible === true,
-        runnable: item.runnable === true,
-        constructionAutonomy: offersConstructionAutonomy(item.fidelityGaps),
-        notes: item.notes ?? null,
-        registeredAt: item.registeredAt ?? null,
-        registeredBy: item.registeredBy ?? null,
-        updatedAt: item.updatedAt ?? null,
-        updatedBy: item.updatedBy ?? null,
-        certifiedAt: item.certifiedAt ?? null,
-        certifiedBy: item.certifiedBy ?? null,
-        // A closure produced by an older importer revision still resolves (its
-        // pins are immutable), but new intents created against it miss every
-        // field later mappers learned. Surfaced so an admin can upgrade it.
-        importerStale: isImporterStale(item),
-        importerHistory: item.importerHistory ?? [],
-        fidelityGaps: Array.isArray(item.fidelityGaps) ? item.fidelityGaps : null,
-        unhonouredValues: Array.isArray(item.fidelityGaps)
-          ? unhonouredValues({ fidelityGaps: item.fidelityGaps })
-          : null,
-        // Whether `fidelityGaps` above is a verdict THIS build reached. A stored
-        // list an earlier evidence revision produced can name behavior this
-        // build now honours, so a reader must not refuse a release for it; the
-        // registry re-verifies the closure before any decision.
-        fidelityEvidenceStale: !hasCurrentFidelityEvidence(item),
-        revision: item.revision ?? 1,
-      }
-    : null;
-
-/**
- * What a NON-admin is allowed to learn about a release: enough to pick one in
- * the version selector, and nothing else. Storage keys, closure digests, source
- * SHAs, and the Cognito subs of whoever registered or certified it are operator
- * data — they describe the platform's internals, not the user's choice.
- */
-const releaseToSelectionApi = (item) =>
-  item
-    ? {
-        releaseId: item.releaseId,
-        upstreamVersion: item.upstreamVersion ?? null,
-        upstreamChannel: item.upstreamChannel ?? null,
-        profileId: item.profileId,
-        supportState: item.supportState,
-        trustTier: item.trustTier ?? null,
-        visible: item.visible === true,
-        runnable: item.runnable === true,
-        constructionAutonomy: offersConstructionAutonomy(item.fidelityGaps),
-        ...(item.certifiedAt ? { certifiedAt: item.certifiedAt } : {}),
-      }
-    : null;
-
-const channelToApi = (item) =>
-  item
-    ? {
-        channel: item.channel,
-        releaseId: item.releaseId,
-        revision: item.revision ?? 1,
-        updatedAt: item.updatedAt ?? null,
-        updatedBy: item.updatedBy ?? null,
-      }
-    : null;
-
-const channelToSelectionApi = (item) =>
-  item ? { channel: item.channel, releaseId: item.releaseId, revision: item.revision ?? 1 } : null;
-
-/**
- * The execution-level pin a selected release stamps onto an intent's META row.
- * Identical in shape to `methodologyReleasePinFromManifest` (release-resolver),
- * because the runtime re-verifies every field of it against the manifest.
- */
-// A fork's closure lives under its own custom prefix, so its pin says so; an
-// official pin keeps exactly the shape it always had.
-const releasePinFromRecord = (release) => ({
-  releaseId: release.releaseId,
-  sourceSha: release.sourceSha,
-  importerRevision: release.importerRevision,
-  closureDigest: release.closureDigest,
-  catalogKey: release.catalogKey,
-  manifestKey: release.manifestKey,
-  ...(release.custom === true
-    ? { custom: true, sourceRepository: release.sourceRepository ?? null }
-    : {}),
-});
 
 const getRelease = async ({ ddb, tableName, releaseId }) => {
   const { Item } = await ddb.send(
@@ -442,29 +272,6 @@ const assertRegistryStorage = (s3, bucket) => {
   }
 };
 
-/**
- * A release record is keyed by the release id, and the profile is what decides
- * runnability, trust tier, and version label. If the published manifest names a
- * different release id than the profile asked for, the row would carry one
- * release's identity with another's provenance.
- */
-const assertManifestMatchesProfile = ({ manifest, profile }) => {
-  if (manifest.releaseId !== profile.releaseId) {
-    throw new ReleaseRegistryError(
-      'release_conflict',
-      `release-registry: the manifest published for profile ${profile.id} names release ${String(manifest.releaseId)}, not ${profile.releaseId}`,
-      {
-        details: {
-          profileId: profile.id,
-          profileReleaseId: profile.releaseId,
-          manifestReleaseId: manifest.releaseId ?? null,
-        },
-      },
-    );
-  }
-  return manifest;
-};
-
 const readVerifiedReleaseFidelityGaps = async ({ s3, bucket, manifest }) => {
   try {
     return await readReleaseFidelityGaps({ s3, bucket, manifest });
@@ -498,42 +305,12 @@ const persistReleaseRecord = async ({
   actor = null,
 }) => {
   assertManifestMatchesProfile({ manifest, profile });
-  const structurallyValid = manifest.compatibility?.structurallyValid === true;
   const fidelityGaps = await readVerifiedReleaseFidelityGaps({ s3, bucket, manifest });
-  const keyArgs = releaseKeyArgs(manifest);
-  const now = nowIso();
   const item = {
+    ...initialReleaseRecord({ manifest, profile, fidelityGaps, actor, now: nowIso() }),
     pk: releasePk(manifest.releaseId),
     sk: META,
     type: RELEASE_ITEM_TYPE,
-    releaseId: manifest.releaseId,
-    sourceSha: manifest.sourceSha,
-    importerRevision: manifest.importerRevision,
-    closureDigest: manifest.closureDigest,
-    manifestKey: releaseManifestKey(keyArgs),
-    catalogKey: releaseCatalogKey(keyArgs),
-    profileId: profile.id,
-    sourceRepository: manifest.sourceRepository ?? null,
-    custom: profile.custom === true,
-    upstreamVersion: profile.upstreamVersion ?? null,
-    upstreamChannel: profile.upstreamChannel ?? null,
-    trustTier: profile.trustTier ?? null,
-    // Evidence only. Structural validity is not certification, so it never
-    // reaches `certified` or `selectable` on its own.
-    supportState: structurallyValid ? 'structurally-valid' : 'importable',
-    structurallyValid,
-    fidelityGaps,
-    fidelityEvidenceRevision: FIDELITY_EVIDENCE_REVISION,
-    visible: false,
-    runnable: profileIsRunnable(profile),
-    notes: null,
-    registeredAt: now,
-    registeredBy: actor,
-    updatedAt: now,
-    updatedBy: actor,
-    certifiedAt: null,
-    certifiedBy: null,
-    revision: 1,
     GSI1PK: RELEASES_GSI1PK,
     GSI1SK: releaseGsi1Sk({
       upstreamVersion: profile.upstreamVersion,
@@ -679,42 +456,6 @@ const registerCustomRelease = async ({
   return persistReleaseRecord({ ddb, tableName, manifest, profile, s3, bucket, actor });
 };
 
-// The revision of the evidence a record's stored `fidelityGaps` was computed
-// with. Revision 2 includes the protocol capabilities the closure ships (the
-// build-and-test loop-back), which a gap list stored by an earlier build never
-// judged. Revision 3 reads engine commands only from what reaches a prompt: a
-// list stored by an earlier build also holds the commands the engine CLI's own
-// sources quote, and would keep refusing a release for them. Revision 4 decides
-// annex coverage per CONSUMING BLOCK instead of per content-addressed body key,
-// and judges an approximated command by the same reach: a revision-3 list can
-// therefore hold `annexed: true` for a body a stage and a rule share, and omit
-// an approximated command whose answer never reached its prompt. Revision 5 adds
-// the execution-relevant fields no mapper consumed, which an earlier build
-// recorded on the closure but never turned into a blocker. Revision 6 covers the
-// two classification changes made on top of it: `feat/release-scope-policy`
-// judges a scope policy value by its authored type and activates one only from a
-// field a consumer reads, and the fourteen AI-DLC 2.11 engine-command families
-// are each classified in their own right, three approximated and judged by annex
-// reach, eleven refused. A list stored by the previous build therefore looks
-// current at revision 5 while still holding blockers this build has answered.
-// Revision 7 classifies AI-DLC 2.11.1's `sensor-<id> --stage` (a sensor run on
-// request from stage prose), which an earlier build stored as an unknown,
-// unannexed family under the bare command — so a record registered before it
-// keeps refusing promotion until its list is recomputed.
-// Promotion therefore re-evaluates such a list from the immutable closure,
-// exactly like a record with no list at all. Other readers (the intent-creation
-// eligibility check) keep using the stored list: a record can only be selected
-// after a promotion has written current evidence.
-//
-// Bump this with EVERY change to what the evidence collector decides. Without
-// it, eligibility would depend on when a record was registered or last
-// refreshed rather than on its immutable closure and this runtime.
-const FIDELITY_EVIDENCE_REVISION = 8;
-
-const hasCurrentFidelityEvidence = (release) =>
-  Array.isArray(release.fidelityGaps) &&
-  Number(release.fidelityEvidenceRevision) >= FIDELITY_EVIDENCE_REVISION;
-
 const fidelityGapsForRecord = async ({ release, s3, bucket, requireCurrentEvidence = false }) => {
   if (
     requireCurrentEvidence
@@ -852,18 +593,6 @@ const recordFidelityEvidenceAttempt = async ({ ddb, tableName, item }) => {
   }
 };
 
-const assertFidelityGapsHonoured = ({ release, fidelityGaps }) => {
-  const gaps = unhonouredValues({ fidelityGaps });
-  if (gaps.length > 0) {
-    throw new ReleaseRegistryError(
-      'release_capability_unhandled',
-      `release-registry: ${release.releaseId} authors behavior this build cannot honour`,
-      { details: { gaps } },
-    );
-  }
-  return fidelityGaps;
-};
-
 const assertReleaseCapabilitiesHonoured = async ({
   release,
   s3,
@@ -874,67 +603,6 @@ const assertReleaseCapabilitiesHonoured = async ({
     release,
     fidelityGaps: await fidelityGapsForRecord({ release, s3, bucket, requireCurrentEvidence }),
   });
-
-const isSelectableRecord = (release) =>
-  release?.runnable === true &&
-  release?.visible === true &&
-  SELECTABLE_SUPPORT_STATES.includes(release?.supportState);
-
-/**
- * `stable` is what every auto-pinned intent gets, so it is held to certification
- * — with one documented exception: the profile that is the platform's current
- * baseline (`currentPlatformBaseline`) is already what unpinned intents run, so
- * requiring fresh T3 evidence before it may be named `stable` would leave the
- * channel empty and make the default worse than the status quo.
- */
-const isStableEligible = (release) =>
-  release?.supportState === 'certified' ||
-  profileFor(release?.profileId)?.currentPlatformBaseline === true;
-
-const satisfiesChannel = (release, channel) =>
-  isSelectableRecord(release) && (channel !== 'stable' || isStableEligible(release));
-
-/**
- * Which channels a proposed record state would BREAK. A channel pointer is a
- * hard promise that its target is selectable: `resolveSelectableRelease` and the
- * whole intent-creation path read it. Demoting or hiding a channel target
- * therefore does not "just change what new intents may pick" — it stops every
- * new intent from being created at all, which is why this is refused rather
- * than allowed with a warning.
- *
- * `current` makes the test a WORSENING test rather than an absolute one. A record
- * that is already unselectable (an import-only `runnable: false` release a
- * channel was somehow pointed at) has already broken the channel, and refusing a
- * neutral `notes` patch on it would leave the record permanently unfixable while
- * the channel stays broken either way. Only a patch that takes a channel from
- * satisfied to unsatisfied is refused.
- */
-const channelsBrokenBy = (next, channelsByName, current = null) =>
-  Object.entries(channelsByName ?? {})
-    .filter(([channel, pointer]) => {
-      if (pointer?.releaseId !== next.releaseId) return false;
-      if (current && !satisfiesChannel(current, channel)) return false;
-      return !satisfiesChannel(next, channel);
-    })
-    .map(([channel]) => channel);
-
-const assertSelectableRecord = (release) => {
-  if (!isSelectableRecord(release)) {
-    throw new ReleaseRegistryError(
-      'release_not_selectable',
-      `release-registry: release ${release.releaseId} is not selectable for new intents`,
-      {
-        details: {
-          releaseId: release.releaseId,
-          supportState: release.supportState,
-          visible: release.visible === true,
-          runnable: release.runnable === true,
-        },
-      },
-    );
-  }
-  return release;
-};
 
 /**
  * Only a support decision is patchable: `supportState`, `visible`, `notes`.
@@ -974,63 +642,8 @@ const updateRelease = async ({
     );
   }
 
-  const next = { ...current };
-  if (patch.supportState !== undefined) {
-    const supportState = assertSupportState(patch.supportState);
-    next.supportState = supportState;
-    // `certified` is a reviewer's label, so record who claimed it and when —
-    // and drop the claim on the way out, so a re-promotion cannot inherit stale
-    // certification evidence from a decision that was already revoked.
-    if (supportState === 'certified') {
-      next.certifiedAt = nowIso();
-      next.certifiedBy = actor;
-    } else if (current.supportState === 'certified') {
-      next.certifiedAt = null;
-      next.certifiedBy = null;
-    }
-  }
-  if (patch.visible !== undefined) {
-    if (typeof patch.visible !== 'boolean') {
-      throw new ReleaseRegistryError(
-        'release_state_invalid',
-        'release-registry: visible must be a boolean',
-      );
-    }
-    next.visible = patch.visible;
-  }
-  if (patch.notes !== undefined) {
-    if (patch.notes !== null && typeof patch.notes !== 'string') {
-      throw new ReleaseRegistryError(
-        'release_state_invalid',
-        'release-registry: notes must be a string or null',
-      );
-    }
-    next.notes = patch.notes;
-  }
-
-  const supportStatePromotion =
-    patch.supportState !== undefined && SELECTABLE_SUPPORT_STATES.includes(next.supportState);
-  const visibilityPromotion =
-    patch.visible === true &&
-    current.visible !== true &&
-    SELECTABLE_SUPPORT_STATES.includes(next.supportState);
-  if (supportStatePromotion || visibilityPromotion) {
-    // A fork is made runnable by this promotion, once the guard below accepts
-    // it; an official release must already be runnable by provenance.
-    const runnable = next.runnable === true || current.custom === true;
-    if (!runnable || next.structurallyValid !== true) {
-      throw new ReleaseRegistryError(
-        'release_not_selectable',
-        `release-registry: ${current.releaseId} cannot become selectable — it is not a runnable, structurally-valid release`,
-        {
-          details: {
-            releaseId: current.releaseId,
-            runnable,
-            structurallyValid: next.structurallyValid === true,
-          },
-        },
-      );
-    }
+  const { next, needsFidelity } = prepareReleaseUpdate({ current, patch, actor, now: nowIso() });
+  if (needsFidelity) {
     next.fidelityGaps = await assertReleaseCapabilitiesHonoured({
       release: current,
       s3,
@@ -1134,13 +747,6 @@ const updateRelease = async ({
   return releaseToApi(next);
 };
 
-const closurePointer = (item) => ({
-  importerRevision: item.importerRevision,
-  closureDigest: item.closureDigest,
-  manifestKey: item.manifestKey,
-  catalogKey: item.catalogKey,
-});
-
 /**
  * Moves a registered release onto the closure a NEWER importer revision
  * published for the same source SHA.
@@ -1242,79 +848,9 @@ const upgradeReleaseClosure = async ({
     );
   }
 
-  // Records registered before `sourceRepository` was stamped on official
-  // releases carry null; for a non-custom release that can only mean the
-  // official repository, so it is compared (and re-stamped below) as such.
-  const registeredRepository =
-    current.sourceRepository ?? (custom ? null : OFFICIAL_AIDLC_REPOSITORY);
-  const mismatched = [
-    ['releaseId', manifest.releaseId, current.releaseId],
-    ['profileId', manifest.profileId, current.profileId],
-    ['trustTier', manifest.trustTier ?? null, current.trustTier ?? null],
-    [
-      'sourceRepository',
-      manifest.sourceRepository ?? (custom ? null : OFFICIAL_AIDLC_REPOSITORY),
-      registeredRepository,
-    ],
-    ['custom', manifest.custom === true, custom],
-  ].filter(([, published, registered]) => published !== registered);
-  if (mismatched.length > 0) {
-    throw new ReleaseRegistryError(
-      'release_conflict',
-      `release-registry: the importer revision ${importerRevision} manifest does not describe ${current.releaseId} (${mismatched.map(([field]) => field).join(', ')})`,
-      {
-        details: {
-          releaseId: current.releaseId,
-          importerRevision,
-          fields: mismatched.map(([field]) => field),
-        },
-      },
-    );
-  }
-
-  const structurallyValid = manifest.compatibility?.structurallyValid === true;
+  assertReleaseUpgradeProvenance({ current, manifest });
   const fidelityGaps = await readVerifiedReleaseFidelityGaps({ s3, bucket, manifest });
-  if (isSelectableRecord(current)) {
-    assertFidelityGapsHonoured({ release: current, fidelityGaps });
-  }
-  if (current.structurallyValid === true && !structurallyValid) {
-    throw new ReleaseRegistryError(
-      'release_not_selectable',
-      `release-registry: the importer revision ${importerRevision} closure of ${current.releaseId} is not structurally valid; the registered one is`,
-      { details: { releaseId: current.releaseId, importerRevision } },
-    );
-  }
-
-  const keyArgs = releaseKeyArgs(manifest);
-  const now = nowIso();
-  const next = {
-    ...current,
-    sourceRepository: registeredRepository,
-    importerRevision: manifest.importerRevision,
-    closureDigest: manifest.closureDigest,
-    manifestKey: releaseManifestKey(keyArgs),
-    catalogKey: releaseCatalogKey(keyArgs),
-    structurallyValid,
-    fidelityGaps,
-    fidelityEvidenceRevision: FIDELITY_EVIDENCE_REVISION,
-    importerHistory: [
-      ...(current.importerHistory ?? []),
-      {
-        from: closurePointer(current),
-        to: closurePointer({
-          importerRevision: manifest.importerRevision,
-          closureDigest: manifest.closureDigest,
-          manifestKey: releaseManifestKey(keyArgs),
-          catalogKey: releaseCatalogKey(keyArgs),
-        }),
-        upgradedAt: now,
-        upgradedBy: actor,
-      },
-    ],
-    revision: Number(current.revision ?? 1) + 1,
-    updatedAt: now,
-    updatedBy: actor,
-  };
+  const next = prepareReleaseUpgrade({ current, manifest, fidelityGaps, actor, now: nowIso() });
 
   const channelsByName = await getChannels({ ddb, tableName });
   const broken = channelsBrokenBy(next, channelsByName, current);

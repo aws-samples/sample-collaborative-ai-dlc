@@ -85,3 +85,17 @@ describe('WorkflowList under a selected version', () => {
     );
   });
 });
+
+it('keeps read-only platform authoring unavailable while preserving workflow ownership labels', async () => {
+  list.mockResolvedValue({
+    workflows: [
+      { id: 'my-flow', name: 'My flow', readOnly: false, authoringSupported: false, version: 1 },
+    ],
+    authoringSupported: false,
+  });
+  renderList('');
+  expect(await screen.findByRole('status')).toHaveTextContent('Authoring is not supported');
+  expect(screen.getByRole('button', { name: 'New Workflow' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Delete My flow' })).toBeDisabled();
+  expect(screen.queryByText('SYSTEM')).not.toBeInTheDocument();
+});

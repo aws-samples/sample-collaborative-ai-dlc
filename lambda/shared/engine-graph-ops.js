@@ -13,7 +13,23 @@
 // need graph state the gateway cannot see up front raise EngineGraphScopeError,
 // which engine-data reports as a denial.
 import gremlin from 'gremlin';
-import { createGraphWriter, DERIVED_ITEM_LABELS } from './mcp/graph-writer.js';
+import { createGraphWriter } from './mcp/graph-writer.js';
+import { readDiscussionContext } from './engine-data/discussion-context.js';
+export {
+  DISCUSSION_MAX_MESSAGE_CONTENT,
+  DISCUSSION_MAX_RECENT_MESSAGES,
+  DISCUSSION_MAX_ANCHOR_CONTENT,
+} from './engine-data/discussion-context.js';
+import {
+  EngineGraphScopeError,
+  EngineGraphError,
+  inspectEngineGraph,
+} from './engine-data/graph-contract.js';
+export {
+  ITEM_TYPES,
+  EngineGraphScopeError,
+  EngineGraphError,
+} from './engine-data/graph-contract.js';
 import { extractArtifactStructure } from './artifact-extractors.js';
 import { contributionArtifactId } from './ensemble-contribution.js';
 import { flattenVertexMap } from './graph-rows.js';
@@ -42,31 +58,7 @@ import {
 const { cardinality } = gremlin.process;
 const __ = gremlin.process.statics;
 
-export const ITEM_TYPES = Object.freeze([...DERIVED_ITEM_LABELS, 'ArtifactItem']);
-
-// Limits the discussion prompt already applies; applying them here keeps the
-// response bounded without changing what the prompt sees.
-export const DISCUSSION_MAX_MESSAGE_CONTENT = 2000;
-export const DISCUSSION_MAX_RECENT_MESSAGES = 40;
-export const DISCUSSION_MAX_ANCHOR_CONTENT = 12 * 1024;
-
 const QUORUM_ACTOR = Object.freeze({ id: 'quorum', name: 'Quorum' });
-
-export class EngineGraphScopeError extends Error {
-  constructor(reason) {
-    super('Graph reference is outside the granted scope');
-    this.name = 'EngineGraphScopeError';
-    this.code = reason;
-  }
-}
-
-export class EngineGraphError extends Error {
-  constructor(message, code) {
-    super(message);
-    this.name = 'EngineGraphError';
-    this.code = code;
-  }
-}
 
 // The Intent anchor's ownership, read without trusting any caller input.
 export const readIntentAnchor = async (g, intentId) => {
@@ -125,14 +117,6 @@ export const discussionMessageDto = (v) => ({
   updatedAt: firstValue(v, 'updated_at'),
   discussionId: firstValue(v, 'discussion_id'),
   sprintId: firstValue(v, 'sprint_id') || firstValue(v, 'intent_id'),
-});
-
-const byCreated = (a, b) =>
-  a.createdAt.localeCompare(b.createdAt) || String(a.id).localeCompare(String(b.id));
-
-const boundedMessage = (m) => ({
-  ...m,
-  content: String(m.content ?? '').slice(0, DISCUSSION_MAX_MESSAGE_CONTENT),
 });
 
 export const ensureIntentVertex = async ({ g, projectId, intentId, title = '', now }) => {
@@ -198,7 +182,7 @@ const fetchThreadMessages = async (g, intentId, discussionId) => {
     .has('discussion_id', discussionId)
     .valueMap()
     .toList();
-  return rows.map(discussionMessageDto).toSorted(byCreated);
+  return rows.map(discussionMessageDto);
 };
 
 const fetchArtifactAnchor = async (g, intentId, artifactId) => {
@@ -417,103 +401,31 @@ export const createEngineGraphOps = ({
     getArtifactContent: ({ artifactId, logicalKey = null }) => currentHead(artifactId, logicalKey),
     ensureIntent: ({ title = '' }) =>
       ensureIntentVertex({ g, projectId, intentId, title, now: clock() }),
-    inspect: async ({ artifactType = null, artifactId = null }) => {
-      const reader = createWriter({ g, scope: { intentId } });
-      const artifacts = await reader.getIntentGraph({ includeContent: true });
-      const result = {
-        ok: true,
-        intentId,
-        artifactCount: artifacts.length,
-        artifacts: artifacts.map((a) => ({
-          id: a.id,
-          artifact_type: a.artifact_type,
-          title: a.title ?? null,
-          created_by_execution_id: a.created_by_execution_id ?? null,
-          created_by_stage_instance_id: a.created_by_stage_instance_id ?? null,
-          created_at: a.created_at ?? null,
-          contentBytes: typeof a.content === 'string' ? a.content.length : 0,
-        })),
-      };
-      if (artifactType) {
-        result.ofType = await reader.lookupArtifacts({ artifactType, includeContent: true });
-      }
-      if (artifactId) result.artifact = await reader.getArtifact({ id: artifactId });
-      return result;
-    },
+    inspect: (input) =>
+      inspectEngineGraph(createWriter({ g, scope: { intentId } }), intentId, input),
     readProjectCliConfig: () => fetchProjectCliConfig(g, projectId),
     readDiscussionContext: async ({ discussionId, messageId, selectedMessageIds = [] }) => {
       const discussion = await fetchDiscussion(g, intentId, discussionId);
-      if (!discussion) throw new EngineGraphError('Discussion not found', 'not_found');
-      const thread = await fetchThreadMessages(g, intentId, discussionId);
-      const threadIds = new Set(thread.map((m) => m.id));
-      if (!threadIds.has(messageId)) throw new EngineGraphScopeError('message_not_in_thread');
-      if (selectedMessageIds.some((id) => !threadIds.has(id))) {
-        throw new EngineGraphScopeError('message_not_in_thread');
-      }
-      const messages = thread.filter((m) => m.id !== messageId);
-      const selectedSet = new Set(selectedMessageIds);
-      const selected = messages.filter((m) => selectedSet.has(m.id));
-      const recent = messages
-        .filter((m) => !selectedSet.has(m.id))
-        .slice(-DISCUSSION_MAX_RECENT_MESSAGES);
-      const artifactReferences = new Map();
-      // Explicit selections take precedence, then the newest visible messages.
-      for (const message of [...selected, ...recent.toReversed()].filter(
-        (entry) => !entry.redacted,
-      )) {
-        for (const reference of message.attachments) {
-          if (reference.kind === 'artifact') {
-            const key = JSON.stringify([
-              reference.artifactId,
-              reference.logicalKey ?? null,
-              reference.versionId,
-            ]);
-            const existing = artifactReferences.get(key);
-            if (existing) {
-              if (!existing.messageIds.includes(message.id)) existing.messageIds.push(message.id);
-            } else {
-              artifactReferences.set(key, { ...reference, messageIds: [message.id] });
-            }
-          }
-        }
-      }
-      const sharedArtifacts = [];
-      for (const reference of [...artifactReferences.values()].slice(0, 20)) {
-        const artifact = await readDiscussionArtifact(g, intentId, reference);
-        sharedArtifacts.push({
-          ...reference,
-          ...artifact,
-          content: artifact.content?.slice(0, DISCUSSION_MAX_ANCHOR_CONTENT),
-          truncated: (artifact.content?.length ?? 0) > DISCUSSION_MAX_ANCHOR_CONTENT,
-        });
-      }
-      let anchor;
-      if (discussion.entity_type === 'artifact') {
-        anchor = withoutVertexId(await fetchArtifactAnchor(g, intentId, discussion.entity_id));
-      } else if (discussion.entity_type === 'question') {
-        anchor = await fetchQuestionAnchor(
-          g,
-          intentId,
-          discussion.entity_id,
-          discussion.question_index,
-        );
-      } else {
-        anchor = { id: intentId, entityType: 'intent', title: discussion.entity_title || '' };
-      }
-      if (anchor?.content) {
-        anchor = {
-          ...anchor,
-          content: String(anchor.content).slice(0, DISCUSSION_MAX_ANCHOR_CONTENT),
-        };
-      }
-      return {
+      return readDiscussionContext({
         discussion,
-        selected: selected.map(boundedMessage),
-        recent: recent.map(boundedMessage),
-        anchor: anchor ?? null,
-        intentMap: await fetchIntentMap(g, intentId),
-        sharedArtifacts,
-      };
+        thread: discussion ? await fetchThreadMessages(g, intentId, discussionId) : [],
+        messageId,
+        selectedMessageIds,
+        readArtifact: (reference) => readDiscussionArtifact(g, intentId, reference),
+        readAnchor: async () => {
+          if (discussion.entity_type === 'artifact')
+            return withoutVertexId(await fetchArtifactAnchor(g, intentId, discussion.entity_id));
+          if (discussion.entity_type === 'question')
+            return fetchQuestionAnchor(
+              g,
+              intentId,
+              discussion.entity_id,
+              discussion.question_index,
+            );
+          return { id: intentId, entityType: 'intent', title: discussion.entity_title || '' };
+        },
+        readIntentMap: () => fetchIntentMap(g, intentId),
+      });
     },
     // Writes only the assist's own result onto the pending agent message the
     // discussions service created for this request.

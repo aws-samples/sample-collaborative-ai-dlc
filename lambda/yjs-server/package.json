@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run --config vitest.config.js"
+    "test": "vitest run --config vitest.config.js",
+    "build:azure": "node ../../scripts/package-azure.mjs yjs-azure"
   },
   "dependencies": {
     "@aws-lambda-powertools/logger": "^2.37.0",
@@ -11,6 +12,7 @@
     "@aws-sdk/client-lambda": "^3.1133.0",
     "@aws-sdk/client-s3": "^3.1133.0",
     "@aws-sdk/lib-dynamodb": "^3.1133.0",
+    "@azure/identity": "4.14.1",
     "@cedar-policy/cedar-wasm": "4.14.0",
     "aws-jwt-verify": "^4.0.0",
     "lib0": "^0.2.117",

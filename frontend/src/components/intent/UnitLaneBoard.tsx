@@ -851,7 +851,7 @@ export function UnitReviewDrawer({
   unit: IntentUnit | null;
   onClose: () => void;
 }) {
-  const { projectId, intentId, stageRows, stageAccess, enforceStageRoles } = useIntent();
+  const { projectId, intentId, stageRows, stageAccess, enforceStageRoles, detail } = useIntent();
   const { readOnly: spaceReadOnly } = useSpacePermissions();
   const producer = stageRows
     .filter(
@@ -864,6 +864,7 @@ export function UnitReviewDrawer({
     .toSorted((a, b) => b.order - a.order)[0];
   const readOnly =
     spaceReadOnly ||
+    Boolean(intentExecutionDisabledReason(detail?.intent)) ||
     (enforceStageRoles !== false && (!producer || !stageAccess(producer.stageInstanceId)?.decide));
   const [comments, setComments] = useState<UnitReviewComment[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -1065,3 +1066,4 @@ export function UnitReviewDrawer({
     </Sheet>
   );
 }
+import { intentExecutionDisabledReason } from '@/lib/intentActions';

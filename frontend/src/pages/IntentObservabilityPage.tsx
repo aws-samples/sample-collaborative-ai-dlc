@@ -121,7 +121,9 @@ function IntentOverview() {
   const navigate = useNavigate();
   const [retryingLoad, setRetryingLoad] = useState(false);
   const { project } = useProjectCache(projectId);
-  const { readOnly, canManage } = useSpacePermissions();
+  const { readOnly: spaceReadOnly, canManage } = useSpacePermissions();
+  const executionReason = intentExecutionDisabledReason(detail?.intent);
+  const readOnly = spaceReadOnly || Boolean(executionReason);
 
   const canDelete = canManage ?? project?.userRole === 'owner';
   const [configurationOpen, setConfigurationOpen] = useState(false);
@@ -311,7 +313,7 @@ function IntentOverview() {
   // a workflow or look for a delivery it does not make yet.
   const native = isNativeIntent(intent);
   const derived = deriveIntentStatus(intent, { lastActivityAt, gates });
-  const reshapeBlockedReason = readOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
+  const reshapeBlockedReason = spaceReadOnly ? VIEW_ONLY_REASON : reshapeDisabledReason(intent);
   const canReshape = reshapeBlockedReason === undefined;
 
   // Recovery replays saved work for any writer. Undoing a human abort and
@@ -386,6 +388,7 @@ function IntentOverview() {
           </Alert>
         )}
 
+        <IntentExecutionNotice intent={intent} />
         <IntentPageHeader
           intent={intent}
           lastActivityAt={lastActivityAt}
@@ -404,7 +407,9 @@ function IntentOverview() {
                 exportDisabledReason={workspaceExport.disabledReason}
                 onAudit={() => navigate(`${workPath}/audit`)}
                 onNewVersion={pinningEnabled ? () => navigate(newVersionPath) : undefined}
-                onCancel={canCancel ? handleCancel : undefined}
+                onCancel={
+                  canCancel || (executionReason && !spaceReadOnly) ? handleCancel : undefined
+                }
                 onDelete={canDelete ? handleDelete : undefined}
               />
             </>
@@ -490,3 +495,5 @@ function IntentOverview() {
     </div>
   );
 }
+import { intentExecutionDisabledReason } from '@/lib/intentActions';
+import { IntentExecutionNotice } from '@/components/intent/IntentExecutionNotice';

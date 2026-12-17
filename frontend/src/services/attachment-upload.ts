@@ -1,10 +1,28 @@
+import { api } from './api';
+
+export interface AttachmentUpload {
+  url: string;
+  fields: Record<string, string>;
+  transport?: 'application';
+  contentType?: string;
+}
+
 export function uploadAttachment(
-  upload: { url: string; fields: Record<string, string> },
+  upload: AttachmentUpload,
   file: File,
   signal: AbortSignal,
   onProgress: (percent: number) => void,
 ): Promise<void> {
   signal.throwIfAborted();
+  if (upload.transport !== undefined) {
+    if (upload.transport !== 'application' || !upload.contentType)
+      return Promise.reject(new Error('Unsupported attachment upload transport'));
+    onProgress(0);
+    return api.putBinary(upload.url, file, upload.contentType, signal).then(() => {
+      signal.throwIfAborted();
+      onProgress(100);
+    });
+  }
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();
     const abort = () => request.abort();

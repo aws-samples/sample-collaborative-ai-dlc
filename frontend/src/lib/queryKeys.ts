@@ -39,6 +39,12 @@ export const qk = {
     ['project', projectId, 'metrics', window] as const,
   intentDetail: (projectId: string, intentId: string) =>
     ['intent', projectId, intentId, 'detail'] as const,
+  intentAudit: (
+    projectId: string,
+    intentId: string,
+    status?: string,
+    completedAt?: string | null,
+  ) => ['intent', projectId, intentId, 'audit', norm(status), norm(completedAt)] as const,
   stageAccess: (projectId: string, intentId: string) =>
     ['intent', projectId, intentId, 'stage-access'] as const,
   compiled: (workflowId: string, request: CompiledRequest) => {

@@ -1,4 +1,5 @@
 // V2 execution/process state — DynamoDB key scheme + pure record builders.
+import { AWS_CURRENT_BINDING, validatePlatformBinding } from './platform/contracts.js';
 //
 // This is the SINGLE source of truth for the v2 process table layout, shared by
 // the AgentCore container (which writes status as it runs stages) and any future
@@ -431,6 +432,7 @@ const TRACKER_SYNC_TERMINAL_STATES = ['BLOCKED', 'COMPLETED'];
 
 const buildConfiguredExecutionMeta = ({
   executionId,
+  platform = AWS_CURRENT_BINDING,
   projectId,
   intentId,
   status = 'CREATED',
@@ -644,6 +646,7 @@ const buildConfiguredExecutionMeta = ({
   ...executionTypeStateIndex({ executionId, type: 'EXECUTION', state: status, id: META }),
   ...(ACTIVE_EXECUTION_STATUSES.includes(status) ? activeExecutionIndex({ executionId }) : {}),
   type: 'Execution',
+  platform: validatePlatformBinding(platform),
   executionId,
   projectId,
   intentId,
@@ -730,6 +733,7 @@ const buildExecutionMeta = (input) => {
     ...projectStatusIndex({ projectId, status: 'DRAFT', startedAt, executionId }),
     ...executionTypeStateIndex({ executionId, type: 'EXECUTION', state: 'DRAFT', id: META }),
     type: 'Execution',
+    platform: validatePlatformBinding(input.platform ?? AWS_CURRENT_BINDING),
     executionId,
     projectId,
     intentId,

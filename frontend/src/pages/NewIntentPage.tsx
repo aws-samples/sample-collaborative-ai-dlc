@@ -17,12 +17,10 @@ import {
 import { IntentSourcePicker } from '@/components/IntentSourcePicker';
 import { AttachmentPicker } from '@/components/intent/AttachmentPicker';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Disclosure } from '@/components/ui/disclosure';
 import { PageHeader } from '@/components/ui/page-header';
-import { Textarea } from '@/components/ui/textarea';
+import { IntentDescriptionFields } from '@/components/intent/IntentDescriptionFields';
 import { IntentWizardProgress } from '@/components/intent/IntentWizardProgress';
 import { formatTrackerSourceLabel } from '@/lib/trackerSourceLabel';
 import { preloadRoute } from '@/routes/registry';
@@ -314,31 +312,14 @@ export default function NewIntentPage() {
         </Disclosure>
       )}
       <div className="space-y-5">
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1">
-            <Label htmlFor="intent-title">Title</Label>
-            <span className="text-destructive" title="Required" aria-hidden="true">
-              *
-            </span>
-          </div>
-          <Input
-            id="intent-title"
-            className="bg-card"
-            value={title}
-            disabled={busy || readOnly}
-            placeholder="e.g. Add user authentication"
-            onChange={(e) => setTitle(e.target.value)}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1">
-              <Label htmlFor="intent-prompt">Description</Label>
-              <span className="text-destructive" title="Required" aria-hidden="true">
-                *
-              </span>
-            </div>
-            {busy && source && (
+        <IntentDescriptionFields
+          title={title}
+          prompt={prompt}
+          onTitleChange={setTitle}
+          onPromptChange={setPrompt}
+          disabled={busy || readOnly}
+          promptStatus={
+            busy && source ? (
               <span
                 role="status"
                 className="flex items-center gap-1.5 text-xs text-muted-foreground"
@@ -346,18 +327,9 @@ export default function NewIntentPage() {
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 Importing issue…
               </span>
-            )}
-          </div>
-          <Textarea
-            id="intent-prompt"
-            rows={10}
-            className="min-h-24 resize-y bg-card"
-            value={prompt}
-            disabled={busy || readOnly}
-            placeholder="Describe what to build — e.g. Implement authentication with SSO…"
-            onChange={(e) => setPrompt(e.target.value)}
-          />
-        </div>
+            ) : undefined
+          }
+        />
         <AttachmentPicker
           files={attachments.map(({ id, file }) => ({
             attachmentId: id,

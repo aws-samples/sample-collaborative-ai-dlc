@@ -5,9 +5,10 @@
 // keep: compact-read adoption vs. enrichment spend, per intent.
 //
 // Routed page following IntentGraphPage/IntentObservabilityPage: ids/loading
-// from IntentContext, the audit DTO fetched lazily with a tiny module cache.
+// from IntentContext, the audit DTO fetched lazily in the authenticated query cache.
 
-import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { qk } from '@/lib/queryKeys';
 import { Link, useNavigate } from 'react-router';
 import { useIntent } from '@/contexts/IntentContext';
 import { intentsService, type IntentAudit } from '@/services/intents';
@@ -17,16 +18,6 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Progress } from '@/components/ui/progress';
 import { ArrowLeft, Boxes, Sparkles } from 'lucide-react';
-
-const AUDIT_CACHE_MAX = 20;
-const auditCache = new Map<string, IntentAudit>();
-
-function trimAuditCache() {
-  while (auditCache.size > AUDIT_CACHE_MAX) {
-    const oldest = auditCache.keys().next().value!;
-    auditCache.delete(oldest);
-  }
-}
 
 const formatBytes = (n: number): string => {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)} MB`;
@@ -51,41 +42,20 @@ export default function IntentAuditPage() {
   const { project } = useProjectCache(projectId);
 
   const detailReady = Boolean(detail) && !contextLoading && !contextError;
-  const key = `${projectId}#${intentId}#${detail?.intent.status ?? ''}#${detail?.intent.completedAt ?? ''}`;
-  const [audit, setAudit] = useState<IntentAudit | null>(() => auditCache.get(key) ?? null);
-  const [loading, setLoading] = useState(() => !auditCache.get(key));
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!projectId || !intentId || !detailReady) return;
-    let cancelled = false;
-    const k = key;
-    const hit = auditCache.get(k);
-    if (hit) {
-      setAudit(hit);
-      setLoading(false);
-    } else {
-      setAudit(null);
-      setLoading(true);
-    }
-    setError(null);
-    intentsService
-      .audit(projectId, intentId)
-      .then((a) => {
-        auditCache.set(k, a);
-        trimAuditCache();
-        if (!cancelled) setAudit(a);
-      })
-      .catch(() => {
-        if (!cancelled) setError('Failed to load intent audit');
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, intentId, key, detailReady]);
+  const query = useQuery<IntentAudit>({
+    queryKey: qk.intentAudit(
+      projectId,
+      intentId,
+      detail?.intent.status,
+      detail?.intent.completedAt,
+    ),
+    queryFn: ({ signal }) => intentsService.audit(projectId, intentId, { signal }),
+    enabled: Boolean(projectId && intentId && detailReady),
+    retry: false,
+  });
+  const audit = query.data;
+  const loading = query.isPending;
+  const error = query.error ? 'Failed to load intent audit' : null;
 
   if (contextLoading || (!detail && !contextError) || (loading && !audit)) {
     return (

@@ -66,6 +66,18 @@ function renderPage() {
 }
 
 describe('IntentGraphPage layer switching', () => {
+  it('does not present an explicitly limited projection as the full knowledge graph', () => {
+    graphMock.mockReturnValue({
+      nodes: NODES,
+      edges: EDGES,
+      loading: false,
+      error: null,
+      hasCodeTraceability: false,
+      scopeNote: 'Partial graph: artifacts, typed items and promoted units only.',
+    });
+    renderPage();
+    expect(screen.getByRole('status')).toHaveTextContent('Partial graph: artifacts');
+  });
   it('defaults to artifacts layer (hides derived nodes)', () => {
     renderPage();
     const canvas = screen.getByTestId('graph-canvas');

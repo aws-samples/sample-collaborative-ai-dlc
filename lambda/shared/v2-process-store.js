@@ -1,4 +1,10 @@
 import { inventoryReferenceWrites, scopeActivityWrites } from './agent-auth-inventory.js';
+import {
+  GIT_OBJECT_ID,
+  NATIVE_INSTALL_LIMITS,
+  NATIVE_CONVERSATION_LIMITS,
+  isTransactionConflict,
+} from './process-store-contract.js';
 // V2 process store — the thin DynamoDB I/O shell over the pure key scheme +
 // record builders in v2-process-keys.js. The AgentCore container uses this to
 // write execution/stage/event/human/metric state; a future trigger/resume
@@ -175,13 +181,6 @@ const metaConditionFailure = (error, message) =>
 // rejects (never applies) a write that collides with an in-flight transaction
 // on the same item, and the SDK does not retry that rejection.
 const TRANSACTION_CONFLICT_ATTEMPTS = 5;
-const isTransactionConflict = (error) =>
-  error?.name === 'TransactionConflictException' ||
-  (error?.name === 'TransactionCanceledException' &&
-    Boolean(error.CancellationReasons?.some((reason) => reason?.Code === 'TransactionConflict')) &&
-    error.CancellationReasons.every((reason) =>
-      ['None', 'TransactionConflict'].includes(reason?.Code ?? 'None'),
-    ));
 const conflictBackoffMs = (attempt) => 10 * 2 ** (attempt - 1) * (1 + Math.random());
 const retryTransactionConflicts = (client) => ({
   send: async (command, ...rest) => {
@@ -280,42 +279,16 @@ const invalidListCursor = () =>
     statusCode: 400,
   });
 
-// A full Git object id in lower-case hex: 40 characters (SHA-1) or 64 (SHA-256).
-const GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-
 // The record of a native intent's methodology install (recordNativeInstall).
 // The row keeps it for the life of the intent and members are shown the
 // version, so every part is bounded and the shown text holds no control
 // character.
 const NATIVE_INSTALL_KEYS = ['id', 'version', 'sources'];
 const NATIVE_INSTALL_SOURCE_KEYS = ['provider', 'repository', 'ref', 'commit'];
-// The bounds, which the engine-data gateway holds a call to as well.
-const NATIVE_INSTALL_LIMITS = Object.freeze({
-  id: /^[a-z0-9-]{1,64}$/,
-  versionLength: 100,
-  sources: 50,
-  repositoryLength: 500,
-  refLength: 255,
-  controlCharacter: /\p{Cc}/u,
-  whitespaceOrControlCharacter: /[\s\p{Cc}]/u,
-});
-
 // The record of a native intent's conversation with its coding CLI
 // (recordNativeConversation). Every turn writes it to the row again, so every
 // part is bounded here as well.
 const NATIVE_CONVERSATION_KEYS = ['cli', 'sessionId', 'usageTotals'];
-// The bounds, which the engine-data gateway holds a call to as well. The usage
-// totals are per model, a number per metric: `models` and `metrics` bound how
-// many of each, `nameLength` the name of either.
-const NATIVE_CONVERSATION_LIMITS = Object.freeze({
-  cli: /^[a-z][a-z0-9-]{0,31}$/,
-  sessionId: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
-  models: 50,
-  metrics: 20,
-  nameLength: 200,
-  samples: 20,
-});
-
 // An object that is neither null nor a list.
 const isPlainObject = (value) =>
   value !== null && typeof value === 'object' && !Array.isArray(value);

@@ -23,7 +23,7 @@ interface AuthContextType {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  /** True when the user belongs to the Cognito `platform-admin` group.
+  /** True when the user has the normalized `platform-admin` application group.
    *  UI-only soft gate — the backend independently enforces the same check. */
   isPlatformAdmin: boolean;
   needsNewPassword: boolean;

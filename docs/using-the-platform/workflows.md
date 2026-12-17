@@ -4,7 +4,7 @@ Platform administrators can tailor the methodology: fork building blocks, edit s
 
 !!! note "Requires the platform-admin role"
 
-    The **Workflows** entry in the sidebar, the block library, and all workflow/block mutations require membership in the Cognito `platform-admin` group — see [Setup](../getting-started/setup.md#bootstrap-the-first-platform-administrator). Reading workflows and blocks is open to all users.
+    The **Workflows** entry in the sidebar, the block library, and all workflow/block mutations require platform-administrator access. AWS uses the Cognito `platform-admin` group — see [Setup](../getting-started/setup.md#bootstrap-the-first-platform-administrator). The code-only Azure profile uses its configured Entra application role; see [Azure platform adapters](../development/azure-platform.md). A space Owner is not automatically a platform administrator. Reading workflows and blocks is open to authenticated users.
 
 ## The block library
 

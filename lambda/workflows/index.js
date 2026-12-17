@@ -1,10 +1,17 @@
 import {
   DEFAULT_STAGE_PERMISSIONS,
-  normalizeStagePermissions,
   generateStagePolicies,
   assertWorkflowItemSize,
 } from '../shared/stage-responsibilities.js';
-import { BUSINESS_ROLES } from '../shared/business-roles.js';
+import {
+  workflowMetaToApi as metaToApi,
+  placementToApi,
+  scopeRefToApi,
+  ruleRefToApi,
+  workflowCompositionToApi,
+  releaseBlockToApi,
+  releaseWorkflowToApi,
+} from '../shared/catalog-dto.js';
 // Composition over the block library: a workflow references and arranges
 // library blocks (a grouping tree + skill placements + scope/guardrail refs).
 // Workflows share the blocks table (WF#… partitions); one Query loads the
@@ -89,6 +96,7 @@ import {
   resolveMethodologyLibrary,
 } from '../shared/release-resolver.js';
 import { bodyToString, isNotFound } from '../shared/methodology-catalog.js';
+import { buildAuthoringReleaseLibrary } from '../shared/release-resolver-core.js';
 import { AIDLC_RELEASE_IMPORTER_REVISION } from '../shared/aidlc-release.js';
 import { DEFAULT_TENANT, resolveTenant, SYSTEM_TENANT } from '../shared/tenant.js';
 import {
@@ -114,11 +122,16 @@ import {
   LATEST,
   normalizeType,
   RELEASE_LIBRARY_TYPES,
-  RULE_LAYERS,
   sha256,
   versionSk,
 } from '../shared/blocks.js';
-import { compileWorkflow, inapplicableReason } from '../shared/compile.js';
+import { compileWorkflow } from '../shared/compile.js';
+import {
+  phaseAttributes,
+  placementAttributes,
+  ruleRefInputFailure,
+  resolvedRuleFailure,
+} from '../shared/workflow-authoring.js';
 import { buildExecutionPlan, catalogAuthorsAidlcSettings } from '../shared/v2-execution-plan.js';
 import { normalizeComposedGrid } from '../shared/composed-grid.js';
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -543,12 +556,7 @@ const putPhases = async (event, res, tenant, workflowId) => {
         pk: workflowPk(tenant, workflowId),
         sk: phaseSk(node.path, node.phaseId),
         type: 'Phase',
-        phaseId: node.phaseId,
-        name: typeof node.name === 'string' ? node.name : node.phaseId,
-        kind: node.kind ?? 'phase',
-        path: node.path,
-        parentPath: node.path.includes('.') ? node.path.split('.').slice(0, -1).join('.') : null,
-        order: Number(node.path.split('.').at(-1)),
+        ...phaseAttributes(node),
       },
     },
   }));
@@ -828,37 +836,6 @@ const removeScopeRef = async (event, res, tenant, workflowId, scopeId) => {
 // stages each rule applies to (universal layers everywhere, phase rules by
 // matching phase). Layers are V2's resolution chain incl. the two learnings
 // tiers (sourced from shared/blocks.js so the enum lives in one place).
-const VALID_RULE_LAYERS = new Set(RULE_LAYERS);
-
-// Shape, layer and tenant checks for POST /rules that need no I/O. Returns a
-// { status, body } failure, or null when the input is valid.
-const ruleRefInputFailure = (input, tenant) => {
-  if (input === undefined) return { status: 400, body: { error: 'Invalid JSON body' } };
-  if (typeof input.ruleId !== 'string' || !input.ruleId) {
-    return { status: 400, body: { error: 'ruleId is required' } };
-  }
-  if (!VALID_RULE_LAYERS.has(input.layer)) {
-    return {
-      status: 400,
-      body: { error: `layer must be one of ${[...VALID_RULE_LAYERS].join(', ')}` },
-    };
-  }
-  if (
-    input.ruleTenant != null &&
-    input.ruleTenant !== SYSTEM_TENANT &&
-    input.ruleTenant !== tenant
-  ) {
-    return {
-      status: 400,
-      body: {
-        error: `ruleTenant must be ${SYSTEM_TENANT} or ${tenant}`,
-        code: 'invalid_rule_tenant',
-      },
-    };
-  }
-  return null;
-};
-
 // Resolve the rule the way runs will: over the release library the composer
 // previews (`?libraryRelease=`), else over the user library and SYSTEM.
 // Returns { rule, libraryReleaseId }, or { failure } when the release read fails.
@@ -884,56 +861,6 @@ const resolveRuleForRef = async (event, tenant, ruleId) => {
   } catch (error) {
     return { failure: releaseReadFailure(error) };
   }
-};
-
-// Why attach refuses a rule that resolves, worded for the admin. The reasons are
-// compileRules' own (inapplicableReason), so attach accepts exactly the rules
-// runs load: when the compiler starts applying a layer, attach follows.
-const INAPPLICABLE_RULE_ERRORS = {
-  layer_unset: (ruleId) =>
-    `Rule '${ruleId}' has no layer; set the rule block's layer before attaching it`,
-  layer_unsupported: (ruleId, rule) =>
-    `Rule '${ruleId}' has layer '${rule.layer}', which runs do not apply; set one of ${[...VALID_RULE_LAYERS].filter((l) => l !== 'stage').join(', ')}`,
-  stage_layer: () =>
-    'Stage-layer rules are not applied to runs yet; attach a rule of another layer',
-  phase_unset: (ruleId) =>
-    `Phase rule '${ruleId}' has no phase; set the rule block's phase before attaching it`,
-};
-
-const inapplicableFailure = (rule, ruleId, reason) => ({
-  status: 400,
-  body: { error: INAPPLICABLE_RULE_ERRORS[reason](ruleId, rule), code: `rule_${reason}` },
-});
-
-// The resolved rule must exist, be one runs apply, and carry the layer the ref
-// names: the compiler applies a rule at its block's own layer, so a ref filed
-// under another layer would show the rule where it does not apply. A block with
-// no layer, or one outside the chain, fits no layer, so that is reported before
-// a mismatch. Returns a failure or null.
-const resolvedRuleFailure = (rule, ruleId, layer, libraryReleaseId) => {
-  if (!rule) {
-    return {
-      status: 400,
-      body: {
-        error: `No rule block '${ruleId}' exists in the rule library${libraryReleaseId ? ' or the release in use' : ''}`,
-        code: 'rule_not_found',
-      },
-    };
-  }
-  const reason = inapplicableReason(rule);
-  if (reason === 'layer_unset' || reason === 'layer_unsupported') {
-    return inapplicableFailure(rule, ruleId, reason);
-  }
-  if (rule.layer !== layer) {
-    return {
-      status: 400,
-      body: {
-        error: `Rule '${ruleId}' is a ${rule.layer}-layer rule; attach it at layer '${rule.layer}'`,
-        code: 'rule_layer_mismatch',
-      },
-    };
-  }
-  return reason ? inapplicableFailure(rule, ruleId, reason) : null;
 };
 
 const addRuleRef = async (event, res, tenant, workflowId) => {
@@ -1245,9 +1172,6 @@ const queryTenantCatalog = async (tenant, type) => {
   return items;
 };
 
-const byBlockId = (items) =>
-  Object.fromEntries((items ?? []).map((item) => [item.blockId ?? item.id, item]));
-
 const libraryReleaseLibrary = async ({ releaseId, isAdmin, tenant, placements }) => {
   const methodologyRelease = await releasePinFor(releaseId, { isAdmin });
   const closure = await loadReleaseClosure({
@@ -1267,28 +1191,12 @@ const libraryReleaseLibrary = async ({ releaseId, isAdmin, tenant, placements })
       placements.filter((placement) => (placement.stageTenant ?? SYSTEM_TENANT) !== SYSTEM_TENANT),
     ),
   ]);
-  const library = {};
-  overlayTypes.forEach((type, index) => {
-    library[RELEASE_LIBRARY_TYPES[type]] = {
-      ...byBlockId(closure.blocksByType?.[type]),
-      ...byBlockId(overlays[index]),
-    };
+  return buildAuthoringReleaseLibrary({
+    closure,
+    placements,
+    overlaysByType: Object.fromEntries(overlayTypes.map((type, index) => [type, overlays[index]])),
+    userStagesById: userStages,
   });
-  const releaseStages = byBlockId(closure.blocksByType?.STAGE);
-  const stagesById = {};
-  for (const placement of placements) {
-    const stage =
-      (placement.stageTenant ?? SYSTEM_TENANT) === SYSTEM_TENANT
-        ? releaseStages[placement.stageId]
-        : userStages[placement.stageId];
-    if (stage) stagesById[placement.stageId] = stage;
-  }
-  library.stagesById = stagesById;
-  // Same provenance flags the release branch sets, so release-authored scope
-  // policy and runtime-file capabilities preview as they will run.
-  library.fromRelease = true;
-  library.runtimeFilePaths = [...(closure.runtimeFiles?.keys() ?? [])].toSorted();
-  return library;
 };
 
 const conflictingReleaseParams = (event) =>
@@ -1671,102 +1579,19 @@ const buildPlacementItem = (tenant, workflowId, stageId, input) => ({
   pk: workflowPk(tenant, workflowId),
   sk: placementSk(stageId),
   type: 'StagePlacement',
-  stageId,
-  stageTenant: input.stageTenant ?? SYSTEM_TENANT,
-  pinnedVersion: input.pinnedVersion ?? null,
-  phasePath: input.phasePath ?? null,
-  order: typeof input.order === 'number' ? input.order : 0,
-  permissions:
-    input.permissions === undefined
-      ? (DEFAULT_STAGE_PERMISSIONS[stageId] ?? null)
-      : input.permissions === null
-        ? null
-        : normalizeStagePermissions(input.permissions),
-  scopeMembership:
-    input.scopeMembership && typeof input.scopeMembership === 'object' ? input.scopeMembership : {},
-});
-
-const metaToApi = (item) => ({
-  id: item.workflowId,
-  workflowId: item.workflowId,
-  name: item.name,
-  objective: item.objective ?? '',
-  cedarPolicies: item.cedarPolicies ?? null,
-  owner: item.tenantId,
-  basedOn: item.basedOn ?? null,
-  defaultScope: item.defaultScope ?? null,
-  status: item.status ?? 'DRAFT',
-  version: item.version ?? 1,
-  readOnly: item.tenantId === SYSTEM_TENANT,
-  createdAt: item.createdAt,
-  updatedAt: item.updatedAt,
-});
-
-const phaseToApi = (item) => ({
-  phaseId: item.phaseId,
-  name: item.name ?? item.phaseId,
-  kind: item.kind,
-  path: item.path,
-  parentPath: item.parentPath ?? null,
-  order: item.order,
-});
-
-const placementToApi = (item) => ({
-  stageId: item.stageId,
-  stageTenant: item.stageTenant,
-  pinnedVersion: item.pinnedVersion ?? null,
-  phasePath: item.phasePath ?? null,
-  order: item.order ?? 0,
-  scopeMembership: item.scopeMembership ?? {},
-  permissions: item.permissions ?? null,
-});
-
-const scopeRefToApi = (item) => ({ scopeId: item.scopeId, scopeTenant: item.scopeTenant });
-
-const ruleRefToApi = (item) => ({
-  ruleId: item.ruleId,
-  layer: item.layer,
-  ruleTenant: item.ruleTenant ?? SYSTEM_TENANT,
+  ...placementAttributes(stageId, input),
 });
 
 // Assemble the partition items into the composition the editor loads.
 const composeWorkflow = (owner, items) => {
   const liveItems = items.filter(isLiveWorkflowItem);
-  const meta = liveItems.find((i) => i.sk === META);
-  const phases = liveItems
-    .filter((i) => i.sk.startsWith('PHASE#'))
-    .map(phaseToApi)
-    .toSorted((a, b) => a.path.localeCompare(b.path));
-  const placements = liveItems
-    .filter((i) => i.sk.startsWith('PLACEMENT#'))
-    .map(placementToApi)
-    .toSorted((a, b) => a.order - b.order);
-  const scopeRefs = liveItems
-    .filter((i) => i.sk.startsWith('SCOPEREF#'))
-    .map(scopeRefToApi)
-    .toSorted((a, b) => a.scopeId.localeCompare(b.scopeId));
-  const ruleRefs = liveItems
-    .filter((i) => i.sk.startsWith('RULEREF#'))
-    .map(ruleRefToApi)
-    .toSorted((a, b) => a.layer.localeCompare(b.layer) || a.ruleId.localeCompare(b.ruleId));
-  return {
-    ...(meta ? metaToApi(meta) : {}),
-    owner,
-    readOnly: owner === SYSTEM_TENANT,
-    phases,
-    placements,
-    needsDefaultResponsibilities:
-      !meta?.cedarPolicies ||
-      liveItems.some(
-        (item) =>
-          item.sk.startsWith('PLACEMENT#') &&
-          item.permissions === undefined &&
-          !!DEFAULT_STAGE_PERMISSIONS[item.stageId],
-      ),
-    businessRoles: BUSINESS_ROLES,
-    scopeRefs,
-    ruleRefs,
-  };
+  return workflowCompositionToApi(owner, {
+    meta: liveItems.find((i) => i.sk === META),
+    phases: liveItems.filter((i) => i.sk.startsWith('PHASE#')),
+    placements: liveItems.filter((i) => i.sk.startsWith('PLACEMENT#')),
+    scopeRefs: liveItems.filter((i) => i.sk.startsWith('SCOPEREF#')),
+    ruleRefs: liveItems.filter((i) => i.sk.startsWith('RULEREF#')),
+  });
 };
 
 // ─── AI-DLC release registry ───
@@ -2060,73 +1885,6 @@ const listReleaseProfilesRoute = async (_event, res) => {
 // mutable SYSTEM rows. Readable by the same rule as `?release=`: an admin may
 // read any registered release, anybody else only a selectable one, and the two
 // "no" answers are the same 404.
-
-// The fields a catalog entry carries for the resolver, not for the UI. Bodies
-// and scripts are served by the single-block route.
-const RELEASE_BLOCK_INTERNAL_KEYS = new Set([
-  'pk',
-  'sk',
-  'GSI1PK',
-  'GSI1SK',
-  'bodyRef',
-  'scriptRef',
-  'body',
-  'script',
-  'type',
-]);
-
-// The same shape GET /blocks/{type} returns (building-blocks toApi), so the UI
-// can render a release block wherever it renders a library block, plus where
-// it came from.
-const releaseBlockToApi = (block, type, releaseId) => {
-  const out = {};
-  for (const [key, value] of Object.entries(block)) {
-    if (!RELEASE_BLOCK_INTERNAL_KEYS.has(key)) out[key] = value;
-  }
-  return {
-    ...out,
-    id: block.id ?? block.blockId,
-    blockId: block.blockId ?? block.id,
-    blockType: type,
-    tenantId: SYSTEM_TENANT,
-    version: Number(block.version ?? 1),
-    readOnly: true,
-    hasBody: Boolean(block.bodyRef),
-    bodyBytes: block.bodyRef?.bytes ?? 0,
-    hasScript: Boolean(block.scriptRef),
-    scriptBytes: block.scriptRef?.bytes ?? 0,
-    source: 'release',
-    releaseId,
-  };
-};
-
-const releaseWorkflowToApi = (workflow, releaseId) =>
-  workflow
-    ? {
-        id: workflow.id ?? workflow.workflowId,
-        workflowId: workflow.workflowId ?? workflow.id,
-        name: workflow.name ?? workflow.id ?? workflow.workflowId,
-        objective: workflow.objective ?? '',
-        cedarPolicies: workflow.cedarPolicies ?? null,
-        workflowVersion: Number(workflow.workflowVersion ?? 1),
-        readOnly: true,
-        phases: workflow.phases ?? [],
-        placements: (workflow.placements ?? []).map((placement) => ({
-          stageId: placement.stageId,
-          phasePath: placement.phasePath ?? null,
-          order: placement.order ?? 0,
-          scopeMembership: placement.scopeMembership ?? {},
-          permissions: placement.permissions ?? null,
-        })),
-        scopeRefs: (workflow.scopeRefs ?? []).map((scopeRef) => ({ scopeId: scopeRef.scopeId })),
-        ruleRefs: (workflow.ruleRefs ?? []).map((ruleRef) => ({
-          ruleId: ruleRef.ruleId,
-          layer: ruleRef.layer,
-        })),
-        source: 'release',
-        releaseId,
-      }
-    : null;
 
 // `?type=agent,sensor` narrows the listing (the stage editor needs four
 // types, not nine); absent lists every block type.

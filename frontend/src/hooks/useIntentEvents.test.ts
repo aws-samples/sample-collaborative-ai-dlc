@@ -68,6 +68,27 @@ describe('useIntentEvents', () => {
     expect(events).toHaveLength(0);
   });
 
+  it.each(['discussion.updated', 'knowledge.changed'])(
+    'forwards %s only for an explicit matching scope and releases the listener',
+    (action) => {
+      const events: IntentEvent[] = [];
+      const { unmount } = renderHook(() =>
+        useIntentEvents('p1', 'i1', (event) => events.push(event)),
+      );
+      emit(action, { intentId: 'i1', projectId: 'p1' });
+      emit(action, { sprintId: 'i1' });
+      emit(action, {});
+      emit(action, { intentId: 'other' });
+      emit(action, { sprintId: 'i1', intentId: 'other' });
+      emit(action, { intentId: 'i1', sprintId: 'other' });
+      emit(action, { intentId: 'i1', projectId: 'other' });
+      expect(events.map((event) => event.action)).toEqual([action, action]);
+      unmount();
+      emit(action, { intentId: 'i1' });
+      expect(events).toHaveLength(2);
+    },
+  );
+
   it('does nothing without ids', () => {
     renderHook(() => useIntentEvents('', '', () => {}));
     expect(acquireConnection).not.toHaveBeenCalled();

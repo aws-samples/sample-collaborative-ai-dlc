@@ -42,6 +42,8 @@ import {
   validateId,
 } from '../shared/blocks.js';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { blockToApi as toApi } from '../shared/catalog-dto.js';
+import { sanitizeBlockInput as sanitizeInput } from '../shared/block-authoring.js';
 
 const logger = new Logger({ persistentKeys: { component: 'building-blocks' } });
 
@@ -52,34 +54,6 @@ const blocksTable = () => process.env.BLOCKS_TABLE;
 const artifactsBucket = () => process.env.ARTIFACTS_BUCKET;
 
 const getClaims = (event) => event?.requestContext?.authorizer?.claims || {};
-
-// Fields that are managed by the service, never taken from caller input.
-const RESERVED_FIELDS = new Set([
-  'pk',
-  'sk',
-  'GSI1PK',
-  'GSI1SK',
-  'tenantId',
-  'blockType',
-  'blockId',
-  'version',
-  'bodyRef',
-  'scriptRef',
-  'sourceRef',
-  'createdAt',
-  'updatedAt',
-]);
-
-// Strips reserved/managed fields and the body from caller input, leaving the
-// intrinsic block attributes to persist on the item.
-const sanitizeInput = (input) => {
-  const out = {};
-  for (const [k, v] of Object.entries(input)) {
-    if (k === 'body' || k === 'script' || RESERVED_FIELDS.has(k)) continue;
-    out[k] = v;
-  }
-  return out;
-};
 
 // Writes a block body to S3 (content-addressed) and returns its pointer, or
 // null when there is no body.
@@ -315,26 +289,6 @@ const persistVersion = async (item) => {
     }),
   );
   return latest;
-};
-
-// Internal storage keys never exposed in the API shape.
-const INTERNAL_KEYS = new Set(['pk', 'sk', 'GSI1PK', 'GSI1SK', 'bodyRef', 'scriptRef']);
-
-// Maps a stored item to its API shape: drop the internal keys, expose a stable
-// `id`, the body/script pointer metadata, and a `readOnly` flag for SYSTEM
-// blocks.
-const toApi = (item) => {
-  const out = {};
-  for (const [k, v] of Object.entries(item)) {
-    if (!INTERNAL_KEYS.has(k)) out[k] = v;
-  }
-  out.id = item.blockId;
-  out.hasBody = Boolean(item.bodyRef);
-  out.bodyBytes = item.bodyRef?.bytes ?? 0;
-  out.hasScript = Boolean(item.scriptRef);
-  out.scriptBytes = item.scriptRef?.bytes ?? 0;
-  out.readOnly = item.tenantId === SYSTEM_TENANT;
-  return out;
 };
 
 // ─── Router ───

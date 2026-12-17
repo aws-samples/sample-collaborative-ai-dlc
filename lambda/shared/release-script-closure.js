@@ -13,7 +13,7 @@
 // over its own clients locally and over engine-data's confined clients remotely.
 
 import path from 'node:path';
-import { ReleaseResolverError } from './release-resolver.js';
+import { ReleaseResolverError } from './release-resolver-core.js';
 import { dependencyClosure, importSpecifiers, resolveRelativeImport } from './script-closure.js';
 
 // A sensor whose release dependencies cannot be resolved: a release closure that

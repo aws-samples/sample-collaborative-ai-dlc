@@ -60,12 +60,22 @@
 import { GetCommand, PutCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { GATEWAY_GRANT_MAX_TTL_SECONDS } from './gateway-grant.js';
 import { executionMetaKey } from './v2-process-keys.js';
+import {
+  GATEWAY_GRANT_RETIREMENT_MARGIN_SECONDS,
+  GATEWAY_GRANT_RETIREMENT_SKEW_MS,
+  gatewayGrantRetirementExpiry,
+  executionRetirementSecond,
+} from './grant-retirement-contract.js';
+export {
+  GATEWAY_GRANT_RETIREMENT_MARGIN_SECONDS,
+  GATEWAY_GRANT_RETIREMENT_SKEW_MS,
+  gatewayGrantRetirementExpiry,
+  executionRetirementSecond,
+} from './grant-retirement-contract.js';
 
 export const GATEWAY_GRANT_RETIREMENT_TABLE_ENV = 'GATEWAY_GRANT_RETIREMENT_TABLE';
-export const GATEWAY_GRANT_RETIREMENT_MARGIN_SECONDS = 60 * 60;
 // Upper bound on the clock difference between a grant issuer and a retirement
 // writer (both Lambda hosts on Amazon Time Sync, normally well under 1ms).
-export const GATEWAY_GRANT_RETIREMENT_SKEW_MS = 1000;
 // The longest a new run waits for its clock to pass a retirement: one second of
 // `iat` granularity plus the skew allowance, plus slack for the read itself.
 const MAX_ISSUANCE_WAIT_MS = 1000 + GATEWAY_GRANT_RETIREMENT_SKEW_MS + 500;
@@ -101,15 +111,6 @@ const executionKey = (executionId) => {
   }
   return { pk: `EXEC#${executionId}` };
 };
-
-export const gatewayGrantRetirementExpiry = (nowMs) =>
-  Math.floor(nowMs / 1000) +
-  GATEWAY_GRANT_MAX_TTL_SECONDS +
-  GATEWAY_GRANT_RETIREMENT_MARGIN_SECONDS;
-
-// The last `iat` second a retirement written at `nowMs` covers.
-export const executionRetirementSecond = (nowMs) =>
-  Math.floor((nowMs + GATEWAY_GRANT_RETIREMENT_SKEW_MS) / 1000);
 
 // Idempotent: the first retirement wins and a repeat (durable replay, retried
 // step) is a no-op success.

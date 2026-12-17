@@ -16,10 +16,14 @@ import { spacePermissions } from '../shared/space-permissions.js';
 import { publishNotificationEvent } from '../shared/notification-events.js';
 import { getVal } from '../shared/trackers.js';
 import { Logger } from '@aws-lambda-powertools/logger';
+import {
+  normalizeRequestMessage,
+  publicAccessRequest as publicRequest,
+} from '../shared/access-request-contract.js';
 
 const logger = new Logger({ persistentKeys: { component: 'access-requests' } });
 
-export const MAX_REQUEST_MESSAGE = 500;
+export { MAX_REQUEST_MESSAGE } from '../shared/access-request-contract.js';
 
 const parseBody = (body) => {
   try {
@@ -41,13 +45,6 @@ const deletionAnswer = async (projectId, userId, response) => {
   await membershipStore.withdrawRequest(projectId, userId);
   return response(409, { error: 'This account has been deleted' });
 };
-
-const publicRequest = (request) => ({
-  userId: request.requesterId,
-  email: request.email || '',
-  message: request.message || '',
-  createdAt: request.createdAt,
-});
 
 export const handleAccessRequests = async ({
   g,
@@ -73,13 +70,9 @@ export const handleAccessRequests = async ({
       return response(404, { error: 'Space not found' });
     const data = parseBody(body);
     if (!data) return response(400, { error: 'Invalid JSON body' });
-    if (data.message !== undefined && typeof data.message !== 'string')
-      return response(400, { error: 'message must be a string' });
-    const message = (data.message || '').trim();
-    if (message.length > MAX_REQUEST_MESSAGE)
-      return response(400, {
-        error: `message must be at most ${MAX_REQUEST_MESSAGE} characters`,
-      });
+    const normalized = normalizeRequestMessage(data.message);
+    if (!normalized.valid) return response(400, { error: normalized.error });
+    const message = normalized.value;
     const request = await membershipStore.createRequest({
       spaceId: projectId,
       requesterId: actorId,

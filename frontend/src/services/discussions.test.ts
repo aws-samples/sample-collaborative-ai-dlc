@@ -3,11 +3,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const get = vi.fn();
 const post = vi.fn();
 const put = vi.fn();
+const getBlob = vi.fn();
 vi.mock('./api', () => ({
   api: {
     get: (...a: unknown[]) => get(...a),
     post: (...a: unknown[]) => post(...a),
     put: (...a: unknown[]) => put(...a),
+    getBlob: (...a: unknown[]) => getBlob(...a),
   },
   ApiError: class ApiError extends Error {},
 }));
@@ -38,6 +40,7 @@ describe('discussionsService routes both scopes through the base path', () => {
     get.mockReset().mockResolvedValue([]);
     post.mockReset().mockResolvedValue({});
     put.mockReset().mockResolvedValue({});
+    getBlob.mockReset();
   });
 
   it('list/getOrCreate/messages on a sprint scope', async () => {
@@ -129,5 +132,54 @@ describe('discussionsService routes both scopes through the base path', () => {
         command: 'summarize',
       }),
     ).rejects.toThrow(/v2 intent/);
+  });
+
+  it('fetches application files with API authorization and never creates active-content download URLs', async () => {
+    const original = URL.createObjectURL;
+    const created = vi.fn().mockReturnValue('blob:download');
+    URL.createObjectURL = created;
+    try {
+      get.mockResolvedValue({
+        transport: 'application',
+        url: '/file-content',
+        expiresIn: 0,
+        previewSupported: false,
+      });
+      getBlob.mockResolvedValue(new Blob(['<svg></svg>'], { type: 'image/svg+xml' }));
+      expect(await discussionsService.downloadAttachment(INTENT, 'd1', 'm1', 'a1')).toEqual({
+        url: 'blob:download',
+        expiresIn: 0,
+      });
+      expect(getBlob).toHaveBeenCalledWith('/file-content');
+      expect(created.mock.calls[0][0].type).toBe('application/octet-stream');
+      await expect(
+        discussionsService.downloadAttachment(INTENT, 'd1', 'm1', 'a1', true),
+      ).rejects.toThrow(/download only/);
+      expect(getBlob).toHaveBeenCalledTimes(1);
+    } finally {
+      URL.createObjectURL = original;
+    }
+  });
+
+  it('sends canonical attachment coordinates rather than caller-supplied display metadata', async () => {
+    await discussionsService.postMessage(INTENT, 'd1', {
+      id: 'dm-example',
+      content: '',
+      attachments: [
+        {
+          kind: 'file',
+          attachmentId: 'a1',
+          versionId: 'v1',
+          filename: 'display.txt',
+          mimeType: 'text/plain',
+          size: 4,
+        },
+      ],
+    });
+    expect(post).toHaveBeenCalledWith('/projects/p1/intents/i1/discussions/d1/messages', {
+      id: 'dm-example',
+      content: '',
+      attachments: [{ kind: 'file', attachmentId: 'a1', versionId: 'v1' }],
+    });
   });
 });

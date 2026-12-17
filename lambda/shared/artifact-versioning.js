@@ -1,92 +1,44 @@
 import { createHash } from 'node:crypto';
 import gremlin from 'gremlin';
 import { flattenVertexMap } from './graph-rows.js';
+import { VERSIONED_RELATIONSHIP_EDGES } from './artifact-relations.js';
+export { VERSIONED_RELATIONSHIP_EDGES } from './artifact-relations.js';
+import {
+  ARTIFACT_VERSION_LABEL,
+  HAS_VERSION_EDGE,
+  HAS_CHECKPOINT_VERSION_EDGE,
+  CheckpointArtifactUnavailableError,
+  artifactLogicalKey,
+  artifactLogicalKeyFromRow,
+  artifactAliases,
+  resolveArtifactGroup,
+  selectCanonicalArtifact,
+  selectCurrentArtifactHeads,
+  sameLogicalArtifact,
+  legacyVersionId,
+  artifactSnapshot,
+  artifactSnapshotHash,
+  artifactHeadHashes,
+} from './artifact-identity.js';
+export {
+  ARTIFACT_VERSION_LABEL,
+  HAS_VERSION_EDGE,
+  HAS_CHECKPOINT_VERSION_EDGE,
+  CheckpointArtifactUnavailableError,
+  artifactLogicalKey,
+  artifactLogicalKeyFromRow,
+  artifactAliases,
+  resolveArtifactGroup,
+  selectCanonicalArtifact,
+  selectCurrentArtifactHeads,
+  sameLogicalArtifact,
+  legacyVersionId,
+  artifactSnapshot,
+  artifactSnapshotHash,
+} from './artifact-identity.js';
 
 const __ = gremlin.process.statics;
 const { cardinality, t: T, P } = gremlin.process;
-
-export const ARTIFACT_VERSION_LABEL = 'ArtifactVersion';
-export const HAS_VERSION_EDGE = 'HAS_VERSION';
-export const HAS_CHECKPOINT_VERSION_EDGE = 'HAS_CHECKPOINT_VERSION';
-export const VERSIONED_RELATIONSHIP_EDGES = [
-  'PRODUCES',
-  'CONSUMES',
-  'DERIVED_FROM',
-  'RELATES_TO',
-  'DEPENDS_ON',
-  'CITES',
-];
-
-export class CheckpointArtifactUnavailableError extends Error {
-  constructor({ versionId, reason }) {
-    super(`workflow-checkpoint: artifact version ${versionId} is unavailable (${reason})`);
-    this.name = 'CheckpointArtifactUnavailableError';
-    this.code = 'export_checkpoint_unavailable';
-    this.versionId = versionId;
-    this.reason = reason;
-  }
-}
-
-const dimension = (value) => (value === undefined || value === null ? '' : String(value));
-
-export const artifactLogicalKey = ({
-  intentId,
-  sectionIndex = null,
-  unitSlug = null,
-  stageInstanceId = null,
-  artifactType = null,
-  persona = null,
-}) =>
-  JSON.stringify([
-    dimension(intentId),
-    dimension(sectionIndex),
-    dimension(unitSlug),
-    dimension(stageInstanceId),
-    dimension(artifactType),
-    ...(artifactType === 'contribution' && persona ? [dimension(persona)] : []),
-  ]);
-
-export const artifactLogicalKeyFromRow = (row, intentId = row?.intent_id) =>
-  row?.artifact_logical_key ||
-  artifactLogicalKey({
-    intentId,
-    sectionIndex: row?.section_index,
-    unitSlug: row?.unit_slug,
-    stageInstanceId: row?.created_by_stage_instance_id,
-    artifactType: row?.artifact_type,
-    persona: row?.artifact_type === 'contribution' ? row?.collaborator : null,
-  });
-
-export const artifactAliases = (row) => {
-  if (Array.isArray(row?.artifact_aliases)) return row.artifact_aliases.map(String);
-  if (typeof row?.artifact_aliases !== 'string' || !row.artifact_aliases) return [];
-  try {
-    const parsed = JSON.parse(row.artifact_aliases);
-    return Array.isArray(parsed) ? parsed.map(String) : [];
-  } catch {
-    return [];
-  }
-};
-
-// Routes and edit jobs accept the logical key returned as contentKey. Legacy
-// authored ids/aliases remain valid only when they identify one logical output.
-export const resolveArtifactGroup = (rows, intentId, reference) => {
-  const exact = rows.filter((row) => artifactLogicalKeyFromRow(row, intentId) === reference);
-  if (exact.length) return exact;
-  const keys = new Set(
-    rows
-      .filter((row) => row.id === reference || artifactAliases(row).includes(reference))
-      .map((row) => artifactLogicalKeyFromRow(row, intentId)),
-  );
-  if (keys.size > 1) {
-    const error = new Error(
-      `Artifact "${reference}" is ambiguous across stage or unit outputs; use its contentKey`,
-    );
-    error.code = 'ambiguous_artifact';
-    throw error;
-  }
-  return rows.filter((row) => keys.has(artifactLogicalKeyFromRow(row, intentId)));
-};
 
 export const readArtifactHead = async (g, intentId, reference, { withContent = true } = {}) => {
   const entries = await readIntentArtifactEntries(g, intentId, { withContent: false });
@@ -99,80 +51,6 @@ export const readArtifactHead = async (g, intentId, reference, { withContent = t
     .valueMap(true)
     .toList();
   return props ? { vertexId: head.vertexId, ...flattenVertexMap(props) } : null;
-};
-
-const rowTimestamp = (row) =>
-  String(row?.updated_at || row?.edited_at || row?.created_at || row?.archived_at || '');
-
-const compareNewest = (a, b) => {
-  const byTime = rowTimestamp(b).localeCompare(rowTimestamp(a));
-  if (byTime) return byTime;
-  const byId = String(b?.id ?? '').localeCompare(String(a?.id ?? ''));
-  if (byId) return byId;
-  return String(b?.vertexId ?? '').localeCompare(String(a?.vertexId ?? ''));
-};
-
-// Legacy groups may contain multiple Artifact vertices for one logical output.
-// Prefer the newest current row; if every row is superseded, keep the fallback
-// deterministic so history reads and replayed restarts choose the same head.
-export const selectCanonicalArtifact = (rows = []) => {
-  const sorted = rows.toSorted(compareNewest);
-  return sorted.find((row) => !row?.superseded_at) ?? sorted[0] ?? null;
-};
-
-// Adapt legacy intents lazily: old runs may have one Artifact vertex per rerun
-// instead of one stable head. Collapse each logical identity to its canonical
-// non-superseded row for every normal read surface. A group whose newest
-// canonical row is superseded has no current output until a rerun rehabilitates
-// the head.
-export const selectCurrentArtifactHeads = (rows = [], intentId = undefined) => {
-  const groups = new Map();
-  for (const row of rows) {
-    const key = artifactLogicalKeyFromRow(row, intentId ?? row?.intent_id);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(row);
-  }
-  return [...groups.values()]
-    .map(selectCanonicalArtifact)
-    .filter((row) => row && !row.superseded_at);
-};
-
-export const sameLogicalArtifact = (row, identity) => {
-  if (!row) return false;
-  const expected = artifactLogicalKey(identity);
-  if (row.artifact_logical_key) return row.artifact_logical_key === expected;
-  if (
-    dimension(row.created_by_stage_instance_id) !== dimension(identity.stageInstanceId) ||
-    dimension(row.artifact_type) !== dimension(identity.artifactType)
-  ) {
-    return false;
-  }
-  // Old rows did not carry section/unit metadata. The stage instance is already
-  // lane-specific, so absent legacy dimensions remain compatible; explicit
-  // dimensions must agree.
-  if (
-    row.section_index !== undefined &&
-    row.section_index !== null &&
-    dimension(row.section_index) !== dimension(identity.sectionIndex)
-  ) {
-    return false;
-  }
-  if (
-    row.unit_slug !== undefined &&
-    row.unit_slug !== null &&
-    dimension(row.unit_slug) !== dimension(identity.unitSlug)
-  ) {
-    return false;
-  }
-  if (
-    identity.artifactType === 'contribution' &&
-    identity.persona !== undefined &&
-    identity.persona !== null &&
-    dimension(row.collaborator) !== dimension(identity.persona)
-  ) {
-    return false;
-  }
-  return true;
 };
 
 // `withContent: false` skips the bodies, for callers that only need metadata.
@@ -257,20 +135,6 @@ export const readArtifactContents = async (g, vertexIds) => {
   return new Map(rows.map((row) => [row.get('vertexId'), row.get('content')[0] ?? null]));
 };
 
-export const legacyVersionId = (row) =>
-  `legacy:${createHash('sha256')
-    .update(
-      JSON.stringify([
-        row?.id ?? '',
-        row?.created_at ?? '',
-        row?.updated_at ?? '',
-        row?.created_by_stage_instance_id ?? '',
-        row?.content ?? '',
-      ]),
-    )
-    .digest('hex')
-    .slice(0, 20)}`;
-
 const relationshipSnapshot = async (g, vertexId) => {
   const outgoing = await g
     .V(vertexId)
@@ -312,52 +176,6 @@ const setProperties = async (traversal, properties) => {
   }
   await q.next();
 };
-
-const ARTIFACT_SNAPSHOT_FIELDS = [
-  'id',
-  'artifact_type',
-  'title',
-  'created_by_execution_id',
-  'created_by_stage_instance_id',
-  'section_index',
-  'unit_slug',
-  'repository',
-  'stage_attempt',
-  'generation',
-  'artifact_aliases',
-  'created_at',
-  'updated_at',
-  'stale_since',
-  'stale_reason',
-  'edited_by',
-  'edited_by_name',
-  'edited_at',
-  'edit_origin',
-  'verified_by',
-  'verified_by_name',
-  'verified_at',
-  'summary_gist',
-  'summary_claims',
-  'enrichment_model',
-  'content',
-];
-
-// Keep only artifact properties that affect native projection and provenance;
-// graph bookkeeping must not create a distinct immutable version.
-export const artifactSnapshot = (row) =>
-  Object.fromEntries(
-    ARTIFACT_SNAPSHOT_FIELDS.filter((field) => row[field] !== undefined).map((field) => [
-      field,
-      row[field],
-    ]),
-  );
-
-// Content-address the complete export-relevant artifact snapshot, not only its
-// Markdown body, so attribution or repository changes produce a new version.
-export const artifactSnapshotHash = (row) =>
-  createHash('sha256')
-    .update(JSON.stringify(artifactSnapshot(row)))
-    .digest('hex');
 
 const ensureCheckpointVersion = async ({ g, intentId, canonical, logicalKey, checkpointedAt }) => {
   const snapshotHash = artifactSnapshotHash(canonical);
@@ -476,25 +294,8 @@ export const snapshotCurrentArtifactHeads = async ({
 // that attribution is what lets a caller tell "everything in this intent" from
 // "what this stage left behind" — a stage approval must only cover the latter.
 //
-// The provenance stamp writes '' for a dimension the scope did not have (see the
-// graph-writer's `stamp`), so '' is normalized to null here: a caller asking "did
-// THIS stage produce it?" must see one representation of "not recorded", not two.
-const attribution = (value) => (value == null || value === '' ? null : value);
-
-export const readCurrentArtifactHeadHashes = async ({ g, intentId }) => {
-  const heads = selectCurrentArtifactHeads(await readIntentArtifactEntries(g, intentId), intentId);
-  return heads
-    .map((canonical) => ({
-      artifactId: canonical.id ?? null,
-      artifactType: canonical.artifact_type ?? null,
-      logicalKey: artifactLogicalKeyFromRow(canonical, intentId),
-      snapshotHash: artifactSnapshotHash(canonical),
-      stageInstanceId: attribution(canonical.created_by_stage_instance_id),
-      sectionIndex: attribution(canonical.section_index),
-      unitSlug: attribution(canonical.unit_slug),
-    }))
-    .toSorted((left, right) => left.logicalKey.localeCompare(right.logicalKey));
-};
+export const readCurrentArtifactHeadHashes = async ({ g, intentId }) =>
+  artifactHeadHashes(await readIntentArtifactEntries(g, intentId), intentId);
 
 // Hydrate the exact immutable artifact versions named by a workflow checkpoint
 // and reject missing or mismatched references instead of falling back to heads.

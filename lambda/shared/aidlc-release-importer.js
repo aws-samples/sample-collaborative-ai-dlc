@@ -46,6 +46,12 @@ import { sha256 } from './blocks.js';
 import { buildMethodologyCatalog } from './methodology-catalog.js';
 import { withStageResponsibilities } from './stage-responsibility-defaults.js';
 import { canonicalJson } from './workflow-checkpoint.js';
+import {
+  AIDLC_RELEASE_IMPORTER_REVISION,
+  FIRST_FINGERPRINTED_IMPORTER_REVISION,
+  AIDLC_RELEASE_MAPPER_FINGERPRINTS,
+  pinnedMapperFingerprint,
+} from './aidlc-release-version.js';
 
 // Bump whenever importer/adapter semantics change, so a re-import of the same
 // SHA lands under a new prefix instead of colliding with older bytes.
@@ -63,22 +69,6 @@ import { canonicalJson } from './workflow-checkpoint.js';
 // 6: the catalog carries the platform default stage responsibilities: role
 //    lists on STAGE blocks and workflow placements, and the workflow's
 //    generated Cedar policy text. Mapped methodology fields are unchanged.
-const AIDLC_RELEASE_IMPORTER_REVISION = 6;
-
-// The first revision whose manifests MUST record a mapper fingerprint. Revision
-// 1 manifests predate the field and MUST NOT carry one — their closure digests
-// were computed without it.
-const FIRST_FINGERPRINTED_IMPORTER_REVISION = 2;
-
-// Pinned per importer revision. Never edit an existing entry.
-const AIDLC_RELEASE_MAPPER_FINGERPRINTS = Object.freeze({
-  2: '2f286898897690966ec322ca6a02d96362e765d64e661abe583a9f9acc7bb83e',
-  3: '542f0c80fd45edb73ebb3084f075890394b0581fbf4ae2008192a6f74cceb8ea',
-  4: '542f0c80fd45edb73ebb3084f075890394b0581fbf4ae2008192a6f74cceb8ea',
-  5: '542f0c80fd45edb73ebb3084f075890394b0581fbf4ae2008192a6f74cceb8ea',
-  6: '18d428195d5b010f89657b37e4942877c696d03c9e3c9d8406bc3778759d86ac',
-});
-
 // Fixed and never a real upstream commit: the probe catalog's `ref`.
 const MAPPER_PROBE_REF = '0000000000000000000000000000000000000000';
 
@@ -257,9 +247,6 @@ const currentMapperFingerprint = () => {
   cachedFingerprint ??= computeMapperFingerprint();
   return cachedFingerprint;
 };
-
-const pinnedMapperFingerprint = (importerRevision) =>
-  AIDLC_RELEASE_MAPPER_FINGERPRINTS[importerRevision] ?? null;
 
 export {
   AIDLC_RELEASE_IMPORTER_REVISION,

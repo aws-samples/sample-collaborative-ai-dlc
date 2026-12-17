@@ -124,16 +124,29 @@ const remoteCall = async ({ invoke, grant, op, args }) => {
 
 // `invoke` replaces both transports (tests, in-process gateways); by default
 // reads may retry and every other method is sent exactly once.
-export const createRemoteProcessStore = ({ invoke, grant }) => {
+export const createRemoteProcessStore = ({
+  invoke,
+  grant,
+  methods = ENGINE_DATA_STORE_METHODS,
+}) => {
   if (typeof grant !== 'function')
     throw new Error('createRemoteProcessStore requires a grant source');
+  if (
+    !Array.isArray(methods) ||
+    !methods.length ||
+    new Set(methods).size !== methods.length ||
+    methods.some((method) => !ENGINE_DATA_STORE_METHODS.includes(method))
+  )
+    throw new EngineDataError('Engine data methods must be an explicit supported subset', {
+      code: 'ENGINE_DATA_MISCONFIGURED',
+    });
   const invokeFor = (method) =>
     invoke ?? (STORE_READS.has(method) ? defaultInvoke : singleAttemptInvoke);
   const call = (method) => {
     const send = invokeFor(method);
     return (...args) => remoteCall({ invoke: send, grant, op: engineDataOp(method), args });
   };
-  return Object.fromEntries(ENGINE_DATA_STORE_METHODS.map((method) => [method, call(method)]));
+  return Object.fromEntries(methods.map((method) => [method, call(method)]));
 };
 
 const present = (value) => value !== undefined && value !== null && value !== '';

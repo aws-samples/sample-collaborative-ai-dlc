@@ -16,9 +16,93 @@ const file: DiscussionFile = {
   mimeType: 'image/svg+xml',
   size: 10,
 };
+
+it('offers a download when the storage profile disallows an active-image preview', () => {
+  render(
+    <DiscussionAttachmentCards
+      scope={scope}
+      discussionId="d1"
+      messageId="m1"
+      attachments={[{ ...file, previewSupported: false }]}
+    />,
+  );
+  expect(screen.getByRole('button', { name: 'Download image.svg' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: 'Preview image.svg' })).not.toBeInTheDocument();
+});
+
+it('releases authenticated preview URLs on close and after an abandoned request', async () => {
+  const original = URL.revokeObjectURL;
+  const revoke = vi.fn();
+  URL.revokeObjectURL = revoke;
+  try {
+    vi.mocked(discussionsService.downloadAttachment).mockResolvedValueOnce({
+      url: 'blob:preview',
+      expiresIn: 0,
+    });
+    const image = { ...file, filename: 'image.png', mimeType: 'image/png', previewSupported: true };
+    const shown = render(
+      <DiscussionAttachmentCards
+        scope={scope}
+        discussionId="d1"
+        messageId="m1"
+        attachments={[image]}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Preview image.png' }));
+    const dialog = await screen.findByRole('dialog', { name: 'image.png' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:preview'));
+    let finish!: (value: { url: string; expiresIn: number }) => void;
+    vi.mocked(discussionsService.downloadAttachment).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Preview image.png' }));
+    shown.unmount();
+    finish({ url: 'blob:abandoned', expiresIn: 0 });
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith('blob:abandoned'));
+  } finally {
+    URL.revokeObjectURL = original;
+  }
+});
 beforeEach(() => vi.resetAllMocks());
 afterEach(() => vi.restoreAllMocks());
 describe('discussion attachment cards', () => {
+  it('keeps same-named artifact references in different lanes distinct during metadata reads', async () => {
+    vi.mocked(discussionsService.readArtifact).mockResolvedValue({
+      available: true,
+      hasNewerVersion: false,
+    });
+    const references = ['lane-a', 'lane-b'].map((lane) => ({
+      kind: 'artifact' as const,
+      artifactId: 'plan',
+      logicalKey: `intent-i1-${lane}-plan`,
+      versionId: `${lane}:v1`,
+      title: `${lane} plan`,
+      filename: 'plan.md',
+      mimeType: 'text/markdown',
+      size: 10,
+      generation: 1,
+      contentHash: 'hash',
+    }));
+    render(
+      <DiscussionAttachmentCards
+        scope={scope}
+        discussionId="d1"
+        messageId="m1"
+        attachments={references}
+      />,
+    );
+    await waitFor(() => expect(discussionsService.readArtifact).toHaveBeenCalledTimes(2));
+    for (const { artifactId, logicalKey, versionId } of references)
+      expect(discussionsService.readArtifact).toHaveBeenCalledWith(
+        scope,
+        'd1',
+        { artifactId, logicalKey, versionId },
+        { includeContent: false },
+      );
+  });
   it('offers downloads for HTML without embedding an active-content preview', () => {
     render(
       <DiscussionAttachmentCards

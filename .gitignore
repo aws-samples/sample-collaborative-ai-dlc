@@ -3,6 +3,11 @@
 .terraform.lock.hcl
 # The root lock file makes CI and release deployments reproducible.
 !terraform/.terraform.lock.hcl
+!infra/azure/.terraform.lock.hcl
+infra/azure/*.tfvars
+infra/azure/*.tfbackend
+!infra/azure/*.tfvars.example
+!infra/azure/*.tfbackend.example
 *.tfstate
 *.tfstate.*
 *.tfplan
@@ -44,6 +49,9 @@ coverage/
 
 # Dev screenshots and scratch files
 *.png
+# Local browser automation profiles and traces
+/.playwright-mcp/
+/~/.playwright/
 # Curated public README screenshots
 !docs/assets/readme/*.png
 

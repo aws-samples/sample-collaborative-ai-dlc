@@ -1,11 +1,7 @@
 import { membershipStore } from './space-membership.js';
 import { intentMethodologyOptions } from './intent-methodology.js';
 import { createSsoRoleResolver, resolveSpaceMemberRoles } from './member-role-resolver.js';
-import {
-  permitsEveryStage,
-  predatesStagePermissions,
-  resolveStageResponsibilities,
-} from './stage-responsibilities.js';
+import { evaluateStageAccess } from './stage-access.js';
 import { loadWorkflowComposition } from './v2-workflow-plan.js';
 import { isNativeExecution } from './v2-process-keys.js';
 
@@ -36,20 +32,16 @@ export const mayActOnStages = async ({
     workflowVersion: meta.workflowVersion,
     ...intentMethodologyOptions(meta, { s3, bucket: process.env.ARTIFACTS_BUCKET }),
   });
-  // A pre-responsibilities version has no role restrictions, including on
-  // historical documents and gates that predate stage attribution.
-  if (predatesStagePermissions(workflow)) return true;
-  if (!stageIds.length) return false;
-  const stages = [...new Set(stageIds)].map((id) =>
-    workflow.placements.find((p) => p.stageId === id),
-  );
-  if (stages.some((stage) => !stage)) return false;
-  const mapped = stages.filter((stage) => stage.permissions != null);
-  if (!mapped.length) return true;
-  const members = await resolveSpaceMemberRoles({
-    spaceId: meta.projectId,
-    resolveRoles: createSsoRoleResolver(),
+  return evaluateStageAccess({
+    workflow,
+    stageIds,
+    userId,
+    role,
+    action,
+    loadMembers: () =>
+      resolveSpaceMemberRoles({
+        spaceId: meta.projectId,
+        resolveRoles: createSsoRoleResolver(),
+      }),
   });
-  const result = resolveStageResponsibilities({ workflow, members, stages: mapped });
-  return permitsEveryStage(result.stages, userId, role, action);
 };

@@ -198,8 +198,10 @@ export function StageReviewPanel({
   const submitting = sending || (supportsAttachments && upload.busy);
   const hasAttachments = supportsAttachments && upload.files.length > 0;
   const permission = gateAccess(gate);
-  const readOnly = spaceReadOnly || !permission.access?.decide;
-  const cannotEdit = spaceReadOnly || !permission.access?.edit;
+  const executionReason = intentExecutionDisabledReason(detail.intent);
+  const executionDisabled = Boolean(executionReason);
+  const readOnly = executionDisabled || spaceReadOnly || !permission.access?.decide;
+  const cannotEdit = executionDisabled || spaceReadOnly || !permission.access?.edit;
   // Gate-time "skip to stage X" (stage-skip.js): the backend computed the
   // valid forward targets (every intermediate is CONDITIONAL); '' = none.
   // Rides the approve answer as { decision: 'approve', skipTo } and is
@@ -824,7 +826,7 @@ export function StageReviewPanel({
                 {canGrantAutonomy && (
                   <Button
                     variant="outline"
-                    disabled={spaceReadOnly || submitting || !synced}
+                    disabled={executionDisabled || spaceReadOnly || submitting || !synced}
                     onClick={() => setConfirming('grant-autonomy')}
                   >
                     Approve and continue autonomously
@@ -833,7 +835,9 @@ export function StageReviewPanel({
                 {canOverride && (
                   <Button
                     variant="outline"
-                    disabled={spaceReadOnly || submitting || !overrideReason.trim()}
+                    disabled={
+                      executionDisabled || spaceReadOnly || submitting || !overrideReason.trim()
+                    }
                     onClick={() => setConfirming('override-and-approve')}
                   >
                     Accept {blockingFindingCount} blocking finding(s) &amp; approve
@@ -901,6 +905,7 @@ export function StageReviewPanel({
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
                   variant="destructive"
+                  disabled={executionDisabled || submitting}
                   onClick={() => {
                     setConfirming(null);
                     void submit('loop-back');
@@ -927,6 +932,7 @@ export function StageReviewPanel({
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
+                  disabled={executionDisabled || submitting}
                   onClick={() => {
                     setConfirming(null);
                     void submit('grant-autonomy');
@@ -952,6 +958,7 @@ export function StageReviewPanel({
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
+                  disabled={executionDisabled || submitting}
                   onClick={() => {
                     setConfirming(null);
                     void submit('override-and-approve');
@@ -967,3 +974,4 @@ export function StageReviewPanel({
     </Card>
   );
 }
+import { intentExecutionDisabledReason } from '@/lib/intentActions';

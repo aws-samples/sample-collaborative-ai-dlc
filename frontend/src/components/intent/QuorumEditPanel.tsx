@@ -195,7 +195,10 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
     const artifact = detail?.artifacts.find((a) => a.id === id);
     return !!artifact && stageAccess(artifact.createdByStageInstanceId)?.decide;
   };
-  const readOnly = spaceReadOnly || !canDecide(edit.artifactId);
+  const readOnly =
+    spaceReadOnly ||
+    Boolean(intentExecutionDisabledReason(detail?.intent)) ||
+    !canDecide(edit.artifactId);
   const items = useMemo(() => edit.plan?.items ?? [], [edit.plan]);
   // Everything starts included: updates apply, verify-unaffected clears the
   // drift marker with Quorum's rationale. Excluded items stay marked stale.
@@ -391,3 +394,4 @@ function PlanItemRow({
     </div>
   );
 }
+import { intentExecutionDisabledReason } from '@/lib/intentActions';
