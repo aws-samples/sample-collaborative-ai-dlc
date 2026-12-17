@@ -1953,6 +1953,39 @@ failure logs
 and code of the error. No log line holds the text of a notification, an excerpt,
 a name, an endpoint or a key.
 
+**Operations.** A batch of records that is left out is described in the
+dead-letter queue `<project>-notification-delivery-dlq-<environment>`: the
+shard and the range of sequence numbers, not the records. The stream keeps
+the records for 24 hours, so a message cannot be replayed later. The queue
+keeps a message for 4 days and is encrypted with the key of SQS. Its alarm
+counts the messages sent to the queue: each batch that is left out raises it
+again, and it clears by itself. Alarms, without an action like every alarm
+of the platform:
+
+| Alarm (`<project>-notification-…-<environment>`) | Raised when                                                                                                                                   |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delivery-dead-letters`                          | A message is sent to the dead-letter queue: its recipients got no toast and no push notification.                                             |
+| `delivery-failed`                                | `NotificationDeliveryFailed` is logged in 2 of 3 periods of 5 minutes: failures go on.                                                        |
+| `delivery-not-recorded`                          | `NotificationDeliveryNotRecorded` is logged: that channel may get the notification twice.                                                     |
+| `slack-failed`                                   | `NotificationSlackFailed` is logged: that Slack message is lost, and is not tried again.                                                      |
+| `slack-connection-failed`                        | `NotificationSlackConnectionFailed` is logged: the Slack connection could not be used, so that Slack message is lost, and is not tried again. |
+| `delivery-errors`                                | A whole batch failed (an error or a timeout of the function).                                                                                 |
+| `delivery-iterator-age`                          | The function is behind the stream by more than half of the age at which a record is left out (300 seconds), that is 150 seconds.              |
+
+A single `NotificationDeliveryFailed` is passing: the record is tried again
+and is often delivered then. A notification that is actually left out raises
+`delivery-dead-letters`, and a batch that fails as a whole raises
+`delivery-errors`. The log lines are counted in the namespace
+`<project>/Notifications/<environment>`.
+
+Four of the log lines with an alarm are warnings:
+`NotificationDeliveryNotRecorded`, `NotificationSlackFailed`,
+`NotificationSlackConnectionFailed` and `GatePendingNoticeNotPublished`.
+Their alarms need `powertools_log_level` at `WARN` or below: with `ERROR` or
+`CRITICAL` these lines are not written and their alarms stay quiet. `SILENT`
+quiets every alarm of a log line, the errors included. The alarms of the
+queue, the failed batches and the iterator age do not depend on the level.
+
 The function starts at the end of the stream (`LATEST`): a notification that
 was written before the function was deployed is in the inbox and is not
 delivered.
@@ -2078,7 +2111,18 @@ them again, as it does for a redaction. A request the checks reject is logged
 the same way with `rejected: true`, and its marker is deleted: publishing it
 again would fail again. No log line of the service holds message text, an
 excerpt or a name. Without `NOTIFICATION_REQUEST_BUS` the service puts no
-marker and publishes nothing.
+marker and publishes nothing. A `DiscussionNotificationPublishFailed` with
+`dropped: true` raises the alarm
+`<project>-notification-discussion-publish-failed-<environment>`. One with
+`dropped: false`, the requests of a redaction that a later pass publishes
+again, raises `<project>-notification-discussion-redaction-publish-failed-<environment>`
+when it is logged in 2 of 3 periods of 5 minutes: until those requests are
+published, the notification records still hold an excerpt of the redacted
+text. The pass tries them again with no limit, up to 15 minutes apart, so
+the alarm can clear while the text is still there; check the event bus
+of the platform and the logs of the discussions function. An entry of a failed
+step of the pass (`operation` `read`, `rearmMarker` or `clearMarker`) has no
+`dropped` and raises neither alarm.
 
 ### Gate notification records
 
@@ -2180,6 +2224,12 @@ checks reject is logged the same way with `rejected: true` and is not tried
 again, and a notice of a version the function does not read logs
 `GateNotificationNoticeRejected`. No log line holds a question, a prompt or a
 title. Without `NOTIFICATION_REQUEST_BUS` the orchestrator publishes no notice.
+Each of `GatePendingNoticeNotPublished`, `GateNotificationsFailed` with
+`rejected: true` and `GateNotificationNoticeRejected` raises an alarm
+(`<project>-notification-gate-notice-not-published-<environment>`,
+`-gate-notifications-failed-` and `-gate-notice-rejected-`), counted in the
+namespace `<project>/Notifications/<environment>`. A `GateNotificationsFailed`
+without `rejected: true` is tried again and does not raise it.
 
 ### Permissions
 
