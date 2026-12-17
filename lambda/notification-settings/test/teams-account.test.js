@@ -232,8 +232,29 @@ describe('connecting a Microsoft account', () => {
       operation: 'callback',
       actorId: s.userId,
       scope: 'personal',
-      state: undefined,
-      issueCode: undefined,
+      connected: true,
+      available: true,
+    });
+  });
+
+  it('records an unlink and a refused sign-in in the log with the personal scope', async () => {
+    const s = setup();
+
+    await s.call('DELETE');
+    await s.call('POST', 'callback', { code: 'c', state: 'a'.repeat(64) });
+
+    expect(s.logger.info).toHaveBeenCalledWith('Teams settings changed', {
+      operation: 'disconnect',
+      actorId: s.userId,
+      scope: 'personal',
+      connected: false,
+      available: true,
+    });
+    expect(s.logger.warn).toHaveBeenCalledWith('Teams settings refused', {
+      operation: 'callback',
+      actorId: s.userId,
+      scope: 'personal',
+      code: 'TEAMS_ACCOUNT_AUTHORIZATION_INVALID',
     });
   });
 
@@ -824,6 +845,11 @@ describe('Microsoft Teams account routes', () => {
     };
 
     expect(await s.call('GET')).toMatchObject({ status: 500 });
+    expect(s.logger.error).toHaveBeenCalledWith('Teams settings request failed', {
+      operation: 'get',
+      scope: 'personal',
+      cause: 'Error',
+    });
     expect(JSON.stringify(s.logger.error.mock.calls)).not.toContain('test-storage-detail');
   });
 });

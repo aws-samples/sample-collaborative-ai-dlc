@@ -439,6 +439,7 @@ describe('Microsoft Teams admin routes', () => {
     expect(logger.warn).toHaveBeenCalledWith('Teams settings refused', {
       operation: 'check',
       actorId: actor,
+      scope: 'platform',
       code: 'TEAMS_UNAVAILABLE',
     });
   });
