@@ -44,7 +44,7 @@ const TEAMS: SpaceNotificationChannel = {
     label: 'Microsoft Teams channel ID',
     description: 'Copy the channel ID from its link in Teams.',
     placeholder: '19:abc123@thread.tacv2',
-    pattern: '^19:[A-Za-z0-9_-]{1,128}@thread\\.(tacv2|skype)$',
+    pattern: '^19:[A-Za-z0-9_\\-]{1,128}@thread\\.(tacv2|skype)$',
   },
 };
 
