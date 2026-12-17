@@ -415,36 +415,36 @@ describe('space notifications', () => {
     expect(screen.getByRole('checkbox', { name: 'Gates: Slack' })).toBeChecked();
     expect(channelField()).toBeEnabled();
 
-    // Provider metadata comes from the API; this is a stand-in for Teams.
+    // Provider metadata comes from the API; this is a stand-in for any other provider.
     stored.channels.push({
-      id: 'teams',
-      label: 'Teams',
-      description: 'Notifications in Teams.',
+      id: 'chat',
+      label: 'Chat',
+      description: 'Notifications in Chat.',
       state: 'configured',
       channelId: '',
       destination: {
-        label: 'Teams channel ID',
+        label: 'Chat channel ID',
         description: 'Test destination.',
-        placeholder: 'test-team-1',
-        pattern: '^test-team-[0-9]+$',
+        placeholder: 'test-chat-1',
+        pattern: '^test-chat-[0-9]+$',
       },
     });
     await act(() =>
       queryClient.invalidateQueries({ queryKey: qk.spaceNotificationSettings('one') }),
     );
-    const teams = screen.getByRole('checkbox', { name: 'Gates: Teams' });
-    expect(teams).not.toBeChecked();
-    await user.click(teams);
-    await user.type(screen.getByRole('textbox', { name: 'Teams channel ID' }), 'test-team-1');
-    await user.click(screen.getByRole('button', { name: 'Save Teams channel' }));
+    const chat = screen.getByRole('checkbox', { name: 'Gates: Chat' });
+    expect(chat).not.toBeChecked();
+    await user.click(chat);
+    await user.type(screen.getByRole('textbox', { name: 'Chat channel ID' }), 'test-chat-1');
+    await user.click(screen.getByRole('button', { name: 'Save Chat channel' }));
     expect(await screen.findByText('Saved')).toBeVisible();
     expect(api.put).toHaveBeenLastCalledWith(path(), {
-      channels: { teams: { channelId: 'test-team-1' } },
+      channels: { chat: { channelId: 'test-chat-1' } },
     });
     await waitFor(() => expect(saveButton()).toBeEnabled());
     await user.click(saveButton());
     await waitFor(() =>
-      expect(stored.types[0]).toMatchObject({ enabled: true, channels: ['slack', 'teams'] }),
+      expect(stored.types[0]).toMatchObject({ enabled: true, channels: ['slack', 'chat'] }),
     );
 
     stored.channels = [];
