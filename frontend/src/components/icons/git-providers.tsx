@@ -3,9 +3,9 @@
 // Source: https://simpleicons.org
 
 import type { GitProvider } from '@/services/gitProvider';
-import { AzureReposIcon } from './azure-repos';
+import { MsIcon } from './ms';
 
-export { AzureReposIcon };
+export { MsIcon };
 
 export const GitHubIcon = ({ className }: { className?: string }) => (
   <svg
@@ -70,7 +70,7 @@ export const CodeCommitIcon = ({ className }: { className?: string }) => (
 );
 
 const PROVIDER_ICON: Record<GitProvider, typeof GitHubIcon> = {
-  'azure-devops': AzureReposIcon,
+  'azure-devops': MsIcon,
   github: GitHubIcon,
   gitlab: GitLabIcon,
   bitbucket: BitbucketIcon,
