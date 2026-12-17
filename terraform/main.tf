@@ -136,6 +136,16 @@ locals {
 
   sso_enabled = var.auth_mode != "local"
 
+  # Tables the agents Lambda role may read and write (module.lambda puts them
+  # in the role policy); a local so tests/agents-table-access.tftest.hcl can
+  # check the list. Only the tables the Lambda reads: QUESTIONS_TABLE and
+  # AGENT_OUTPUTS_TABLE in modules/api/agents.tf. Dropping a table from this
+  # list changes only this role: the table and its data stay.
+  agents_lambda_table_arns = [
+    module.dynamodb.agent_questions_table_arn,
+    module.dynamodb.agent_outputs_table_arn
+  ]
+
   # Infrastructure mappings and connection metadata. Business roles combine this
   # read-only baseline with UI additions stored independently in DynamoDB.
   sso_role_config = {
@@ -634,13 +644,7 @@ module "lambda" {
   aidlc_custom_source_gitlab_url              = var.aidlc_custom_source_gitlab_url
   aidlc_custom_source_gitlab_token_secret_arn = var.aidlc_custom_source_gitlab_token_secret_arn
 
-  dynamodb_table_arns = [
-    module.dynamodb.sessions_table_arn,
-    module.dynamodb.notifications_table_arn,
-    module.dynamodb.agent_questions_table_arn,
-    module.dynamodb.yjs_documents_table_arn,
-    module.dynamodb.agent_outputs_table_arn
-  ]
+  dynamodb_table_arns                      = local.agents_lambda_table_arns
   kms_key_arn                              = var.kms_key_arn
   artifacts_bucket_name                    = module.s3.artifacts_bucket_name
   artifacts_bucket_arn                     = module.s3.artifacts_bucket_arn
