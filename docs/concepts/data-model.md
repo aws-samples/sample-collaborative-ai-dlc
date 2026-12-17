@@ -1914,8 +1914,11 @@ records it on the notification (`recordNotificationDelivery` with the status
 `sent` and the occurrence it sent), and a record that comes back is sent only
 on the channels without that entry; Slack claims its channel before it posts
 (see Slack channel). Each entry is one write, and the store has one more
-`MODIFY` on its stream, which the function leaves out. A write the store
-refuses because the record changed (a newer occurrence replaced it, or it
+`MODIFY` on its stream. The event source mapping has a filter that drops it,
+and a read or a replaced display, before it reaches the function
+(`terraform/modules/api/lambda/notification-delivery-stream-filters.json`):
+only a created record and a newer occurrence invoke the function. A write
+the store refuses because the record changed (a newer occurrence replaced it, or it
 expired) is left alone. When the write fails, the notification still counts as
 delivered and
 `NotificationDeliveryNotRecorded` is logged with the channel: failing the record

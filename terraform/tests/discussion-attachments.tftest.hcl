@@ -690,6 +690,18 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
   }
   assert {
     condition = (
+      length(aws_lambda_event_source_mapping.notification_delivery.filter_criteria[0].filter) == 2 &&
+      alltrue([
+        for pattern in jsondecode(file("./modules/api/lambda/notification-delivery-stream-filters.json")) :
+        contains([
+          for filter in aws_lambda_event_source_mapping.notification_delivery.filter_criteria[0].filter : jsondecode(filter.pattern)
+        ], pattern)
+      ])
+    )
+    error_message = "The stream must reach the delivery function through the filters of notification-delivery-stream-filters.json, which lambda/notification-delivery/test/stream-filter.test.js checks against the records of the store."
+  }
+  assert {
+    condition = (
       aws_lambda_event_source_mapping.notification_delivery.maximum_retry_attempts >= 0 &&
       aws_lambda_event_source_mapping.notification_delivery.maximum_retry_attempts <= 5 &&
       aws_lambda_event_source_mapping.notification_delivery.maximum_record_age_in_seconds > 0 &&
