@@ -6,13 +6,13 @@ import { useQuery } from '@tanstack/react-query';
 import {
   CheckCircle2,
   ExternalLink,
+  MessagesSquare,
   PlugZap,
   RefreshCw,
   ShieldCheck,
   Unplug,
   X,
 } from 'lucide-react';
-import { TeamsIcon } from '@/components/icons/teams';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -68,7 +68,7 @@ export function TeamsNotificationsCard() {
   const data = query.data;
   return (
     <SettingsCard
-      icon={<TeamsIcon size={24} />}
+      icon={<MessagesSquare />}
       title="Microsoft Teams"
       badge={data && <ConfigStatusBadge status={STATUS[data.state]} />}
       description="Microsoft Teams bot used for notifications."
