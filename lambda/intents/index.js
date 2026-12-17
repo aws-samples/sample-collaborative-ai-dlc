@@ -541,7 +541,8 @@ const runtimeSessionIdFor = intentSessionIdFor;
 // that names no SCOPE block, so grounding the composer in it would describe a
 // scope that does not exist and invite a proposal the draft write then refuses.
 const composePolicyScope = (meta) => meta.policyScope ?? (meta.composedGrid ? null : meta.scope);
-const invokeSourceControl = async (input) => {
+// `signal` ends the wait for the answer; the invoked function is not stopped.
+const invokeSourceControl = async (input, { signal } = {}) => {
   if (!SOURCE_CONTROL_FN()) {
     throw Object.assign(new Error('Source-control service is not configured'), {
       code: 'SOURCE_CONTROL_NOT_CONFIGURED',
@@ -553,6 +554,7 @@ const invokeSourceControl = async (input) => {
       InvocationType: 'RequestResponse',
       Payload: Buffer.from(JSON.stringify(input)),
     }),
+    { abortSignal: signal },
   );
   if (result.FunctionError) {
     throw Object.assign(new Error('Source-control service invocation failed'), {
@@ -562,15 +564,18 @@ const invokeSourceControl = async (input) => {
   return parseLambdaPayload(result.Payload);
 };
 
-const sourceControlOperation = async ({ projectId, provider, repo, operation, args = {} }) => {
-  const response = await invokeSourceControl({
-    action: 'operate',
-    projectId,
-    provider,
-    repo,
-    operation,
-    args,
-  });
+const sourceControlOperation = async ({
+  projectId,
+  provider,
+  repo,
+  operation,
+  args = {},
+  signal,
+}) => {
+  const response = await invokeSourceControl(
+    { action: 'operate', projectId, provider, repo, operation, args },
+    { signal },
+  );
   if (!response?.ok) {
     throw Object.assign(new Error('Source-control operation failed'), {
       code: response?.code || 'SOURCE_CONTROL_OPERATION_FAILED',
@@ -7575,12 +7580,20 @@ const resolveIntentRelease = async ({ requestedReleaseId, forAdminTest }) => {
   }
 };
 
+// How long a new intent waits for its repositories to answer the branch lookup.
+// API Gateway ends the create request after 29 seconds; a lookup that outlasts
+// it leaves the client with a timeout and an intent that is saved afterwards.
+const BRANCH_LOOKUP_TIMEOUT_MS = 5000;
+
 // True when `branch` exists in one of the repositories. Workspace init checks
 // out an existing remote branch as it is, which is right for a rewind of the
 // same intent but would start a new intent on the old base, or on the commits,
 // of a branch that an intent no longer in the space left behind. A lookup that
-// fails counts as a match: the suffixed name is always safe to use.
+// fails, or has no answer when the deadline passes, counts as a match: the
+// suffixed name is always safe to use.
 const branchExistsOnRemote = async ({ projectId, repos, repoProviders, gitProvider, branch }) => {
+  // One deadline for all repositories.
+  const signal = AbortSignal.timeout(BRANCH_LOOKUP_TIMEOUT_MS);
   const matches = await Promise.all(
     (repos ?? []).map(async (repo) => {
       try {
@@ -7590,11 +7603,13 @@ const branchExistsOnRemote = async ({ projectId, repos, repoProviders, gitProvid
           repo,
           operation: 'branch-head',
           args: { branch },
+          signal,
         });
         return Boolean(head);
       } catch (error) {
         logger.warn('Intent branch lookup failed; using a unique branch name', {
           code: error?.code ?? null,
+          timedOut: signal.aborted,
         });
         return true;
       }

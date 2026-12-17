@@ -763,6 +763,15 @@ const createIntent = async (
   return res;
 };
 
+// The branch lookups a create made, as the source-control service saw them.
+const branchLookups = () =>
+  lambdaMock
+    .commandCalls(InvokeCommand)
+    .map((call) => call.args[0].input)
+    .filter((input) => input.FunctionName === 'source-control-test')
+    .map((input) => JSON.parse(Buffer.from(input.Payload).toString()))
+    .filter((request) => request.operation === 'branch-head');
+
 describe('tracker attachment import API', () => {
   const request = (sub, projectId, intentId, overrides = {}) =>
     handler({
@@ -1870,6 +1879,9 @@ describe('POST /projects/{id}/intents', () => {
 
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).code).toBe('construction_autonomy_unavailable');
+    // The last check of a platform create: the branch name is resolved after
+    // it, so a refused request asks no repository.
+    expect(branchLookups()).toHaveLength(0);
   });
 
   it.each([
@@ -2160,15 +2172,6 @@ describe('POST /projects/{id}/intents', () => {
     expect(second.branch).toBe(`aidlc/same-title-${shortId}`);
   });
 
-  // The branch lookups a create made, as the source-control service saw them.
-  const branchLookups = () =>
-    lambdaMock
-      .commandCalls(InvokeCommand)
-      .map((call) => call.args[0].input)
-      .filter((input) => input.FunctionName === 'source-control-test')
-      .map((input) => JSON.parse(Buffer.from(input.Payload).toString()))
-      .filter((request) => request.operation === 'branch-head');
-
   it('appends the short id when a repository of the space already has the branch', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
@@ -2237,6 +2240,39 @@ describe('POST /projects/{id}/intents', () => {
     expect(res.statusCode).toBe(201);
     const intent = JSON.parse(res.body);
     expect(intent.branch).toBe(`aidlc/cannot-ask-${intent.id.replace(/-/g, '').slice(0, 8)}`);
+  });
+
+  it('gives up on a repository that does not answer and uses the unique name', async ({
+    onTestFinished,
+  }) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    // As the AWS SDK does: an invocation without an answer ends only when its
+    // caller aborts it.
+    lambdaMock.on(InvokeCommand, { FunctionName: 'source-control-test' }).callsFake(() => {
+      const { abortSignal } = lambdaMock.send.lastCall.args[1] ?? {};
+      const aborted = Object.assign(new Error('Request aborted'), { name: 'AbortError' });
+      return new Promise((_resolve, reject) => {
+        abortSignal?.addEventListener('abort', () => reject(aborted), { once: true });
+      });
+    });
+    // The deadline the lookup asks for, cut short so the test need not wait.
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(20));
+    onTestFinished(() => timeout.mockRestore());
+
+    const res = await createIntent(sub, projectId, {
+      title: 'No Answer',
+      prompt: 'X',
+      scope: 'feature',
+    });
+
+    expect(res.statusCode).toBe(201);
+    const intent = JSON.parse(res.body);
+    expect(intent.branch).toBe(`aidlc/no-answer-${intent.id.replace(/-/g, '').slice(0, 8)}`);
+    expect(branchLookups()).toHaveLength(1);
+    // Well inside the 29 seconds API Gateway gives the request.
+    expect(timeout).toHaveBeenCalledWith(5000);
   });
 
   it('asks no repository for a supplied branch or a name another intent already has', async () => {
@@ -17674,10 +17710,8 @@ describe('native engine', () => {
     it('gives a native intent a branch of its own when a repository already has the name', async () => {
       const sub = `u-${randomUUID()}`;
       const projectId = await seedV2Project(sub);
-      sourceControlOperationHandler = (request) =>
-        request.operation === 'branch-head' && request.args.branch === 'aidlc/native'
-          ? 'old-head'
-          : null;
+      sourceControlOperationHandler = ({ operation, args }) =>
+        operation === 'branch-head' && args.branch === 'aidlc/native' ? 'old-head' : null;
 
       const intent = JSON.parse((await createNative(sub, projectId)).body);
 
@@ -17731,6 +17765,9 @@ describe('native engine', () => {
       expect(JSON.parse(res.body)).toEqual(JSON.parse(platform.body));
       expect(JSON.parse(res.body).code).toBe('PR_STRATEGY_UNSUPPORTED');
       expect([...procStore]).toEqual(before);
+      // The last check of a native create: the branch name is resolved after
+      // it, so a refused request asks no repository.
+      expect(branchLookups()).toHaveLength(0);
     });
 
     it('refuses a native create in a space whose environment is not published', async () => {
@@ -17750,6 +17787,7 @@ describe('native engine', () => {
         expect(res.statusCode).toBe(409);
         expect(JSON.parse(res.body).code).toBe('ENVIRONMENT_NOT_PUBLISHED');
         expect([...procStore]).toEqual(before);
+        expect(branchLookups()).toHaveLength(0);
       } finally {
         vi.stubEnv('ENVIRONMENT_REGISTRY_TABLE', undefined);
       }
