@@ -1206,6 +1206,10 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
     error_message = "Teams must use its dedicated secret."
   }
   assert {
+    condition     = local.notification_settings_environment.TEAMS_ACCOUNT_REDIRECT_URI == "${var.application_url}/teams/account/callback"
+    error_message = "Linking a Microsoft account must return to the account callback page of the platform."
+  }
+  assert {
     condition = (
       aws_ssm_parameter.notification_vapid_private_key.type == "SecureString" &&
       aws_ssm_parameter.notification_vapid_private_key.name == "/test/test/notifications/web-push/vapid-private-key" &&
