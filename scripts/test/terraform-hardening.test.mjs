@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   MESSAGE_GUARD_PENDING_SECONDS,
   NOTIFICATION_REDACTION_REPEAT_SECONDS,
+  NOTIFICATION_RETRY_MAX_SECONDS,
   PENDING_NOTIFICATION_ATTRIBUTE,
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
   PENDING_NOTIFICATIONS_INDEX,
@@ -14,6 +15,7 @@ import {
 import { GATE_PENDING_DETAIL_TYPE } from '../../lambda/shared/gate-pending-notice.js';
 import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
 import {
+  NOTIFICATION_PUBLISH_TIMEOUT_MS,
   NOTIFICATION_REQUEST_DETAIL_TYPE,
   NOTIFICATION_REQUEST_SOURCE,
 } from '../../lambda/shared/notification-publisher.js';
@@ -575,8 +577,8 @@ test('each function of the event maps gets its events on the role it runs with',
   }
 });
 
-// The entries of notification_log_alarms, by key: the counted event and the
-// field it is filtered on.
+// The entries of notification_log_alarms, by key: the counted event, the
+// field it is filtered on, and the periods it must be logged in.
 const notificationLogAlarms = () => {
   const alarms = read('terraform/modules/api/lambda/notification-alarms.tf');
   const start = alarms.indexOf('  notification_log_alarms = {');
@@ -590,12 +592,16 @@ const notificationLogAlarms = () => {
     }
   }
   return {
+    alarms,
     entries: Object.fromEntries(
       parsed.map(([, key, body]) => [
         key,
         {
           event: body.match(/^\s*event\s*=\s*"([^"]+)"$/m)?.[1],
           field: body.match(/^\s*when\s*=\s*\{[^}]*\bfield\s*=\s*"([^"]+)"/m)?.[1],
+          periods: body.match(
+            /^\s*periods\s*=\s*\{\s*evaluated\s*=\s*(\d+),\s*breaching\s*=\s*(\d+)\s*\}$/m,
+          ),
         },
       ]),
     ),
@@ -631,6 +637,38 @@ test('every counted notification log line, and the field it is filtered on, is s
       );
     }
   }
+});
+
+test('the redaction alarm stays raised while the recovery pass keeps failing', () => {
+  const { alarms, entries } = notificationLogAlarms();
+  const [, evaluated, breaching] = entries['discussion-redaction-publish-failed'].periods ?? [];
+  const block = (source, header) => {
+    const start = source.indexOf(header);
+    assert.notEqual(start, -1, `${header} is missing`);
+    return source.slice(start, source.indexOf('\n}\n', start));
+  };
+  const resource = block(alarms, 'resource "aws_cloudwatch_metric_alarm" "notification_log" {');
+  const period = Number(resource.match(/^\s*period\s*=\s*(\d+)$/m)?.[1]);
+  const schedule = block(
+    read('terraform/modules/api/lambda/main.tf'),
+    'resource "aws_cloudwatch_event_rule" "discussion_notification_recovery" {',
+  );
+  assert.match(schedule, /^\s*schedule_expression\s*=\s*"rate\(1 minute\)"$/m);
+  // Once the failures are NOTIFICATION_RETRY_MAX_SECONDS apart, plus the
+  // minute until the next pass and the deadline of the publish that fails,
+  // every window the alarm looks at must still hold `breaching` of them,
+  // each in a period of its own. Markers due before it delay a retry
+  // further; the window leaves room for that.
+  const gap =
+    NOTIFICATION_RETRY_MAX_SECONDS + 60 + Math.ceil(NOTIFICATION_PUBLISH_TIMEOUT_MS / 1000);
+  assert.ok(
+    NOTIFICATION_RETRY_MAX_SECONDS >= period,
+    'two retries of the same redaction must fall in periods of their own',
+  );
+  assert.ok(
+    Number(evaluated) * period >= Number(breaching) * gap,
+    `${breaching} of ${evaluated} periods of ${period} s can hold fewer than ${breaching} failures ${gap} s apart: the alarm clears while the redaction still fails`,
+  );
 });
 
 test('Neptune and production S3 resources resist accidental deletion', () => {
