@@ -86,6 +86,7 @@ describe('Microsoft Teams platform connection', () => {
       clientId: CLIENT,
       checkedAt: s.time.now,
       issue: null,
+      accountRedirectUri: null,
     });
     expect(JSON.stringify([saved, await raw()])).not.toContain(SECRET);
     expect([...s.versions.values()]).toEqual([JSON.stringify({ clientSecret: SECRET })]);

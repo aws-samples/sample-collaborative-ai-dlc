@@ -3,6 +3,11 @@
 // that the tenant, the app (client) ID and the client secret belong together.
 // It does not prove that the bot is registered for Teams or installed
 // anywhere: only a message does.
+//
+// It also verifies the Microsoft account of a person who connects Microsoft
+// Teams in Account settings: it redeems the authorization code of that
+// sign-in and checks the ID token against the signing keys of the tenant.
+import { createRemoteJWKSet, jwtVerify } from 'jose';
 
 // Microsoft answers and fetch errors can contain trace data and request
 // values. Only fixed messages and allowlisted codes leave this adapter.
@@ -24,6 +29,12 @@ export const changed = () =>
   );
 export const invalid = (message = 'Invalid Microsoft Teams settings.') =>
   new TeamsSettingsError(400, 'TEAMS_SETTINGS_INVALID', message);
+
+// Entra ID identifies tenants, apps and users by GUIDs. A tenant ID is part of
+// the URL of every request, so nothing else may stand in its place.
+export const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const LOGIN_HOST = 'https://login.microsoftonline.com';
 
 // The scope of a token for the Bot Framework Connector, which sends to Teams.
 const BOT_FRAMEWORK_SCOPE = 'https://api.botframework.com/.default';
@@ -53,36 +64,105 @@ const unavailable = () =>
 const errorCodesOf = (data) =>
   Array.isArray(data?.error_codes) ? data.error_codes.filter(Number.isInteger) : [];
 
+// Why the sign-in of a person could not be completed. The text of Microsoft
+// stays out, as it does for the credentials of the bot.
+const expiredSignIn = () =>
+  new TeamsSettingsError(
+    400,
+    'TEAMS_ACCOUNT_AUTHORIZATION_INVALID',
+    'This Microsoft sign-in expired or was already used. Connect Microsoft Teams again from Account settings.',
+  );
+const refusedSignIn = () =>
+  new TeamsSettingsError(
+    400,
+    'TEAMS_IDENTITY_REJECTED',
+    'Microsoft Entra ID refused this sign-in. Ask a platform administrator to check the Microsoft Teams set-up.',
+  );
+const unverifiedIdentity = () =>
+  new TeamsSettingsError(
+    400,
+    'TEAMS_IDENTITY_INVALID',
+    'Your Microsoft account could not be verified. Connect Microsoft Teams again.',
+  );
+
+// The signing keys of each tenant, kept for the life of the Lambda instance:
+// jose caches the keys and fetches them again only for an unknown key ID.
+const tenantKeys = new Map();
+const keysOfTenant = (tenantId) => {
+  if (!tenantKeys.has(tenantId)) {
+    const url = new URL(`${LOGIN_HOST}/${tenantId}/discovery/v2.0/keys`);
+    tenantKeys.set(tenantId, createRemoteJWKSet(url, { timeoutDuration: 5000 }));
+  }
+  return tenantKeys.get(tenantId);
+};
+
+const displayNameOf = (name) =>
+  typeof name === 'string' && name.trim() ? name.trim().slice(0, 200) : 'Microsoft account';
+
 // `timeoutMs` bounds one token request, reading the answer included, well
-// inside the 25 s of the settings Lambda.
-export const createTeamsClient = ({ fetchImpl = fetch, timeoutMs = 8000 } = {}) => {
-  const requestToken = async ({ tenantId, clientId, clientSecret }) => {
+// inside the 25 s of the settings Lambda. `identityKeys` gives the signing
+// keys of a tenant.
+export const createTeamsClient = ({
+  fetchImpl = fetch,
+  timeoutMs = 8000,
+  identityKeys = keysOfTenant,
+  clock = Date.now,
+} = {}) => {
+  const requestToken = async (tenantId, fields) => {
+    if (!GUID.test(tenantId)) throw invalid();
     try {
-      const response = await fetchImpl(
-        `https://login.microsoftonline.com/${encodeURIComponent(tenantId)}/oauth2/v2.0/token`,
-        {
-          method: 'POST',
-          redirect: 'error',
-          signal: AbortSignal.timeout(timeoutMs),
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({
-            grant_type: 'client_credentials',
-            client_id: clientId,
-            client_secret: clientSecret,
-            scope: BOT_FRAMEWORK_SCOPE,
-          }).toString(),
-        },
-      );
+      const response = await fetchImpl(`${LOGIN_HOST}/${tenantId}/oauth2/v2.0/token`, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(fields).toString(),
+      });
       return { status: response.status, data: await response.json() };
     } catch {
       throw unavailable();
     }
   };
 
+  // The ID token proves who signed in only when Microsoft signed it for this
+  // app, in this tenant, for this sign-in (the nonce).
+  const verifyIdentity = async (idToken, { tenantId, clientId, nonce }) => {
+    try {
+      const { payload } = await jwtVerify(idToken, identityKeys(tenantId), {
+        issuer: `${LOGIN_HOST}/${tenantId}/v2.0`,
+        audience: clientId,
+        algorithms: ['RS256'],
+        requiredClaims: ['iat', 'exp', 'nonce', 'tid', 'oid'],
+        maxTokenAge: '10m',
+        clockTolerance: 5,
+        currentDate: new Date(clock()),
+      });
+      const isExpected =
+        payload.nonce === nonce &&
+        payload.aud === clientId &&
+        payload.tid === tenantId &&
+        typeof payload.oid === 'string' &&
+        GUID.test(payload.oid);
+      if (!isExpected) throw new Error('Unexpected identity');
+      return {
+        objectId: payload.oid.toLowerCase(),
+        tenantId,
+        displayName: displayNameOf(payload.name),
+      };
+    } catch {
+      throw unverifiedIdentity();
+    }
+  };
+
   return {
     // Resolves when Entra ID issues a Bot Framework token for the credentials.
-    async check(credentials) {
-      const { status, data } = await requestToken(credentials);
+    async check({ tenantId, clientId, clientSecret }) {
+      const { status, data } = await requestToken(tenantId, {
+        grant_type: 'client_credentials',
+        client_id: clientId,
+        client_secret: clientSecret,
+        scope: BOT_FRAMEWORK_SCOPE,
+      });
       if (status === 200) {
         if (data?.token_type !== 'Bearer' || typeof data.access_token !== 'string') {
           throw unavailable();
@@ -92,6 +172,24 @@ export const createTeamsClient = ({ fetchImpl = fetch, timeoutMs = 8000 } = {}) 
       if (status === 429 || status >= 500) throw unavailable();
       const rejection = rejectionOf(errorCodesOf(data));
       throw rejected(rejection?.message ?? 'Microsoft Entra ID rejected the credentials.');
+    },
+
+    // Redeems the authorization code of a person's sign-in and answers with
+    // their verified identity: { objectId, tenantId, displayName }. The tokens
+    // Microsoft returns are dropped here.
+    async identity({ tenantId, clientId, clientSecret }, code, attempt) {
+      const { status, data } = await requestToken(tenantId, {
+        grant_type: 'authorization_code',
+        client_id: clientId,
+        client_secret: clientSecret,
+        code,
+        redirect_uri: attempt.redirectUri,
+        code_verifier: attempt.codeVerifier,
+        scope: 'openid profile',
+      });
+      if (status === 429 || status >= 500) throw unavailable();
+      if (status !== 200) throw data?.error === 'invalid_grant' ? expiredSignIn() : refusedSignIn();
+      return verifyIdentity(data?.id_token, { tenantId, clientId, nonce: attempt.nonce });
     },
   };
 };

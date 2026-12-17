@@ -15,7 +15,7 @@
 //   user#<userId>   for each notification type: enabled or not, and for each
 //                   channel that was configured when the person saved,
 //                   whether they chose it
-//                   and their verified Slack account
+//                   and their verified Slack and Microsoft accounts
 //   space#<spaceId> shared-channel destinations and opt-in notification types
 // Further items of a person have sort keys of their own in the partition of
 // that person: the devices of browser push
@@ -180,6 +180,27 @@ export const linkedSlackAccount = (user, slack) => {
     /^[UW][A-Z0-9]{1,127}$/.test(account.userId)
     ? account
     : undefined;
+};
+
+// Kept here rather than imported from ./teams/client.js, which loads jose:
+// the Lambdas that read settings do not all package it.
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+// A Microsoft account is proved by a Microsoft sign-in through the app of the
+// bot (lambda/notification-settings/teams-account.js). A link made with
+// another app or in another tenant must not become a delivery destination.
+export const linkedTeamsAccount = (user, teams) => {
+  const account = user?.teamsAccount;
+  const isCurrent =
+    user?.recordVersion === NOTIFICATION_SETTINGS_RECORD_VERSION &&
+    teams?.state === CONFIGURED &&
+    account?.tenantId === teams?.app?.tenantId &&
+    account?.clientId === teams?.app?.clientId;
+  const isWellFormed =
+    GUID.test(account?.tenantId ?? '') &&
+    GUID.test(account?.clientId ?? '') &&
+    GUID.test(account?.objectId ?? '');
+  return isCurrent && isWellFormed ? account : undefined;
 };
 
 export const userNotificationSettingsKey = (userId) => ({
