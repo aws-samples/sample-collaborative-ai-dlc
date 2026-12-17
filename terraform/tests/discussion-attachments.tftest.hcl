@@ -195,6 +195,19 @@ run "discussion_notification_requests_and_recovery" {
     error_message = "The discussions function publishes its notification requests to the event bus, and holds no other permission on it."
   }
   assert {
+    condition = [
+      for statement in jsondecode(aws_iam_role_policy.discussions.policy).Statement : statement.Condition
+      if contains(flatten([statement.Resource]), aws_cloudwatch_event_bus.notifications.arn)
+      ] == [{
+        "ForAllValues:StringEquals" = {
+          "events:source"      = ["collaborative-ai-dlc.internal"]
+          "events:detail-type" = ["notification.requested"]
+        }
+        Null = { "events:source" = "false", "events:detail-type" = "false" }
+    }]
+    error_message = "The discussions function may put only notification requests on the event bus: no other source and no other detail type."
+  }
+  assert {
     condition = (
       !var.notification_events_enabled &&
       aws_cloudwatch_event_bus.notifications.name == "${var.project_name}-${var.environment}-events" &&
@@ -264,6 +277,60 @@ run "removed_member_notification_records" {
       local.users_environment.NOTIFICATION_REQUEST_BUS == aws_cloudwatch_event_bus.notifications.name
     )
     error_message = "The users function must publish new-member notifications on the internal bus, even when outbound events are disabled."
+  }
+  assert {
+    condition = [
+      for statement in jsondecode(aws_iam_role_policy.users.policy).Statement : statement.Condition
+      if contains(flatten([statement.Resource]), aws_cloudwatch_event_bus.notifications.arn)
+      ] == [{
+        "ForAllValues:StringEquals" = {
+          "events:source"      = ["collaborative-ai-dlc.internal"]
+          "events:detail-type" = ["notification.requested"]
+        }
+        Null = { "events:source" = "false", "events:detail-type" = "false" }
+    }]
+    error_message = "The users function may put only notification requests on the event bus while outbound events are disabled."
+  }
+}
+
+run "outbound_events_are_limited_to_what_each_function_publishes" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    notification_events_enabled = true
+    notification_event_source   = "example.platform"
+  }
+  override_resource {
+    target          = aws_cloudwatch_event_bus.notifications
+    override_during = plan
+    values          = { arn = "arn:aws:events:us-east-1:123456789012:event-bus/test-test-events" }
+  }
+  plan_options { target = [aws_iam_role_policy.notification_events] }
+  assert {
+    condition = {
+      for name, policy in aws_iam_role_policy.notification_events :
+      name => jsondecode(policy.policy).Statement
+      } == {
+      for name, detail_types in {
+        projects        = ["space.created"]
+        discussions     = ["discussion.message", "discussion.resolved"]
+        users           = ["space.access.requested", "space.access.decided"]
+        v2_orchestrator = ["gate.pending"]
+      } :
+      name => [{
+        Effect   = "Allow"
+        Action   = ["events:PutEvents"]
+        Resource = aws_cloudwatch_event_bus.notifications.arn
+        Condition = {
+          "ForAllValues:StringEquals" = {
+            "events:source"      = ["example.platform"]
+            "events:detail-type" = detail_types
+          }
+          Null = { "events:source" = "false", "events:detail-type" = "false" }
+        }
+      }]
+    }
+    error_message = "Each function that publishes outbound notification events may put only its own event types, with the source of the deployment."
   }
 }
 
@@ -537,15 +604,25 @@ run "gate_notices_reach_the_intents_function" {
     condition = (
       join(",", sort(keys(aws_iam_role_policy.gate_notifications))) == "intents,v2_orchestrator" &&
       alltrue([
-        for policy in values(aws_iam_role_policy.gate_notifications) :
-        jsondecode(policy.policy).Statement == [{
+        for name, detail_type in {
+          v2_orchestrator = "notification.gate-pending"
+          intents         = "notification.requested"
+        } :
+        jsondecode(aws_iam_role_policy.gate_notifications[name].policy).Statement == [{
           Effect   = "Allow"
           Action   = ["events:PutEvents"]
           Resource = aws_cloudwatch_event_bus.notifications.arn
+          Condition = {
+            "ForAllValues:StringEquals" = {
+              "events:source"      = ["collaborative-ai-dlc.internal"]
+              "events:detail-type" = [detail_type]
+            }
+            Null = { "events:source" = "false", "events:detail-type" = "false" }
+          }
         }]
       ])
     )
-    error_message = "The orchestrator and the intents function, and nobody else, gain one permission each: to put events on the event bus of the platform."
+    error_message = "The orchestrator may put only gate notices on the event bus, and the intents function only notification requests: nobody else gains the permission."
   }
   assert {
     condition = (

@@ -340,7 +340,7 @@ test('the rule of the gate notices matches the event the orchestrator sends and 
   );
   assert.match(
     block(gates, 'resource "aws_iam_role_policy" "gate_notifications" {'),
-    /Action\s*=\s*\["events:PutEvents"\]\s*Resource\s*=\s*aws_cloudwatch_event_bus\.notifications\.arn/,
+    /Statement\s*=\s*\[local\.internal_event_publish_statements\[each\.key\]\]/,
   );
   const busName = /NOTIFICATION_REQUEST_BUS\s*=\s*aws_cloudwatch_event_bus\.notifications\.name/;
   assert.match(block(main, 'module "v2_orchestrator_lambda" {'), busName);
@@ -354,6 +354,223 @@ test('the rule of the gate notices matches the event the orchestrator sends and 
     block(main, 'module "v2_orchestrator_lambda" {'),
     /ACCESS_TABLE|SSO_ROLE_CONFIG/,
   );
+});
+
+// The calls that put an event on the bus of the platform, with the source
+// and detail type of the event. `null` is the detail type the call names in
+// its first argument.
+const EVENT_PUBLISH_CALLS = {
+  createNotificationPublisher: ['internal', NOTIFICATION_REQUEST_DETAIL_TYPE],
+  publishGatePendingNotice: ['internal', GATE_PENDING_DETAIL_TYPE],
+  notifyGatePending: ['outbound', 'gate.pending'],
+  publishNotificationEvent: ['outbound', null],
+};
+const eventPublishHelpers = Object.keys(EVENT_PUBLISH_CALLS).join('|');
+const eventPublishCall = new RegExp(`\\b(${eventPublishHelpers})\\(\\s*(?:'([^']*)')?`, 'g');
+const eventPublishHelperName = new RegExp(`\\b(?:${eventPublishHelpers})\\b`, 'g');
+const renamedEventPublishHelper = new RegExp(`\\b(?:${eventPublishHelpers})\\s+as\\b`);
+const importDeclaration = /^import\s[\w$*{}\s,]+\sfrom\s*'[^']+';/gm;
+
+const isProductionSource = (path) =>
+  /\.[cm]?js$/.test(path) &&
+  !/\.test\.[cm]?js$/.test(path) &&
+  !/(^|\/)(test|node_modules)\//.test(path);
+const sourceFilesOf = (directory) =>
+  readdirSync(join(root, directory), { recursive: true })
+    .filter(isProductionSource)
+    .map((path) => join(directory, path));
+
+// The events one file puts on the bus, as [source, detail type]. The test
+// reads the detail types from the calls, so a helper must be imported under
+// its own name and called, not handed to other code.
+const publishedEventsIn = (path) => {
+  const text = read(path);
+  assert.doesNotMatch(text, /PutEventsCommand/, `${path} must publish through a shared helper`);
+  for (const declaration of text.match(importDeclaration) ?? []) {
+    assert.doesNotMatch(
+      declaration,
+      renamedEventPublishHelper,
+      `${path} must import the publishing helpers under their own names`,
+    );
+  }
+  const code = text.replace(importDeclaration, '');
+  const calls = [...code.matchAll(eventPublishCall)];
+  assert.equal(
+    count(code, eventPublishHelperName),
+    calls.length,
+    `${path} must call the publishing helpers, not pass them to other code`,
+  );
+  return calls.map(([, call, literal]) => {
+    const [source, fixed] = EVENT_PUBLISH_CALLS[call];
+    const detailType = fixed ?? literal;
+    assert.ok(detailType, `${path}: ${call} must name its detail type as a string literal`);
+    return [source, detailType];
+  });
+};
+
+// The events the code of one Lambda workspace puts on the bus, by source.
+const publishedEventsOf = (workspace) => {
+  const events = { internal: new Set(), outbound: new Set() };
+  for (const path of sourceFilesOf(`lambda/${workspace}`)) {
+    for (const [source, detailType] of publishedEventsIn(path)) events[source].add(detailType);
+  }
+  return events;
+};
+
+const lambdaModuleText = () =>
+  readdirSync(join(root, 'terraform/modules/api/lambda'))
+    .filter((file) => file.endsWith('.tf'))
+    .map((file) => read(`terraform/modules/api/lambda/${file}`))
+    .join('\n');
+
+// The text between a line that starts with `header` and the first `end`.
+const sectionOf = (text, header, end) => {
+  const start = text.indexOf(header);
+  assert.notEqual(start, -1, `${header} is missing`);
+  return text.slice(start, text.indexOf(end, start));
+};
+
+// One map of detail types in the locals of main.tf, by function. A value is a
+// string or a local of the module.
+const eventTypeMap = (name) => {
+  const module = lambdaModuleText();
+  const localValue = (local) =>
+    module.match(new RegExp(`^  ${local}\\s*=\\s*"([^"]+)"$`, 'm'))?.[1];
+  const body = module.match(new RegExp(`^  ${name} = \\{\\n([\\s\\S]*?)\\n  \\}$`, 'm'))?.[1];
+  assert.ok(body, `local ${name} is missing`);
+  return Object.fromEntries(
+    [...body.matchAll(/^ {4}(\w+)\s*=\s*\[([^\]]*)\]$/gm)].map(([, key, list]) => [
+      key,
+      list.split(',').map((item) => {
+        const value = item.trim();
+        return value.startsWith('local.') ? localValue(value.slice(6)) : JSON.parse(value);
+      }),
+    ]),
+  );
+};
+
+// The entries `<function> = aws_iam_role.<role>.id` of a map, as [function, role].
+const roleEntries = (section) =>
+  [...section.matchAll(/^ +(\w+)\s*=\s*aws_iam_role\.(\w+)\.id$/gm)].map(([, key, role]) => [
+    key,
+    role,
+  ]);
+
+test('each function may put on the bus exactly the events its code publishes', () => {
+  // The shared helpers are the only code that sends to the bus, and only the
+  // outbound feed calls another one of them (notifyGatePending).
+  const sharedFiles = sourceFilesOf('lambda/shared');
+  assert.deepEqual(sharedFiles.filter((path) => /PutEventsCommand/.test(read(path))).toSorted(), [
+    'lambda/shared/gate-pending-notice.js',
+    'lambda/shared/notification-events.js',
+    'lambda/shared/notification-publisher.js',
+  ]);
+  assert.deepEqual(
+    sharedFiles.filter((path) => count(read(path), eventPublishHelperName) > 0).toSorted(),
+    [
+      'lambda/shared/gate-pending-notice.js',
+      'lambda/shared/notification-events.js',
+      'lambda/shared/notification-publisher.js',
+    ],
+    'only the shared files that define the publishing helpers name them',
+  );
+
+  const allowed = {
+    internal: eventTypeMap('internal_event_types'),
+    outbound: eventTypeMap('notification_event_types'),
+  };
+  const workspaces = readdirSync(join(root, 'lambda'), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !['shared', 'node_modules'].includes(entry.name))
+    .map((entry) => entry.name);
+  for (const source of ['internal', 'outbound']) {
+    const published = {};
+    for (const workspace of workspaces) {
+      const detailTypes = [...publishedEventsOf(workspace)[source]].toSorted();
+      if (detailTypes.length > 0) published[workspace.replaceAll('-', '_')] = detailTypes;
+    }
+    const granted = Object.fromEntries(
+      Object.entries(allowed[source]).map(([key, detailTypes]) => [key, detailTypes.toSorted()]),
+    );
+    assert.deepEqual(
+      published,
+      granted,
+      `the ${source} events each function publishes must be the ones its role may put on the bus`,
+    );
+  }
+});
+
+test('each function of the event maps gets its events on the role it runs with', () => {
+  const module = lambdaModuleText();
+  const lambdaRoleOf = (name) =>
+    sectionOf(module, `module "${name}_lambda" {`, '\n}\n').match(
+      /^ {2}lambda_role\s*=\s*aws_iam_role\.(\w+)\.arn$/m,
+    )?.[1];
+
+  // The notification requests and the gate notice: a statement of
+  // internal_event_publish_statements, in the inline policy of a role or in
+  // the policy of the gate notifications for each of its publishers.
+  const inline = [
+    ...module.matchAll(/^resource "aws_iam_role_policy" "\w+" \{\n([\s\S]*?)\n\}$/gm),
+  ].flatMap(([, body]) => {
+    const role = body.match(/^ {2}role\s*=\s*aws_iam_role\.(\w+)\.id$/m)?.[1];
+    return [...body.matchAll(/local\.internal_event_publish_statements\.(\w+)/g)].map(([, key]) => [
+      key,
+      role,
+    ]);
+  });
+  const gatePolicy = sectionOf(
+    module,
+    'resource "aws_iam_role_policy" "gate_notifications" {',
+    '\n}\n',
+  );
+  assert.match(gatePolicy, /for_each\s*=\s*local\.gate_notification_publishers\n/);
+  assert.match(gatePolicy, /role\s*=\s*each\.value\n/);
+  assert.match(gatePolicy, /Statement = \[local\.internal_event_publish_statements\[each\.key\]\]/);
+  const gate = roleEntries(sectionOf(module, '  gate_notification_publishers = {', '\n  }\n'));
+  assert.equal(
+    count(module, /local\.internal_event_publish_statements\b/g),
+    inline.length + 1,
+    'the internal statements are used only in the inline policies of the roles and in the gate notifications',
+  );
+  const internal = [...inline, ...gate];
+  assert.deepEqual(
+    internal.map(([key]) => key).toSorted(),
+    Object.keys(eventTypeMap('internal_event_types')).toSorted(),
+    'each function of internal_event_types gets its statement once',
+  );
+
+  // The outbound events: one policy for each publisher, while enabled.
+  const outboundPolicy = sectionOf(
+    module,
+    'resource "aws_iam_role_policy" "notification_events" {',
+    '\n}\n',
+  );
+  assert.match(outboundPolicy, /for_each\s*=\s*local\.notification_event_publishers\n/);
+  assert.match(outboundPolicy, /role\s*=\s*each\.value\n/);
+  assert.match(
+    outboundPolicy,
+    /"events:detail-type" = local\.notification_event_types\[each\.key\]/,
+  );
+  const outbound = roleEntries(
+    sectionOf(
+      module,
+      '  notification_event_publishers = var.notification_events_enabled ? {',
+      '} : {}',
+    ),
+  );
+  assert.deepEqual(
+    outbound.map(([key]) => key).toSorted(),
+    Object.keys(eventTypeMap('notification_event_types')).toSorted(),
+    'each function of notification_event_types is a publisher of the outbound events',
+  );
+
+  for (const [key, role] of [...internal, ...outbound]) {
+    assert.equal(
+      role,
+      lambdaRoleOf(key),
+      `${key}: the permission must be on the role of the function`,
+    );
+  }
 });
 
 test('Neptune and production S3 resources resist accidental deletion', () => {

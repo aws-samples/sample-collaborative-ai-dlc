@@ -23,6 +23,46 @@ locals {
     users = aws_iam_role.users.id
   } : {}
 
+  # The detail types each function puts on the event bus of the platform, by
+  # source: its role may put these and no others.
+  # scripts/test/terraform-hardening.test.mjs compares both maps with the
+  # code of each function.
+  #
+  # The events of the platform for itself, with the source of the
+  # notification requests (notification-ingest.tf, gate-notifications.tf).
+  internal_event_types = {
+    discussions     = [local.notification_request_detail_type]
+    users           = [local.notification_request_detail_type]
+    intents         = [local.notification_request_detail_type]
+    v2_orchestrator = [local.gate_pending_detail_type]
+  }
+  # The outbound notification events, with the source of the deployment
+  # (docs/using-the-platform/notification-events.md).
+  notification_event_types = {
+    projects        = ["space.created"]
+    discussions     = ["discussion.message", "discussion.resolved"]
+    users           = ["space.access.requested", "space.access.decided"]
+    v2_orchestrator = ["gate.pending"]
+  }
+
+  # A request names a source and a detail type for each of its events, and
+  # each one must be listed: ForAllValues alone would also allow a request
+  # without the key.
+  internal_event_publish_statements = {
+    for name, detail_types in local.internal_event_types : name => {
+      Effect   = "Allow"
+      Action   = ["events:PutEvents"]
+      Resource = aws_cloudwatch_event_bus.notifications.arn
+      Condition = {
+        "ForAllValues:StringEquals" = {
+          "events:source"      = [local.notification_request_source]
+          "events:detail-type" = detail_types
+        }
+        Null = { "events:source" = "false", "events:detail-type" = "false" }
+      }
+    }
+  }
+
   partition            = data.aws_partition.current.partition
   dns_suffix           = data.aws_partition.current.dns_suffix
   enable_public_egress = contains(["public-egress", "all"], var.lambda_vpc_scope)
@@ -189,11 +229,7 @@ resource "aws_iam_role_policy" "users" {
     Version = "2012-10-17"
     Statement = [
       local.neptune_statement,
-      {
-        Effect   = "Allow"
-        Action   = ["events:PutEvents"]
-        Resource = aws_cloudwatch_event_bus.notifications.arn
-      },
+      local.internal_event_publish_statements.users,
       {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:Query"]
@@ -2920,15 +2956,11 @@ resource "aws_iam_role_policy" "discussions" {
         Action   = ["dynamodb:Query"]
         Resource = ["${var.discussion_read_state_table_arn}", "${var.connections_table_arn}/index/*"]
       },
-      {
-        # Notifications of discussion messages are published to the event bus
-        # of the platform as notification requests. The function does not reach
-        # the notification store or the notification settings: the writer on
-        # the bus does (notification-ingest.tf).
-        Effect   = "Allow"
-        Action   = ["events:PutEvents"]
-        Resource = aws_cloudwatch_event_bus.notifications.arn
-      },
+      # Notifications of discussion messages are published to the event bus of
+      # the platform as notification requests. The function does not reach the
+      # notification store or the notification settings: the writer on the bus
+      # does (notification-ingest.tf).
+      local.internal_event_publish_statements.discussions,
       {
         # The recovery pass reads the markers that are due.
         Effect   = "Allow"
@@ -4325,7 +4357,8 @@ resource "aws_iam_role_policy" "gateway_grant_signers" {
 #
 # Outbound notification events (optional) go to the same bus, where
 # integrations put their own rules: the publishing Lambdas get permission to
-# put events on it when they are enabled.
+# put the events they publish on it when they are enabled
+# (notification_event_types).
 # -----------------------------------------------------------------------------
 resource "aws_cloudwatch_event_bus" "notifications" {
   name = local.event_bus_name
@@ -4348,6 +4381,13 @@ resource "aws_iam_role_policy" "notification_events" {
       Effect   = "Allow"
       Action   = ["events:PutEvents"]
       Resource = aws_cloudwatch_event_bus.notifications.arn
+      Condition = {
+        "ForAllValues:StringEquals" = {
+          "events:source"      = [var.notification_event_source]
+          "events:detail-type" = local.notification_event_types[each.key]
+        }
+        Null = { "events:source" = "false", "events:detail-type" = "false" }
+      }
     }]
   })
 }
