@@ -77,16 +77,16 @@ describe('Microsoft Teams account card', () => {
     await act(() => teamsAccountService.callback('code', 'state'));
 
     expect(await screen.findByText('Alice Example')).toBeVisible();
-    expect(screen.getByText('Connected')).toBeVisible();
+    expect(screen.getByText('Linked')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Connect Microsoft Teams' })).toBeNull();
   });
 
-  it('disconnects the account and offers to connect again', async () => {
+  it('unlinks the account and offers to connect again', async () => {
     linked();
     const user = userEvent.setup();
     render(<TeamsAccountCard />);
 
-    await user.click(await screen.findByRole('button', { name: 'Disconnect' }));
+    await user.click(await screen.findByRole('button', { name: 'Unlink' }));
 
     expect(api.delete).toHaveBeenCalledWith(PATH, {});
     expect(await screen.findByRole('button', { name: 'Connect Microsoft Teams' })).toBeVisible();
@@ -98,18 +98,18 @@ describe('Microsoft Teams account card', () => {
     render(<TeamsAccountCard />);
 
     expect(await screen.findByRole('button', { name: 'Connect Microsoft Teams' })).toBeVisible();
-    expect(screen.getByText('Not connected')).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
+    expect(screen.getByText('Not linked')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled();
   });
 
-  it('keeps the account visible and lets the person disconnect while the bot is disconnected', async () => {
+  it('keeps the account visible and lets the person unlink while the bot is disconnected', async () => {
     stored = { available: false, connected: false, account: { displayName: 'Alice Example' } };
     render(<TeamsAccountCard />);
 
     expect(await screen.findByText('Alice Example')).toBeVisible();
     expect(screen.getByText('Microsoft Teams is not connected on this platform.')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Connect Microsoft Teams' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Disconnect' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled();
   });
 
   it('shows the message of a failed connect without leaving the page', async () => {
@@ -125,17 +125,55 @@ describe('Microsoft Teams account card', () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
-  it('does not show a disconnected account as linked when the refresh fails', async () => {
+  it('does not show an unlinked account as linked when the refresh fails', async () => {
     linked();
     const user = userEvent.setup();
     render(<TeamsAccountCard />);
     expect(await screen.findByText('Alice Example')).toBeVisible();
     api.get.mockRejectedValue(new Error('Unavailable'));
 
-    await user.click(screen.getByRole('button', { name: 'Disconnect' }));
+    await user.click(screen.getByRole('button', { name: 'Unlink' }));
 
     expect(await screen.findByText(/Couldn't refresh your Microsoft Teams account/)).toBeVisible();
     expect(screen.queryByText('Alice Example')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Connect Microsoft Teams' })).toBeDisabled();
+  });
+
+  it('moves the focus to the connect button after an unlink', async () => {
+    linked();
+    const user = userEvent.setup();
+    render(<TeamsAccountCard />);
+
+    await user.click(await screen.findByRole('button', { name: 'Unlink' }));
+
+    const connect = await screen.findByRole('button', { name: 'Connect Microsoft Teams' });
+    await waitFor(() => expect(document.activeElement).toBe(connect));
+  });
+
+  it('moves the focus to the card title when the connect button cannot be used after an unlink', async () => {
+    linked();
+    const user = userEvent.setup();
+    render(<TeamsAccountCard />);
+    await screen.findByText('Alice Example');
+    api.get.mockRejectedValue(new Error('Unavailable'));
+
+    await user.click(screen.getByRole('button', { name: 'Unlink' }));
+
+    const title = screen.getByRole('heading', { name: 'Microsoft Teams' });
+    await waitFor(() => expect(title).toContainElement(document.activeElement as HTMLElement));
+  });
+
+  it('says when the account could not be loaded and loads it again on request', async () => {
+    api.get.mockRejectedValue(new Error('Unavailable'));
+    const user = userEvent.setup();
+    render(<TeamsAccountCard />);
+
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(
+      "Couldn't load your Microsoft Teams account.",
+    );
+    api.get.mockImplementation(async () => structuredClone(stored));
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(await screen.findByRole('button', { name: 'Connect Microsoft Teams' })).toBeVisible();
   });
 });
