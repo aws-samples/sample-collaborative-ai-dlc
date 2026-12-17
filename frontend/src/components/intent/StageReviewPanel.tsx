@@ -273,6 +273,7 @@ export function StageReviewPanel({
     userName,
     enabled: pending,
   });
+  const hasReviewFeedback = Boolean(feedback.trim()) || hasAttachments;
   // The gate offers `override-and-approve` only when it carries a blocking
   // finding a human may accept responsibility for, and withholds plain `approve`
   // when a block cannot be overridden at all — so the buttons are driven by the
@@ -804,10 +805,8 @@ export function StageReviewPanel({
             {pending && (
               <>
                 <Button
-                  variant="outline"
-                  disabled={
-                    readOnly || submitting || !synced || (!feedback.trim() && !hasAttachments)
-                  }
+                  variant={hasReviewFeedback ? 'default' : 'outline'}
+                  disabled={readOnly || submitting || !synced || !hasReviewFeedback}
                   onClick={() => submit('request-changes')}
                 >
                   Request changes
@@ -841,7 +840,7 @@ export function StageReviewPanel({
                 )}
                 {canApprove && (
                   <Button
-                    variant={nothingToReview ? 'outline' : 'default'}
+                    variant={nothingToReview || hasReviewFeedback ? 'outline' : 'default'}
                     disabled={readOnly || submitting}
                     loading={submitting}
                     onClick={() => submit('approve')}
