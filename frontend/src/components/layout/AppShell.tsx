@@ -542,10 +542,10 @@ function AppShellLayout() {
         ? foldedColumn
         : null;
   const gridColumns = [leftColumn, 'minmax(0, 1fr)', rightColumn].filter(Boolean).join(' ');
-  // The activity grip stands in the page gutter, attached to its divider.
-  // Where the shell scrolls the page, that gutter lies outside the scroller:
-  // the page's scrollbar then runs on the page side of the grip, not between
-  // the grip and the divider it belongs to.
+  // The activity grip and its centred divider stand in the 24 px page gutter.
+  // 20 px of it lie outside the scroller, which leaves the page's scrollbar
+  // to the left of the whole handle; the scroller keeps the other 4 px as
+  // padding, so the page's content does not touch that scrollbar.
   const activityGripDocked = Boolean(rightColumn) && activityToggleAvailable;
   // What the activity panel shows, docked or as a drawer. Where the reader may
   // toggle the panel, its grip is the one control that closes it, so the panel
@@ -663,7 +663,7 @@ function AppShellLayout() {
                         onGraphPage
                           ? 'overflow-hidden'
                           : activityGripDocked
-                            ? 'mr-6 py-6 pl-6'
+                            ? 'mr-5 py-6 pl-6 pr-1'
                             : 'px-6 py-6',
                       )}
                     >
@@ -704,7 +704,9 @@ function AppShellLayout() {
                     <aside
                       id={ACTIVITY_PANEL_ID}
                       aria-label={creatingIntent ? 'Discussion panel' : 'Activity panel'}
-                      className="relative flex min-w-0 overflow-hidden shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)]"
+                      // The handle owns the divider. Suppress the panel body's
+                      // border here; drawers keep their own edge styling.
+                      className="relative flex min-w-0 overflow-hidden shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)] [&>*]:border-l-0"
                     >
                       {activityPanelBody}
                     </aside>

@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { useId, useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -16,41 +16,32 @@ const DRAG_THRESHOLD = 4;
 const SWIPE_THRESHOLD = 24;
 const TAP_SLOP = 10;
 
-// A docked panel's divider is one line on the panel's edge, and the panel's
-// handle: thin and grey at rest, drawn out in the primary colour while the
-// pointer is on it or on the grip. A drag on it resizes the panel, a double
-// click brings the default width back.
-//
-// The grip is attached to the page side of the line, in the page gutter: the
-// sidebar's scrollbar runs down the panel side of the left divider. The gutter
-// is the 24 px between the divider and the page's content. On the activity
-// side the shell keeps the page's scrollbar on the far side of that gutter
-// (see `AppShell`), so from the page outwards it is content, scrollbar, grip,
-// divider, panel.
-//
-// What takes a click on the grip is the whole gutter, not the 14 px that show:
-// 24 px is the floor for a target, and all the room there is between the
-// divider and the page's content (or its scrollbar).
+// The divider runs through the centre of the 14 px grip, behind its chevron.
+// Both stay in the 24 px page gutter, clear of the sidebar's scrollbar and
+// the page's scrollbar (see AppShell). The grip takes clicks over 24 px; the
+// line takes drags within 3 px of its centre.
+// The sidebar's target is the whole gutter. The page's scrollbar runs in the
+// first 4 px of the activity gutter, so that target starts beyond it and
+// reaches 4 px over the edge of the panel instead.
+// The line is thin and grey at rest and uses the primary colour on hover or
+// focus. Dragging it resizes the panel; double-clicking resets the width.
 const DOCKED = {
   left: {
     grip: 'left-0',
     target: 'before:left-0 before:-right-[10px]',
-    line: 'right-0 after:left-0',
-    resizer: '-left-px',
+    line: 'left-[7px] -translate-x-1/2',
+    resizer: 'left-1',
   },
   right: {
     grip: 'right-0',
-    target: 'before:-left-[10px] before:right-0',
-    line: 'left-0 after:right-0',
-    resizer: 'left-0',
+    target: 'before:-left-[6px] before:-right-1',
+    line: 'right-[7px] translate-x-1/2',
+    resizer: 'right-1',
   },
 } as const;
-// What takes the pointer for the line: 6 px that start on the line and reach
-// away from the scrollbar beside it. That is into the page gutter on the
-// sidebar's divider, and over the first pixels of the activity panel on the
-// other (the page's scrollbar can run down the page side of that one).
 const RESIZER_CLASS =
   'pointer-events-auto absolute inset-y-0 w-1.5 cursor-col-resize touch-none focus-visible:outline-none';
+const KBD_CLASS = 'rounded border border-primary-foreground/30 px-1 font-mono text-2xs leading-4';
 
 // A closed drawer has no edge on screen: its grip stands in the page gutter,
 // 2 px from the screen edge, and its 44 px wide target grows towards the page.
@@ -66,7 +57,7 @@ const DRAWER_TARGET = {
  * The line a docked panel's handle is made of. It is the panel's divider, so
  * the panel draws no border of its own on that edge.
  */
-function EdgeLine({ side }: { side: 'left' | 'right' }) {
+function EdgeLine({ className }: { className: string }) {
   return (
     <span
       aria-hidden="true"
@@ -77,7 +68,7 @@ function EdgeLine({ side }: { side: 'left' | 'right' }) {
         // edge is what moves.
         'after:absolute after:inset-y-0 after:w-0.5 after:scale-y-0 after:bg-primary after:transition-transform after:duration-300 after:ease-out after:content-[""] motion-reduce:after:transition-none',
         'group-hover:after:scale-y-100 group-active:after:scale-y-100 group-has-[:focus-visible]:after:scale-y-100',
-        DOCKED[side].line,
+        className,
       )}
     />
   );
@@ -155,6 +146,10 @@ export function PanelEdgeHandle({
   const pointsLeft = side === 'left' ? open : !open;
   const Chevron = pointsLeft ? ChevronLeft : ChevronRight;
   const label = `${open ? 'Hide' : 'Show'} ${name}`;
+  // The grip is a button that folds the panel: nothing about it says that the
+  // arrow keys resize, so its tooltip and its description do.
+  const keyResizable = !drawer && open && onResizeKey !== undefined;
+  const resizeHintId = useId();
 
   const handlePointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;
@@ -198,6 +193,10 @@ export function PanelEdgeHandle({
       }}
       className={cn('group pointer-events-none absolute inset-y-0 z-30 w-0', className)}
     >
+      {/* Behind the grip so the centred line does not cover its chevron. */}
+      {!drawer && (
+        <EdgeLine className={cn(DOCKED[side].line, 'after:left-1/2 after:-translate-x-1/2')} />
+      )}
       {/* Under the grip, which keeps its whole target at its own height. With
       the keyboard the grip resizes, so this takes the pointer only. */}
       {!drawer && open && onResizeStart && (
@@ -209,6 +208,11 @@ export function PanelEdgeHandle({
           className={cn(RESIZER_CLASS, DOCKED[side].resizer)}
         />
       )}
+      {keyResizable && (
+        <span id={resizeHintId} hidden>
+          The left and right arrow keys resize the panel.
+        </span>
+      )}
       <Tooltip>
         <TooltipTrigger asChild>
           <button
@@ -217,7 +221,10 @@ export function PanelEdgeHandle({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onClick={handleClick}
-            onKeyDown={!drawer && open ? onResizeKey : undefined}
+            onKeyDown={keyResizable ? onResizeKey : undefined}
+            // Only where it applies: the attribute would otherwise replace the
+            // description the open tooltip gives the other grips.
+            {...(keyResizable && { 'aria-describedby': resizeHintId })}
             aria-label={label}
             aria-expanded={open}
             aria-controls={controls}
@@ -264,19 +271,22 @@ export function PanelEdgeHandle({
           </button>
         </TooltipTrigger>
         <TooltipContent side={side === 'left' ? 'right' : 'left'} sideOffset={10}>
-          <span className="flex items-center gap-2">
+          <span className="flex items-center justify-between gap-2">
             {label}
-            <kbd
-              aria-hidden="true"
-              className="rounded border border-primary-foreground/30 px-1 font-mono text-2xs leading-4"
-            >
+            <kbd aria-hidden="true" className={KBD_CLASS}>
               {shortcutHint}
             </kbd>
           </span>
+          {keyResizable && (
+            <span className="mt-1 flex items-center justify-between gap-2">
+              Resize
+              <kbd aria-hidden="true" className={KBD_CLASS}>
+                ← →
+              </kbd>
+            </span>
+          )}
         </TooltipContent>
       </Tooltip>
-      {/* After the grip: the line runs past it, over the grip's halo. */}
-      {!drawer && <EdgeLine side={side} />}
     </div>
   );
 }
@@ -333,9 +343,11 @@ export function PanelEdgeDivider({
         onPointerDown={(event) => event.button === 0 && onResizeStart(event)}
         onKeyDown={onResizeKey}
         onDoubleClick={onResizeReset}
-        className={cn(RESIZER_CLASS, DOCKED[side].resizer)}
+        // With no grip or gutter, keep the target on the panel boundary and
+        // extend it away from the scrollbar.
+        className={cn(RESIZER_CLASS, side === 'left' ? '-left-px' : 'left-0')}
       />
-      <EdgeLine side={side} />
+      <EdgeLine className={side === 'left' ? 'right-0 after:left-0' : 'left-0 after:right-0'} />
     </div>
   );
 }

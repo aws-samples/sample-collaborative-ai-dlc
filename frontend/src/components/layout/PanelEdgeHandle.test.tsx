@@ -65,11 +65,12 @@ describe('PanelEdgeHandle', () => {
     });
   });
 
-  // jsdom lays nothing out, so these pin the classes. The grip is attached to
-  // the page side of its divider. It shows 14 px so that it stays quiet; a
-  // click needs the 24 px of the gutter it stands in, from the divider to the
-  // page's content (or to the page's scrollbar).
-  it('is attached to the page side of the divider and takes a click over the 24 px of its gutter', () => {
+  // jsdom lays nothing out, so these pin the classes. The 14 px grip takes
+  // clicks over 24 px, clear of both scrollbars: the whole gutter beside the
+  // sidebar; beside the activity panel the page's scrollbar runs in the first
+  // 4 px of the gutter, so the target starts beyond it and reaches 4 px over
+  // the panel's edge.
+  it('keeps the click target of the grip 24 px wide and clear of both scrollbars', () => {
     const { unmount } = renderHandle();
     expect(screen.getByRole('button', { name: 'Hide sidebar' })).toHaveClass(
       'left-0',
@@ -83,23 +84,22 @@ describe('PanelEdgeHandle', () => {
     expect(screen.getByRole('button', { name: 'Hide activity' })).toHaveClass(
       'right-0',
       'w-3.5',
-      'before:-left-[10px]',
-      'before:right-0',
+      'before:-left-[6px]',
+      'before:-right-1',
     );
   });
 
-  // One line per edge: the panel's divider. It shows at rest, thin and grey,
-  // on the last pixel of the panel; the primary colour is drawn out over that
-  // same line while the pointer or the focus is on the handle.
+  // One line per edge, centred through the grip at rest and on hover.
   it('draws the divider as one line: grey at rest, the primary colour over it on hover', () => {
     const left = renderHandle();
     const leftLine = edgeLine(left.container);
     expect(left.container.querySelectorAll('[data-slot="edge-line"]')).toHaveLength(1);
-    expect(leftLine).toHaveClass('w-px', 'bg-border', 'right-0');
+    expect(leftLine).toHaveClass('w-px', 'bg-border', 'left-[7px]', '-translate-x-1/2');
     expect(leftLine).toHaveClass(
       'after:bg-primary',
       'after:scale-y-0',
-      'after:left-0',
+      'after:left-1/2',
+      'after:-translate-x-1/2',
       'group-hover:after:scale-y-100',
       'group-has-[:focus-visible]:after:scale-y-100',
     );
@@ -108,7 +108,14 @@ describe('PanelEdgeHandle', () => {
     left.unmount();
 
     const right = renderHandle({ side: 'right', name: 'activity', offset: '380px' });
-    expect(edgeLine(right.container)).toHaveClass('w-px', 'bg-border', 'left-0', 'after:right-0');
+    expect(edgeLine(right.container)).toHaveClass(
+      'w-px',
+      'bg-border',
+      'right-[7px]',
+      'translate-x-1/2',
+      'after:left-1/2',
+      'after:-translate-x-1/2',
+    );
     right.unmount();
 
     // A folded panel keeps the line: it is the divider of its strip.
@@ -166,7 +173,7 @@ describe('PanelEdgeHandle', () => {
     const user = userEvent.setup();
     const { onToggle, onResizeStart, onResizeReset, container } = renderHandle();
     const line = edgeResizer(container) as HTMLElement;
-    expect(line).toHaveClass('cursor-col-resize', 'w-1.5', '-left-px');
+    expect(line).toHaveClass('cursor-col-resize', 'w-1.5', 'left-1');
     // The grip resizes for the keyboard: the line is the pointer's.
     expect(line).toHaveAttribute('aria-hidden', 'true');
     expect(line).not.toHaveAttribute('tabindex');
@@ -181,11 +188,9 @@ describe('PanelEdgeHandle', () => {
     expect(onToggle).not.toHaveBeenCalled();
   });
 
-  // On the activity side the page's scrollbar can run down the page side of
-  // the line: what takes the pointer reaches the other way.
-  it('keeps what takes the pointer for the line on the side without a scrollbar', () => {
+  it('centres the activity line drag target in the grip, inside the gutter', () => {
     const { container } = renderHandle({ side: 'right', name: 'activity', offset: '380px' });
-    expect(edgeResizer(container)).toHaveClass('left-0', 'w-1.5');
+    expect(edgeResizer(container)).toHaveClass('right-1', 'w-1.5');
   });
 
   // The divider takes the pointer only, so the grip resizes for the keyboard.
@@ -202,6 +207,48 @@ describe('PanelEdgeHandle', () => {
 
     await user.keyboard('{Enter}');
     expect(onToggle).toHaveBeenCalledTimes(1);
+  });
+
+  // The grip is announced as a button that folds the panel. That the arrow
+  // keys resize is said in its description and in its tooltip, and only where
+  // they do.
+  it('says that the arrow keys resize, on the grip of an open docked panel only', async () => {
+    const user = userEvent.setup();
+    const hint = 'The left and right arrow keys resize the panel.';
+    const open = renderHandle();
+    const grip = screen.getByRole('button', { name: 'Hide sidebar' });
+    expect(grip).toHaveAccessibleDescription(hint);
+
+    // Focus opens the tooltip. It shows the keys, and the description stays
+    // the hint: the tooltip's own text would only repeat the name.
+    await user.tab();
+    expect(grip).toHaveFocus();
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('Hide sidebar');
+    expect(tooltip).toHaveTextContent('Resize');
+    expect(tooltip).toHaveTextContent('← →');
+    expect(grip).toHaveAccessibleDescription(hint);
+    open.unmount();
+
+    const folded = renderHandle({ open: false });
+    expect(screen.getByRole('button', { name: 'Show sidebar' })).not.toHaveAccessibleDescription(
+      hint,
+    );
+    await user.tab();
+    expect(await screen.findByRole('tooltip')).not.toHaveTextContent('Resize');
+    folded.unmount();
+
+    const drawer = renderHandle({ drawer: true, offset: '100%' });
+    expect(screen.getByRole('button', { name: 'Hide sidebar' })).not.toHaveAccessibleDescription(
+      hint,
+    );
+    drawer.unmount();
+
+    // A panel that takes no keys promises none.
+    renderHandle({ onResizeKey: undefined });
+    expect(screen.getByRole('button', { name: 'Hide sidebar' })).not.toHaveAccessibleDescription(
+      hint,
+    );
   });
 
   it('starts no resize from a folded panel or from a secondary button', () => {

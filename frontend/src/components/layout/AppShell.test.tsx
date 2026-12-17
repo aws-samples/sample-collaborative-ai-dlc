@@ -1062,8 +1062,9 @@ describe('AppShell panel edge handles', () => {
 
   // The activity grip stands in the page gutter, on its divider. jsdom lays
   // nothing out, so this pins what keeps the page's scrollbar on the page side
-  // of that gutter: the gutter is a margin outside the scroller, where the
-  // scroller's own padding would put the scrollbar between grip and divider.
+  // of the grip: 20 px of the gutter are a margin outside the scroller, where
+  // the scroller's own padding would put the scrollbar between grip and
+  // divider. The 4 px of padding left keep the content off that scrollbar.
   it('keeps the scrollbar of the page on the page side of the activity grip', async () => {
     const restore = showPageScrollbar(6);
     try {
@@ -1071,7 +1072,7 @@ describe('AppShell panel edge handles', () => {
       renderAtRoute('/space/p1/intent/i1');
       await screen.findByTestId('intent-activity-panel');
 
-      expect(pageScroller()).toHaveClass('mr-6', 'pl-6');
+      expect(pageScroller()).toHaveClass('mr-5', 'pr-1', 'pl-6');
       expect(pageScroller()).not.toHaveClass('px-6');
       // The grip stays on the divider: it does not step aside for the scrollbar.
       const activityAnchor = screen.getByRole('button', { name: 'Hide activity' }).parentElement;
@@ -1079,7 +1080,7 @@ describe('AppShell panel edge handles', () => {
 
       // Folded, the grip is still there, and so is its gutter.
       await user.click(screen.getByRole('button', { name: 'Hide activity' }));
-      expect(pageScroller()).toHaveClass('mr-6', 'pl-6');
+      expect(pageScroller()).toHaveClass('mr-5', 'pr-1', 'pl-6');
     } finally {
       restore();
     }
@@ -1088,7 +1089,7 @@ describe('AppShell panel edge handles', () => {
   it('leaves the page its own padding where no activity grip stands beside it', async () => {
     const dashboard = renderAtRoute('/dashboard');
     expect(pageScroller()).toHaveClass('px-6');
-    expect(pageScroller()).not.toHaveClass('mr-6');
+    expect(pageScroller()).not.toHaveClass('mr-5');
     dashboard.unmount();
 
     // A panel without a grip: the scrollbar runs down its divider.
@@ -1096,7 +1097,7 @@ describe('AppShell panel edge handles', () => {
     renderAtRoute('/space/p1');
     await screen.findByTestId('activity-panel');
     expect(pageScroller()).toHaveClass('px-6');
-    expect(pageScroller()).not.toHaveClass('mr-6');
+    expect(pageScroller()).not.toHaveClass('mr-5');
   });
 
   it('folds each panel into a strip on its screen edge and opens it again from the same grip', async () => {
