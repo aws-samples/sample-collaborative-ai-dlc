@@ -1,4 +1,4 @@
-import { useUiLanguage } from '@/lib/uiLanguage';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router';
@@ -54,7 +54,7 @@ import {
 } from '@/components/space/intentGrouping';
 
 export default function Project() {
-  const { t } = useUiLanguage();
+  const { t } = useTranslation();
   const { projectId } = useParams<{ projectId: string }>();
   const [expandedHistory, setExpandedHistory] = useState<string | null>(null);
   const navigate = useNavigate();
@@ -91,7 +91,7 @@ export default function Project() {
         <div className="flex flex-wrap justify-center gap-2">
           <Button onClick={() => void refreshProject()} className="gap-2">
             <RotateCw className="h-4 w-4" />
-            {t('Retry')}
+            {t('common.retry')}
           </Button>
           <Button asChild variant="outline">
             <Link to="/dashboard">Back to spaces</Link>
@@ -264,7 +264,7 @@ function IntentsView({
   projectId: string;
   onNavigate: (path: string) => void;
 }) {
-  const { t } = useUiLanguage();
+  const { t } = useTranslation();
   const { intents, loading, error, updatedAt, refresh } = useSpaceIntents(projectId);
   const [searchParams, setSearchParams] = useSearchParams();
   const filter = parseSpaceFilter(searchParams.get(SPACE_FILTER_PARAM));
@@ -402,7 +402,7 @@ function IntentsView({
   const newIntentButton = (
     <Button disabled={readOnly} onClick={() => onNavigate(newIntentPath)} className="gap-1.5">
       <Plus aria-hidden="true" />
-      {t('New intent')}
+      {t('intent.newAction')}
     </Button>
   );
   // The workflow's name, never "Default": the default workflow has one too.
@@ -426,7 +426,7 @@ function IntentsView({
               />
             )}
             <span className="truncate" data-testid="space-workflow">
-              {t('Workflow')} <span aria-hidden="true">·</span> {workflowLabel}
+              {t('space.workflow')} <span aria-hidden="true">·</span> {workflowLabel}
               {project.workflowVersion != null && ` v${project.workflowVersion}`}
             </span>
           </span>
@@ -440,7 +440,7 @@ function IntentsView({
           <Button asChild variant="outline" className="gap-1.5">
             <Link to={settingsPath}>
               <Settings aria-hidden="true" />
-              {isOwner ? t('Settings') : t('View settings')}
+              {isOwner ? t('navigation.settings') : t('space.viewSettings')}
             </Link>
           </Button>
         }
@@ -448,13 +448,13 @@ function IntentsView({
 
       <section aria-labelledby="space-intents-heading" className="space-y-3">
         <h2 id="space-intents-heading" className="sr-only">
-          {t('Intents')}
+          {t('intent.plural')}
         </h2>
         {errorMessage && allIntents && (
           <Alert
             tone="danger"
             live
-            title={t("Couldn't refresh intents")}
+            title={t('space.refreshIntentsError')}
             action={
               <Button
                 size="sm"
@@ -463,7 +463,7 @@ function IntentsView({
                 loading={retrying}
               >
                 <RotateCw aria-hidden="true" />
-                {t('Retry')}
+                {t('common.retry')}
               </Button>
             }
           >
@@ -478,11 +478,11 @@ function IntentsView({
           <Alert
             tone="danger"
             live
-            title={t("Couldn't load waiting intents")}
+            title={t('space.loadWaitingIntentsError')}
             action={
               <Button size="sm" variant="outline" onClick={() => void refetchWaiting()}>
                 <RotateCw aria-hidden="true" />
-                {t('Retry')}
+                {t('common.retry')}
               </Button>
             }
           >
@@ -490,7 +490,7 @@ function IntentsView({
           </Alert>
         ) : null}
         {allIntents === undefined && loading ? (
-          <LoadingState label={t('Loading intents')} lines={4} />
+          <LoadingState label={t('space.loadingIntents')} lines={4} />
         ) : allIntents === undefined ? (
           <ErrorState
             live

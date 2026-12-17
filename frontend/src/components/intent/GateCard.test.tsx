@@ -1,4 +1,5 @@
-import { translator, UiLanguageContext, type UiLanguage } from '@/lib/uiLanguage';
+import { I18nextProvider } from 'react-i18next';
+import { createUiI18n, type UiLanguage } from '@/lib/i18n';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
@@ -104,11 +105,9 @@ const renderGate = (
   } as IntentGate;
   render(
     <MemoryRouter>
-      <UiLanguageContext.Provider
-        value={{ language, setLanguage: () => {}, t: translator(language) }}
-      >
+      <I18nextProvider i18n={createUiI18n(language)}>
         <GateCard gate={gate} projectId="p1" intentId="i1" userName="Ada" onAnswer={onAnswer} />
-      </UiLanguageContext.Provider>
+      </I18nextProvider>
     </MemoryRouter>,
   );
   return onAnswer;

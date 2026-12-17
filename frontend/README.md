@@ -40,6 +40,17 @@ npm run format:check # oxfmt (check only)
 npm run preview      # preview production build locally
 ```
 
+## Display translations
+
+Use \`useTranslation\` from \`react-i18next\` and semantic keys (for example, \`intent.start\`) for UI text.
+Keep English in \`src/locales/en.json\` and Japanese in \`src/locales/ja.json\`. If a message includes a
+value such as \`{{stage}}\`, pass it as an option to \`t\` and keep the placeholder name in every locale.
+
+To add another display language, add its catalog under \`src/locales/\` and register the catalog and the
+language's native display name in \`src/lib/i18n.ts\`. Untranslated messages fall back to English; update
+the locale tests with the new language's expected coverage. This setting does not change the existing
+agent output language or any stored content.
+
 ## More Information
 
 See the [root README](../README.md) for full deployment instructions, prerequisites, and architecture.

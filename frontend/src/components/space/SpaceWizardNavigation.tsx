@@ -1,4 +1,4 @@
-import { useUiLanguage } from '@/lib/uiLanguage';
+import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 
@@ -105,16 +105,16 @@ export function SpaceWizardNavigation({
   onBack,
   onNext,
 }: Props) {
-  const { t } = useUiLanguage();
+  const { t } = useTranslation();
   return (
     <div className="flex items-center justify-between gap-2">
       <Button type="button" variant="outline" onClick={onCancel} disabled={submitting}>
-        {t('Cancel')}
+        {t('common.cancel')}
       </Button>
       <div className="flex gap-2">
         {step > 1 && (
           <Button type="button" variant="outline" onClick={onBack} disabled={submitting}>
-            {t('Back')}
+            {t('common.back')}
           </Button>
         )}
         {step < stepCount ? (
@@ -123,10 +123,10 @@ export function SpaceWizardNavigation({
               <span
                 className="inline-flex"
                 tabIndex={nextHint ? 0 : undefined}
-                aria-label={nextHint ? t('Next') : undefined}
+                aria-label={nextHint ? t('common.next') : undefined}
               >
                 <Button type="button" onClick={onNext} disabled={!canProceed}>
-                  {t('Next')}
+                  {t('common.next')}
                 </Button>
               </span>
             </TooltipTrigger>
@@ -144,7 +144,7 @@ export function SpaceWizardNavigation({
             loading={submitting}
             disabled={!canCreate}
           >
-            {t('Create space')}
+            {t('space.create')}
           </Button>
         )}
       </div>

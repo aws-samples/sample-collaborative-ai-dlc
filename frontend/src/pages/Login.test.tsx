@@ -1,4 +1,5 @@
-import { UiLanguageProvider } from '@/components/layout/UiLanguageProvider';
+import { I18nextProvider } from 'react-i18next';
+import { createUiI18n, readUiLanguage, syncUiLanguage } from '@/lib/i18n';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
@@ -294,14 +295,18 @@ describe('Login password reset', () => {
 it('changes the sign-in UI language and keeps the choice across a remount', async () => {
   window.localStorage.removeItem('aidlc.uiLanguage');
   const originalLang = document.documentElement.lang;
-  const login = () =>
-    render(
-      <UiLanguageProvider>
+  const subscriptions: Array<() => void> = [];
+  const login = () => {
+    const instance = createUiI18n(readUiLanguage());
+    subscriptions.push(syncUiLanguage(instance));
+    return render(
+      <I18nextProvider i18n={instance}>
         <MemoryRouter>
           <Login />
         </MemoryRouter>
-      </UiLanguageProvider>,
+      </I18nextProvider>,
     );
+  };
   try {
     const first = login();
     expect(screen.getByRole('heading', { name: 'Sign in to AI-DLC' })).toBeVisible();
@@ -318,6 +323,7 @@ it('changes the sign-in UI language and keeps the choice across a remount', asyn
     expect(screen.getByRole('heading', { name: 'Sign in to AI-DLC' })).toBeVisible();
     expect(document.documentElement).toHaveAttribute('lang', 'en');
   } finally {
+    for (const unsubscribe of subscriptions) unsubscribe();
     window.localStorage.removeItem('aidlc.uiLanguage');
     document.documentElement.lang = originalLang;
   }

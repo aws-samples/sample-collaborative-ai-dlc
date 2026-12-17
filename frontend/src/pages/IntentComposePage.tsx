@@ -1,4 +1,4 @@
-import { useUiLanguage } from '@/lib/uiLanguage';
+import { useTranslation } from 'react-i18next';
 import { useIntentScope } from '@/hooks/useIntentScope';
 import { IntentDraftSource } from '@/components/intent/IntentDraftSource';
 import { IntentWizardNavigation } from '@/components/intent/IntentWizardNavigation';
@@ -64,7 +64,7 @@ const ATTACHMENT_INGEST_TIMEOUT_MS = 30_000;
 // title and prompt, the attachments, the CLI, the model, the output language
 // and Start; nothing of the stage plan is loaded or shown.
 function IntentComposePageContent() {
-  const { t } = useUiLanguage();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const { projectId, intentId } = useParams<{
@@ -603,7 +603,7 @@ function IntentComposePageContent() {
     <div className="min-h-full">
       <div className="mx-auto w-full max-w-3xl space-y-6">
         <PageHeader
-          title={t('New Intent')}
+          title={t('intent.newHeading')}
           meta={
             remoteCount > 0 && (
               <span
@@ -651,7 +651,7 @@ function IntentComposePageContent() {
               size="icon"
               className="h-6 w-6 text-destructive hover:text-destructive"
               onClick={() => setError(null)}
-              aria-label={t('Dismiss error')}
+              aria-label={t('common.dismissError')}
             >
               <X className="h-3.5 w-3.5" />
             </Button>
@@ -712,19 +712,19 @@ function IntentComposePageContent() {
             )}
             <div>
               <div className="flex items-center gap-1">
-                <Label htmlFor="draft-title">{t('Title')}</Label>
-                <span className="text-destructive" title={t('Required')} aria-hidden="true">
+                <Label htmlFor="draft-title">{t('common.title')}</Label>
+                <span className="text-destructive" title={t('common.required')} aria-hidden="true">
                   *
                 </span>
               </div>
               <CollaborativeTextarea
                 id="draft-title"
-                aria-label={t('Title')}
+                aria-label={t('common.title')}
                 required
                 yText={draft.hydrated ? draft.titleText : undefined}
                 awareness={draft.awareness}
                 value={displayedTitle}
-                placeholder={t('e.g. Add user authentication')}
+                placeholder={t('intent.titlePlaceholder')}
                 className="mt-1.5 rounded-md border border-input bg-card px-3 py-1 text-sm shadow-sm"
                 singleLine
                 disabled={draftDisabled}
@@ -734,8 +734,12 @@ function IntentComposePageContent() {
             <div>
               <div className="flex items-center gap-2">
                 <div className="flex items-center gap-1">
-                  <Label htmlFor="draft-prompt">{t('Description')}</Label>
-                  <span className="text-destructive" title={t('Required')} aria-hidden="true">
+                  <Label htmlFor="draft-prompt">{t('common.description')}</Label>
+                  <span
+                    className="text-destructive"
+                    title={t('common.required')}
+                    aria-hidden="true"
+                  >
                     *
                   </span>
                 </div>
@@ -746,19 +750,19 @@ function IntentComposePageContent() {
                     className="flex items-center gap-1.5 text-xs text-muted-foreground"
                   >
                     <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                    {t('Importing issue…')}
+                    {t('intent.importingIssue')}
                   </span>
                 )}
               </div>
               <CollaborativeTextarea
                 id="draft-prompt"
-                aria-label={t('Description')}
+                aria-label={t('common.description')}
                 required
                 yText={draft.hydrated ? draft.promptText : undefined}
                 awareness={draft.awareness}
                 value={displayedPrompt}
                 rows={10}
-                placeholder={t('Describe what to build — e.g. Implement authentication with SSO…')}
+                placeholder={t('intent.promptPlaceholder')}
                 className="mt-1.5 min-h-24 resize-y rounded-md border bg-card px-3 py-2 text-sm"
                 disabled={draftDisabled}
               />
@@ -858,7 +862,11 @@ function IntentComposePageContent() {
                     <p>
                       <span className="font-medium">
                         AI-DLC version{' '}
-                        <span className="text-destructive" title={t('Required')} aria-hidden="true">
+                        <span
+                          className="text-destructive"
+                          title={t('common.required')}
+                          aria-hidden="true"
+                        >
                           *
                         </span>
                         :{' '}
@@ -871,7 +879,7 @@ function IntentComposePageContent() {
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
-                      aria-label={t('Edit AI-DLC version')}
+                      aria-label={t('intent.editVersion')}
                       title="Edit AI-DLC version"
                       disabled={configurationDisabled}
                       onClick={() => setEditingVersion(true)}

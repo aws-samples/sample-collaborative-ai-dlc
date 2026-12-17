@@ -1,4 +1,4 @@
-import { useUiLanguage } from '@/lib/uiLanguage';
+import { useTranslation } from 'react-i18next';
 import { UiLanguagePicker } from '@/components/layout/UiLanguagePicker';
 import React, { useState, useEffect } from 'react';
 import { Navigate, useLocation } from 'react-router';
@@ -16,7 +16,7 @@ import { BrandMark } from '@/components/layout/BrandMark';
 import { getBranding } from '@/lib/branding';
 
 export default function Login() {
-  const { t } = useUiLanguage();
+  const { t } = useTranslation();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -53,7 +53,7 @@ export default function Login() {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = `${t('Sign in')} · ${getBranding().name}`;
+    document.title = `${t('login.signIn')} · ${getBranding().name}`;
     return () => {
       document.title = previous;
     };
@@ -145,11 +145,9 @@ export default function Login() {
         <Card className="w-full max-w-sm">
           <CardHeader className="text-center">
             <h1 className="font-semibold leading-none tracking-tight">
-              {t('Reset your password')}
+              {t('login.resetPassword')}
             </h1>
-            <CardDescription>
-              {t('We will email a verification code to your account')}
-            </CardDescription>
+            <CardDescription>{t('login.verificationCodeHint')}</CardDescription>
           </CardHeader>
           <CardContent>
             <PasswordResetForm
@@ -187,22 +185,20 @@ export default function Login() {
               </div>
             </div>
             <h1 className="font-semibold leading-none tracking-tight">
-              {t('Set your display name')}
+              {t('login.setDisplayName')}
             </h1>
-            <CardDescription>
-              {t('This name will be visible to other collaborators')}
-            </CardDescription>
+            <CardDescription>{t('login.displayNameHint')}</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleDisplayName} className="space-y-4">
               {errorBanner}
               <div>
-                <Label htmlFor="displayName">{t('Display Name')}</Label>
+                <Label htmlFor="displayName">{t('login.displayName')}</Label>
                 <Input
                   id="displayName"
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder={t('Your name')}
+                  placeholder={t('login.displayNamePlaceholder')}
                   disabled={isSubmitting}
                   autoFocus
                   className="mt-1"
@@ -211,10 +207,10 @@ export default function Login() {
               <Button type="submit" className="w-full" disabled={isSubmitting}>
                 {isSubmitting ? (
                   <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('Saving...')}
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('common.saving')}
                   </>
                 ) : (
-                  t('Continue')
+                  t('common.continue')
                 )}
               </Button>
             </form>
@@ -234,18 +230,16 @@ export default function Login() {
                 <FolderGit2 className="h-5 w-5 text-primary-foreground" />
               </div>
             </div>
-            <h1 className="font-semibold leading-none tracking-tight">{t('Set a new password')}</h1>
-            <CardDescription>
-              {t(
-                'Your account was created with a temporary password. Choose your own to continue.',
-              )}
-            </CardDescription>
+            <h1 className="font-semibold leading-none tracking-tight">
+              {t('login.setNewPassword')}
+            </h1>
+            <CardDescription>{t('login.temporaryPasswordHint')}</CardDescription>
           </CardHeader>
           <CardContent>
             <form onSubmit={handleNewPassword} className="space-y-4">
               {errorBanner}
               <div>
-                <Label htmlFor="newPw">{t('New password')}</Label>
+                <Label htmlFor="newPw">{t('login.newPassword')}</Label>
                 <Input
                   id="newPw"
                   type="password"
@@ -262,7 +256,7 @@ export default function Login() {
                 </p>
               </div>
               <div>
-                <Label htmlFor="confirmPw">{t('Confirm new password')}</Label>
+                <Label htmlFor="confirmPw">{t('login.confirmNewPassword')}</Label>
                 <Input
                   id="confirmPw"
                   type="password"
@@ -276,10 +270,10 @@ export default function Login() {
               <Button type="submit" className="w-full" disabled={isSubmitting}>
                 {isSubmitting ? (
                   <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('Saving...')}
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('common.saving')}
                   </>
                 ) : (
-                  t('Set password')
+                  t('login.setPassword')
                 )}
               </Button>
             </form>
@@ -303,8 +297,8 @@ export default function Login() {
               }
             />
           </div>
-          <h1 className="font-semibold leading-none tracking-tight">{t('Sign in to AI-DLC')}</h1>
-          <CardDescription>{t('Collaborative AI-Driven Development')}</CardDescription>
+          <h1 className="font-semibold leading-none tracking-tight">{t('login.heading')}</h1>
+          <CardDescription>{t('login.tagline')}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           <div className="flex justify-end">
@@ -324,7 +318,7 @@ export default function Login() {
               <div className="flex items-center gap-2">
                 <Building2 className="h-4 w-4 text-muted-foreground" />
                 <h2 id="enterprise-sso-heading" className="text-sm font-medium">
-                  {t('Enterprise SSO')}
+                  {t('login.enterpriseSso')}
                 </h2>
               </div>
               <div className="space-y-2">
@@ -353,7 +347,7 @@ export default function Login() {
           {ssoEnabled && localEnabled && (
             <div className="flex items-center gap-3" aria-hidden="true">
               <div className="h-px flex-1 bg-border" />
-              <span className="text-xs text-muted-foreground">{t('or')}</span>
+              <span className="text-xs text-muted-foreground">{t('common.or')}</span>
               <div className="h-px flex-1 bg-border" />
             </div>
           )}
@@ -363,29 +357,29 @@ export default function Login() {
                 id="cognito-account-heading"
                 className={ssoEnabled ? 'text-sm font-medium' : 'sr-only'}
               >
-                {t('Cognito account')}
+                {t('login.cognitoAccount')}
               </h2>
               <form onSubmit={handleSubmit} className="space-y-4">
                 <div>
-                  <Label htmlFor="username">{t('Username')}</Label>
+                  <Label htmlFor="username">{t('login.username')}</Label>
                   <Input
                     id="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder={t('Username or email')}
+                    placeholder={t('login.usernamePlaceholder')}
                     disabled={isSubmitting}
                     autoFocus={!ssoEnabled}
                     className="mt-1"
                   />
                 </div>
                 <div>
-                  <Label htmlFor="password">{t('Password')}</Label>
+                  <Label htmlFor="password">{t('login.password')}</Label>
                   <Input
                     id="password"
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t('Password')}
+                    placeholder={t('login.password')}
                     disabled={isSubmitting}
                     className="mt-1"
                   />
@@ -393,10 +387,10 @@ export default function Login() {
                 <Button type="submit" className="w-full" disabled={isSubmitting}>
                   {isSubmitting ? (
                     <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('Signing in...')}
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('login.signingIn')}
                     </>
                   ) : (
-                    t('Sign in')
+                    t('login.signIn')
                   )}
                 </Button>
                 <Button
@@ -410,7 +404,7 @@ export default function Login() {
                     setReset({});
                   }}
                 >
-                  {t('Forgot password?')}
+                  {t('login.forgotPassword')}
                 </Button>
               </form>
             </section>

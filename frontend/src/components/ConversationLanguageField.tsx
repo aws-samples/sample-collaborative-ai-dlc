@@ -1,4 +1,4 @@
-import { useUiLanguage } from '@/lib/uiLanguage';
+import { useTranslation } from 'react-i18next';
 // Output-language picker (#784), used by the intent draft and the space's agent
 // settings. Members choose a language by name from a list; "Other" opens a
 // field for any other BCP 47 tag, with a live display-name preview. Only a
@@ -49,8 +49,8 @@ export function ConversationLanguageField({
   note,
   onInvalidChange,
 }: Props) {
-  const { t } = useUiLanguage();
-  const label = suppliedLabel ?? t('Output language');
+  const { t } = useTranslation();
+  const label = suppliedLabel ?? t('agentLanguage.label');
   const languages = useMemo(() => commonConversationLanguages(), []);
   const listed = value !== null && languages.some((language) => language.tag === value);
   // "Other" stays open after the member picks it, even before a tag is typed.
@@ -142,13 +142,13 @@ export function ConversationLanguageField({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={DEFAULT_OPTION}>{t('Default (not set)')}</SelectItem>
+          <SelectItem value={DEFAULT_OPTION}>{t('agentLanguage.defaultOption')}</SelectItem>
           {languages.map((language) => (
             <SelectItem key={language.tag} value={language.tag}>
               {language.label}
             </SelectItem>
           ))}
-          <SelectItem value={OTHER_OPTION}>{t('Other (BCP 47 tag)…')}</SelectItem>
+          <SelectItem value={OTHER_OPTION}>{t('agentLanguage.otherOption')}</SelectItem>
         </SelectContent>
       </Select>
       {showOther && (
@@ -193,7 +193,7 @@ export function ConversationLanguageField({
         <p className="text-xs text-muted-foreground">
           {preview
             ? `Agents write artifacts, questions and summaries in ${preview}; code and commit messages stay in English.${note ? ` ${note}` : ''}`
-            : t('Not set — agents keep the default behaviour.')}
+            : t('agentLanguage.defaultHint')}
         </p>
       )}
     </div>

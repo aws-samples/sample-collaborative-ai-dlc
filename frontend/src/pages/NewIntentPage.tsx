@@ -1,4 +1,4 @@
-import { useUiLanguage } from '@/lib/uiLanguage';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { Loader2, Ticket } from 'lucide-react';
@@ -34,7 +34,7 @@ type SelectedSource = NonNullable<CreateIntentInput['source']> & {
 };
 
 export default function NewIntentPage() {
-  const { t } = useUiLanguage();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -248,7 +248,7 @@ export default function NewIntentPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
-      <PageHeader title={t('New Intent')} />
+      <PageHeader title={t('intent.newHeading')} />
       <IntentWizardProgress step={1} />
       {testReleaseMode && (
         <p role="status" className="rounded-md border bg-muted p-3 text-sm">
@@ -294,11 +294,9 @@ export default function NewIntentPage() {
         <Disclosure
           variant="card"
           icon={<Ticket aria-hidden="true" />}
-          title={t('Start from an issue')}
+          title={t('intent.startFromIssue')}
           summary={source ? formatTrackerSourceLabel(source) : undefined}
-          description={t(
-            'The issue title and description seed this intent. You can edit both afterwards.',
-          )}
+          description={t('intent.issueSeedHint')}
           headingLevel={2}
           open={showIssues}
           onOpenChange={setShowIssues}
@@ -315,8 +313,8 @@ export default function NewIntentPage() {
       <div className="space-y-5">
         <div className="space-y-1.5">
           <div className="flex items-center gap-1">
-            <Label htmlFor="intent-title">{t('Title')}</Label>
-            <span className="text-destructive" title={t('Required')} aria-hidden="true">
+            <Label htmlFor="intent-title">{t('common.title')}</Label>
+            <span className="text-destructive" title={t('common.required')} aria-hidden="true">
               *
             </span>
           </div>
@@ -326,15 +324,15 @@ export default function NewIntentPage() {
             className="bg-card"
             value={title}
             disabled={busy || readOnly}
-            placeholder={t('e.g. Add user authentication')}
+            placeholder={t('intent.titlePlaceholder')}
             onChange={(e) => setTitle(e.target.value)}
           />
         </div>
         <div className="space-y-1.5">
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1">
-              <Label htmlFor="intent-prompt">{t('Description')}</Label>
-              <span className="text-destructive" title={t('Required')} aria-hidden="true">
+              <Label htmlFor="intent-prompt">{t('common.description')}</Label>
+              <span className="text-destructive" title={t('common.required')} aria-hidden="true">
                 *
               </span>
             </div>
@@ -344,7 +342,7 @@ export default function NewIntentPage() {
                 className="flex items-center gap-1.5 text-xs text-muted-foreground"
               >
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                {t('Importing issue…')}
+                {t('intent.importingIssue')}
               </span>
             )}
           </div>
@@ -355,7 +353,7 @@ export default function NewIntentPage() {
             className="min-h-24 resize-y bg-card"
             value={prompt}
             disabled={busy || readOnly}
-            placeholder={t('Describe what to build — e.g. Implement authentication with SSO…')}
+            placeholder={t('intent.promptPlaceholder')}
             onChange={(e) => setPrompt(e.target.value)}
           />
         </div>
@@ -384,14 +382,14 @@ export default function NewIntentPage() {
       </div>
       <div className="flex justify-between">
         <Button variant="outline" disabled={busy} onClick={() => navigate(`/space/${projectId}`)}>
-          {t('Cancel')}
+          {t('common.cancel')}
         </Button>
         <Button
           disabled={busy || readOnly || !title.trim() || !prompt.trim()}
           onClick={() => create(2)}
         >
           {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-          {t('Next')}
+          {t('common.next')}
         </Button>
       </div>
     </div>

@@ -1,4 +1,4 @@
-import { useUiLanguage } from '@/lib/uiLanguage';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useState } from 'react';
 import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -187,7 +187,7 @@ const errorMessage = (value: string) => {
 };
 
 export default function IntentView() {
-  const { t } = useUiLanguage();
+  const { t } = useTranslation();
   const {
     projectId,
     intentId,
@@ -506,7 +506,7 @@ export default function IntentView() {
                     ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
               >
-                {t('Waiting for review')}
+                {t('intent.waitingForReview')}
               </Button>
             )}
             <DiscussButton entityType="intent" entityTitle={intent.title || 'Intent'} />
@@ -593,7 +593,7 @@ export default function IntentView() {
             variant="ghost"
             size="icon"
             className="h-7 w-7 shrink-0 text-destructive hover:text-destructive"
-            aria-label={t('Dismiss error')}
+            aria-label={t('common.dismissError')}
             onClick={() => setDismissedError(error)}
           >
             <X className="h-4 w-4" />
@@ -696,7 +696,7 @@ export default function IntentView() {
       {resumeRequired && (
         <Alert
           tone="warning"
-          title={t('Your answer was saved but the run did not continue')}
+          title={t('intent.resumeRequired')}
           action={
             <Button
               type="button"
@@ -707,7 +707,7 @@ export default function IntentView() {
               onClick={() => void handleResume()}
             >
               <Play aria-hidden="true" />
-              {t('Resume run')}
+              {t('intent.resumeRun')}
             </Button>
           }
         >
@@ -724,7 +724,7 @@ export default function IntentView() {
           title={resumeNotice.title}
           action={
             <Button type="button" size="sm" variant="ghost" onClick={() => setResumeNotice(null)}>
-              {t('Dismiss')}
+              {t('common.dismiss')}
             </Button>
           }
         >

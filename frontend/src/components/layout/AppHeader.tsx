@@ -1,4 +1,5 @@
-import { useUiLanguage } from '@/lib/uiLanguage';
+import type { TFunction } from 'i18next';
+import { useTranslation } from 'react-i18next';
 import { UiLanguagePicker } from '@/components/layout/UiLanguagePicker';
 import { Link, useNavigate, useParams, useLocation } from 'react-router';
 import { Search, ChevronLeft, ChevronRight, Settings, UserRoundCog, LogOut } from 'lucide-react';
@@ -40,7 +41,7 @@ interface AppHeaderProps {
 }
 
 export function AppHeader({ onOpenCommand }: AppHeaderProps) {
-  const { t } = useUiLanguage();
+  const { t } = useTranslation();
   const { user, logout, isPlatformAdmin } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
@@ -117,11 +118,14 @@ export function AppHeader({ onOpenCommand }: AppHeaderProps) {
       <Separator orientation="vertical" className="h-5" />
 
       {/* Breadcrumbs */}
-      <nav aria-label={t('Breadcrumb')} className="flex items-center text-sm min-w-0 flex-1">
+      <nav
+        aria-label={t('navigation.breadcrumb')}
+        className="flex items-center text-sm min-w-0 flex-1"
+      >
         {parentCrumb ? (
           <Link
             to={parentCrumb.href!}
-            aria-label={t('Back to {page}', { page: parentCrumb.label })}
+            aria-label={t('navigation.backToPage', { page: parentCrumb.label })}
             className="flex min-h-6 items-center gap-0.5 min-w-0 rounded-md text-muted-foreground hover:text-foreground transition-colors sm:hidden"
           >
             <ChevronLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -178,7 +182,7 @@ export function AppHeader({ onOpenCommand }: AppHeaderProps) {
             >
               <Search className="h-3 w-3" aria-hidden="true" />
               {/* Visible at >= sm; below sm the icon-only button keeps the same name. */}
-              <span className="sr-only sm:not-sr-only">{t('Search')}</span>
+              <span className="sr-only sm:not-sr-only">{t('navigation.search')}</span>
               <kbd
                 aria-hidden="true"
                 className="ml-auto pointer-events-none hidden sm:inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-mono text-2xs font-medium text-muted-foreground"
@@ -187,7 +191,7 @@ export function AppHeader({ onOpenCommand }: AppHeaderProps) {
               </kbd>
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{t('Command palette')}</TooltipContent>
+          <TooltipContent>{t('navigation.commandPalette')}</TooltipContent>
         </Tooltip>
       </div>
 
@@ -202,7 +206,11 @@ export function AppHeader({ onOpenCommand }: AppHeaderProps) {
       {/* User menu */}
       <DropdownMenu onOpenChange={(open) => open && preloadSettingsChunks()}>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" className="h-7 w-7 rounded-full p-0" aria-label={t('User menu')}>
+          <Button
+            variant="ghost"
+            className="h-7 w-7 rounded-full p-0"
+            aria-label={t('navigation.userMenu')}
+          >
             <Avatar className="h-7 w-7">
               <AvatarFallback className="text-2xs font-medium bg-primary text-primary-foreground">
                 {initials}
@@ -221,20 +229,20 @@ export function AppHeader({ onOpenCommand }: AppHeaderProps) {
             onSelect={() => openPage(ACCOUNT_SETTINGS)}
           >
             <UserRoundCog className="mr-2 h-4 w-4" />
-            {t('Account settings')}
+            {t('navigation.accountSettings')}
           </DropdownMenuItem>
           {isPlatformAdmin && (
             <>
               <DropdownMenuItem data-prefetch-href={ADMIN} onSelect={() => openPage(ADMIN)}>
                 <Settings className="mr-2 h-4 w-4" />
-                {t('Admin panel')}
+                {t('navigation.adminPanel')}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
             </>
           )}
           <DropdownMenuItem onClick={logout} className="text-destructive">
             <LogOut className="mr-2 h-4 w-4" />
-            {t('Log out')}
+            {t('navigation.logOut')}
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -255,58 +263,58 @@ function buildBreadcrumbs(
   project: Project | null,
   sprint: Sprint | null,
   intentTitle: string | null,
-  t: ReturnType<typeof useUiLanguage>['t'],
+  t: TFunction,
 ): Breadcrumb[] {
   // Admin panel - just "Platform Admin"
   if (pathname === '/admin') {
-    return [{ label: t('Platform Admin') }];
+    return [{ label: t('navigation.platformAdmin') }];
   }
 
   if (pathname === '/account/settings') {
-    return [{ label: t('Account Settings') }];
+    return [{ label: t('navigation.accountSettingsTitle') }];
   }
 
   if (pathname === '/spaces/new') {
-    return [{ label: t('Spaces'), href: '/dashboard' }, { label: t('New space') }];
+    return [{ label: t('space.plural'), href: '/dashboard' }, { label: t('space.newAction') }];
   }
   if (pathname === '/dashboard' || pathname === '/spaces') {
-    return [{ label: t('Spaces') }];
+    return [{ label: t('space.plural') }];
   }
   if (pathname === '/browse-spaces') {
-    return [{ label: t('Browse spaces') }];
+    return [{ label: t('navigation.browseSpaces') }];
   }
 
   if (pathname === '/my-work') {
-    return [{ label: t('My work') }];
+    return [{ label: t('navigation.myWork') }];
   }
 
   if (pathname === '/notifications') {
-    return [{ label: t('Notifications') }];
+    return [{ label: t('navigation.notifications') }];
   }
 
   // Observability is a top-level page, not a child of Spaces
   if (pathname === '/observability') {
-    return [{ label: t('Observability') }];
+    return [{ label: t('navigation.observability') }];
   }
 
   // Block Library
   if (pathname.startsWith('/blocks')) {
-    return [{ label: t('Block Library') }];
+    return [{ label: t('navigation.blockLibrary') }];
   }
 
   // Workflows
   if (pathname.startsWith('/workflows')) {
-    const base = { label: t('Workflows'), href: '/workflows' };
+    const base = { label: t('navigation.workflows'), href: '/workflows' };
     return pathname === '/workflows'
-      ? [{ label: t('Workflows') }]
-      : [base, { label: t('Composer') }];
+      ? [{ label: t('navigation.workflows') }]
+      : [base, { label: t('navigation.composer') }];
   }
 
   if (!/^\/(space|project)\//.test(pathname)) {
-    return [{ label: t('Page not found') }];
+    return [{ label: t('navigation.pageNotFound') }];
   }
 
-  const crumbs: Breadcrumb[] = [{ label: t('Spaces'), href: '/dashboard' }];
+  const crumbs: Breadcrumb[] = [{ label: t('space.plural'), href: '/dashboard' }];
 
   // Add project name if available
   if (params.projectId && project) {
@@ -314,35 +322,35 @@ function buildBreadcrumbs(
   }
 
   if (params.projectId && /\/intent\/new(?:\/|$)/.test(pathname)) {
-    crumbs.push({ label: t('New intent') });
+    crumbs.push({ label: t('intent.newAction') });
     return crumbs;
   }
 
   // Intent routes: Spaces > Space > Intent > section
   if (params.intentId && params.projectId) {
-    const intentLabel = intentTitle || t('Intent');
+    const intentLabel = intentTitle || t('intent.singular');
     const intentHref = `/space/${params.projectId}/intent/${params.intentId}`;
 
     if (intentTitle === INTENT_NOT_FOUND_CRUMB) {
-      crumbs.push({ label: t('Intent not found') });
+      crumbs.push({ label: t('intent.notFound') });
     } else if (pathname.endsWith('/observability')) {
       crumbs.push({ label: intentLabel, href: intentHref });
-      crumbs.push({ label: t('Execution') });
+      crumbs.push({ label: t('navigation.execution') });
     } else if (pathname.endsWith('/audit')) {
       crumbs.push({ label: intentLabel, href: intentHref });
-      crumbs.push({ label: t('Audit') });
+      crumbs.push({ label: t('navigation.audit') });
     } else if (pathname.endsWith('/graph')) {
       crumbs.push({ label: intentLabel, href: intentHref });
-      crumbs.push({ label: t('Graph') });
+      crumbs.push({ label: t('navigation.graph') });
     } else if (pathname.endsWith('/compose')) {
       crumbs.push({ label: intentLabel, href: intentHref });
-      crumbs.push({ label: t('Compose') });
+      crumbs.push({ label: t('navigation.compose') });
     } else if (pathname.includes('/review/')) {
       crumbs.push({ label: intentLabel, href: intentHref });
-      crumbs.push({ label: t('Review') });
+      crumbs.push({ label: t('navigation.review') });
     } else {
       crumbs.push({ label: intentLabel, href: intentHref });
-      crumbs.push({ label: t('Workspace') });
+      crumbs.push({ label: t('navigation.workspace') });
     }
     return crumbs;
   }
@@ -356,20 +364,20 @@ function buildBreadcrumbs(
 
     // Add phase as final crumb
     if (pathname.includes('/construction')) {
-      crumbs.push({ label: t('Construction') });
+      crumbs.push({ label: t('navigation.construction') });
     } else if (pathname.includes('/review')) {
-      crumbs.push({ label: t('Review') });
+      crumbs.push({ label: t('navigation.review') });
     } else if (pathname.includes('/graph')) {
-      crumbs.push({ label: t('Graph') });
+      crumbs.push({ label: t('navigation.graph') });
     } else if (pathname.includes('/agent')) {
-      crumbs.push({ label: t('Agent History') });
+      crumbs.push({ label: t('navigation.agentHistory') });
     } else {
-      crumbs.push({ label: t('Inception') });
+      crumbs.push({ label: t('navigation.inception') });
     }
   }
 
   if (pathname.includes('/settings')) {
-    crumbs.push({ label: t('Settings') });
+    crumbs.push({ label: t('navigation.settings') });
   }
 
   return crumbs;

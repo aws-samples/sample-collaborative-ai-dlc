@@ -1,5 +1,4 @@
 import { Suspense } from 'react';
-import { UiLanguageProvider } from '@/components/layout/UiLanguageProvider';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   createBrowserRouter,
@@ -153,13 +152,11 @@ const router = createBrowserRouter([
 
 function App() {
   return (
-    <UiLanguageProvider>
-      <ThemeProvider>
-        <AuthProvider>
-          <RouterProvider router={router} />
-        </AuthProvider>
-      </ThemeProvider>
-    </UiLanguageProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <RouterProvider router={router} />
+      </AuthProvider>
+    </ThemeProvider>
   );
 }
 
