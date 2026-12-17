@@ -14,7 +14,7 @@ notification_event_bus_name = ""                     # the platform's event bus;
 notification_event_source   = "collaborative-ai-dlc" # the events' source, for rule patterns
 ```
 
-The events go to the event bus of the platform, which every deployment has. Enabling them lets the publishing Lambdas (projects, users, discussions and the v2 orchestrator) put events on it. It creates no rules or targets for them. Add your own, in this deployment or another, matching on the source and detail types below. The bus name and ARN are in the `notification_event_bus_name` and `notification_event_bus_arn` outputs.
+The events go to the event bus of the platform, which every deployment has. Enabling them lets the publishing Lambdas (projects, users, discussions and the v2 orchestrator) put on it the event types they publish, with the configured source, and no others. It creates no rules or targets for them. Add your own, in this deployment or another, matching on the source and detail types below. The bus name and ARN are in the `notification_event_bus_name` and `notification_event_bus_arn` outputs.
 
 The platform uses the same bus for itself: its services publish the notifications of the [bell](notifications.md) there as events with the source `collaborative-ai-dlc.internal`, whether or not this feed is enabled. They are not part of this feed and can change with any release. A rule that matches on `notification_event_source` does not receive them, and `notification_event_source` cannot be set to that value.
 
@@ -23,6 +23,7 @@ The platform uses the same bus for itself: its services publish the notification
 Publishing is best-effort:
 
 - It never fails or blocks the action that triggered it. Each publish, including any reads to enrich `gate.pending`, gives up after two seconds, and a missing bus, missing permission or EventBridge error only logs a warning. A slow enrichment read is dropped after one second and its fields are sent as `null`.
+- An apply that changes `notification_event_source` or adds an event type updates the permission and the functions together, so for a few seconds the bus can refuse an event; it is only logged as a warning.
 - There's no retry, so a consumer that must not miss an event should reconcile against the platform's API.
 - An event is normally published once, but delivery is at least once: a retried step or request can publish it again. Deduplicate on `eventId`.
 
