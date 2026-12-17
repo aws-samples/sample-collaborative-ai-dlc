@@ -719,7 +719,7 @@ member from a space deletes the records that member has of the space.
 
 | Operation                                                                                            | Requests                                                                                     | For        |
 | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | ---------- |
-| `createNotification(request)`                                                                        | one conditional write; a replay adds one read                                                | writer     |
+| `createNotification(request, { occurredAt })`                                                        | one conditional write; a replay adds one read                                                | writer     |
 | `putLatestNotification(request)`                                                                     | one conditional write; a refused one adds one read                                           | writer     |
 | `replaceNotificationDisplay(replacement)`                                                            | one conditional write                                                                        | writer     |
 | `getNotification({ recipientKey, notificationId })`                                                  | one read                                                                                     | all        |
@@ -764,6 +764,13 @@ record that a newer occurrence replaced never has.
 A mention, for example, is created with `projectId`, `intentId` and
 `target = { discussionId, messageId }`.
 
+`createNotification` takes the time of the event as an option, `occurredAt` in
+epoch milliseconds: the record takes it as its `createdAt` and starts its
+retention period there. Without it, the record takes the time of the call. An
+event whose retention period is already over is not written, and the call
+resolves to `{ created: false, expired: true, notification }` with the stored
+record, or `null` when there is none.
+
 ### Latest occurrence of a source event
 
 `createNotification` stores an event once and never changes it. Some events
@@ -785,12 +792,12 @@ the only way a read notification becomes unread; no operation changes the read
 state of a record on its own.
 
 The write is one conditional `PutItem`. It is refused, and changes nothing,
-when the stored record shows the same occurrence (a replay) or a newer one.
-Occurrences are ordered by `occurredAt` and, at the same time, by
+when the stored record shows the same occurrence (a replay, whatever its
+`occurredAt`) or a newer one. Occurrences are ordered by `occurredAt` and, at the same time, by
 `occurrenceId`, so the stored record does not depend on the order in which the
 writes arrive. An expired record that time to live has not deleted yet is
 replaced; an occurrence whose own retention period is already over is not
-written.
+written, and the call resolves with `expired: true` as well.
 
 The call resolves to `{ stored: true, notification }` when the record was
 written and to `{ stored: false, notification }` when it was not, where
@@ -1592,14 +1599,15 @@ writer does not match it.
 
 **Request.** A producer says what happened and who is to be notified:
 
-| Field                                        | Meaning                                                                                                      |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `eventType`                                  | A registered type (see [Notification types and channels](#notification-types-and-channels)).                 |
-| `sourceEventId`                              | The event the notification is about.                                                                         |
-| `recipients`                                 | The user IDs of the people to notify. Who that is, is the decision of the producer.                          |
-| `projectId`, `intentId`, `target`, `display` | Optional, as the store defines them.                                                                         |
-| `occurredAt`, `occurrenceId`                 | For a type that is stored as `latest`, and only for it: the time and the ID of this occurrence of the event. |
-| `action`                                     | Optional. `replace-display` asks for a [display replacement](#display-replacement) and for no record.        |
+| Field                           | Meaning                                                                                                      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `eventType`                     | A registered type (see [Notification types and channels](#notification-types-and-channels)).                 |
+| `sourceEventId`                 | The event the notification is about.                                                                         |
+| `recipients`                    | The user IDs of the people to notify. Who that is, is the decision of the producer.                          |
+| `projectId`                     | The space of the notification. Required, except in a display replacement.                                    |
+| `intentId`, `target`, `display` | Optional, as the store defines them.                                                                         |
+| `occurredAt`, `occurrenceId`    | For a type that is stored as `latest`, and only for it: the time and the ID of this occurrence of the event. |
+| `action`                        | Optional. `replace-display` asks for a [display replacement](#display-replacement) and for no record.        |
 
 A display replacement holds `eventType`, `sourceEventId`, `recipients` and the
 new `display`. For a type that is stored as `latest` it holds `occurrenceId` as
@@ -1626,7 +1634,8 @@ limit: it logs a warning and leaves the request open.
 
 **Writer.** For each message, the writer:
 
-1. checks the version of the message and that the type is registered;
+1. checks the version of the message, that the type is registered and that
+   the message names its space;
 2. leaves out the recipients who are no longer members of the space of the
    message (`membersAmong` of the membership store, one batch read per 100
    people): a request names the members at the time it was published, and it
@@ -1635,7 +1644,16 @@ limit: it logs a warning and leaves the request open.
    the [notification settings](#notification-settings));
 4. writes one record for each remaining recipient, with `createNotification`
    or, for a type that is stored as `latest`, with `putLatestNotification`. The
-   record is kept for the retention period of the platform.
+   record is dated by its event, but never after the write: so a message that
+   is handled late from the dead-letter queue does not show as new, and "Mark
+   all as read", which reads the unread records up to the time of the click,
+   reaches every record. A record that is stored once, and a shared record,
+   takes the time the bus took the message. The bus gives that time to the
+   second, which is enough for an event that is written once. A record of a
+   type stored as `latest` takes the time of the occurrence, in milliseconds:
+   two replies of the same second would tie on the time of the bus. The
+   record is kept for the retention period of the platform from that date; a
+   record whose period is already over is not written.
 
 Shared requests create one record under `space#<projectId>` only when a space
 destination is enabled. They use the space type registry and never enter personal
@@ -1691,8 +1709,10 @@ one time besides the concurrency of the account.
 
 **Operations.** A message that was not handled logs `NotificationIngestFailed`
 with the ID of the event, an error code, and the operation and the count of the
-records that failed. No log line holds the text of a notification, an excerpt
-or a name. The alarm
+records that failed. A message that is handled after the retention period of
+its records, from the dead-letter queue for example, writes none of them and
+logs `NotificationRecordsExpired` with the ID of the event and their count. No
+log line holds the text of a notification, an excerpt or a name. The alarm
 `<project>-notification-ingest-dead-letters-<environment>` reports a message in
 the dead-letter queue: its recipients have no notification. A message of that
 queue holds the event of the request: as its body when the bus could not hand
@@ -1913,8 +1933,11 @@ records it on the notification (`recordNotificationDelivery` with the status
 `sent` and the occurrence it sent), and a record that comes back is sent only
 on the channels without that entry; Slack claims its channel before it posts
 (see Slack channel). Each entry is one write, and the store has one more
-`MODIFY` on its stream, which the function leaves out. A write the store
-refuses because the record changed (a newer occurrence replaced it, or it
+`MODIFY` on its stream. The event source mapping has a filter that drops it,
+and a read or a replaced display, before it reaches the function
+(`terraform/modules/api/lambda/notification-delivery-stream-filters.json`):
+only a created record and a newer occurrence invoke the function. A write
+the store refuses because the record changed (a newer occurrence replaced it, or it
 expired) is left alone. When the write fails, the notification still counts as
 delivered and
 `NotificationDeliveryNotRecorded` is logged with the channel: failing the record

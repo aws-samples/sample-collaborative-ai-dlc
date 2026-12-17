@@ -139,10 +139,13 @@ export function NotificationSettingsCard() {
                       <label htmlFor={switchId} className="text-sm font-medium">
                         {type.label}
                       </label>
-                      <p className="text-xs text-muted-foreground">{type.description}</p>
+                      <p id={`${switchId}-description`} className="text-xs text-muted-foreground">
+                        {type.description}
+                      </p>
                     </div>
                     <Switch
                       id={switchId}
+                      aria-describedby={`${switchId}-description`}
                       checked={choice.enabled}
                       onCheckedChange={(enabled) => choose(type, { enabled })}
                     />

@@ -116,6 +116,17 @@ describe('NotificationSettingsCard', () => {
     expect(api.get).toHaveBeenCalledWith(PATH, { signal: expect.any(AbortSignal) });
   });
 
+  it('gives each switch the description of its kind', async () => {
+    render(<NotificationSettingsCard />);
+
+    expect(await kind('Mentions')).toHaveAccessibleDescription(
+      'Somebody mentions you in a discussion of an intent.',
+    );
+    expect(await kind('Replies')).toHaveAccessibleDescription(
+      'Somebody replies in a discussion thread of a space you belong to.',
+    );
+  });
+
   it('saves every kind without channels while none is available, and shows the saved choice after a reload', async () => {
     const user = userEvent.setup();
     const first = render(<NotificationSettingsCard />);
