@@ -20414,6 +20414,7 @@ describe('native engine', () => {
           agentSandbox: null,
         });
         expect(meta).not.toHaveProperty('nativeMethodology');
+        expect(meta).not.toHaveProperty('firstStartedBy');
         expect(JSON.parse((await request(sub, projectId, id, 'GET')).body).intent).toMatchObject({
           status: 'DRAFT',
           agentCli: null,
@@ -20429,6 +20430,7 @@ describe('native engine', () => {
           nativeMethodology: { id: 'aidlc', settings: null },
         });
         expect(orchestratorInvokes()).toHaveLength(2);
+        expect(metaOf(id).firstStartedBy).toBe(sub);
       });
 
       it('leaves the start of a platform draft as it was', async () => {
