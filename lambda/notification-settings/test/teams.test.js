@@ -535,6 +535,17 @@ describe('Microsoft Entra ID adapter', () => {
     });
   });
 
+  it('never sends a check for a tenant that is not a GUID', async () => {
+    const fetchImpl = vi.fn();
+
+    const failure = await createTeamsClient({ fetchImpl })
+      .check({ ...credentials, tenantId: 'evil.example.com/x' })
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({ status: 400, code: 'TEAMS_SETTINGS_INVALID' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it.each([
     [90002, 'Check the tenant ID.'],
     [700016, 'Check the app (client) ID: no such app in this tenant.'],
