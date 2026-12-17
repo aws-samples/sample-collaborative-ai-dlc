@@ -2424,6 +2424,24 @@ Terraform notices the origin is gone, drops it from state, and creates a fresh o
 
 Verify User Pool ID and App Client ID match Terraform outputs, and that the user exists in the correct group.
 
+**The status bar stays on "Live updates paused" and reloading does not help**
+
+Intents keep running, but their progress no longer appears on its own, and a reload does not bring live updates back. Check the throttling limits of the WebSocket stage, with the AWS profile and Region of the deployment:
+
+```bash
+aws apigatewayv2 get-stage --api-id "$(terraform -chdir=terraform output -raw websocket_api_id)" \
+  --stage-name ws --query DefaultRouteSettings
+```
+
+If `ThrottlingBurstLimit` and `ThrottlingRateLimit` are both `0`, API Gateway answers every connection with 429 (Too Many Requests). Releases without `lifecycle { ignore_changes = [default_route_settings] }` on the stage in `terraform/modules/realtime/websocket.tf` wrote these zeros on the first apply after a change to the stage's default route settings outside Terraform, for example turning on detailed metrics in the console ([hashicorp/terraform-provider-aws#30373](https://github.com/hashicorp/terraform-provider-aws/issues/30373)). Releases with it leave these settings alone, but they do not repair a stage that already has zeros. Update to a release with it first: a release without it writes 0 again on its next apply after the command below. Then set the limits once:
+
+```bash
+aws apigatewayv2 update-stage --api-id "$(terraform -chdir=terraform output -raw websocket_api_id)" \
+  --stage-name ws --default-route-settings ThrottlingBurstLimit=1250,ThrottlingRateLimit=2500
+```
+
+The browser retries at least once every 30 seconds, so live updates come back without a reload. 1250 and 2500 are the lowest default account limits of any Region; if your account has higher limits, you can use those. Later applies keep the values you set.
+
 **Provider integration not working (GitHub, GitLab, or Jira)**
 
 In the deployed app, open **Admin → Trackers**. Each provider should show **Configured**; if it shows **Not configured**, finish the OAuth-app setup and paste the credentials. Also confirm the OAuth app's **Authorization callback URL** matches the value shown in that provider's setup guide — provider apps reject mismatched callbacks at sign-in time.
