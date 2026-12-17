@@ -42,8 +42,8 @@ describe('Microsoft Teams account callback', () => {
     ).toBeVisible();
   });
 
-  it('shows a cancelled sign-in without exchanging a code or showing the text of Microsoft', async () => {
-    mount('?error=access_denied&error_description=AADSTS65004%3A+untrusted-text&state=s');
+  it('shows a failed sign-in without exchanging a code or showing the text of Microsoft', async () => {
+    mount('?error=server_error&error_description=AADSTS50000%3A+untrusted-text&state=s');
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'The Microsoft sign-in was not completed.',
@@ -56,6 +56,19 @@ describe('Microsoft Teams account callback', () => {
     );
   });
 
+  it.each(['consent_required', 'interaction_required', 'access_denied'])(
+    'asks the person to turn to an administrator when Microsoft answers %s',
+    async (error) => {
+      mount(`?error=${error}&error_description=AADSTS65001%3A+untrusted-text&state=s`);
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Your organization has to approve this app before you can connect Microsoft Teams. Ask a platform administrator.',
+      );
+      expect(screen.queryByText(/untrusted-text|AADSTS/)).not.toBeInTheDocument();
+      expect(callback).not.toHaveBeenCalled();
+    },
+  );
+
   it('refuses an incomplete link without calling the server', async () => {
     mount('?code=one-use-code');
 
@@ -65,12 +78,16 @@ describe('Microsoft Teams account callback', () => {
 
   it('shows the message of a failed exchange with a way back', async () => {
     callback.mockRejectedValueOnce(
-      new Error('Microsoft Teams settings changed. Reload and try again.'),
+      new Error(
+        'Microsoft Teams changed on this platform. Connect Microsoft Teams again from Account settings.',
+      ),
     );
 
     mount('?code=one-use-code&state=test-state');
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Microsoft Teams settings changed.');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Microsoft Teams changed on this platform.',
+    );
     expect(
       screen.getByRole('heading', { name: 'Microsoft Teams connection incomplete' }),
     ).toBeVisible();
