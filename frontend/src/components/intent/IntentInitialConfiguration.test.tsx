@@ -166,7 +166,9 @@ describe('AI-DLC wizard configuration', () => {
       expect(screen.getByRole('checkbox', { name: 'Autonomous construction' })).toBeChecked();
       await userEvent.click(screen.getByLabelText('AI-DLC version'));
       await userEvent.click(screen.getByRole('option', { name: version }));
-      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('checkbox', { name: 'Autonomous construction' }),
+      ).not.toBeInTheDocument();
       await userEvent.click(save);
       expect(mocks.configure.mock.calls[0][3]).toMatchObject({
         methodologyReleaseId: version === 'candidate' ? 'candidate' : undefined,
@@ -188,7 +190,9 @@ describe('AI-DLC wizard configuration', () => {
     await waitFor(() => expect(save).toBeEnabled());
     await userEvent.click(screen.getByLabelText('AI-DLC version'));
     await userEvent.click(screen.getByRole('option', { name: 'candidate' }));
-    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('checkbox', { name: 'Autonomous construction' }),
+    ).not.toBeInTheDocument();
     await userEvent.click(save);
     expect(mocks.configure.mock.calls[0][3]).toMatchObject({
       methodologyReleaseId: 'candidate',
@@ -277,7 +281,9 @@ describe('AI-DLC wizard configuration', () => {
     mocks.role = 'contributor';
     renderConfiguration();
     await ready();
-    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('checkbox', { name: 'Autonomous construction' }),
+    ).not.toBeInTheDocument();
   });
   it('does not offer native execution when the flag is disabled', async () => {
     renderConfiguration();
@@ -404,5 +410,58 @@ describe('AI-DLC wizard configuration', () => {
     await userEvent.click(screen.getByRole('option', { name: 'Native AI-DLC' }));
     expect(screen.getByRole('button', { name: 'Use this configuration' })).toBeDisabled();
     expect(mocks.configure).not.toHaveBeenCalled();
+  });
+
+  describe('repository selection', () => {
+    const threeRepos = {
+      id: 'p1',
+      repos: [
+        { url: 'owner/api', role: 'primary' },
+        { url: 'owner/web', role: 'secondary' },
+        { url: 'owner/docs', role: 'secondary' },
+      ],
+    } as Project;
+    it('marks every repository, locks the primary one and sends no selection by default', async () => {
+      renderConfiguration({ project: threeRepos });
+      await userEvent.click(await ready());
+      const boxes = screen.getAllByRole('checkbox', { name: /owner\// });
+      expect(boxes).toHaveLength(3);
+      boxes.forEach((box) => expect(box).toBeChecked());
+      expect(screen.getByRole('checkbox', { name: /owner\/api/ })).toBeDisabled();
+      expect(mocks.configure.mock.calls[0][3]).not.toHaveProperty('repositories');
+    });
+    it('sends the chosen subset of a platform intent', async () => {
+      renderConfiguration({ project: threeRepos });
+      await ready();
+      await userEvent.click(screen.getByRole('checkbox', { name: /owner\/web/ }));
+      await userEvent.click(await ready());
+      expect(mocks.configure.mock.calls[0][3].repositories).toEqual(['owner/api', 'owner/docs']);
+    });
+    it('keeps the chosen primary of a native intent selected', async () => {
+      mocks.nativeExecution = true;
+      renderConfiguration({ project: threeRepos });
+      await ready();
+      await userEvent.click(screen.getByRole('checkbox', { name: /owner\/docs/ }));
+      await userEvent.click(screen.getByRole('checkbox', { name: /owner\/web/ }));
+      await userEvent.click(screen.getByLabelText('Engine'));
+      await userEvent.click(screen.getByRole('option', { name: 'Native AI-DLC' }));
+      await userEvent.click(screen.getByLabelText('Primary repository'));
+      await userEvent.click(screen.getByRole('option', { name: 'owner/docs' }));
+      expect(screen.getByRole('checkbox', { name: /owner\/docs/ })).toBeChecked();
+      expect(screen.getByRole('checkbox', { name: /owner\/docs/ })).toBeDisabled();
+      await userEvent.click(await ready());
+      expect(mocks.configure.mock.calls[0][3]).toMatchObject({
+        engine: 'native',
+        primaryRepo: 'owner/docs',
+        repositories: ['owner/api', 'owner/docs'],
+      });
+    });
+    it('does not offer a choice for a space with one repository', async () => {
+      renderConfiguration({
+        project: { id: 'p1', repos: [{ url: 'owner/api', role: 'primary' }] },
+      });
+      await ready();
+      expect(screen.queryByRole('checkbox', { name: /owner\// })).not.toBeInTheDocument();
+    });
   });
 });

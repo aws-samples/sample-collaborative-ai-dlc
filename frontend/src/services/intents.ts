@@ -1047,6 +1047,9 @@ export interface CreateIntentInput {
   // The primary repository of a native intent, one of the space's repository
   // URLs. Required when the space has several.
   primaryRepo?: string;
+  // The repositories of the space the intent works on, a subset that includes
+  // the primary one. Omit for every repository of the space.
+  repositories?: string[];
   title?: string;
   prompt?: string;
   branch?: string;
@@ -1390,12 +1393,15 @@ export const intentsService = {
           initial?: boolean;
           engine?: 'native';
           primaryRepo?: string;
+          repositories?: string[];
           methodologyReleaseId?: string;
           methodologyReleaseTest?: boolean;
           constructionGateAutonomy?: 'gated' | 'autonomous';
         }
       | {
           kind: 'git';
+          // Replaces the repositories of the draft; refused after the start.
+          repositories?: string[];
           baseBranches: Record<string, string>;
           sparseCheckout?: Record<string, string[]>;
         },

@@ -48,6 +48,9 @@ export function IntentInitialConfiguration({
   const [primaryRepo, setPrimaryRepo] = useState(
     project.repos?.find((repo) => repo.role === 'primary')?.url ?? project.repos?.[0]?.url ?? '',
   );
+  const spaceRepos = project.repos ?? [];
+  // Every repository of the space starts selected; the primary one stays selected.
+  const [unselectedRepos, setUnselectedRepos] = useState<string[]>([]);
   const [releases, setReleases] = useState<AidlcRelease[]>([]);
   const [stable, setStable] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(currentReleaseId);
@@ -114,6 +117,15 @@ export function IntentInitialConfiguration({
     engine === 'platform' &&
     releases.find((release) => release.releaseId === effectiveSelected)?.constructionAutonomy;
   const offersAutonomy = role === 'owner' && supportsAutonomy;
+  const lockedRepo =
+    engine === 'native'
+      ? primaryRepo
+      : (spaceRepos.find((repo) => repo.role === 'primary')?.url ?? '');
+  const isRepoSelected = (url: string) => url === lockedRepo || !unselectedRepos.includes(url);
+  const selectedRepoUrls = spaceRepos.map((repo) => repo.url).filter(isRepoSelected);
+  // Sent only when it narrows the space, so the default request is unchanged.
+  const repositories = selectedRepoUrls.length < spaceRepos.length ? selectedRepoUrls : undefined;
+  const offersRepositories = !editing && spaceRepos.length > 1;
   const save = async () => {
     if (
       editing &&
@@ -131,9 +143,16 @@ export function IntentInitialConfiguration({
       const { draftRevision } = await intentsService.draftEditState(project.id, intent.id);
       const configuration =
         engine === 'native'
-          ? { initial: true, kind: 'aidlc' as const, engine: 'native' as const, primaryRepo }
+          ? {
+              initial: true,
+              kind: 'aidlc' as const,
+              engine: 'native' as const,
+              primaryRepo,
+              ...(repositories ? { repositories } : {}),
+            }
           : {
               ...(!editing ? { initial: true } : {}),
+              ...(!editing && repositories ? { repositories } : {}),
               kind: 'aidlc' as const,
               methodologyReleaseId:
                 effectiveSelected && (editing || requestedReleaseId || effectiveSelected !== stable)
@@ -305,6 +324,35 @@ export function IntentInitialConfiguration({
             </div>
           )}
         </div>
+      )}
+      {offersRepositories && (
+        <fieldset className="space-y-1" disabled={disabled || saving}>
+          <legend className="text-sm font-medium">Repositories</legend>
+          <p className="text-xs text-muted-foreground">
+            The intent works on the selected repositories only. The primary repository is always
+            included, and the selection is fixed once the intent starts.
+          </p>
+          {spaceRepos.map((repo) => (
+            <label key={repo.url} className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={isRepoSelected(repo.url)}
+                disabled={repo.url === lockedRepo}
+                onChange={(e) =>
+                  setUnselectedRepos((current) =>
+                    e.target.checked
+                      ? current.filter((url) => url !== repo.url)
+                      : [...current, repo.url],
+                  )
+                }
+              />
+              {repo.url}
+              {repo.url === lockedRepo && (
+                <span className="text-xs text-muted-foreground">(primary)</span>
+              )}
+            </label>
+          ))}
+        </fieldset>
       )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
