@@ -1140,6 +1140,121 @@ describe('runStageSensors — script kind', () => {
     expect(spawnOptions.env).toEqual(requiredEnv);
   });
 
+  describe('the CA files of the package registries of the stage', () => {
+    const prepared = {
+      SSL_CERT_FILE: '/home/node/.aidlc-package-registries/ca-bundle.pem',
+      NODE_EXTRA_CA_CERTS: '/home/node/.aidlc-package-registries/ca-extra.pem',
+    };
+    const ambient = {
+      PATH: '/usr/bin:/bin',
+      HOME: '/home/node',
+      SSL_CERT_FILE: '/ambient/ca.pem',
+      NODE_EXTRA_CA_CERTS: '/ambient/extra.pem',
+      UV_INDEX_CORP_PASSWORD: 'registry-secret',
+    };
+    const linter = {
+      sensorId: 'linter',
+      severity: 'blocking',
+      runtime: 'bun',
+      command: 'bun x.ts',
+      matches: '**/*.ts',
+      timeoutSeconds: 5,
+    };
+    const envOfChild = async (certificateEnv) => {
+      await writeFile(path.join(ws, 'a.ts'), 'export const x = 1;');
+      let spawnOptions;
+      const emitPass = fakeSpawn('{"pass":true}');
+      const runner = createSensorRunner({
+        graph: null,
+        loadBlockScript: async () => 'SENSOR_SCRIPT_BODY',
+        workspaceDir: ws,
+        spawnFn: (file, args, options) => {
+          spawnOptions = options;
+          return emitPass(file, args, options);
+        },
+        childEnv: ambient,
+        ...(certificateEnv === undefined ? {} : { certificateEnv }),
+      });
+      const [verdict] = await runner.runStageSensors({
+        sensors: [linter],
+        stageId: 'code-generation',
+      });
+      expect(verdict).toMatchObject({ result: 'PASS', held: false });
+      return spawnOptions.env;
+    };
+
+    it('reach a blocking sensor, so that it can use a registry with a private CA', async () => {
+      expect(await envOfChild(prepared)).toEqual({
+        PATH: '/usr/bin:/bin',
+        HOME: '/home/node',
+        ...prepared,
+      });
+    });
+
+    it('are the only variables the caller can add', async () => {
+      const env = await envOfChild({
+        ...prepared,
+        NODE_OPTIONS: '--require /untrusted/hook.cjs',
+        NPM_TOKEN: 'registry-secret',
+        PATH: '/untrusted/bin',
+        SSL_CERT_FILE: 42,
+      });
+
+      expect(env).toEqual({
+        PATH: '/usr/bin:/bin',
+        HOME: '/home/node',
+        NODE_EXTRA_CA_CERTS: prepared.NODE_EXTRA_CA_CERTS,
+      });
+    });
+
+    it.each([
+      ['no registry', undefined],
+      ['registries without a CA certificate', {}],
+    ])('are not taken from the environment of the runtime: %s', async (_what, certificateEnv) => {
+      expect(await envOfChild(certificateEnv)).toEqual({
+        PATH: '/usr/bin:/bin',
+        HOME: '/home/node',
+      });
+    });
+
+    it('reach a sensor that runs in the sandbox', async () => {
+      await writeFile(path.join(ws, 'a.ts'), 'export const x = 1;');
+      let request;
+      const spawnFn = () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.kill = () => {};
+        child.send = (message, callback) => {
+          request = message;
+          callback();
+          setImmediate(() => {
+            child.emit('message', { type: 'sandbox.starting' });
+            child.stdout.emit('data', Buffer.from('{"pass":true}'));
+            child.emit('close', 0);
+          });
+        };
+        return child;
+      };
+      const runner = createSensorRunner({
+        graph: null,
+        loadBlockScript: async () => 'SENSOR_SCRIPT_BODY',
+        workspaceDir: ws,
+        spawnFn,
+        childEnv: ambient,
+        certificateEnv: prepared,
+      });
+
+      const [verdict] = await withSandbox({ ...DEFAULT_SANDBOX_CONFIG, enabled: true }, () =>
+        runner.runStageSensors({ sensors: [linter], stageId: 'code-generation' }),
+      );
+
+      expect(verdict).toMatchObject({ result: 'PASS', held: false });
+      expect(request.env).toMatchObject(prepared);
+      expect(request.env).not.toHaveProperty('UV_INDEX_CORP_PASSWORD');
+    });
+  });
+
   it('emits only redacted harness details to persistence and rendering consumers', async () => {
     await writeFile(path.join(ws, 'a.ts'), 'export const a = 1;');
     await writeFile(path.join(ws, 'b.ts'), 'export const b = 2;');

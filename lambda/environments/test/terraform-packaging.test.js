@@ -58,4 +58,19 @@ describe('managed environment Lambda packaging', () => {
 
     expect(toolControlPolicy).toContain('"dynamodb:ConditionCheckItem"');
   });
+
+  it('allows a registry selection to condition-check the selected definitions', async () => {
+    // saveEnvironmentSelection (lambda/shared/package-registry-store.js) writes
+    // the selection in a transaction with one ConditionCheck per definition.
+    const terraform = await readFile(terraformPath, 'utf8');
+    const controlPolicy = terraform.match(
+      /resource "aws_iam_role_policy" "control" \{([\s\S]*?)^\}/m,
+    )?.[1];
+    const registryTableStatement = controlPolicy
+      ?.split(/^ {6}\{$/m)
+      .find((statement) => statement.includes('var.registry_table_arn,'));
+
+    expect(registryTableStatement).toContain('"dynamodb:TransactWriteItems"');
+    expect(registryTableStatement).toContain('"dynamodb:ConditionCheckItem"');
+  });
 });

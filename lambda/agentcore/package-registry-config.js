@@ -134,45 +134,59 @@ export const npmrc = (registries, { caBundlePath = null } = {}) => {
 // A JSON string is a YAML double-quoted scalar.
 const yamlString = (value) => JSON.stringify(value);
 
-const yarnAuth = (registry, indent) => {
+const yarnAuth = (registry) => {
   if (registry.auth?.kind === 'token') {
-    return [
-      `${indent}npmAlwaysAuth: true`,
-      `${indent}npmAuthToken: ${yamlString(registry.secret)}`,
-    ];
+    return ['    npmAlwaysAuth: true', `    npmAuthToken: ${yamlString(registry.secret)}`];
   }
   if (registry.auth?.kind === 'basic') {
     return [
-      `${indent}npmAlwaysAuth: true`,
-      `${indent}npmAuthIdent: ${yamlString(`${registry.auth.username}:${registry.secret}`)}`,
+      '    npmAlwaysAuth: true',
+      `    npmAuthIdent: ${yamlString(`${registry.auth.username}:${registry.secret}`)}`,
     ];
   }
   return [];
 };
 
+// The key under which yarn looks up the settings of one registry: its URL
+// without the last slash.
+const yarnRegistryKey = (url) => withSlash(url).slice(0, -1);
+
+// yarn sends the credentials at the top level of the file, and those of a
+// scope, to whatever registry a request goes to: one that a file of the
+// repository names for the default or for the scope, or one of another
+// definition. Credentials are therefore written under `npmRegistries` only,
+// where they belong to the URL of their own registry.
 export const yarnrcYml = (registries, { caBundlePath = null } = {}) => {
   const { replace, additional } = byMode(registries);
   const lines = [comment('#', registries)];
-  if (replace) {
-    lines.push(
-      `npmRegistryServer: ${yamlString(withSlash(replace.url))}`,
-      ...yarnAuth(replace, ''),
-    );
-    if (replace.url.startsWith('http:')) {
-      lines.push('unsafeHttpWhitelist:', `  - ${yamlString(new URL(replace.url).hostname)}`);
-    }
+  if (replace) lines.push(`npmRegistryServer: ${yamlString(withSlash(replace.url))}`);
+  const scopes = additional.flatMap((registry) =>
+    (registry.scopes ?? []).flatMap((scope) => [
+      `  ${yamlString(scope.replace(/^@/, ''))}:`,
+      `    npmRegistryServer: ${yamlString(withSlash(registry.url))}`,
+    ]),
+  );
+  if (scopes.length > 0) lines.push('npmScopes:', ...scopes);
+  const credentials = new Map();
+  for (const registry of registries) {
+    const key = yarnRegistryKey(registry.url);
+    const auth = yarnAuth(registry);
+    if (auth.length > 0 && !credentials.has(key)) credentials.set(key, auth);
   }
-  if (additional.length > 0) {
-    lines.push('npmScopes:');
-    for (const registry of additional) {
-      for (const scope of registry.scopes ?? []) {
-        lines.push(
-          `  ${yamlString(scope.replace(/^@/, ''))}:`,
-          `    npmRegistryServer: ${yamlString(withSlash(registry.url))}`,
-          ...yarnAuth(registry, '    '),
-        );
-      }
-    }
+  if (credentials.size > 0) {
+    lines.push('npmRegistries:');
+    for (const [key, auth] of credentials) lines.push(`  ${yamlString(key)}:`, ...auth);
+  }
+  // yarn refuses a registry on http whose host is not named here, in either mode.
+  const httpHosts = [
+    ...new Set(
+      registries
+        .filter((registry) => registry.url.startsWith('http:'))
+        .map((registry) => new URL(registry.url).hostname),
+    ),
+  ];
+  if (httpHosts.length > 0) {
+    lines.push('unsafeHttpWhitelist:', ...httpHosts.map((host) => `  - ${yamlString(host)}`));
   }
   if (caBundlePath) lines.push(`httpsCaFilePath: ${yamlString(caBundlePath)}`);
   return `${lines.join('\n')}\n`;

@@ -1588,6 +1588,77 @@ describe('runStage — MCP secret resolution + child-env injection', () => {
       expect(release).toHaveBeenCalledTimes(1);
     });
 
+    // The environment of a sensor is a fixed list. A sensor that starts uv or a
+    // tool on Node.js still has to reach a registry with a private CA.
+    it.each([
+      ['after the agent', false],
+      ['at the gate', true],
+    ])('gives the sensor pass %s the CA files of the registries', async (_when, gate) => {
+      const caEnv = {
+        SSL_CERT_FILE: '/home/ca-bundle.pem',
+        NODE_EXTRA_CA_CERTS: '/home/ca-extra.pem',
+      };
+      const lib = library();
+      lib.stagesById['requirements-analysis'].sensors = ['type-check'];
+      lib.sensorsById = {
+        'type-check': {
+          id: 'type-check',
+          command: 'bun <runtime-managed>/tools/aidlc-sensor-type-check.ts',
+          runtime: 'bun',
+          severity: 'blocking',
+          matches: '**/*.ts',
+          scriptRef: { s3Key: 'blocks/scripts/sha256/type-check' },
+          ...(gate ? { fireOn: 'gate' } : {}),
+        },
+      };
+      if (gate) lib.fromRelease = true;
+      const workspaceDir = await mkdtemp(nodePath.join(tmpdir(), 'run-stage-registry-sensor-'));
+      await writeFile(nodePath.join(workspaceDir, 'a.ts'), 'export const value = 1;');
+      await writeFile(nodePath.join(workspaceDir, 'tsconfig.json'), '{}');
+      const release = vi.fn(async () => {});
+      const sensors = [];
+      const deps = baseDeps({
+        spawnFn: (file, _args, opts) => {
+          if (file === 'bun') sensors.push({ env: opts.env, released: release.mock.calls.length });
+          return {
+            stdout: {
+              on: (ev, cb) => ev === 'data' && setImmediate(() => cb(Buffer.from('{"pass":true}'))),
+            },
+            on: (ev, cb) => ev === 'close' && setImmediate(() => cb(0)),
+            stdin: { end() {} },
+          };
+        },
+        loadLibrary: async () => ({ workflow: workflow(), library: lib }),
+        loadBlockScript: async () => 'export default 1;',
+        preparePackageRegistries: async () => ({ env: caEnv, release }),
+      });
+      try {
+        const res = await runStage(
+          {
+            ...baseArgs,
+            workspaceDir,
+            packageRegistries: references,
+            ...(gate ? { methodologyRelease: { releaseId: 'custom-catalog' } } : {}),
+          },
+          deps,
+        );
+
+        expect(res).toMatchObject({ ok: true, state: 'SUCCEEDED' });
+        // The files are still there while the sensor runs.
+        expect(sensors).toEqual([{ env: expect.objectContaining(caEnv), released: 0 }]);
+        // Nothing else of the stage reaches the sensor.
+        expect(sensors[0].env).not.toHaveProperty('BEDROCK_MODEL');
+        expect(
+          deps.store.calls.find(
+            ([name, run]) => name === 'recordSensorRun' && run.sensorId === 'type-check',
+          )?.[1],
+        ).toMatchObject({ result: 'PASS', held: false });
+        expect(release).toHaveBeenCalledTimes(1);
+      } finally {
+        await rm(workspaceDir, { recursive: true, force: true });
+      }
+    });
+
     it('adds nothing to the stage of an intent without registries', async () => {
       const { cap, spawnFn } = capturingSpawn();
 

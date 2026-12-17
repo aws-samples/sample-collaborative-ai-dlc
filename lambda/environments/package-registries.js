@@ -643,11 +643,8 @@ export const createRegistryApi = ({
       });
     }
 
-    await environmentStore.updateEnvironment(
-      environmentId,
-      { registryIds },
-      { unlessRetired: true },
-    );
+    // Refused when a selected definition is no longer the one that was tested.
+    await registryStore.saveEnvironmentSelection(environmentId, registryIds, definitions);
     logger?.info('Package registry selection changed', {
       environmentId,
       registryNames: definitions.map((definition) => definition.name),

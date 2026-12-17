@@ -33,6 +33,7 @@ import {
   TRUST_STORE_FILE,
   TRUST_STORE_PASSWORD,
 } from './package-registry-config.js';
+import { scopedCommand } from './sandbox/workspace-scope.js';
 
 const logger = new Logger({
   persistentKeys: { component: 'agentcore', module: 'package-registry-setup' },
@@ -380,10 +381,13 @@ export const preparePackageRegistries = async (
   });
   if (registries.length === 0) return NOTHING;
 
+  // java and keytool are programs of the environment image: like every other
+  // process started for an intent, they do not see the workspace storage.
+  const launch = (command, args) => exec(...scopedCommand(command, args));
   const state = stateOf(home);
   const written = await inTurn(state, async () => {
     try {
-      const result = await writeFiles({ registries, home, state, env, exec });
+      const result = await writeFiles({ registries, home, state, env, exec: launch });
       state.holders += 1;
       return result;
     } catch (error) {

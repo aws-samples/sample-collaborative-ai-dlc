@@ -45,6 +45,8 @@ import {
 interface Props {
   environmentId: string;
   environmentName: string;
+  /** The published revision: its image decides whether registries can be configured. */
+  publishedRevisionId?: string | null;
   /** A retired environment cannot be changed. */
   retired?: boolean;
 }
@@ -83,7 +85,12 @@ function FailedTests({ tests }: { tests: RegistrySelectionTest[] }) {
   );
 }
 
-export function RegistrySelection({ environmentId, environmentName, retired = false }: Props) {
+export function RegistrySelection({
+  environmentId,
+  environmentName,
+  publishedRevisionId = null,
+  retired = false,
+}: Props) {
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loadError, setLoadError] = useState('');
   const [selection, setSelection] = useState<EnvironmentRegistrySelection | null>(null);
@@ -97,6 +104,8 @@ export function RegistrySelection({ environmentId, environmentName, retired = fa
   const requestRef = useRef(0);
   // State alone lets a second click through before the next render.
   const busyRef = useRef(false);
+  const loadedRef = useRef(false);
+  const publishedRef = useRef(publishedRevisionId);
 
   const load = useCallback(async () => {
     const request = ++requestRef.current;
@@ -121,6 +130,7 @@ export function RegistrySelection({ environmentId, environmentName, retired = fa
         })),
       );
       setChecked(current.registryIds.filter((id) => known.has(id)));
+      loadedRef.current = true;
       setLoadState('ready');
     } catch (error) {
       if (request !== requestRef.current) return;
@@ -139,6 +149,38 @@ export function RegistrySelection({ environmentId, environmentName, retired = fa
       requestRef.current += 1;
     };
   }, [load]);
+
+  // This tab stays mounted while revisions are built and published. When
+  // another revision is published, only the answer about its image is read
+  // again, so that choices that are not saved yet stay as they are.
+  useEffect(() => {
+    if (publishedRef.current === publishedRevisionId) return undefined;
+    publishedRef.current = publishedRevisionId;
+    if (!loadedRef.current) {
+      // Nothing is shown yet: read everything for the new revision.
+      void load();
+      return undefined;
+    }
+    let superseded = false;
+    packageRegistriesService.getSelection(environmentId).then(
+      (fresh) => {
+        if (superseded) return;
+        setSelection(
+          (current) => current && { ...current, runtimeSupported: fresh.runtimeSupported },
+        );
+      },
+      (error: unknown) => {
+        if (superseded) return;
+        const reason = registryFailureOf(error, '').message;
+        setProblem({
+          message: `Another revision was published, and it could not be read whether its image can configure package registries. Reload the page.${reason ? ` Reason: ${reason}` : ''}`,
+        });
+      },
+    );
+    return () => {
+      superseded = true;
+    };
+  }, [environmentId, publishedRevisionId, load]);
 
   const save = async (saveAnyway: boolean) => {
     if (busyRef.current || !selection) return;

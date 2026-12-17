@@ -14,6 +14,7 @@ const capabilities = vi.fn();
 const getDefault = vi.fn();
 const setDefault = vi.fn();
 const retire = vi.fn();
+const publish = vi.fn();
 
 vi.mock('@/services/environments', () => ({
   environmentsService: {
@@ -27,7 +28,7 @@ vi.mock('@/services/environments', () => ({
     update: (...args: unknown[]) => update(...args),
     retry: vi.fn(),
     acceptFindings: (...args: unknown[]) => acceptFindings(...args),
-    publish: vi.fn(),
+    publish: (...args: unknown[]) => publish(...args),
     rebuild: (...args: unknown[]) => rebuild(...args),
     rebuildAll: vi.fn(),
     retire: (...args: unknown[]) => retire(...args),
@@ -1584,6 +1585,58 @@ describe('EnvironmentsTab', () => {
       expect(screen.getByTestId('registry-selection-save-button')).toBeEnabled();
       expect(registries.getSelection).toHaveBeenCalledTimes(1);
       expect(registries.saveSelection).not.toHaveBeenCalled();
+    });
+
+    it('lets registries be selected once a revision with a capable image is published', async () => {
+      const oldRevision = { ...revision, revisionId: 'r-old', status: 'PUBLISHED' };
+      const newRevision = { ...revision, revisionId: 'r-new', status: 'READY' };
+      const before = {
+        ...custom,
+        status: 'READY',
+        currentRevisionId: 'r-new',
+        publishedRevisionId: 'r-old',
+      };
+      const after = { ...before, status: 'PUBLISHED', publishedRevisionId: 'r-new' };
+      let published = false;
+      list.mockImplementation(async () => [published ? after : before, standard]);
+      get.mockImplementation(async (environmentId: string) => {
+        if (environmentId === 'standard') return standardDetail;
+        return published
+          ? {
+              environment: after,
+              revisions: [{ ...newRevision, status: 'PUBLISHED' }, oldRevision],
+              publishedRevision: { ...newRevision, status: 'PUBLISHED' },
+            }
+          : {
+              environment: before,
+              revisions: [newRevision, oldRevision],
+              publishedRevision: oldRevision,
+            };
+      });
+      publish.mockImplementation(async () => {
+        published = true;
+        return {};
+      });
+      // What the API answers: the capability of the published image.
+      registries.getSelection.mockImplementation(async () =>
+        selectionFixture({ runtimeSupported: published }),
+      );
+      const user = userEvent.setup();
+      render(<EnvironmentsTab />);
+
+      await user.click(await screen.findByRole('tab', { name: 'Package registries' }));
+      expect(await screen.findByTestId('registry-selection-checkbox-reg-npm')).toBeDisabled();
+      expect(screen.getByTestId('registry-selection-runtime-warning')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('tab', { name: /Revisions/ }));
+      await user.click(await screen.findByRole('button', { name: 'Publish' }));
+      await waitFor(() => expect(publish).toHaveBeenCalledWith('custom', 'r-new'));
+      await user.click(screen.getByRole('tab', { name: 'Package registries' }));
+
+      await waitFor(() =>
+        expect(screen.getByTestId('registry-selection-checkbox-reg-npm')).toBeEnabled(),
+      );
+      expect(screen.queryByTestId('registry-selection-runtime-warning')).not.toBeInTheDocument();
     });
 
     it('explains on the Standard environment why it selects none', async () => {

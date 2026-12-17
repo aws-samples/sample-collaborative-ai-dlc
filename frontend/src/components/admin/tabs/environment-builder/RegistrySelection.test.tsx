@@ -351,6 +351,70 @@ describe('RegistrySelection', () => {
     expect(saveButton()).toBeDisabled();
   });
 
+  describe('when another revision is published while it is shown', () => {
+    const selectionOf = (publishedRevisionId: string) => (
+      <MemoryRouter>
+        <RegistrySelection
+          environmentId="java"
+          environmentName="Java 21"
+          publishedRevisionId={publishedRevisionId}
+        />
+      </MemoryRouter>
+    );
+
+    it('reads again whether the image can configure registries', async () => {
+      service.getSelection.mockResolvedValue(selectionFixture({ runtimeSupported: false }));
+      const view = render(selectionOf('r-old'));
+      await ready();
+      expect(checkbox('reg-npm')).toBeDisabled();
+
+      service.getSelection.mockResolvedValue(selectionFixture({ runtimeSupported: true }));
+      view.rerender(selectionOf('r-new'));
+
+      await waitFor(() => expect(checkbox('reg-npm')).toBeEnabled());
+      expect(screen.queryByTestId('registry-selection-runtime-warning')).not.toBeInTheDocument();
+      expect(service.getSelection).toHaveBeenCalledTimes(2);
+      expect(service.list).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a choice that is not saved yet', async () => {
+      const user = userEvent.setup();
+      const view = render(selectionOf('r-old'));
+      await ready();
+      await user.click(checkbox('reg-npm'));
+
+      // The answer about the new image names no selection: nothing is saved.
+      service.getSelection.mockResolvedValue(selectionFixture({ runtimeSupported: false }));
+      view.rerender(selectionOf('r-new'));
+
+      expect(await screen.findByTestId('registry-selection-runtime-warning')).toBeInTheDocument();
+      expect(checkbox('reg-npm')).toBeChecked();
+      expect(saveButton()).toBeEnabled();
+    });
+
+    it('says so when the answer cannot be read and keeps what is shown', async () => {
+      const view = render(selectionOf('r-old'));
+      await ready();
+
+      service.getSelection.mockRejectedValue(new Error('offline'));
+      view.rerender(selectionOf('r-new'));
+
+      expect(await screen.findByTestId('registry-selection-error')).toHaveTextContent(
+        'Another revision was published, and it could not be read whether its image can configure package registries. Reload the page. Reason: offline',
+      );
+      expect(checkbox('reg-npm')).toBeEnabled();
+    });
+
+    it('reads nothing again while the same revision stays published', async () => {
+      const view = render(selectionOf('r-old'));
+      await ready();
+
+      view.rerender(selectionOf('r-old'));
+
+      expect(service.getSelection).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('notes selected registries that no longer exist and removes them on save', async () => {
     const user = userEvent.setup();
     service.getSelection.mockResolvedValue(

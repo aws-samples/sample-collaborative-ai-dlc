@@ -461,10 +461,14 @@ the environment registry table, not in this one:
 
 The password or token of a definition is not in DynamoDB. It is the
 `SecureString` parameter
-`/<project>/<environment>/package-registries/<registryId>/v<secretVersion>`
+`/<project>/<environment>/package-registries/<registryId>/v<secretVersion>-<secretKey>`
 of Systems Manager, encrypted with the AWS managed key of Parameter Store. A
 new secret is written under the next version before the definition names it,
-so a reader never pairs a URL with the secret of another version. The
+so a reader never pairs a URL with the secret of another version. Every change
+of the secret writes it under a `secretKey` of its own, kept on the definition,
+so two changes at the same time never write or remove each other's parameter;
+the secret a registry is created with has no key and ends in
+`v<secretVersion>`. The
 environments Lambda writes, reads, and deletes these parameters; the credential
 broker reads them for a stage under the grant of that stage's execution; no
 other role is granted the path. Each stage reads the definitions on the

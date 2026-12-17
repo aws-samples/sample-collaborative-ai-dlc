@@ -3,12 +3,19 @@
 //   definition  environment registry table   pk PKGREG#{id}        sk META
 //   name lookup environment registry table   pk PKGREG_NAME#{name} sk LOOKUP
 //   counter     environment registry table   pk PKGREG_COUNT       sk COUNTER
-//   secret      SSM SecureString             {base}/package-registries/{id}/v{secretVersion}
+//   secret      SSM SecureString             {base}/package-registries/{id}/v{secretVersion}-{secretKey}
+//                                            {base}/package-registries/{id}/v{secretVersion}
 //
 // The secret parameter name carries the definition's `secretVersion`, so a
 // definition always points at the secret that belongs to its other connection
 // values: a new secret is written first, the definition is switched to it, and
 // only then is the old parameter removed.
+//
+// Every update that brings a new secret writes it under a `secretKey` of its
+// own, which the definition stores. Two updates of one revision therefore never
+// share a parameter: the one that is rejected removes its own secret and leaves
+// the secret of the other alone. A definition without `secretKey` (the secret it
+// was created with) uses the second form.
 
 import { randomUUID } from 'node:crypto';
 import {
@@ -42,12 +49,22 @@ const environmentKey = (environmentId) => ({ pk: `ENV#${environmentId}`, sk: 'ME
 // SINGLE SOURCE OF TRUTH for the SSM layout of registry secrets. The Terraform
 // IAM policies of the environments control Lambda and of the credential broker
 // are scoped to `{base}/package-registries/*`.
-export const packageRegistrySecretName = ({ base, registryId, secretVersion }) => {
+export const packageRegistrySecretName = ({
+  base,
+  registryId,
+  secretVersion,
+  secretKey = null,
+}) => {
   const root = String(base || '').replace(/\/+$/, '');
-  if (!SSM_BASE_PATTERN.test(root) || !REGISTRY_ID_PATTERN.test(String(registryId))) {
+  if (
+    !SSM_BASE_PATTERN.test(root) ||
+    !REGISTRY_ID_PATTERN.test(String(registryId)) ||
+    (secretKey != null && !REGISTRY_ID_PATTERN.test(String(secretKey)))
+  ) {
     throw new Error('Package registry secret store is not configured');
   }
-  return `${root}/package-registries/${registryId}/v${Number(secretVersion) || 0}`;
+  const version = `v${Number(secretVersion) || 0}`;
+  return `${root}/package-registries/${registryId}/${secretKey == null ? version : `${version}-${secretKey}`}`;
 };
 
 const cancellationCodes = (error) =>
@@ -79,8 +96,9 @@ export const createPackageRegistryStore = ({
   };
   const base = () => ssmBase ?? process.env.AGENT_SETTINGS_SSM_PREFIX;
   const now = () => clock().toISOString();
-  const secretName = (registryId, secretVersion) =>
-    packageRegistrySecretName({ base: base(), registryId, secretVersion });
+  // `location` is a definition, or the three values of one that name its secret.
+  const secretName = ({ registryId, secretVersion, secretKey }) =>
+    packageRegistrySecretName({ base: base(), registryId, secretVersion, secretKey });
 
   const getRegistry = async (registryId) => {
     if (!REGISTRY_ID_PATTERN.test(String(registryId ?? ''))) return null;
@@ -121,10 +139,10 @@ export const createPackageRegistryStore = ({
     return found.filter(Boolean);
   };
 
-  const writeSecret = async (registryId, secretVersion, value) => {
+  const writeSecret = async (location, value) => {
     await ssm.send(
       new PutParameterCommand({
-        Name: secretName(registryId, secretVersion),
+        Name: secretName(location),
         Value: value,
         Type: 'SecureString',
         Overwrite: true,
@@ -132,9 +150,9 @@ export const createPackageRegistryStore = ({
     );
   };
 
-  const removeSecret = async (registryId, secretVersion) => {
+  const removeSecret = async (location) => {
     try {
-      await ssm.send(new DeleteParameterCommand({ Name: secretName(registryId, secretVersion) }));
+      await ssm.send(new DeleteParameterCommand({ Name: secretName(location) }));
     } catch (error) {
       if (error?.name !== 'ParameterNotFound') throw error;
     }
@@ -145,7 +163,7 @@ export const createPackageRegistryStore = ({
     if (definition?.secretSet !== true) return null;
     const result = await ssm.send(
       new GetParameterCommand({
-        Name: secretName(definition.registryId, definition.secretVersion),
+        Name: secretName(definition),
         WithDecryption: true,
       }),
     );
@@ -191,7 +209,7 @@ export const createPackageRegistryStore = ({
       updatedAt: createdAt,
       updatedBy: actor,
     };
-    if (secretSet) await writeSecret(registryId, 1, secret);
+    if (secretSet) await writeSecret(item, secret);
     try {
       await ddb.send(
         new TransactWriteCommand({
@@ -232,7 +250,7 @@ export const createPackageRegistryStore = ({
         }),
       );
     } catch (error) {
-      if (secretSet) await removeSecret(registryId, 1).catch(() => {});
+      if (secretSet) await removeSecret(item).catch(() => {});
       const codes = cancellationCodes(error);
       if (codes?.[1] === 'ConditionalCheckFailed') throw await duplicateName(value.name);
       if (codes?.[2] === 'ConditionalCheckFailed') {
@@ -257,14 +275,19 @@ export const createPackageRegistryStore = ({
     const usesSecret = value.auth.kind !== 'none';
     const keepsSecret = usesSecret && secret === null && existing.secretSet === true;
     const secretSet = usesSecret && (secret !== null || keepsSecret);
-    const secretVersion =
-      secret !== null && usesSecret ? existing.secretVersion + 1 : existing.secretVersion;
+    const newSecret = secret !== null && usesSecret;
+    const secretVersion = newSecret ? existing.secretVersion + 1 : existing.secretVersion;
+    // Where this update keeps its secret: a place no other update writes to.
+    const written = newSecret
+      ? { registryId: existing.registryId, secretVersion, secretKey: ids() }
+      : null;
     const renamed = registryNameKey(value.name) !== registryNameKey(existing.name);
     const changes = {
       ...value,
       GSI1SK: `${registryNameKey(value.name)}#${existing.createdAt}#${existing.registryId}`,
       secretSet,
       secretVersion,
+      ...(written ? { secretKey: written.secretKey } : {}),
       // An omitted verification keeps the stored one, including a test result
       // recorded after `existing` was read.
       ...(verification === undefined ? {} : { verification }),
@@ -274,9 +297,7 @@ export const createPackageRegistryStore = ({
     };
     const names = Object.fromEntries(Object.keys(changes).map((key) => [`#${key}`, key]));
     const values = Object.fromEntries(Object.entries(changes).map(([key, v]) => [`:${key}`, v]));
-    if (secretVersion !== existing.secretVersion) {
-      await writeSecret(existing.registryId, secretVersion, secret);
-    }
+    if (written) await writeSecret(written, secret);
     try {
       await ddb.send(
         new TransactWriteCommand({
@@ -313,9 +334,9 @@ export const createPackageRegistryStore = ({
         }),
       );
     } catch (error) {
-      if (secretVersion !== existing.secretVersion) {
-        await removeSecret(existing.registryId, secretVersion).catch(() => {});
-      }
+      // Only the secret of this update: the definition may by now name the
+      // secret of the update that was accepted instead.
+      if (written) await removeSecret(written).catch(() => {});
       const codes = cancellationCodes(error);
       if (codes?.[0] === 'ConditionalCheckFailed') throw changedError();
       if (codes?.[1] === 'ConditionalCheckFailed') throw await duplicateName(value.name);
@@ -323,8 +344,8 @@ export const createPackageRegistryStore = ({
     }
     // The old secret is unused once the definition points at the new one, or
     // at none (a changed authentication kind removes the unused secret).
-    if (existing.secretSet === true && (secretVersion !== existing.secretVersion || !secretSet)) {
-      await removeSecret(existing.registryId, existing.secretVersion).catch(() => {});
+    if (existing.secretSet === true && (written || !secretSet)) {
+      await removeSecret(existing).catch(() => {});
     }
     return { ...existing, ...changes };
   };
@@ -360,8 +381,7 @@ export const createPackageRegistryStore = ({
       if (cancellationCodes(error)?.[0] === 'ConditionalCheckFailed') throw changedError();
       throw error;
     }
-    if (existing.secretSet === true)
-      await removeSecret(existing.registryId, existing.secretVersion);
+    if (existing.secretSet === true) await removeSecret(existing);
   };
 
   /**
@@ -402,6 +422,65 @@ export const createPackageRegistryStore = ({
       }),
     );
     return Array.isArray(Item?.registryIds) ? Item.registryIds : [];
+  };
+
+  /**
+   * Store the registries an environment selects. `definitions` are the selected
+   * definitions as they were read and tested. The selection is written only
+   * while every one of them is still that revision, in one transaction: a
+   * definition that was deleted or edited meanwhile is not selected untested.
+   */
+  const saveEnvironmentSelection = async (environmentId, registryIds, definitions) => {
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: table(),
+                Key: environmentKey(environmentId),
+                UpdateExpression: 'SET #registryIds = :registryIds, #updatedAt = :updatedAt',
+                ConditionExpression: 'attribute_exists(pk) AND #status <> :retired',
+                ExpressionAttributeNames: {
+                  '#registryIds': 'registryIds',
+                  '#updatedAt': 'updatedAt',
+                  '#status': 'status',
+                },
+                ExpressionAttributeValues: {
+                  ':registryIds': registryIds,
+                  ':updatedAt': now(),
+                  ':retired': 'RETIRED',
+                },
+              },
+            },
+            ...definitions.map((definition) => ({
+              ConditionCheck: {
+                TableName: table(),
+                Key: packageRegistryKey(definition.registryId),
+                ConditionExpression: '#revision = :expected',
+                ExpressionAttributeNames: { '#revision': 'revision' },
+                ExpressionAttributeValues: { ':expected': definition.revision },
+              },
+            })),
+          ],
+        }),
+      );
+    } catch (error) {
+      const codes = cancellationCodes(error);
+      if (codes?.[0] === 'ConditionalCheckFailed') {
+        throw Object.assign(new Error('Retired environments cannot be changed'), {
+          statusCode: 409,
+        });
+      }
+      if (codes?.includes('ConditionalCheckFailed')) {
+        throw registryError(
+          409,
+          'PACKAGE_REGISTRY_CHANGED',
+          'A selected registry was changed or deleted while the selection was tested. The selection was not saved. Reload the page and save the selection again.',
+        );
+      }
+      throw error;
+    }
   };
 
   /**
@@ -473,6 +552,7 @@ export const createPackageRegistryStore = ({
     recordVerification,
     readSecret,
     readEnvironmentSelection,
+    saveEnvironmentSelection,
     captureEnvironmentRegistries,
     resolveRegistry,
   };

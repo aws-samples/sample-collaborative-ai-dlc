@@ -13,6 +13,8 @@ const conditionHolds = (expression, item, values = {}) => {
       return item === undefined;
     case 'attribute_exists(pk)':
       return item !== undefined;
+    case 'attribute_exists(pk) AND #status <> :retired':
+      return item !== undefined && item.status !== values[':retired'];
     case '#revision = :expected':
       return item !== undefined && item.revision === values[':expected'];
     case 'attribute_not_exists(#count) OR #count < :max':
@@ -65,7 +67,8 @@ export const createFakeRegistryTable = (initial = []) => {
     },
     TransactWriteCommand: ({ TransactItems }) => {
       const reasons = TransactItems.map((operation) => {
-        const action = operation.Put ?? operation.Delete ?? operation.Update;
+        const action =
+          operation.Put ?? operation.Delete ?? operation.Update ?? operation.ConditionCheck;
         const current = items.get(keyOf(operation.Put ? action.Item : action.Key));
         return conditionHolds(action.ConditionExpression, current, action.ExpressionAttributeValues)
           ? { Code: 'None' }

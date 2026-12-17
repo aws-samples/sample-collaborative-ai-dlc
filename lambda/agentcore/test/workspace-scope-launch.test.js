@@ -16,9 +16,11 @@ import { ENGINE_PRIVATE_DIRECTORY } from '../engine-private.js';
 import { withGitCredential } from '../git-auth.js';
 import { runGitCommand, withUntouchedWorkspace } from '../git-runner.js';
 import { createRuntimeMcpBridge } from '../mcp/runtime-bridge.js';
+import { preparePackageRegistries } from '../package-registry-setup.js';
 import { currentSandbox, DEFAULT_SANDBOX_CONFIG, withSandbox } from '../sandbox/launcher.js';
 import { mountTable, withWorkspaceScope } from '../sandbox/workspace-scope.js';
 import { createSensorRunner } from '../sensor-runner.js';
+import { TEST_CA_PEM } from '../../shared/test/fixtures/package-registry-ca.js';
 
 const stdioTransports = vi.hoisted(() => []);
 vi.mock('@modelcontextprotocol/sdk/client/stdio.js', async (importOriginal) => ({
@@ -229,6 +231,63 @@ describe('a platform process on a runtime with the storage', () => {
       args: [...cover, 'uvx', 'mcp-server-fetch'],
     });
   });
+
+  it('starts java and keytool for the CA of a package registry behind the cover', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'scope-registry-'));
+    try {
+      const home = join(root, 'home');
+      const jdk = join(root, 'jdk');
+      await mkdir(home);
+      await mkdir(join(jdk, 'bin'), { recursive: true });
+      await mkdir(join(jdk, 'lib', 'security'), { recursive: true });
+      await writeFile(join(jdk, 'bin', 'keytool'), '');
+      await writeFile(join(jdk, 'lib', 'security', 'cacerts'), 'jdk-cacerts');
+      const definition = {
+        registryId: 'reg-1',
+        name: 'Corp maven',
+        family: 'maven',
+        url: 'https://nexus.example.com/repository/maven-public',
+        mode: 'replace',
+        scopes: [],
+        auth: { kind: 'none', username: null },
+        secret: null,
+        caPem: TEST_CA_PEM,
+      };
+      const exec = vi.fn(async (_command, args) =>
+        args.includes('java') ? { stdout: '', stderr: `    java.home = ${jdk}\n` } : {},
+      );
+
+      const prepared = await preparePackageRegistries(
+        {
+          packageRegistries: [{ registryId: 'reg-1', name: 'Corp maven', family: 'maven' }],
+          executionId: 'e',
+          projectId: 'p',
+        },
+        {
+          broker: async () => ({ ok: true, registries: [definition] }),
+          env: { HOME: home },
+          exec,
+          log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        },
+      );
+      await prepared.release();
+
+      expect(exec.mock.calls[0]).toEqual([
+        '/usr/bin/bwrap',
+        [...cover, 'java', '-XshowSettings:properties', '-version'],
+      ]);
+      expect(exec).toHaveBeenCalledTimes(2);
+      const [command, args] = exec.mock.calls[1];
+      expect(command).toBe('/usr/bin/bwrap');
+      expect(args.slice(0, cover.length + 2)).toEqual([
+        ...cover,
+        join(jdk, 'bin', 'keytool'),
+        '-importcert',
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('a launch that fails in the wrapper', () => {
@@ -354,6 +413,7 @@ describe('the places that start a process', () => {
       'commands/verify-mcp.js',
       'git-runner.js',
       'mcp/runtime-bridge.js',
+      'package-registry-setup.js',
       'sandbox/launcher.js',
       'sensor-runner.js',
     ];

@@ -6,6 +6,7 @@ import {
   createFakeSecretStore,
 } from '../../shared/test/helpers/package-registry-fakes.js';
 import { createRegistryApi } from '../package-registries.js';
+import { responseError } from '../request.js';
 
 const NOW = Date.parse('2026-12-16T10:00:00.000Z');
 const TOKEN = 'registry-token-value';
@@ -45,24 +46,30 @@ const setup = ({ environments = [], revisions = {}, sandbox = null, executions =
     clock: () => new Date(clock),
     ids: () => `reg-${(nextId += 1)}`,
   });
-  const stored = new Map(
-    environments.map((environment) => [environment.environmentId, environment]),
-  );
+  // The environment records live in the table of the definitions, as deployed.
+  for (const environment of environments) {
+    table.put({ pk: `ENV#${environment.environmentId}`, sk: 'META', ...environment });
+  }
+  const environmentOf = (item) =>
+    item && Object.fromEntries(Object.entries(item).filter(([key]) => !['pk', 'sk'].includes(key)));
+  const storedEnvironment = (environmentId) => environmentOf(table.get(`ENV#${environmentId}`));
   const environmentStore = {
-    listEnvironments: vi.fn(async () => [...stored.values()]),
+    listEnvironments: vi.fn(async () =>
+      [...table.items.values()].filter((item) => item.pk.startsWith('ENV#')).map(environmentOf),
+    ),
     getRevision: vi.fn(async (environmentId, revisionId) => revisions[revisionId] ?? null),
-    updateEnvironment: vi.fn(async (environmentId, patch) => {
-      stored.set(environmentId, { ...stored.get(environmentId), ...patch });
-      return stored.get(environmentId);
-    }),
   };
   // The next result per registry name; every test passes unless a result is set.
   const outcomes = new Map();
+  // A connection test waits here while `pauseTests` is on, so that another
+  // request can arrive in the middle of a save.
+  const waitingTests = [];
+  let testsPaused = false;
   const tester = {
-    testRegistries: vi.fn(
-      async (entries) =>
-        new Map(entries.map((entry) => [entry.key, outcomes.get(entry.name) ?? PASSED])),
-    ),
+    testRegistries: vi.fn(async (entries) => {
+      if (testsPaused) await new Promise((resolve) => waitingTests.push(resolve));
+      return new Map(entries.map((entry) => [entry.key, outcomes.get(entry.name) ?? PASSED]));
+    }),
   };
   const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const readSandbox = vi.fn(async () => sandbox);
@@ -95,7 +102,7 @@ const setup = ({ environments = [], revisions = {}, sandbox = null, executions =
       response: respond,
       admin: as === ADMIN,
       actor: 'admin@example.com',
-      environment: stored.get(environmentId),
+      environment: storedEnvironment(environmentId),
     });
   const create = async (overrides = {}) =>
     (await registries('POST', [], { body: npmBody(overrides) })).body.registry;
@@ -113,12 +120,25 @@ const setup = ({ environments = [], revisions = {}, sandbox = null, executions =
     registries,
     selection,
     create,
-    environment: (id) => stored.get(id),
+    environment: storedEnvironment,
+    pauseTests: () => {
+      testsPaused = true;
+    },
+    /** Resolves once `count` connection tests wait. */
+    testsWaiting: (count) => vi.waitFor(() => expect(waitingTests).toHaveLength(count)),
+    releaseTests: () => {
+      testsPaused = false;
+      for (const release of waitingTests.splice(0)) release();
+    },
     advance: (ms) => {
       clock += ms;
     },
   };
 };
+
+// What the Lambda entry point answers when a request ends with an error.
+const answered = (request) =>
+  request.catch((error) => responseError((statusCode, body) => ({ statusCode, body }), error));
 
 const customEnvironment = (overrides = {}) => ({
   environmentId: 'java-team',
@@ -386,6 +406,35 @@ describe('package registry definitions', () => {
     expect(context.table.get('PKGREG#reg-1').name).toBe('First edit');
   });
 
+  it('keeps the credential of the accepted change when two administrators change it at once', async () => {
+    const created = await context.create();
+    context.pauseTests();
+    const change = (token) =>
+      answered(
+        context.registries('PUT', [created.registryId], {
+          body: npmBody({ auth: { kind: 'token', token }, revision: 1 }),
+        }),
+      );
+
+    const first = change('token-of-the-first');
+    const second = change('token-of-the-second');
+    await context.testsWaiting(2);
+    context.releaseTests();
+    const responses = await Promise.all([first, second]);
+
+    expect(responses.map((response) => response.statusCode).toSorted()).toEqual([200, 409]);
+    expect(responses.find((response) => response.statusCode === 409).body.code).toBe(
+      'PACKAGE_REGISTRY_CHANGED',
+    );
+    const accepted = responses[0].statusCode === 200 ? 'token-of-the-first' : 'token-of-the-second';
+    // A stage of an intent reads the credential of the change that was saved.
+    await expect(
+      context.registryStore.resolveRegistry({ registryId: created.registryId, name: created.name }),
+    ).resolves.toMatchObject({ secret: accepted });
+    // The replaced credential and the one of the rejected change are gone.
+    expect([...context.ssm.parameters.values()]).toEqual([accepted]);
+  });
+
   it('rejects a mode change that would conflict in an environment that selects it', async () => {
     const local = setup({
       environments: [customEnvironment({ registryIds: ['reg-1', 'reg-2'] })],
@@ -633,11 +682,7 @@ describe('registry selection of an environment', () => {
 
     expect(response.statusCode).toBe(200);
     expect(context.tester.testRegistries).toHaveBeenCalledWith([], { actor: 'admin@example.com' });
-    expect(context.environmentStore.updateEnvironment).toHaveBeenCalledWith(
-      'java-team',
-      { registryIds: ['reg-2', 'reg-1'] },
-      { unlessRetired: true },
-    );
+    expect(context.environment('java-team').registryIds).toEqual(['reg-2', 'reg-1']);
     expect(response.body.registries.map((registry) => registry.name)).toEqual([
       'Corp maven',
       'Corp npm',
@@ -686,7 +731,7 @@ describe('registry selection of an environment', () => {
         test: expect.objectContaining({ category: 'credentials_rejected' }),
       }),
     ]);
-    expect(context.environmentStore.updateEnvironment).not.toHaveBeenCalled();
+    expect(context.environment('java-team').registryIds).toEqual([]);
     // The failure is recorded although the administrator did not continue.
     expect(context.table.get('PKGREG#reg-2').verification.status).toBe('failed');
   });
@@ -748,6 +793,84 @@ describe('registry selection of an environment', () => {
     expect(context.table.get('PKGREG#reg-1').verification.status).toBe('verified');
   });
 
+  describe('while the selection is tested', () => {
+    // The pass of the definition is older than 10 minutes, so the save tests
+    // it, and the test waits until the other request is done.
+    const savingSelection = async () => {
+      const context = setup({ environments: [customEnvironment()], revisions: REVISIONS });
+      await context.create();
+      context.advance(11 * 60 * 1000);
+      context.pauseTests();
+      const save = answered(
+        context.selection('PUT', 'java-team', { body: { registryIds: ['reg-1'] } }),
+      );
+      await context.testsWaiting(1);
+      return { context, save };
+    };
+
+    it('saves no selection of a definition that is deleted meanwhile', async () => {
+      const { context, save } = await savingSelection();
+
+      // No environment selects the definition yet, so it can be deleted.
+      const removed = await context.registries('DELETE', ['reg-1'], { query: { revision: '1' } });
+      context.releaseTests();
+      const response = await save;
+
+      expect(removed.statusCode).toBe(200);
+      expect(response.statusCode).toBe(409);
+      expect(response.body.code).toBe('PACKAGE_REGISTRY_CHANGED');
+      expect(response.body.error).toContain('changed or deleted');
+      expect(context.environment('java-team').registryIds).toEqual([]);
+      // A new intent of the environment starts; it has no registry.
+      await expect(
+        context.registryStore.captureEnvironmentRegistries('java-team'),
+      ).resolves.toEqual([]);
+    });
+
+    it('saves no selection of a definition that is changed meanwhile', async () => {
+      const { context, save } = await savingSelection();
+
+      // A change of the mode needs no test of its own.
+      const changed = await context.registries('PUT', ['reg-1'], {
+        body: npmBody({
+          mode: 'additional',
+          scopes: ['@acme'],
+          auth: { kind: 'token' },
+          revision: 1,
+        }),
+      });
+      context.releaseTests();
+      const response = await save;
+
+      expect(changed.statusCode).toBe(200);
+      expect(response.statusCode).toBe(409);
+      expect(response.body.code).toBe('PACKAGE_REGISTRY_CHANGED');
+      expect(context.environment('java-team').registryIds).toEqual([]);
+    });
+
+    it('saves no selection of an environment that is retired meanwhile', async () => {
+      const { context, save } = await savingSelection();
+
+      context.table.put({ ...context.table.get('ENV#java-team'), status: 'RETIRED' });
+      context.releaseTests();
+      const response = await save;
+
+      expect(response.statusCode).toBe(409);
+      expect(response.body.error).toBe('Retired environments cannot be changed');
+      expect(context.environment('java-team').registryIds).toEqual([]);
+    });
+
+    it('saves the selection when nothing changed meanwhile', async () => {
+      const { context, save } = await savingSelection();
+
+      context.releaseTests();
+      const response = await save;
+
+      expect(response.statusCode).toBe(200);
+      expect(context.environment('java-team').registryIds).toEqual(['reg-1']);
+    });
+  });
+
   it('accepts 10 definitions and rejects 11 with the limit stated', async () => {
     const context = setup({ environments: [customEnvironment()], revisions: REVISIONS });
     const ids = [];
@@ -784,7 +907,7 @@ describe('registry selection of an environment', () => {
     expect(response.body.code).toBe('PACKAGE_REGISTRY_CONFLICT');
     expect(response.body.conflicts[0].names).toEqual(['Corp npm', 'Second npm']);
     expect(context.tester.testRegistries).not.toHaveBeenCalled();
-    expect(context.environmentStore.updateEnvironment).not.toHaveBeenCalled();
+    expect(context.environment('java-team').registryIds).toEqual([]);
   });
 
   it('refuses a selection for the Standard environment', async () => {
@@ -839,7 +962,7 @@ describe('registry selection of an environment', () => {
     expect([unknown.statusCode, repeated.statusCode, wrongType.statusCode]).toEqual([
       400, 400, 400,
     ]);
-    expect(context.environmentStore.updateEnvironment).not.toHaveBeenCalled();
+    expect(context.environment('java-team').registryIds).toEqual([]);
   });
 
   it('refuses to change the selection of a retired environment', async () => {
@@ -851,7 +974,7 @@ describe('registry selection of an environment', () => {
     const response = await context.selection('PUT', 'java-team', { body: { registryIds: [] } });
 
     expect(response.statusCode).toBe(409);
-    expect(context.environmentStore.updateEnvironment).not.toHaveBeenCalled();
+    expect(context.environment('java-team').registryIds).toEqual([]);
   });
 
   it('shows an administrator the selection with status, and marks deleted definitions', async () => {
@@ -919,6 +1042,6 @@ describe('registry selection of an environment', () => {
     expect(response.body.code).toBe('PLATFORM_ADMIN_REQUIRED');
     expect(context.table.sent).toHaveLength(0);
     expect(context.tester.testRegistries).not.toHaveBeenCalled();
-    expect(context.environmentStore.updateEnvironment).not.toHaveBeenCalled();
+    expect(context.environment('java-team').registryIds).toEqual([]);
   });
 });

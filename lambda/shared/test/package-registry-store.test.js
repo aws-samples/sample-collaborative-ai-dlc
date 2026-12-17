@@ -123,10 +123,59 @@ describe('package registry store', () => {
       actor: 'a',
     });
 
-    expect(updated.secretVersion).toBe(2);
+    // The secret of the creation has no key; every later one has its own.
+    expect(updated).toMatchObject({ secretVersion: 2, secretKey: 'reg-2' });
     expect([...ssm.parameters.entries()]).toEqual([
-      [`${BASE}/package-registries/reg-1/v2`, 'rotated-secret-value'],
+      [`${BASE}/package-registries/reg-1/v2-reg-2`, 'rotated-secret-value'],
     ]);
+
+    const again = await store.updateRegistry(updated, {
+      value: registryValue(),
+      secret: 'second-rotated-value',
+      actor: 'a',
+    });
+    expect([...ssm.parameters.entries()]).toEqual([
+      [`${BASE}/package-registries/reg-1/v3-reg-3`, 'second-rotated-value'],
+    ]);
+    expect(await store.readSecret(again)).toBe('second-rotated-value');
+  });
+
+  it('keeps the secret of the accepted update when two updates bring a new secret at once', async () => {
+    const created = await create();
+    const update = (secret) =>
+      store.updateRegistry(created, { value: registryValue(), secret, actor: 'a' });
+
+    const [first, second] = await Promise.allSettled([
+      update('secret-of-the-first'),
+      update('secret-of-the-second'),
+    ]);
+
+    expect(first.status).toBe('fulfilled');
+    expect(second).toMatchObject({
+      status: 'rejected',
+      reason: { statusCode: 409, code: 'PACKAGE_REGISTRY_CHANGED' },
+    });
+    // The rejected update removed its own secret and not the one in use.
+    expect([...ssm.parameters.values()]).toEqual(['secret-of-the-first']);
+    await expect(
+      store.resolveRegistry({ registryId: created.registryId, name: 'Corp npm' }),
+    ).resolves.toMatchObject({ secret: 'secret-of-the-first' });
+  });
+
+  it('keeps the key of the secret on an edit without a new one', async () => {
+    const created = await create();
+    const rotated = await store.updateRegistry(created, {
+      value: registryValue(),
+      secret: 'rotated-secret-value',
+      actor: 'a',
+    });
+    const renamed = await store.updateRegistry(rotated, {
+      value: registryValue({ name: 'Renamed' }),
+      actor: 'a',
+    });
+
+    expect(renamed.secretKey).toBe(rotated.secretKey);
+    expect(await store.readSecret(await store.getRegistry('reg-1'))).toBe('rotated-secret-value');
   });
 
   it('removes the secret when authentication is switched off', async () => {
@@ -168,6 +217,79 @@ describe('package registry store', () => {
     expect((await store.getRegistry('reg-1')).verification).toEqual(verification);
     expect(await store.recordVerification(created, { status: 'failed' })).toBeNull();
     expect((await store.getRegistry('reg-1')).verification).toEqual(verification);
+  });
+
+  describe('the selection of an environment', () => {
+    const selectionOf = (environmentId) => ddb.get(`ENV#${environmentId}`)?.registryIds;
+
+    it('is saved with the definitions that were read', async () => {
+      const a = await create({ name: 'a' });
+      const b = await create({ name: 'b' });
+      ddb.put({ pk: 'ENV#java', sk: 'META', status: 'READY', registryIds: [] });
+
+      await store.saveEnvironmentSelection('java', ['reg-2', 'reg-1'], [a, b]);
+
+      expect(ddb.get('ENV#java')).toMatchObject({
+        status: 'READY',
+        registryIds: ['reg-2', 'reg-1'],
+        updatedAt: expect.any(String),
+      });
+      expect(await store.readEnvironmentSelection('java')).toEqual(['reg-2', 'reg-1']);
+    });
+
+    it('is cleared without a definition to check', async () => {
+      ddb.put({ pk: 'ENV#java', sk: 'META', status: 'READY', registryIds: ['reg-1'] });
+
+      await store.saveEnvironmentSelection('java', [], []);
+
+      expect(selectionOf('java')).toEqual([]);
+    });
+
+    it.each([
+      ['deleted', (definition) => store.deleteRegistry(definition)],
+      [
+        'changed',
+        (definition) =>
+          store.updateRegistry(definition, {
+            value: registryValue({ url: 'https://other.example.com/npm' }),
+            actor: 'a',
+          }),
+      ],
+    ])('is not saved when a definition was %s after it was read', async (_, change) => {
+      const kept = await create({ name: 'kept' });
+      const other = await create({ name: 'other' });
+      ddb.put({ pk: 'ENV#java', sk: 'META', status: 'READY', registryIds: [] });
+      await change(other);
+
+      await expect(
+        store.saveEnvironmentSelection('java', ['reg-1', 'reg-2'], [kept, other]),
+      ).rejects.toMatchObject({ statusCode: 409, code: 'PACKAGE_REGISTRY_CHANGED' });
+      expect(selectionOf('java')).toEqual([]);
+    });
+
+    it('is saved when only a test result was recorded after the read', async () => {
+      const created = await create();
+      ddb.put({ pk: 'ENV#java', sk: 'META', status: 'READY' });
+      await store.recordVerification(created, { status: 'verified' });
+
+      await store.saveEnvironmentSelection('java', ['reg-1'], [created]);
+
+      expect(selectionOf('java')).toEqual(['reg-1']);
+    });
+
+    it('is not saved for a retired or unknown environment', async () => {
+      const created = await create();
+      ddb.put({ pk: 'ENV#old', sk: 'META', status: 'RETIRED', registryIds: [] });
+
+      await expect(
+        store.saveEnvironmentSelection('old', ['reg-1'], [created]),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      await expect(
+        store.saveEnvironmentSelection('unknown', ['reg-1'], [created]),
+      ).rejects.toMatchObject({ statusCode: 409 });
+      expect(selectionOf('old')).toEqual([]);
+      expect(ddb.get('ENV#unknown')).toBeUndefined();
+    });
   });
 
   describe('for an intent', () => {
@@ -239,7 +361,18 @@ describe('package registry store', () => {
     expect(packageRegistrySecretName({ base: '/a/b/', registryId: 'r1', secretVersion: 2 })).toBe(
       '/a/b/package-registries/r1/v2',
     );
+    expect(
+      packageRegistrySecretName({
+        base: '/a/b',
+        registryId: 'r1',
+        secretVersion: 2,
+        secretKey: 'k-9',
+      }),
+    ).toBe('/a/b/package-registries/r1/v2-k-9');
     expect(() => packageRegistrySecretName({ base: '', registryId: 'r1' })).toThrow();
     expect(() => packageRegistrySecretName({ base: '/a', registryId: '../x' })).toThrow();
+    expect(() =>
+      packageRegistrySecretName({ base: '/a', registryId: 'r1', secretKey: '../x' }),
+    ).toThrow();
   });
 });

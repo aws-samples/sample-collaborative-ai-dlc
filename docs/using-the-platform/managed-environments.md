@@ -1139,6 +1139,10 @@ repository carries, and each tool applies its own precedence rules:
 | pip             | `~/.config/pip/pip.conf`                 | `PIP_INDEX_URL` and `PIP_EXTRA_INDEX_URL`, a `pip.conf` of a virtual environment, `--index-url` on the command line or in a requirements file                                                           |
 | uv              | `~/.config/uv/uv.toml`                   | A `uv.toml` or `[tool.uv]` in `pyproject.toml` of the repository, `UV_INDEX_URL` and `UV_DEFAULT_INDEX`, and `--index-url` on the command line                                                          |
 
+The credentials of a registry are written for the URL of that registry only.
+A request that a repository setting sends to another registry carries no
+credential of an internal registry.
+
 A lock file that records public URLs is such a repository setting too. To
 enforce that agents use only the internal registry, use one of two controls
 outside this feature:
@@ -1249,8 +1253,9 @@ scope, status, authentication, or certificate.
   built when the environment contains a JDK. uv and tools on Node.js receive
   it through `SSL_CERT_FILE` and `NODE_EXTRA_CA_CERTS`, the only variables a
   stage gains, and only when a registry has a CA certificate. Workflow sensors
-  run with a fixed environment without these two variables, so a sensor that
-  calls uv against a registry with a private CA fails the TLS check.
+  run with a fixed environment; of the stage they receive these two variables
+  and nothing else, so a sensor that calls uv or a tool on Node.js can reach a
+  registry with a private CA.
 - An MCP server secret can no longer be named `SSL_CERT_FILE` or
   `NODE_EXTRA_CA_CERTS`.
 
@@ -1271,6 +1276,11 @@ noted.
 
 A save whose test did not pass answers `422` with
 `PACKAGE_REGISTRY_TEST_FAILED` and the test result; nothing is stored.
+
+A selection is saved only while every selected registry is still the one that
+was tested. When a registry is changed or deleted while the selection is
+tested, the save answers `409` with `PACKAGE_REGISTRY_CHANGED` and stores
+nothing: reload the page and save the selection again.
 
 ### Audit an intent's environment
 

@@ -355,25 +355,38 @@ const SENSOR_ENV_ALLOWLIST = Object.freeze([
   'TZ',
 ]);
 
-const sensorChildEnv = (source = {}) => {
+// The files with the CA certificates of the package registries of the stage
+// (package-registry-setup.js): without them a sensor that starts a package tool
+// cannot reach a registry with a private CA. Only the caller names them. They
+// are never read from the environment of the runtime, so the list above stays
+// as it is, and a path is all they hold.
+const SENSOR_CERTIFICATE_VARIABLES = Object.freeze(['SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS']);
+
+const pickStrings = (names, source) => {
   const env = {};
-  for (const name of SENSOR_ENV_ALLOWLIST) {
+  for (const name of names) {
     if (typeof source?.[name] === 'string') env[name] = source[name];
   }
   return env;
 };
 
+const sensorChildEnv = (source = {}, certificateEnv = null) => ({
+  ...pickStrings(SENSOR_ENV_ALLOWLIST, source),
+  ...pickStrings(SENSOR_CERTIFICATE_VARIABLES, certificateEnv),
+});
+
 // Spawn a child and collect stdout/stderr + exit, enforcing a hard timeout.
 // Never rejects on a non-zero exit (a failing sensor is data, not an error).
 // `spawnFn` injectable for tests.
-const runChild = ({ file, args, timeoutMs, cwd, env, spawnFn = spawn }) => {
+const runChild = ({ file, args, timeoutMs, cwd, env, certificateEnv, spawnFn = spawn }) => {
+  const childEnv = sensorChildEnv(env, certificateEnv);
   if (currentSandbox().enabled) {
     return captureChild({
       command: file,
       args,
       timeoutMs,
       cwd,
-      env: sensorChildEnv(env),
+      env: childEnv,
       spawnFn,
       captureStderr: true,
       inheritCredentialEnvironment: false,
@@ -385,7 +398,7 @@ const runChild = ({ file, args, timeoutMs, cwd, env, spawnFn = spawn }) => {
     let timedOut = false;
     let settled = false;
     const [launched, launchedArgs] = scopedCommand(file, args);
-    const child = spawnFn(launched, launchedArgs, { cwd, env: sensorChildEnv(env), shell: false });
+    const child = spawnFn(launched, launchedArgs, { cwd, env: childEnv, shell: false });
 
     const finish = (exitCode) => {
       if (settled) return;
@@ -681,6 +694,9 @@ export const createSensorRunner = ({
   substitutions = {},
   spawnFn = spawn,
   childEnv = process.env,
+  // `{ SSL_CERT_FILE, NODE_EXTRA_CA_CERTS }` of the package registries of the
+  // stage, or null. See SENSOR_CERTIFICATE_VARIABLES.
+  certificateEnv = null,
   changedFileProvenance = null,
   fileListOptions = {},
   // Milliseconds left of the stage's wall-clock budget, read per child. The
@@ -971,6 +987,7 @@ export const createSensorRunner = ({
         timeoutMs: bound.timeoutMs,
         cwd: workspaceDir,
         env: childEnv,
+        certificateEnv,
         spawnFn,
       });
       const { result, detail } = resultFromScript({

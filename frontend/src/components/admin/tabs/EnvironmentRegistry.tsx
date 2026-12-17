@@ -887,6 +887,7 @@ export function EnvironmentRegistry() {
                         key={environment.environmentId}
                         environmentId={environment.environmentId}
                         environmentName={environment.name}
+                        publishedRevisionId={environment.publishedRevisionId}
                         retired={environment.status === 'RETIRED'}
                       />
                     </TabsContent>

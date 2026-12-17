@@ -376,6 +376,9 @@ resource "aws_iam_role_policy" "control" {
           "dynamodb:Query",
           "dynamodb:Scan",
           "dynamodb:TransactWriteItems",
+          # A registry selection is saved on the condition that the selected
+          # definitions are still the ones that were tested.
+          "dynamodb:ConditionCheckItem",
         ]
         Resource = [
           var.registry_table_arn,

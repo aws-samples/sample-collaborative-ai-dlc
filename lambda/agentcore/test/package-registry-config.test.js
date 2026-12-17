@@ -1,3 +1,4 @@
+import yaml from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import {
   bunfigToml,
@@ -118,27 +119,121 @@ describe('the files of the npm family', () => {
   it('gives yarn 2 and later the default server, the scopes and the CA file', () => {
     const text = yarnrcYml([registry(), scoped()], { caBundlePath: '/home/node/ca.pem' });
 
-    expect(text).toContain('npmRegistryServer: "https://nexus.example.com/repository/npm-group/"');
-    expect(text).toContain('npmAuthToken: "npm-token-value"');
-    expect(text).toContain(
-      [
-        'npmScopes:',
-        '  "acme":',
-        '    npmRegistryServer: "https://artifactory.example.com/api/npm/team/"',
-        '    npmAlwaysAuth: true',
-        '    npmAuthIdent: "reader:p@ss:w/rd"',
-      ].join('\n'),
-    );
-    expect(text).toContain('httpsCaFilePath: "/home/node/ca.pem"');
+    expect(yaml.load(text)).toEqual({
+      npmRegistryServer: 'https://nexus.example.com/repository/npm-group/',
+      npmScopes: {
+        acme: { npmRegistryServer: 'https://artifactory.example.com/api/npm/team/' },
+        'acme-tools': { npmRegistryServer: 'https://artifactory.example.com/api/npm/team/' },
+      },
+      npmRegistries: {
+        'https://nexus.example.com/repository/npm-group': {
+          npmAlwaysAuth: true,
+          npmAuthToken: 'npm-token-value',
+        },
+        'https://artifactory.example.com/api/npm/team': {
+          npmAlwaysAuth: true,
+          npmAuthIdent: 'reader:p@ss:w/rd',
+        },
+      },
+      httpsCaFilePath: '/home/node/ca.pem',
+    });
     expect(text).not.toContain('unsafeHttpWhitelist');
   });
 
-  it('lets yarn 2 use a replace registry on http by naming its host', () => {
-    const text = yarnrcYml([
-      registry({ url: 'http://nexus.internal:8081/npm', auth: { kind: 'none' }, secret: null }),
-    ]);
+  describe('the credentials yarn 2 and later sends', () => {
+    // How yarn chooses the credentials of a request (its getAuthConfiguration):
+    // the settings of the scope when they hold credentials, else the settings
+    // of the registry the request goes to, else the top level of the file.
+    const sentByYarn = (text, { to, scope = null }) => {
+      const config = yaml.load(text);
+      const ofScope = scope ? config.npmScopes?.[scope] : null;
+      const source =
+        ofScope?.npmAuthToken || ofScope?.npmAuthIdent
+          ? ofScope
+          : (config.npmRegistries?.[to.replace(/\/$/, '')] ?? config);
+      return source.npmAuthToken ?? source.npmAuthIdent ?? null;
+    };
+    const OTHER = 'https://registry.other.example/';
 
-    expect(text).toContain('unsafeHttpWhitelist:\n  - "nexus.internal"');
+    it('go to the registry they belong to', () => {
+      const text = yarnrcYml([registry(), scoped()]);
+
+      expect(sentByYarn(text, { to: 'https://nexus.example.com/repository/npm-group/' })).toBe(
+        'npm-token-value',
+      );
+      expect(
+        sentByYarn(text, { to: 'https://artifactory.example.com/api/npm/team/', scope: 'acme' }),
+      ).toBe('reader:p@ss:w/rd');
+    });
+
+    it.each([
+      ['a token', registry()],
+      ['a user name and a password', registry({ auth: { kind: 'basic', username: 'reader' } })],
+    ])('do not go to a registry that the repository names, with %s', (_what, definition) => {
+      const text = yarnrcYml([definition]);
+
+      expect(sentByYarn(text, { to: OTHER })).toBeNull();
+      expect(Object.keys(yaml.load(text))).toEqual(['npmRegistryServer', 'npmRegistries']);
+    });
+
+    it('of the replace registry do not go to an additional registry without authentication', () => {
+      const open = scoped({ auth: { kind: 'none', username: null }, secret: null });
+      const text = yarnrcYml([registry(), open]);
+
+      expect(sentByYarn(text, { to: open.url, scope: 'acme' })).toBeNull();
+      expect(yaml.load(text).npmRegistries).toEqual({
+        'https://nexus.example.com/repository/npm-group': {
+          npmAlwaysAuth: true,
+          npmAuthToken: 'npm-token-value',
+        },
+      });
+    });
+
+    it('of an additional registry do not go to a registry that the repository names for its scope', () => {
+      const text = yarnrcYml([scoped()]);
+
+      expect(sentByYarn(text, { to: OTHER, scope: 'acme' })).toBeNull();
+      expect(yaml.load(text).npmScopes.acme).toEqual({
+        npmRegistryServer: 'https://artifactory.example.com/api/npm/team/',
+      });
+    });
+
+    it('are not written at all for registries without authentication', () => {
+      const text = yarnrcYml([
+        registry({ auth: { kind: 'none', username: null }, secret: null }),
+        scoped({ auth: { kind: 'none', username: null }, secret: null }),
+      ]);
+
+      expect(text).not.toMatch(/npmRegistries|npmAuth|npmAlwaysAuth/);
+    });
+  });
+
+  it.each([
+    [
+      'a replace registry',
+      [registry({ url: 'http://nexus.internal:8081/npm', auth: { kind: 'none' }, secret: null })],
+      ['nexus.internal'],
+    ],
+    [
+      'an additional registry alone',
+      [scoped({ url: 'http://team.internal:8081/npm/' })],
+      ['team.internal'],
+    ],
+    [
+      'a replace registry on https and an additional registry on http',
+      [registry(), scoped({ url: 'http://team.internal/npm/' })],
+      ['team.internal'],
+    ],
+    [
+      'two registries on http on one host',
+      [
+        registry({ url: 'http://nexus.internal:8081/npm' }),
+        scoped({ url: 'http://nexus.internal:8081/team/' }),
+      ],
+      ['nexus.internal'],
+    ],
+  ])('lets yarn 2 use %s on http by naming its host', (_what, definitions, hosts) => {
+    expect(yaml.load(yarnrcYml(definitions)).unsafeHttpWhitelist).toEqual(hosts);
   });
 
   it('gives bun the default registry and the scopes in its own file', () => {

@@ -946,6 +946,7 @@ const runStageSensors = async ({
   workspaceDir,
   changedFileProvenance = unknownChangedFileProvenance('not_provided'),
   env,
+  certificateEnv = null,
   spawnFn,
   store,
   publish,
@@ -974,6 +975,7 @@ const runStageSensors = async ({
       workspaceDir,
       changedFileProvenance,
       env,
+      certificateEnv,
       spawnFn,
       store,
       publish,
@@ -1019,6 +1021,7 @@ const runSensorsWithGraph = async ({
   workspaceDir,
   changedFileProvenance = unknownChangedFileProvenance('not_provided'),
   env,
+  certificateEnv = null,
   spawnFn,
   store,
   publish,
@@ -1038,6 +1041,7 @@ const runSensorsWithGraph = async ({
     substitutions: {},
     spawnFn,
     childEnv: env,
+    certificateEnv,
     changedFileProvenance,
     remainingStageMs,
     loadScriptClosure,
@@ -3793,11 +3797,14 @@ const runStageAttempt = async (
   // a registry gains nothing here. Fail closed: a registry that cannot be
   // prepared ends the stage with its name, so no tool falls back to a public
   // registry unnoticed. The variables (only with a CA certificate) join
-  // `redirectEnv`, the env of every CLI this stage spawns.
+  // `redirectEnv`, the env of every CLI this stage spawns, and go to the
+  // sensors of the stage, whose environment is otherwise a fixed list.
+  let packageRegistryEnv = null;
   try {
     const prepared = await preparePackageRegistries({ packageRegistries, executionId, projectId });
     held.releasePackageRegistries = prepared.release;
     redirectEnv = { ...redirectEnv, ...prepared.env };
+    packageRegistryEnv = prepared.env;
   } catch (e) {
     logger.error('package registry setup failed', {
       code: e?.code ?? e?.name,
@@ -5470,6 +5477,7 @@ const runStageAttempt = async (
       workspaceDir,
       changedFileProvenance,
       env,
+      certificateEnv: packageRegistryEnv,
       spawnFn,
       store,
       publish,
@@ -5746,6 +5754,7 @@ const runStageAttempt = async (
         loadScriptClosure,
         workspaceDir,
         env,
+        certificateEnv: packageRegistryEnv,
         spawnFn,
         store,
         publish,

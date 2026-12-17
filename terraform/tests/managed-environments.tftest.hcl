@@ -243,6 +243,16 @@ run "control_serves_package_registries_with_narrow_grants" {
     error_message = "The control lambda may write, read and delete only the secrets of package registries."
   }
 
+  # Saving a selection checks, in the transaction that writes it, that the
+  # selected definitions are still the ones that were tested.
+  assert {
+    condition = length([
+      for s in jsondecode(aws_iam_role_policy.control.policy).Statement : s
+      if contains(flatten([s.Action]), "dynamodb:ConditionCheckItem") && contains(flatten([s.Resource]), "arn:aws:dynamodb:us-east-1:123456789012:table/test-registry")
+    ]) == 1
+    error_message = "The control lambda must be allowed to condition-check the registry table in a transaction."
+  }
+
   assert {
     condition = [
       for s in jsondecode(aws_iam_role_policy.control.policy).Statement : s
