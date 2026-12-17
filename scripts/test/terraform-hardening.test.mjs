@@ -374,7 +374,9 @@ const importDeclaration = /^import\s[\w$*{}\s,]+\sfrom\s*'[^']+';/gm;
 const isProductionSource = (path) =>
   /\.[cm]?js$/.test(path) &&
   !/\.test\.[cm]?js$/.test(path) &&
-  !/(^|\/)(test|node_modules)\//.test(path);
+  // A dot directory holds build output (the .build bundle of a function), not
+  // source: the test reads what is committed.
+  !/(^|\/)(test|node_modules|\.[^/]+)\//.test(path);
 const sourceFilesOf = (directory) =>
   readdirSync(join(root, directory), { recursive: true })
     .filter(isProductionSource)
