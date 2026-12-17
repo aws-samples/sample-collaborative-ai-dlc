@@ -4434,7 +4434,9 @@ const launchIntent = async ({
   // started the run. Best-effort like the other timeline events; the first
   // starter is also on META (`firstStartedBy`, written with the status CAS).
   // After the invoke, so a start that rolls back leaves no row; the invoke is
-  // asynchronous, so the engine's first event may sort before this one.
+  // asynchronous, so the engine's first event may sort before this one. A
+  // native hand-off that throws after its row moved on leaves no row either,
+  // even though that run goes on: the rollback above leaves the row alone.
   const firstStart = priorStatus === 'DRAFT';
   await store
     .appendEvent({
