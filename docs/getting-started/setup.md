@@ -91,6 +91,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 
 | Variable                                                                                      | Description                                                                                |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [`alarm_actions`](#alarm_actions)                                                             | Existing SNS topics (or other alarm actions) that every platform alarm notifies.           |
 | [`acm_certificate_arn`](#acm_certificate_arn)                                                 | Existing us-east-1 certificate for the application hostnames.                              |
 | [`agentcore_image_tag`](#agentcore_image_tag)                                                 | Use a pre-built AgentCore ECR image instead of a local build.                              |
 | [`aidlc_custom_source_gitlab_token_secret_arn`](#aidlc_custom_source_gitlab_token_secret_arn) | Token secret for importing private GitLab methodology releases.                            |
@@ -1229,6 +1230,16 @@ Example: `cors_allow_localhost = false` is recommended for production deployment
 
 ### Logging, encryption, and data protection
 
+#### `alarm_actions`
+
+**Type:** list of strings. **Default:** `[]`.
+
+Existing CloudWatch alarm-action ARNs, typically SNS topics, that every platform alarm notifies: when it fires and again when it recovers. The platform alarms on problems an operator has to act on, such as a failed user access or discussion file cleanup, a missed scheduled run, a notification request moved to its dead-letter queue, and Yjs worker capacity. With `[]` no alarm notifies anyone, and alarms only change state in the CloudWatch console.
+
+Example: `alarm_actions = ["arn:aws:sns:us-east-1:111122223333:ops-alerts"]`. The deployment does not create the topic or its subscriptions: create the topic, subscribe an email address or chat integration, and confirm the subscription before you rely on it. The topic policy must let CloudWatch (`cloudwatch.amazonaws.com`) publish to it, and an encrypted topic's key must allow it too.
+
+On a new deployment, the apply creates the alarms and each one sends a notification as it settles into its first state, so expect a short burst. On an existing deployment, setting `alarm_actions` updates the alarms without changing their state, and an alarm notifies only when its state changes: the apply sends nothing, and an alarm that is already in ALARM stays silent until it recovers and fires again. After the apply, check the CloudWatch console for alarms already in ALARM. Alarms added by later updates notify the same actions. [`yjs_scaling.alarm_actions`](#yjs_scaling), when set, replaces this list for the Yjs worker alarm only.
+
 #### `api_access_log_identity`
 
 **Type:** bool. **Default:** `null` (enabled when `environment` is `prod`).
@@ -1659,7 +1670,7 @@ Controls the Yjs collaboration server's Fargate workers, memory safeguards, and 
 | `max_document_bytes`       | `8388608` (8 MiB)     | Maximum encoded size of one document; positive whole number of bytes.                                                                                                    |
 | `max_total_document_bytes` | `67108864` (64 MiB)   | Total encoded-document budget per worker; positive whole number of bytes, at least `max_document_bytes`.                                                                 |
 | `max_buffered_bytes`       | `16777216` (16 MiB)   | Socket-buffer limit in bytes; positive whole number, at least `max_document_bytes + 1024` for framing.                                                                   |
-| `alarm_actions`            | `[]`                  | Existing CloudWatch alarm-action ARNs, typically SNS topics; `[]` sends no alarm notifications. The same actions run for alarm and recovery transitions.                 |
+| `alarm_actions`            | `[]`                  | Alarm-action ARNs for the Yjs worker alarm only; `[]` uses the root [`alarm_actions`](#alarm_actions). The same actions run for alarm and recovery transitions.          |
 | `autoscaling`              | `null`                | Omit or use `null` for fixed capacity; `{}` enables scaling with the default bounds below and requires cluster mode.                                                     |
 | `autoscaling.min_capacity` | `2`                   | Minimum workers, a whole number at least 2 and no greater than `max_capacity`.                                                                                           |
 | `autoscaling.max_capacity` | `8`                   | Maximum workers, a whole number between `min_capacity` and 64.                                                                                                           |
