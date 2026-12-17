@@ -19,3 +19,10 @@ variable "yjs_scaling" {
   })
   default = {}
 }
+
+locals {
+  # yjs_scaling.alarm_actions wins when set; otherwise the worker alarm notifies the root alarm_actions.
+  yjs_scaling = merge(var.yjs_scaling, {
+    alarm_actions = length(var.yjs_scaling.alarm_actions) > 0 ? var.yjs_scaling.alarm_actions : var.alarm_actions
+  })
+}

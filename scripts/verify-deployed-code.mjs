@@ -290,6 +290,12 @@ async function checkYjsService(state) {
     );
 }
 
+// The check takes half a minute on a deployed stack, so it reports each
+// finished batch. Progress goes to stderr: stdout keeps the one result line.
+function progress(text) {
+  console.error(`  ${text}`);
+}
+
 // An AWS error (access denied, not found) fails the check instead of hiding it.
 async function guarded(label, check) {
   try {
@@ -299,14 +305,21 @@ async function guarded(label, check) {
   }
 }
 
-async function checkInBatches(items, check) {
+async function checkInBatches(label, items, check) {
   const problems = [];
   for (let start = 0; start < items.length; start += PARALLEL_CALLS) {
     const batch = items.slice(start, start + PARALLEL_CALLS);
     problems.push(
       ...(await Promise.all(batch.map((item) => guarded(item.address, () => check(item))))).flat(),
     );
+    progress(`${label}: ${start + batch.length} of ${items.length} checked`);
   }
+  return problems;
+}
+
+async function checkOne(label, check) {
+  const problems = await guarded(label, check);
+  progress(`${label}: checked`);
   return problems;
 }
 
@@ -317,14 +330,17 @@ async function verify(state) {
   const aliases = resources.filter((resource) => resource.type === 'aws_lambda_alias');
   const pushedImages = resources.filter((resource) => resource.type === 'docker_registry_image');
   const expectedCode = expectedCodeByFunction(lambdas);
-  const problems = [
-    ...(await checkInBatches(lambdas, checkFunction)),
-    ...(await checkInBatches(aliases, (alias) => checkAlias(alias, expectedCode))),
-    ...(await checkInBatches(pushedImages, checkPushedImage)),
-    ...(await guarded('AgentCore runtime', () => checkAgentCoreRuntime(state))),
-    ...(await guarded('Yjs ECS service', () => checkYjsService(state))),
-  ];
   const scope = `${lambdas.length} Lambda functions, ${aliases.length} aliases, ${pushedImages.length} pushed images, the AgentCore runtime and the Yjs service`;
+  progress(`Checking ${scope}...`);
+  const problems = [
+    ...(await checkInBatches('Lambda functions', lambdas, checkFunction)),
+    ...(await checkInBatches('Lambda aliases', aliases, (alias) =>
+      checkAlias(alias, expectedCode),
+    )),
+    ...(await checkInBatches('Pushed images', pushedImages, checkPushedImage)),
+    ...(await checkOne('AgentCore runtime', () => checkAgentCoreRuntime(state))),
+    ...(await checkOne('Yjs ECS service', () => checkYjsService(state))),
+  ];
   const withoutPackage = lambdas.filter((lambda) => !hasLocalPackage(lambda)).length;
   return { problems, scope, withoutPackage, rebuilt: rebuiltUnderInputName.length };
 }

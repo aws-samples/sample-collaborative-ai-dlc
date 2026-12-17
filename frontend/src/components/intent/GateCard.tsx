@@ -460,7 +460,7 @@ export function GateCard({
                   onBlur={agentNote.onBlur}
                   placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
                   rows={4}
-                  className="bg-background text-sm"
+                  className="rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm"
                 />
                 {supportsAttachments && <GateAttachments upload={upload} disabled={readOnly} />}
               </Disclosure>

@@ -75,7 +75,9 @@ The installer selects the newest available release, which may be a preview relea
 
 Follow the installer's prompts. When it asks for your administrator password, type it and press **Enter**. The characters do not appear as you type, and the installer does not save the password. It passes the password to the AWS CLI on standard input, so it does not appear in the process list. For unattended runs, set `AIDLC_ADMIN_PASSWORD` instead. The installer stops exporting it at startup, so the commands it runs (Terraform, npm and the frontend build) do not inherit it. The installer's own starting environment still holds the variable while it runs, so on a shared host prefer the prompt. Set the variable from a secret store, a masked CI secret or `read -rs AIDLC_ADMIN_PASSWORD && export AIDLC_ADMIN_PASSWORD`, not inline on the command line, where it lands in your shell history. The installer cannot clear it from the shell or CI step that called it, so unset it there when the installer finishes. If you turned on AWS CLI command history (`cli_history = enabled`), the AWS CLI also records the password in its history database.
 
-When installation finishes, open the **Application URL** printed in the terminal. Sign in with the administrator email and password you supplied.
+When installation finishes, open the **Application URL**, the first line of the summary printed in the terminal. Sign in with the administrator email and password you supplied.
+
+The summary lists only what you need after an installation: the URL, the release, the authentication settings, the SSO endpoints to register with your identity provider and, when the deployment has NAT gateways, the NAT addresses to allowlist. `bash /tmp/aidlc-install.sh status` prints these values again, with the release folder on its `Checkout:` line. To see every Terraform output, run `terraform -chdir=<folder>/terraform output`, where `<folder>` is that `Checkout:` line.
 
 You can now [add users](#users-and-access) and [connect your Git and issue-tracking providers](#configure-provider-oauth-apps). The web application is already deployed; [frontend setup](#set-up-the-frontend) covers branding and local development.
 
@@ -89,6 +91,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 
 | Variable                                                                                      | Description                                                                                |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [`alarm_actions`](#alarm_actions)                                                             | Existing SNS topics (or other alarm actions) that every platform alarm notifies.           |
 | [`acm_certificate_arn`](#acm_certificate_arn)                                                 | Existing us-east-1 certificate for the application hostnames.                              |
 | [`agentcore_image_tag`](#agentcore_image_tag)                                                 | Use a pre-built AgentCore ECR image instead of a local build.                              |
 | [`aidlc_custom_source_gitlab_token_secret_arn`](#aidlc_custom_source_gitlab_token_secret_arn) | Token secret for importing private GitLab methodology releases.                            |
@@ -192,6 +195,8 @@ Edit `terraform/environments/dev.tfvars`: set `aws_region` to the same Region yo
 ```
 
 The deployment takes 15-30 minutes. Neptune DB cluster creation takes the longest.
+
+`deploy-terraform.sh` ends with a short summary that starts with the **Application URL**. It does not print the list of Terraform outputs that `terraform apply` shows; run `terraform -chdir=terraform output` to see them all. The plan prints one `Refreshed <n> resources and read <m> data sources.` line in place of a line per resource; the planned changes, warnings and the `Plan:` line print as usual. On a deployed stack that refresh takes a few minutes, so a running count shows it is still working: one line every 250 resources in a log, or one line updated in place in a terminal, with a note when one data source takes 30 seconds or more. Steps that otherwise print nothing for a while (the checks of the saved plan, the deployed code check, an apply without resource changes, the baseline reseed, the frontend upload) print `  ... still <step> (30s)` every 15 seconds; set `AIDLC_HEARTBEAT_SECONDS` to another whole number of seconds, or to `0` to turn that off.
 
 Unlike the managed installer, nothing here rewrites `dev.tfvars` for you — it is yours to edit, and the scripts only read it.
 
@@ -344,7 +349,7 @@ Because these are inlined at build time, changing the domain always requires a r
 ./scripts/deploy-frontend.sh dev
 ```
 
-This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache.
+This regenerates `.env`, builds the frontend, uploads it to S3, and invalidates the CloudFront cache. It prints one line per upload step and one when the invalidation is requested; upload errors still print.
 
 #### Branding
 
@@ -532,7 +537,7 @@ terraform -chdir=terraform output -raw application_domain
 
 ### GitHub (code host + GitHub Issues)
 
-The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
+The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../development/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
 
 Configure OAuth and GitHub App independently. They remain enabled simultaneously, and each space chooses its authentication type.
 
@@ -783,6 +788,10 @@ bash /tmp/aidlc-install.sh update
 
 The installer reuses your saved deployment settings, backs up Terraform state, and updates both the infrastructure and the web application. Its safeguards reject plans that unexpectedly destroy persistent resources. After the apply, it [checks that AWS runs the code it built](#check-the-deployed-code).
 
+The update first says what it fetches (`Fetching AI-DLC v<version>...`, or the branch); a download error shows under that line. Once the checkout shows that the update runs, it lists its phases (`Steps: checkout, state backup, plan, apply, administrator, frontend`; an SSO-only installation has no administrator phase). Each phase starts with a numbered header such as `[3/6] Plan` and ends with its time (`Phase plan took 3m58s.`), and the summary shows the total time of the phases, without the time spent at the confirmation prompt, and the time of each one. When the deployment has an OS package epoch, the summary also shows it (`OS packages: last refreshed 2026-W49`), with the refresh command when the epoch is older than the current week. Terraform's list of outputs is not printed and the summary does not point to it: run the installer's `status` command to see the summary values again.
+
+In a terminal, and in GitHub Actions, the phase headers, the `Warning:` and `Error:` prefixes and the summary title are in colour. When the output goes to a file or a pipe, or `NO_COLOR` is set, or `TERM=dumb`, the installer and the deployment scripts print plain text and run Terraform with `-no-color`. To keep the colour while you save the output with `tee`, set `FORCE_COLOR=1`.
+
 If that release is already installed, it prints `Already on AI-DLC v<version>.` and stops. To apply configuration changes without waiting for a new release, follow [Change settings on a managed installation](#change-settings-on-a-managed-installation).
 
 ### Choose a release version
@@ -824,7 +833,7 @@ Find the setting you want in the [configuration reference](#configuration-refere
 bash /tmp/aidlc-install.sh update --reapply
 ```
 
-`--reapply` tells the installer to deploy again even if the selected software version is already installed. This applies your saved settings and rebuilds the web application.
+`--reapply` tells the installer to deploy again even if the selected software version is already installed. This applies your saved settings and deploys the web application again. It rebuilds the web application only when its sources or settings changed; otherwise it reuses the last build (see [Installer files](#installer-files)). To force a rebuild, delete the `frontend-build` folder of the data directory first.
 
 The command still checks for the newest release. To change settings while keeping your current software version, first look up that version with `status`, then include it:
 
@@ -840,7 +849,9 @@ By default, the installer stores these files in your home directory (`~`):
 
 - **Downloaded releases:** `~/.local/share/collaborative-ai-dlc/releases/`, with a separate folder for each fixed release version.
 - **Terraform settings:** `~/.config/collaborative-ai-dlc/terraform/environments/`, reused across updates.
+- **Last frontend build:** `~/.local/share/collaborative-ai-dlc/frontend-build/`, reused by the next update when the frontend has not changed (see below).
 - **Terraform providers:** `~/.local/share/collaborative-ai-dlc/terraform-plugin-cache/`, shared by the release folders so an update does not download them again.
+- **Terraform modules:** `terraform/.terraform/modules/` inside each release folder. The installer's `terraform init` skips the modules that only the tests in `terraform/tests` use, because a deployment never runs them. A release folder then holds about 60 MB of modules instead of about 850 MB.
 
 The installer keeps a `current` shortcut to the last successfully installed release. It changes that shortcut only after the AWS infrastructure, administrator setup, and frontend deployment all succeed. If an update fails, the shortcut still points to the previous release; AWS changes already applied are not automatically rolled back.
 
@@ -856,6 +867,10 @@ mkdir -p "$data/terraform-plugin-cache"
 AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
   terraform -chdir="$(readlink "$data/current")/terraform" init
 ```
+
+The installer skips the test modules by pointing `terraform init` at the empty folder `terraform/.terraform/no-tests`; do not put files there. Because of this, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
+
+The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), `scripts/deploy-frontend.sh` (the build commands), the generated settings, the branding assets, the `VITE_*` and `NODE_ENV` environment and the Node.js version are all unchanged; a checkout with local changes, or a saved build that cannot be read, always builds. It holds one build, is kept after `destroy`, and is safe to delete. Do not run two updates that share the data directory at the same time. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
 
 ### Update a manual installation
 
@@ -881,7 +896,7 @@ It compares:
 - **The AgentCore runtime:** the digest of its container image.
 - **The Yjs ECS service:** the image of its current task definition, and the image digest of the service's own container in its running tasks of that task definition. Tasks still starting, and the containers ECS adds by itself (such as the GuardDuty security agent), are not compared; the check says how many tasks still starting it skipped.
 
-On success it prints one line with what it checked, then how long the check took (`Deployed code check took 0m12s.`). Otherwise it prints one line per difference, with the resource address, the expected value and the actual one, and the deployment fails. Account IDs in these lines show as `<account>`. Terraform has already applied the plan at that point. The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run, and the managed installer does not record the new version, so the next `install` or `update` deploys it again.
+While it runs, it prints one progress line per batch of checks. On success it prints one line with what it checked, then how long the check took (`Deployed code check took 0m12s.`). Otherwise it prints one line per difference, with the resource address, the expected value and the actual one, and the deployment fails. Account IDs in these lines show as `<account>`. Terraform has already applied the plan at that point. The steps after the apply (authentication inventory, baseline reseed, version preparation) did not run, and the managed installer does not record the new version, so the next `install` or `update` deploys it again.
 
 | Message                                                             | Meaning                                                                                                                                                                                                                            | What to do                                                                                                                                                                                                                                          |
 | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -919,7 +934,8 @@ so later deployments, including a direct `terraform plan`, keep that value. A
 new value gives both images a new tag and reruns only their last layer, which
 upgrades the OS packages; the tool and dependency layers stay cached. A plain
 `update` never changes the value. Every deployment prints
-`OS package epoch: <value> (<source>)` and notes when the value is older than
+`OS package epoch: <value> (<source>)`, where the source is the name of the
+`.tfvars` file, `--var`, `TF_VAR_os_packages_epoch` or `default`, and notes when the value is older than
 the current week.
 
 A second refresh in the same week writes the same value and rebuilds nothing.
@@ -1098,7 +1114,7 @@ Operators have two equivalent paths, both idempotent:
     --payload '{"dryRun":true}' --cli-binary-format raw-in-base64-out /tmp/out.json
   ```
 
-Both paths share the same shared core, so the result is identical. Migration is **never** automatic — operators run it on demand. See [Git and Tracker Integration → Migrating from legacy issue integration](../using-the-platform/git-integration.md#migrating-from-legacy-issue-integration) for full context, including why nothing is removed and the migration tooling stays deployed permanently.
+Both paths share the same shared core, so the result is identical. Migration is **never** automatic — operators run it on demand. See [Git and Tracker Integration → Migrating from legacy issue integration](../development/git-integration.md#migrating-from-legacy-issue-integration) for full context, including why nothing is removed and the migration tooling stays deployed permanently.
 
 ## Terraform variable details
 
@@ -1165,7 +1181,7 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 | `"public-egress"` | Also routes OAuth connectors, Slack notification settings, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
 | `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                                             |
 
-Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment: one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
+Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment (the `NAT egress IPs` line of the summary and of `install.sh status`): one for non-production, two for `prod`. See [static egress IPs](../development/git-integration.md#static-egress-ips).
 
 #### `vpc_block_public_access_exclusion`
 
@@ -1216,6 +1232,16 @@ Moving an existing deployment from its own VPC to an existing VPC replaces every
 Example: `cors_allow_localhost = false` is recommended for production deployments that do not need local frontend development.
 
 ### Logging, encryption, and data protection
+
+#### `alarm_actions`
+
+**Type:** list of strings. **Default:** `[]`.
+
+Existing CloudWatch alarm-action ARNs, typically SNS topics, that every platform alarm notifies: when it fires and again when it recovers. The platform alarms on problems an operator has to act on, such as a failed user access or discussion file cleanup, a missed scheduled run, a notification request moved to its dead-letter queue, and Yjs worker capacity. With `[]` no alarm notifies anyone, and alarms only change state in the CloudWatch console.
+
+Example: `alarm_actions = ["arn:aws:sns:us-east-1:111122223333:ops-alerts"]`. The deployment does not create the topic or its subscriptions: create the topic, subscribe an email address or chat integration, and confirm the subscription before you rely on it. The topic policy must let CloudWatch (`cloudwatch.amazonaws.com`) publish to it, and an encrypted topic's key must allow it too.
+
+On a new deployment, the apply creates the alarms and each one sends a notification as it settles into its first state, so expect a short burst. On an existing deployment, setting `alarm_actions` updates the alarms without changing their state, and an alarm notifies only when its state changes: the apply sends nothing, and an alarm that is already in ALARM stays silent until it recovers and fires again. After the apply, check the CloudWatch console for alarms already in ALARM. Alarms added by later updates notify the same actions. [`yjs_scaling.alarm_actions`](#yjs_scaling), when set, replaces this list for the Yjs worker alarm only.
 
 #### `api_access_log_identity`
 
@@ -1424,7 +1450,7 @@ github_instance_secrets = {
 }
 ```
 
-See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
+See [GHES setup](../development/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
 
 #### `github_instance_app_secrets`
 
@@ -1440,7 +1466,7 @@ github_instance_app_secrets = {
 }
 ```
 
-See [GHES App setup and independent testing](../using-the-platform/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
+See [GHES App setup and independent testing](../development/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
 
 #### `gitlab_instance_secrets`
 
@@ -1456,7 +1482,7 @@ gitlab_instance_secrets = {
 }
 ```
 
-Register the OAuth app and provide network access as described in [self-managed GitLab setup](../using-the-platform/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
+Register the OAuth app and provide network access as described in [self-managed GitLab setup](../development/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
 
 #### `lane_sync_policy`
 
@@ -1647,7 +1673,7 @@ Controls the Yjs collaboration server's Fargate workers, memory safeguards, and 
 | `max_document_bytes`       | `8388608` (8 MiB)     | Maximum encoded size of one document; positive whole number of bytes.                                                                                                    |
 | `max_total_document_bytes` | `67108864` (64 MiB)   | Total encoded-document budget per worker; positive whole number of bytes, at least `max_document_bytes`.                                                                 |
 | `max_buffered_bytes`       | `16777216` (16 MiB)   | Socket-buffer limit in bytes; positive whole number, at least `max_document_bytes + 1024` for framing.                                                                   |
-| `alarm_actions`            | `[]`                  | Existing CloudWatch alarm-action ARNs, typically SNS topics; `[]` sends no alarm notifications. The same actions run for alarm and recovery transitions.                 |
+| `alarm_actions`            | `[]`                  | Alarm-action ARNs for the Yjs worker alarm only; `[]` uses the root [`alarm_actions`](#alarm_actions). The same actions run for alarm and recovery transitions.          |
 | `autoscaling`              | `null`                | Omit or use `null` for fixed capacity; `{}` enables scaling with the default bounds below and requires cluster mode.                                                     |
 | `autoscaling.min_capacity` | `2`                   | Minimum workers, a whole number at least 2 and no greater than `max_capacity`.                                                                                           |
 | `autoscaling.max_capacity` | `8`                   | Maximum workers, a whole number between `min_capacity` and 64.                                                                                                           |

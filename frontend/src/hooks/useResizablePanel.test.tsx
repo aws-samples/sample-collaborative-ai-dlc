@@ -10,8 +10,15 @@ const options = {
   viewportFraction: 1,
   anchor: 'right' as const,
 };
-const key = (k: string) =>
-  ({ key: k, preventDefault: () => {} }) as React.KeyboardEvent<HTMLDivElement>;
+const key = (
+  k: string,
+  modifiers: { altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {},
+) =>
+  ({
+    key: k,
+    preventDefault: vi.fn(),
+    ...modifiers,
+  }) as unknown as React.KeyboardEvent<HTMLElement>;
 const grow = (result: { current: ReturnType<typeof useResizablePanel> }, times: number) => {
   for (let i = 0; i < times; i += 1) act(() => result.current.handleResizeKey(key('ArrowLeft')));
 };
@@ -146,7 +153,9 @@ describe('useResizablePanel width persistence', () => {
     expect(localStorage.getItem(sidebar.storageKey)).toBe('300');
   });
 
-  it('resets to the default width and persists the reset', () => {
+  // A double click on the panel's divider line: the width the reader chose
+  // gives way to the default, and the default is what the next visit finds.
+  it('resets a chosen width to the default and persists the reset', () => {
     localStorage.setItem(sidebar.storageKey, '400');
     const { result } = renderHook(() => useResizablePanel(sidebar));
     expect(result.current.width).toBe(384);
@@ -155,4 +164,19 @@ describe('useResizablePanel width persistence', () => {
     act(() => vi.advanceTimersByTime(250));
     expect(localStorage.getItem(sidebar.storageKey)).toBe('260');
   });
+
+  // The keys arrive from the panel's grip, which keeps the focus after a
+  // click: Alt+Left and Cmd+Left there must still go back a page.
+  it.each([{ altKey: true }, { ctrlKey: true }, { metaKey: true }])(
+    'leaves an arrow key with a modifier (%o) to the browser',
+    (modifier) => {
+      const { result } = renderHook(() => useResizablePanel(sidebar));
+      const event = key('ArrowLeft', modifier);
+      act(() => result.current.handleResizeKey(event));
+      expect(result.current.width).toBe(260);
+      expect(event.preventDefault).not.toHaveBeenCalled();
+      act(() => vi.runAllTimers());
+      expect(localStorage.getItem(sidebar.storageKey)).toBeNull();
+    },
+  );
 });

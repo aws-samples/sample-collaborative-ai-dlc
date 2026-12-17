@@ -22,28 +22,77 @@ import yaml from 'js-yaml';
 import { stubPublicEcr } from './helpers/public-ecr.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const installer = join(root, 'scripts/install.sh');
-const inspector = join(root, 'scripts/inspect-terraform-plan.mjs');
-const deployFrontend = join(root, 'scripts/deploy-frontend.sh');
-const deployTerraform = join(root, 'scripts/deploy-terraform.sh');
-const destroyTerraform = join(root, 'scripts/destroy.sh');
-const generateEnv = join(root, 'scripts/generate-env.sh');
+// The scripts mask deployment values when GITHUB_ACTIONS is true, which CI
+// sets for this process too; each test that wants the masks sets it itself.
+delete process.env.GITHUB_ACTIONS;
+// Colour is decided from these and from the terminal; the tests read plain text.
+for (const name of ['AIDLC_COLOR', 'FORCE_COLOR', 'CLICOLOR_FORCE', 'NO_COLOR', 'TERM']) {
+  delete process.env[name];
+}
+// The scripts under test, relative to the repository root, where run()
+// starts them. A command built from this file's absolute location would
+// depend on where the checkout lives; file reads and copies join them to root.
+const installer = 'scripts/install.sh';
+const inspector = 'scripts/inspect-terraform-plan.mjs';
+const deployFrontend = 'scripts/deploy-frontend.sh';
+const deployTerraform = 'scripts/deploy-terraform.sh';
+const destroyTerraform = 'scripts/destroy.sh';
+const generateEnv = 'scripts/generate-env.sh';
 const releaseWorkflow = join(root, '.github/workflows/release.yml');
 const prepareWorkflow = join(root, '.github/workflows/prepare-release.yml');
 const demoWorkflow = join(root, '.github/workflows/deploy-demo.yml');
 const mainDemoWorkflow = join(root, '.github/workflows/deploy-main.yml');
 const yjsDockerfile = join(root, 'lambda/yjs-server/Dockerfile');
 
-const run = (file, args, options = {}) =>
-  spawnSync(file, args, {
-    cwd: options.cwd ?? root,
+// PWD follows the working directory, even when options.env copies
+// process.env: bash keeps an inherited PWD that names the same folder, so from
+// a checkout reached through a symlink the scripts would find themselves under
+// the link instead of under root.
+const run = (file, args, options = {}) => {
+  const cwd = options.cwd ?? root;
+  return spawnSync(file, args, {
+    cwd,
     encoding: 'utf8',
-    env: { ...process.env, ...options.env },
+    env: { ...process.env, ...options.env, PWD: cwd },
     shell: false,
     input: options.input,
   });
+};
 
 const writeJson = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+// The shell libraries the deployment scripts source.
+const scriptsLib = join(root, 'scripts/lib');
+
+// The case arm of a fake terraform that answers every `terraform output`
+// form as Terraform does: `-json` alone prints all outputs, each value under
+// "value"; `-raw NAME` and `-json NAME` print one, and fail when it is
+// missing. A value written as { env, fallback, json } is read from that
+// variable when the fake runs, so one fixture serves several runs; json
+// parses the text, as for a list output.
+const fakeTerraformOutputs = (outputs) => {
+  const program = `
+    const read = (spec) => {
+      if (typeof spec !== "object") return spec;
+      const text = process.env[spec.env] || spec.fallback;
+      return spec.json ? JSON.parse(text) : text;
+    };
+    const values = Object.fromEntries(
+      Object.entries(${JSON.stringify(outputs)}).map(([name, spec]) => [name, read(spec)]),
+    );
+    const args = process.argv.slice(1);
+    const [format, name] = args.slice(args.indexOf("output") + 1);
+    if (!name) {
+      const all = Object.entries(values).map(([key, value]) => [key, { sensitive: false, value }]);
+      console.log(JSON.stringify(Object.fromEntries(all)));
+      process.exit(0);
+    }
+    if (!Object.hasOwn(values, name)) {
+      console.error("Error: Output " + JSON.stringify(name) + " not found");
+      process.exit(1);
+    }
+    console.log(format === "-json" ? JSON.stringify(values[name]) : String(values[name]));`;
+  return `  *"output "*|*" output") node -e '${program}' -- "$@" ;;`;
+};
 
 test('release process helper preserves shell metacharacters in script paths and arguments', () => {
   const fixture = mkdtempSync(join(tmpdir(), 'aidlc-process-args-'));
@@ -494,12 +543,95 @@ test('demo backend resolution rejects missing configuration before publishing ou
 });
 
 test('deployment scripts enforce locked dependencies without install hooks', () => {
-  const terraformDeployment = readFileSync(deployTerraform, 'utf8');
-  const frontendDeployment = readFileSync(deployFrontend, 'utf8');
+  const terraformDeployment = readFileSync(join(root, deployTerraform), 'utf8');
+  const frontendDeployment = readFileSync(join(root, deployFrontend), 'utf8');
 
   assert.match(terraformDeployment, /npm ci --ignore-scripts/);
-  assert.match(terraformDeployment, /terraform init -lockfile=readonly/);
+  assert.match(terraformDeployment, /terraform init \S* ?-lockfile=readonly/);
   assert.match(frontendDeployment, /npm ci --ignore-scripts/);
+});
+
+test('the installer keeps the same copy of the scripts/lib/ui.sh functions it uses', () => {
+  // install.sh runs downloaded on its own and cannot source the library.
+  const library = readFileSync(join(scriptsLib, 'ui.sh'), 'utf8');
+  const installScript = readFileSync(join(root, installer), 'utf8');
+  const definition = (text, name) => {
+    const start = text.indexOf(`\n${name}() {\n`);
+    return start < 0 ? `${name} is missing` : text.slice(start, text.indexOf('\n}\n', start) + 3);
+  };
+  const copied = ['ui_color_decide', 'ui_style', 'ui_phase'];
+  assert.deepEqual(
+    copied.map((name) => definition(installScript, name)),
+    copied.map((name) => definition(library, name)),
+  );
+});
+
+// Runs destroy.sh from a copy of the scripts with a fake Terraform that
+// records the init arguments and fails the next command, so the run stops
+// right after init. Returns the init arguments.
+const destroyInitArgs = (env) => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-destroy-init-'));
+  mkdirSync(join(dir, 'terraform'));
+  mkdirSync(join(dir, 'config/environments'), { recursive: true });
+  mkdirSync(join(dir, 'bin'));
+  cpSync(join(root, 'scripts/lib'), join(dir, 'scripts/lib'), { recursive: true });
+  cpSync(join(root, destroyTerraform), join(dir, 'scripts/destroy.sh'));
+  writeFileSync(join(dir, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
+  writeFileSync(join(dir, 'config/environments/dev.s3.tfbackend'), 'bucket = "state"\n');
+  writeFileSync(
+    join(dir, 'bin/terraform'),
+    `#!/usr/bin/env bash\n[[ "$2" == init ]] || exit 1\nprintf '%s\\n' "$*" > "${dir}/init"\n`,
+    { mode: 0o755 },
+  );
+  run('bash', [join(dir, 'scripts/destroy.sh'), 'dev', '--yes'], {
+    env: {
+      PATH: `${join(dir, 'bin')}:${process.env.PATH}`,
+      AIDLC_CONFIG_DIR: join(dir, 'config'),
+      AIDLC_MANAGED_INSTALL: '',
+      GITHUB_ACTIONS: '',
+      ...env,
+    },
+  });
+  return readFileSync(join(dir, 'init'), 'utf8').trim().split(' ');
+};
+
+test("a developer's destroy keeps the modules of terraform/tests in its init", () => {
+  assert.equal(destroyInitArgs({}).includes('-test-directory=.terraform/no-tests'), false);
+});
+
+test('a managed destroy skips the modules of terraform/tests in its init', () => {
+  assert.ok(
+    destroyInitArgs({ AIDLC_MANAGED_INSTALL: '1' }).includes('-test-directory=.terraform/no-tests'),
+  );
+});
+
+test('the filtered destroy init asks for no input, so a prompt cannot hide behind the filter', () => {
+  assert.ok(destroyInitArgs({}).includes('-input=false'));
+});
+
+test('a destroy in GitHub Actions skips the modules of terraform/tests in its init', () => {
+  assert.ok(
+    destroyInitArgs({ GITHUB_ACTIONS: 'true' }).includes('-test-directory=.terraform/no-tests'),
+  );
+});
+
+test('the installer init skips the modules of terraform/tests, whose empty folder stays empty', () => {
+  const read = (name) => readFileSync(join(root, 'scripts', name), 'utf8');
+  // A managed checkout is never a developer's: the installer always skips
+  // them, and runs destroy.sh as a managed install.
+  const installScript = read('install.sh');
+  assert.match(
+    installScript,
+    /mkdir -p "\$checkout\/terraform\/\.terraform\/no-tests"\n\s*terraform -chdir="\$checkout\/terraform" init -reconfigure -test-directory=\.terraform\/no-tests \\\n/,
+  );
+  assert.match(
+    installScript,
+    /AIDLC_MANAGED_INSTALL=1 \\\n\s*AIDLC_YES=1 \\\n\s*bash "\$destroy_script"/,
+  );
+  // Init would load whatever is in the folder, so it stays empty: nothing in
+  // the repository may put a test there.
+  const skipped = join(root, 'terraform', '.terraform', 'no-tests');
+  assert.deepEqual(existsSync(skipped) ? readdirSync(skipped) : [], []);
 });
 
 test('Yjs image ships its shared authorization modules and Cedar policy for its non-root runtime', () => {
@@ -538,7 +670,7 @@ test('Yjs image ships its shared authorization modules and Cedar policy for its 
 });
 
 test('baseline seeding waits for Lambda without retrying the invocation', () => {
-  const terraformDeployment = readFileSync(deployTerraform, 'utf8');
+  const terraformDeployment = readFileSync(join(root, deployTerraform), 'utf8');
 
   assert.match(terraformDeployment, /AWS_MAX_ATTEMPTS=1 aws lambda invoke/);
   assert.match(terraformDeployment, /--cli-read-timeout 0/);
@@ -638,26 +770,32 @@ test('frontend env generation requires a domain and uses application_url', () =>
   mkdirSync(join(fixture, 'terraform'), { recursive: true });
   mkdirSync(join(fixture, 'frontend'), { recursive: true });
   mkdirSync(join(config, 'environments'), { recursive: true });
-  cpSync(generateEnv, script);
+  cpSync(join(root, generateEnv), script);
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
   writeFileSync(join(config, 'environments/dev.tfvars'), 'environment = "dev"\n');
   writeFileSync(
     join(bin, 'terraform'),
     `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$AIDLC_TERRAFORM_LOG"
 case "$*" in
-  "output -raw environment") printf 'dev\\n' ;;
-  "output -raw aws_region") printf 'eu-central-1\\n' ;;
-  "output -raw user_pool_id") printf 'eu-central-1_pool-1\\n' ;;
-  "output -raw user_pool_client_id") printf 'client-1\\n' ;;
-  "output -raw application_url") printf '%s\\n' "\${AIDLC_FAKE_APP_URL:-}" ;;
-  "output -raw application_domain") printf '%s\\n' "\${AIDLC_FAKE_APP_DOMAIN:-}" ;;
-  "output -raw cloudfront_domain_name") printf '%s\\n' "\${AIDLC_FAKE_CLOUDFRONT_DOMAIN:-}" ;;
+${fakeTerraformOutputs({
+  environment: 'dev',
+  aws_region: 'eu-central-1',
+  user_pool_id: 'eu-central-1_pool-1',
+  user_pool_client_id: 'client-1',
+  application_url: { env: 'AIDLC_FAKE_APP_URL', fallback: '' },
+  application_domain: { env: 'AIDLC_FAKE_APP_DOMAIN', fallback: '' },
+  cloudfront_domain_name: { env: 'AIDLC_FAKE_CLOUDFRONT_DOMAIN', fallback: '' },
+})}
 esac
 `,
     { mode: 0o755 },
   );
+  const terraformLog = join(fixture, 'terraform.log');
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     AIDLC_CONFIG_DIR: config,
+    AIDLC_TERRAFORM_LOG: terraformLog,
   };
 
   const missing = run('bash', [script, 'dev'], { cwd: fixture, env });
@@ -677,6 +815,83 @@ esac
   const contents = readFileSync(join(fixture, 'frontend/.env'), 'utf8');
   assert.match(contents, /^VITE_APP_ORIGIN="https:\/\/canonical\.example\.com"$/m);
   assert.match(contents, /^VITE_WEBSOCKET_URL=wss:\/\/app\.example\.com\/ws$/m);
+  // Outputs the state does not have keep their fallbacks.
+  assert.match(contents, /^VITE_AUTH_MODE=local$/m);
+  assert.match(contents, /^VITE_COGNITO_HOSTED_UI_DOMAIN=""$/m);
+  // Each run reads every output with one call.
+  assert.deepEqual(readFileSync(terraformLog, 'utf8').trim().split('\n'), [
+    'output -json',
+    'output -json',
+  ]);
+});
+
+test('frontend env generation stops as before when Terraform cannot read the state', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'aidlc-generate-env-no-state-'));
+  const bin = join(fixture, 'bin');
+  for (const path of ['bin', 'scripts/lib', 'terraform', 'frontend', 'config/environments']) {
+    mkdirSync(join(fixture, path), { recursive: true });
+  }
+  cpSync(join(root, generateEnv), join(fixture, 'scripts/generate-env.sh'));
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
+  writeFileSync(join(fixture, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
+  writeFileSync(
+    join(bin, 'terraform'),
+    '#!/usr/bin/env bash\nprintf "Error: Backend initialization required\\n" >&2\nexit 1\n',
+    { mode: 0o755 },
+  );
+  const result = run('bash', [join(fixture, 'scripts/generate-env.sh'), 'dev'], {
+    cwd: fixture,
+    env: { PATH: `${bin}:${process.env.PATH}`, AIDLC_CONFIG_DIR: join(fixture, 'config') },
+  });
+  assert.equal(result.status, 1);
+  assert.equal(
+    result.stderr,
+    'Error: Terraform outputs not available. Deploy infrastructure first.\n',
+  );
+  assert.equal(existsSync(join(fixture, 'frontend/.env')), false);
+});
+
+test('frontend deployment refuses outputs from another environment before uploading', () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'aidlc-deploy-frontend-env-'));
+  const bin = join(fixture, 'bin');
+  const log = join(fixture, 'commands.log');
+  for (const path of ['bin', 'scripts/lib', 'terraform', 'frontend', 'config/environments']) {
+    mkdirSync(join(fixture, path), { recursive: true });
+  }
+  cpSync(join(root, deployFrontend), join(fixture, 'scripts/deploy-frontend.sh'));
+  cpSync(scriptsLib, join(fixture, 'scripts/lib'), { recursive: true });
+  writeFileSync(join(fixture, 'scripts/generate-env.sh'), '#!/usr/bin/env bash\nexit 0\n', {
+    mode: 0o755,
+  });
+  writeFileSync(join(fixture, 'config/environments/dev.tfvars'), 'environment = "dev"\n');
+  writeFileSync(
+    join(bin, 'terraform'),
+    `#!/usr/bin/env bash
+printf 'terraform %s\\n' "$*" >> "$AIDLC_COMMAND_LOG"
+case "$*" in
+${fakeTerraformOutputs({ environment: 'prod', s3_bucket_name: 'prod-frontend' })}
+esac
+`,
+    { mode: 0o755 },
+  );
+  for (const command of ['aws', 'npm']) {
+    writeFileSync(
+      join(bin, command),
+      `#!/usr/bin/env bash\nprintf '${command} %s\\n' "$*" >> "$AIDLC_COMMAND_LOG"\n`,
+      { mode: 0o755 },
+    );
+  }
+  const result = run('bash', [join(fixture, 'scripts/deploy-frontend.sh'), 'dev'], {
+    cwd: fixture,
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      AIDLC_CONFIG_DIR: join(fixture, 'config'),
+      AIDLC_COMMAND_LOG: log,
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /terraform is initialized for 'prod' but you requested 'dev'/);
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['terraform output -json']);
 });
 
 test('Terraform plan inspection rejects protected deletion and allows the retired agent pool', () => {
@@ -760,7 +975,7 @@ test('the v1 installer deploy honors the destruction override like the v2 inspec
   // deploy_v1 carries its own inline copy of the plan inspection; run that
   // exact script so the documented AIDLC_ALLOW_DESTROY contract covers
   // explicit v1 installs, downgrades, and reapplies too.
-  const inline = readFileSync(installer, 'utf8').match(
+  const inline = readFileSync(join(root, installer), 'utf8').match(
     /deploy_v1\(\)[\s\S]*?node -e '([\s\S]+?)'\s+"\$plan_json"/,
   );
   assert.ok(inline, 'deploy_v1 inline plan inspector not found in scripts/install.sh');
@@ -1051,11 +1266,13 @@ case "$*" in
     done
     ;;
   *"show -json "*) printf '{"resource_changes":[]}\\n' ;;
-  *" output -raw application_url"*) printf 'https://app.example.invalid\\n' ;;
-  *"output -raw aws_region"*) printf 'eu-west-1\\n' ;;
-  *"output -raw v2_executions_table_name"*) printf 'auth-summary\\n' ;;
-  *" output -raw environment"*) printf 'summary\\n' ;;
-  *" output -raw seed_blocks_lambda_name"*) printf 'seed-summary\\n' ;;
+${fakeTerraformOutputs({
+  application_url: 'https://app.example.invalid',
+  aws_region: 'eu-west-1',
+  v2_executions_table_name: 'auth-summary',
+  environment: 'summary',
+  seed_blocks_lambda_name: 'seed-summary',
+})}
 esac
 `,
     { mode: 0o755 },
@@ -1146,29 +1363,45 @@ const standaloneDeployEnv = (dir, { customDomain = false } = {}) => {
     `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$AIDLC_TERRAFORM_LOG"
 case "$*" in
+  "apply "*)
+    # Progress, a warning and Terraform's coloured output list, as a real apply prints them.
+    printf 'module.api.aws_lambda_function.this: Modifications complete after 2s\\n'
+    printf 'Warning: Argument is deprecated\\n'
+    [[ -z "\${AIDLC_FAKE_APPLY_EXIT:-}" ]] || exit "$AIDLC_FAKE_APPLY_EXIT"
+    printf '\\033[0m\\033[1m\\033[32m\\nApply complete! Resources: 0 added, 1 changed, 0 destroyed.\\033[0m\\n'
+    printf '\\033[0m\\033[1m\\033[32m\\nOutputs:\\n\\n'
+    printf '\\033[0mmarker_arn = "arn:aws:iam::000000000000:role/marker"\\n'
+    ;;
   *"plan "*)
+    # The refresh lines with resource IDs, a warning and the plan line, coloured as Terraform prints them.
+    printf '\\033[0m\\033[1mmodule.api.aws_api_gateway_rest_api.this: Refreshing state... [id=api-0example]\\033[0m\\n'
+    printf '\\033[0m\\033[1mdata.aws_caller_identity.current: Read complete after 0s [id=000000000000]\\033[0m\\n'
+    printf '\\nWarning: Argument is deprecated\\n'
+    [[ -z "\${AIDLC_FAKE_PLAN_EXIT:-}" ]] || exit "$AIDLC_FAKE_PLAN_EXIT"
+    printf '\\033[1mPlan:\\033[0m 0 to add, 1 to change, 0 to destroy.\\n'
     for arg in "$@"; do
       [[ "$arg" == -out=* ]] && : > "\${arg#-out=}"
     done
     ;;
   *"show -json "*) printf '{"resource_changes":[]}\\n' ;;
-  *" output -json application_aliases"*)
-    printf '%s\\n' "\${AIDLC_FAKE_ALIASES:-[]}"
-    ;;
-  *" output -raw application_url"*) printf '%s\\n' "\${AIDLC_FAKE_APP_URL:-https://app.example.invalid}" ;;
-  *" output -raw application_domain"*) printf '%s\\n' "\${AIDLC_FAKE_APP_DOMAIN:-app.example.invalid}" ;;
-  *" output -raw custom_domain_enabled"*) printf '%s\\n' "\${AIDLC_FAKE_CUSTOM_DOMAIN:-false}" ;;
-  *" output -raw dns_managed_by_terraform"*) printf '%s\\n' "\${AIDLC_FAKE_DNS_MANAGED:-false}" ;;
-  *" output -raw dns_target"*) printf '%s\\n' "\${AIDLC_FAKE_DNS_TARGET:-d111111abcdef8.cloudfront.net}" ;;
-  *" output -raw auth_mode"*) printf '%s\\n' "\${AIDLC_FAKE_AUTH_MODE:-local}" ;;
-  *" output -json sso_providers"*) printf '%s\\n' "\${AIDLC_FAKE_SSO_PROVIDERS:-[]}" ;;
-  *" output -raw oidc_idp_callback_url"*) printf 'https://broker.example.invalid/oauth2/idpresponse\\n' ;;
-  *" output -raw saml_acs_url"*) printf 'https://broker.example.invalid/saml2/idpresponse\\n' ;;
-  *" output -raw saml_entity_id"*) printf 'urn:amazon:cognito:sp:eu-west-1_pool\\n' ;;
-  *"output -raw aws_region"*) printf 'eu-west-1\\n' ;;
-  *"output -raw v2_executions_table_name"*) printf 'auth-summary\\n' ;;
-  *" output -raw environment"*) printf 'summary\\n' ;;
-  *" output -raw seed_blocks_lambda_name"*) printf 'seed-summary\\n' ;;
+${fakeTerraformOutputs({
+  application_aliases: { env: 'AIDLC_FAKE_ALIASES', fallback: '[]', json: true },
+  application_url: { env: 'AIDLC_FAKE_APP_URL', fallback: 'https://app.example.invalid' },
+  application_domain: { env: 'AIDLC_FAKE_APP_DOMAIN', fallback: 'app.example.invalid' },
+  custom_domain_enabled: { env: 'AIDLC_FAKE_CUSTOM_DOMAIN', fallback: 'false' },
+  dns_managed_by_terraform: { env: 'AIDLC_FAKE_DNS_MANAGED', fallback: 'false' },
+  dns_target: { env: 'AIDLC_FAKE_DNS_TARGET', fallback: 'd111111abcdef8.cloudfront.net' },
+  auth_mode: { env: 'AIDLC_FAKE_AUTH_MODE', fallback: 'local' },
+  sso_providers: { env: 'AIDLC_FAKE_SSO_PROVIDERS', fallback: '[]', json: true },
+  oidc_idp_callback_url: 'https://broker.example.invalid/oauth2/idpresponse',
+  saml_acs_url: 'https://broker.example.invalid/saml2/idpresponse',
+  saml_entity_id: 'urn:amazon:cognito:sp:eu-west-1_pool',
+  nat_egress_public_ips: { env: 'AIDLC_FAKE_NAT_IPS', fallback: '["192.0.2.20"]', json: true },
+  aws_region: 'eu-west-1',
+  v2_executions_table_name: 'auth-summary',
+  environment: 'summary',
+  seed_blocks_lambda_name: 'seed-summary',
+})}
 esac
 `,
     { mode: 0o755 },
@@ -1261,6 +1494,140 @@ test('standalone all/apply fails Public ECR authentication before Terraform or r
     assert.ok(!existsSync(terraformLog));
     assert.ok(!existsSync(awsLog));
   }
+});
+
+const outputCalls = (terraformLog) =>
+  readFileSync(terraformLog, 'utf8')
+    .split('\n')
+    .filter((line) => /(^| )output( |$)/.test(line))
+    .map((line) => line.replace(/^-chdir=\S+ /, ''));
+
+test('standalone deployment reads every output with one call after the apply', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-outputs-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  // Before the plan, only the deployed OS package epoch is read.
+  assert.deepEqual(outputCalls(terraformLog), ['output -raw os_packages_epoch', 'output -json']);
+  const commands = readFileSync(terraformLog, 'utf8').trim().split('\n');
+  const applied = commands.findIndex((line) => line.startsWith('apply '));
+  const loaded = commands.findIndex((line) => line.endsWith(' output -json'));
+  assert.ok(applied >= 0 && loaded === applied + 1, commands.join('\n'));
+  assert.ok(commands.includes('initialize-inventory eu-west-1 auth-summary'));
+  assert.ok(commands.includes('prepare-releases eu-west-1 seed-summary'));
+  assert.match(deployed.stdout, /Application URL:\s+https:\/\/app\.example\.invalid/);
+});
+
+test('standalone deployment hides the output list Terraform prints after the apply', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-hidden-outputs-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.match(deployed.stdout, /^Apply complete! Resources: 0 added, 1 changed, 0 destroyed\./m);
+  assert.match(deployed.stdout, /^module\.api\.aws_lambda_function\.this: Modifications complete/m);
+  assert.match(deployed.stdout, /^Warning: Argument is deprecated$/m);
+  assert.doesNotMatch(deployed.stdout, /marker_arn|000000000000|^Outputs:/m);
+  // The filter resets the colour Terraform leaves open before the hint.
+  assert.match(
+    deployed.stdout.replaceAll('\u001b[0m', ''),
+    /^Terraform outputs are not printed; list them with: terraform -chdir=\S+\/terraform output$/m,
+  );
+  assert.match(deployed.stdout, /Infrastructure deployment complete/);
+});
+
+test('standalone deployment prints the plan without its refresh lines', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-plan-refresh-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const planned = run(
+    'bash',
+    [deployTerraform, 'summary', '--phase', 'plan', '--plan-file', planFile],
+    { env },
+  );
+  assert.equal(planned.status, 0, planned.stderr);
+  assert.doesNotMatch(planned.stdout, /Refreshing state|Read complete|api-0example|000000000000/);
+  assert.match(planned.stdout, /^Refreshed 1 resources and read 1 data sources\.$/m);
+  assert.match(planned.stdout, /^Warning: Argument is deprecated$/m);
+  assert.match(planned.stdout, /Plan:.* 0 to add, 1 to change, 0 to destroy\./);
+  assert.match(planned.stdout, /^Terraform plan ready: /m);
+});
+
+test('standalone deployment keeps the exit code of a failed plan behind the refresh filter', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-plan-fails-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  const planned = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_PLAN_EXIT: '1' },
+  });
+  assert.equal(planned.status, 1);
+  assert.match(planned.stdout, /^Refreshed 1 resources and read 1 data sources\.$/m);
+  assert.match(planned.stdout, /^Warning: Argument is deprecated$/m);
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /^show |^apply /m);
+});
+
+test('standalone deployment keeps the exit code of a failed apply behind the output filter', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-apply-fails-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_APPLY_EXIT: '1' },
+  });
+  assert.equal(deployed.status, 1);
+  assert.match(deployed.stdout, /Modifications complete/);
+  assert.doesNotMatch(deployed.stdout, /Terraform outputs are not printed|deployment complete/);
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /output -json|initialize-inventory/);
+});
+
+test('standalone deployment summary starts with the application URL', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-summary-url-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  const lines = deployed.stdout.split('\n');
+  assert.equal(
+    lines[lines.indexOf('Infrastructure deployment complete') + 1],
+    '  Application URL: https://app.example.invalid',
+  );
+});
+
+// Replaces the fake's answer to every `terraform output` form.
+const withOutputsAnswer = (terraform, answer) =>
+  writeFileSync(
+    terraform,
+    readFileSync(terraform, 'utf8').replace(
+      'case "$*" in',
+      `case "$*" in\n  *"output "*|*" output") ${answer} ;;`,
+    ),
+  );
+// A state without outputs: `-json` prints {} and a named read fails.
+const noOutputsAnswer =
+  '[[ "$*" == *"output -json" ]] && printf "{}" || { printf "Error: Output \\"%s\\" not found\\n" "${@: -1}" >&2; exit 1; }';
+const stateLockAnswer = 'echo "Error: Error acquiring the state lock" >&2; exit 1';
+
+// These two keep the failures of the per-output reads.
+test('standalone deployment stops after the apply when the state has no inventory output', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-no-outputs-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+  withOutputsAnswer(join(dir, 'bin/terraform'), noOutputsAnswer);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 1);
+  assert.match(deployed.stderr, /^Error: Output "aws_region" not found$/m);
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /initialize-inventory/);
+});
+
+test('standalone deployment stops with Terraform error when the outputs cannot be read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-outputs-error-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir);
+  withOutputsAnswer(join(dir, 'bin/terraform'), stateLockAnswer);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 1);
+  assert.match(deployed.stderr, /^Error: Error acquiring the state lock$/m);
+  assert.doesNotMatch(readFileSync(terraformLog, 'utf8'), /initialize-inventory/);
 });
 
 test('standalone deployment forwards --var overrides to terraform plan', () => {
@@ -1600,21 +1967,25 @@ test('frontend environment generation preserves enterprise provider labels', () 
   mkdirSync(config, { recursive: true });
   mkdirSync(join(dir, 'terraform'));
   mkdirSync(join(dir, 'frontend'));
-  cpSync(generateEnv, join(scripts, 'generate-env.sh'));
+  cpSync(join(root, generateEnv), join(scripts, 'generate-env.sh'));
+  mkdirSync(join(scripts, 'lib'));
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   writeFileSync(join(config, 'summary.tfvars'), 'environment = "summary"\n');
   writeFileSync(
     join(bin, 'terraform'),
     `#!/usr/bin/env bash
 case "$*" in
-  *"output -raw environment"*) printf 'summary\\n' ;;
-  *"output -raw aws_region"*) printf 'eu-west-1\\n' ;;
-  *"output -raw user_pool_id"*) printf 'eu-west-1_pool\\n' ;;
-  *"output -raw user_pool_client_id"*) printf 'client-id\\n' ;;
-  *"output -raw auth_mode"*) printf 'hybrid\\n' ;;
-  *"output -raw cognito_hosted_ui_domain"*) printf 'https://broker.example.invalid\\n' ;;
-  *"output -raw auth_callback_url"*) printf 'https://app.example.invalid/auth/callback\\n' ;;
-  *"output -json sso_providers"*) printf '%s\\n' "$AIDLC_FAKE_SSO_PROVIDERS" ;;
-  *"output -raw application_domain"*) printf 'app.example.invalid\\n' ;;
+${fakeTerraformOutputs({
+  environment: 'summary',
+  aws_region: 'eu-west-1',
+  user_pool_id: 'eu-west-1_pool',
+  user_pool_client_id: 'client-id',
+  auth_mode: 'hybrid',
+  cognito_hosted_ui_domain: 'https://broker.example.invalid',
+  auth_callback_url: 'https://app.example.invalid/auth/callback',
+  sso_providers: { env: 'AIDLC_FAKE_SSO_PROVIDERS', fallback: '[]', json: true },
+  application_domain: 'app.example.invalid',
+})}
 esac
 `,
     { mode: 0o755 },
@@ -1647,6 +2018,19 @@ esac
   );
 });
 
+// Each value has its ::add-mask:: line before the first other line that shows it.
+const assertMaskedBeforeShown = (stdout, values) => {
+  const lines = stdout.split('\n');
+  for (const value of values) {
+    const masked = lines.indexOf(`::add-mask::${value}`);
+    const shown = lines.findIndex(
+      (line) => !line.startsWith('::add-mask::') && line.includes(value),
+    );
+    assert.ok(masked >= 0, `${value} is not masked`);
+    assert.ok(shown > masked, `${value} is shown at line ${shown}, masked at line ${masked}`);
+  }
+};
+
 test('standalone deployment summary reports the custom domain and external DNS records', () => {
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-domain-'));
   const { env, planFile } = standaloneDeployEnv(dir, { customDomain: true });
@@ -1662,6 +2046,36 @@ test('standalone deployment summary reports the custom domain and external DNS r
     deployed.stdout,
     /www\.aidlc\.example\.com\s+A\s+-> d111111abcdef8\.cloudfront\.net/,
   );
+  // Outside GitHub Actions nothing is masked.
+  assert.doesNotMatch(deployed.stdout, /::add-mask::/);
+});
+
+test('standalone deployment in GitHub Actions masks the summary values before it prints them', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-masks-'));
+  const { env, terraformLog, planFile } = standaloneDeployEnv(dir, { customDomain: true });
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, GITHUB_ACTIONS: 'true' },
+  });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assertMaskedBeforeShown(deployed.stdout, [
+    'https://broker.example.invalid/oauth2/idpresponse',
+    'https://broker.example.invalid/saml2/idpresponse',
+    'urn:amazon:cognito:sp:eu-west-1_pool',
+    'd111111abcdef8.cloudfront.net',
+    '192.0.2.20',
+  ]);
+  // The deployed values are masked before the plan can print them.
+  const lines = deployed.stdout.split('\n');
+  assert.ok(
+    lines.indexOf('::add-mask::d111111abcdef8.cloudfront.net') <
+      lines.indexOf('Planning deployment...'),
+  );
+  assert.deepEqual(outputCalls(terraformLog), [
+    'output -json',
+    'output -raw os_packages_epoch',
+    'output -json',
+  ]);
 });
 
 test('standalone deployment summary stays quiet about DNS when Terraform manages it', () => {
@@ -1674,6 +2088,27 @@ test('standalone deployment summary stays quiet about DNS when Terraform manages
   assert.equal(deployed.status, 0, deployed.stderr);
   assert.match(deployed.stdout, /Custom domain:\s+aidlc\.example\.com/);
   assert.doesNotMatch(deployed.stdout, /DNS is managed outside/);
+});
+
+test('standalone deployment summary lists the NAT egress addresses for the default VPC scope', () => {
+  // The apply no longer prints its output list, so the summary is where they show.
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-nat-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], { env });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.match(deployed.stdout, /^ {2}NAT egress IPs: {2}\["192\.0\.2\.20"\]$/m);
+});
+
+test('standalone deployment summary has no NAT line for a deployment without NAT gateways', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-deploy-no-nat-'));
+  const { env, planFile } = standaloneDeployEnv(dir);
+
+  const deployed = run('bash', [deployTerraform, 'summary', '--plan-file', planFile], {
+    env: { ...env, AIDLC_FAKE_NAT_IPS: '[]' },
+  });
+  assert.equal(deployed.status, 0, deployed.stderr);
+  assert.doesNotMatch(deployed.stdout, /NAT egress/);
 });
 
 test('standalone destroy supports custom local environments and backs up state', () => {
@@ -1734,7 +2169,7 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.equal(destroyed.status, 0, destroyed.stderr);
   // The destroy plan builds the Lambda packages, which need the root dependencies.
   const installed = readFileSync(terraformLog, 'utf8').indexOf(
-    `npm ci --ignore-scripts in ${root}\n`,
+    `npm ci --ignore-scripts --no-fund in ${root}\n`,
   );
   assert.notEqual(installed, -1);
   assert.ok(installed < readFileSync(terraformLog, 'utf8').indexOf('plan '));
@@ -1743,14 +2178,18 @@ printf 'npm %s in %s\\n' "$*" "$PWD" >> "$TERRAFORM_LOG"
   assert.equal(readdirSync(backups).length, 1);
   assert.match(readFileSync(join(backups, readdirSync(backups)[0]), 'utf8'), /"version":4/);
   const commands = readFileSync(terraformLog, 'utf8');
-  assert.match(commands, /init -reconfigure/);
+  // A standalone destroy in a developer's checkout keeps the test modules.
+  // Its output is a pipe here, so Terraform runs without colour.
+  assert.match(commands, /init -no-color -reconfigure -backend-config=/);
+  assert.match(commands, /apply -no-color -auto-approve /);
+  assert.match(commands, /destroy -no-color /);
   assert.match(commands, /state pull/);
   assert.match(
     commands,
     /plan .*local-test\.tfvars -var=deletion_protection=false .*module\.neptune\.aws_neptune_cluster\.main .*module\.dynamodb\.aws_dynamodb_table\.yjs_documents .*module\.agentcore\.aws_dynamodb_table\.v2_executions -out=.*teardown-preparation\.tfplan/,
   );
   assert.match(commands, /show -json .*teardown-preparation\.tfplan/);
-  assert.match(commands, /apply -auto-approve .*teardown-preparation\.tfplan/);
+  assert.match(commands, /apply .*-auto-approve .*teardown-preparation\.tfplan/);
   assert.match(
     commands,
     /destroy .*local-test\.tfvars -var=deletion_protection=false -auto-approve/,
@@ -1812,7 +2251,10 @@ exit 0
     /plan .*-var=deletion_protection=false .*module\.auth\.aws_cognito_user_pool\.main .*module\.neptune\.aws_neptune_cluster\.main -out=.*teardown-preparation\.tfplan/,
   );
   // Protection is cleared before the destroy runs.
-  assert.ok(commands.indexOf('apply -auto-approve') < commands.indexOf('destroy '), commands);
+  assert.ok(
+    commands.indexOf('apply -no-color -auto-approve') < commands.indexOf('destroy '),
+    commands,
+  );
 });
 
 test('standalone destroy refuses production even when confirmation is bypassed', () => {
@@ -1865,7 +2307,7 @@ exit 0
   const commandLines = commands.trim().split('\n');
   assert.equal(commandLines.length, 8);
   for (let index = 0; index < commandLines.length; index += 2) {
-    assert.match(commandLines[index], / init -reconfigure /);
+    assert.match(commandLines[index], / init -no-color -reconfigure /);
     assert.match(commandLines[index + 1], / console /);
   }
   assert.doesNotMatch(commands, / plan | apply | destroy | state /);
@@ -1879,7 +2321,8 @@ test('standalone destroy initializes its backend before loading production from 
   const fixtureDestroy = join(scripts, 'destroy.sh');
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
-  cpSync(destroyTerraform, fixtureDestroy);
+  cpSync(join(root, destroyTerraform), fixtureDestroy);
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
   cpSync(join(root, 'terraform/variables.tf'), join(terraformDir, 'variables.tf'));
   writeFileSync(join(terraformDir, 'backend.tf'), 'terraform {\n  backend "local" {}\n}\n');
   writeFileSync(join(terraformDir, 'production.auto.tfvars'), 'environment = "prod"\n');
@@ -1932,8 +2375,9 @@ test('standalone destroy normalizes command-specific Terraform variable inputs',
   };
   mkdirSync(scripts, { recursive: true });
   mkdirSync(environments, { recursive: true });
-  cpSync(destroyTerraform, fixtureDestroy);
-  cpSync(inspector, join(scripts, 'inspect-terraform-plan.mjs'));
+  cpSync(join(root, destroyTerraform), fixtureDestroy);
+  cpSync(scriptsLib, join(scripts, 'lib'), { recursive: true });
+  cpSync(join(root, inspector), join(scripts, 'inspect-terraform-plan.mjs'));
   writeFileSync(
     fixtureDestroy,
     readFileSync(fixtureDestroy, 'utf8').replace(
@@ -2311,7 +2755,7 @@ const passwordCases = JSON.parse(
 );
 
 test('installer password check matches the UI policy cases in any locale', () => {
-  const validator = readFileSync(installer, 'utf8').match(
+  const validator = readFileSync(join(root, installer), 'utf8').match(
     /^validate_password\(\) \([\s\S]*?^\)$/m,
   )?.[0];
   assert.ok(validator, 'validate_password must be a subshell function in install.sh');
@@ -2507,7 +2951,7 @@ test('installer keeps Terraform providers in a plugin cache shared by its checko
   );
 
   // Every command that runs Terraform exports the cache before it starts.
-  const source = readFileSync(installer, 'utf8');
+  const source = readFileSync(join(root, installer), 'utf8');
   for (const command of ['install_command', 'adopt_command', 'update_command', 'destroy_command']) {
     const body = source.match(new RegExp(`^${command}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))?.[0];
     assert.match(body ?? '', /^ {4}aws_environment\n {4}use_terraform_plugin_cache$/m, command);
@@ -2592,18 +3036,26 @@ case "$*" in
       *) printf '%s\\n' '{"version":4,"serial":3,"lineage":"test-lineage","resources":[]}' ;;
     esac
     ;;
-  *" output -raw application_url"*) printf 'https://example.invalid\\n' ;;
-  *" output -raw user_pool_id"*) printf 'eu-central-1_pool-1\\n' ;;
-  *" output -raw aws_region"*) printf 'eu-central-1\\n' ;;
-  *" output -raw user_pool_client_id"*) printf 'client-1\\n' ;;
-  *" output -raw cloudfront_domain_name"*) printf 'example.invalid\\n' ;;
-  *" output -raw s3_bucket_name"*) printf 'bucket-1\\n' ;;
-  *" output -raw cloudfront_distribution_id"*) printf 'distribution-1\\n' ;;
-  *" output -raw application_domain"*) printf 'example.invalid\\n' ;;
-  *" output -raw dns_target"*) printf 'd111111abcdef8.cloudfront.net\\n' ;;
-  *" output -raw oidc_idp_callback_url"*) printf 'https://broker.example.invalid/oauth2/idpresponse\\n' ;;
-  *" output -raw saml_acs_url"*) printf 'https://broker.example.invalid/saml2/idpresponse\\n' ;;
-  *" output -raw saml_entity_id"*) printf 'urn:amazon:cognito:sp:eu-central-1_pool-1\\n' ;;
+${fakeTerraformOutputs({
+  application_url: 'https://example.invalid',
+  user_pool_id: 'eu-central-1_pool-1',
+  aws_region: 'eu-central-1',
+  cloudfront_domain_name: 'example.invalid',
+  dns_target: 'd111111abcdef8.cloudfront.net',
+  oidc_idp_callback_url: 'https://broker.example.invalid/oauth2/idpresponse',
+  saml_acs_url: 'https://broker.example.invalid/saml2/idpresponse',
+  saml_entity_id: 'urn:amazon:cognito:sp:eu-central-1_pool-1',
+  user_pool_client_id: 'client-1',
+  s3_bucket_name: 'bucket-1',
+  cloudfront_distribution_id: 'distribution-1',
+  application_domain: 'example.invalid',
+  nat_egress_public_ips: {
+    env: 'AIDLC_FAKE_NAT_IPS',
+    fallback: '["192.0.2.10","192.0.2.11"]',
+    json: true,
+  },
+  os_packages_epoch: { env: 'AIDLC_FAKE_OS_EPOCH', fallback: '' },
+})}
 esac
 `,
     { mode: 0o755 },
@@ -2657,6 +3109,7 @@ exit 0
     PATH: `${bin}:${process.env.PATH}`,
     AIDLC_AWS_LOG: awsLog,
     AIDLC_AWS_STDIN_LOG: join(dir, 'aws-stdin.log'),
+    AIDLC_TERRAFORM_LOG: join(dir, 'terraform.log'),
     AIDLC_TEST_MODE: '',
   };
 };
@@ -2773,7 +3226,7 @@ test('managed destroy checks the Terraform version before asking for confirmatio
 
 test('the Terraform minimum version matches the configuration, docs and CI pins', () => {
   const declared = /^TERRAFORM_MINIMUM_VERSION="(\d+)\.(\d+)\.0"$/m.exec(
-    readFileSync(installer, 'utf8'),
+    readFileSync(join(root, installer), 'utf8'),
   );
   assert.ok(declared, 'install.sh must declare TERRAFORM_MINIMUM_VERSION="<major>.<minor>.0"');
   const [, major, minor] = declared;
@@ -2872,6 +3325,168 @@ function terraformVersionPins(text) {
   return pins;
 }
 
+// The summary detail lines that follow its "... complete" header.
+const summaryDetails = (stdout, header) => {
+  const lines = stdout.split('\n');
+  return lines.slice(lines.indexOf(header) + 1);
+};
+
+test('installer summary starts with the application URL', () => {
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-summary-url-')),
+    createReleaseRepository(),
+  );
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(
+    summaryDetails(installed.stdout, 'Installation complete')[0],
+    '  Application URL: https://example.invalid',
+  );
+
+  const status = run('bash', [installer, 'status'], { env });
+  assert.equal(status.status, 0, status.stderr);
+  assert.equal(status.stdout.split('\n')[0], 'URL:         https://example.invalid');
+});
+
+test('an update says what it fetches before the checkout, and a failed clone shows under that line', () => {
+  // The clone is quiet and the phase list only follows it.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-update-fetch-')),
+    createReleaseRepository(),
+  );
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.match(installed.stdout, /^Fetching AI-DLC v2\.0\.0\.\.\.$/m);
+
+  const updated = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], { env });
+  assert.equal(updated.status, 0, updated.stderr);
+  const lines = updated.stdout.split('\n');
+  assert.ok(lines.indexOf('Fetching AI-DLC v2.0.0...') >= 0, updated.stdout);
+  assert.ok(
+    lines.indexOf('Fetching AI-DLC v2.0.0...') <
+      lines.findIndex((line) => line.startsWith('Steps: ')),
+    updated.stdout,
+  );
+
+  const missing = run('bash', [installer, 'update', '--version', '9.9.9'], { env });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stdout, /^Fetching AI-DLC v9\.9\.9\.\.\.$/m);
+  assert.doesNotMatch(missing.stdout, /^Steps: /m);
+  assert.notEqual(missing.stderr, '');
+});
+
+test('installer summary repeats the deployed OS package epoch, with the refresh command when it is old', () => {
+  // deploy-terraform.sh notes an old epoch before the plan, where it scrolls away.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-summary-os-')),
+    createReleaseRepository(),
+  );
+  const old = run('bash', [installer, 'install', '--version', '2.0.0'], {
+    env: { ...env, AIDLC_FAKE_OS_EPOCH: '2026-W01' },
+  });
+  assert.equal(old.status, 0, old.stderr);
+  assert.match(
+    old.stdout,
+    /^  OS packages: +last refreshed 2026-W01; refresh with update --refresh-os-packages$/m,
+  );
+
+  const current = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], {
+    env: { ...env, AIDLC_FAKE_OS_EPOCH: '2999-W01' },
+  });
+  assert.equal(current.status, 0, current.stderr);
+  assert.match(current.stdout, /^  OS packages: +last refreshed 2999-W01$/m);
+});
+
+test('installer summary and status list the NAT egress addresses for the default VPC scope', () => {
+  // With lambda_vpc_scope "required", source-control, trackers and the
+  // AgentCore runtime still go out through the NAT gateways.
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-summary-nat-')),
+    createReleaseRepository(),
+  );
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.match(installed.stdout, /^ {2}NAT egress IPs: {2}192\.0\.2\.10, 192\.0\.2\.11$/m);
+  assert.doesNotMatch(installed.stdout, /::add-mask::/);
+
+  const status = run('bash', [installer, 'status'], { env });
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /^NAT egress IPs: 192\.0\.2\.10, 192\.0\.2\.11$/m);
+});
+
+test('installer summary and status in GitHub Actions mask the values before they print them', () => {
+  const env = {
+    ...mockedCommandEnv(
+      mkdtempSync(join(tmpdir(), 'aidlc-summary-masks-')),
+      createReleaseRepository(),
+    ),
+    GITHUB_ACTIONS: 'true',
+  };
+  const values = [
+    'https://broker.example.invalid/oauth2/idpresponse',
+    'https://broker.example.invalid/saml2/idpresponse',
+    'urn:amazon:cognito:sp:eu-central-1_pool-1',
+    '192.0.2.10',
+    '192.0.2.11',
+  ];
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assertMaskedBeforeShown(installed.stdout, values);
+
+  const status = run('bash', [installer, 'status'], { env });
+  assert.equal(status.status, 0, status.stderr);
+  assertMaskedBeforeShown(status.stdout, values);
+});
+
+test('installer summary and status leave out NAT addresses when the deployment has none', () => {
+  const env = {
+    ...mockedCommandEnv(
+      mkdtempSync(join(tmpdir(), 'aidlc-summary-no-nat-')),
+      createReleaseRepository(),
+    ),
+    AIDLC_FAKE_NAT_IPS: '[]',
+  };
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.doesNotMatch(installed.stdout, /NAT egress|192\.0\.2\./);
+
+  const status = run('bash', [installer, 'status'], { env });
+  assert.equal(status.status, 0, status.stderr);
+  assert.doesNotMatch(status.stdout, /NAT egress|192\.0\.2\./);
+});
+
+test('installer update reads the Terraform outputs with one call after the deployment', () => {
+  const repository = createReleaseRepository();
+  const env = mockedCommandEnv(mkdtempSync(join(tmpdir(), 'aidlc-update-outputs-')), repository);
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  writeFileSync(env.AIDLC_TERRAFORM_LOG, '');
+
+  const update = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], { env });
+  assert.equal(update.status, 0, update.stderr);
+  // The administrator setup and the summary share the call.
+  assert.deepEqual(outputCalls(env.AIDLC_TERRAFORM_LOG), ['output -json']);
+  assert.match(
+    readFileSync(env.AIDLC_AWS_LOG, 'utf8'),
+    /describe-user-pool --user-pool-id eu-central-1_pool-1 --region eu-central-1/,
+  );
+  assert.match(update.stdout, /Application URL:\s+https:\/\/example\.invalid/);
+  assert.match(update.stdout, /SAML entity ID:\s+urn:amazon:cognito:sp:eu-central-1_pool-1/);
+});
+
+test('installer administrator setup stops with Terraform error when the outputs cannot be read', () => {
+  const repository = createReleaseRepository();
+  const dir = mkdtempSync(join(tmpdir(), 'aidlc-admin-outputs-error-'));
+  const env = mockedCommandEnv(dir, repository);
+  withOutputsAnswer(join(dir, 'bin/terraform'), stateLockAnswer);
+
+  const installed = run('bash', [installer, 'install', '--version', '2.0.0'], { env });
+  assert.equal(installed.status, 1);
+  assert.match(installed.stderr, /^Error: Error acquiring the state lock$/m);
+  // No Cognito call with an empty user pool.
+  assert.equal(existsSync(env.AIDLC_AWS_LOG), false);
+});
+
 test('installer creates permanent administrators with v1 and v2 roles', () => {
   const repository = createReleaseRepository();
 
@@ -2918,7 +3533,14 @@ test('installer creates permanent administrators with v1 and v2 roles', () => {
   assert.match(update.stdout, /Application URL:\s+https:\/\/example\.invalid/);
   assert.deepEqual(
     update.stdout.match(/^Phase .+ took \d+m\d{2}s\.$/gm)?.map((line) => line.split(' took')[0]),
-    ['Phase checkout', 'Phase state backup', 'Phase plan', 'Phase apply', 'Phase frontend'],
+    [
+      'Phase checkout',
+      'Phase state backup',
+      'Phase plan',
+      'Phase apply',
+      'Phase administrator',
+      'Phase frontend',
+    ],
   );
   upgradeAws = readFileSync(upgradeEnv.AIDLC_AWS_LOG, 'utf8');
   assert.match(
@@ -3330,6 +3952,17 @@ test('installer supports SSO-only and can create a local admin when reconfigured
   assert.match(status.stdout, /SSO:\s+Corporate identity/);
   assert.match(status.stdout, /OIDC callback:\s+https:\/\/broker\.example\.invalid/);
 
+  // Without local users the update has no administrator phase.
+  const reapplied = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], {
+    env,
+  });
+  assert.equal(reapplied.status, 0, reapplied.stderr);
+  assert.match(
+    reapplied.stdout,
+    /^Steps: checkout, state backup, plan, apply, frontend\n\[1\/5\] Checkout$/m,
+  );
+  assert.match(reapplied.stdout, /^\[5\/5\] Frontend$/m);
+
   if (existsSync(env.AIDLC_AWS_LOG)) writeFileSync(env.AIDLC_AWS_LOG, '');
   const childEnvLog = join(dir, 'child-env.log');
   const local = run('bash', [installer, 'update', '--version', '2.0.0', '--no-sso'], {
@@ -3561,10 +4194,18 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const checkout = readlinkSync(currentLink);
   assert.match(checkout, /releases\/v2\.2\.0$/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
+  // An install times the administrator and frontend steps too, so its
+  // Duration line covers the whole deployment.
   assert.deepEqual(installed.stdout.match(/^Phase \w+ took/gm), [
     'Phase plan took',
     'Phase apply took',
+    'Phase administrator took',
+    'Phase frontend took',
   ]);
+  assert.match(
+    installed.stdout,
+    /^  Phase times: +plan \d+s, apply \d+s, administrator \d+s, frontend \d+s$/m,
+  );
 
   appendFileSync(
     join(env.XDG_CONFIG_HOME, 'collaborative-ai-dlc/terraform/environments/dev.tfvars'),
@@ -3574,12 +4215,53 @@ test('installer deploys an unchanged release again only with --reapply', () => {
   const unchanged = run('bash', [installer, 'update'], { env });
   assert.equal(unchanged.status, 0, unchanged.stderr);
   assert.match(unchanged.stdout, /Already on AI-DLC v2\.2\.0\. .*update --reapply/);
+  // An update that does not run lists no phases and numbers none.
+  assert.doesNotMatch(unchanged.stdout, /^(Steps: |\[\d\/\d\] )/m);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0']);
 
   const reapplied = run('bash', [installer, 'update', '--reapply'], { env });
   assert.equal(reapplied.status, 0, reapplied.stderr);
   assert.match(reapplied.stdout, /Update from AI-DLC v2\.2\.0 complete/);
   assert.deepEqual(deployments(), ['plan 0', 'apply 0', 'plan 1', 'apply 1']);
+  // The update lists its phases, numbers each header and adds up their time.
+  assert.deepEqual(reapplied.stdout.match(/^(Steps: .*|\[\d\/\d\] .*)$/gm), [
+    'Steps: checkout, state backup, plan, apply, administrator, frontend',
+    '[1/6] Checkout',
+    '[2/6] State backup',
+    '[3/6] Plan',
+    '[4/6] Apply',
+    '[5/6] Administrator',
+    '[6/6] Frontend',
+  ]);
+  assert.match(reapplied.stdout, /^  Duration: +\d+m\d{2}s \(the phases above, /m);
+  assert.match(
+    reapplied.stdout,
+    /^  Phase times: +checkout \d+s, state backup \d+s, plan \d+s, apply \d+s, administrator \d+s, frontend \d+s$/m,
+  );
+  // No deployed epoch, no OS packages line.
+  assert.doesNotMatch(reapplied.stdout, /OS packages:/);
+  assert.equal(reapplied.stdout.includes('\u001b['), false);
+
+  // FORCE_COLOR keeps colour in a pipe (tee): the header prefix, the summary
+  // title and the URL, never whole lines of text.
+  const coloured = run('bash', [installer, 'update', '--reapply'], {
+    env: { ...env, FORCE_COLOR: '1' },
+  });
+  assert.equal(coloured.status, 0, coloured.stderr);
+  const colouredLines = coloured.stdout.split('\n');
+  assert.ok(
+    colouredLines.includes('\u001b[1;36m[3/6]\u001b[0m \u001b[1mPlan\u001b[0m'),
+    coloured.stdout,
+  );
+  assert.ok(
+    colouredLines.includes('\u001b[1;32mUpdate from AI-DLC v2.2.0 complete\u001b[0m'),
+    coloured.stdout,
+  );
+  assert.match(coloured.stdout, /^Phase plan took \d+m\d{2}s\.$/m);
+  const noColor = run('bash', [installer, 'update', '--reapply'], {
+    env: { ...env, FORCE_COLOR: '1', NO_COLOR: '1' },
+  });
+  assert.equal(noColor.stdout.includes('\u001b['), false);
   assert.equal(readlinkSync(currentLink), checkout);
 
   // A failed phase stops the update with its own status and prints no time for it.
@@ -3733,7 +4415,9 @@ test('installer refreshes OS packages only on request and persists the epoch', (
 });
 
 test('tfvars_upsert appends on a new line when the file lacks a final newline', () => {
-  const upsert = readFileSync(installer, 'utf8').match(/^tfvars_upsert\(\) \{[\s\S]*?^\}$/m)?.[0];
+  const upsert = readFileSync(join(root, installer), 'utf8').match(
+    /^tfvars_upsert\(\) \{[\s\S]*?^\}$/m,
+  )?.[0];
   assert.ok(upsert, 'tfvars_upsert must be a function in install.sh');
   const dir = mkdtempSync(join(tmpdir(), 'aidlc-upsert-'));
   const file = join(dir, 'dev.tfvars');
@@ -4041,4 +4725,47 @@ test('installer prints external DNS records when Route53 is not managed', () => 
     installed.stdout,
     /www\.aidlc\.example\.com\s+A\s+-> d111111abcdef8\.cloudfront\.net/,
   );
+});
+
+test('installer in GitHub Actions masks the DNS target before the external DNS records', () => {
+  const env = mockedCommandEnv(
+    mkdtempSync(join(tmpdir(), 'aidlc-domain-dns-masks-')),
+    createReleaseRepository(),
+  );
+
+  const installed = run(
+    'bash',
+    [
+      installer,
+      'install',
+      '--version',
+      '2.0.0',
+      '--domain',
+      'aidlc.example.com',
+      '--certificate-arn',
+      'arn:aws:acm:us-east-1:111122223333:certificate/abc-123',
+    ],
+    {
+      env: {
+        ...env,
+        AIDLC_FAKE_CERT_DOMAIN: '*.example.com',
+        GITHUB_ACTIONS: 'true',
+      },
+    },
+  );
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.match(installed.stdout, /DNS is managed outside this deployment/);
+  assertMaskedBeforeShown(installed.stdout, ['d111111abcdef8.cloudfront.net']);
+});
+
+test('scripts started from a checkout reached through a symlink see root as their folder', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'aidlc-link-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const link = join(directory, 'checkout');
+  symlinkSync(root, link);
+
+  // The same lookup the scripts do for SCRIPT_DIR, with the PWD a shell in the link passes on.
+  const result = run('bash', ['-c', 'cd scripts && pwd'], { env: { PWD: link } });
+
+  assert.equal(result.stdout.trim(), join(root, 'scripts'));
 });

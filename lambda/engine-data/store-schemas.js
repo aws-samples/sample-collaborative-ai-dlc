@@ -262,9 +262,16 @@ export const STORE_OPS = Object.freeze({
     checkMeta: otherThanExecutionRepos,
   }),
   // Written once by the runtime that installed a native intent's methodology,
-  // after the workspace record; the store refuses a second record.
+  // after the workspace record; the store refuses a second record, and one of
+  // a launch that the row no longer names (`ifDurableExecutionName`).
   recordNativeInstall: op({
-    args: [z.strictObject({ executionId: id, install: nativeInstall })],
+    args: [
+      z.strictObject({
+        executionId: id,
+        install: nativeInstall,
+        ifDurableExecutionName: id.optional(),
+      }),
+    ],
     executionId: inputExecution,
     checkMeta: otherThanCapturedMethodology,
   }),

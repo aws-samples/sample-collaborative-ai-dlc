@@ -3138,6 +3138,8 @@ resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_errors" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
@@ -3151,6 +3153,8 @@ resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 # This pass publishes the discussion notifications that no post request
@@ -3204,6 +3208,8 @@ resource "aws_cloudwatch_metric_alarm" "discussion_notification_recovery_missed"
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 locals {

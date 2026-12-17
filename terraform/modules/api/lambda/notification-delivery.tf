@@ -70,7 +70,9 @@ resource "aws_iam_role_policy" "notification_delivery" {
       {
         # The record of a notification as it is stored when the function is
         # about to send it. The indexes stay closed, and the function never
-        # deletes or lists a record. Updates reserve and finish Slack attempts.
+        # deletes or lists a record. Updates reserve and finish Slack attempts
+        # and record the in-app and browser push channels a notification was
+        # sent on.
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
         Resource = var.notification_store_table_arn

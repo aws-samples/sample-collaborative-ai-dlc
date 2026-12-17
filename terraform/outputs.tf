@@ -1,3 +1,10 @@
+# The deployment scripts hide the list of outputs Terraform prints after the
+# apply. An output an operator must act on goes into both deployment summaries
+# (print_deployment_summary in scripts/deploy-terraform.sh, print_managed_summary
+# in scripts/install.sh) and into `install.sh status`. An output that identifies
+# the deployment goes into both CI mask lists: tf_mask_outputs_in_ci in
+# scripts/lib/terraform-outputs.sh and its copy in scripts/install.sh.
+
 # Auth (Cognito)
 output "user_pool_id" {
   description = "Cognito User Pool ID"
@@ -175,12 +182,12 @@ output "sessions_table_arn" {
 }
 
 output "notifications_table_name" {
-  description = "Name of the notifications table"
+  description = "Name of the unused notifications table: no code reads or writes it, and no role has access to it"
   value       = module.dynamodb.notifications_table_name
 }
 
 output "notifications_table_arn" {
-  description = "ARN of the notifications table"
+  description = "ARN of the unused notifications table: no code reads or writes it, and no role has access to it"
   value       = module.dynamodb.notifications_table_arn
 }
 
