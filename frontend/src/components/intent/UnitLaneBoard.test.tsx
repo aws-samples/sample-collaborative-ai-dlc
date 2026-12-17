@@ -354,7 +354,39 @@ describe('UnitLaneBoardView', () => {
 
     expect(screen.getByText('Waiting for input')).toBeInTheDocument();
     expect(screen.getByText('1 waiting for input')).toBeInTheDocument();
-    expect(screen.getByText(/Choose the persistence model/)).toBeInTheDocument();
+    const shortBlocker = screen.getByText(/Choose the persistence model/);
+    expect(shortBlocker).toBeInTheDocument();
+    expect(shortBlocker).toHaveClass('line-clamp-3', 'break-words');
+  });
+
+  it('clamps long Markdown summary/question text in waiting unit cards without altering content', () => {
+    const longMarkdown =
+      'NFR Design — unit `u1-notification-store-core` — **what I understood**: ' +
+      '- Store notifications in DynamoDB with TTL\n' +
+      '- Publish delivery events to EventBridge\n' +
+      '## Question\nShould failed deliveries retry with exponential backoff across all tenants?';
+    renderView({
+      units: [unit('u1-notification-store-core', 'RUNNING', { sectionIndex: 1 })],
+      unitPlan: plan({
+        units: [{ slug: 'u1-notification-store-core', dependsOn: [] }],
+        batches: [['u1-notification-store-core']],
+        unitCount: 1,
+      }),
+      laneWaitBySlug: {
+        's1:u1-notification-store-core': {
+          kind: 'input',
+          stageId: 'nfr-design',
+          stageInstanceId: 'si-nfr',
+          humanTaskId: 'q-nfr',
+          since: '2026-01-01T00:01:00Z',
+          blocker: longMarkdown,
+        },
+      },
+    });
+
+    const blockerEl = screen.getByText(/NFR Design — unit/);
+    expect(blockerEl).toHaveClass('line-clamp-3', 'break-words');
+    expect(blockerEl.textContent).toBe(longMarkdown);
   });
 
   it('offers Address feedback for an open review PR before any comment count is stored', () => {

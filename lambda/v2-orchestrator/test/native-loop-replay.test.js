@@ -27,11 +27,13 @@ import {
 } from '@aws/durable-execution-sdk-js-testing';
 import { __durableHandler } from '../index.js';
 import {
+  FOUND,
   PREPARED,
   carryOn,
   createNativeStore,
   done,
   eventually,
+  failedTurn,
   freeText,
   nativeWorld,
   waiting,
@@ -44,7 +46,9 @@ const accepted = (payload) => ({ ok: true, accepted: true, callbackId: payload.c
 const PAUSE_MS = 300;
 const pause = (ms = PAUSE_MS) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const startOnRunner = (world) => {
+// The payload is the event Start sends for the launch the row names, or
+// another one.
+const startOnRunner = (world, payload = world.event()) => {
   // Long enough for the execution to suspend before a job reports and before
   // the member answers.
   world.delayMs = PAUSE_MS;
@@ -66,9 +70,7 @@ const startOnRunner = (world) => {
       ErrorType: 'TimeoutError',
       ErrorMessage: message,
     });
-  const execution = runner.run({
-    payload: { action: 'start', intentId: world.executionId, executionId: world.executionId },
-  });
+  const execution = runner.run({ payload });
   return { runner, execution };
 };
 
@@ -296,6 +298,248 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       ).toEqual([]);
       expect(await world.row()).toMatchObject({ status: 'FAILED' });
     }, 60_000);
+
+    const timesOf = (names, name) => names.filter((entry) => entry === name).length;
+
+    it('marks that the work has begun once across the replays of a first start', async () => {
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          waiting('Approve the requirements?', { begun: true }),
+          { ...carryOn(), begun: true },
+          { ...carryOn(), begun: true },
+          done(),
+        ],
+        answers: [freeText('approved')],
+      });
+      const { execution } = startOnRunner(world);
+      const finished = await execution;
+
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 4 });
+      // Every check before a turn after the first was replayed at least once.
+      expect(finished.getInvocations().length).toBeGreaterThan(3);
+      const row = await world.row();
+      expect(row).toMatchObject({ status: 'SUCCEEDED', nativeBegun: true });
+      // One write carried the mark, under the run: the check before the turn
+      // that followed the first report. No replay and no later check wrote it.
+      expect(world.writes.filter((write) => 'nativeBegun' in write)).toEqual([
+        {
+          executionId: world.executionId,
+          ifOrchestratorRunId: row.orchestratorRunId,
+          nativeBegun: true,
+        },
+      ]);
+      const names = operationNames(finished);
+      for (const check of [
+        'native-begin-0',
+        'native-begin-1',
+        'native-begin-2',
+        'native-begin-3',
+      ]) {
+        expect(timesOf(names, check)).toBe(1);
+      }
+      for (const resume of ['native-resumed-event', 'native-resume-stop', 'native-resume-grants']) {
+        expect(names).not.toContain(resume);
+      }
+      expect(world.turns()).toEqual([
+        { kind: 'start' },
+        { kind: 'answer', reply: 'approved' },
+        { kind: 'continue' },
+        { kind: 'continue' },
+      ]);
+    }, 60_000);
+
+    it('resumes a failed intent across suspensions, with every side effect of the resume once', async () => {
+      // The first execution: a turn reports that the work has begun, and the
+      // turn of the answer fails.
+      const world = await nativeWorld(store, {
+        jobs: [
+          PREPARED,
+          waiting('Approve the requirements?', { begun: true }),
+          failedTurn('native_turn_timeout'),
+        ],
+        answers: [freeText('approved')],
+      });
+      const first = await startOnRunner(world).execution;
+      expect(first.getResult()).toEqual({ ok: false, reason: 'native_turn_timeout', detail: null });
+      const failed = await world.row();
+      expect(failed).toMatchObject({ status: 'FAILED', nativeBegun: true });
+
+      // A member starts it again: a new durable execution, on a new runner.
+      await world.resume({
+        jobs: [FOUND, waiting('Approve the design?'), done()],
+        answers: [freeText('yes, go on')],
+      });
+      // A deployment that retires grants, so the resume waits for their clock.
+      const waited = [];
+      world.deps.issueGatewayGrant = async () => 'grant';
+      world.deps.retireGatewayGrant = async () => {};
+      world.deps.awaitGrantIssuance = async (executionId) => {
+        waited.push(executionId);
+        return { waitedMs: 0 };
+      };
+      const finished = await startOnRunner(world).execution;
+
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 2 });
+      expect(finished.getInvocations().length).toBeGreaterThan(1);
+
+      // The launch of the event is claimed once, by one write, and the run is
+      // asked for once before the session is stopped: no replay writes either
+      // of them again.
+      const claims = world.writes.filter((write) => 'orchestratorRunId' in write);
+      expect(claims).toStrictEqual([
+        {
+          executionId: world.executionId,
+          orchestratorRunId: expect.stringMatching(/^run-/),
+          orchestratorStartedAt: expect.any(String),
+          orchestratorExpiresAt: expect.any(String),
+          fromStatus: 'CREATED',
+          ifDurableExecutionName: world.launch,
+        },
+      ]);
+      expect(world.writes.indexOf(claims[0])).toBe(0);
+      expect(world.writes[1]).toStrictEqual({
+        executionId: world.executionId,
+        ifOrchestratorRunId: claims[0].orchestratorRunId,
+      });
+      expect(world.launch).not.toBe(failed.durableExecutionName);
+
+      // The session is stopped once and the clock is waited for once, before
+      // prepare; each job is dispatched once, under the run of the resume.
+      expect(world.stops).toEqual([world.sessionId]);
+      expect(waited).toEqual([world.executionId]);
+      expect(world.reached).toEqual([
+        'stop',
+        'native-prepare-start',
+        'native-turn-start',
+        'native-turn-start',
+      ]);
+      const row = await world.row();
+      expect(row).toMatchObject({
+        status: 'SUCCEEDED',
+        pendingHumanTaskId: null,
+        nativeBegun: true,
+      });
+      expect(row.orchestratorRunId).not.toBe(failed.orchestratorRunId);
+      expect(row.orchestratorRunId).toBe(claims[0].orchestratorRunId);
+      expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual(
+        Array.from({ length: 3 }, () => row.orchestratorRunId),
+      );
+      // Its first turn carries on, and the answer of its gate is one turn.
+      expect(world.turns()).toEqual([{ kind: 'resume' }, { kind: 'answer', reply: 'yes, go on' }]);
+      expect(world.gates).toHaveLength(1);
+
+      // The resumed event once, first, and every other event once.
+      expect(await world.newEvents()).toEqual([
+        {
+          type: 'v2.native.resumed',
+          summary: 'Run resumed by Rhea Resumer',
+          actor: 'orchestrator',
+        },
+        expect.objectContaining({ type: 'v2.workspace.initializing' }),
+        expect.objectContaining({ type: 'v2.workspace.initialized', summary: 'Workspace ready' }),
+        expect.objectContaining({ type: 'v2.native.installed' }),
+        expect.objectContaining({ type: 'v2.question.asked' }),
+        {
+          type: 'v2.execution.succeeded',
+          summary: 'Completed after 2 runs of the agent since it was resumed',
+          actor: 'orchestrator',
+        },
+      ]);
+      expect(
+        world.broadcasts.filter((payload) => payload.noteType === 'v2.native.resumed'),
+      ).toHaveLength(1);
+      // The mark is on the row: the resumed run does not write it again.
+      expect(world.writes.filter((write) => 'nativeBegun' in write)).toEqual([]);
+
+      const names = operationNames(finished);
+      for (const once of [
+        'native-claim',
+        'native-resumed-event',
+        'native-resume-stop',
+        'native-resume-grants',
+        'native-prepare-dispatch',
+        'native-mark-running',
+        'native-turn-0-dispatch',
+        'native-turn-1-dispatch',
+        'native-finish',
+      ]) {
+        expect(timesOf(names, once)).toBe(1);
+      }
+      // The operations of the resume come before prepare, in this order.
+      const order = [
+        'native-claim',
+        'native-resumed-event',
+        'native-prepare-event',
+        'native-resume-stop',
+        'native-resume-grants',
+        'native-prepare-cb',
+        'native-prepare-dispatch',
+      ];
+      expect(names.filter((name) => order.includes(name))).toEqual(order);
+    }, 60_000);
+
+    // An intent that no loop claimed is launched again, and the execution of
+    // the earlier launch wakes up after all: the row names another launch.
+    it.each([
+      ['a first start', async () => nativeWorld(store)],
+      [
+        'a resume',
+        async () => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED, failedTurn('native_turn_timeout')],
+          });
+          const first = await startOnRunner(world).execution;
+          expect(first.getResult()).toMatchObject({ ok: false, reason: 'native_turn_timeout' });
+          await world.resume();
+          return world;
+        },
+      ],
+    ])(
+      'ends the execution of an earlier launch of %s as retired, with no operation after the claim',
+      async (_name, arrange) => {
+        const world = await arrange();
+        const stale = world.launch;
+        await world.resume({ jobs: [FOUND, done()] });
+        expect(world.launch).not.toBe(stale);
+        const before = { row: await world.row(), events: await world.events() };
+
+        const late = await startOnRunner(world, world.event({ launch: stale })).execution;
+
+        expect(late.getResult()).toEqual({
+          ok: false,
+          reason: 'retired',
+          intentId: world.executionId,
+        });
+        expect(operationNames(late)).toEqual(['load-meta', 'native-claim']);
+        // The one write it asked for is the claim of its own launch, which the
+        // store refused.
+        expect(world.writes).toHaveLength(1);
+        expect(world.writes[0]).toMatchObject({
+          fromStatus: 'CREATED',
+          ifDurableExecutionName: stale,
+        });
+        expect(await world.row()).toEqual(before.row);
+        expect(await world.events()).toEqual(before.events);
+        expect(world.broadcasts).toEqual([]);
+        expect(world.stops).toEqual([]);
+        expect(world.reached).toEqual([]);
+
+        // The execution of the launch that the row names runs it to the end.
+        const own = await startOnRunner(world).execution;
+        expect(own.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 1 });
+        const claims = world.writes.filter((write) => 'orchestratorRunId' in write);
+        expect(claims.map((write) => write.ifDurableExecutionName)).toEqual([stale, world.launch]);
+        expect(timesOf(operationNames(own), 'native-claim')).toBe(1);
+        expect(await world.row()).toMatchObject({
+          status: 'SUCCEEDED',
+          orchestratorRunId: claims[1].orchestratorRunId,
+          durableExecutionName: world.launch,
+        });
+        expect(world.commands()).toEqual(['native-prepare-start', 'native-turn-start']);
+      },
+      60_000,
+    );
 
     it('ends without a write when the intent is cancelled at a gate', async () => {
       const world = await nativeWorld(store, {

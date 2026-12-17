@@ -585,3 +585,10 @@ variable "azure_devops_redirect_uri" {
   type        = string
   default     = ""
 }
+
+variable "alarm_actions" {
+  description = "Existing CloudWatch alarm-action ARNs that the alarms of this module notify when they fire and when they recover. [] sends no alarm notifications."
+  type        = list(string)
+  default     = []
+  nullable    = false
+}

@@ -1,10 +1,5 @@
 import type { ReactNode } from 'react';
-import {
-  GitHubIcon,
-  GitLabIcon,
-  AzureReposIcon,
-  BitbucketIcon,
-} from '@/components/icons/git-providers';
+import { GitHubIcon, GitLabIcon, MsIcon, BitbucketIcon } from '@/components/icons/git-providers';
 
 // Single source of truth for tracker-provider metadata on the frontend.
 // Replaces hardcoded `'github-issues'` / `'jira-cloud:cloud'` / callback-path
@@ -129,7 +124,7 @@ export const TRACKER_PROVIDERS: Record<string, TrackerProviderMeta> = {
     resourceLabel: 'work item',
     hierarchy: 'parent',
     callbackPath: '/azure-devops/callback',
-    icon: AzureReposIcon,
+    icon: MsIcon,
   },
   'azure-devops': {
     id: 'azure-devops',
@@ -140,7 +135,7 @@ export const TRACKER_PROVIDERS: Record<string, TrackerProviderMeta> = {
     resourceLabel: 'Azure repository',
     callbackPath: '/azure-devops/callback',
     callbackMethod: 'POST',
-    icon: AzureReposIcon,
+    icon: MsIcon,
     registration: {
       url: 'https://entra.microsoft.com/',
       label: 'Microsoft Entra admin center',

@@ -142,6 +142,45 @@ run "hourly_cleanup_permissions_and_alarms" {
   }
   assert {
     condition     = alltrue([for alarm in [aws_cloudwatch_metric_alarm.user_cleanup_ownerless, aws_cloudwatch_metric_alarm.user_cleanup_errors, aws_cloudwatch_metric_alarm.user_cleanup_missed] : length(coalesce(alarm.alarm_actions, [])) == 0])
-    error_message = "Notification delivery is deferred; cleanup alarms must have no delivery actions."
+    error_message = "Without alarm_actions, cleanup alarms notify no one, as before the setting existed."
+  }
+}
+
+run "alarms_notify_configured_actions" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    alarm_actions = ["arn:aws:sns:us-east-1:123456789012:ops-alerts"]
+  }
+  override_module {
+    target = module.discussions_lambda
+    outputs = {
+      lambda_function_arn              = "arn:aws:lambda:us-east-1:123456789012:function:discussions"
+      lambda_function_name             = "discussions"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/discussions"
+    }
+  }
+  plan_options {
+    target = [
+      aws_cloudwatch_metric_alarm.user_cleanup_ownerless,
+      aws_cloudwatch_metric_alarm.user_cleanup_errors,
+      aws_cloudwatch_metric_alarm.user_cleanup_missed,
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_errors,
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed,
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed,
+      aws_cloudwatch_metric_alarm.notification_ingest_dead_letters,
+    ]
+  }
+  assert {
+    condition = alltrue([for alarm in [
+      aws_cloudwatch_metric_alarm.user_cleanup_ownerless,
+      aws_cloudwatch_metric_alarm.user_cleanup_errors,
+      aws_cloudwatch_metric_alarm.user_cleanup_missed,
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_errors,
+      aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed,
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed,
+      aws_cloudwatch_metric_alarm.notification_ingest_dead_letters,
+    ] : tolist(alarm.alarm_actions) == var.alarm_actions && tolist(alarm.ok_actions) == var.alarm_actions])
+    error_message = "Every platform alarm must notify the configured actions when it fires and when it recovers."
   }
 }

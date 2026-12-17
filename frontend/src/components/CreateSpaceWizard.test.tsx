@@ -181,6 +181,7 @@ vi.mock('../services/gitProvider', async (importOriginal) => {
     githubAppService: {
       getStatus: vi.fn().mockResolvedValue({ configured: true }),
       listRepos: vi.fn().mockResolvedValue([]),
+      discoverRepos: (...args: unknown[]) => githubAppService.listRepos(...(args as [])),
     },
     codecommitStatus: vi.fn().mockImplementation(async () => ({
       configured: codecommitConfigured,
