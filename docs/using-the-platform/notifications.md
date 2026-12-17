@@ -177,9 +177,12 @@ sent to Slack are not changed when their source is later redacted.
 A Platform Admin can also [connect a Microsoft Teams bot](../getting-started/setup.md#configure-microsoft-teams-notifications).
 Then, in **Account settings → Microsoft Teams**, select **Connect Microsoft
 Teams** and sign in with your work Microsoft account. Microsoft verifies who
-you are; there is nothing to type. The card shows your name once the account
-is connected, and **Disconnect** removes the link. If the administrator
-connects a bot of another app or tenant, connect again. Microsoft Teams does
+you are; there is nothing to type. The card shows your name and **Linked**
+once the account is connected, and **Unlink** removes the link and keeps your
+notification choices. If the administrator connects a bot of another app or
+tenant, the card shows **Not linked**: connect again. A guest of the tenant of
+the bot can connect too. If your organization has to approve the app first,
+the page asks you to turn to a platform administrator. Microsoft Teams does
 not appear in your notification settings yet: sending messages to Teams is not
 implemented.
 
