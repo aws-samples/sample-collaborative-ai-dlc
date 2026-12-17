@@ -876,6 +876,18 @@ export function GraphCanvas({
   const toggleKnowledgeCluster = useCallback(() => {
     setKnowledgeExpanded((expanded) => !expanded);
   }, []);
+  // The collapsed knowledge card is not a record: following a relation to it
+  // expands the group, as a click on the card does.
+  const selectFromPanel = useCallback(
+    (nodeId: string | null) => {
+      if (nodeId === TEAM_KNOWLEDGE_CLUSTER_ID) {
+        toggleKnowledgeCluster();
+        return;
+      }
+      setSelectedNode(nodeId);
+    },
+    [toggleKnowledgeCluster],
+  );
   const rovingNodeId = visibleNodes.some((node) => node.id === focusedNodeId)
     ? focusedNodeId
     : visibleNodes[0]?.id;
@@ -1822,7 +1834,7 @@ export function GraphCanvas({
             edges={edges}
             nodeMap={nodeMap}
             selectedNode={selectedNode!}
-            onSelectNode={setSelectedNode}
+            onSelectNode={selectFromPanel}
             headingRef={nodePanelHeadingRef}
           />
         )}

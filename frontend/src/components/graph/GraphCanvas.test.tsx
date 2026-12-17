@@ -610,7 +610,7 @@ describe('GraphCanvas wheel and pinch zoom', () => {
   });
 });
 
-describe('GraphCanvas network legibility (G1, G2, G3)', () => {
+describe('GraphCanvas network legibility', () => {
   const sizeCanvas = (width: number, height: number) => {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
@@ -824,6 +824,53 @@ describe('GraphCanvas network legibility (G1, G2, G3)', () => {
       'Knowledge graph with 11 visible nodes',
     );
     expect(screen.getByRole('button', { name: /^Team knowledge: 183/ })).toBeInTheDocument();
+  });
+
+  it('expands the cluster instead of inspecting it when a relation leads to it', async () => {
+    sizeCanvas(1180, 780);
+    const knowledge: GraphNode[] = Array.from({ length: 4 }, (_, index) => ({
+      id: `tk-${index}`,
+      type: 'TeamKnowledge',
+      label: `Knowledge ${index}`,
+    }));
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(
+        <TooltipProvider>
+          <GraphCanvas
+            nodes={[network[0], ...knowledge]}
+            edges={knowledge.map((node) => ({
+              source: node.id,
+              target: 'intent',
+              label: 'INFORMS',
+            }))}
+          />
+        </TooltipProvider>,
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(32);
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Intent: Cart page/ }));
+    });
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', {
+          name: /comes from: informs: team knowledge/i,
+        }),
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(screen.queryByRole('heading', { name: /^Team knowledge \(/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('__cluster:team-knowledge')).not.toBeInTheDocument();
+    expect(result!.container.querySelector('svg[role="group"]')).toHaveAttribute(
+      'aria-label',
+      'Knowledge graph with 5 visible nodes',
+    );
+    expect(screen.getByRole('heading', { name: /^Cart page/ })).toBeInTheDocument();
   });
 
   it('refits the uncovered area when the inspector opens and keeps node positions on close', async () => {
