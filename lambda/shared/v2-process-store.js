@@ -923,16 +923,26 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
             // callback may claim only a parked/terminal/reset stage.
             ConditionExpression:
               'attribute_not_exists(pk) OR #state <> :running OR stageCallbackId = :callback',
+            // A first claim creates the row, so it also stamps the row's identity:
+            // the engine-data gateway admits a stage write only when the row's
+            // executionId matches, and a strict change-control question is written
+            // before the stage's first putStage.
             UpdateExpression:
               'SET stageCallbackId = :callback, orchestratorRunId = :run' +
+              ', executionId = if_not_exists(executionId, :executionId)' +
+              ', stageInstanceId = if_not_exists(stageInstanceId, :stageInstanceId)' +
+              ', #type = if_not_exists(#type, :stageType)' +
               (stageId
                 ? ', stageId = if_not_exists(stageId, :stageId), phase = if_not_exists(phase, :phase), GSI2PK = if_not_exists(GSI2PK, :g2pk)'
                 : ''),
-            ExpressionAttributeNames: { '#state': 'state' },
+            ExpressionAttributeNames: { '#state': 'state', '#type': 'type' },
             ExpressionAttributeValues: {
               ':running': 'RUNNING',
               ':callback': ownership.stageCallbackId,
               ':run': ownership.orchestratorRunId,
+              ':executionId': executionId,
+              ':stageInstanceId': ownership.stageInstanceId,
+              ':stageType': 'Stage',
               ...(stageId
                 ? {
                     ':stageId': stageId,
