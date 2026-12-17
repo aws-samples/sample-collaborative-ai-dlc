@@ -386,6 +386,7 @@ describe('connecting a Microsoft account', () => {
     await expect(moved.callback({ code, state }, s.userId)).rejects.toMatchObject({
       status: 409,
       code: 'TEAMS_SETTINGS_CHANGED',
+      message: PLATFORM_CHANGED,
     });
     expect(s.fetchImpl).not.toHaveBeenCalled();
   });
