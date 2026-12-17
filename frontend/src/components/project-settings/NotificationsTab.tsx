@@ -47,6 +47,9 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
   });
   const [chosen, setChosen] = useState<Record<string, Choice>>({});
   const [channelDrafts, setChannelDrafts] = useState<Record<string, string>>({});
+  // The destination field being typed in. Its error waits until the person
+  // leaves the field, so that it is not announced while they type.
+  const [typingIn, setTypingIn] = useState<string | null>(null);
   const [saving, setSaving] = useState<Section | null>(null);
   const [refreshFailed, setRefreshFailed] = useState<Section | null>(null);
   const [saveResults, setSaveResults] = useState<Partial<Record<Section, SaveResult>>>({});
@@ -60,6 +63,8 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
   const invalidDestination = (channel: SpaceNotificationChannel) =>
     destinationOf(channel) !== '' &&
     !new RegExp(channel.destination.pattern).test(destinationOf(channel));
+  const showsDestinationError = (channel: SpaceNotificationChannel) =>
+    typingIn !== channel.id && invalidDestination(channel);
   const choiceOf = (type: NotificationTypeSetting): Choice =>
     chosen[type.id] ?? { enabled: type.enabled, channels: type.channels };
   const preferencesChanged = types.some((type) => !sameChoice(choiceOf(type), type));
@@ -192,10 +197,16 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
                       >
                         {type.label}
                       </label>
-                      <p className="text-xs text-muted-foreground">{type.description}</p>
+                      <p
+                        id={`space-notification-${type.id}-description`}
+                        className="text-xs text-muted-foreground"
+                      >
+                        {type.description}
+                      </p>
                     </div>
                     <Switch
                       id={`space-notification-${type.id}`}
+                      aria-describedby={`space-notification-${type.id}-description`}
                       checked={choice.enabled}
                       disabled={preferencesDisabled}
                       onCheckedChange={(enabled) => choose(type, { enabled })}
@@ -258,24 +269,40 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
                 value={destinationOf(channel)}
                 placeholder={channel.destination.placeholder}
                 disabled={destinationDisabled}
-                aria-describedby={`space-channel-${channel.id}-help`}
-                aria-invalid={invalidDestination(channel)}
+                aria-describedby={
+                  showsDestinationError(channel)
+                    ? `space-channel-${channel.id}-help space-channel-${channel.id}-error`
+                    : `space-channel-${channel.id}-help`
+                }
+                aria-invalid={showsDestinationError(channel)}
                 onChange={(event) => {
+                  setTypingIn(channel.id);
                   setChannelDrafts((current) => ({
                     ...current,
                     [channel.id]: event.target.value.trim(),
                   }));
                   result(channelSection(channel.id), null);
                 }}
+                onBlur={() => setTypingIn(null)}
               />
-              <p id={`space-channel-${channel.id}-help`} className="text-xs text-muted-foreground">
-                {channel.destination.description}
-              </p>
-              {invalidDestination(channel) && (
-                <p role="alert" className="text-xs text-destructive">
-                  Enter a valid destination for {channel.label}.
+              {/* The error is a live region that stays in the page, so that a
+                  screen reader announces the text when it appears. */}
+              <div>
+                <p
+                  id={`space-channel-${channel.id}-help`}
+                  className="text-xs text-muted-foreground"
+                >
+                  {channel.destination.description}
                 </p>
-              )}
+                <p
+                  id={`space-channel-${channel.id}-error`}
+                  aria-live="polite"
+                  className="mt-2 text-xs text-destructive empty:mt-0"
+                >
+                  {showsDestinationError(channel) &&
+                    `Enter a valid destination for ${channel.label}.`}
+                </p>
+              </div>
             </div>
             <SaveStatusButton
               onClick={() => void save(channelSection(channel.id))}
