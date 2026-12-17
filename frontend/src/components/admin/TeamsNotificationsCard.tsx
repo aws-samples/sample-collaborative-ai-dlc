@@ -386,10 +386,12 @@ function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null 
           Copy the directory (tenant) ID, the app (client) ID and the secret value, then save them
           above.
         </li>
-        <li>
-          So that people can connect their Microsoft account, open Authentication in the same app
-          registration, add the <strong>Web</strong> platform and add the redirect URI below.
-        </li>
+        {accountRedirectUri && (
+          <li>
+            So that people can connect their Microsoft account, open Authentication in the same app
+            registration, add the <strong>Web</strong> platform and add the redirect URI below.
+          </li>
+        )}
       </ol>
       {accountRedirectUri && (
         <div className="space-y-1">

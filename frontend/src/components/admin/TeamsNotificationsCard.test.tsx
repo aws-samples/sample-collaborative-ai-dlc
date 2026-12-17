@@ -226,6 +226,7 @@ describe('Microsoft Teams admin card', () => {
     await user.click(await screen.findByRole('button', { name: 'Setup guide' }));
     await user.click(screen.getByRole('button', { name: 'Copy Account redirect URI' }));
 
+    expect(screen.getByText(/add the redirect URI below/)).toBeVisible();
     expect(screen.getByText('https://platform.example.com/teams/account/callback')).toBeVisible();
     expect(writeText).toHaveBeenCalledWith('https://platform.example.com/teams/account/callback');
   });
@@ -239,6 +240,7 @@ describe('Microsoft Teams admin card', () => {
     await user.click(await screen.findByRole('button', { name: 'Setup guide' }));
 
     expect(screen.queryByText('Account redirect URI')).not.toBeInTheDocument();
+    expect(screen.queryByText(/add the redirect URI below/)).not.toBeInTheDocument();
   });
 
   it('blocks changes while a refresh failed and offers to try again', async () => {
