@@ -43,6 +43,25 @@ const isCallbackInput = ({ code, state }) =>
   code.length > 0 &&
   code.length <= MAX_CODE_LENGTH;
 
+// The platform settings word their errors for an administrator (reload the
+// settings, save the credentials again). A person can only connect again;
+// the code stays, for the application.
+const PLATFORM_CHANGED =
+  'Microsoft Teams changed on this platform. Connect Microsoft Teams again from Account settings.';
+const forPerson = (error) =>
+  error instanceof TeamsSettingsError
+    ? new TeamsSettingsError(error.status, error.code, PLATFORM_CHANGED)
+    : error;
+const withPlatformChangeForPerson =
+  (operation) =>
+  async (...args) => {
+    try {
+      return await operation(...args);
+    } catch (error) {
+      throw error?.code === 'TEAMS_SETTINGS_CHANGED' ? forPerson(error) : error;
+    }
+  };
+
 const isAvailable = (platform) => platform.state === 'configured' && Boolean(platform.app);
 // The sign-in was started against the bot that is connected now.
 const isSameApp = (platform, attempt) =>
@@ -134,7 +153,11 @@ export const createTeamsAccountSettings = ({
     const attempt = await store.claim(userId, input.state);
     const platform = await configuredPlatform();
     if (!isSameApp(platform, attempt) || callbackUrl() !== attempt.redirectUri) throw changed();
-    const { clientSecret } = await platformStore.readSecret(platform.app.secretVersion);
+    const { clientSecret } = await platformStore
+      .readSecret(platform.app.secretVersion)
+      .catch((error) => {
+        throw forPerson(error);
+      });
     const credentials = { tenantId: attempt.tenantId, clientId: attempt.clientId, clientSecret };
     const identity = await client.identity(credentials, input.code, attempt);
     if (!isSameApp(await configuredPlatform(), attempt)) throw changed();
@@ -152,5 +175,10 @@ export const createTeamsAccountSettings = ({
     return get(undefined, userId);
   };
 
-  return { get, authorize, callback, disconnect };
+  return {
+    get,
+    authorize: withPlatformChangeForPerson(authorize),
+    callback: withPlatformChangeForPerson(callback),
+    disconnect,
+  };
 };

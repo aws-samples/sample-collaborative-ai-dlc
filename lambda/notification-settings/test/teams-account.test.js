@@ -26,6 +26,8 @@ const OTHER = '99999999-8888-7777-6666-555555555555';
 const OID = '0f0f0f0f-1111-2222-3333-444444444444';
 const SECRET = 'test-teams-client-secret';
 const REDIRECT = 'https://platform.example.com/teams/account/callback';
+const PLATFORM_CHANGED =
+  'Microsoft Teams changed on this platform. Connect Microsoft Teams again from Account settings.';
 const PLATFORM = { pk: 'platform', sk: 'settings' };
 const userKey = (id) => ({ pk: `user#${id}`, sk: 'settings' });
 const teamsChannel = (app = {}) => ({
@@ -135,7 +137,20 @@ function setup() {
     const { code, state } = await start();
     return call('POST', 'callback', { code, state });
   };
-  return { userId, time, tokens, fetchImpl, client, accounts, settings, logger, call, start, link };
+  return {
+    userId,
+    time,
+    tokens,
+    fetchImpl,
+    secrets,
+    client,
+    accounts,
+    settings,
+    logger,
+    call,
+    start,
+    link,
+  };
 }
 
 describe('connecting a Microsoft account', () => {
@@ -296,11 +311,44 @@ describe('connecting a Microsoft account', () => {
 
       const result = await s.call('POST', 'callback', { code, state });
 
-      expect(result).toMatchObject({ status: 409, body: { code: 'TEAMS_SETTINGS_CHANGED' } });
+      expect(result).toEqual({
+        status: 409,
+        body: { code: 'TEAMS_SETTINGS_CHANGED', error: PLATFORM_CHANGED },
+      });
       expect(s.fetchImpl).not.toHaveBeenCalled();
       expect((await raw(userKey(s.userId))).teamsAccount).toBeUndefined();
     },
   );
+
+  it('asks the person to connect again when the stored credentials of the bot are gone', async () => {
+    const s = setup();
+    const { code, state } = await s.start();
+    const gone = Object.assign(new Error('test-provider-text'), {
+      name: 'ResourceNotFoundException',
+    });
+    s.secrets.send.mockRejectedValueOnce(gone);
+
+    const result = await s.call('POST', 'callback', { code, state });
+
+    expect(result).toEqual({
+      status: 400,
+      body: { code: 'TEAMS_SETTINGS_INVALID', error: PLATFORM_CHANGED },
+    });
+    expect(s.fetchImpl).not.toHaveBeenCalled();
+    expect((await raw(userKey(s.userId))).teamsAccount).toBeUndefined();
+  });
+
+  it('asks the person to connect again when the platform settings changed version', async () => {
+    const s = setup();
+    await ddb.send(
+      new PutCommand({ TableName: tableName, Item: { ...PLATFORM, recordVersion: 2 } }),
+    );
+
+    expect(await s.call('POST', 'authorize')).toEqual({
+      status: 409,
+      body: { code: 'TEAMS_SETTINGS_CHANGED', error: PLATFORM_CHANGED },
+    });
+  });
 
   it('does not link when an administrator replaced the bot while Microsoft answered', async () => {
     const s = setup();
