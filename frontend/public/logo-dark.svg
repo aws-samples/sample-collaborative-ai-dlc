@@ -12,7 +12,7 @@
       <stop offset="0.5" stop-color="#f59e0b"/>
       <stop offset="1" stop-color="#d97706"/>
     </linearGradient>
-    <clipPath id="logo-person-body-shape"><path d="M-73 54A73 66 0 0 1 73 54A73 27 0 0 1 -73 54Z"/></clipPath>
+    <clipPath id="logo-person-body-shape"><path d="M-71.6 48.7Q-43.5 -2.8 -15.8 -28.6A18 18 0 0 1 15.8 -28.6Q43.5 -2.8 71.6 48.7A73 27 0 1 1 -71.6 48.7Z"/></clipPath>
     <!-- The three sides of a cube share one gradient vector, so its faces are
          lit as one object: top light, left plain, right in shade. -->
     <linearGradient id="logo-cube-top" gradientUnits="userSpaceOnUse" x1="144" y1="194" x2="368" y2="418">
@@ -55,9 +55,9 @@
     <path fill="url(#logo-cube-left)" stroke="url(#logo-cube-left)" d="M244 312.9L219.5 298.8L219.5 327.1L244 341.2ZM195.5 284.9L171 270.8L171 299.1L195.5 313.2ZM244 368.9L219.5 354.8L219.5 383.1L244 397.2ZM195.5 340.9L171 326.8L171 355.1L195.5 369.2Z"/>
     <path fill="url(#logo-cube-right)" stroke="url(#logo-cube-right)" d="M268 312.9L292.5 298.8L292.5 327.1L268 341.2ZM316.5 284.9L341 270.8L341 299.1L316.5 313.2ZM268 368.9L292.5 354.8L292.5 383.1L268 397.2ZM316.5 340.9L341 326.8L341 355.1L316.5 369.2Z"/>
   </g>
-  <!-- A person: a ball on a rounded body, lit from the upper left like the blocks -->
+  <!-- A person: a ball on a rounded cone with a round base, like a game piece, lit from the upper left like the blocks -->
   <g transform="translate(256 90)">
-    <path fill="url(#logo-person-body)" d="M-73 54A73 66 0 0 1 73 54A73 27 0 0 1 -73 54Z"/>
+    <path fill="url(#logo-person-body)" d="M-71.6 48.7Q-43.5 -2.8 -15.8 -28.6A18 18 0 0 1 15.8 -28.6Q43.5 -2.8 71.6 48.7A73 27 0 1 1 -71.6 48.7Z"/>
     <g clip-path="url(#logo-person-body-shape)">
       <path fill="#b45309" opacity="0.4" d="M-30 -28a39 39 0 1 1 78 0a39 39 0 1 1 -78 0Z"/>
     </g>
