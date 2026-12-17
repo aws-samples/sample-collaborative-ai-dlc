@@ -165,6 +165,7 @@ module "notification_settings_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = 25
+  memory_size   = 512
 
   create_package         = false
   local_existing_package = module.notification_settings_package.filename
