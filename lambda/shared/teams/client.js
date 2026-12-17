@@ -7,7 +7,7 @@
 // It also verifies the Microsoft account of a person who connects Microsoft
 // Teams in Account settings: it redeems the authorization code of that
 // sign-in and checks the ID token against the signing keys of the tenant.
-import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { createRemoteJWKSet, customFetch, errors, jwtVerify } from 'jose';
 import { GUID } from './ids.js';
 
 // Microsoft answers and fetch errors can contain trace data and request
@@ -82,27 +82,45 @@ const unverifiedIdentity = () =>
     'Your Microsoft account could not be verified. Connect Microsoft Teams again.',
   );
 
-// The signing keys of each tenant, kept for the life of the Lambda instance:
-// jose caches the keys and fetches them again only for an unknown key ID.
-const tenantKeys = new Map();
-const keysOfTenant = (tenantId) => {
-  if (!tenantKeys.has(tenantId)) {
-    const url = new URL(`${LOGIN_HOST}/${tenantId}/discovery/v2.0/keys`);
-    tenantKeys.set(tenantId, createRemoteJWKSet(url, { timeoutDuration: 5000 }));
+// The signing keys of each tenant, kept for the life of the client: jose
+// caches the keys and fetches them again only for an unknown key ID.
+const tenantKeys = ({ fetchImpl, timeoutMs }) => {
+  const sets = new Map();
+  return (tenantId) => {
+    if (!sets.has(tenantId)) {
+      const url = new URL(`${LOGIN_HOST}/${tenantId}/discovery/v2.0/keys`);
+      const options = { timeoutDuration: timeoutMs, [customFetch]: fetchImpl };
+      sets.set(tenantId, createRemoteJWKSet(url, options));
+    }
+    return sets.get(tenantId);
+  };
+};
+
+// Getting a key fails either because of the token (it names no key, or an
+// ambiguous one) or because the keys of Microsoft could not be read. Only
+// the first is a sign-in to refuse; the second is an outage.
+const TOKEN_KEY_ERRORS = [errors.JWKSNoMatchingKey, errors.JWKSMultipleMatchingKeys];
+class KeysUnavailable extends Error {}
+const keyOfToken = (keys) => async (header, token) => {
+  try {
+    return await keys(header, token);
+  } catch (error) {
+    if (TOKEN_KEY_ERRORS.some((type) => error instanceof type)) throw error;
+    throw new KeysUnavailable();
   }
-  return tenantKeys.get(tenantId);
 };
 
 const displayNameOf = (name) =>
   typeof name === 'string' && name.trim() ? name.trim().slice(0, 200) : 'Microsoft account';
 
-// `timeoutMs` bounds one token request, reading the answer included, well
-// inside the 25 s of the settings Lambda. `identityKeys` gives the signing
-// keys of a tenant.
+// `timeoutMs` bounds one request to Microsoft, reading the answer included.
+// A sign-in makes at most two, the code exchange and the signing keys, so
+// both end well inside the 25 s of the settings Lambda. `identityKeys` gives
+// the signing keys of a tenant.
 export const createTeamsClient = ({
   fetchImpl = fetch,
   timeoutMs = 8000,
-  identityKeys = keysOfTenant,
+  identityKeys = tenantKeys({ fetchImpl, timeoutMs }),
   clock = Date.now,
 } = {}) => {
   const requestToken = async (tenantId, fields) => {
@@ -125,7 +143,7 @@ export const createTeamsClient = ({
   // app, in this tenant, for this sign-in (the nonce).
   const verifyIdentity = async (idToken, { tenantId, clientId, nonce }) => {
     try {
-      const { payload } = await jwtVerify(idToken, identityKeys(tenantId), {
+      const { payload } = await jwtVerify(idToken, keyOfToken(identityKeys(tenantId)), {
         issuer: `${LOGIN_HOST}/${tenantId}/v2.0`,
         audience: clientId,
         algorithms: ['RS256'],
@@ -146,8 +164,8 @@ export const createTeamsClient = ({
         tenantId,
         displayName: displayNameOf(payload.name),
       };
-    } catch {
-      throw unverifiedIdentity();
+    } catch (error) {
+      throw error instanceof KeysUnavailable ? unavailable() : unverifiedIdentity();
     }
   };
 
