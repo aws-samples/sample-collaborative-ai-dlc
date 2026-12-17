@@ -7,7 +7,9 @@
 # platform behind /admin/notification-settings/web-push, and the set-up of
 # the Slack app, including Slack OAuth, behind
 # /admin/notification-settings/slack, and the set-up of the Microsoft Teams
-# bot behind /admin/notification-settings/teams. Space settings are served behind
+# bot behind /admin/notification-settings/teams. A person links their Slack
+# and Microsoft accounts behind /users/me/notification-settings/slack and
+# /users/me/notification-settings/teams. Space settings are served behind
 # /projects/{projectId}/notification-settings.
 #
 # The function reads and writes single items of the notification settings
@@ -148,6 +150,7 @@ locals {
     ACCESS_TABLE                             = var.access_table_name
     SLACK_ACCOUNT_REDIRECT_URI               = "${var.application_url}/slack/account/callback"
     TEAMS_APP_SECRET_ARN                     = aws_secretsmanager_secret.teams_app.arn
+    TEAMS_ACCOUNT_REDIRECT_URI               = "${var.application_url}/teams/account/callback"
   }
 }
 
