@@ -24,7 +24,7 @@ const busEvent = (id, detail) => ({
 });
 
 const setup = (ingest) => {
-  const logger = { error: vi.fn() };
+  const logger = { error: vi.fn(), warn: vi.fn() };
   return { logger, handle: createNotificationIngestHandler({ ingest, logger }) };
 };
 
@@ -101,6 +101,27 @@ describe('the writer on an event of the bus', () => {
     expect(`${error.message} ${error.stack} ${JSON.stringify(error)}`).not.toMatch(
       /Ada|Can you look/,
     );
+  });
+
+  it('logs the count of the records that were not written because their retention period is over', async () => {
+    const { handle, logger } = setup(async () => ({ recipients: 3, written: 1, expired: 2 }));
+
+    await handle(busEvent('event-1', { display: { authorName: 'Ada Lovelace' } }));
+
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Notification records not written: their retention period is over',
+      { event: 'NotificationRecordsExpired', eventId: 'event-1', expired: 2 },
+    );
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  it('logs nothing when every record was written', async () => {
+    const { handle, logger } = setup(async () => ({ recipients: 3, written: 3, expired: 0 }));
+
+    await handle(busEvent('event-1', {}));
+
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('fails an event without a detail like any other message that is not valid', async () => {
