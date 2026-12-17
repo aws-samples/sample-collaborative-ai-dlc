@@ -3,6 +3,7 @@ import { BrowserPushCard } from '@/components/settings/BrowserPushCard';
 import { ChangePasswordCard } from '@/components/settings/ChangePasswordCard';
 import { NotificationSettingsCard } from '@/components/settings/NotificationSettingsCard';
 import { SlackAccountCard } from '@/components/settings/SlackAccountCard';
+import { TeamsAccountCard } from '@/components/settings/TeamsAccountCard';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/contexts/AuthContext';
 import type { User } from '@/services/auth';
@@ -46,6 +47,7 @@ export default function AccountSettings() {
         <NotificationSettingsCard key={user?.userId} />
         {user && <BrowserPushCard key={`push-${user.userId}`} userId={user.userId} />}
         <SlackAccountCard key={`slack:${user?.userId}`} />
+        <TeamsAccountCard key={`teams:${user?.userId}`} />
       </div>
     </div>
   );
