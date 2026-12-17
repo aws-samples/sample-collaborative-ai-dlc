@@ -180,7 +180,8 @@ module "notification_delivery_lambda" {
   # conversation are serialized. Ten posts with an eight-second request,
   # one retry and cooldowns can take 190 seconds. Leave time for settings
   # reads, token refresh and publication as well.
-  timeout = 300
+  timeout     = 300
+  memory_size = 512
 
   create_package         = false
   local_existing_package = module.notification_delivery_package.filename
