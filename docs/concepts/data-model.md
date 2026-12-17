@@ -1274,7 +1274,7 @@ its own, serves the settings to the application.
 | `GET /users/me/notification-settings/teams`            | signed-in user                         | Whether the bot is connected, whether the caller's account counts, and its display name                    |
 | `POST /users/me/notification-settings/teams/authorize` | signed-in user                         | Microsoft sign-in URL for a ten-minute, single-use attempt                                                 |
 | `POST /users/me/notification-settings/teams/callback`  | same signed-in user                    | Redeem the code, verify the signed identity and link that account                                          |
-| `DELETE /users/me/notification-settings/teams`         | signed-in user                         | Unlink the account and cancel a pending sign-in                                                            |
+| `DELETE /users/me/notification-settings/teams`         | signed-in user                         | Unlink the account and cancel a pending sign-in; retain notification choices                               |
 
 The device routes and the two `web-push` routes are described under
 [Browser push](#browser-push).
@@ -1356,7 +1356,7 @@ hashed state, nonce, PKCE verifier, the tenant ID, app ID and secret version
 it was started with, callback URL, expiry and version; `teamsLinkVersion`
 works like `slackLinkVersion`. A callback is refused when the administrator
 replaced the tenant, the app or the client secret after the sign-in started,
-or replaced the tenant or app while Microsoft answered. A link counts only
+or changed or disconnected the bot while Microsoft answered. A link counts only
 while the bot is configured with the same tenant and app; a new client secret
 for the same app keeps it.
 

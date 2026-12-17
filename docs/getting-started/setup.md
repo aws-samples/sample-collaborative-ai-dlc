@@ -557,7 +557,13 @@ and the
    and add the redirect URI
    `https://<your-platform-host>/teams/account/callback`. The setup guide of
    the card shows it with a copy button. No ID token or implicit grant setting
-   is needed.
+   is needed. Members sign in with the delegated `openid` and `profile`
+   permissions. If your tenant limits user consent or requires user
+   assignment for the app, an administrator of the tenant grants consent for
+   these permissions, according to your tenant's policy (see
+   [Configure how users consent to applications](https://learn.microsoft.com/entra/identity/enterprise-apps/configure-user-consent)).
+   An app registration with a custom signing key (a claims-mapping policy) is
+   not supported: the sign-in fails with "could not be verified".
 
 The platform asks Microsoft Entra ID for a Bot Framework token with these
 credentials before it stores them. If Entra ID refuses them, the card shows
@@ -580,7 +586,8 @@ keeps the Microsoft object ID, the tenant ID and the display name of that
 account, and no email address or token. A link counts only while the bot keeps
 the same tenant and app ID: after **Replace credentials** with another app or
 tenant, members connect again. A new client secret for the same app keeps the
-links.
+links. A guest of the tenant of the bot can also connect their account; the
+platform keeps the object ID the guest has in that tenant.
 
 The Notification Settings Lambda reaches `login.microsoftonline.com` over the
 internet. With [`lambda_vpc_scope`](#lambda_vpc_scope) set to `"public-egress"`

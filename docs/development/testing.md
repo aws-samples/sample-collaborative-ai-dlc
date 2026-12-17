@@ -124,6 +124,31 @@ They do not prove delivery to a real Slack workspace.
 After testing, disconnect the platform and uninstall the test app. Do not put
 credentials or authorization codes in test reports.
 
+## Microsoft Teams account
+
+Use a test tenant with a single-tenant bot connected as described in
+[Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications),
+and a second tenant with one user who is not a guest in the first.
+
+1. Register `https://<your-platform-host>/teams/account/callback` as a **Web**
+   redirect URI in the app registration of the bot.
+2. Sign in as an ordinary member and open **Account settings**. The Microsoft
+   Teams card must show **Not linked** and offer **Connect Microsoft Teams**.
+   Connect, pick your account in the Microsoft account picker, and confirm
+   that the card shows your name and **Linked**.
+3. Connect again and sign in with the user of the second tenant. Microsoft must
+   refuse the sign-in or the platform must answer that the account could not
+   be verified; the previous link must stay.
+4. Unlink. The card must show **Not linked**, and your notification choices
+   must be unchanged.
+5. Link again, then replace the credentials in Platform Admin with another
+   app or tenant. The card must show **Not linked** until you connect again.
+
+Automated tests use real signature verification with generated signing keys,
+DynamoDB Local and mocked Microsoft HTTP responses. They do not prove the
+consent and sign-in flow of a real tenant. Do not put authorization codes or
+tokens in test reports.
+
 ## Local Git tests
 
 Run `npm run test:git` for verbose Git tests (requires Docker), or
