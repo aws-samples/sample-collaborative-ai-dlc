@@ -1,7 +1,7 @@
 // Account settings → Microsoft Teams: the Microsoft account of the signed-in
 // person, verified by a Microsoft sign-in through the bot a platform
 // administrator connected. Only the display name comes back from the server.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Unlink } from 'lucide-react';
 import { MsIcon } from '@/components/icons/ms';
@@ -30,6 +30,7 @@ export function TeamsAccountCard() {
   // Set by a successful disconnect until a read shows no account, so a
   // refresh that fails or returns late does not show the old link.
   const [unlinked, setUnlinked] = useState(false);
+  const heading = useRef<HTMLSpanElement>(null);
   const data = query.data;
   useEffect(() => {
     if (data && !data.account) setUnlinked(false);
@@ -40,12 +41,16 @@ export function TeamsAccountCard() {
   return (
     <SettingsCard
       icon={<DecorativeMsIcon />}
-      title="Microsoft Teams"
+      title={
+        <span ref={heading} tabIndex={-1}>
+          Microsoft Teams
+        </span>
+      }
       badge={
         data && (
           <ConfigStatusBadge
             status={connected ? 'configured' : 'none'}
-            label={connected ? 'Connected' : data.available ? 'Not connected' : 'Not available'}
+            label={connected ? 'Linked' : data.available ? 'Not linked' : 'Not available'}
           />
         )
       }
@@ -73,6 +78,7 @@ export function TeamsAccountCard() {
           connected={connected}
           unlinked={unlinked}
           isRefreshFailed={query.isError}
+          heading={heading}
           onRetry={() => void query.refetch()}
           onUnlinked={async () => {
             setUnlinked(true);
@@ -89,6 +95,7 @@ function TeamsAccount({
   connected,
   unlinked,
   isRefreshFailed,
+  heading,
   onRetry,
   onUnlinked,
 }: {
@@ -96,12 +103,23 @@ function TeamsAccount({
   connected: boolean;
   unlinked: boolean;
   isRefreshFailed: boolean;
+  heading: RefObject<HTMLSpanElement | null>;
   onRetry: () => void;
   onUnlinked: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isFocusPending, setFocusPending] = useState(false);
+  const connectButton = useRef<HTMLButtonElement>(null);
   const hasAccount = Boolean(data.account) && !unlinked;
+  // The Unlink button is gone after an unlink: keep the keyboard on the card,
+  // on the button that links again, or on the title when it cannot be used.
+  useEffect(() => {
+    if (!isFocusPending || busy) return;
+    const button = connectButton.current;
+    (button && !button.disabled ? button : heading.current)?.focus();
+    setFocusPending(false);
+  }, [isFocusPending, busy, heading]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -125,6 +143,7 @@ function TeamsAccount({
     run(async () => {
       await teamsAccountService.disconnect();
       await onUnlinked();
+      setFocusPending(true);
     });
 
   return (
@@ -155,6 +174,7 @@ function TeamsAccount({
       <div className="flex flex-wrap gap-2">
         {data.available && !connected && (
           <Button
+            ref={connectButton}
             variant="outline"
             disabled={busy || isRefreshFailed}
             onClick={() => void connect()}
@@ -166,7 +186,7 @@ function TeamsAccount({
         {hasAccount && (
           <Button variant="outline" disabled={busy} onClick={() => void disconnect()}>
             <Unlink aria-hidden="true" className="h-4 w-4" />
-            Disconnect
+            Unlink
           </Button>
         )}
       </div>
