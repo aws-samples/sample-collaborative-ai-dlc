@@ -93,17 +93,6 @@ resource "aws_apigatewayv2_stage" "main" {
   name        = var.websocket_stage_name
   auto_deploy = true
 
-  # Explicit limits. The AWS provider stores an unset limit as 0, so without
-  # them any change to this block outside Terraform makes the next apply write
-  # 0 and 0, and API Gateway then answers every $connect with 429. The values
-  # are the lowest default account quota of any Region, so they are valid
-  # everywhere and far above what live updates use. Keep both limits: removing
-  # one, or the block, on a deployed stack writes 0 again.
-  default_route_settings {
-    throttling_burst_limit = 1250
-    throttling_rate_limit  = 2500
-  }
-
   access_log_settings {
     destination_arn = aws_cloudwatch_log_group.websocket_access_logs.arn
     format = jsonencode({
@@ -116,6 +105,16 @@ resource "aws_apigatewayv2_stage" "main" {
       requestTime    = "$context.requestTime"
       integrationErr = "$context.integrationErrorMessage"
     })
+  }
+
+  # The stage sets no default route settings, and the AWS provider records the
+  # throttling limits it never set as 0. Without this, an apply after any
+  # change to these settings outside Terraform writes 0 and 0, and API Gateway
+  # then answers every $connect with 429 (hashicorp/terraform-provider-aws#30373).
+  # To manage these settings in Terraform, remove this rule and set both
+  # throttling limits explicitly: with the rule, a block only applies on create.
+  lifecycle {
+    ignore_changes = [default_route_settings]
   }
 }
 
