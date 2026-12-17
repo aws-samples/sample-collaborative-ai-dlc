@@ -728,7 +728,9 @@ export const createNotificationSettings = (options = {}) => {
       // both the current provider state and the space destination below.
       channels: Array.isArray(space?.types?.[id]?.channels)
         ? space.types[id].channels.filter((channel) => channels.get(channel)?.spaceDestination)
-        : spaceChannels.filter(({ defaultSelected }) => defaultSelected).map(({ id }) => id),
+        : spaceChannels
+            .filter(({ defaultSelected }) => defaultSelected)
+            .map(({ id: channelId }) => channelId),
     })),
     channels: spaceChannels
       .filter((channel) => stateOf(platform?.channels?.[channel.id], channel) === CONFIGURED)
