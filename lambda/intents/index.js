@@ -1261,6 +1261,9 @@ const fetchProjectConfig = async (g, projectId) => {
     environmentId: getVal(v, 'environment_id') || 'standard',
     repos: ordered,
     repoProviders,
+    // The space's primary repository (null when none is marked), so a request
+    // that narrows the repositories keeps it.
+    spacePrimaryRepo: primary ?? null,
     trackers,
     gitProvider: getVal(v, 'git_provider') || 'github',
     // null = each repo's actual default branch (resolved lazily downstream by
@@ -8476,11 +8479,69 @@ const resolveNewIntentPrStrategy = async (cfg) => {
   return { prStrategy };
 };
 
-// The repositories of a native draft: every repository of the space, with the
-// member's primary one first. The primary repository holds AI-DLC's framework
+// Which of the space's repositories an intent works on. Without a request it
+// is every repository of the space, as before. A request is a subset of the
+// space that is not empty, has no duplicates and keeps `required` (the primary
+// repository, which holds the framework files and records). The result keeps
+// the order of the space, with `required` first.
+const selectIntentRepositories = ({ requested, spaceRepos, required }) => {
+  const space = spaceRepos ?? [];
+  if (requested === undefined || requested === null) return { repos: space };
+  if (
+    !Array.isArray(requested) ||
+    requested.length === 0 ||
+    requested.some((repo) => typeof repo !== 'string' || !repo)
+  ) {
+    return {
+      error: {
+        error: 'repositories must be a non-empty list of repositories of this space',
+        code: 'repositories_invalid',
+      },
+    };
+  }
+  if (new Set(requested).size !== requested.length) {
+    return {
+      error: { error: 'repositories must not repeat a repository', code: 'repositories_invalid' },
+    };
+  }
+  const outside = requested.filter((repo) => !space.includes(repo));
+  if (outside.length > 0) {
+    return {
+      error: {
+        error: `repositories references a repository not on this space: ${outside.join(', ')}`,
+        code: 'repositories_not_in_space',
+        repos: space,
+      },
+    };
+  }
+  if (required && !requested.includes(required)) {
+    return {
+      error: {
+        error: 'repositories must include the primary repository',
+        code: 'primary_repo_required_in_selection',
+        primaryRepo: required,
+      },
+    };
+  }
+  const chosen = new Set(requested);
+  const ordered = space.filter((repo) => chosen.has(repo));
+  return {
+    repos: required ? [required, ...ordered.filter((repo) => repo !== required)] : ordered,
+  };
+};
+
+// The providers of the selected repositories only.
+const selectedRepoProviders = (repoProviders, repos) =>
+  Object.fromEntries(
+    repos.filter((repo) => repoProviders?.[repo]).map((r) => [r, repoProviders[r]]),
+  );
+
+// The repositories of a native draft: the repositories of the space the intent
+// works on (all of them unless the request selects some), with the member's
+// primary one first. The primary repository holds AI-DLC's framework
 // files and records, so a space without a repository cannot hold a native
 // intent, and a space with several needs the member's pick.
-const resolveNativeRepositories = (requestedPrimary, spaceRepos) => {
+const resolveNativeRepositories = (requestedPrimary, spaceRepos, requestedRepos) => {
   const repos = spaceRepos ?? [];
   if (repos.length === 0) {
     return {
@@ -8490,6 +8551,7 @@ const resolveNativeRepositories = (requestedPrimary, spaceRepos) => {
       },
     };
   }
+  let primaryRepo = requestedPrimary;
   if (requestedPrimary === undefined || requestedPrimary === null) {
     if (repos.length > 1) {
       return {
@@ -8500,9 +8562,8 @@ const resolveNativeRepositories = (requestedPrimary, spaceRepos) => {
         },
       };
     }
-    return { primaryRepo: repos[0], repos };
-  }
-  if (!repos.includes(requestedPrimary)) {
+    primaryRepo = repos[0];
+  } else if (!repos.includes(requestedPrimary)) {
     return {
       error: {
         error: 'primaryRepo must be one of the repositories of this space',
@@ -8511,9 +8572,15 @@ const resolveNativeRepositories = (requestedPrimary, spaceRepos) => {
       },
     };
   }
+  const selection = selectIntentRepositories({
+    requested: requestedRepos,
+    spaceRepos: repos,
+    required: primaryRepo,
+  });
+  if (selection.error) return { error: selection.error };
   return {
-    primaryRepo: requestedPrimary,
-    repos: [requestedPrimary, ...repos.filter((repo) => repo !== requestedPrimary)],
+    primaryRepo,
+    repos: [primaryRepo, ...selection.repos.filter((repo) => repo !== primaryRepo)],
   };
 };
 
@@ -8614,11 +8681,27 @@ const handleConfigureIntent = async ({
     if (configuration.kind === 'git') {
       if (meta.configurationPending)
         return response(409, { error: 'Choose the AI-DLC configuration first' });
-      const branches = validateBaseBranches(configuration.baseBranches, meta.repos);
+      // The repositories can change while the intent is a draft; after the
+      // start the status check above has already refused the request.
+      let repos = meta.repos;
+      let repoProviders = meta.repoProviders;
+      if (configuration.repositories !== undefined) {
+        const cfg = await fetchProjectConfig(g, projectId);
+        if (!cfg) return response(400, { error: 'Project is not a v2 project' });
+        const selection = selectIntentRepositories({
+          requested: configuration.repositories,
+          spaceRepos: cfg.repos,
+          required: meta.primaryRepo ?? cfg.spacePrimaryRepo,
+        });
+        if (selection.error) return response(400, selection.error);
+        repos = selection.repos;
+        repoProviders = selectedRepoProviders(cfg.repoProviders, repos);
+      }
+      const branches = validateBaseBranches(configuration.baseBranches, repos);
       if (branches.error) return response(400, { error: branches.error });
       if (isNativeExecution(meta) && configuration.sparseCheckout != null)
         return response(400, { error: 'Native intents do not support folder restrictions' });
-      const folders = validateSparseCheckout(configuration.sparseCheckout, meta.repos);
+      const folders = validateSparseCheckout(configuration.sparseCheckout, repos);
       if (folders.error) return response(400, { error: folders.error });
       return response(
         200,
@@ -8626,6 +8709,7 @@ const handleConfigureIntent = async ({
           await save({
             baseBranches: branches.value,
             sparseCheckout: folders.value,
+            ...(configuration.repositories !== undefined ? { repos, repoProviders } : {}),
           }),
         ),
       );
@@ -8669,6 +8753,7 @@ const handleConfigureIntent = async ({
       branch: meta.branch ?? undefined,
       baseBranch: meta.baseBranch ?? undefined,
       baseBranches: meta.baseBranches ?? undefined,
+      ...(changingVersion ? {} : { repositories: configuration.repositories }),
       ...(!isNativeExecution(meta) && configuration.engine !== 'native'
         ? { sparseCheckout: meta.sparseCheckout ?? undefined }
         : {}),
@@ -8742,7 +8827,7 @@ const handleCreateNativeIntent = async ({
   if (!cfg) {
     return response(400, { error: 'Project is not a v2 project' });
   }
-  const repositories = resolveNativeRepositories(data.primaryRepo, cfg.repos);
+  const repositories = resolveNativeRepositories(data.primaryRepo, cfg.repos, data.repositories);
   if (repositories.error) return response(400, repositories.error);
   const { value: baseBranches, error: baseBranchesError } = validateBaseBranches(
     data.baseBranches,
@@ -8767,7 +8852,7 @@ const handleCreateNativeIntent = async ({
     projectId,
     intentId: newIntentId,
     repos: repositories.repos,
-    repoProviders: cfg.repoProviders,
+    repoProviders: selectedRepoProviders(cfg.repoProviders, repositories.repos),
     gitProvider: cfg.gitProvider,
   });
   const meta = await save({
@@ -8785,7 +8870,7 @@ const handleCreateNativeIntent = async ({
     baseBranch: normalizeBaseBranch(data.baseBranch) || cfg.baseBranch,
     baseBranches,
     repos: repositories.repos,
-    repoProviders: cfg.repoProviders,
+    repoProviders: selectedRepoProviders(cfg.repoProviders, repositories.repos),
     primaryRepo: repositories.primaryRepo,
     gitProvider: cfg.gitProvider,
     cliModels: cfg.cliModels,
@@ -9399,11 +9484,24 @@ const handleCreateIntent = async ({
       });
     }
   }
+  // The repositories this intent works on: all of the space unless the request
+  // selects some (the primary one stays). A draft that changes its version
+  // keeps the set it already has.
+  const selection = selectIntentRepositories({
+    requested: draftSnapshot ? undefined : data.repositories,
+    spaceRepos: cfg.repos,
+    required: cfg.spacePrimaryRepo,
+  });
+  if (selection.error) return response(400, selection.error);
+  const intentRepos = selection.repos;
+  const intentRepoProviders = draftSnapshot
+    ? cfg.repoProviders
+    : selectedRepoProviders(cfg.repoProviders, intentRepos);
   // Optional per-repo base-branch override (see validateBaseBranches) —
   // validated against THIS intent's repo set before anything is written.
   const { value: baseBranches, error: baseBranchesError } = validateBaseBranches(
     data.baseBranches,
-    cfg.repos,
+    intentRepos,
   );
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
@@ -9412,7 +9510,7 @@ const handleCreateIntent = async ({
   if (branchError) return response(400, branchError);
   const { value: sparseCheckout, error: sparseCheckoutError } = validateSparseCheckout(
     data.sparseCheckout,
-    cfg.repos,
+    intentRepos,
   );
   if (sparseCheckoutError) return response(400, { error: sparseCheckoutError });
   // Optional provenance — when the intent is kicked off from a tracker
@@ -9462,8 +9560,8 @@ const handleCreateIntent = async ({
     data,
     projectId,
     intentId: newIntentId,
-    repos: cfg.repos,
-    repoProviders: cfg.repoProviders,
+    repos: intentRepos,
+    repoProviders: intentRepoProviders,
     gitProvider: cfg.gitProvider,
   });
   const meta = await save({
@@ -9485,8 +9583,8 @@ const handleCreateIntent = async ({
     baseBranch: normalizeBaseBranch(data.baseBranch) || cfg.baseBranch,
     baseBranches,
     sparseCheckout,
-    repos: cfg.repos,
-    repoProviders: cfg.repoProviders,
+    repos: intentRepos,
+    repoProviders: intentRepoProviders,
     gitProvider: cfg.gitProvider,
     cliModels: cfg.cliModels,
     tierModels: cfg.tierModels,

@@ -24562,3 +24562,220 @@ describe('files supplied with a human answer', () => {
     expect((await reserve(sub, projectId, id, 'h1')).statusCode).toBe(409);
   });
 });
+
+describe('repository selection of an intent', () => {
+  const NATIVE_FLAG = '/collab/dev/native-execution';
+  const ALL_REPOS = ['owner/docs', 'owner/repo', 'owner/web'];
+  const enableNative = () =>
+    ssmMock
+      .on(GetParameterCommand, { Name: NATIVE_FLAG })
+      .resolves({ Parameter: { Value: 'enabled' } });
+  const metaOf = (intentId) => procStore.get(keyOf(`EXEC#${intentId}`, 'META'));
+  const patch = (sub, projectId, intentId, body) =>
+    handler({
+      httpMethod: 'PATCH',
+      path: `/projects/${projectId}/intents/${intentId}`,
+      pathParameters: { projectId, intentId },
+      body: JSON.stringify({ ifDraftRevision: metaOf(intentId)?.draftRevision ?? 0, ...body }),
+      ...claims(sub),
+    });
+  const seedSpace = async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    await addRepo(projectId, 'owner/web');
+    await addRepo(projectId, 'owner/docs');
+    return { sub, projectId };
+  };
+  const create = (sub, projectId, over = {}) =>
+    createIntent(sub, projectId, { title: 'Sel', prompt: 'Build X', scope: 'feature', ...over });
+
+  it('works on every repository of the space when no selection is sent', async () => {
+    const { sub, projectId } = await seedSpace();
+    const res = await create(sub, projectId);
+    expect(res.statusCode).toBe(201);
+    const meta = metaOf(JSON.parse(res.body).id);
+    // The two secondary repositories share a timestamp, so only the primary's place is fixed.
+    expect(meta.repos[0]).toBe('owner/repo');
+    expect([...meta.repos].sort()).toEqual(ALL_REPOS);
+    expect(Object.keys(meta.repoProviders).sort()).toEqual(ALL_REPOS);
+  });
+
+  it('stores only the selected repositories of a platform intent, primary first', async () => {
+    const { sub, projectId } = await seedSpace();
+    const res = await create(sub, projectId, { repositories: ['owner/docs', 'owner/repo'] });
+    expect(res.statusCode).toBe(201);
+    const intent = JSON.parse(res.body);
+    expect(intent.repos).toEqual(['owner/repo', 'owner/docs']);
+    expect(Object.keys(metaOf(intent.id).repoProviders)).toEqual(['owner/repo', 'owner/docs']);
+  });
+
+  it('checks per-repository settings against the selected repositories', async () => {
+    const { sub, projectId } = await seedSpace();
+    const base = { repositories: ['owner/repo', 'owner/docs'] };
+    const outside = await create(sub, projectId, {
+      ...base,
+      baseBranches: { 'owner/web': 'develop' },
+    });
+    expect(outside.statusCode).toBe(400);
+    expect(JSON.parse(outside.body).error).toContain('owner/web');
+    const inside = await create(sub, projectId, {
+      ...base,
+      baseBranches: { 'owner/docs': 'develop' },
+    });
+    expect(inside.statusCode).toBe(201);
+    expect(JSON.parse(inside.body).baseBranches).toEqual({ 'owner/docs': 'develop' });
+  });
+
+  it.each([
+    ['a repository outside the space', ['owner/repo', 'foreign/repo'], 'repositories_not_in_space'],
+    [
+      'a selection without the primary repository',
+      ['owner/web'],
+      'primary_repo_required_in_selection',
+    ],
+    ['an empty selection', [], 'repositories_invalid'],
+    ['a repeated repository', ['owner/repo', 'owner/repo'], 'repositories_invalid'],
+    ['a selection that is not a list', 'owner/repo', 'repositories_invalid'],
+    ['a non-string entry', ['owner/repo', 7], 'repositories_invalid'],
+  ])('refuses %s and writes nothing', async (_label, repositories, code) => {
+    const { sub, projectId } = await seedSpace();
+    const before = structuredClone([...procStore]);
+    const res = await create(sub, projectId, { repositories });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).code).toBe(code);
+    expect([...procStore]).toEqual(before);
+  });
+
+  it('stores only the selected repositories of a native intent and keeps the chosen primary', async () => {
+    enableNative();
+    const { sub, projectId } = await seedSpace();
+    const res = await create(sub, projectId, {
+      engine: 'native',
+      scope: undefined,
+      primaryRepo: 'owner/web',
+      repositories: ['owner/web', 'owner/repo'],
+    });
+    expect(res.statusCode).toBe(201);
+    const intent = JSON.parse(res.body);
+    expect(intent.primaryRepo).toBe('owner/web');
+    expect(intent.repos).toEqual(['owner/web', 'owner/repo']);
+    expect(Object.keys(metaOf(intent.id).repoProviders)).toEqual(['owner/web', 'owner/repo']);
+  });
+
+  it('refuses a native selection that drops the chosen primary', async () => {
+    enableNative();
+    const { sub, projectId } = await seedSpace();
+    const res = await create(sub, projectId, {
+      engine: 'native',
+      scope: undefined,
+      primaryRepo: 'owner/web',
+      repositories: ['owner/repo'],
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).code).toBe('primary_repo_required_in_selection');
+  });
+
+  describe('on a draft', () => {
+    const wizardDraft = async () => {
+      const { sub, projectId } = await seedSpace();
+      const res = await createIntent(sub, projectId, {
+        draftOnly: true,
+        title: 'Business request',
+        prompt: 'Build X',
+      });
+      return { sub, projectId, intent: JSON.parse(res.body) };
+    };
+
+    it('captures the selection with the initial configuration', async () => {
+      const { sub, projectId, intent } = await wizardDraft();
+      const res = await patch(sub, projectId, intent.id, {
+        configuration: { kind: 'aidlc', initial: true, repositories: ['owner/repo', 'owner/web'] },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).repos).toEqual(['owner/repo', 'owner/web']);
+      expect(Object.keys(metaOf(intent.id).repoProviders)).toEqual(['owner/repo', 'owner/web']);
+    });
+
+    it('keeps every repository of the space when the initial configuration sends none', async () => {
+      const { sub, projectId, intent } = await wizardDraft();
+      const res = await patch(sub, projectId, intent.id, {
+        configuration: { kind: 'aidlc', initial: true },
+      });
+      expect([...JSON.parse(res.body).repos].sort()).toEqual(ALL_REPOS);
+    });
+
+    it('changes the selection while the intent is a draft and drops settings of removed repositories', async () => {
+      const { sub, projectId, intent } = await wizardDraft();
+      await patch(sub, projectId, intent.id, {
+        configuration: { kind: 'aidlc', initial: true },
+      });
+      const res = await patch(sub, projectId, intent.id, {
+        configuration: {
+          kind: 'git',
+          repositories: ['owner/repo', 'owner/docs'],
+          baseBranches: { 'owner/docs': 'develop' },
+        },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toMatchObject({
+        repos: ['owner/repo', 'owner/docs'],
+        baseBranches: { 'owner/docs': 'develop' },
+      });
+      expect(Object.keys(metaOf(intent.id).repoProviders)).toEqual(['owner/repo', 'owner/docs']);
+      // A Git choice that still names the removed repository is refused.
+      const stale = await patch(sub, projectId, intent.id, {
+        configuration: {
+          kind: 'git',
+          repositories: ['owner/repo'],
+          baseBranches: { 'owner/docs': 'develop' },
+        },
+      });
+      expect(stale.statusCode).toBe(400);
+      expect(metaOf(intent.id).repos).toEqual(['owner/repo', 'owner/docs']);
+    });
+
+    it('leaves the repositories alone when a Git change does not send a selection', async () => {
+      const { sub, projectId, intent } = await wizardDraft();
+      await patch(sub, projectId, intent.id, {
+        configuration: { kind: 'aidlc', initial: true, repositories: ['owner/repo', 'owner/web'] },
+      });
+      const res = await patch(sub, projectId, intent.id, {
+        configuration: { kind: 'git', baseBranches: { 'owner/web': 'release' } },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(metaOf(intent.id).repos).toEqual(['owner/repo', 'owner/web']);
+    });
+
+    it('refuses an invalid selection on a draft', async () => {
+      const { sub, projectId, intent } = await wizardDraft();
+      await patch(sub, projectId, intent.id, { configuration: { kind: 'aidlc', initial: true } });
+      for (const [repositories, code] of [
+        [['owner/web'], 'primary_repo_required_in_selection'],
+        [['owner/repo', 'foreign/repo'], 'repositories_not_in_space'],
+      ]) {
+        const res = await patch(sub, projectId, intent.id, {
+          configuration: { kind: 'git', repositories },
+        });
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body).code).toBe(code);
+      }
+      expect([...metaOf(intent.id).repos].sort()).toEqual(ALL_REPOS);
+    });
+
+    it('rejects a change after the intent started and keeps the stored set', async () => {
+      const { sub, projectId, intent } = await wizardDraft();
+      await patch(sub, projectId, intent.id, {
+        configuration: { kind: 'aidlc', initial: true, repositories: ['owner/repo', 'owner/web'] },
+      });
+      const revision = metaOf(intent.id).draftRevision;
+      metaOf(intent.id).status = 'RUNNING';
+      const res = await patch(sub, projectId, intent.id, {
+        ifDraftRevision: revision,
+        configuration: { kind: 'git', repositories: ['owner/repo'] },
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('settings_locked');
+      expect(metaOf(intent.id).repos).toEqual(['owner/repo', 'owner/web']);
+    });
+  });
+});

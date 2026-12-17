@@ -348,6 +348,17 @@ describe('deleteUnusedIntentBranches', () => {
     baseBranches: { 'group/api': 'develop' },
   };
 
+  it('only touches the repositories the intent works on', async () => {
+    const operation = vi.fn(async () => ({ deleted: [INTENT], kept: [] }));
+    // The space also holds org/web and org/docs; the intent selected group/api only.
+    const results = await deleteUnusedIntentBranches({
+      meta: { ...meta, repos: ['group/api'] },
+      operation,
+    });
+    expect(operation.mock.calls.map(([call]) => call.repo)).toEqual(['group/api']);
+    expect(results.map((result) => result.repoId)).toEqual(['group/api']);
+  });
+
   it('asks the source-control service about every repository and survives a failure', async () => {
     const operation = vi.fn(async ({ repo }) => {
       if (repo === 'org/web')
