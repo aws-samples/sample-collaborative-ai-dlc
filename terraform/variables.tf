@@ -725,3 +725,10 @@ variable "mcp_gateway_custom_targets" {
   default  = {}
   nullable = false
 }
+
+variable "alarm_actions" {
+  description = "Existing CloudWatch alarm-action ARNs, typically SNS topics, that every platform alarm notifies when it fires and when it recovers. [] sends no alarm notifications. yjs_scaling.alarm_actions, when set, overrides it for the Yjs worker alarm."
+  type        = list(string)
+  default     = []
+  nullable    = false
+}

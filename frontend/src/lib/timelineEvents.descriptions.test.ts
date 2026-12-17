@@ -367,8 +367,8 @@ describe('timeline events with incomplete historical metadata', () => {
   });
 });
 
-// What a native run records: the events it shares with a platform run, and two
-// of its own. The summaries are the backend's.
+// What a native run records: the events it shares with a platform run, and
+// three of its own. The summaries are the backend's.
 describe('timeline events of a native run', () => {
   const INSTALLED = 'AI-DLC 2.11.5 installed from awslabs/aidlc-workflows at 30d674ed';
   const orchestrator = { actor: 'orchestrator' };
@@ -407,9 +407,57 @@ describe('timeline events of a native run', () => {
     );
   });
 
+  it('shows who resumed a run as the line itself, as work that goes on', () => {
+    const resumed = describeTimelineEvent(
+      event('v2.native.resumed', 'Run resumed by Ada Lovelace', orchestrator),
+      ctx,
+    );
+    expect(resumed).toMatchObject({
+      label: 'Run resumed by Ada Lovelace',
+      // The summary is the line: it is not said a second time below it.
+      excerpt: null,
+      tone: 'running',
+      category: 'run',
+      runLevel: true,
+      groupKey: null,
+    });
+    expect(resumed.tone).toBe(
+      describeTimelineEvent(event('v2.stage.resumed', 'Stage resumed'), ctx).tone,
+    );
+    // A resume that names nobody.
+    expect(
+      describeTimelineEvent(event('v2.native.resumed', 'Run resumed', orchestrator), ctx),
+    ).toMatchObject({ label: 'Run resumed', excerpt: null, category: 'run' });
+  });
+
+  it('does not make an identifier the line of a resumed run', () => {
+    const byId = event(
+      'v2.native.resumed',
+      'Run resumed by 3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f',
+      orchestrator,
+    );
+    expect(describeTimelineEvent(byId, ctx)).toMatchObject({ label: 'Run resumed', excerpt: null });
+  });
+
+  it('keeps the resume in the entries of the run, after the failure it follows', () => {
+    const [group] = buildTimeline(
+      [
+        event('v2.execution.failed', 'native_turn_timeout', orchestrator),
+        event('v2.native.resumed', 'Run resumed by Ada Lovelace', orchestrator),
+      ],
+      { ...ctx, native: true },
+    );
+    expect(group.kind).toBe('run');
+    expect(group.entries.map((entry) => entry.label)).toEqual([
+      'Run resumed by Ada Lovelace',
+      'Run failed',
+    ]);
+  });
+
   it.each([
     ['v2.native.installed', 'Methodology installed'],
     ['v2.native.attention', 'The run needs attention'],
+    ['v2.native.resumed', 'Run resumed'],
   ])('%s remains readable without a summary', (type, label) => {
     expect(describeTimelineEvent(event(type, null), ctx)).toMatchObject({ label, excerpt: null });
   });

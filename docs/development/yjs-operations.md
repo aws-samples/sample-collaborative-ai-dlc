@@ -23,7 +23,8 @@ yjs_scaling = {
     min_capacity = 2
     max_capacity = 8
   }
-  # Add existing SNS topic ARNs to receive capacity/error alarms:
+  # Capacity/error alarms notify the root alarm_actions; set this only to
+  # send them somewhere else:
   # alarm_actions = ["arn:aws:sns:REGION:ACCOUNT:TOPIC"]
 }
 ```
@@ -119,8 +120,8 @@ within that window.
 ## Metrics and incident checks
 
 Run `terraform output -json yjs_scaling` for sizing and the CloudWatch service
-name. Metrics use the `CollaborativeAI/Yjs` namespace. Configure `alarm_actions`
-to receive notifications.
+name. Metrics use the `CollaborativeAI/Yjs` namespace. Set the root `alarm_actions` (or
+`yjs_scaling.alarm_actions` to override it) to receive notifications.
 
 | Symptom                           | Check                                                                                  |
 | --------------------------------- | -------------------------------------------------------------------------------------- |

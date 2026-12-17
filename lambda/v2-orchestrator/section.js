@@ -2508,6 +2508,21 @@ export const runParallelSection = async (segment, toolkit) => {
       if (!choice && ask < HALT_REASK_LIMIT) continue;
       const retry = choice === 'retry' || choice === 'request-changes';
       await laneCtx.step(`lane-retry-decided-${tag}`, async () => {
+        // The retry is a new attempt of the stage, so its checkpoint rounds start
+        // afresh instead of sharing the failed attempt's. Done inside the step so a
+        // replay does not advance the attempt twice.
+        if (retry) {
+          const stageInstanceId = toolkit.stageInstanceIdFor(stage.stageId, slug, segment.index);
+          const row = await store.getStage(executionId, stageInstanceId, { consistentRead: true });
+          if (row?.state === 'FAILED') {
+            await store.advanceStageAttempt({
+              executionId,
+              stageInstanceId,
+              fromAttempt: Number(row.attempt ?? 0),
+              ...(runId ? { ifOrchestratorRunId: runId } : {}),
+            });
+          }
+        }
         try {
           await store.updateUnitState({
             executionId,
