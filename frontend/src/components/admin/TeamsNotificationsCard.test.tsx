@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), post: vi.fn(), delet
 vi.mock('@/services/api', () => ({ api }));
 import { queryClient } from '@/lib/queryClient';
 import { TeamsNotificationsCard } from './TeamsNotificationsCard';
+import { TeamsIcon } from '@/components/icons/teams';
 import type { TeamsNotificationSettings } from '@/services/notificationSettings';
 
 const PATH = '/admin/notification-settings/teams';
@@ -66,6 +67,14 @@ const enterCredentials = async () => {
 };
 
 describe('Microsoft Teams admin card', () => {
+  it('shows the Microsoft Teams logo beside the title', async () => {
+    const { container } = render(<TeamsNotificationsCard />);
+    const { container: logo } = render(<TeamsIcon size={24} />);
+
+    await screen.findByLabelText('Client secret');
+    expect(container.innerHTML).toContain(logo.innerHTML);
+  });
+
   it('asks for the three bot credentials, with the secret hidden, before it can save', async () => {
     render(<TeamsNotificationsCard />);
 
