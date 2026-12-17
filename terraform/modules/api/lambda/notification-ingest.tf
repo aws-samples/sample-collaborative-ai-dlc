@@ -153,6 +153,7 @@ module "notification_ingest_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = local.notification_ingest_timeout_seconds
+  memory_size   = 512
 
   create_package         = false
   local_existing_package = module.notification_ingest_package.filename
