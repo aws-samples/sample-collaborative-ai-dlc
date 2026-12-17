@@ -2611,6 +2611,53 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     return row ? { ...row, loopBackCount: Number(meta?.loopBackCount ?? 0) } : row;
   };
 
+  // A lane retry re-runs a FAILED stage as a new attempt. Checkpoint receipts and
+  // the bounded-repair counters are scoped to (stage, attempt), so a retry that
+  // kept the attempt would inherit every round the failed one spent. This moves
+  // the attempt on and zeroes the counters like resetStageRow, but leaves the row
+  // FAILED with its session, commits and error for the retry to read.
+  // Only a FAILED row still at `fromAttempt` (a missing attempt counts as 0)
+  // advances. Returns the new attempt, or null when the row moved on or the
+  // run no longer owns the execution.
+  const advanceStageAttempt = async ({
+    executionId,
+    stageInstanceId,
+    fromAttempt,
+    ifOrchestratorRunId = null,
+  }) => {
+    const from = Number(fromAttempt ?? 0);
+    const counterResets = STAGE_COUNTER_FIELDS.map((field) => `${field} = :zero`).join(', ');
+    const update = {
+      TableName: table(),
+      Key: stageKey(executionId, stageInstanceId),
+      UpdateExpression: `SET attempt = :next, ${counterResets}, updatedAt = :ts`,
+      ConditionExpression:
+        'attribute_exists(pk) AND #state = :failed AND ' +
+        (from === 0 ? '(attribute_not_exists(attempt) OR attempt = :from)' : 'attempt = :from'),
+      ExpressionAttributeNames: { '#state': 'state' },
+      ExpressionAttributeValues: {
+        ':next': from + 1,
+        ':from': from,
+        ':failed': 'FAILED',
+        ':zero': 0,
+        ':ts': now(),
+      },
+    };
+    try {
+      if (ifOrchestratorRunId) await updateForRun(executionId, ifOrchestratorRunId, update);
+      else await ddb.send(new UpdateCommand(update));
+      return from + 1;
+    } catch (error) {
+      if (
+        error?.name === 'ConditionalCheckFailedException' ||
+        error?.name === 'TransactionCanceledException'
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  };
+
   // The loop-back decision whose artifact archive this stage instance completed.
   // Stamped by the target's re-run AFTER the archive succeeded, so a retry that
   // follows a partial archive re-archives (every write in
@@ -4866,6 +4913,7 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     markSteeringConsumed,
     supersedeSteering,
     resetStageRow,
+    advanceStageAttempt,
     markLoopBackArchived,
     setLoopBackRecommendation,
     setCommitDescription,
