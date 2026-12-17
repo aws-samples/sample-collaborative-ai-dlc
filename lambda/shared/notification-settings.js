@@ -77,6 +77,7 @@ import {
   isMap,
   isNotificationRetentionDays,
 } from './notification-store-record.js';
+import { GUID } from './teams/ids.js';
 
 export const NOTIFICATION_SETTINGS_RECORD_VERSION = 1;
 
@@ -181,10 +182,6 @@ export const linkedSlackAccount = (user, slack) => {
     ? account
     : undefined;
 };
-
-// Kept here rather than imported from ./teams/client.js, which loads jose:
-// the Lambdas that read settings do not all package it.
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 // A Microsoft account is proved by a Microsoft sign-in through the app of the
 // bot (lambda/notification-settings/teams-account.js). A link made with

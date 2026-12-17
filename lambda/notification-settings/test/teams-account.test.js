@@ -222,6 +222,15 @@ describe('connecting a Microsoft account', () => {
     });
   });
 
+  it('stores the object ID in lower case, as the tenant and app IDs are', async () => {
+    const s = setup();
+    const { code, state } = await s.start({ oid: OID.toUpperCase() });
+
+    await s.call('POST', 'callback', { code, state });
+
+    expect((await raw(userKey(s.userId))).teamsAccount.objectId).toBe(OID);
+  });
+
   it('bounds the display name and names an account without one', async () => {
     const s = setup();
     const long = await s.start({ name: `  ${'x'.repeat(500)}  ` });

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { userNotificationSettingsKey } from '../shared/notification-settings.js';
+import {
+  NOTIFICATION_SETTINGS_RECORD_VERSION as RECORD_VERSION,
+  userNotificationSettingsKey,
+} from '../shared/notification-settings.js';
 import { TeamsSettingsError, changed } from '../shared/teams/client.js';
-
-const RECORD_VERSION = 1;
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const expired = () =>

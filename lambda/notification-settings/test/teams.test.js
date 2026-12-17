@@ -92,6 +92,23 @@ describe('Microsoft Teams platform connection', () => {
     expect([...s.versions.values()]).toEqual([JSON.stringify({ clientSecret: SECRET })]);
   });
 
+  it('stores the IDs in lower case, as people link against them', async () => {
+    const s = setup();
+
+    const saved = await s.settings.saveApp(
+      {
+        revision: 0,
+        tenantId: ` ${TENANT.toUpperCase()} `,
+        clientId: CLIENT.toUpperCase(),
+        clientSecret: SECRET,
+      },
+      actor,
+    );
+
+    expect(saved).toMatchObject({ tenantId: TENANT, clientId: CLIENT });
+    expect((await raw()).channels.teams.app).toMatchObject({ tenantId: TENANT, clientId: CLIENT });
+  });
+
   it('shows the bot as configured in the platform channels after a save', async () => {
     const s = setup();
     await s.saveApp();
