@@ -4,15 +4,9 @@ import {
   NOTIFICATION_SETTINGS_RECORD_VERSION as RECORD_VERSION,
   userNotificationSettingsKey,
 } from '../shared/notification-settings.js';
-import { TeamsSettingsError, changed } from '../shared/teams/client.js';
+import { changed, signInNoLongerValid } from '../shared/teams/client.js';
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
-const expired = () =>
-  new TeamsSettingsError(
-    409,
-    'TEAMS_ACCOUNT_AUTHORIZATION_INVALID',
-    'This Microsoft sign-in is no longer valid. Connect Microsoft Teams again from Account settings.',
-  );
 const isConflict = (error) =>
   ['ConditionalCheckFailedException', 'TransactionConflictException'].includes(error?.name);
 
@@ -76,7 +70,7 @@ export const createTeamsAccountStore = ({ ddb, tableName, clock = Date.now }) =>
           },
           ReturnValues: 'ALL_OLD',
         },
-        expired,
+        signInNoLongerValid,
       );
       return Attributes.teamsAuthorization;
     },
@@ -92,7 +86,7 @@ export const createTeamsAccountStore = ({ ddb, tableName, clock = Date.now }) =>
             ':account': account,
           },
         },
-        expired,
+        signInNoLongerValid,
       );
     },
     async unlink(userId) {
