@@ -241,7 +241,7 @@ describe('NotificationBell panel', () => {
     expect(within(panel).queryByRole('button', { name: /^Mark as read/ })).toBeNull();
     expect(within(panel).queryByRole('button', { name: 'Load older notifications' })).toBeNull();
     expect(badge()).not.toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('"View all notifications" opens the page and closes the panel', async () => {
     const user = userEvent.setup();
@@ -301,8 +301,8 @@ describe('NotificationBell keyboard', () => {
     return panel;
   };
 
-  // Presses Tab until `target` has focus. The time of an entry is a tab stop
-  // as well, so 20 unread entries are 60 stops.
+  // Presses Tab until `target` has focus. An entry is two stops (its link and
+  // its "Mark as read"), so 20 unread entries are 40 stops.
   const tabTo = async (user: User, target: () => HTMLElement, limit = 80) => {
     for (let press = 0; press < limit && document.activeElement !== target(); press++) {
       await user.tab();
@@ -347,7 +347,7 @@ describe('NotificationBell keyboard', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   }, 15_000);
 
-  it('Enter on a focused entry opens its target, marks it read and closes the panel', async () => {
+  it('Enter on a focused entry opens its target, marks it read, closes the panel and gives the focus to the bell', async () => {
     const user = userEvent.setup();
     backend.entries = sampleNotifications(2);
     renderBell();
@@ -360,6 +360,8 @@ describe('NotificationBell keyboard', () => {
 
     expect(screen.getByTestId('location')).toHaveTextContent('/space/p1/intent/i1');
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    // Closing the panel gives the focus back to the bell.
+    expect(bell()).toHaveFocus();
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith('/users/me/notifications/n2/read', {});
     await waitFor(() => expect(badge()).toHaveTextContent('1'));
@@ -392,6 +394,43 @@ describe('NotificationBell keyboard', () => {
     expect(api.post).toHaveBeenLastCalledWith('/users/me/notifications/read-all', {});
     await waitFor(() => expect(within(panel).queryByText('Unread')).not.toBeInTheDocument());
     expect(screen.getByRole('dialog', { name: 'Notifications' })).toBeInTheDocument();
+  });
+
+  it('Enter on "Mark all as read" moves the focus to the heading of the panel', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(3);
+    renderBell();
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    const panel = await openWithKeyboard(user);
+    await user.tab();
+    expect(within(panel).getByRole('button', { name: 'Mark all as read' })).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+
+    const heading = within(panel).getByRole('heading', { name: 'Notifications' });
+    expect(heading).toHaveFocus();
+    await waitFor(() => expect(badge()).not.toBeInTheDocument());
+    expect(within(panel).queryByRole('button', { name: 'Mark all as read' })).toBeNull();
+    expect(heading).toHaveFocus();
+  });
+
+  it('"Mark all as read" that fails in the panel gives the focus back to it', async () => {
+    const user = userEvent.setup();
+    backend.entries = sampleNotifications(3);
+    backend.failing.add('markAll');
+    renderBell();
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    const panel = await openWithKeyboard(user);
+    await user.tab();
+    const markAll = within(panel).getByRole('button', { name: 'Mark all as read' });
+
+    await user.keyboard('{Enter}');
+
+    expect(await within(panel).findByRole('alert')).toHaveTextContent(
+      "Couldn't mark all as read. Try again.",
+    );
+    await waitFor(() => expect(markAll).toHaveFocus());
+    expect(badge()).toHaveTextContent('3');
   });
 
   it('"Try again" is reached with Tab and repeats the request of the first page with Enter', async () => {

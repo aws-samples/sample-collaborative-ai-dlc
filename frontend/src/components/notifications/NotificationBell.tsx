@@ -79,6 +79,7 @@ export function NotificationBell() {
                 Notifications
               </h2>
             }
+            titleRef={titleRef}
             onNavigate={close}
             className="flex-1"
           />
