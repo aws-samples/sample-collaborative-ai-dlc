@@ -76,9 +76,15 @@ test('lychee reports through the exit code and reuses a cache', () => {
   assert.equal(workflow.jobs.check.outputs.exit_code, '${{ steps.lychee.outputs.exit_code }}');
 });
 
-test('lychee settings skip placeholders and accept rate limiting', () => {
+test('lychee settings skip placeholders and known bot-blocked links', () => {
   const config = read('lychee.toml');
   assert.match(config, /^accept = \[.*"429".*\]$/m);
   assert.match(config, /^exclude_all_private = true$/m);
   assert.match(config, /'\^https\?:\/\/\(\[\^\/\]\*\\\.\)\?example\\\.\(com\|org\|net\)/);
+  const slackPattern = config.match(/^\s*'([^']*slack[^']*)',$/m)?.[1];
+  assert.ok(slackPattern);
+  const slackExclusion = new RegExp(slackPattern);
+  assert.match('https://slack.com/get-started#/createnew', slackExclusion);
+  assert.match('https://slack.com/get-started', slackExclusion);
+  assert.doesNotMatch('https://slack.com/another-page', slackExclusion);
 });

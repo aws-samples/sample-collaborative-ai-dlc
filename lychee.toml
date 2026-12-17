@@ -35,6 +35,8 @@ exclude = [
   '^https://token\.actions\.githubusercontent\.com/?$',
   '^https://gitlab\.com/-/user_settings/',
   '^https://entra\.microsoft\.com/?$',
+  # Slack blocks automated clients on the workspace creation page.
+  '^https://slack\.com/get-started(?:#.*)?$',
   # Blocks automated clients with 403.
   '^https://pixabay\.com/',
 ]
