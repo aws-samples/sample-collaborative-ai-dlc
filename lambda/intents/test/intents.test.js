@@ -13177,6 +13177,40 @@ describe('artifact addressing across unit lanes (#714)', () => {
     }
   });
 
+  // API Gateway decodes query strings but hands path parameters over exactly
+  // as the browser sent them, so logical keys and version ids arrive encoded.
+  it('resolves the percent-encoded path parameters API Gateway delivers', async () => {
+    const { sub, projectId, intent, artifacts } = await fixture();
+    const alpha = artifacts.find((artifact) => artifact.unitSlug === 'alpha');
+    const artifactId = encodeURIComponent(alpha.contentKey);
+    const base = `/projects/${projectId}/intents/${intent.id}/artifacts/${artifactId}`;
+    const impact = await handler({
+      httpMethod: 'GET',
+      path: `${base}/impact`,
+      pathParameters: { projectId, intentId: intent.id, artifactId },
+      ...claims(sub),
+    });
+    expect(impact.statusCode).toBe(200);
+    expect(JSON.parse(impact.body).artifactId).toBe(alpha.contentKey);
+
+    await archiveArtifactsForStages({
+      g,
+      intentId: intent.id,
+      stageInstanceIds: [alpha.createdByStageInstanceId],
+      restartId: 'restart-encoded',
+      reason: 'Redo',
+      actor: sub,
+    });
+    const version = await handler({
+      httpMethod: 'GET',
+      path: `${base}/versions/spec%3Av1`,
+      pathParameters: { projectId, intentId: intent.id, artifactId, versionId: 'spec%3Av1' },
+      ...claims(sub),
+    });
+    expect(version.statusCode).toBe(200);
+    expect(JSON.parse(version.body).content).toBe('# alpha');
+  });
+
   it('authorizes each logical Yjs room only with its own lane epoch and intent membership', async () => {
     const { sub, intent, artifacts } = await fixture();
     const [alpha, beta] = ['alpha', 'beta'].map((unit) =>

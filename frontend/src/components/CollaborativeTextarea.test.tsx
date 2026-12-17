@@ -295,4 +295,201 @@ describe('CollaborativeTextarea', () => {
     render(<CollaborativeTextarea aria-label="Prompt" placeholder="Describe…" rows={5} />);
     expect(screen.getByRole('textbox')).toHaveClass('focus:placeholder:text-transparent');
   });
+
+  describe('placeholder and lock changes on an existing editor', () => {
+    // jsdom has no text-input pipeline. Text is entered through the paste event,
+    // which CodeMirror handles itself: it honours read-only and inserts at the
+    // selection, as typed input does.
+    const enterText = (editor: HTMLElement, text: string) =>
+      fireEvent.paste(editor, { clipboardData: { getData: () => text } });
+    const selectionOf = (view: EditorView) => [
+      view.state.selection.main.anchor,
+      view.state.selection.main.head,
+    ];
+    const pressUndo = (editor: HTMLElement) =>
+      fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    const pressRedo = (editor: HTMLElement) =>
+      fireEvent.keyDown(editor, { key: 'y', code: 'KeyY', ctrlKey: true });
+    // What a browser sends for its own Undo and Redo (Edit menu, or the keys
+    // pressed outside the editor).
+    const browserHistory = (editor: HTMLElement, inputType: 'historyUndo' | 'historyRedo') =>
+      fireEvent(
+        editor,
+        new InputEvent('beforeinput', { inputType, bubbles: true, cancelable: true }),
+      );
+
+    function renderShared(
+      initial: string,
+      props: { placeholder?: string; disabled?: boolean } = {},
+    ) {
+      const shared = createSharedText(initial);
+      const editorWith = (next: { placeholder?: string; disabled?: boolean }) => (
+        <CollaborativeTextarea
+          yText={shared.text}
+          awareness={shared.awareness}
+          aria-label="Shared content"
+          {...next}
+        />
+      );
+      const { container, rerender, unmount } = render(editorWith(props));
+      const editor = screen.getByRole('textbox');
+      return {
+        shared,
+        container,
+        editor,
+        view: EditorView.findFromDOM(editor)!,
+        update: (next: { placeholder?: string; disabled?: boolean }) => rerender(editorWith(next)),
+        dispose: () => {
+          unmount();
+          shared.awareness.destroy();
+          shared.doc.destroy();
+        },
+      };
+    }
+
+    it.each([
+      { change: 'to another text', before: 'Loading…', after: 'Document content…' },
+      { change: 'to none', before: 'Loading…', after: undefined },
+      { change: 'from none to a text', before: undefined, after: 'Connecting…' },
+    ])(
+      'keeps the editing surface, focus, selection, scroll offset and undo history when the placeholder changes $change',
+      ({ before, after }) => {
+        const { shared, editor, view, update, dispose } = renderShared('hello world', {
+          placeholder: before,
+        });
+        view.focus();
+        view.dispatch({ selection: { anchor: 11 } });
+        enterText(editor, ' again');
+        view.dispatch({ selection: { anchor: 2, head: 7 } });
+        view.scrollDOM.scrollTop = 30;
+
+        update({ placeholder: after });
+
+        expect(screen.getByRole('textbox')).toBe(editor);
+        expect(EditorView.findFromDOM(editor)).toBe(view);
+        expect(editor).toHaveFocus();
+        expect(selectionOf(view)).toEqual([2, 7]);
+        expect(view.scrollDOM.scrollTop).toBe(30);
+        fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+        expect(shared.text.toString()).toBe('hello world');
+
+        dispose();
+      },
+    );
+
+    it('shows the new placeholder in place of the old one, and none while focused', async () => {
+      const { container, editor, view, update, dispose } = renderShared('', {
+        placeholder: 'Loading…',
+      });
+      const placeholders = () => container.querySelectorAll<HTMLElement>('.cm-placeholder');
+      expect(placeholders()[0]).toHaveTextContent('Loading…');
+
+      update({ placeholder: 'Document content…' });
+      expect(screen.getByRole('textbox')).toBe(editor);
+      expect(placeholders()).toHaveLength(1);
+      expect(placeholders()[0]).toHaveTextContent('Document content…');
+      expect(container).not.toHaveTextContent('Loading…');
+
+      update({});
+      expect(placeholders()).toHaveLength(0);
+
+      update({ placeholder: 'Connecting…' });
+      expect(placeholders()).toHaveLength(1);
+      expect(placeholders()[0]).toHaveTextContent('Connecting…');
+      expect(getComputedStyle(placeholders()[0]).visibility).not.toBe('hidden');
+
+      view.focus();
+      await waitFor(() => expect(view.dom).toHaveClass('cm-focused'));
+      update({ placeholder: 'Document content…' });
+      expect(placeholders()).toHaveLength(1);
+      expect(getComputedStyle(placeholders()[0]).visibility).toBe('hidden');
+
+      dispose();
+    });
+
+    it('locks and unlocks in place, keeps the selection and ignores input while locked', () => {
+      const { shared, editor, view, update, dispose } = renderShared('hello world');
+      view.focus();
+      view.dispatch({ selection: { anchor: 2, head: 7 } });
+
+      update({ disabled: true });
+      expect(screen.getByRole('textbox')).toBe(editor);
+      expect(EditorView.findFromDOM(editor)).toBe(view);
+      expect(editor).toHaveAttribute('aria-readonly', 'true');
+      expect(selectionOf(view)).toEqual([2, 7]);
+      enterText(editor, 'dropped');
+      fireEvent.keyDown(editor, { key: 'Enter', code: 'Enter' });
+      expect(shared.text.toString()).toBe('hello world');
+
+      update({ disabled: false });
+      expect(screen.getByRole('textbox')).toBe(editor);
+      expect(editor).toHaveAttribute('contenteditable', 'true');
+      expect(editor).not.toHaveAttribute('aria-readonly');
+      expect(selectionOf(view)).toEqual([2, 7]);
+      enterText(editor, 'J');
+      expect(shared.text.toString()).toBe('heJorld');
+
+      dispose();
+    });
+
+    it('keeps an editor that is locked while it has focus editable for the browser', () => {
+      const { editor, view, update, dispose } = renderShared('hello world');
+      view.focus();
+
+      // A browser moves focus away from content the moment it stops being
+      // editable. jsdom never does, so asserting focus would pass either way:
+      // what counts is that the attribute stays as it is while the lock lasts.
+      update({ disabled: true });
+      expect(editor).toHaveAttribute('contenteditable', 'true');
+      expect(editor).toHaveAttribute('aria-readonly', 'true');
+      expect(editor).not.toHaveAttribute('tabindex');
+
+      update({ disabled: false });
+      expect(editor).toHaveAttribute('contenteditable', 'true');
+      expect(editor).not.toHaveAttribute('aria-readonly');
+
+      dispose();
+    });
+
+    it.each([
+      { state: 'has focus', leave: false },
+      { state: 'does not have focus', leave: true },
+    ])('leaves the undo history alone while a locked editor $state', ({ leave }) => {
+      const { shared, editor, view, update, dispose } = renderShared('hello world');
+      view.focus();
+      view.dispatch({ selection: { anchor: 11 } });
+      enterText(editor, ' again');
+      if (leave) editor.blur();
+
+      update({ disabled: true });
+      pressUndo(editor);
+      browserHistory(editor, 'historyUndo');
+      expect(shared.text.toString()).toBe('hello world again');
+
+      update({ disabled: false });
+      pressUndo(editor);
+      expect(shared.text.toString()).toBe('hello world');
+
+      update({ disabled: true });
+      pressRedo(editor);
+      browserHistory(editor, 'historyRedo');
+      expect(shared.text.toString()).toBe('hello world');
+
+      update({ disabled: false });
+      browserHistory(editor, 'historyRedo');
+      expect(shared.text.toString()).toBe('hello world again');
+
+      dispose();
+    });
+
+    it('leaves a locked editor that did not have focus out of the focus order', () => {
+      const { editor, update, dispose } = renderShared('hello world');
+
+      update({ disabled: true });
+      expect(editor).toHaveAttribute('contenteditable', 'false');
+      expect(editor).not.toHaveAttribute('tabindex');
+
+      dispose();
+    });
+  });
 });
