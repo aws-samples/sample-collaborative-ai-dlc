@@ -1,3 +1,4 @@
+import { withRepositoryDiscovery } from './git-providers/repository-discovery.js';
 import { missingConnectionScopes } from './git-scopes.js';
 // Shared API-Gateway handler for the git-provider connection lambdas
 // (lambda/github, lambda/gitlab). Both providers expose the same logical routes
@@ -62,9 +63,14 @@ export const createGitHandler = (provider, routes, instance) => {
   // Build a provider ctx that refreshes (and persists) the token on 401 when
   // the provider supports it (GitLab). GitHub's oauth has no refreshAccessToken
   // so onRefresh stays undefined and glFetch/ghFetch behave identically.
-  const buildCtx = async (item) => {
+  const buildCtx = async (item, discovery = {}) => {
     const tokens = await resolveGitTokenFull(ssm, item);
-    const ctx = { token: tokens.accessToken, instance };
+    const ctx = {
+      token: tokens.accessToken,
+      instance,
+      ...discovery,
+      discoveryScope: [item.userId, item.parameterName, item.createdAt],
+    };
     if (typeof provider.oauth.refreshAccessToken === 'function') {
       ctx.onRefresh = async () => {
         let refreshed;
@@ -77,6 +83,7 @@ export const createGitHandler = (provider, routes, instance) => {
             ...(creds.tenant && { tenant: creds.tenant }),
             clientSecret: creds.client_secret,
             refreshToken: tokens.refreshToken,
+            ...(ctx.fetchImpl && { fetchImpl: ctx.fetchImpl }),
             instance,
             redirectUri: redirectUri(),
           });
@@ -267,11 +274,30 @@ export const createGitHandler = (provider, routes, instance) => {
     return response(200, { url });
   };
 
+  // pagination=cursor opts into resumable discovery. Legacy requests below
+  // retain their response shape and limits.
   // GET /{provider}/repos[?q=search][&page=N] — providers that support
   // server-side search (GitLab) filter by q; the others ignore it. With page,
   // one provider page comes back as { repos, nextPage }; a provider that lists
   // everything in one call answers with nextPage null.
   const handleListRepos = async (userId, queryStringParameters, response) => {
+    if (queryStringParameters?.pagination === 'cursor') {
+      return withRepositoryDiscovery(
+        async (discovery) => {
+          const item = await getConnection(userId);
+          if (!item) return response(400, { error: `${providerLabel} not connected` });
+          const ctx = await buildCtx(item, discovery);
+          return response(
+            200,
+            await provider.listReposProgressive(ctx, {
+              cursor: queryStringParameters.cursor,
+              search: queryStringParameters.q,
+            }),
+          );
+        },
+        { githubOrigin: provider.id === 'github' && instance ? `https://${instance}` : undefined },
+      );
+    }
     const page = parsePageParam(queryStringParameters?.page);
     if (page === null) return response(400, { error: INVALID_PAGE_ERROR });
     const ctx = await resolveRouteCtx(userId);
