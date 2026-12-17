@@ -416,9 +416,9 @@ export const notificationChannels = createNotificationChannelRegistry([
     spaceDestination: {
       label: 'Microsoft Teams channel ID',
       description:
-        'In Teams, open the channel menu and select Get link to channel. Copy the part of the link that begins with 19: and ends with @thread.tacv2, writing %3A as : and %40 as @. Use the ID, not the link or the channel name.',
+        'Delivery to Teams is not available yet. In Teams, open the channel menu and select Get link to channel. Copy the part of the link that begins with 19: and ends with @thread.tacv2 (or @thread.skype in older teams). Replace %3A with : and %40 with @. Use the ID, not the link or the channel name.',
       placeholder: '19:abc123@thread.tacv2',
-      pattern: '^19:[A-Za-z0-9_-]{1,128}@thread\\.(tacv2|skype)$',
+      pattern: '^19:[A-Za-z0-9_\\-]{1,128}@thread\\.(tacv2|skype)$',
     },
   },
 ]);

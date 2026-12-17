@@ -264,9 +264,16 @@ describe('notification channels', () => {
       showsSettings: false,
       spaceDestination: expect.objectContaining({
         label: 'Microsoft Teams channel ID',
+        description: expect.stringMatching(/^Delivery to Teams is not available yet\. /),
         placeholder: '19:abc123@thread.tacv2',
       }),
     });
+  });
+
+  it('keeps the Teams channel pattern valid for the v flag of the HTML pattern attribute', () => {
+    const { pattern } = notificationChannels.get(TEAMS_CHANNEL).spaceDestination;
+
+    expect(() => new RegExp(pattern, 'v')).not.toThrow();
   });
 
   // The API and the space form both test a destination with this pattern.
