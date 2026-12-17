@@ -2,28 +2,17 @@
   <!-- The mark of logo.svg for dark surfaces: the same drawing with lighter
        colours. Keep the two files in step. -->
   <defs>
-    <radialGradient id="logo-person-head" cx="0.36" cy="0.3" r="0.78">
-      <stop offset="0" stop-color="#fde68a"/>
-      <stop offset="0.5" stop-color="#fbbf24"/>
-      <stop offset="1" stop-color="#e08907"/>
-    </radialGradient>
-    <linearGradient id="logo-person-body" x1="0.05" y1="0.1" x2="1" y2="0.7">
-      <stop offset="0" stop-color="#fcd34d"/>
-      <stop offset="0.5" stop-color="#f59e0b"/>
-      <stop offset="1" stop-color="#d97706"/>
-    </linearGradient>
-    <clipPath id="logo-person-body-shape"><path d="M-71.6 48.7Q-43.5 -2.8 -15.8 -28.6A18 18 0 0 1 15.8 -28.6Q43.5 -2.8 71.6 48.7A73 27 0 1 1 -71.6 48.7Z"/></clipPath>
     <!-- The three sides of a cube share one gradient vector, so its faces are
          lit as one object: top light, left plain, right in shade. -->
-    <linearGradient id="logo-cube-top" gradientUnits="userSpaceOnUse" x1="144" y1="194" x2="368" y2="418">
+    <linearGradient id="logo-cube-top" gradientUnits="userSpaceOnUse" x1="144" y1="178" x2="368" y2="402">
       <stop offset="0" stop-color="#a5a0fb"/>
       <stop offset="1" stop-color="#c3a0fb"/>
     </linearGradient>
-    <linearGradient id="logo-cube-left" gradientUnits="userSpaceOnUse" x1="144" y1="194" x2="368" y2="418">
+    <linearGradient id="logo-cube-left" gradientUnits="userSpaceOnUse" x1="144" y1="178" x2="368" y2="402">
       <stop offset="0" stop-color="#7c74f3"/>
       <stop offset="1" stop-color="#a070f6"/>
     </linearGradient>
-    <linearGradient id="logo-cube-right" gradientUnits="userSpaceOnUse" x1="144" y1="194" x2="368" y2="418">
+    <linearGradient id="logo-cube-right" gradientUnits="userSpaceOnUse" x1="144" y1="178" x2="368" y2="402">
       <stop offset="0" stop-color="#5b53dc"/>
       <stop offset="1" stop-color="#8250e0"/>
     </linearGradient>
@@ -48,22 +37,26 @@
   </defs>
 
   <!-- The shared space: one ring that holds everyone -->
-  <circle cx="256" cy="306" r="182" stroke="#a78bfa" stroke-width="30" opacity="0.7"/>
+  <circle cx="256" cy="290" r="198" stroke="#a78bfa" stroke-width="30" opacity="0.7"/>
   <!-- The software they build: a cube of 2 x 2 x 2 blocks, four faces on each visible side -->
   <g stroke-width="10" stroke-linejoin="round">
-    <path fill="url(#logo-cube-top)" stroke="url(#logo-cube-top)" d="M256 292.1L231.5 278L256 263.9L280.5 278ZM207.5 264.1L183 250L207.5 235.9L232 250ZM304.5 264.1L280 250L304.5 235.9L329 250ZM256 236.1L231.5 222L256 207.9L280.5 222Z"/>
-    <path fill="url(#logo-cube-left)" stroke="url(#logo-cube-left)" d="M244 312.9L219.5 298.8L219.5 327.1L244 341.2ZM195.5 284.9L171 270.8L171 299.1L195.5 313.2ZM244 368.9L219.5 354.8L219.5 383.1L244 397.2ZM195.5 340.9L171 326.8L171 355.1L195.5 369.2Z"/>
-    <path fill="url(#logo-cube-right)" stroke="url(#logo-cube-right)" d="M268 312.9L292.5 298.8L292.5 327.1L268 341.2ZM316.5 284.9L341 270.8L341 299.1L316.5 313.2ZM268 368.9L292.5 354.8L292.5 383.1L268 397.2ZM316.5 340.9L341 326.8L341 355.1L316.5 369.2Z"/>
+    <path fill="url(#logo-cube-top)" stroke="url(#logo-cube-top)" d="M256 276.1L231.5 262L256 247.9L280.5 262ZM207.5 248.1L183 234L207.5 219.9L232 234ZM304.5 248.1L280 234L304.5 219.9L329 234ZM256 220.1L231.5 206L256 191.9L280.5 206Z"/>
+    <path fill="url(#logo-cube-left)" stroke="url(#logo-cube-left)" d="M244 296.9L219.5 282.8L219.5 311.1L244 325.2ZM195.5 268.9L171 254.8L171 283.1L195.5 297.2ZM244 352.9L219.5 338.8L219.5 367.1L244 381.2ZM195.5 324.9L171 310.8L171 339.1L195.5 353.2Z"/>
+    <path fill="url(#logo-cube-right)" stroke="url(#logo-cube-right)" d="M268 296.9L292.5 282.8L292.5 311.1L268 325.2ZM316.5 268.9L341 254.8L341 283.1L316.5 297.2ZM268 352.9L292.5 338.8L292.5 367.1L268 381.2ZM316.5 324.9L341 310.8L341 339.1L316.5 353.2Z"/>
   </g>
-  <!-- A person: a ball on a rounded cone with a round base, like a game piece, lit from the upper left like the blocks -->
-  <g transform="translate(256 90)">
-    <path fill="url(#logo-person-body)" d="M-71.6 48.7Q-43.5 -2.8 -15.8 -28.6A18 18 0 0 1 15.8 -28.6Q43.5 -2.8 71.6 48.7A73 27 0 1 1 -71.6 48.7Z"/>
-    <g clip-path="url(#logo-person-body-shape)">
-      <path fill="#b45309" opacity="0.4" d="M-30 -28a39 39 0 1 1 78 0a39 39 0 1 1 -78 0Z"/>
+  <!-- A person: a geodesic dome of triangular panels on a frame, lit from the upper left like the blocks -->
+  <g transform="translate(256 93)" stroke-linejoin="round">
+    <path fill="#d97706" stroke="#d97706" stroke-width="2" d="M-84 0L-71.5 -43.5L-42 -71.4L0 -82.8L42 -71.4L71.5 -43.5L84 0L68 18.5L26 29.9L-26 29.9L-68 18.5Z"/>
+    <g stroke-width="3">
+      <path fill="#fde68a" stroke="#fde68a" d="M-14.8 -70.5L-32.3 -67.8L-25.6 -60.1ZM-36.1 -42.5L-58.9 -31.5L-46 -20.3ZM-41.5 -63.1L-53.6 -45.1L-34 -54.5ZM0 -70.9L-13.6 -57.9L13.6 -57.9Z"/>
+      <path fill="#fddd6c" stroke="#fddd6c" d="M14.8 -70.5L25.6 -60.1L32.3 -67.8ZM-63 -21.7L-51 -11.4L-63 3.9ZM-73 -11.1L-78.1 -0.8L-73 5.1ZM-25.1 -42.6L-36.3 -17.4L-9.1 -18.7ZM-16.6 -47.9L0 -23.2L16.6 -47.9Z"/>
+      <path fill="#fcd34d" stroke="#fcd34d" d="M34 -54.5L53.6 -45.1L41.5 -63.1ZM25.1 -42.6L9.1 -18.7L36.3 -17.4ZM-36.7 -7.4L-9 -8.7L-25.3 18.9ZM-45.4 -2.3L-59.4 15.6L-34.7 22.4Z"/>
+      <path fill="#fcc939" stroke="#fcc939" d="M36.1 -42.5L46 -20.3L58.9 -31.5ZM9 -8.7L36.7 -7.4L25.3 18.9ZM0 -4.3L-17.2 24.9L17.2 24.9Z"/>
+      <path fill="#f8af18" stroke="#f8af18" d="M51 -11.4L63 -21.7L63 3.9ZM45.4 -2.3L34.7 22.4L59.4 15.6Z"/>
+      <path fill="#f59e0b" stroke="#f59e0b" d="M73 -11.1L73 5.1L78.1 -0.8Z"/>
     </g>
-    <path fill="url(#logo-person-head)" d="M-39 -42a39 39 0 1 1 78 0a39 39 0 1 1 -78 0Z"/>
   </g>
   <!-- Two agents -->
-  <use href="#logo-agent" transform="translate(86.3 404)"/>
-  <use href="#logo-agent" transform="translate(425.7 404)"/>
+  <use href="#logo-agent" transform="translate(84.5 389)"/>
+  <use href="#logo-agent" transform="translate(427.5 389)"/>
 </svg>
