@@ -995,7 +995,7 @@ run "lost_notifications_raise_alarms" {
         aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
         aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
         aws_cloudwatch_metric_alarm.notification_delivery_errors,
-      ]) : length(coalesce(alarm.alarm_actions, [])) == 0
+      ]) : length(coalesce(alarm.alarm_actions, [])) == 0 && length(coalesce(alarm.ok_actions, [])) == 0
     ])
     error_message = "Without alarm_actions, the notification alarms notify no one, as before the setting existed."
   }
