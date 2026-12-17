@@ -41,15 +41,14 @@ const putPlatform = (teams = teamsChannel()) =>
     }),
   );
 
-let tableName, privateKey, identityKeys;
+let tableName, privateKey, publicKeys, identityKeys;
 beforeAll(async () => {
   requireDynamoDbLocal();
   tableName = await createNotificationSettingsTable();
   const pair = await generateKeyPair('RS256');
   privateKey = pair.privateKey;
-  identityKeys = createLocalJWKSet({
-    keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'test', alg: 'RS256' }],
-  });
+  publicKeys = { keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'test', alg: 'RS256' }] };
+  identityKeys = createLocalJWKSet(publicKeys);
 });
 afterAll(cleanup);
 beforeEach(() => putPlatform());
@@ -435,6 +434,88 @@ describe('verifying the Microsoft ID token', () => {
     s.tokens.delete(code);
 
     expect(await s.call('POST', 'callback', { code, state })).toMatchObject({ status: 400 });
+  });
+});
+
+describe('reading the signing keys of the tenant', () => {
+  const KEYS_URL = `https://login.microsoftonline.com/${TENANT}/discovery/v2.0/keys`;
+  const credentials = { tenantId: TENANT, clientId: CLIENT, clientSecret: SECRET };
+  const attempt = { redirectUri: REDIRECT, codeVerifier: 'v', nonce: 'n' };
+  // Microsoft as the client sees it: the token endpoint answers with an ID
+  // token, and the keys endpoint as the test says.
+  const microsoft = (keysAnswer, token = idToken({ nonce: 'n' })) =>
+    vi.fn(async (url, request) => {
+      if (url === KEYS_URL) return keysAnswer(request);
+      return tokenReply({ token_type: 'Bearer', access_token: 'a', id_token: await token });
+    });
+  const clientWith = (fetchImpl, timeoutMs) =>
+    createTeamsClient({ fetchImpl, timeoutMs, clock: () => NOW });
+
+  it('verifies the ID token against the keys of the tenant of the bot', async () => {
+    const fetchImpl = microsoft(async () => tokenReply(publicKeys));
+
+    const identity = await clientWith(fetchImpl).identity(credentials, 'code', attempt);
+
+    expect(identity).toEqual({ objectId: OID, tenantId: TENANT, displayName: 'Alice Example' });
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`,
+      KEYS_URL,
+    ]);
+  });
+
+  it('gives up on keys that never arrive within the time limit', async () => {
+    const fetchImpl = microsoft(
+      ({ signal }) =>
+        new Promise((_resolve, reject) =>
+          signal.addEventListener('abort', () => reject(signal.reason)),
+        ),
+    );
+    const started = Date.now();
+
+    const failure = await clientWith(fetchImpl, 50)
+      .identity(credentials, 'code', attempt)
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({ status: 503, code: 'TEAMS_UNAVAILABLE' });
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it.each([
+    ['a network error', () => Promise.reject(new TypeError('test-provider-text'))],
+    ['a server error', async () => new Response('test-provider-text', { status: 503 })],
+    ['an answer that is not JSON', async () => new Response('test-provider-text')],
+  ])('answers keys that cannot be read because of %s as an outage', async (_label, answer) => {
+    const failure = await clientWith(microsoft(answer))
+      .identity(credentials, 'code', attempt)
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({ status: 503, code: 'TEAMS_UNAVAILABLE' });
+    expect(JSON.stringify(failure)).not.toContain('test-provider-text');
+  });
+
+  it('still refuses a token signed with another key as an invalid identity', async () => {
+    const other = await generateKeyPair('RS256');
+    const forged = idToken({ nonce: 'n' }, other.privateKey);
+    const fetchImpl = microsoft(async () => tokenReply(publicKeys), forged);
+
+    const failure = await clientWith(fetchImpl)
+      .identity(credentials, 'code', attempt)
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({ status: 400, code: 'TEAMS_IDENTITY_INVALID' });
+  });
+
+  it('refuses a token that names a key the tenant does not have', async () => {
+    const unknownKey = new SignJWT(claimsOf({ nonce: 'n' }))
+      .setProtectedHeader({ alg: 'RS256', kid: 'unknown' })
+      .sign(privateKey);
+    const fetchImpl = microsoft(async () => tokenReply(publicKeys), unknownKey);
+
+    const failure = await clientWith(fetchImpl)
+      .identity(credentials, 'code', attempt)
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({ status: 400, code: 'TEAMS_IDENTITY_INVALID' });
   });
 });
 
