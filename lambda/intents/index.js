@@ -562,7 +562,8 @@ const runtimeSessionIdFor = intentSessionIdFor;
 // that names no SCOPE block, so grounding the composer in it would describe a
 // scope that does not exist and invite a proposal the draft write then refuses.
 const composePolicyScope = (meta) => meta.policyScope ?? (meta.composedGrid ? null : meta.scope);
-const invokeSourceControl = async (input) => {
+// `signal` ends the wait for the answer; the invoked function is not stopped.
+const invokeSourceControl = async (input, { signal } = {}) => {
   if (!SOURCE_CONTROL_FN()) {
     throw Object.assign(new Error('Source-control service is not configured'), {
       code: 'SOURCE_CONTROL_NOT_CONFIGURED',
@@ -574,6 +575,7 @@ const invokeSourceControl = async (input) => {
       InvocationType: 'RequestResponse',
       Payload: Buffer.from(JSON.stringify(input)),
     }),
+    { abortSignal: signal },
   );
   if (result.FunctionError) {
     throw Object.assign(new Error('Source-control service invocation failed'), {
@@ -583,15 +585,18 @@ const invokeSourceControl = async (input) => {
   return parseLambdaPayload(result.Payload);
 };
 
-const sourceControlOperation = async ({ projectId, provider, repo, operation, args = {} }) => {
-  const response = await invokeSourceControl({
-    action: 'operate',
-    projectId,
-    provider,
-    repo,
-    operation,
-    args,
-  });
+const sourceControlOperation = async ({
+  projectId,
+  provider,
+  repo,
+  operation,
+  args = {},
+  signal,
+}) => {
+  const response = await invokeSourceControl(
+    { action: 'operate', projectId, provider, repo, operation, args },
+    { signal },
+  );
   if (!response?.ok) {
     throw Object.assign(new Error('Source-control operation failed'), {
       code: response?.code || 'SOURCE_CONTROL_OPERATION_FAILED',
@@ -8187,15 +8192,75 @@ const resolveIntentRelease = async ({ requestedReleaseId, forAdminTest }) => {
   }
 };
 
+// How long a new intent waits for its repositories to answer the branch lookup.
+// API Gateway ends the create request after 29 seconds; a lookup that outlasts
+// it leaves the client with a timeout and an intent that is saved afterwards.
+const BRANCH_LOOKUP_TIMEOUT_MS = 5000;
+
+// True when `branch` exists in one of the repositories. Workspace init checks
+// out an existing remote branch as it is, which is right for a rewind of the
+// same intent but would start a new intent on the old base, or on the commits,
+// of a branch that an intent no longer in the space left behind. A lookup that
+// fails, or has no answer when the deadline passes, counts as a match: the
+// suffixed name is always safe to use.
+const branchExistsOnRemote = async ({ projectId, repos, repoProviders, gitProvider, branch }) => {
+  // One deadline for all repositories.
+  const signal = AbortSignal.timeout(BRANCH_LOOKUP_TIMEOUT_MS);
+  const matches = await Promise.all(
+    (repos ?? []).map(async (repo) => {
+      try {
+        const head = await sourceControlOperation({
+          projectId,
+          provider: repoProviders?.[repo] || gitProvider || 'github',
+          repo,
+          operation: 'branch-head',
+          args: { branch },
+          signal,
+        });
+        return Boolean(head);
+      } catch (error) {
+        logger.warn('Intent branch lookup failed; using a unique branch name', {
+          code: error?.code ?? null,
+          timedOut: signal.aborted,
+        });
+        return true;
+      }
+    }),
+  );
+  return matches.some(Boolean);
+};
+
 // Branch of a new intent: the caller's override wins; otherwise a readable
 // slug from the title/prompt, de-duplicated against the project's existing
 // intents (best-effort — the listing is capped, and a stale duplicate only
-// means two intents share a branch name candidate, not data corruption).
-const resolveNewIntentBranch = async ({ data, projectId, intentId }) => {
+// means two intents share a branch name candidate, not data corruption) and
+// against the branches already in the intent's repositories.
+const resolveNewIntentBranch = async ({
+  data,
+  projectId,
+  intentId,
+  repos,
+  repoProviders,
+  gitProvider,
+}) => {
   if (data.branch) return data.branch;
   const existing = await store.listProjectExecutions({ projectId, limit: 1000 });
   const taken = new Set(existing.map((m) => m.branch).filter(Boolean));
-  return branchForIntent({ title: data.title, prompt: data.prompt, intentId, taken });
+  const name = { title: data.title, prompt: data.prompt, intentId };
+  const candidate = branchForIntent(name);
+  if (
+    !taken.has(candidate) &&
+    (await branchExistsOnRemote({
+      projectId,
+      repos,
+      repoProviders,
+      gitProvider,
+      branch: candidate,
+    }))
+  ) {
+    taken.add(candidate);
+  }
+  return branchForIntent({ ...name, taken });
 };
 
 // The environment snapshot a new intent keeps for its whole lifetime. Returns
@@ -8523,13 +8588,21 @@ const handleCreateNativeIntent = async ({
   if (branchError) return response(400, branchError);
   const source = normalizeSource(data.source, cfg.trackers);
   const newIntentId = intentIdOverride ?? randomUUID();
-  const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
   const resolvedEnvironment = await resolveNewIntentEnvironment(cfg);
   if (resolvedEnvironment.error) return response(409, resolvedEnvironment.error);
   // A native intent delivers by this strategy as a platform intent does, so
   // it is refused here on the same terms.
   const resolvedPrStrategy = await resolveNewIntentPrStrategy(cfg);
   if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
+  // Resolved last: it may ask the repositories, which a refused request must not.
+  const branch = await resolveNewIntentBranch({
+    data,
+    projectId,
+    intentId: newIntentId,
+    repos: repositories.repos,
+    repoProviders: cfg.repoProviders,
+    gitProvider: cfg.gitProvider,
+  });
   const meta = await save({
     executionId: newIntentId,
     projectId,
@@ -9179,7 +9252,6 @@ const handleCreateIntent = async ({
   // issue, record which one. The imported text rides in `prompt`; this is
   // only the back-link. Validated against the project's actual bindings.
   const source = normalizeSource(data.source, cfg.trackers);
-  const branch = await resolveNewIntentBranch({ data, projectId, intentId: newIntentId });
   const resolvedEnvironment = draftSnapshot
     ? { environment: draftSnapshot.environment }
     : await resolveNewIntentEnvironment(cfg);
@@ -9218,6 +9290,15 @@ const handleCreateIntent = async ({
       code: 'construction_autonomy_unavailable',
     });
   }
+  // Resolved last: it may ask the repositories, which a refused request must not.
+  const branch = await resolveNewIntentBranch({
+    data,
+    projectId,
+    intentId: newIntentId,
+    repos: cfg.repos,
+    repoProviders: cfg.repoProviders,
+    gitProvider: cfg.gitProvider,
+  });
   const meta = await save({
     executionId: newIntentId,
     projectId,

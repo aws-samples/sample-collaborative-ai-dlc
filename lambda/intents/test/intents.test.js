@@ -786,6 +786,15 @@ const createIntent = async (
   return res;
 };
 
+// The branch lookups a create made, as the source-control service saw them.
+const branchLookups = () =>
+  lambdaMock
+    .commandCalls(InvokeCommand)
+    .map((call) => call.args[0].input)
+    .filter((input) => input.FunctionName === 'source-control-test')
+    .map((input) => JSON.parse(Buffer.from(input.Payload).toString()))
+    .filter((request) => request.operation === 'branch-head');
+
 describe('tracker attachment import API', () => {
   const request = (sub, projectId, intentId, overrides = {}) =>
     handler({
@@ -1893,6 +1902,9 @@ describe('POST /projects/{id}/intents', () => {
 
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).code).toBe('construction_autonomy_unavailable');
+    // The last check of a platform create: the branch name is resolved after
+    // it, so a refused request asks no repository.
+    expect(branchLookups()).toHaveLength(0);
   });
 
   it.each([
@@ -2181,6 +2193,126 @@ describe('POST /projects/{id}/intents', () => {
     expect(first.branch).toBe('aidlc/same-title');
     const shortId = second.id.replace(/-/g, '').slice(0, 8);
     expect(second.branch).toBe(`aidlc/same-title-${shortId}`);
+  });
+
+  it('appends the short id when a repository of the space already has the branch', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    await addRepo(projectId, 'owner/web');
+    // Left behind by an intent that is no longer in the space: only the
+    // second repository still has it.
+    sourceControlOperationHandler = (request) =>
+      request.operation === 'branch-head' && request.repo === 'owner/web' ? 'old-head' : null;
+
+    const intent = JSON.parse(
+      (await createIntent(sub, projectId, { title: 'Left Behind', prompt: 'X', scope: 'feature' }))
+        .body,
+    );
+
+    const shortId = intent.id.replace(/-/g, '').slice(0, 8);
+    expect(intent.branch).toBe(`aidlc/left-behind-${shortId}`);
+    expect(
+      branchLookups()
+        .map(({ projectId: project, provider, repo, args }) => ({ project, provider, repo, args }))
+        .toSorted((a, b) => a.repo.localeCompare(b.repo)),
+    ).toEqual([
+      {
+        project: projectId,
+        provider: 'github',
+        repo: 'owner/repo',
+        args: { branch: 'aidlc/left-behind' },
+      },
+      {
+        project: projectId,
+        provider: 'github',
+        repo: 'owner/web',
+        args: { branch: 'aidlc/left-behind' },
+      },
+    ]);
+  });
+
+  it('keeps the readable name when no repository has the branch', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    sourceControlOperationHandler = () => null;
+
+    const res = await createIntent(sub, projectId, {
+      title: 'Brand New',
+      prompt: 'X',
+      scope: 'feature',
+    });
+
+    expect(JSON.parse(res.body).branch).toBe('aidlc/brand-new');
+    expect(branchLookups()).toHaveLength(1);
+  });
+
+  it('uses the unique name when a repository cannot be asked', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    sourceControlOperationHandler = (request) => {
+      if (request.operation === 'branch-head') throw new Error('provider unavailable');
+      return null;
+    };
+
+    const res = await createIntent(sub, projectId, {
+      title: 'Cannot Ask',
+      prompt: 'X',
+      scope: 'feature',
+    });
+
+    expect(res.statusCode).toBe(201);
+    const intent = JSON.parse(res.body);
+    expect(intent.branch).toBe(`aidlc/cannot-ask-${intent.id.replace(/-/g, '').slice(0, 8)}`);
+  });
+
+  it('gives up on a repository that does not answer and uses the unique name', async ({
+    onTestFinished,
+  }) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    // As the AWS SDK does: an invocation without an answer ends only when its
+    // caller aborts it.
+    lambdaMock.on(InvokeCommand, { FunctionName: 'source-control-test' }).callsFake(() => {
+      const { abortSignal } = lambdaMock.send.lastCall.args[1] ?? {};
+      const aborted = Object.assign(new Error('Request aborted'), { name: 'AbortError' });
+      return new Promise((_resolve, reject) => {
+        abortSignal?.addEventListener('abort', () => reject(aborted), { once: true });
+      });
+    });
+    // The deadline the lookup asks for, cut short so the test need not wait.
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(20));
+    onTestFinished(() => timeout.mockRestore());
+
+    const res = await createIntent(sub, projectId, {
+      title: 'No Answer',
+      prompt: 'X',
+      scope: 'feature',
+    });
+
+    expect(res.statusCode).toBe(201);
+    const intent = JSON.parse(res.body);
+    expect(intent.branch).toBe(`aidlc/no-answer-${intent.id.replace(/-/g, '').slice(0, 8)}`);
+    expect(branchLookups()).toHaveLength(1);
+    // Well inside the 29 seconds API Gateway gives the request.
+    expect(timeout).toHaveBeenCalledWith(5000);
+  });
+
+  it('asks no repository for a supplied branch or a name another intent already has', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const body = { title: 'Same Title', prompt: 'Build X', scope: 'feature' };
+    await createIntent(sub, projectId, body);
+    lambdaMock.resetHistory();
+
+    const second = JSON.parse((await createIntent(sub, projectId, body)).body);
+    const supplied = JSON.parse(
+      (await createIntent(sub, projectId, { ...body, branch: 'custom/my-branch' })).body,
+    );
+
+    expect(second.branch).toBe(`aidlc/same-title-${second.id.replace(/-/g, '').slice(0, 8)}`);
+    expect(supplied.branch).toBe('custom/my-branch');
+    expect(branchLookups()).toHaveLength(0);
   });
 
   it('falls back to a short id when the title yields no slug', async () => {
@@ -18819,6 +18951,17 @@ describe('native engine', () => {
       expect(metaOf(intent.id).prStrategy).toBe('pr-per-unit');
     });
 
+    it('gives a native intent a branch of its own when a repository already has the name', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      sourceControlOperationHandler = ({ operation, args }) =>
+        operation === 'branch-head' && args.branch === 'aidlc/native' ? 'old-head' : null;
+
+      const intent = JSON.parse((await createNative(sub, projectId)).body);
+
+      expect(intent.branch).toBe(`aidlc/native-${intent.id.replace(/-/g, '').slice(0, 8)}`);
+    });
+
     it('snapshots the lane sync policy the space resolves', async () => {
       ssmMock
         .on(GetParameterCommand, { Name: '/collab/dev/lane-sync-policy' })
@@ -18866,6 +19009,9 @@ describe('native engine', () => {
       expect(JSON.parse(res.body)).toEqual(JSON.parse(platform.body));
       expect(JSON.parse(res.body).code).toBe('PR_STRATEGY_UNSUPPORTED');
       expect([...procStore]).toEqual(before);
+      // The last check of a native create: the branch name is resolved after
+      // it, so a refused request asks no repository.
+      expect(branchLookups()).toHaveLength(0);
     });
 
     it('refuses a native create in a space whose environment is not published', async () => {
@@ -18885,6 +19031,7 @@ describe('native engine', () => {
         expect(res.statusCode).toBe(409);
         expect(JSON.parse(res.body).code).toBe('ENVIRONMENT_NOT_PUBLISHED');
         expect([...procStore]).toEqual(before);
+        expect(branchLookups()).toHaveLength(0);
       } finally {
         vi.stubEnv('ENVIRONMENT_REGISTRY_TABLE', undefined);
       }

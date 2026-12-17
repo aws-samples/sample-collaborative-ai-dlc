@@ -20,7 +20,7 @@ assistive technologies as well as showing an asterisk.
 
 ### Title
 
-A short human name, for example "Add user authentication". The title also names the intent's git branch: the platform derives a readable slug, so this intent works on `aidlc/add-user-authentication` (name collisions get a short suffix).
+A short human name, for example "Add user authentication". The title also names the intent's git branch: the platform derives a readable slug, so this intent works on `aidlc/add-user-authentication`. If another intent of the space already uses that name, or a branch with that name already exists in one of the space's repositories, a short id is appended so the intent gets a branch of its own.
 
 ### Description
 
