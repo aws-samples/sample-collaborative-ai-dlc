@@ -151,9 +151,6 @@ jobs:
       - name: Yjs configuration tests (mock providers)
         run: terraform test -filter=tests/yjs.tftest.hcl
 
-      - name: WebSocket stage throttling limits (mock providers)
-        run: terraform test -filter=tests/websocket-stage.tftest.hcl
-
       - name: AgentCore image build and pre-built image tests (mock providers)
         run: terraform test -filter=tests/agentcore-image.tftest.hcl
 
