@@ -12,58 +12,58 @@
       <stop offset="0.5" stop-color="#f59e0b"/>
       <stop offset="1" stop-color="#d97706"/>
     </linearGradient>
-    <clipPath id="logo-person-body-shape"><path d="M-58 43A58 53 0 0 1 58 43A58 22 0 0 1 -58 43Z"/></clipPath>
+    <clipPath id="logo-person-body-shape"><path d="M-66 49A66 61 0 0 1 66 49A66 25 0 0 1 -66 49Z"/></clipPath>
     <!-- The three sides of a cube share one gradient vector, so its faces are
          lit as one object: top light, left plain, right in shade. -->
-    <linearGradient id="logo-cube-top" gradientUnits="userSpaceOnUse" x1="144" y1="190" x2="368" y2="414">
+    <linearGradient id="logo-cube-top" gradientUnits="userSpaceOnUse" x1="144" y1="186" x2="368" y2="410">
       <stop offset="0" stop-color="#a5a0fb"/>
       <stop offset="1" stop-color="#c3a0fb"/>
     </linearGradient>
-    <linearGradient id="logo-cube-left" gradientUnits="userSpaceOnUse" x1="144" y1="190" x2="368" y2="414">
+    <linearGradient id="logo-cube-left" gradientUnits="userSpaceOnUse" x1="144" y1="186" x2="368" y2="410">
       <stop offset="0" stop-color="#7c74f3"/>
       <stop offset="1" stop-color="#a070f6"/>
     </linearGradient>
-    <linearGradient id="logo-cube-right" gradientUnits="userSpaceOnUse" x1="144" y1="190" x2="368" y2="414">
+    <linearGradient id="logo-cube-right" gradientUnits="userSpaceOnUse" x1="144" y1="186" x2="368" y2="410">
       <stop offset="0" stop-color="#5b53dc"/>
       <stop offset="1" stop-color="#8250e0"/>
     </linearGradient>
-    <linearGradient id="logo-agent-top" gradientUnits="userSpaceOnUse" x1="-43.3" y1="-50" x2="43.3" y2="50">
+    <linearGradient id="logo-agent-top" gradientUnits="userSpaceOnUse" x1="-49.4" y1="-57" x2="49.4" y2="57">
       <stop offset="0" stop-color="#e0c3fe"/>
       <stop offset="1" stop-color="#b977f9"/>
     </linearGradient>
-    <linearGradient id="logo-agent-left" gradientUnits="userSpaceOnUse" x1="-43.3" y1="-50" x2="43.3" y2="50">
+    <linearGradient id="logo-agent-left" gradientUnits="userSpaceOnUse" x1="-49.4" y1="-57" x2="49.4" y2="57">
       <stop offset="0" stop-color="#d8b4fe"/>
       <stop offset="1" stop-color="#a855f7"/>
     </linearGradient>
-    <linearGradient id="logo-agent-right" gradientUnits="userSpaceOnUse" x1="-43.3" y1="-50" x2="43.3" y2="50">
+    <linearGradient id="logo-agent-right" gradientUnits="userSpaceOnUse" x1="-49.4" y1="-57" x2="49.4" y2="57">
       <stop offset="0" stop-color="#a086c8"/>
       <stop offset="1" stop-color="#7f44c3"/>
     </linearGradient>
     <!-- An agent: one solid block, drawn around the origin -->
     <g id="logo-agent">
-      <path fill="url(#logo-agent-left)" d="M-4.5 -47.4A9 9 0 0 1 4.5 -47.4L38.8 -27.6A9 9 0 0 1 43.3 -19.8L43.3 19.8A9 9 0 0 1 38.8 27.6L4.5 47.4A9 9 0 0 1 -4.5 47.4L-38.8 27.6A9 9 0 0 1 -43.3 19.8L-43.3 -19.8A9 9 0 0 1 -38.8 -27.6Z"/>
-      <path fill="url(#logo-agent-top)" d="M0 0L-42.1 -24.3A9 9 0 0 1 -38.8 -27.6L-4.5 -47.4A9 9 0 0 1 4.5 -47.4L38.8 -27.6A9 9 0 0 1 42.1 -24.3Z"/>
-      <path fill="url(#logo-agent-right)" d="M0 0L42.1 -24.3A9 9 0 0 1 43.3 -19.8L43.3 19.8A9 9 0 0 1 38.8 27.6L4.5 47.4A9 9 0 0 1 0 48.6Z"/>
+      <path fill="url(#logo-agent-left)" d="M-5 -54.1A10 10 0 0 1 5 -54.1L44.4 -31.4A10 10 0 0 1 49.4 -22.7L49.4 22.7A10 10 0 0 1 44.4 31.4L5 54.1A10 10 0 0 1 -5 54.1L-44.4 31.4A10 10 0 0 1 -49.4 22.7L-49.4 -22.7A10 10 0 0 1 -44.4 -31.4Z"/>
+      <path fill="url(#logo-agent-top)" d="M0 0L-48 -27.7A10 10 0 0 1 -44.4 -31.4L-5 -54.1A10 10 0 0 1 5 -54.1L44.4 -31.4A10 10 0 0 1 48 -27.7Z"/>
+      <path fill="url(#logo-agent-right)" d="M0 0L48 -27.7A10 10 0 0 1 49.4 -22.7L49.4 22.7A10 10 0 0 1 44.4 31.4L5 54.1A10 10 0 0 1 0 55.5Z"/>
     </g>
   </defs>
 
   <!-- The shared space: one ring that holds everyone -->
-  <circle cx="256" cy="290" r="194" stroke="#a78bfa" stroke-width="30" opacity="0.7"/>
+  <circle cx="256" cy="298" r="186" stroke="#a78bfa" stroke-width="30" opacity="0.7"/>
   <!-- The software they build: a cube of 2 x 2 x 2 blocks, four faces on each visible side -->
   <g stroke-width="10" stroke-linejoin="round">
-    <path fill="url(#logo-cube-top)" stroke="url(#logo-cube-top)" d="M256 288.1L231.5 274L256 259.9L280.5 274ZM207.5 260.1L183 246L207.5 231.9L232 246ZM304.5 260.1L280 246L304.5 231.9L329 246ZM256 232.1L231.5 218L256 203.9L280.5 218Z"/>
-    <path fill="url(#logo-cube-left)" stroke="url(#logo-cube-left)" d="M244 308.9L219.5 294.8L219.5 323.1L244 337.2ZM195.5 280.9L171 266.8L171 295.1L195.5 309.2ZM244 364.9L219.5 350.8L219.5 379.1L244 393.2ZM195.5 336.9L171 322.8L171 351.1L195.5 365.2Z"/>
-    <path fill="url(#logo-cube-right)" stroke="url(#logo-cube-right)" d="M268 308.9L292.5 294.8L292.5 323.1L268 337.2ZM316.5 280.9L341 266.8L341 295.1L316.5 309.2ZM268 364.9L292.5 350.8L292.5 379.1L268 393.2ZM316.5 336.9L341 322.8L341 351.1L316.5 365.2Z"/>
+    <path fill="url(#logo-cube-top)" stroke="url(#logo-cube-top)" d="M256 284.1L231.5 270L256 255.9L280.5 270ZM207.5 256.1L183 242L207.5 227.9L232 242ZM304.5 256.1L280 242L304.5 227.9L329 242ZM256 228.1L231.5 214L256 199.9L280.5 214Z"/>
+    <path fill="url(#logo-cube-left)" stroke="url(#logo-cube-left)" d="M244 304.9L219.5 290.8L219.5 319.1L244 333.2ZM195.5 276.9L171 262.8L171 291.1L195.5 305.2ZM244 360.9L219.5 346.8L219.5 375.1L244 389.2ZM195.5 332.9L171 318.8L171 347.1L195.5 361.2Z"/>
+    <path fill="url(#logo-cube-right)" stroke="url(#logo-cube-right)" d="M268 304.9L292.5 290.8L292.5 319.1L268 333.2ZM316.5 276.9L341 262.8L341 291.1L316.5 305.2ZM268 360.9L292.5 346.8L292.5 375.1L268 389.2ZM316.5 332.9L341 318.8L341 347.1L316.5 361.2Z"/>
   </g>
   <!-- A person: a ball on a rounded body, lit from the upper left like the blocks -->
-  <g transform="translate(256 78)">
-    <path fill="url(#logo-person-body)" d="M-58 43A58 53 0 0 1 58 43A58 22 0 0 1 -58 43Z"/>
+  <g transform="translate(256 87)">
+    <path fill="url(#logo-person-body)" d="M-66 49A66 61 0 0 1 66 49A66 25 0 0 1 -66 49Z"/>
     <g clip-path="url(#logo-person-body-shape)">
-      <path fill="#b45309" opacity="0.4" d="M-24 -23a31 31 0 1 1 62 0a31 31 0 1 1 -62 0Z"/>
+      <path fill="#b45309" opacity="0.4" d="M-27 -27a35 35 0 1 1 70 0a35 35 0 1 1 -70 0Z"/>
     </g>
-    <path fill="url(#logo-person-head)" d="M-31 -34a31 31 0 1 1 62 0a31 31 0 1 1 -62 0Z"/>
+    <path fill="url(#logo-person-head)" d="M-35 -39a35 35 0 1 1 70 0a35 35 0 1 1 -70 0Z"/>
   </g>
   <!-- Two agents -->
-  <use href="#logo-agent" transform="translate(82.8 390)"/>
-  <use href="#logo-agent" transform="translate(429.2 390)"/>
+  <use href="#logo-agent" transform="translate(88 395)"/>
+  <use href="#logo-agent" transform="translate(424 395)"/>
 </svg>
