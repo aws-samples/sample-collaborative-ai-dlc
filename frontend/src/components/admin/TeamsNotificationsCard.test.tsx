@@ -24,6 +24,7 @@ beforeEach(() => {
     clientId: null,
     checkedAt: null,
     issue: null,
+    accountRedirectUri: 'https://platform.example.com/teams/account/callback',
   };
   api.get.mockImplementation(async () => structuredClone(stored));
   api.put.mockImplementation(async (_path, { revision, tenantId, clientId }) => {
@@ -66,6 +67,17 @@ const enterCredentials = async () => {
 };
 
 describe('Microsoft Teams admin card', () => {
+  it('shows the Microsoft icon beside the title, hidden from screen readers', async () => {
+    const { container } = render(<TeamsNotificationsCard />);
+
+    await screen.findByLabelText('Client secret');
+    const icon = container.querySelector('svg[aria-label="Microsoft"]');
+    expect(icon).not.toBeNull();
+    expect(icon?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(screen.queryByRole('img', { name: 'Microsoft' })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Microsoft Teams' })).toBeInTheDocument();
+  });
+
   it('asks for the three bot credentials, with the secret hidden, before it can save', async () => {
     render(<TeamsNotificationsCard />);
 
@@ -202,6 +214,33 @@ describe('Microsoft Teams admin card', () => {
     expect(api.delete).toHaveBeenCalledWith(PATH, { revision: 1 });
     expect(await screen.findByRole('button', { name: 'Connect' })).toBeVisible();
     expect(screen.getByText('Client secret stored securely')).toBeVisible();
+  });
+
+  it('shows the account redirect URI to register, with a copy button', async () => {
+    connected();
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    render(<TeamsNotificationsCard />);
+
+    await user.click(await screen.findByRole('button', { name: 'Setup guide' }));
+    await user.click(screen.getByRole('button', { name: 'Copy Account redirect URI' }));
+
+    expect(screen.getByText(/add the redirect URI below/)).toBeVisible();
+    expect(screen.getByText('https://platform.example.com/teams/account/callback')).toBeVisible();
+    expect(writeText).toHaveBeenCalledWith('https://platform.example.com/teams/account/callback');
+  });
+
+  it('leaves the account redirect URI out while the server has none', async () => {
+    connected();
+    stored.accountRedirectUri = null;
+    const user = userEvent.setup();
+    render(<TeamsNotificationsCard />);
+
+    await user.click(await screen.findByRole('button', { name: 'Setup guide' }));
+
+    expect(screen.queryByText('Account redirect URI')).not.toBeInTheDocument();
+    expect(screen.queryByText(/add the redirect URI below/)).not.toBeInTheDocument();
   });
 
   it('blocks changes while a refresh failed and offers to try again', async () => {

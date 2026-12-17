@@ -5,8 +5,8 @@
 // asks Entra ID again and records the result; a disconnect keeps the
 // credentials, and the next check connects again.
 import { TeamsSettingsError, changed, invalid } from '../shared/teams/client.js';
-
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { GUID } from '../shared/teams/ids.js';
+import { teamsAccountCallbackUrl } from './teams-account.js';
 
 const onlyFields = (input, allowed) => {
   const isMap = input && typeof input === 'object' && !Array.isArray(input);
@@ -18,9 +18,9 @@ const revisionOf = (input) => {
   return input.revision;
 };
 const guidOf = (value, message) => {
-  const text = typeof value === 'string' ? value.trim() : '';
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
   if (!GUID.test(text)) throw invalid(message);
-  return text.toLowerCase();
+  return text;
 };
 const secretOf = (value) => {
   const text = typeof value === 'string' ? value.trim() : '';
@@ -29,8 +29,10 @@ const secretOf = (value) => {
 };
 const issueOf = (error) => ({ code: error.code, message: error.message });
 
-// What an administrator sees: no secret and no secret version.
-const view = (state) => ({
+// What an administrator sees: no secret and no secret version. The account
+// redirect URI is what they register in the app of the bot, so that people
+// can connect their Microsoft account; it is null while it is not configured.
+const view = (state, accountRedirectUri) => ({
   revision: state.revision,
   state: state.state,
   appConfigured: Boolean(state.app),
@@ -38,9 +40,11 @@ const view = (state) => ({
   clientId: state.app?.clientId ?? null,
   checkedAt: state.checkedAt ?? null,
   issue: state.issue ?? null,
+  accountRedirectUri,
 });
 
-export const createTeamsSettings = ({ store, client, clock = Date.now }) => {
+export const createTeamsSettings = ({ store, client, accountRedirectUri, clock = Date.now }) => {
+  const show = (state) => view(state, teamsAccountCallbackUrl(accountRedirectUri));
   const current = async (input) => {
     const revision = revisionOf(input);
     const state = await store.read();
@@ -64,7 +68,7 @@ export const createTeamsSettings = ({ store, client, clock = Date.now }) => {
   });
 
   return {
-    get: async () => view(await store.read()),
+    get: async () => show(await store.read()),
 
     async saveApp(input, actorId) {
       onlyFields(input, ['revision', 'tenantId', 'clientId', 'clientSecret']);
@@ -78,7 +82,7 @@ export const createTeamsSettings = ({ store, client, clock = Date.now }) => {
       const secretVersion = await store.writeSecret({ clientSecret: credentials.clientSecret });
       const app = { tenantId: credentials.tenantId, clientId: credentials.clientId, secretVersion };
       const next = { app, state: 'configured', issue: null, checkedAt: clock() };
-      return view(await store.save(previous, next, actorId));
+      return show(await store.save(previous, next, actorId));
     },
 
     async check(input, actorId) {
@@ -92,7 +96,7 @@ export const createTeamsSettings = ({ store, client, clock = Date.now }) => {
         if (!(error instanceof TeamsSettingsError)) throw error;
         next = failedCheck(previous, error);
       }
-      return view(await store.save(previous, next, actorId, { bumpRevision: false }));
+      return show(await store.save(previous, next, actorId, { bumpRevision: false }));
     },
 
     async disconnect(input, actorId) {
@@ -100,7 +104,7 @@ export const createTeamsSettings = ({ store, client, clock = Date.now }) => {
       const previous = await current(input);
       const kept = previous.app ? { app: previous.app } : {};
       const next = { ...kept, state: 'not_configured', issue: null };
-      return view(await store.save(previous, next, actorId));
+      return show(await store.save(previous, next, actorId));
     },
   };
 };

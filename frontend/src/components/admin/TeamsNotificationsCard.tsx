@@ -6,18 +6,19 @@ import { useQuery } from '@tanstack/react-query';
 import {
   CheckCircle2,
   ExternalLink,
-  MessagesSquare,
   PlugZap,
   RefreshCw,
   ShieldCheck,
   Unplug,
   X,
 } from 'lucide-react';
+import { MsIcon } from '@/components/icons/ms';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert } from '@/components/ui/alert';
+import { CopyButton } from '@/components/ui/key-value-list';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -68,7 +69,12 @@ export function TeamsNotificationsCard() {
   const data = query.data;
   return (
     <SettingsCard
-      icon={<MessagesSquare />}
+      icon={
+        // The card title already names the provider: the icon is decoration.
+        <span aria-hidden="true">
+          <MsIcon />
+        </span>
+      }
       title="Microsoft Teams"
       badge={data && <ConfigStatusBadge status={STATUS[data.state]} />}
       description="Microsoft Teams bot used for notifications."
@@ -189,7 +195,7 @@ function TeamsSettings({ data, isStale }: { data: TeamsNotificationSettings; isS
         />
       )}
       <SetupGuideToggle open={guideOpen} onOpenChange={setGuideOpen}>
-        <SetupGuide />
+        <SetupGuide accountRedirectUri={data.accountRedirectUri} />
       </SetupGuideToggle>
     </div>
   );
@@ -355,7 +361,7 @@ function ConnectionActions({
   );
 }
 
-function SetupGuide() {
+function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null }) {
   return (
     <>
       <a
@@ -380,7 +386,24 @@ function SetupGuide() {
           Copy the directory (tenant) ID, the app (client) ID and the secret value, then save them
           above.
         </li>
+        {accountRedirectUri && (
+          <li>
+            So that people can connect their Microsoft account, open Authentication in the same app
+            registration, add the <strong>Web</strong> platform and add the redirect URI below.
+          </li>
+        )}
       </ol>
+      {accountRedirectUri && (
+        <div className="space-y-1">
+          <p className="font-medium text-foreground">Account redirect URI</p>
+          <div className="flex items-center gap-1 rounded-md border bg-background px-2 py-1.5">
+            <code className="min-w-0 flex-1 break-all font-mono text-[11px]">
+              {accountRedirectUri}
+            </code>
+            <CopyButton label="Account redirect URI" text={accountRedirectUri} />
+          </div>
+        </div>
+      )}
     </>
   );
 }

@@ -1066,9 +1066,10 @@ Admin, personal and space settings use this one registry and one platform state.
 Slack supports platform setup, personal account linking and space destinations.
 Personal choices require a verified account for the connected app and workspace.
 The delivery function uses these settings for personal and shared Slack messages.
-Microsoft Teams supports platform setup only, with `personalDelivery: false`
-and no space destination, so neither a person nor a space can choose it yet;
-whether it is selected by default is decided with account linking.
+Microsoft Teams supports platform setup and personal account linking, with
+`personalDelivery: false` and no space destination, so neither a person nor a
+space can choose it yet; whether it is selected by default is decided when the
+platform sends to Teams.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs
@@ -1094,19 +1095,19 @@ the Slack connection store in `lambda/notification-settings` owns its provider
 configuration and OAuth attempts, and the Teams store there owns the bot set-up.
 Space deletion includes its settings deletion in the final membership transaction.
 
-| `pk`                       | `sk`                | Holds                                                                                                                                                                                                           |
-| -------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                                                                              |
-| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`; optional `slackAccount`, `slackLinkVersion` and `slackAuthorization`. |
-| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                                                                           |
-| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                                                                             |
-| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`.                                                           |
+| `pk`                       | `sk`                | Holds                                                                                                                                                                                                                                                                                 |
+| -------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`                 | `settings`          | `retentionDays`; `channels`, a map from a channel ID to `{ state }` and what the channel stores besides; `updatedAt`, `updatedBy`.                                                                                                                                                    |
+| `user#<userId>`            | `settings`          | `types`, a map from a type ID to `{ enabled, channels? }`, where `channels` is a map from a channel ID to `true` or `false`; `updatedAt`; optional `slackAccount`, `slackLinkVersion` and `slackAuthorization`; optional `teamsAccount`, `teamsLinkVersion` and `teamsAuthorization`. |
+| `user#<userId>`            | `device#<deviceId>` | A device of the person for browser push (see [Browser push](#browser-push)), written by `lambda/shared/notification-push-devices.js`.                                                                                                                                                 |
+| `slack-oauth#<state hash>` | `attempt`           | Initiating administrator, expected Slack revision, canonical callback, expiry and single-use claim.                                                                                                                                                                                   |
+| `space#<spaceId>`          | `settings`          | `types`, a map from a shared type ID to `{ enabled, channels? }`; one `channel#<provider>` attribute per saved destination; `updatedAt`, `updatedBy`.                                                                                                                                 |
 
 The permanent settings items carry `recordVersion` (`1`). An item of a version the code does not
 know is never overwritten: a write to it fails with a version conflict.
 Personal and space settings and retention reads use defaults for unknown versions; Slack
-admin and account-link reads and Teams admin reads report a conflict so the connection cannot be
-changed using incomplete information.
+admin and account-link reads and Teams admin and account-link reads report a conflict so the
+connection cannot be changed using incomplete information.
 
 **What settings decide.** Settings decide whether a person gets a type of
 notification at all, and the channels it is delivered on besides the inbox. A
@@ -1270,6 +1271,10 @@ its own, serves the settings to the application.
 | `POST /users/me/notification-settings/slack/authorize` | signed-in user                         | Sign in with Slack URL for a ten-minute, single-use attempt                                                |
 | `POST /users/me/notification-settings/slack/callback`  | same signed-in user                    | Verify the signed identity and link that account                                                           |
 | `DELETE /users/me/notification-settings/slack`         | signed-in user                         | Unlink the account and cancel pending authorization; retain notification choices                           |
+| `GET /users/me/notification-settings/teams`            | signed-in user                         | Whether the bot is connected, whether the caller's account counts, and its display name                    |
+| `POST /users/me/notification-settings/teams/authorize` | signed-in user                         | Microsoft sign-in URL for a ten-minute, single-use attempt                                                 |
+| `POST /users/me/notification-settings/teams/callback`  | same signed-in user                    | Redeem the code, verify the signed identity and link that account                                          |
+| `DELETE /users/me/notification-settings/teams`         | signed-in user                         | Unlink the account and cancel a pending sign-in; retain notification choices                               |
 
 The device routes and the two `web-push` routes are described under
 [Browser push](#browser-push).
@@ -1331,6 +1336,30 @@ late callback from restoring the old link. Account links and notification
 choices survive a platform disconnect; delivery selection requires the same
 app and workspace to be connected again.
 
+**Personal Microsoft accounts.** A person connects their Microsoft account
+through the app registration of the bot, in its tenant: the authorization code
+flow at `https://login.microsoftonline.com/<tenant ID>/oauth2/v2.0/authorize`
+with `openid profile`, PKCE (S256), a nonce and the separate
+`/teams/account/callback` URL. The callback redeems the code at the token
+endpoint of the tenant with the client secret of the bot, then verifies the ID
+token's RS256 signature against the signing keys of the tenant
+(`/discovery/v2.0/keys`), the issuer `https://login.microsoftonline.com/<tenant ID>/v2.0`,
+the audience (the app ID), expiry, age, nonce, the tenant (`tid`) and a GUID
+object ID (`oid`). It never accepts an identity from the browser, and Microsoft
+error text reaches neither the answer nor the log.
+
+The person's settings item holds `teamsAccount` with the object ID, tenant ID,
+app (client) ID, a display name of up to 200 characters (the `name` claim) and
+the link time. No email, user principal name, code, access token or ID token
+is stored. `teamsAuthorization` holds at most one pending attempt, with a
+hashed state, nonce, PKCE verifier, the tenant ID, app ID and secret version
+it was started with, callback URL, expiry and version; `teamsLinkVersion`
+works like `slackLinkVersion`. A callback is refused when the administrator
+replaced the tenant, the app or the client secret after the sign-in started,
+or changed or disconnected the bot while Microsoft answered. A link counts only
+while the bot is configured with the same tenant and app; a new client secret
+for the same app keeps it.
+
 - **Person.** The personal routes act on the authenticated identity of the
   request and nothing else; no part of a request names a person.
 - **Platform Admin.** The `admin` routes answer `403` to anybody who is not a
@@ -1372,7 +1401,8 @@ The settings function also has `secretsmanager:GetSecretValue` and
 `SLACK_APP_SECRET_ARN` and `SLACK_TOKEN_SECRET_ARN`.
 `SLACK_ACCOUNT_REDIRECT_URI` is the canonical HTTPS account callback URL.
 It has the same two actions on the Teams secret, supplied through
-`TEAMS_APP_SECRET_ARN`.
+`TEAMS_APP_SECRET_ARN`. `TEAMS_ACCOUNT_REDIRECT_URI` is the canonical HTTPS
+callback URL of a Microsoft account sign-in.
 
 No data migration is needed. Existing retention and user preferences remain
 unchanged; spaces without a settings item start with every shared kind off.
