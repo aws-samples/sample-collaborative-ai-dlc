@@ -29,13 +29,20 @@ const choices = (enabled = true, channelId = 'C0123456789') => ({
 });
 const raw = async (TableName, Key) =>
   (await ddb.send(new GetCommand({ TableName, Key, ConsistentRead: true }))).Item;
-const setSlack = (state) =>
+const setChannels = (states) =>
   ddb.send(
     new PutCommand({
       TableName: tableName,
-      Item: { ...platformKey, recordVersion: 1, channels: { slack: { state } } },
+      Item: {
+        ...platformKey,
+        recordVersion: 1,
+        channels: Object.fromEntries(Object.entries(states).map(([id, state]) => [id, { state }])),
+      },
     }),
   );
+const setSlack = (state) => setChannels({ slack: state });
+const TEAMS_ID = '19:561fbdbbfca848a484f0a6f00ce9dbbd@thread.tacv2';
+const teamsChannel = (channelId = TEAMS_ID) => ({ channels: { teams: { channelId } } });
 
 beforeAll(async () => {
   requireDynamoDbLocal();
@@ -186,7 +193,7 @@ describe('space notification settings', () => {
     ['unknown kind', { ...choices(), types: { 'discussion.mention': { enabled: true } } }, 'types'],
     [
       'extra destination',
-      { ...choices(), channels: { slack: { channelId: 'C123' }, teams: {} } },
+      { ...choices(), channels: { slack: { channelId: 'C123' }, 'web-push': {} } },
       'channels',
     ],
     [
@@ -197,7 +204,7 @@ describe('space notification settings', () => {
     ['an identity override', { ...choices(), spaceId: 'another-space' }, 'settings'],
     [
       'unknown delivery channel',
-      { types: { 'gate.pending': { enabled: true, channels: ['teams'] } } },
+      { types: { 'gate.pending': { enabled: true, channels: ['web-push'] } } },
       'channels',
     ],
     [
@@ -279,20 +286,19 @@ describe('space notification settings', () => {
 
   it('shows configured providers dynamically and saves each destination without changing the others', async () => {
     // A second provider stands in for a future integration. Its ID format is
-    // a test rule, not a Teams provider implementation. It replaces the
-    // registered Teams channel, which has no space destination yet.
+    // a test rule, not the rule of a registered provider.
     const channels = createNotificationChannelRegistry([
-      ...notificationChannels.list.filter(({ id }) => id !== 'teams'),
+      ...notificationChannels.list,
       { id: 'email', label: 'Email', description: 'Personal delivery only.' },
       {
-        id: 'teams',
-        label: 'Teams',
+        id: 'chat',
+        label: 'Chat',
         description: 'Test provider.',
         spaceDestination: {
-          label: 'Teams channel ID',
+          label: 'Chat channel ID',
           description: 'Test destination.',
-          placeholder: 'test-team-1',
-          pattern: '^test-team-[0-9]+$',
+          placeholder: 'test-chat-1',
+          pattern: '^test-chat-[0-9]+$',
         },
       },
     ]);
@@ -300,7 +306,7 @@ describe('space notification settings', () => {
     expect((await call('GET')).body.channels).toEqual([]);
     await setSlack('configured');
     expect((await call('GET')).body.channels.map(({ id }) => id)).toEqual(['slack']);
-    expect((await call('PUT', { channels: { teams: { channelId: 'test-team-1' } } })).status).toBe(
+    expect((await call('PUT', { channels: { chat: { channelId: 'test-chat-1' } } })).status).toBe(
       400,
     );
     await ddb.send(
@@ -311,14 +317,14 @@ describe('space notification settings', () => {
           recordVersion: 1,
           channels: {
             slack: { state: 'configured' },
-            teams: { state: 'configured' },
+            chat: { state: 'configured' },
             unknown: { state: 'configured' },
             email: { state: 'configured' },
           },
         },
       }),
     );
-    expect((await call('GET')).body.channels.map(({ id }) => id)).toEqual(['slack', 'teams']);
+    expect((await call('GET')).body.channels.map(({ id }) => id)).toEqual(['slack', 'chat']);
     expect((await call('PUT', { channels: { email: { channelId: 'C123' } } })).status).toBe(400);
     expect(
       (
@@ -328,25 +334,25 @@ describe('space notification settings', () => {
       ).status,
     ).toBe(400);
     expect((await call('PUT', { channels: { slack: { channelId: 'C123' } } })).status).toBe(200);
-    expect((await call('PUT', { channels: { teams: { channelId: 'test-team-1' } } })).status).toBe(
+    expect((await call('PUT', { channels: { chat: { channelId: 'test-chat-1' } } })).status).toBe(
       200,
     );
     expect((await call('GET')).body.channels.map(({ channelId }) => channelId)).toEqual([
       'C123',
-      'test-team-1',
+      'test-chat-1',
     ]);
-    const types = { 'question.pending': { enabled: true, channels: ['slack', 'teams'] } };
+    const types = { 'question.pending': { enabled: true, channels: ['slack', 'chat'] } };
     expect((await call('PUT', { types })).status).toBe(200);
     expect(
       await settings.getSpaceDeliveryDestinations({ spaceId, eventType: 'question.pending' }),
     ).toEqual([
       { channel: 'slack', channelId: 'C123' },
-      { channel: 'teams', channelId: 'test-team-1' },
+      { channel: 'chat', channelId: 'test-chat-1' },
     ]);
     // Removing the admin configuration hides the provider but keeps choices.
     await setSlack('configured');
     expect((await call('GET')).body.channels.map(({ id }) => id)).toEqual(['slack']);
-    expect((await call('GET')).body.types[1].channels).toEqual(['slack', 'teams']);
+    expect((await call('GET')).body.types[1].channels).toEqual(['slack', 'chat']);
     expect(
       await settings.getSpaceDeliveryDestinations({ spaceId, eventType: 'question.pending' }),
     ).toEqual([{ channel: 'slack', channelId: 'C123' }]);
@@ -452,6 +458,111 @@ describe('space notification settings', () => {
     await expect(
       settings.putSpaceSettings(spaceId, choices(), { actorId: userId }),
     ).rejects.toMatchObject({ code: 'NOTIFICATION_SETTINGS_FORBIDDEN' });
+    expect(await raw(tableName, spaceKey(spaceId))).toBeUndefined();
+  });
+});
+
+describe('the Microsoft Teams channel of a space', () => {
+  const gatesOnTeams = { types: { 'gate.pending': { enabled: true, channels: ['teams'] } } };
+
+  it('is offered once a Platform Admin connected the bot, with its own ID rule', async () => {
+    const { call } = await setup();
+    await setChannels({ teams: 'configured' });
+
+    const { body } = await call('GET');
+
+    expect(body.channels).toEqual([
+      expect.objectContaining({
+        id: 'teams',
+        label: 'Microsoft Teams',
+        channelId: '',
+        destination: expect.objectContaining({ placeholder: '19:abc123@thread.tacv2' }),
+      }),
+    ]);
+  });
+
+  it('lets a Space Owner save, change and clear the channel, and is delivered to while set', async () => {
+    const { call, spaceId, settings } = await setup();
+    await setChannels({ teams: 'configured' });
+    const destinations = () =>
+      settings.getSpaceDeliveryDestinations({ spaceId, eventType: 'gate.pending' });
+
+    expect((await call('PUT', { ...gatesOnTeams, ...teamsChannel() })).status).toBe(200);
+    expect(await destinations()).toEqual([{ channel: 'teams', channelId: TEAMS_ID }]);
+
+    const older = '19:56eb04e133944cf69e603c5dac2d292e@thread.skype';
+    expect((await call('PUT', teamsChannel(older))).status).toBe(200);
+    expect((await call('GET')).body.channels[0].channelId).toBe(older);
+
+    expect((await call('PUT', teamsChannel(''))).status).toBe(200);
+    expect(await raw(tableName, spaceKey(spaceId))).toMatchObject({ 'channel#teams': '' });
+    expect(await destinations()).toEqual([]);
+  });
+
+  it('keeps the Slack channel when the Teams channel is saved', async () => {
+    const { call, spaceId, settings } = await setup();
+    await setChannels({ slack: 'configured', teams: 'configured' });
+    await call('PUT', { channels: { slack: { channelId: 'C123' } } });
+
+    await call('PUT', teamsChannel());
+    await call('PUT', {
+      types: { 'gate.pending': { enabled: true, channels: ['slack', 'teams'] } },
+    });
+
+    expect(
+      await settings.getSpaceDeliveryDestinations({ spaceId, eventType: 'gate.pending' }),
+    ).toEqual([
+      { channel: 'slack', channelId: 'C123' },
+      { channel: 'teams', channelId: TEAMS_ID },
+    ]);
+  });
+
+  it.each(['member', 'viewer', null])(
+    'refuses a channel saved by %s, including a Platform Admin',
+    async (role) => {
+      const { call, spaceId } = await setup(role);
+      await setChannels({ teams: 'configured' });
+
+      const answer = await call('PUT', teamsChannel(), { admin: true });
+
+      expect(answer.status).toBe(403);
+      expect(await raw(tableName, spaceKey(spaceId))).toBeUndefined();
+    },
+  );
+
+  it.each(['not_configured', 'error'])(
+    'is not offered and cannot be saved while the bot is %s',
+    async (state) => {
+      const { call, spaceId } = await setup();
+      await setChannels({ slack: 'configured', teams: state });
+
+      const offered = (await call('GET')).body.channels.map(({ id }) => id);
+      const answer = await call('PUT', teamsChannel());
+
+      expect(offered).toEqual(['slack']);
+      expect(answer).toMatchObject({
+        status: 400,
+        body: { field: 'channels', reason: 'not_configured' },
+      });
+      expect(await raw(tableName, spaceKey(spaceId))).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['the channel link', 'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/General'],
+    ['an encoded ID', '19%3Aabc%40thread.tacv2'],
+    ['a channel name', 'General'],
+    ['a Slack channel ID', 'C0123456789'],
+  ])('refuses %s as the channel', async (_name, channelId) => {
+    const { call, spaceId } = await setup();
+    await setChannels({ teams: 'configured' });
+
+    const answer = await call('PUT', teamsChannel(channelId));
+
+    expect(answer).toMatchObject({
+      status: 400,
+      body: { field: 'channelId', reason: 'invalid_channel_id' },
+    });
     expect(await raw(tableName, spaceKey(spaceId))).toBeUndefined();
   });
 });
