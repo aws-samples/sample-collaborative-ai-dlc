@@ -597,7 +597,9 @@ An Azure Bot alone is not a Teams app: create a Teams app connected to the bot,
 for example in the Teams Developer Portal, make it available in your
 organization, and add it to each team whose channel a space uses
 ([Upload your custom app](https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-upload)).
-The platform does not install the app for you.
+The platform does not install the app for you. For a private or shared
+channel, also add the app to that channel
+([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels)).
 
 The Notification Settings Lambda reaches `login.microsoftonline.com` over the
 internet. With [`lambda_vpc_scope`](#lambda_vpc_scope) set to `"public-egress"`
