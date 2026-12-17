@@ -3,6 +3,7 @@ import { render, screen, act, fireEvent } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { GraphCanvas } from './GraphCanvas';
+import { MINIMAP_WIDTH } from './GraphMinimap';
 import type { GraphNode, GraphEdge } from '@/services/sprintGraph';
 import { MIN_READABLE_CARD_W, NODE_W } from './graphTypes';
 
@@ -1176,6 +1177,19 @@ describe('GraphCanvas relations, lineage and replay', () => {
     await key('Escape');
     expect(screen.queryByRole('group', { name: 'Replay' })).not.toBeInTheDocument();
     expect(visibleCount(svg)).toBe(7);
+  });
+
+  it('keeps the replay bar clear of the minimap', async () => {
+    await renderStory();
+    await key('r');
+    const inset = () =>
+      screen.getByRole('group', { name: 'Replay' }).style.getPropertyValue('--graph-inset-right');
+    expect(inset()).toBe('');
+
+    await key('m');
+    expect(screen.getByText('Minimap')).toBeInTheDocument();
+    // The bar centers in what the minimap leaves free, not under it.
+    expect(parseFloat(inset())).toBeGreaterThan(MINIMAP_WIDTH);
   });
 
   it('offers no replay for a graph without a history', async () => {

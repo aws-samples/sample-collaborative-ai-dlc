@@ -43,16 +43,44 @@ const canvasRect = {
 const isCanvasSvg = (element: Element) =>
   element.tagName.toLowerCase() === 'svg' && element.getAttribute('role') === 'group';
 
-// The record panel docks to the right edge of the canvas.
+const rectOf = (left: number, top: number, width: number, height: number) =>
+  ({
+    x: left,
+    y: top,
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    toJSON: () => ({}),
+  }) as DOMRect;
+
+// The record panel is a card on the right of the canvas, a gutter away from its edge.
 const PANEL_WIDTH = 320;
-const panelRect = {
-  ...canvasRect,
-  x: WIDTH - PANEL_WIDTH,
-  left: WIDTH - PANEL_WIDTH,
-  width: PANEL_WIDTH,
-};
+const PANEL_GUTTER = 24;
+const panelRect = rectOf(WIDTH - PANEL_GUTTER - PANEL_WIDTH, 12, PANEL_WIDTH, HEIGHT - 24);
 const isRecordPanel = (element: Element) =>
   element.getAttribute('aria-label')?.endsWith(' details') ?? false;
+
+// The zoom bar stands in the bottom right corner of what the panel leaves free.
+const ZOOM_BAR = { width: 42, height: 207, margin: 12 };
+const isZoomBar = (element: Element) =>
+  element.getAttribute('aria-label') === 'Graph zoom controls';
+const zoomBarRect = (element: Element) => {
+  const fromRight = parseFloat((element as HTMLElement).style.right) || ZOOM_BAR.margin;
+  return rectOf(
+    WIDTH - fromRight - ZOOM_BAR.width,
+    HEIGHT - ZOOM_BAR.margin - ZOOM_BAR.height,
+    ZOOM_BAR.width,
+    ZOOM_BAR.height,
+  );
+};
+// What the camera keeps free on the right: an overlay and 12 px beside it.
+// The zoom bar stands directly beside an open panel.
+const ZOOM_INSET = ZOOM_BAR.margin + ZOOM_BAR.width + 12;
+const PANEL_INSET = PANEL_GUTTER + PANEL_WIDTH + 12;
+const ZOOM_INSET_BESIDE_PANEL = ZOOM_BAR.width + 12;
 
 const originalClientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!;
 const originalClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight')!;
@@ -79,7 +107,8 @@ beforeEach(() => {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     const isStage = this.classList.contains('flex-1') && this.classList.contains('relative');
     if (isStage || isCanvasSvg(this)) return canvasRect;
-    return isRecordPanel(this) ? panelRect : originalRect.call(this);
+    if (isRecordPanel(this)) return panelRect;
+    return isZoomBar(this) ? zoomBarRect(this) : originalRect.call(this);
   });
   for (const [property, size] of [
     ['clientWidth', WIDTH],
@@ -129,6 +158,10 @@ async function renderSettledMap() {
 
 const view = (svg: SVGSVGElement) => svg.getAttribute('viewBox')!.split(' ').map(Number);
 const centerOf = ([x, y, width, height]: number[]) => [x + width / 2, y + height / 2];
+const freeCenterOf = ([x, y, width, height]: number[]) => [
+  x + ((WIDTH - ZOOM_INSET) / 2) * (width / WIDTH),
+  y + height / 2,
+];
 const positionOf = (card: Element) =>
   card
     .getAttribute('transform')!
@@ -148,9 +181,10 @@ describe('GraphCanvas opening', () => {
     expect(first[2]).toBeGreaterThan(rest[2] * 1.05);
     expect(underway[2]).toBeLessThan(first[2]);
     expect(underway[2]).toBeGreaterThan(rest[2]);
-    // It closes in on one point instead of sliding across the map.
-    expect(centerOf(first)[0]).toBeCloseTo(centerOf(rest)[0], 0);
-    expect(centerOf(first)[1]).toBeCloseTo(centerOf(rest)[1], 0);
+    // It closes in on one point instead of sliding across the map: the one in
+    // the middle of what the zoom bar leaves free.
+    expect(freeCenterOf(first)[0]).toBeCloseTo(freeCenterOf(rest)[0], 0);
+    expect(freeCenterOf(first)[1]).toBeCloseTo(freeCenterOf(rest)[1], 0);
     expect((NODE_W * WIDTH) / rest[2]).toBeGreaterThanOrEqual(MIN_READABLE_CARD_W);
 
     await advance(600);
@@ -266,11 +300,12 @@ describe('GraphCanvas camera flights', () => {
       fireEvent.doubleClick(card);
     });
     await advance(1000);
-    // One screen pixel per map unit, the card in the middle of what the panel leaves free.
+    // One screen pixel per map unit, the card in the middle of what the panel
+    // and the zoom bar beside it leave free: the full height of the canvas.
     const focused = view(svg);
     expect(focused[2]).toBeCloseTo(WIDTH);
     const [x, y] = positionOf(card);
-    expect(x - focused[0]).toBeCloseTo((WIDTH - PANEL_WIDTH - 12) / 2);
+    expect(x - focused[0]).toBeCloseTo((WIDTH - PANEL_INSET - ZOOM_INSET_BESIDE_PANEL) / 2);
     expect(y - focused[1]).toBeCloseTo(HEIGHT / 2);
     expect(card).toHaveAttribute('aria-pressed', 'true');
   });

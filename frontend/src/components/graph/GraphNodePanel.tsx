@@ -39,7 +39,10 @@ export function GraphNodePanel({
   return (
     <section
       aria-label={`${cfg.label} details`}
-      className="absolute inset-x-0 bottom-0 top-auto z-20 flex max-h-[72%] flex-col border-t bg-background/95 shadow-2xl backdrop-blur-sm md:inset-y-0 md:left-auto md:right-0 md:w-80 md:max-h-full md:border-l md:border-t-0"
+      // A sheet from the bottom on a phone. From `md` a card on the canvas: it
+      // keeps the 24 px gutter of the app shell free, where the grip of the
+      // activity panel stands.
+      className="absolute inset-x-0 bottom-0 top-auto z-20 flex max-h-[72%] flex-col overflow-hidden border-t bg-background/95 shadow-2xl backdrop-blur-sm md:inset-y-3 md:left-auto md:right-6 md:w-80 md:max-h-none md:rounded-xl md:border md:shadow-xl"
     >
       <div className="shrink-0 px-4 pt-3 pb-3" style={{ borderBottom: `2px solid ${cfg.color}` }}>
         <div className="flex items-start justify-between gap-2">

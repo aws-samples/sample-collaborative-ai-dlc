@@ -49,8 +49,9 @@ export function GraphZoomControls({
       style={style}
       className={cn(
         'absolute z-10 flex items-center gap-1 rounded-lg border bg-background/95 p-1 shadow-sm backdrop-blur-sm',
-        'bottom-3 right-3 flex-row',
-        'md:bottom-auto md:top-1/2 md:-translate-y-1/2 md:flex-col',
+        // In the corner: the middle of the canvas edge belongs to the app
+        // shell's panel grip.
+        'bottom-3 right-3 flex-row md:flex-col',
       )}
     >
       <button type="button" onClick={onZoomIn} aria-label="Zoom in" className={ICON_BUTTON}>

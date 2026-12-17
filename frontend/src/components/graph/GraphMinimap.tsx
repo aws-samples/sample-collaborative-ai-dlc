@@ -18,6 +18,8 @@ export interface GraphMinimapProps {
 
 const MAP_W = 160;
 const MAP_H = 100;
+/** Width of the minimap card on the canvas: the map, its padding and border. */
+export const MINIMAP_WIDTH = MAP_W + 14;
 
 export function GraphMinimap({
   nodes,
@@ -46,7 +48,8 @@ export function GraphMinimap({
   };
 
   return (
-    <div className="absolute bottom-3 right-3 z-10">
+    // Beside the zoom bar, which stands in the corner.
+    <div className="absolute bottom-3 right-3 z-10 md:right-16">
       <Card className="bg-background/90 backdrop-blur-sm shadow-lg overflow-hidden">
         <div className="px-2 py-1 border-b flex items-center gap-1.5">
           <MapIcon className="h-2.5 w-2.5 text-muted-foreground" />

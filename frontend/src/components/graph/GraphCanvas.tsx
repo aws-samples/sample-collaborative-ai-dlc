@@ -67,7 +67,7 @@ import { GraphFilterBar } from './GraphFilterBar';
 import { GraphNodePanel } from './GraphNodePanel';
 import { GraphStatsPanel, type GraphStats } from './GraphStatsPanel';
 import { GraphLegend } from './GraphLegend';
-import { GraphMinimap } from './GraphMinimap';
+import { GraphMinimap, MINIMAP_WIDTH } from './GraphMinimap';
 import { GraphZoomControls } from './GraphZoomControls';
 import { GraphKeyboardHelp } from './GraphKeyboardHelp';
 import { GraphBackdrop } from './GraphBackdrop';
@@ -494,12 +494,21 @@ export function GraphCanvas({
     const overlays = [zoomControlsRef.current?.getBoundingClientRect()].filter(
       (rect): rect is DOMRect => Boolean(rect && rect.width && rect.height),
     );
-    const measured = insetsFromOverlays(container, overlays);
+    // The zoom bar stands in a corner of what the record panel leaves free.
+    // Measured against that area it counts for the edge it stands on, also
+    // when the panel has pushed it towards the middle of the canvas.
+    const free = {
+      top: container.top + panelInsets.top,
+      right: container.right - panelInsets.right,
+      bottom: container.bottom - panelInsets.bottom,
+      left: container.left + panelInsets.left,
+    };
+    const measured = insetsFromOverlays(free, overlays);
     return {
-      top: Math.max(measured.top, panelInsets.top),
-      right: Math.max(measured.right, panelInsets.right),
-      bottom: Math.max(measured.bottom, panelInsets.bottom),
-      left: Math.max(measured.left, panelInsets.left),
+      top: panelInsets.top + measured.top,
+      right: panelInsets.right + measured.right,
+      bottom: panelInsets.bottom + measured.bottom,
+      left: panelInsets.left + measured.left,
     };
   }, [panelInsets]);
 
@@ -1714,7 +1723,8 @@ export function GraphCanvas({
                     setReplayStep(step);
                   }}
                   onExit={endReplay}
-                  insetRight={panelInsets.right}
+                  // Clear of the record card, or else of the minimap beside the zoom bar.
+                  insetRight={panelInsets.right || (minimapData ? MINIMAP_WIDTH + 10 : 0)}
                 />
               )}
 
