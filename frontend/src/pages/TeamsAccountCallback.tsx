@@ -6,13 +6,18 @@ import { teamsAccountService } from '@/services/notificationSettings';
 
 // Microsoft answers with these when the organization must approve the app
 // first (user consent restricted, or assignment required): only an
-// administrator can change that, so trying again would not help.
-const NEEDS_APPROVAL = ['consent_required', 'interaction_required', 'access_denied'];
+// administrator of the Microsoft organization can change that.
+const NEEDS_APPROVAL = ['consent_required', 'interaction_required'];
 
-const providerErrorMessage = (error: string) =>
-  NEEDS_APPROVAL.includes(error)
-    ? 'Your organization has to approve this app before you can connect Microsoft Teams. Ask a platform administrator.'
-    : 'The Microsoft sign-in was not completed. Try again from Account settings.';
+// Microsoft also answers access_denied when the person cancels the sign-in,
+// so the message covers both.
+const providerErrorMessage = (error: string) => {
+  if (NEEDS_APPROVAL.includes(error))
+    return 'Your organization has to approve this app before you can connect Microsoft Teams. Ask your Microsoft administrator.';
+  if (error === 'access_denied')
+    return 'The Microsoft sign-in was cancelled or not allowed. Try again from Account settings, or ask your Microsoft administrator to approve this app.';
+  return 'The Microsoft sign-in was not completed. Try again from Account settings.';
+};
 
 const exchange = (params: URLSearchParams) => {
   const code = params.get('code');

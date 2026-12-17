@@ -56,18 +56,28 @@ describe('Microsoft Teams account callback', () => {
     );
   });
 
-  it.each(['consent_required', 'interaction_required', 'access_denied'])(
+  it.each(['consent_required', 'interaction_required'])(
     'asks the person to turn to an administrator when Microsoft answers %s',
     async (error) => {
       mount(`?error=${error}&error_description=AADSTS65001%3A+untrusted-text&state=s`);
 
       expect(await screen.findByRole('alert')).toHaveTextContent(
-        'Your organization has to approve this app before you can connect Microsoft Teams. Ask a platform administrator.',
+        'Your organization has to approve this app before you can connect Microsoft Teams. Ask your Microsoft administrator.',
       );
       expect(screen.queryByText(/untrusted-text|AADSTS/)).not.toBeInTheDocument();
       expect(callback).not.toHaveBeenCalled();
     },
   );
+
+  it('says the sign-in was cancelled or not allowed when Microsoft answers access_denied', async () => {
+    mount('?error=access_denied&error_description=AADSTS65004%3A+untrusted-text&state=s');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The Microsoft sign-in was cancelled or not allowed. Try again from Account settings, or ask your Microsoft administrator to approve this app.',
+    );
+    expect(screen.queryByText(/untrusted-text|AADSTS/)).not.toBeInTheDocument();
+    expect(callback).not.toHaveBeenCalled();
+  });
 
   it('refuses an incomplete link without calling the server', async () => {
     mount('?code=one-use-code');
