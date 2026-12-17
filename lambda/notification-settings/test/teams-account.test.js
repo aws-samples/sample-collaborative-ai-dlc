@@ -143,6 +143,8 @@ function setup() {
     tokens,
     fetchImpl,
     secrets,
+    store,
+    platformStore,
     client,
     accounts,
     settings,
@@ -369,6 +371,44 @@ describe('connecting a Microsoft account', () => {
       status: 409,
       body: { code: 'TEAMS_SETTINGS_CHANGED', error: PLATFORM_CHANGED },
     });
+  });
+
+  it('refuses a sign-in started before the application URL changed, without calling Microsoft', async () => {
+    const s = setup();
+    const { code, state } = await s.start();
+    const moved = createTeamsAccountSettings({
+      store: s.store,
+      platformStore: s.platformStore,
+      client: s.client,
+      redirectUri: 'https://moved.example.com/teams/account/callback',
+    });
+
+    await expect(moved.callback({ code, state }, s.userId)).rejects.toMatchObject({
+      status: 409,
+      code: 'TEAMS_SETTINGS_CHANGED',
+    });
+    expect(s.fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('refuses a sign-in started before an administrator disconnected the bot', async () => {
+    const s = setup();
+    const { code, state } = await s.start();
+    await putPlatform({ ...teamsChannel(), state: 'not_configured' });
+
+    const result = await s.call('POST', 'callback', { code, state });
+
+    expect(result).toMatchObject({ status: 400, body: { code: 'TEAMS_NOT_CONFIGURED' } });
+    expect(s.fetchImpl).not.toHaveBeenCalled();
+    expect((await raw(userKey(s.userId))).teamsAccount).toBeUndefined();
+  });
+
+  it('accepts a code of the longest allowed length', async () => {
+    const s = setup();
+    const { state, attempt } = await s.start();
+    const code = 'c'.repeat(4096);
+    s.tokens.set(code, await idToken({ nonce: attempt.nonce }));
+
+    expect(await s.call('POST', 'callback', { code, state })).toMatchObject({ status: 200 });
   });
 
   it('does not link when an administrator replaced the bot while Microsoft answered', async () => {
