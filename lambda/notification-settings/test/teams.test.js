@@ -40,6 +40,15 @@ const rejectedSecret = () =>
 const outage = () =>
   new TeamsSettingsError(503, 'TEAMS_UNAVAILABLE', 'Microsoft Entra ID could not be reached.');
 
+// What the Entra ID adapter gives for a token request refused with invalid_scope.
+const refusedRequest = () => {
+  const fetchImpl = async () =>
+    new Response(JSON.stringify({ error: 'invalid_scope', error_codes: [70011] }), { status: 400 });
+  return createTeamsClient({ fetchImpl })
+    .check({ tenantId: TENANT, clientId: CLIENT, clientSecret: SECRET })
+    .catch((error) => error);
+};
+
 function setup() {
   const time = { now: 1_800_000_000_000 };
   const versions = new Map();
@@ -191,6 +200,36 @@ describe('Microsoft Teams platform connection', () => {
     const checked = await s.settings.check({ revision: 1 }, actor);
 
     expect(checked).toMatchObject({ state: 'configured', issue: { code: 'TEAMS_UNAVAILABLE' } });
+  });
+
+  it('answers a save that Entra ID refused with its error and stores nothing', async () => {
+    const s = setup();
+    s.client.check.mockRejectedValueOnce(await refusedRequest());
+
+    await expect(s.saveApp()).rejects.toMatchObject({
+      status: 502,
+      code: 'TEAMS_TOKEN_REFUSED',
+      message: 'Microsoft Entra ID refused the token request (invalid_scope).',
+    });
+
+    expect(s.secrets.send).not.toHaveBeenCalled();
+    expect(await raw()).toBeUndefined();
+  });
+
+  it('keeps the channel configured when Entra ID refuses the token request of a check', async () => {
+    const s = setup();
+    await s.saveApp();
+    s.client.check.mockRejectedValueOnce(await refusedRequest());
+
+    const checked = await s.settings.check({ revision: 1 }, actor);
+
+    expect(checked).toMatchObject({
+      state: 'configured',
+      issue: {
+        code: 'TEAMS_TOKEN_REFUSED',
+        message: 'Microsoft Entra ID refused the token request (invalid_scope).',
+      },
+    });
   });
 
   it('checks with the stored secret', async () => {
@@ -469,6 +508,31 @@ describe('Microsoft Teams admin routes', () => {
     });
   });
 
+  it('answers 502 with the error of a token request that Entra ID refused', async () => {
+    const teams = teamsLibrary();
+    teams.saveApp.mockRejectedValue(await refusedRequest());
+    const service = createNotificationSettingsService({ teams, logger: quietLogger() });
+
+    const answer = await service(
+      {
+        httpMethod: 'PUT',
+        path: '/admin/notification-settings/teams/app',
+        body: '{"revision":0}',
+        requestContext: admin,
+      },
+      answerOf,
+      actor,
+    );
+
+    expect(answer).toEqual({
+      status: 502,
+      body: {
+        error: 'Microsoft Entra ID refused the token request (invalid_scope).',
+        code: 'TEAMS_TOKEN_REFUSED',
+      },
+    });
+  });
+
   it('does not log or answer with the secret of a failed request', async () => {
     const logger = quietLogger();
     const teams = teamsLibrary();
@@ -595,6 +659,36 @@ describe('Microsoft Entra ID adapter', () => {
   });
 
   it.each([
+    'invalid_request',
+    'invalid_scope',
+    'invalid_grant',
+    'unsupported_grant_type',
+    'access_denied',
+  ])(
+    'names a token request that Entra ID refused with %s, without rejecting the credentials',
+    async (error) => {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(
+          reply({ error, error_description: 'test-provider-text', error_codes: [53003] }, 400),
+        );
+
+      const failure = await createTeamsClient({ fetchImpl })
+        .check(credentials)
+        .catch((caught) => caught);
+
+      expect(failure).toMatchObject({
+        status: 502,
+        code: 'TEAMS_TOKEN_REFUSED',
+        message: `Microsoft Entra ID refused the token request (${error}).`,
+        permanent: false,
+        providerCode: error,
+      });
+      expect(JSON.stringify(failure)).not.toContain('test-provider-text');
+    },
+  );
+
+  it.each([
     ['a busy Entra ID', { error: 'temporarily_unavailable', error_codes: [12345] }],
     ['an error it does not know', { error: 'test-provider-text', error_codes: [12345] }],
     ['an answer without an error', {}],
@@ -606,6 +700,7 @@ describe('Microsoft Entra ID adapter', () => {
       .catch((error) => error);
 
     expect(failure).toMatchObject({ status: 503, code: 'TEAMS_UNAVAILABLE', permanent: false });
+    expect(failure).not.toHaveProperty('providerCode');
     expect(failure.message).not.toContain('test-provider-text');
   });
 

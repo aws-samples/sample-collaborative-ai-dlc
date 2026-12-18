@@ -59,14 +59,36 @@ const rejectionOf = (errorCodes) =>
   REJECTIONS.find(({ codes }) => codes.some((code) => errorCodes.includes(code)));
 
 // The OAuth errors with which Entra ID says that the app or its secret is
-// wrong. Any other refusal (`temporarily_unavailable`, or a code not named
-// here) may pass, so it is reported as Entra ID being unavailable and keeps
-// the connection as it is.
+// wrong.
 // https://learn.microsoft.com/entra/identity-platform/reference-error-codes#handling-error-codes-in-your-application
 const CREDENTIAL_ERRORS = ['invalid_client', 'unauthorized_client'];
+// The OAuth errors with which Entra ID refuses the request rather than the
+// credentials: a Conditional Access policy of the tenant, or a request the
+// platform should not send. They are named, with the error, so that an admin
+// can tell them from an outage, but they may pass, so they keep the
+// connection as it is. Any other refusal (`temporarily_unavailable`, or an
+// error not named here) is reported as Entra ID being unavailable.
+const REQUEST_ERRORS = [
+  'invalid_request',
+  'invalid_scope',
+  'invalid_grant',
+  'unsupported_grant_type',
+  'access_denied',
+];
 
 const rejected = (message) =>
   new TeamsSettingsError(400, 'TEAMS_CREDENTIALS_REJECTED', message, { permanent: true });
+
+// `error` is one of REQUEST_ERRORS, never a text of Microsoft.
+const tokenRefused = (error) => {
+  const failure = new TeamsSettingsError(
+    502,
+    'TEAMS_TOKEN_REFUSED',
+    `Microsoft Entra ID refused the token request (${error}).`,
+  );
+  failure.providerCode = error;
+  return failure;
+};
 
 const unavailable = () =>
   new TeamsSettingsError(
@@ -295,6 +317,7 @@ export const createTeamsClient = ({
     if (CREDENTIAL_ERRORS.includes(data?.error)) {
       throw rejected('Microsoft Entra ID rejected the credentials.');
     }
+    if (REQUEST_ERRORS.includes(data?.error)) throw tokenRefused(data.error);
     throw unavailable();
   };
 

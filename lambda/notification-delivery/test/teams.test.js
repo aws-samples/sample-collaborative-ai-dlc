@@ -506,6 +506,30 @@ describe('Teams delivery to the channel of a space', () => {
     },
   );
 
+  it('keeps the connection and logs the error when Entra ID refuses the token request', async () => {
+    world.fetchImpl.mockImplementationOnce(
+      async () =>
+        new Response(
+          JSON.stringify({ error: 'invalid_scope', error_description: 'private-provider-answer' }),
+          { status: 400 },
+        ),
+    );
+
+    await world.dispatch(await world.record());
+
+    expect(posts()).toHaveLength(0);
+    expect(await world.store.read()).toEqual(world.teams);
+    expect(world.logger.warn).toHaveBeenCalledWith(
+      'Teams connection could not deliver a notification',
+      {
+        event: 'NotificationTeamsConnectionFailed',
+        code: 'TEAMS_TOKEN_REFUSED',
+        providerCode: 'invalid_scope',
+        destination: 'space',
+      },
+    );
+  });
+
   it('keeps the connection when Entra ID cannot be reached', async () => {
     world.fetchImpl.mockImplementationOnce(async () => new Response('{}', { status: 503 }));
 

@@ -109,8 +109,8 @@ export const createTeamsSender = ({
       await markConnectionError(state, error);
       logger.warn('Teams connection could not deliver a notification', {
         event: 'NotificationTeamsConnectionFailed',
-        code: error.code,
         destination: 'space',
+        ...failureFields(error),
       });
       return undefined;
     }
