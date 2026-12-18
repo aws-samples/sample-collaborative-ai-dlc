@@ -23,8 +23,7 @@ import {
   useProjectSprintsCache,
 } from '@/hooks/useProjectsCache';
 import { useIntentOptional } from '@/contexts/IntentContext';
-import { BrandMark } from '@/components/layout/BrandMark';
-import { getBranding } from '@/lib/branding';
+import { BrandLogo, BrandMark } from '@/components/layout/BrandMark';
 import { intentRowTitle } from '@/components/space/IntentRow';
 import { prefetchHref, preloadHref } from '@/lib/routePrefetch';
 
@@ -104,7 +103,7 @@ export function AppHeader({ onOpenCommand }: AppHeaderProps) {
         <BrandMark
           wordmarkClassName="h-5"
           decorative
-          fallback={<img src={getBranding().logo} alt="" className="h-6 w-6" />}
+          fallback={<BrandLogo className="h-6 w-6" decorative />}
         />
         <span className="text-sm font-semibold tracking-wide group-hover:text-foreground text-foreground/80 transition-colors">
           AI-DLC

@@ -287,9 +287,13 @@ describe('My work — branding and states', () => {
   describe('logo', () => {
     afterEach(() => vi.unstubAllEnvs());
 
-    it('shows the stock logo by default', () => {
+    it('shows the stock logo by default, with its variant for the dark theme', () => {
       renderDashboard();
-      expect(screen.getByRole('img', { name: 'AI-DLC' })).toHaveAttribute('src', '/logo.svg');
+      const logos = screen.getAllByRole('img', { name: 'AI-DLC' });
+      expect(logos.map((logo) => logo.getAttribute('src'))).toEqual([
+        '/logo.svg',
+        '/logo-dark.svg',
+      ]);
     });
 
     it("shows the deployment's logo and name when branded", () => {

@@ -358,17 +358,17 @@ A deployment can carry its own logo, wordmark, colours and fonts without changin
 1. Put the assets in a folder outside the repository, for example `brand/` holding `brand.css`, `logo.svg`, `wordmark.svg`, `wordmark-dark.svg` and any fonts. Set `AIDLC_BRANDING_DIR` to it, and `deploy-frontend.sh` copies it to `/branding/` in the site.
 2. Point the build at the files with these variables, exported when you run `deploy-frontend.sh`:
 
-| Variable                   | Effect                                                                                          | Default           |
-| -------------------------- | ----------------------------------------------------------------------------------------------- | ----------------- |
-| `VITE_BRAND_STYLESHEET`    | stylesheet loaded after the app's own CSS, before the first paint                               | none              |
-| `VITE_BRAND_WORDMARK`      | wordmark in the header and on the sign-in card, replacing the icon                              | none              |
-| `VITE_BRAND_WORDMARK_DARK` | wordmark for the dark theme                                                                     | the wordmark      |
-| `VITE_BRAND_LOGO`          | the app's mark: header icon when there is no wordmark, the Spaces page header, and the tab icon | `/logo.svg`       |
-| `VITE_BRAND_NAME`          | alt text for the logo and wordmark                                                              | `AI-DLC`          |
-| `VITE_BRAND_FAVICON`       | browser tab icon                                                                                | the logo          |
-| `VITE_BRAND_TITLE`         | browser tab title                                                                               | the default title |
-| `VITE_BRAND_MANIFEST`      | web app manifest: the name and icons of the [installed app](#install-as-an-app)                 | see below         |
-| `VITE_BRAND_APP_ICON`      | home-screen icon on iPhone and iPad: an opaque square PNG of 180 px or more                     | see below         |
+| Variable                   | Effect                                                                                                           | Default                                             |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `VITE_BRAND_STYLESHEET`    | stylesheet loaded after the app's own CSS, before the first paint                                                | none                                                |
+| `VITE_BRAND_WORDMARK`      | wordmark in the header and on the sign-in card, replacing the icon                                               | none                                                |
+| `VITE_BRAND_WORDMARK_DARK` | wordmark for the dark theme                                                                                      | the wordmark                                        |
+| `VITE_BRAND_LOGO`          | the app's mark, in both themes: header icon when there is no wordmark, the My work page header, and the tab icon | `/logo.svg`, and `/logo-dark.svg` in the dark theme |
+| `VITE_BRAND_NAME`          | alt text for the logo and wordmark                                                                               | `AI-DLC`                                            |
+| `VITE_BRAND_FAVICON`       | browser tab icon                                                                                                 | the logo                                            |
+| `VITE_BRAND_TITLE`         | browser tab title                                                                                                | the default title                                   |
+| `VITE_BRAND_MANIFEST`      | web app manifest: the name and icons of the [installed app](#install-as-an-app)                                  | see below                                           |
+| `VITE_BRAND_APP_ICON`      | home-screen icon on iPhone and iPad: a square PNG of 180 px or more                                              | see below                                           |
 
 ```bash
 export AIDLC_BRANDING_DIR="$PWD/../brand"
@@ -391,6 +391,8 @@ export VITE_BRAND_MANIFEST=/branding/manifest.webmanifest
 export VITE_BRAND_APP_ICON=/branding/app-icon.png
 ```
 
+The background of the home-screen icon decides how it looks on an iPhone or iPad. iOS puts an icon with a transparent background on a tile of its own: white by default, dark in the dark icon style of the Home Screen, glass in the clear and tinted styles (seen on iOS 27.2; older versions paint a transparent background black). The built-in icon is made that way. An icon with a background of its own keeps it in every style.
+
 #### Access the application
 
 ```bash
@@ -401,7 +403,7 @@ Open the domain in your browser to reach the sign-in page.
 
 #### Install as an app
 
-The application can be installed, with its own icon and window: in Chrome or Edge use the install button in the address bar, on an iPhone or iPad choose **Share → Add to Home Screen** in Safari.
+The application can be installed, with its own icon and window: in Chrome or Edge use the install button in the address bar, on an iPhone or iPad choose **Share → Add to Home Screen** in Safari. There the icon follows the icon style of the Home Screen: on a white tile by default, on a dark one in the dark style.
 
 ## Users and access
 
