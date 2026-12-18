@@ -430,6 +430,7 @@ describe('engine-data authorization', () => {
     ['credentialBinding', { credentialBinding: { provider: 'bedrock', source: 'platform' } }],
     ['projectId', { projectId: 'p-2' }],
     ['startedAt', { startedAt: '2026-01-01T00:00:00.000Z' }],
+    ['firstStartedBy', { firstStartedBy: 'user-sub-1' }],
     ['a GSI key', { GSI1PK: 'PROJECT#p-2' }],
   ])('refuses updateExecution with %s', async (_label, extra) => {
     const audit = [];
@@ -453,6 +454,22 @@ describe('engine-data authorization', () => {
     await store.appendEvent({ executionId: 'e-1', type: 'x', unknownField: 'v' });
     expect(audit.at(-1)).toMatchObject({ decision: 'allow', strippedKeys: ['0.unknownField'] });
     expect(ddb.commandCalls(PutCommand)[0].args[0].input.Item).not.toHaveProperty('unknownField');
+  });
+
+  it('drops a human actor id sent by the runtime', async () => {
+    const audit = [];
+    const store = await remoteStore({ audit });
+    await store.appendEvent({
+      executionId: 'e-1',
+      type: 'v2.execution.started',
+      actor: 'agent',
+      actorId: 'user-sub-1',
+      actorType: 'human',
+    });
+    expect(audit.at(-1).strippedKeys).toEqual(['0.actorId', '0.actorType']);
+    const item = ddb.commandCalls(PutCommand)[0].args[0].input.Item;
+    expect(item).not.toHaveProperty('actorId');
+    expect(item).not.toHaveProperty('actorType');
   });
 
   it('creates only its own execution and reports an existing one as the store does', async () => {
