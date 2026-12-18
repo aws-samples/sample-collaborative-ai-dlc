@@ -45,6 +45,7 @@ import {
   validateSensorContractFields,
 } from './v2-sensor-contract.js';
 import { SYSTEM_TENANT } from './tenant.js';
+import { DEPTHS } from './blocks.js';
 import { scopeAidlcSettings } from './intent-aidlc-settings.js';
 
 // Whether a pinned catalog AUTHORS the per-intent settings at all, from its
@@ -438,6 +439,22 @@ const topologicalRunOrder = (stages) => {
 const REVIEW_CLASS_RANK = Object.freeze({ none: 0, advisory: 1, adversarial: 2 });
 
 const hasAnyKey = (block, keys) => keys.some((key) => block?.[key] != null);
+
+// A scope's `depth` / `testStrategy` as one of the three AI-DLC levels, or null.
+// Upstream compares the levels case-insensitively. An unknown value resolves to
+// null instead of failing the plan: the level only shapes the prompt, and a plan
+// that resolved before these keys existed must still resolve.
+const scopeLevel = (value) =>
+  DEPTHS.find((level) => level.toLowerCase() === String(value ?? '').toLowerCase()) ?? null;
+
+// How much detail the artifacts carry and how many tests to write. Upstream
+// hands both to each stage on its run-stage directive, and the stage bodies tell
+// the agent to consult them. Test strategy defaults to depth, as the mapper
+// does, for a verbatim overlay row that authors depth alone.
+const scopeLevelsFor = (scopeBlock) => ({
+  depth: scopeLevel(scopeBlock?.depth),
+  testStrategy: scopeLevel(scopeBlock?.testStrategy ?? scopeBlock?.depth),
+});
 
 // A block the import analyzer never judged and the promotion guard never held.
 // Release catalog blocks carry no tenant — they are the verified closure's own
@@ -1143,21 +1160,15 @@ const buildExecutionPlan = ({
         instance.notImplemented = true;
         instance.runtimeError = 'not_implemented';
       }
-      return applyStagePolicy(
-        instance,
-        policyEnabled
-          ? resolveStagePolicy({
-              scopeBlock,
-              stage,
-              stageId,
-              errors,
-              capabilities,
-              intentSettings,
-            })
-          : null,
-        policyEffects,
-        library,
-      );
+      const policy = policyEnabled
+        ? resolveStagePolicy({ scopeBlock, stage, stageId, errors, capabilities, intentSettings })
+        : null;
+      // Beside the policy, not in it: the gateway grant pins a digest of
+      // `stage.policy`, and the orchestrator and an older runtime image must keep
+      // computing the same one. Only a stage with a policy carries the levels, so
+      // a plan without one stays unchanged.
+      if (policy) instance.scopeLevels = scopeLevelsFor(scopeBlock);
+      return applyStagePolicy(instance, policy, policyEffects, library);
     })
     .filter(Boolean);
 
