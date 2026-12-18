@@ -36,6 +36,10 @@ vi.mock('./pages/IntentView', () => {
   loaded.add('IntentView');
   return { default: () => <p>Intent view page</p> };
 });
+vi.mock('./pages/IntentReviewPage', () => {
+  loaded.add('IntentReviewPage');
+  return { default: () => <p>Intent review page</p> };
+});
 vi.mock('./pages/IntentGraphPage', () => {
   loaded.add('IntentGraphPage');
   return { default: () => null };
@@ -100,7 +104,7 @@ describe('App', () => {
     ['/my-work', 'MyWork'],
     ['/space/p1', 'Project'],
     ['/space/p1/intent/i1', 'IntentView'],
-    ['/space/p1/intent/i1/review/h1', 'IntentView'],
+    ['/space/p1/intent/i1/review/h1', 'IntentReviewPage'],
     ['/space/p1/intent/i1/graph', 'IntentGraphPage'],
     ['/space/p1/intent/i1/observability?tab=x', 'IntentObservabilityPage'],
     ['/space/p1/intent/i1/audit', 'IntentAuditPage'],
@@ -119,7 +123,7 @@ describe('App', () => {
     ['/space/p1', 'Project page'],
     ['/space/p1/intent/new', 'New intent page'],
     ['/space/p1/intent/i1', 'Intent view page'],
-    ['/space/p1/intent/i1/review/h1', 'Intent view page'],
+    ['/space/p1/intent/i1/review/h1', 'Intent review page'],
     ['/workflows', 'Workflow list page'],
     ['/admin', 'Platform admin page'],
     ['/blocks/stage/new', 'Block editor page'],
