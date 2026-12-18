@@ -140,6 +140,26 @@ export const createTeamsClient = ({
     }
   };
 
+  // The Bot Framework token Entra ID issues for the credentials, and how many
+  // seconds it lasts as Entra ID states it.
+  const issueToken = async ({ tenantId, clientId, clientSecret }) => {
+    const { status, data } = await requestToken(tenantId, {
+      grant_type: 'client_credentials',
+      client_id: clientId,
+      client_secret: clientSecret,
+      scope: BOT_FRAMEWORK_SCOPE,
+    });
+    if (status === 200) {
+      if (data?.token_type !== 'Bearer' || typeof data.access_token !== 'string') {
+        throw unavailable();
+      }
+      return { accessToken: data.access_token, expiresIn: data.expires_in };
+    }
+    if (status === 429 || status >= 500) throw unavailable();
+    const rejection = rejectionOf(errorCodesOf(data));
+    throw rejected(rejection?.message ?? 'Microsoft Entra ID rejected the credentials.');
+  };
+
   // The ID token proves who signed in only when Microsoft signed it for this
   // app, in this tenant, for this sign-in (the nonce).
   const verifyIdentity = async (idToken, { tenantId, clientId, nonce }) => {
@@ -172,22 +192,8 @@ export const createTeamsClient = ({
 
   return {
     // Resolves when Entra ID issues a Bot Framework token for the credentials.
-    async check({ tenantId, clientId, clientSecret }) {
-      const { status, data } = await requestToken(tenantId, {
-        grant_type: 'client_credentials',
-        client_id: clientId,
-        client_secret: clientSecret,
-        scope: BOT_FRAMEWORK_SCOPE,
-      });
-      if (status === 200) {
-        if (data?.token_type !== 'Bearer' || typeof data.access_token !== 'string') {
-          throw unavailable();
-        }
-        return;
-      }
-      if (status === 429 || status >= 500) throw unavailable();
-      const rejection = rejectionOf(errorCodesOf(data));
-      throw rejected(rejection?.message ?? 'Microsoft Entra ID rejected the credentials.');
+    async check(credentials) {
+      await issueToken(credentials);
     },
 
     // Redeems the authorization code of a person's sign-in and answers with
