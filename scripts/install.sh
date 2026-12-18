@@ -87,7 +87,9 @@ Options:
                                environment's .tfvars file
   --refresh-os-packages        With update, deploy again and rebuild the
                                container images with the distribution's
-                               current OS packages (implies --reapply)
+                               current OS packages (implies --reapply). An
+                               update at a terminal without --yes offers it
+                               when the last refresh is from an earlier week
   --yes                        Accept non-secret prompts
 
 Authentication:
@@ -914,9 +916,12 @@ tfvars_upsert() {
 # epoch instead of rebuilding the images again for a later week.
 OS_PACKAGES_REFRESH_PENDING="$DATA_ROOT/os-packages-refresh.pending"
 
+supports_os_packages_epoch() {
+    grep -q '^variable "os_packages_epoch"' "$1/terraform/variables.tf" 2>/dev/null
+}
+
 require_os_packages_epoch_support() {
-    local checkout="$1"
-    grep -q '^variable "os_packages_epoch"' "$checkout/terraform/variables.tf" 2>/dev/null || {
+    supports_os_packages_epoch "$1" || {
         echo "The selected release does not support --refresh-os-packages." >&2
         exit 2
     }
@@ -927,6 +932,17 @@ require_os_packages_epoch_support() {
 # own choice and is left alone.
 is_os_packages_epoch_old() {
     [[ "$1" =~ ^[0-9]{4}-W[0-9]{2}$ && "$1" < "$(date -u +%G-W%V)" ]]
+}
+
+# The epoch the next plan uses, read as deploy-terraform.sh reads it: the
+# environment's tfvars file, else TF_VAR_os_packages_epoch.
+configured_os_packages_epoch() {
+    local tfvars="$CONFIG_ROOT/terraform/environments/$ENVIRONMENT.tfvars"
+    if grep -qE '^[[:space:]]*os_packages_epoch[[:space:]]*=' "$tfvars" 2>/dev/null; then
+        awk -F= '$1 ~ /^[[:space:]]*os_packages_epoch[[:space:]]*$/ { gsub(/[[:space:]"]/, "", $2); print $2; exit }' "$tfvars"
+        return
+    fi
+    printf '%s' "${TF_VAR_os_packages_epoch:-}"
 }
 
 # The update that refreshes this installation's OS packages: the release being
@@ -940,6 +956,22 @@ os_packages_refresh_command() {
     [[ -n "${XDG_DATA_HOME:-}" ]] && prefix+="XDG_DATA_HOME=$(printf '%q' "$XDG_DATA_HOME") "
     printf -v line '%q ' "${command[@]}"
     printf '%s%s' "$prefix" "${line% }"
+}
+
+# Asks an operator at a terminal whether to refresh an old epoch now: the note
+# deploy-terraform.sh prints scrolls away with the plan. Yes is the same as
+# --refresh-os-packages; --yes and scripts keep the plain update.
+offer_os_packages_refresh() {
+    local checkout="$1" epoch answer
+    [[ "$REFRESH_OS_PACKAGES" == 1 || "$ASSUME_YES" == 1 ]] && return 0
+    [[ -t 0 && -t 1 ]] || return 0
+    supports_os_packages_epoch "$checkout" || return 0
+    epoch="$(configured_os_packages_epoch)"
+    is_os_packages_epoch_old "$epoch" || return 0
+    read -r -p "OS packages were last refreshed in $epoch. Refresh them now? This rebuilds the AgentCore and Yjs images and creates a new AgentCore runtime version. [y/N] " answer || answer=""
+    case "$answer" in
+        [Yy] | [Yy][Ee][Ss]) REFRESH_OS_PACKAGES=1; REAPPLY=1 ;;
+    esac
 }
 
 # Persists the epoch in the environment's tfvars, where both the installer and a
@@ -1732,6 +1764,7 @@ update_command() {
         echo "Refusing downgrade from $old_version to $VERSION; pass --allow-downgrade to override." >&2
         exit 1
     fi
+    offer_os_packages_refresh "$checkout"
     # Authentication and domain options change the deployment even when the
     # source does not, so they must not be skipped as a no-op update.
     local config_changes="$AUTH_MODE_EXPLICIT$SSO_CONFIG_EXPLICIT$APP_DOMAIN_EXPLICIT$APP_DOMAIN_ALIASES_EXPLICIT$ACM_CERTIFICATE_ARN_EXPLICIT$ROUTE53_ZONE_ID_EXPLICIT"
