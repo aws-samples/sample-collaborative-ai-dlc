@@ -1398,6 +1398,138 @@ describe('IntentOutcomeCallout — a native intent is started over', () => {
   });
 });
 
+// A restart from a stage is an action of the stage engine. A native intent has
+// none, and the API refuses the rewind: the line never offers it, whatever the
+// page hands in. Each case gives the native intent what makes the line offer
+// it to a platform intent: a stage row that failed, and the action for it.
+describe('IntentOutcomeCallout — a native intent is not restarted from a stage', () => {
+  const asNative = (detail: IntentDetail): IntentDetail => ({
+    ...detail,
+    intent: { ...detail.intent, engine: 'native', workflowId: null, workflowVersion: null },
+  });
+  const failedAtStage = (over: Partial<Intent> = {}) =>
+    makeDetail({
+      intent: makeIntent({
+        status: 'FAILED',
+        currentStage: 'code-generation',
+        failureReason: 'native_turn_timeout',
+        failure: { code: 'native_turn_timeout', message: 'native_turn_timeout' },
+        updatedAt: daysAgo(2),
+        ...over,
+      }),
+      stages: [
+        makeStage({ stageId: 'requirements-analysis', state: 'SUCCEEDED' }),
+        makeStage({ stageId: 'code-generation', state: 'FAILED', runtimeError: 'exit 1' }),
+      ],
+    });
+  // What both pages hand to the line once a planned stage row has failed.
+  const handedIn = () => {
+    const restart = vi.fn();
+    const startAgain = vi.fn();
+    const startOver = vi.fn();
+    return {
+      restart,
+      startAgain,
+      startOver,
+      actions: {
+        restartFromStage: { stageId: 'code-generation', onClick: restart },
+        startAgain: { onClick: startAgain },
+        startOver: { onClick: startOver },
+      },
+    };
+  };
+  const restartFromStage = () => screen.queryByRole('button', { name: /^Restart from/ });
+
+  it('a failed run: "Resume" where a platform intent is restarted from the stage that failed', async () => {
+    const { actions, restart, startAgain, startOver } = handedIn();
+    renderCallout({ detail: asNative(failedAtStage()), actions });
+
+    expect(restartFromStage()).toBeNull();
+    expect(actionCount()).toBe(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Resume this run?' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Resume' }));
+
+    expect(startAgain).toHaveBeenCalledTimes(1);
+    expect(restart).not.toHaveBeenCalled();
+    expect(startOver).not.toHaveBeenCalled();
+  });
+
+  it('the same failed run of a platform intent: "Restart from" the stage, as before', async () => {
+    const { actions, restart, startAgain } = handedIn();
+    renderCallout({ detail: failedAtStage(), actions });
+
+    expect(actionCount()).toBe(1);
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Restart from Code Generation' }));
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Restart from Code Generation?',
+    });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Restart from this stage' }));
+
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(startAgain).not.toHaveBeenCalled();
+  });
+
+  it('a workspace that lost a checkout: "Start over", and no restart from the stage beside it', () => {
+    const lostCheckout = {
+      failureReason: 'native_checkout_missing',
+      failure: { code: 'native_checkout_missing', message: 'native_checkout_missing' },
+    };
+    renderCallout({ detail: asNative(failedAtStage(lostCheckout)), actions: handedIn().actions });
+
+    expect(restartFromStage()).toBeNull();
+    expect(screen.getByRole('button', { name: 'Start over' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    expect(actionCount()).toBe(1);
+  });
+
+  it('offers nothing when the restart from a stage is all the page hands in', () => {
+    const { actions } = handedIn();
+    renderCallout({
+      detail: asNative(failedAtStage()),
+      actions: { restartFromStage: actions.restartFromStage },
+    });
+
+    expect(status()).toHaveAttribute('data-outcome', 'failed');
+    expect(actionCount()).toBe(0);
+  });
+
+  // The line offers its restart for a run that stalled as well.
+  const NEVER_PICKED_UP = makeDetail({
+    intent: makeIntent({
+      status: 'CREATED',
+      currentStage: null,
+      createdAt: minutesAgo(46),
+      updatedAt: minutesAgo(45),
+    }),
+  });
+
+  it.each([
+    ['a run that stalled while it ran', I5_STALLED, 'intent-capture', 'Intent Capture'],
+    [
+      'an intent that was never picked up',
+      NEVER_PICKED_UP,
+      'workspace-detection',
+      'Workspace Detection',
+    ],
+  ])(
+    '%s: no restart from a stage for a native intent, and the one of a platform intent as before',
+    (_name, detail, stageId, stageName) => {
+      const actions = { restartFromStage: { stageId, onClick: vi.fn() } };
+      const native = renderCallout({ detail: asNative(detail), actions });
+      expect(status()).toHaveAttribute('data-outcome', 'stalled');
+      expect(restartFromStage()).toBeNull();
+      expect(actionCount()).toBe(0);
+      native.unmount();
+
+      renderCallout({ detail, actions });
+      expect(status()).toHaveAttribute('data-outcome', 'stalled');
+      expect(screen.getByRole('button', { name: `Restart from ${stageName}` })).toBeInTheDocument();
+    },
+  );
+});
+
 describe('IntentOutcomeCallout — a reader who cannot answer', () => {
   it('says what is open and offers View instead of Answer', () => {
     renderCallout({

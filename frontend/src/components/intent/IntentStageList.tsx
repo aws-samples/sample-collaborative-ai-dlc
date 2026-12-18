@@ -25,6 +25,7 @@ import {
 import { Progress } from '@/components/ui/progress';
 import { displayStageName, humanizeSlug } from '@/lib/displayNames';
 import { describeFailure } from '@/lib/failureReasons';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import { SETTLED_STATES, withInferredFailure } from '@/components/intent/inferredFailure';
 import { TONE_CLASSES, ageLabel, deriveIntentStatus, getStatus } from '@/lib/statusModel';
 import { formatAbsolute } from '@/lib/timeAgo';
@@ -464,11 +465,13 @@ function StageRow({
   const stageName = displayStageName(row.stageId);
   const failure = row.runtimeError ? describeFailure(undefined, row.runtimeError) : null;
   // Any writer may retry a FAILED run; other retries require stage permission.
+  // A native intent has no stage engine to retry a stage with.
   const canRetry =
     (mayControlStage(row.stageId) ||
       (!readOnly &&
         detail?.intent.status === 'FAILED' &&
         detail.intent.failure?.code !== 'section_aborted')) &&
+    !isNativeIntent(detail?.intent) &&
     row.planned &&
     row.state === 'FAILED' &&
     RETRYABLE_STATUSES.has(detail?.intent.status ?? '');
