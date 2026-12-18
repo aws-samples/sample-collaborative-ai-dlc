@@ -987,6 +987,75 @@ describe('a bus that does not take the notifications', () => {
     for (const userId of [owner, member, viewer]) expect(await recordsOf(userId)).toEqual([]);
   });
 
+  // A pass that runs out of time leaves the due markers to the next one, so
+  // they wait longer than their delay: the completion line says so, for the
+  // alarm of a pass that keeps falling behind.
+  it('says when the recovery pass stops with due markers left, and leaves them to the next pass', async () => {
+    const space = await seedSpace();
+    const { member } = space.users;
+    const discussionId = await openThread(space);
+    for (const id of ['dm-behind-1', 'dm-behind-2']) {
+      await leavePostUnpublished(space, discussionId, { id, content: 'Later', mentions: [member] });
+    }
+
+    // 10 seconds left in the function is no time at all for the pass. With
+    // no marker due, nothing is left behind.
+    const outOfTime = { getRemainingTimeInMillis: () => 10_000 };
+    expect(await handler({ source: 'discussion-notification-recovery' }, outOfTime)).toEqual({
+      ok: true,
+    });
+    expect(lastRecoverySummary()).toMatchObject({ due: 0, behind: false });
+    expect(await markers()).toHaveLength(2);
+
+    await makeMarkersDue();
+    expect(await handler({ source: 'discussion-notification-recovery' }, outOfTime)).toEqual({
+      ok: true,
+    });
+    expect(lastRecoverySummary()).toEqual({
+      event: 'DiscussionNotificationRecoveryCompleted',
+      due: 0,
+      cleared: 0,
+      rearmed: 0,
+      behind: true,
+    });
+    expect(await markers()).toHaveLength(2);
+    expect(await mentionsOf(member)).toEqual([]);
+
+    expect(await recover()).toEqual({ ok: true });
+    expect(lastRecoverySummary()).toMatchObject({ due: 2, cleared: 2, rearmed: 0, behind: false });
+    expect(await markers()).toEqual([]);
+    expect(await mentionsOf(member)).toHaveLength(2);
+  });
+
+  // The case of a bus that does not answer: each publish waits for its
+  // deadline, and the pass stops after the markers it had time for.
+  it('says the pass is behind when a bus that does not answer stops it after one marker', async () => {
+    const space = await seedSpace();
+    const { member } = space.users;
+    const discussionId = await openThread(space);
+    for (const id of ['dm-slow-1', 'dm-slow-2']) {
+      await leavePostUnpublished(space, discussionId, { id, content: 'Later', mentions: [member] });
+    }
+    await makeMarkersDue();
+    busSilent = true;
+
+    // 1 second of budget: the first publish waits 3 seconds for its deadline.
+    const oneSecond = { getRemainingTimeInMillis: () => 11_000 };
+    expect(await handler({ source: 'discussion-notification-recovery' }, oneSecond)).toEqual({
+      ok: true,
+    });
+    // The publish of a new notification that the bus did not answer is given
+    // up, so its marker is cleared; the other marker is left to the next pass.
+    expect(lastRecoverySummary()).toEqual({
+      event: 'DiscussionNotificationRecoveryCompleted',
+      due: 1,
+      cleared: 1,
+      rearmed: 0,
+      behind: true,
+    });
+    expect(await markers()).toHaveLength(1);
+  });
+
   it('fills every record of a message whose request ended before it published, by the recovery pass, and gives the same records when the pass runs twice', async () => {
     const space = await seedSpace();
     const { author, owner, member, viewer } = space.users;
