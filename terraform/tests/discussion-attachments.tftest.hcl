@@ -270,9 +270,9 @@ run "removed_member_notification_records" {
 run "notification_writer_takes_requests_from_the_bus" {
   command = plan
   module { source = "./modules/api/lambda" }
-  # The role of the Notification Settings service names the two Slack secrets,
-  # which exist only after an apply: the run reads that role, so it gives them
-  # an ARN for the plan.
+  # The role of the Notification Settings service names the Slack and Teams
+  # secrets, which exist only after an apply: the run reads that role, so it
+  # gives them an ARN for the plan.
   override_resource {
     target          = aws_secretsmanager_secret.slack_app
     override_during = plan
@@ -285,6 +285,13 @@ run "notification_writer_takes_requests_from_the_bus" {
     override_during = plan
     values = {
       arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test"
+    }
+  }
+  override_resource {
+    target          = aws_secretsmanager_secret.teams_app
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:teams-app-test"
     }
   }
   override_module {
@@ -1024,6 +1031,13 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
       arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test"
     }
   }
+  override_resource {
+    target          = aws_secretsmanager_secret.teams_app
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:teams-app-test"
+    }
+  }
   override_module {
     target = module.notification_settings_lambda
     outputs = {
@@ -1071,10 +1085,11 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
           local.notification_vapid_private_key_arn,
           aws_secretsmanager_secret.slack_app.arn,
           aws_secretsmanager_secret.slack_tokens.arn,
+          aws_secretsmanager_secret.teams_app.arn,
         ], resource)
       ])
     ])
-    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings and membership tables, the private key of browser push and the two Slack secrets."
+    error_message = "The role of the Notification Settings service must hold no permission outside the notification settings and membership tables, the private key of browser push, the two Slack secrets and the Teams secret."
   }
   assert {
     condition = alltrue([
@@ -1083,6 +1098,18 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
       if contains(flatten([statement.Resource]), aws_secretsmanager_secret.slack_app.arn)
     ])
     error_message = "Slack secrets allow reading and writing versions, not listing or deleting secrets."
+  }
+  assert {
+    condition = alltrue([
+      for statement in jsondecode(aws_iam_role_policy.notification_settings.policy).Statement :
+      toset(statement.Action) == toset(["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"])
+      if contains(flatten([statement.Resource]), aws_secretsmanager_secret.teams_app.arn)
+    ])
+    error_message = "The Teams secret allows reading and writing versions, not listing or deleting secrets."
+  }
+  assert {
+    condition     = local.notification_settings_environment.TEAMS_APP_SECRET_ARN == aws_secretsmanager_secret.teams_app.arn
+    error_message = "Teams must use its dedicated secret."
   }
   assert {
     condition = (

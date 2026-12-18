@@ -77,6 +77,7 @@ export const qk = {
   personalSlackAccount: () => ['me', 'notification-settings', 'slack'] as const,
   platformNotificationSettings: () => ['admin', 'notification-settings'] as const,
   slackNotificationSettings: () => ['admin', 'notification-settings', 'slack'] as const,
+  teamsNotificationSettings: () => ['admin', 'notification-settings', 'teams'] as const,
   notificationDevices: () => ['me', 'notification-devices'] as const,
   // --- end settings ---
   // --- notifications (bell, panel and page; factories in lib/notificationQueries.ts) ---

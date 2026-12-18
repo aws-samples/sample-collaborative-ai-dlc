@@ -1,0 +1,391 @@
+// Platform Admin → Notifications → Microsoft Teams: the credentials of the
+// single-tenant bot the platform sends with. The server stores them only once
+// Microsoft Entra ID accepted them, and never returns the client secret.
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import {
+  CheckCircle2,
+  ExternalLink,
+  PlugZap,
+  RefreshCw,
+  ShieldCheck,
+  Unplug,
+  X,
+} from 'lucide-react';
+import { MsIcon } from '@/components/icons/ms';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Alert } from '@/components/ui/alert';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
+import { SettingsCard } from '@/components/settings/SettingsCard';
+import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
+import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
+import { SetupGuideToggle } from './SetupGuideToggle';
+import { teamsNotificationSettingsQuery } from '@/lib/settingsQueries';
+import { querySessionOpen } from '@/lib/queryClient';
+import type { ConfigStatusKey } from '@/lib/statusModel';
+import {
+  teamsNotificationSettingsService as service,
+  type NotificationChannelState,
+  type TeamsBotCredentials,
+  type TeamsNotificationSettings,
+} from '@/services/notificationSettings';
+
+const EMPTY_CREDENTIALS: TeamsBotCredentials = { tenantId: '', clientId: '', clientSecret: '' };
+
+const CREDENTIAL_FIELDS: { key: keyof TeamsBotCredentials; label: string; secret?: boolean }[] = [
+  { key: 'tenantId', label: 'Directory (tenant) ID' },
+  { key: 'clientId', label: 'App (client) ID' },
+  { key: 'clientSecret', label: 'Client secret', secret: true },
+];
+
+const STATUS: Record<NotificationChannelState, ConfigStatusKey> = {
+  configured: 'configured',
+  error: 'error',
+  not_configured: 'none',
+};
+
+const trimmed = (credentials: TeamsBotCredentials): TeamsBotCredentials => ({
+  tenantId: credentials.tenantId.trim(),
+  clientId: credentials.clientId.trim(),
+  clientSecret: credentials.clientSecret.trim(),
+});
+
+export function TeamsNotificationsCard() {
+  const query = useQuery({ ...teamsNotificationSettingsQuery(), enabled: querySessionOpen });
+  const data = query.data;
+  return (
+    <SettingsCard
+      icon={
+        // The card title already names the provider: the icon is decoration.
+        <span aria-hidden="true">
+          <MsIcon />
+        </span>
+      }
+      title="Microsoft Teams"
+      badge={data && <ConfigStatusBadge status={STATUS[data.state]} />}
+      description="Microsoft Teams bot used for notifications."
+    >
+      {query.isPending ? (
+        <Skeleton className="h-28 w-full" label="Loading Microsoft Teams settings" />
+      ) : !data ? (
+        <div className="space-y-3">
+          <p role="alert" className="text-xs text-destructive">
+            Couldn&apos;t load Microsoft Teams settings.
+          </p>
+          <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {query.isError && (
+            <p role="alert" className="text-xs text-destructive">
+              Couldn&apos;t refresh Microsoft Teams settings.{' '}
+              <button className="underline" onClick={() => void query.refetch()}>
+                Try again
+              </button>
+            </p>
+          )}
+          <TeamsSettings data={data} isStale={query.isFetching || query.isError} />
+        </div>
+      )}
+    </SettingsCard>
+  );
+}
+
+function TeamsSettings({ data, isStale }: { data: TeamsNotificationSettings; isStale: boolean }) {
+  const [editing, setEditing] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [saveResult, setSaveResult] = useState<SaveResult>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (action: string, work: () => Promise<string | null>) => {
+    setBusy(action);
+    setError(null);
+    setMessage(null);
+    setSaveResult(null);
+    try {
+      setMessage(await work());
+      if (action === 'save') setSaveResult('saved');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update Microsoft Teams settings.');
+      if (action === 'save') setSaveResult('error');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const save = (credentials: TeamsBotCredentials) =>
+    run('save', async () => {
+      await service.saveApp(data.revision, trimmed(credentials));
+      setEditing(false);
+      return 'Microsoft Teams is connected.';
+    });
+  const check = () =>
+    run('check', async () => {
+      const checked = await service.check(data.revision);
+      return checked.issue ? null : 'Microsoft Teams connection is working.';
+    });
+  const disconnect = () =>
+    run('disconnect', async () => {
+      await service.disconnect(data.revision);
+      return 'Microsoft Teams disconnected';
+    });
+
+  const isFormShown = editing || !data.appConfigured;
+  return (
+    <div className="space-y-4">
+      {isFormShown ? (
+        <CredentialsForm
+          saving={busy === 'save'}
+          saveResult={saveResult}
+          error={error}
+          disabled={!!busy || isStale}
+          canCancel={data.appConfigured}
+          onSave={save}
+          onCancel={() => {
+            setEditing(false);
+            setError(null);
+          }}
+        />
+      ) : (
+        <StoredCredentials
+          data={data}
+          disabled={!!busy}
+          onRotate={() => {
+            setEditing(true);
+            setMessage(null);
+          }}
+        />
+      )}
+      {data.issue && (
+        <p role="alert" className="text-xs text-destructive">
+          {data.issue.message}
+        </p>
+      )}
+      {error && !isFormShown && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {message && <SuccessMessage message={message} onDismiss={() => setMessage(null)} />}
+      {data.appConfigured && !editing && (
+        <ConnectionActions
+          isConnected={data.state !== 'not_configured'}
+          checking={busy === 'check'}
+          disabled={!!busy || isStale}
+          onCheck={() => void check()}
+          onDisconnect={() => void disconnect()}
+        />
+      )}
+      <SetupGuideToggle open={guideOpen} onOpenChange={setGuideOpen}>
+        <SetupGuide />
+      </SetupGuideToggle>
+    </div>
+  );
+}
+
+function CredentialsForm({
+  saving,
+  saveResult,
+  error,
+  disabled,
+  canCancel,
+  onSave,
+  onCancel,
+}: {
+  saving: boolean;
+  saveResult: SaveResult;
+  error: string | null;
+  disabled: boolean;
+  canCancel: boolean;
+  onSave: (credentials: TeamsBotCredentials) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [credentials, setCredentials] = useState(EMPTY_CREDENTIALS);
+  const isComplete = Object.values(credentials).every((value) => value.trim());
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-3">
+        {CREDENTIAL_FIELDS.map(({ key, label, secret }) => (
+          <div key={key} className="space-y-1.5">
+            <Label htmlFor={`teams-${key}`} className="text-xs">
+              {label}
+            </Label>
+            <Input
+              id={`teams-${key}`}
+              type={secret ? 'password' : 'text'}
+              autoComplete={secret ? 'new-password' : 'off'}
+              className="font-mono text-sm h-9"
+              value={credentials[key]}
+              onChange={(event) => setCredentials({ ...credentials, [key]: event.target.value })}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <SaveStatusButton
+          label="Save and connect"
+          saving={saving}
+          result={saveResult}
+          disabled={disabled || !isComplete}
+          errorMessage={error ?? undefined}
+          onClick={() => void onSave(credentials)}
+        />
+        {canCancel && (
+          <Button variant="ghost" size="sm" disabled={saving} onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function StoredCredentials({
+  data,
+  disabled,
+  onRotate,
+}: {
+  data: TeamsNotificationSettings;
+  disabled: boolean;
+  onRotate: () => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <dl className="grid gap-1 text-sm sm:grid-cols-[max-content_1fr] sm:gap-x-3">
+        <dt className="text-muted-foreground">Tenant ID</dt>
+        <dd className="font-mono text-xs break-all">{data.tenantId}</dd>
+        <dt className="text-muted-foreground">App ID</dt>
+        <dd className="font-mono text-xs break-all">{data.clientId}</dd>
+      </dl>
+      <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed px-3.5 py-2.5">
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <ShieldCheck className="h-3.5 w-3.5 text-agent-success" />
+          Client secret stored securely
+        </p>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          onClick={onRotate}
+          className="h-7 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+        >
+          <RefreshCw className="h-3 w-3" /> Replace credentials
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function SuccessMessage({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+  return (
+    <Alert
+      tone="success"
+      action={
+        <Button
+          variant="ghost"
+          size="icon"
+          className="-my-1 h-7 w-7"
+          aria-label="Dismiss message"
+          onClick={onDismiss}
+        >
+          <X aria-hidden="true" />
+        </Button>
+      }
+    >
+      {message}
+    </Alert>
+  );
+}
+
+function ConnectionActions({
+  isConnected,
+  checking,
+  disabled,
+  onCheck,
+  onDisconnect,
+}: {
+  isConnected: boolean;
+  checking: boolean;
+  disabled: boolean;
+  onCheck: () => void;
+  onDisconnect: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button variant="outline" size="sm" disabled={disabled} onClick={onCheck} loading={checking}>
+        {isConnected ? <CheckCircle2 aria-hidden="true" /> : <PlugZap aria-hidden="true" />}
+        {isConnected ? 'Check connection' : 'Connect'}
+      </Button>
+      {isConnected && (
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button variant="outline" size="sm" disabled={disabled}>
+              <Unplug aria-hidden="true" />
+              Disconnect
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Disconnect Microsoft Teams?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Microsoft Teams stops being available for notifications. The bot credentials are
+                kept, so you can connect again.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction onClick={onDisconnect}>Disconnect</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </div>
+  );
+}
+
+function SetupGuide() {
+  return (
+    <>
+      <a
+        href="https://learn.microsoft.com/azure/bot-service/bot-service-quickstart-registration"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
+      >
+        Register a bot with Azure <ExternalLink className="h-3 w-3" />
+      </a>
+      <ol className="list-decimal list-inside space-y-1 leading-relaxed">
+        <li>
+          Create an Azure Bot resource with the app type <strong>Single Tenant</strong> in the
+          Microsoft Entra tenant of your organization.
+        </li>
+        <li>Under Channels, add Microsoft Teams.</li>
+        <li>
+          In the app registration of the bot, create a client secret under Certificates &amp;
+          secrets.
+        </li>
+        <li>
+          Copy the directory (tenant) ID, the app (client) ID and the secret value, then save them
+          above.
+        </li>
+      </ol>
+    </>
+  );
+}

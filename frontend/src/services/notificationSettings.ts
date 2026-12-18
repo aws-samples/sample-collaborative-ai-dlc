@@ -8,6 +8,9 @@
 //        of browser push; platform administrators
 //   PUT /admin/notification-settings/web-push — sets the contact of browser
 //        push; platform administrators
+//   /admin/notification-settings/teams — the Microsoft Teams bot: GET reads
+//        it, PUT /app saves its credentials, POST /check checks them, DELETE
+//        disconnects it; platform administrators
 //   GET /projects/:id/notification-settings — space members
 //   PUT /projects/:id/notification-settings — space owners
 // The person is the authenticated identity: no request names one. The reads
@@ -121,6 +124,38 @@ export const slackNotificationSettingsService = {
   check: (revision: number) =>
     refreshSlack(api.post<SlackNotificationSettings>(`${slackPath}/check`, { revision })),
   disconnect: (revision: number) => refreshSlack(api.delete(slackPath, { revision })),
+};
+
+export interface TeamsNotificationSettings {
+  revision: number;
+  state: NotificationChannelState;
+  appConfigured: boolean;
+  tenantId: string | null;
+  clientId: string | null;
+  checkedAt: number | null;
+  issue: { code: string; message: string } | null;
+}
+
+export interface TeamsBotCredentials {
+  tenantId: string;
+  clientId: string;
+  clientSecret: string;
+}
+
+const teamsPath = '/admin/notification-settings/teams';
+const refreshTeams = <T>(write: Promise<T>) =>
+  write.finally(() =>
+    refreshAfterWrite(qk.platformNotificationSettings(), qk.teamsNotificationSettings()),
+  );
+
+export const teamsNotificationSettingsService = {
+  saveApp: (revision: number, credentials: TeamsBotCredentials) =>
+    refreshTeams(
+      api.put<TeamsNotificationSettings>(`${teamsPath}/app`, { revision, ...credentials }),
+    ),
+  check: (revision: number) =>
+    refreshTeams(api.post<TeamsNotificationSettings>(`${teamsPath}/check`, { revision })),
+  disconnect: (revision: number) => refreshTeams(api.delete(teamsPath, { revision })),
 };
 
 export interface SlackAccountSettings {

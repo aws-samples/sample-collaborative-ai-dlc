@@ -279,9 +279,10 @@ describe('space notification settings', () => {
 
   it('shows configured providers dynamically and saves each destination without changing the others', async () => {
     // A second provider stands in for a future integration. Its ID format is
-    // a test rule, not a Teams provider implementation.
+    // a test rule, not a Teams provider implementation. It replaces the
+    // registered Teams channel, which has no space destination yet.
     const channels = createNotificationChannelRegistry([
-      ...notificationChannels.list,
+      ...notificationChannels.list.filter(({ id }) => id !== 'teams'),
       { id: 'email', label: 'Email', description: 'Personal delivery only.' },
       {
         id: 'teams',

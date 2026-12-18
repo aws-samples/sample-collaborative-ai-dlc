@@ -10,7 +10,8 @@
           "M": {
             "in-app": { "M": { "status": { "S": [{ "exists": false }] } } },
             "web-push": { "M": { "status": { "S": [{ "exists": false }] } } },
-            "slack": { "M": { "status": { "S": [{ "exists": false }] } } }
+            "slack": { "M": { "status": { "S": [{ "exists": false }] } } },
+            "teams": { "M": { "status": { "S": [{ "exists": false }] } } }
           }
         }
       }

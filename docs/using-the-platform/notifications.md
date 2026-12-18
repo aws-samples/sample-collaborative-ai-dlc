@@ -174,6 +174,10 @@ uncertain Slack response is not retried because the message may already have
 been posted. Personal notifications remain in the inbox. Messages already
 sent to Slack are not changed when their source is later redacted.
 
+A Platform Admin can also [connect a Microsoft Teams bot](../getting-started/setup.md#configure-microsoft-teams-notifications).
+Microsoft Teams does not appear in your notification settings yet: linking a
+Teams account and sending messages to Teams are not implemented.
+
 A change applies from the next notification on. Switching a kind off leaves the entries you already have in the list until they expire, and switching it on again does not bring back what happened in between. Each message gives you one kind of notification: when a message mentions you while mentions are switched off, you get no entry for it, also not as a reply.
 
 Your settings are yours alone and apply to every space. **Save notifications** stores them; a save that fails says so and keeps what you chose on screen.
