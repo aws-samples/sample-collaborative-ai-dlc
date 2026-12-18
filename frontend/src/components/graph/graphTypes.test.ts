@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { GraphEdge, GraphNode } from '@/services/sprintGraph';
 import {
+  cardRevealOffset,
   clearEdgeCrossings,
   clusterSharedKnowledge,
   compactColumns,
@@ -470,5 +471,28 @@ describe('overview and reading-start cameras', () => {
     // Centered in the free width.
     expect((0 - view.x) / unit).toBeCloseTo(500);
     expect(view.height / view.width).toBeCloseTo(800 / 1200);
+  });
+
+  it('moves the camera only as far as a hidden card needs, at the zoom it has', () => {
+    // 1200 x 800 px shown at two map units per pixel; a panel covers 320 px on the right.
+    const view = { x: -1200, y: -800, width: 2400, height: 1600 };
+    const insets = { top: 0, right: 320, bottom: 0, left: 0 };
+    const freeRight = view.x + (1200 - 320) * 2;
+    expect(cardRevealOffset(view, { x: 0, y: 0 }, 1200, insets)).toEqual({ x: 0, y: 0 });
+    // Under the panel: sideways until the card's right edge is at the panel's.
+    expect(cardRevealOffset(view, { x: freeRight, y: 0 }, 1200, insets)).toEqual({
+      x: NODE_W / 2,
+      y: 0,
+    });
+    expect(cardRevealOffset(view, { x: freeRight, y: 0 }, 1200)).toEqual({ x: 0, y: 0 });
+    // Beyond the top left corner: both ways, to the edges of the view.
+    expect(cardRevealOffset(view, { x: -1300, y: -900 }, 1200, insets)).toEqual({
+      x: -100 - NODE_W / 2,
+      y: -100 - NODE_H / 2,
+    });
+    // A card larger than what is left free is centered in it.
+    const zoomedIn = { x: 0, y: 0, width: 300, height: 200 };
+    const sheet = { top: 0, right: 0, bottom: 700, left: 0 };
+    expect(cardRevealOffset(zoomedIn, { x: 150, y: 100 }, 1200, sheet).y).toBeCloseTo(100 - 12.5);
   });
 });

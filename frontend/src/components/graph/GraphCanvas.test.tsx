@@ -826,43 +826,125 @@ describe('GraphCanvas network legibility (G1, G2, G3)', () => {
     expect(screen.getByRole('button', { name: /^Team knowledge: 183/ })).toBeInTheDocument();
   });
 
-  it('refits the uncovered area when the inspector opens and keeps node positions on close', async () => {
-    const { container } = await renderNetwork();
-    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
-    const positionsBefore = [...svg.querySelectorAll('g[role="button"]')].map((g) =>
-      g.getAttribute('transform'),
-    );
-    const viewBefore = svg.getAttribute('viewBox');
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Artifact: Architecture' }));
-    });
-    await act(async () => {
+  const PANEL_WIDTH = 320;
+  const viewOf = (svg: SVGSVGElement) => svg.getAttribute('viewBox')!.split(' ').map(Number);
+  const positionsOf = (svg: SVGSVGElement) =>
+    [...svg.querySelectorAll('g[role="button"]')].map((g) => g.getAttribute('transform'));
+  const settle = () =>
+    act(async () => {
       vi.advanceTimersByTime(100);
     });
-    expect(screen.getByRole('region', { name: 'Artifact details' })).toBeInTheDocument();
-    const boxes = nodeBoxesWithin(svg, 1180, 780);
-    for (const box of boxes) {
-      expect(box.right, box.name!).toBeLessThanOrEqual(1180 - 320);
-      expect(box.left, box.name!).toBeGreaterThanOrEqual(0);
-      expect(box.cardWidth).toBeGreaterThanOrEqual(MIN_READABLE_CARD_W);
-    }
-    expect(svg.getAttribute('viewBox')).not.toBe(viewBefore);
+
+  it('leaves the camera where the reader put it when a record opens and closes', async () => {
+    const { container } = await renderNetwork();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const fitted = viewOf(svg);
+    await act(async () => {
+      for (let step = 0; step < 3; step++) fireEvent.keyDown(window, { key: '+' });
+    });
+    const chosen = viewOf(svg);
+    expect(chosen[2]).toBeLessThan(fitted[2] / 2);
+    const positionsBefore = positionsOf(svg);
+
+    // The intent is in the middle of what the reader sees, clear of the panel.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Intent: Cart page/ }));
+    });
+    await settle();
+    expect(screen.getByRole('region', { name: 'Intent details' })).toBeInTheDocument();
+    expect(viewOf(svg)).toEqual(chosen);
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Close node details' }));
     });
+    await settle();
+    expect(viewOf(svg)).toEqual(chosen);
+    expect(positionsOf(svg)).toEqual(positionsBefore);
+  });
+
+  it('moves the map only as far as brings the opened card out from under the panel', async () => {
+    const { container } = await renderNetwork();
+    const svg = container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const before = viewOf(svg);
+    // The card furthest to the right: the panel is about to cover it.
+    const covered = nodeBoxesWithin(svg, 1180, 780).toSorted((a, b) => b.right - a.right)[0];
+    expect(covered.right).toBeGreaterThan(1180 - PANEL_WIDTH);
+
     await act(async () => {
-      vi.advanceTimersByTime(100);
+      fireEvent.click(screen.getByRole('button', { name: covered.name! }));
     });
-    const positionsAfter = [...svg.querySelectorAll('g[role="button"]')].map((g) =>
-      g.getAttribute('transform'),
-    );
-    expect(positionsAfter).toEqual(positionsBefore);
-    for (const box of nodeBoxesWithin(svg, 1180, 780)) {
-      expect(box.right, box.name!).toBeLessThanOrEqual(1180 - 50);
-      expect(box.left, box.name!).toBeGreaterThanOrEqual(0);
-    }
+    await settle();
+    expect(screen.getByRole('region', { name: /details$/ })).toBeInTheDocument();
+    const opened = viewOf(svg);
+    // Sideways only, at the same zoom, and no further than the edge of the panel.
+    expect(opened[2]).toBe(before[2]);
+    expect(opened[3]).toBe(before[3]);
+    expect(opened[1]).toBe(before[1]);
+    const revealed = nodeBoxesWithin(svg, 1180, 780).find((box) => box.name === covered.name)!;
+    expect(revealed.right).toBeLessThanOrEqual(1180 - PANEL_WIDTH);
+    expect(revealed.right).toBeGreaterThan(1180 - PANEL_WIDTH - 20);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    await settle();
+    expect(viewOf(svg)).toEqual(opened);
+  });
+
+  it('keeps a record far from the intent on screen, and focused, after it was opened and closed', async () => {
+    const nodes: GraphNode[] = [
+      { id: 'intent-root', type: 'Intent', label: 'Intent' },
+      ...Array.from({ length: 187 }, (_, index) => ({
+        id: `record-${index}`,
+        type: 'Artifact',
+        label: `Record ${index}`,
+      })),
+    ];
+    const edges: GraphEdge[] = nodes
+      .slice(1)
+      .map((node) => ({ source: 'intent-root', target: node.id, label: 'CONTAINS' }));
+    sizeCanvas(1180, 780);
+    let result: ReturnType<typeof render>;
+    await act(async () => {
+      result = render(
+        <TooltipProvider>
+          <GraphCanvas nodes={nodes} edges={edges} />
+        </TooltipProvider>,
+      );
+    });
+    await settle();
+    const svg = result!.container.querySelector('svg[role="group"]') as SVGSVGElement;
+    const opening = viewOf(svg);
+
+    // A record on the outer ring: focusing it brings the camera there.
+    const far = screen.getByRole('button', { name: 'Artifact: Record 186' });
+    await act(async () => {
+      far.focus();
+    });
+    const atRecord = viewOf(svg);
+    expect(Math.hypot(atRecord[0] - opening[0], atRecord[1] - opening[1])).toBeGreaterThan(500);
+
+    await act(async () => {
+      fireEvent.keyDown(far, { key: 'Enter' });
+    });
+    await settle();
+    expect(screen.getByRole('region', { name: 'Artifact details' })).toBeInTheDocument();
+    expect(viewOf(svg)).toEqual(atRecord);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    await settle();
+    expect(screen.queryByRole('region', { name: 'Artifact details' })).not.toBeInTheDocument();
+    expect(viewOf(svg)).toEqual(atRecord);
+    expect(far).toHaveFocus();
+    const card = nodeBoxesWithin(svg, 1180, 780).find(
+      (box) => box.name === 'Artifact: Record 186',
+    )!;
+    expect(card.left).toBeGreaterThanOrEqual(0);
+    expect(card.right).toBeLessThanOrEqual(1180);
+    expect(card.top).toBeGreaterThanOrEqual(0);
+    expect(card.bottom).toBeLessThanOrEqual(780);
   });
 
   it('refits when a type filter narrows the map', async () => {
@@ -1113,6 +1195,24 @@ describe('GraphCanvas relations, lineage and replay', () => {
     });
     expect(screen.getByRole('status')).toHaveTextContent('No lineage on this map');
     expect(litCards(svg)).toHaveLength(5);
+  });
+
+  it('leaves the camera on the lineage when its record closes', async () => {
+    const { svg } = await renderStory();
+    const rest = svg.getAttribute('viewBox');
+    await act(async () => {
+      fireEvent.click(card('Artifact: User stories'));
+      vi.advanceTimersByTime(32);
+    });
+    await key('t');
+    await wait(32);
+    const framed = svg.getAttribute('viewBox');
+    expect(framed).not.toBe(rest);
+
+    await key('Escape');
+    await wait(32);
+    expect(screen.queryByRole('button', { name: 'Trace lineage' })).not.toBeInTheDocument();
+    expect(svg.getAttribute('viewBox')).toBe(framed);
   });
 
   it('replays the records in the order they were created', async () => {

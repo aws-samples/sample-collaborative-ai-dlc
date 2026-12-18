@@ -39,6 +39,7 @@ import {
   fitViewBox,
   fitWidthViewBox,
   focusedViewBoxWithin,
+  cardRevealOffset,
   overviewViewBox,
   readableViewBox,
   topViewBox,
@@ -485,7 +486,7 @@ export function GraphCanvas({
     return () => clearTimeout(timer);
   }, [painted]);
 
-  // ---- Camera: fit on data, scope, filter, layout and panel changes ----
+  // ---- Camera: fit on data, scope, filter and layout changes ----
   const zoomControlsRef = useRef<HTMLDivElement>(null);
   const [panelInsets, setPanelInsets] = useState<Insets>(NO_INSETS);
   const overlayInsets = useCallback((): Insets => {
@@ -790,9 +791,9 @@ export function GraphCanvas({
     previousSelectedNodeRef.current = selectedNode;
   }, [selectedNode]);
 
-  // The inspector docks over the canvas (right on desktop, bottom on phones).
-  // Measure what it covers, then refit the remaining area on open and close so
-  // no card hides under it; positions stay where they were.
+  // The record card lies over the canvas (right on desktop, a sheet from the
+  // bottom on phones). Measure what it covers: the overlays and the camera
+  // keep clear of it.
   const panelOpen = Boolean(selectedNode);
   selectedNodeRef.current = selectedNode;
   useEffect(() => {
@@ -820,21 +821,39 @@ export function GraphCanvas({
     );
   }, [panelOpen]);
 
+  // Opening a record leaves the camera to the reader. The map moves only when
+  // the opened card would be hidden, by as much as brings it out, at the zoom
+  // it has. Closing the record moves nothing.
+  const revealOpenRecord = () => {
+    // A close-up and a traced lineage are frames of their own: they move into
+    // what the record card leaves free.
+    if (closeUpRef.current || tracedIdsRef.current) {
+      fitCameraRef.current(filteredNodeIdsRef.current);
+      return;
+    }
+    const node = layoutRef.current.find((candidate) => candidate.id === selectedNodeRef.current);
+    if (!node) return;
+    // Where the camera is, or where a flight in progress will end.
+    const view = cameraTargetRef.current ?? viewBoxRef.current;
+    const offset = cardRevealOffset(view, node, canvasSize().width, overlayInsets());
+    if (offset.x || offset.y) flyTo({ ...view, x: view.x + offset.x, y: view.y + offset.y });
+  };
+  const revealOpenRecordRef = useRef(revealOpenRecord);
+  revealOpenRecordRef.current = revealOpenRecord;
+
   const previousPanelOpenRef = useRef(panelOpen);
-  const panelFitFrameRef = useRef(0);
+  const panelFrameRef = useRef(0);
   useEffect(() => {
     if (previousPanelOpenRef.current === panelOpen) return;
     previousPanelOpenRef.current = panelOpen;
-    if (!settled) return;
-    cancelAnimationFrame(panelFitFrameRef.current);
-    panelFitFrameRef.current = requestAnimationFrame(() =>
-      fitCameraRef.current(filteredNodeIdsRef.current),
-    );
-    // Only the open/close transition refits, not every selection change. The
-    // frame is not cancelled when the measured insets arrive a commit later.
+    cancelAnimationFrame(panelFrameRef.current);
+    if (!panelOpen || !settled) return;
+    // A frame later, once the record card has been measured.
+    panelFrameRef.current = requestAnimationFrame(() => revealOpenRecordRef.current());
+    // Only the opening does this, not every change of the selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [panelInsets, panelOpen]);
-  useEffect(() => () => cancelAnimationFrame(panelFitFrameRef.current), []);
+  }, [panelOpen]);
+  useEffect(() => () => cancelAnimationFrame(panelFrameRef.current), []);
 
   // ---- Filtered data ----
   const filteredNodeIds = useMemo(() => {
@@ -1301,25 +1320,10 @@ export function GraphCanvas({
   };
 
   const ensureNodeVisible = (node: LayoutNode) => {
-    const view = viewBoxRef.current;
     const { width, height } = canvasSize();
     const insets = overlayInsets();
-    const unit = view.width / Math.max(1, width);
-    const bounds = {
-      left: view.x + insets.left * unit,
-      right: view.x + view.width - insets.right * unit,
-      top: view.y + insets.top * unit,
-      bottom: view.y + view.height - insets.bottom * unit,
-    };
-    if (
-      node.x - NODE_W / 2 >= bounds.left &&
-      node.x + NODE_W / 2 <= bounds.right &&
-      node.y - NODE_H / 2 >= bounds.top &&
-      node.y + NODE_H / 2 <= bounds.bottom
-    ) {
-      return;
-    }
-    flyTo(focusedViewBoxWithin(node, width, height, insets));
+    const offset = cardRevealOffset(viewBoxRef.current, node, width, insets);
+    if (offset.x || offset.y) flyTo(focusedViewBoxWithin(node, width, height, insets));
   };
 
   const toggleTypeFilter = (type: string) => {
@@ -1379,7 +1383,8 @@ export function GraphCanvas({
     return ids;
   }, [filteredEdges, highlightNodeId, tracing, lineage]);
   // The camera follows the lineage: it frames the chain when tracing starts or
-  // moves to another record, and returns to the readable view when it ends.
+  // moves to another record, and returns to the readable view when tracing is
+  // switched off. A trace that ends because its record closed moves nothing.
   const tracedIds = useMemo(
     () =>
       lineage && selectedNode && lineage.edgeIndexes.size > 0
@@ -1393,7 +1398,7 @@ export function GraphCanvas({
   useEffect(() => {
     if (previousTracedKeyRef.current === tracedKey) return;
     previousTracedKeyRef.current = tracedKey;
-    if (settled) fitCameraRef.current(filteredNodeIdsRef.current);
+    if (settled && selectedNodeRef.current) fitCameraRef.current(filteredNodeIdsRef.current);
     // Follows the traced record only, not every layout or filter change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tracedKey]);

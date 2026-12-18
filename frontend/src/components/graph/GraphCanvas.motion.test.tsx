@@ -3,7 +3,7 @@ import { render, screen, act, fireEvent } from '@/test/query';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { GraphCanvas } from './GraphCanvas';
 import type { GraphNode, GraphEdge } from '@/services/sprintGraph';
-import { MIN_READABLE_CARD_W, NODE_W } from './graphTypes';
+import { MIN_READABLE_CARD_W, NODE_H, NODE_W } from './graphTypes';
 
 // How the camera and the cards move when motion is allowed. GraphCanvas.test.tsx
 // runs with reduced motion and covers where they end up.
@@ -308,6 +308,41 @@ describe('GraphCanvas camera flights', () => {
     expect(x - focused[0]).toBeCloseTo((WIDTH - PANEL_INSET - ZOOM_INSET_BESIDE_PANEL) / 2);
     expect(y - focused[1]).toBeCloseTo(HEIGHT / 2);
     expect(card).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('keeps the zoom the reader chose when a record opens and closes', async () => {
+    const { svg } = await renderSettledMap();
+    await act(async () => {
+      for (let step = 0; step < 3; step++) fireEvent.keyDown(window, { key: '+' });
+    });
+    await advance(500);
+    const chosen = view(svg);
+
+    // This close, a card nearly fills what the panel will leave free: the
+    // camera travels to it, no closer and no further away.
+    const card = screen.getByRole('button', { name: 'Requirement: FR-1 Save a card' });
+    await act(async () => {
+      fireEvent.click(card, { detail: 1 });
+    });
+    await advance(1000);
+    const opened = view(svg);
+    expect(opened.slice(0, 2)).not.toEqual(chosen.slice(0, 2));
+    expect(opened[2]).toBeCloseTo(chosen[2]);
+    expect(opened[3]).toBeCloseTo(chosen[3]);
+    const [x, y] = positionOf(card);
+    const unit = opened[2] / WIDTH;
+    const freeRight = opened[0] + (WIDTH - PANEL_INSET - ZOOM_INSET_BESIDE_PANEL) * unit;
+    expect(x - NODE_W / 2).toBeGreaterThanOrEqual(opened[0] - 0.001);
+    expect(x + NODE_W / 2).toBeLessThanOrEqual(freeRight + 0.001);
+    expect(y - NODE_H / 2).toBeGreaterThanOrEqual(opened[1] - 0.001);
+    expect(y + NODE_H / 2).toBeLessThanOrEqual(opened[1] + opened[3] + 0.001);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Escape' });
+    });
+    await advance(1000);
+    expect(screen.queryByRole('region')).not.toBeInTheDocument();
+    expect(view(svg)).toEqual(opened);
   });
 });
 

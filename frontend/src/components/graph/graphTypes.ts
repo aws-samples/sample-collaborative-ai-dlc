@@ -1163,6 +1163,41 @@ export function focusedViewBoxWithin(
   };
 }
 
+/** How far the window `min`..`max` has to move to hold `from`..`to`, centered when that is longer. */
+function shiftToHold(from: number, to: number, min: number, max: number): number {
+  if (to - from > max - min) return (from + to) / 2 - (min + max) / 2;
+  if (from < min) return from - min;
+  return to > max ? to - max : 0;
+}
+
+/**
+ * How far the camera has to move, at the zoom it has, for the card of `node`
+ * to be inside the part of the canvas left free by overlays. Nothing when the
+ * card is already there.
+ */
+export function cardRevealOffset(
+  view: ViewBox,
+  node: Pick<LayoutNode, 'x' | 'y'>,
+  width: number,
+  insets: Insets = NO_INSETS,
+): { x: number; y: number } {
+  const unit = view.width / Math.max(1, width);
+  return {
+    x: shiftToHold(
+      node.x - NODE_W / 2,
+      node.x + NODE_W / 2,
+      view.x + insets.left * unit,
+      view.x + view.width - insets.right * unit,
+    ),
+    y: shiftToHold(
+      node.y - NODE_H / 2,
+      node.y + NODE_H / 2,
+      view.y + insets.top * unit,
+      view.y + view.height - insets.bottom * unit,
+    ),
+  };
+}
+
 /**
  * The start of a layout that reads downward (the phase hierarchy) at a readable
  * scale: centered sideways in the free canvas area, its first row just below
