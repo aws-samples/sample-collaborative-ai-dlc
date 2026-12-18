@@ -110,6 +110,22 @@ describe('Bot Framework Connector adapter', () => {
   });
 
   it.each([
+    [400, 'BadArgument', 'TEAMS_MESSAGE_REFUSED'],
+    [413, 'MessageSizeTooBig', 'TEAMS_MESSAGE_REFUSED'],
+    [404, 'ConversationNotFound', 'TEAMS_CHANNEL_NOT_FOUND'],
+  ])(
+    'keeps the code of a %s answer %s that Microsoft documents',
+    async (status, providerCode, code) => {
+      const { send } = sendWith(async () => refusal(status, providerCode));
+
+      const failure = await send();
+
+      expect(failure).toMatchObject({ code, providerCode });
+      expect(JSON.stringify(failure)).not.toContain('test-provider-text');
+    },
+  );
+
+  it.each([
     ['a code Microsoft does not document', { error: { code: 'test-provider-text' } }],
     ['a code that is not text', { error: { code: { text: 'test-provider-text' } } }],
     ['no error', { message: 'test-provider-text' }],

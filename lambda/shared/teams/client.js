@@ -141,15 +141,20 @@ const notConfirmed = () =>
 // The error codes of Microsoft's table for the Bot Connector that say why a
 // message was refused (`error.code` of the answer). A 403 has several: the
 // Teams app of the bot is missing where the message goes, or an administrator
-// or the person blocked the bot. Only these leave the adapter, as
-// `providerCode`, so that the log tells them apart.
+// or the person blocked the bot. A 400 (`BadArgument`) or a 413
+// (`MessageSizeTooBig`) refuses the message itself, and a 404
+// (`ConversationNotFound`) says the conversation does not exist. Only these
+// leave the adapter, as `providerCode`, so that the log tells them apart.
 // https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#status-codes-from-agent-conversational-apis
 const PROVIDER_CODES = new Set([
+  'BadArgument',
   'BotDisabledByAdmin',
   'BotNotInConversationRoster',
   'ConversationBlockedByUser',
+  'ConversationNotFound',
   'ForbiddenOperationException',
   'InvalidBotApiHost',
+  'MessageSizeTooBig',
   'NotEnoughPermissions',
 ]);
 const providerCodeOf = (data) => {
