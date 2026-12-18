@@ -418,7 +418,7 @@ describe('Teams delivery to the channel of a space', () => {
     await world.dispatch(item);
 
     expect(posts()).toHaveLength(1);
-    expect(world.pause).not.toHaveBeenCalled();
+    expect(world.pause.mock.calls).toEqual([[TEAMS_SEND_SPACING_MS], [TEAMS_SEND_SPACING_MS]]);
     expect((await deliveryOf(item)).teams.status).toBe('failed');
   });
 
@@ -445,7 +445,7 @@ describe('Teams delivery to the channel of a space', () => {
     await world.dispatch(item);
 
     expect(posts()).toHaveLength(1);
-    expect(world.pause).not.toHaveBeenCalled();
+    expect(world.pause.mock.calls).toEqual([[TEAMS_SEND_SPACING_MS], [TEAMS_SEND_SPACING_MS]]);
     expect((await deliveryOf(item)).teams.status).toBe('failed');
     expect(world.logger.warn).toHaveBeenCalledWith('Teams notification was not confirmed', {
       event: 'NotificationTeamsFailed',
@@ -606,44 +606,65 @@ describe('Teams delivery to the channel of a space', () => {
     expect(delivered.map(({ teams }) => teams.status)).toEqual(Array(10).fill('sent'));
   }, 15_000);
 
-  it('starts the 61st post to one channel at least 30 seconds after the first', async () => {
-    // Teams refuses a 61st operation in 30 seconds in one conversation. The
-    // clock stands still, so each wait for a turn is the start of that post
-    // after the first.
-    const items = await Promise.all(Array.from({ length: 61 }, () => world.record()));
-
-    await Promise.all(items.map((record) => world.sender({ spaceId: world.projectId, record })));
-
-    expect(posts()).toHaveLength(61);
-    expect(Math.max(...world.pause.mock.calls.map(([ms]) => ms))).toBeGreaterThanOrEqual(
-      60 * TEAMS_SEND_SPACING_MS,
-    );
-  }, 30_000);
-
-  it('sends nothing to a space whose channel changes during the wait for its turn', async () => {
-    await world.dispatch(await world.record());
-    const item = await world.record({ eventType: 'question.pending' });
-    world.pause.mockImplementationOnce(async () => {
-      await put({ ...world.space, 'channel#teams': '19:other@thread.tacv2' });
+  it('posts to one channel one at a time, with a pause after each attempt', async () => {
+    const timeline = [];
+    world.connector.mockImplementation(async () => {
+      timeline.push('post');
+      return connectorReply();
     });
+    world.pause.mockImplementation(async (ms) => timeline.push(`wait:${ms}`));
+    const items = await Promise.all([world.record(), world.record(), world.record()]);
 
-    await world.dispatch(item);
+    await Promise.all(items.map(world.dispatch));
 
-    expect(world.pause).toHaveBeenCalledTimes(1);
+    expect(timeline).toEqual(['post', 'wait:550', 'post', 'wait:550', 'post', 'wait:550']);
+  });
+
+  it('pauses long enough after each post to stay within 60 posts in 30 seconds', () => {
+    // The 61st post to one channel starts after 60 pauses at least.
+    expect(60 * TEAMS_SEND_SPACING_MS).toBeGreaterThan(30_000);
+  });
+
+  it('sends nothing to a space whose channel changes while it waits for its turn', async () => {
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    world.connector.mockImplementationOnce(async () => {
+      await held;
+      return connectorReply();
+    });
+    const reads = vi.spyOn(world.settings, 'getSpaceDeliveryDestinations');
+    const first = world.dispatch(await world.record());
+    await vi.waitFor(() => expect(posts()).toHaveLength(1));
+    const item = await world.record({ eventType: 'question.pending' });
+    const readsBefore = reads.mock.calls.length;
+    const second = world.dispatch(item);
+    // The second notification found the channel and waits behind the first.
+    await vi.waitFor(() => expect(reads.mock.calls.length).toBe(readsBefore + 2));
+    await put({ ...world.space, 'channel#teams': '19:other@thread.tacv2' });
+
+    release();
+    await Promise.all([first, second]);
+
     expect(posts()).toHaveLength(1);
     expect(await deliveryOf(item)).toEqual({});
   });
 
-  it('waits for its turn again after a Retry-After', async () => {
-    await world.dispatch(await world.record());
-    world.connector.mockResolvedValueOnce(connectorReply(429, { 'retry-after': '0' }));
-    world.advance(1000);
-    const item = await world.record({ eventType: 'question.pending' });
+  it('waits for a Retry-After within its turn, before the next post starts', async () => {
+    const timeline = [];
+    world.connector.mockImplementation(async () => {
+      timeline.push('post');
+      return connectorReply();
+    });
+    world.connector.mockImplementationOnce(async () => {
+      timeline.push('refused');
+      return connectorReply(429, { 'retry-after': '0' });
+    });
+    world.pause.mockImplementation(async (ms) => timeline.push(`wait:${ms}`));
+    const items = await Promise.all([world.record(), world.record()]);
 
-    await world.dispatch(item);
+    await Promise.all(items.map(world.dispatch));
 
-    expect(world.pause.mock.calls).toEqual([[0], [550]]);
-    expect((await deliveryOf(item)).teams.status).toBe('sent');
+    expect(timeline).toEqual(['refused', 'wait:0', 'post', 'wait:550', 'post', 'wait:550']);
   });
 
   it('asks again for a token after a request for it failed', async () => {
