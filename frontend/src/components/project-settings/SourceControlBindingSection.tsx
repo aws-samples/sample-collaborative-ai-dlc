@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -25,7 +25,10 @@ import type { Project } from '@/services/projects';
 import {
   sourceControlService,
   SOURCE_CONTROL_AUTH_OPTIONS,
+  availableAuthOptions,
+  bindFailureMessage,
   defaultAuthTypeFor,
+  needsPersonalConnection,
   sourceControlConnections,
   type ProjectSourceControlStatus,
   type SourceControlAuthType,
@@ -38,9 +41,6 @@ interface Props {
   onStatusChange?: (status: ProjectSourceControlStatus) => void;
 }
 
-const authOptions = (provider: GitProvider): SourceControlAuthType[] =>
-  SOURCE_CONTROL_AUTH_OPTIONS[provider].map((option) => option.authType);
-
 const authLabel = (authType: SourceControlAuthType) => {
   for (const options of Object.values(SOURCE_CONTROL_AUTH_OPTIONS)) {
     const match = options.find((option) => option.authType === authType);
@@ -48,6 +48,13 @@ const authLabel = (authType: SourceControlAuthType) => {
   }
   return authType;
 };
+
+// What one GitLab host's status says about its platform identity, once loaded.
+// A status that failed to load counts as no identity.
+export interface PlatformIdentityReport {
+  configured: boolean;
+  defaultAuthType: SourceControlAuthType;
+}
 
 const readableReason = (reason: string | null) =>
   reason ? reason.replaceAll('_', ' ').replace(/^\w/, (value) => value.toUpperCase()) : null;
@@ -58,7 +65,9 @@ function ProviderBindingControl({
   authType,
   confirmed,
   disabled,
+  platformIdentityOffered,
   onAuthTypeChange,
+  onPlatformIdentityReport,
   onConfirmedChange,
   beforeConnect,
 }: {
@@ -67,12 +76,40 @@ function ProviderBindingControl({
   authType: SourceControlAuthType;
   confirmed: boolean;
   disabled: boolean;
+  // Whether every GitLab host in the space has a platform identity: one
+  // selection covers all of a provider's hosts, so it is offered only then.
+  platformIdentityOffered: boolean;
   onAuthTypeChange: (value: SourceControlAuthType) => void;
+  onPlatformIdentityReport: (value: PlatformIdentityReport | null) => void;
   onConfirmedChange: (value: boolean) => void;
   beforeConnect: () => void;
 }) {
   const { status, loading, error, refresh } = useGitProviderStatus(provider, instance);
   const oauth = authType.endsWith('-oauth');
+  // The GitLab platform identity delivers, but the member's own connection
+  // decides which repositories they may bind, so it is connected here too.
+  const personal = needsPersonalConnection(authType);
+  const platformIdentity = authType === 'gitlab-platform';
+  const options = availableAuthOptions(provider, {
+    platformIdentityConfigured: platformIdentityOffered,
+    current: authType,
+  });
+  // GET /gitlab/status names a platform identity only for a host that has
+  // one, so anything but configured: true means this host has none.
+  const hostConfigured = status?.platformIdentity?.configured === true;
+  const hostDefault = status?.platformIdentity?.defaultAuthType ?? 'gitlab-oauth';
+  const statusSettled = !loading && (Boolean(status) || Boolean(error));
+  useEffect(() => {
+    if (provider !== 'gitlab') return;
+    onPlatformIdentityReport(
+      statusSettled
+        ? {
+            configured: hostConfigured,
+            defaultAuthType: hostConfigured ? hostDefault : 'gitlab-oauth',
+          }
+        : null,
+    );
+  }, [provider, statusSettled, hostConfigured, hostDefault, onPlatformIdentityReport]);
   // CodeCommit binds to the one platform connection; there is nothing per-user
   // to configure here (an admin owns the role). Rebinding re-verifies against
   // that connection.
@@ -91,14 +128,14 @@ function ProviderBindingControl({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {authOptions(provider).map((option) => (
-              <SelectItem key={option} value={option}>
-                {authLabel(option)}
+            {options.map((option) => (
+              <SelectItem key={option.authType} value={option.authType}>
+                {option.label}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        {oauth && !loading && (
+        {personal && !loading && (
           <Badge variant={status?.connected ? 'secondary' : 'outline'} className="text-[10px]">
             {status?.connected ? 'Identity connected' : 'Connection required'}
           </Badge>
@@ -118,7 +155,22 @@ function ProviderBindingControl({
         </p>
       )}
 
-      {oauth && isOAuthGitProvider(provider) && (
+      {platformIdentity &&
+        (!loading && !error && status && !hostConfigured ? (
+          <p className="ml-0 flex items-start gap-1.5 text-xs text-amber-700 sm:ml-[4.5rem] dark:text-amber-300">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            No GitLab platform identity is set up for {instance ?? 'gitlab.com'}. Ask a platform
+            admin to configure one, or choose another way to bind.
+          </p>
+        ) : (
+          <p className="ml-0 text-xs text-muted-foreground sm:ml-[4.5rem]">
+            Merge requests and review replies are made as the GitLab platform identity, which also
+            commits; the person who starts an intent stays the commit author. You can bind only
+            repositories that you and the identity can both push to.
+          </p>
+        ))}
+
+      {personal && isOAuthGitProvider(provider) && (
         <div className="ml-0 space-y-2 sm:ml-[4.5rem]">
           {error ? (
             <p className="text-xs text-destructive">{error}</p>
@@ -133,16 +185,19 @@ function ProviderBindingControl({
               beforeConnect={beforeConnect}
             />
           )}
-          <label className="flex items-start gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(event) => onConfirmedChange(event.target.checked)}
-              disabled={disabled}
-              className="mt-0.5 h-4 w-4"
-            />
-            Delegate my connected identity to all {instance ?? provider} repositories in this space.
-          </label>
+          {oauth && (
+            <label className="flex items-start gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(event) => onConfirmedChange(event.target.checked)}
+                disabled={disabled}
+                className="mt-0.5 h-4 w-4"
+              />
+              Delegate my connected identity to all {instance ?? provider} repositories in this
+              space.
+            </label>
+          )}
         </div>
       )}
     </div>
@@ -155,6 +210,25 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
     {},
   );
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
+  // Whether GitLab has no binding yet, so its way still follows the
+  // deployment default.
+  const [gitlabDefaultPending, setGitlabDefaultPending] = useState(false);
+  // Each GitLab host's platform identity, keyed by connection, as its status
+  // loads.
+  const [platformReports, setPlatformReports] = useState<
+    Record<string, PlatformIdentityReport | null>
+  >({});
+  const reportPlatformIdentity = useCallback(
+    (key: string, value: PlatformIdentityReport | null) =>
+      setPlatformReports((current) => {
+        const same =
+          key in current &&
+          current[key]?.configured === value?.configured &&
+          current[key]?.defaultAuthType === value?.defaultAuthType;
+        return same ? current : { ...current, [key]: value };
+      }),
+    [],
+  );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -163,6 +237,29 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
     () => sourceControlConnections(project.repos, project.gitProvider),
     [project.gitProvider, project.repos],
   );
+  // One GitLab selection covers every GitLab host in the space, so the
+  // platform identity is offered, and becomes the default, only when every
+  // host has one; until every host has reported, nothing is decided.
+  const gitlabKeys = connections
+    .filter((connection) => connection.provider === 'gitlab')
+    .map((connection) => connection.key);
+  const gitlabReports = gitlabKeys.map((key) => platformReports[key]);
+  const gitlabReported = gitlabReports.every(Boolean);
+  const gitlabPlatformOffered =
+    gitlabKeys.length > 0 && gitlabReported && gitlabReports.every((report) => report?.configured);
+  const gitlabDefault: SourceControlAuthType =
+    gitlabPlatformOffered &&
+    gitlabReports.every((report) => report?.defaultAuthType === 'gitlab-platform')
+      ? 'gitlab-platform'
+      : 'gitlab-oauth';
+  useEffect(() => {
+    if (!gitlabDefaultPending || !gitlabReported || gitlabKeys.length === 0) return;
+    setGitlabDefaultPending(false);
+    setAuthTypes((current) =>
+      current.gitlab === gitlabDefault ? current : { ...current, gitlab: gitlabDefault },
+    );
+  }, [gitlabDefaultPending, gitlabReported, gitlabKeys.length, gitlabDefault]);
+
   const repositoryKey = (project.repos ?? [])
     .map((repo) => `${repo.provider}:${repo.url}`)
     .toSorted()
@@ -175,6 +272,14 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
       const next = await sourceControlService.getStatus(project.id);
       setStatus(next);
       onStatusChange?.(next);
+      // Computed here, not inside the updater below, which runs later.
+      const gitlabPending = connections.some(
+        ({ provider }) =>
+          provider === 'gitlab' &&
+          !next.repositories.some(
+            (repository) => repository.provider === 'gitlab' && repository.authType,
+          ),
+      );
       setAuthTypes((current) => {
         const updated = { ...current };
         for (const { provider } of connections) {
@@ -185,6 +290,7 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
         }
         return updated;
       });
+      setGitlabDefaultPending(gitlabPending);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Failed to load source control');
     } finally {
@@ -221,7 +327,10 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
       setStatus(next);
       onStatusChange?.(next);
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Failed to bind source control');
+      setError(
+        bindFailureMessage(saveError) ??
+          (saveError instanceof Error ? saveError.message : 'Failed to bind source control'),
+      );
     } finally {
       setSaving(false);
     }
@@ -340,15 +449,18 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
                     authType={authTypes[provider] ?? defaultAuthTypeFor(provider)}
                     confirmed={Boolean(confirmed[key])}
                     disabled={saving}
+                    platformIdentityOffered={gitlabPlatformOffered}
+                    onPlatformIdentityReport={(value) => reportPlatformIdentity(key, value)}
                     beforeConnect={() =>
                       sessionStorage.setItem(
                         'oauth_return_to',
                         `/space/${project.id}/settings?tab=source-control`,
                       )
                     }
-                    onAuthTypeChange={(value) =>
-                      setAuthTypes((current) => ({ ...current, [provider]: value }))
-                    }
+                    onAuthTypeChange={(value) => {
+                      if (provider === 'gitlab') setGitlabDefaultPending(false);
+                      setAuthTypes((current) => ({ ...current, [provider]: value }));
+                    }}
                     onConfirmedChange={(value) =>
                       setConfirmed((current) => ({ ...current, [key]: value }))
                     }
@@ -375,7 +487,7 @@ export function SourceControlBindingSection({ project, canEdit, onStatusChange }
             </>
           )}
 
-          {error && <p className="text-xs text-destructive">{error}</p>}
+          {error && <p className="whitespace-pre-line text-xs text-destructive">{error}</p>}
         </div>
       )}
     </SettingsCard>

@@ -45,7 +45,9 @@ const logger = new Logger({ persistentKeys: { component: 'git-handler' } });
 //   contents: (path) => repoId | null,        // GET .../contents
 //   comments: (path) => { repoId, prRef } | null, // GET/POST PR/MR comments
 // }
-export const createGitHandler = (provider, routes, instance) => {
+// `options.statusDetails(instance)` adds provider-specific, non-secret fields
+// to GET /status (GitLab: whether a platform identity is configured).
+export const createGitHandler = (provider, routes, instance, options = {}) => {
   const providerLabel = provider.displayName;
   const secretName = () =>
     provider.oauth.secretNameFor
@@ -226,7 +228,10 @@ export const createGitHandler = (provider, routes, instance) => {
 
   const handleConnectionStatus = async (userId, response) => {
     const instances = provider.listInstances?.() ?? [];
-    const statusDetails = instances.length ? { instances } : {};
+    const statusDetails = {
+      ...(instances.length ? { instances } : {}),
+      ...options.statusDetails?.(instance),
+    };
     try {
       await getOAuthCredentials(secrets, secretName(), providerLabel);
     } catch (error) {

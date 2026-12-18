@@ -130,7 +130,9 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`enforce_runtime_grants`](#enforce_runtime_grants)                                           | Reject legacy runtime requests and retire direct data permissions.                         |
 | [`environment`](#environment)                                                                 | Deployment name; only prod selects production behavior.                                    |
 | [`extra_tags`](#extra_tags)                                                                   | Additional AWS provider default tags.                                                      |
+| [`gitlab_default_auth_type`](#gitlab_default_auth_type)                                       | Default authentication for new GitLab repository bindings.                                 |
 | [`gitlab_instance_secrets`](#gitlab_instance_secrets)                                         | Register self-managed GitLab OAuth applications by hostname.                               |
+| [`gitlab_platform_identity_secrets`](#gitlab_platform_identity_secrets)                       | Let spaces deliver to GitLab as a platform identity, by hostname.                          |
 | [`github_instance_secrets`](#github_instance_secrets)                                         | Register GitHub Enterprise Server OAuth applications by hostname.                          |
 | [`github_instance_app_secrets`](#github_instance_app_secrets)                                 | Register GitHub Enterprise Server GitHub Apps by hostname.                                 |
 | [`iam_permissions_boundary_arn`](#iam_permissions_boundary_arn)                               | Existing permissions boundary for deployment-created IAM roles.                            |
@@ -1470,6 +1472,12 @@ github_instance_app_secrets = {
 
 See [GHES App setup and independent testing](../development/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
 
+#### `gitlab_default_auth_type`
+
+**Type:** string. **Default:** `"gitlab-oauth"`.
+
+Which authentication a new GitLab repository binding preselects. `"gitlab-oauth"` delegates the Space Owner's own GitLab connection. `"gitlab-platform"` uses the [GitLab platform identity](../development/git-integration.md#gitlab-platform-identity) on hosts listed in `gitlab_platform_identity_secrets`, and falls back to `"gitlab-oauth"` on other hosts. Space Owners can still choose either; existing bindings keep theirs.
+
 #### `gitlab_instance_secrets`
 
 **Type:** map(string). **Default:** `{}`.
@@ -1485,6 +1493,18 @@ gitlab_instance_secrets = {
 ```
 
 Register the OAuth app and provide network access as described in [self-managed GitLab setup](../development/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
+
+#### `gitlab_platform_identity_secrets`
+
+**Type:** map(string). **Default:** `{}`.
+
+Maps GitLab hosts to existing Secrets Manager secrets holding the access token of a [GitLab platform identity](../development/git-integration.md#gitlab-platform-identity), such as a GitLab service account. `{}` configures none, and GitLab bindings delegate a member's OAuth connection as before. Use `gitlab.com` for GitLab.com and the hostname from `gitlab_instance_secrets` for a self-managed instance. Each host must be `gitlab.com` or a key of `gitlab_instance_secrets`. The secret holds the token itself, or JSON with an `accessToken` field. It must be in the deployment account and Region, which Terraform checks, and encrypted with the default `aws/secretsmanager` key. Terraform reads only the ARN: create the secret, and rotate the token outside Terraform before it expires.
+
+```hcl
+gitlab_platform_identity_secrets = {
+  "gitlab.com" = "arn:aws:secretsmanager:eu-central-1:111122223333:secret:aidlc/gitlab-platform-AbCdEf"
+}
+```
 
 #### `lane_sync_policy`
 

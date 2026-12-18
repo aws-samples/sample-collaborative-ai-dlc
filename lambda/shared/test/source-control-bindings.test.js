@@ -18,6 +18,7 @@ import {
   invalidationReasonForError,
   loggableErrorCode,
   oauthCredentialRef,
+  prepareBinding,
   roleCredentialRef,
   replaceProjectBindings,
   sanitizeBinding,
@@ -353,5 +354,67 @@ describe('source-control bindings', () => {
         );
       });
     });
+  });
+});
+
+describe('GitLab platform identity bindings (#1210)', () => {
+  const binding = {
+    projectId: 'p1',
+    provider: 'gitlab',
+    repo: 'group/web',
+    bindingKey: 'gitlab#group/web',
+    authType: 'gitlab-platform',
+    credentialRef: 'gitlab-platform#gitlab.com',
+    boundByUserId: 'member',
+    boundByDisplayName: 'Member Name',
+    actorLogin: 'platform-bot',
+    actorName: 'Platform Bot',
+    actorEmail: '42+platform-bot@users.noreply.gitlab.com',
+    status: 'active',
+  };
+
+  beforeEach(() => {
+    ddbMock.reset();
+    vi.stubEnv('SOURCE_CONTROL_BINDINGS_TABLE', 'bindings');
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('is a GitLab auth type', () => {
+    expect(prepareBinding(binding)).toMatchObject({ authType: 'gitlab-platform' });
+    expect(() => prepareBinding({ ...binding, provider: 'github', repo: 'org/repo' })).toThrow(
+      'gitlab-platform cannot be used for github',
+    );
+  });
+
+  it('shows who bound it, and the identity as the actor', () => {
+    expect(sanitizeBinding(binding, { privileged: true })).toMatchObject({
+      authType: 'gitlab-platform',
+      boundBy: 'Member Name',
+      actor: 'platform-bot',
+    });
+    expect(sanitizeBinding(binding, { privileged: true }).delegatedBy).toBeUndefined();
+    expect(sanitizeBinding(binding).boundBy).toBeUndefined();
+  });
+
+  it('is not invalidated by a rejected or missing platform token, only by a lost repository', async () => {
+    ddbMock.on(UpdateCommand).resolves({});
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    for (const error of [
+      { status: 401 },
+      { status: 403, extra: {} },
+      Object.assign(new Error('x'), { code: 'BINDING_INVALID' }),
+      Object.assign(new Error('x'), { code: 'GITLAB_PLATFORM_NOT_CONFIGURED' }),
+    ]) {
+      expect(await invalidateBindingsForError(ddb, binding, error)).toBe(0);
+    }
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+    const lost = Object.assign(new Error('x'), { code: 'INSUFFICIENT_REPOSITORY_ACCESS' });
+    expect(await invalidateBindingsForError(ddb, binding, lost)).toBe(1);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(1);
+  });
+
+  it('logs its configuration error code', () => {
+    const error = Object.assign(new Error('x'), { code: 'GITLAB_PLATFORM_NOT_CONFIGURED' });
+    expect(loggableErrorCode(error)).toBe('GITLAB_PLATFORM_NOT_CONFIGURED');
   });
 });

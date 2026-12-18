@@ -19,6 +19,7 @@ interface Props {
   instance?: string;
   authType: SourceControlAuthType;
   appConfigured: boolean | null;
+  gitlabPlatformConfigured: boolean;
   availableProviders: GitProvider[];
   gitlabInstances: string[];
   githubInstances: string[];
@@ -38,6 +39,7 @@ export function SpaceGitProviderStep({
   instance,
   authType,
   appConfigured,
+  gitlabPlatformConfigured,
   availableProviders,
   gitlabInstances,
   githubInstances,
@@ -165,6 +167,51 @@ export function SpaceGitProviderStep({
               </span>
             </label>
           )}
+        </fieldset>
+      )}
+      {provider === 'gitlab' && gitlabPlatformConfigured && (
+        <fieldset className="space-y-2">
+          <legend className="text-sm font-medium">
+            Authentication{' '}
+            <span className="text-destructive" title="Required" aria-hidden="true">
+              *
+            </span>
+          </legend>
+          <label className="flex cursor-pointer items-start gap-2">
+            <input
+              type="radio"
+              name="sourceControlAuthType"
+              required
+              checked={authType === 'gitlab-platform'}
+              onChange={() => onAuthTypeChange('gitlab-platform')}
+              className="mt-1 accent-primary"
+            />
+            <span className="text-sm">
+              <span className="font-medium">GitLab platform identity</span>
+              <span className="block text-xs text-muted-foreground">
+                Merge requests and review replies are made as the GitLab identity set up by your
+                platform admin, which also commits; the person who starts an intent stays the commit
+                author. Connect your own GitLab account to choose repositories: you and the identity
+                both need Developer access to them.
+              </span>
+            </span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2">
+            <input
+              type="radio"
+              name="sourceControlAuthType"
+              required
+              checked={authType === 'gitlab-oauth'}
+              onChange={() => onAuthTypeChange('gitlab-oauth')}
+              className="mt-1 accent-primary"
+            />
+            <span className="text-sm">
+              <span className="font-medium">My GitLab OAuth identity</span>
+              <span className="block text-xs text-muted-foreground">
+                The space delegates your personal connection for repository access.
+              </span>
+            </span>
+          </label>
         </fieldset>
       )}
       <ProviderConnectionNotice

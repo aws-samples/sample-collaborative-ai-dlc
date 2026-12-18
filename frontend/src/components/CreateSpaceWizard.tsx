@@ -109,6 +109,12 @@ export function CreateSpaceWizard({
     resumeDraft?.authType ?? defaultAuthTypeFor(provider),
   );
   const usesGitHubApp = sourceControlAuthType === 'github-app';
+  // GitLab: the host's platform identity, if it has one, and whether the
+  // member picked a way themselves (otherwise the deployment default applies).
+  const gitlabPlatform =
+    formData.gitProvider === 'gitlab' ? gitConnection.status?.platformIdentity : undefined;
+  const gitlabPlatformConfigured = gitlabPlatform?.configured === true;
+  const [authTypeChosen, setAuthTypeChosen] = useState(Boolean(resumeDraft));
   const integrations = useSpaceIntegrations();
   const { codecommitRegion, jiraConfigured } = integrations;
   const appConfigured = integrations.appConfiguredFor(instance);
@@ -215,6 +221,30 @@ export function CreateSpaceWizard({
     instance,
   ]);
 
+  // A GitLab host offers its platform identity only when one is configured,
+  // and preselects the deployment's default until the member picks.
+  useEffect(() => {
+    if (formData.gitProvider !== 'gitlab' || gitConnection.loading || !gitConnection.status) return;
+    let next: SourceControlAuthType = 'gitlab-oauth';
+    if (gitlabPlatformConfigured) {
+      next = authTypeChosen
+        ? sourceControlAuthType
+        : (gitlabPlatform?.defaultAuthType ?? 'gitlab-oauth');
+    }
+    if (next !== sourceControlAuthType) {
+      setSourceControlAuthType(next);
+      setDelegationConfirmed(false);
+    }
+  }, [
+    formData.gitProvider,
+    gitConnection.loading,
+    gitConnection.status,
+    gitlabPlatformConfigured,
+    gitlabPlatform?.defaultAuthType,
+    authTypeChosen,
+    sourceControlAuthType,
+  ]);
+
   const instanceHosts =
     formData.gitProvider === 'github' ? integrations.githubInstances : integrations.gitlabInstances;
   const publicInstanceConfigured =
@@ -280,6 +310,7 @@ export function CreateSpaceWizard({
     setInstance(undefined);
     setFormData((prev) => ({ ...prev, gitProvider: provider, gitRepo: '' }));
     setSourceControlAuthType(defaultAuthTypeFor(provider));
+    setAuthTypeChosen(false);
     setSelectedRepos([]);
     setPrimaryRepo('');
     setDelegationConfirmed(false);
@@ -289,6 +320,7 @@ export function CreateSpaceWizard({
   const handleAuthTypeChange = (authType: SourceControlAuthType) => {
     setAuthorizationRequired(false);
     setSourceControlAuthType(authType);
+    setAuthTypeChosen(true);
     setDelegationConfirmed(false);
     setSelectedRepos([]);
     setPrimaryRepo('');
@@ -546,6 +578,7 @@ export function CreateSpaceWizard({
           instance={instance}
           authType={sourceControlAuthType}
           appConfigured={appConfigured}
+          gitlabPlatformConfigured={gitlabPlatformConfigured}
           availableProviders={integrations.availableProviders}
           gitlabInstances={integrations.gitlabInstances}
           githubInstances={integrations.githubInstances}

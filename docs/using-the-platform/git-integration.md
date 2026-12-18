@@ -20,6 +20,8 @@ and select repositories. A Space Owner confirms that the space may use the
 connection. Add or change repositories later in **Space Settings → Repositories**.
 
 GitHub supports your personal OAuth connection or the platform's GitHub App.
+GitLab supports your personal OAuth connection or, when your administrator has
+set one up, the platform's [GitLab platform identity](../development/git-integration.md#gitlab-platform-identity).
 GitHub Enterprise Server and self-managed GitLab instances are available when
 configured by your administrator.
 If a provider is unavailable, ask your platform administrator to configure it.

@@ -1,6 +1,10 @@
 import { buildResponse } from '../shared/response.js';
 import { createGitHandler } from '../shared/git-handler.js';
 import gitlabProvider from '../shared/git-providers/gitlab.js';
+import {
+  gitlabPlatformIdentityConfigured,
+  gitlabPlatformIdentityStatus,
+} from '../shared/gitlab-platform-identity.js';
 
 // Route-shape descriptors for the GitLab URL layout. GitLab project paths are
 // namespaced (group/project, often group/subgroup/project). Encoded slashes in
@@ -47,5 +51,12 @@ export const handler = async (event) => {
       error: 'Invalid OAuth state or unregistered GitLab instance',
     });
   }
-  return createGitHandler(gitlabProvider, routes, instance)(event);
+  return createGitHandler(gitlabProvider, routes, instance, {
+    // Only a host with a platform identity reports one, so other responses
+    // are unchanged.
+    statusDetails: (host) =>
+      gitlabPlatformIdentityConfigured(host)
+        ? { platformIdentity: gitlabPlatformIdentityStatus(host) }
+        : {},
+  })(event);
 };
