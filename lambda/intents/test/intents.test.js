@@ -11205,6 +11205,49 @@ describe('WP4 — unit lanes in the detail DTO', () => {
     expect(detail.unitPlan).toBeNull();
     expect(detail.units).toEqual([]);
   });
+
+  it('reports the real changed-file count of a feedback batch with a shortened list', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intent = JSON.parse((await createIntent(sub, projectId)).body);
+    const kept = ['src/a.ts', 'src/b.ts'];
+    const batch = (batchId, fields) =>
+      procStore.set(keyOf(`EXEC#${intent.id}`, `FEEDBACK#S1#views#${batchId}`), {
+        pk: `EXEC#${intent.id}`,
+        sk: `FEEDBACK#S1#views#${batchId}`,
+        type: 'FeedbackBatch',
+        executionId: intent.id,
+        sectionIndex: 1,
+        unitSlug: 'views',
+        batchId,
+        state: 'SUCCEEDED',
+        createdAt: `T-${batchId}`,
+        ...fields,
+      });
+    // A count on the row; a shortened list that only its provenance totals;
+    // an older row whose list is complete.
+    batch('counted', { changedFiles: kept, changedFileCount: 873 });
+    batch('shortened', {
+      changedFiles: kept,
+      changedFileProvenance: { state: 'known', files: kept, total: 873 },
+    });
+    batch('older', { changedFiles: kept });
+
+    const detail = JSON.parse(
+      (
+        await handler({
+          httpMethod: 'GET',
+          path: `/projects/${projectId}/intents/${intent.id}`,
+          pathParameters: { projectId, intentId: intent.id },
+          ...claims(sub),
+        })
+      ).body,
+    );
+    const counts = Object.fromEntries(
+      detail.feedbackBatches.map((b) => [b.batchId, b.changedFileCount]),
+    );
+    expect(counts).toEqual({ counted: 873, shortened: 873, older: 2 });
+  });
 });
 
 describe('WP4 — rewind expands per-unit stage instances', () => {
