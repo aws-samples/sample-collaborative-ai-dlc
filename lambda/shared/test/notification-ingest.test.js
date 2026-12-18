@@ -13,7 +13,10 @@ import {
   NOTIFICATION_MESSAGE_FRESH_SECONDS,
   createNotificationIngest,
 } from '../notification-ingest.js';
-import { NOTIFICATION_REPLACE_DISPLAY } from '../notification-message.js';
+import {
+  NOTIFICATION_REPLACE_DISPLAY,
+  buildNotificationMessages,
+} from '../notification-message.js';
 import { createNotificationPublisher } from '../notification-publisher.js';
 import { createNotificationTypeRegistry } from '../notification-registry.js';
 import {
@@ -631,6 +634,74 @@ describe('a recipient who is no longer a member of the space', () => {
 
     expect(await rejectionOf(ingest(message))).toBe(unavailable);
     expect(await allItems(storeTableName)).toHaveLength(before);
+  });
+});
+
+describe('a message for the channels of a space', () => {
+  const TEAMS_ID = '19:561fbdbbfca848a484f0a6f00ce9dbbd@thread.tacv2';
+  const putSettings = (Item) =>
+    ddb.send(new PutCommand({ TableName: settingsTableName, Item: { recordVersion: 1, ...Item } }));
+  // A space that sends gates to its Microsoft Teams channel.
+  const spaceOnTeams = async (teamsState) => {
+    const spaceId = `space-${randomUUID()}`;
+    await putSettings({
+      pk: 'platform',
+      sk: 'settings',
+      channels: { teams: { state: teamsState } },
+    });
+    await putSettings({
+      pk: `space#${spaceId}`,
+      sk: 'settings',
+      types: { 'gate.pending': { enabled: true, channels: ['teams'] } },
+      'channel#teams': TEAMS_ID,
+    });
+    return spaceId;
+  };
+  const gateMessage = (spaceId) => {
+    const sourceEventId = `gate:${randomUUID()}`;
+    const [message] = buildNotificationMessages(
+      {
+        eventType: 'gate.pending',
+        sourceEventId,
+        projectId: spaceId,
+        intentId: 'intent-1',
+        audience: 'space',
+      },
+      { types },
+    );
+    return { message, sourceEventId };
+  };
+  const spaceRecordOf = (store, spaceId, sourceEventId) => {
+    const recipientKey = spaceRecipientKey(spaceId);
+    return store.getNotification({
+      recipientKey,
+      notificationId: deriveNotificationId({ recipientKey, sourceEventId }),
+    });
+  };
+
+  it('writes the record of a space whose Microsoft Teams channel is set', async () => {
+    const { ingest, store } = setup();
+    const spaceId = await spaceOnTeams('configured');
+    const { message, sourceEventId } = gateMessage(spaceId);
+
+    const result = await ingest(message);
+
+    expect(result).toEqual({ recipients: 1, written: 1, expired: 0 });
+    expect(await spaceRecordOf(store, spaceId, sourceEventId)).toMatchObject({
+      eventType: 'gate.pending',
+      projectId: spaceId,
+    });
+  });
+
+  it('writes nothing for that space while the Teams bot is not connected', async () => {
+    const { ingest, store } = setup();
+    const spaceId = await spaceOnTeams('not_configured');
+    const { message, sourceEventId } = gateMessage(spaceId);
+
+    const result = await ingest(message);
+
+    expect(result).toEqual({ recipients: 1, written: 0, expired: 0 });
+    expect(await spaceRecordOf(store, spaceId, sourceEventId)).toBeNull();
   });
 });
 

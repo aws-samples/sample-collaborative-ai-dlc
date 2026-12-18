@@ -529,8 +529,8 @@ For a separate free workspace and a repeatable test procedure, see
 
 A Platform Admin can connect one Microsoft Teams bot in **Platform Admin →
 Notifications → Microsoft Teams**. This release stores and checks the bot
-credentials and lets members connect their Microsoft account; Space Owners
-cannot choose a Teams channel, members cannot choose Teams for their
+credentials, lets members connect their Microsoft account and lets Space
+Owners save the Teams channel of a space; members cannot choose Teams for their
 notifications, and no message is sent to Teams yet.
 
 The platform uses a single-tenant bot of the Bot Framework in the Microsoft
@@ -588,6 +588,18 @@ the same tenant and app ID: after **Replace credentials** with another app or
 tenant, members connect again. A new client secret for the same app keeps the
 links. A guest of the tenant of the bot can also connect their account; the
 platform keeps the object ID the guest has in that tenant.
+
+Before the bot can post to a channel, its Teams app must be installed in the
+team that holds the channel. Teams accepts a message a bot sends on its own
+only in a team where the app of the bot is installed
+([Send proactive messages](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
+An Azure Bot alone is not a Teams app: create a Teams app connected to the bot,
+for example in the Teams Developer Portal, make it available in your
+organization, and add it to each team whose channel a space uses
+([Upload your custom app](https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-upload)).
+The platform does not install the app for you. For a private or shared
+channel, also add the app to that channel
+([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels)).
 
 The Notification Settings Lambda reaches `login.microsoftonline.com` over the
 internet. With [`lambda_vpc_scope`](#lambda_vpc_scope) set to `"public-egress"`

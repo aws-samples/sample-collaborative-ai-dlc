@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Bell, Send } from 'lucide-react';
@@ -11,6 +11,7 @@ import { ConfigStatusBadge } from '@/components/settings/ConfigStatusBadge';
 import { SaveStatusButton, type SaveResult } from '@/components/settings/SaveStatusButton';
 import { SettingsCard } from '@/components/settings/SettingsCard';
 import { SlackIcon } from '@/components/icons/slack';
+import { MsIcon } from '@/components/icons/ms';
 import { querySessionOpen } from '@/lib/queryClient';
 import { spaceNotificationSettingsQuery } from '@/lib/settingsQueries';
 import {
@@ -27,6 +28,15 @@ interface Props {
 type Choice = Pick<NotificationTypeSetting, 'enabled' | 'channels'>;
 type Section = 'types' | `channel:${string}`;
 const channelSection = (id: string): Section => `channel:${id}`;
+// The card title names the provider, so its logo is decoration.
+const CHANNEL_ICONS: Record<string, ReactNode> = {
+  slack: <SlackIcon size={24} />,
+  teams: (
+    <span aria-hidden="true">
+      <MsIcon />
+    </span>
+  ),
+};
 const sameChoice = (a: Choice, b: Choice) =>
   a.enabled === b.enabled &&
   a.channels.length === b.channels.length &&
@@ -255,7 +265,7 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
       {available.map((channel) => (
         <SettingsCard
           key={channel.id}
-          icon={channel.id === 'slack' ? <SlackIcon size={24} /> : <Send />}
+          icon={CHANNEL_ICONS[channel.id] ?? <Send />}
           title={channel.label}
           description={`Choose where ${channel.label} notifications are sent for this space.`}
         >
