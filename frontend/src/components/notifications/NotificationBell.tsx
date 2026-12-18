@@ -1,7 +1,7 @@
 // The bell of the app header: the unread count of the signed-in person and
 // the panel with their most recent notifications.
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { Bell } from 'lucide-react';
@@ -16,6 +16,7 @@ import { NotificationThreadOpener } from './NotificationThreadOpener';
 export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const titleId = useId();
+  const titleRef = useRef<HTMLHeadingElement>(null);
   // A failed refresh keeps the last count: the header shows no error.
   const { data: unreadCount = 0 } = useQuery({
     ...notificationUnreadCountQuery(),
@@ -57,12 +58,24 @@ export function NotificationBell() {
         <PopoverContent
           align="end"
           aria-labelledby={titleId}
+          // Focus starts on the heading on every opening. Left to Radix, it goes
+          // to the first control, which is "Mark all as read" once the list is
+          // cached, so a second Enter would mark everything read.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            titleRef.current?.focus();
+          }}
           className="flex max-h-[min(32rem,calc(100vh-4rem))] w-[min(24rem,calc(100vw-1rem))] flex-col p-0"
           data-testid="notification-panel"
         >
           <NotificationList
             title={
-              <h2 id={titleId} className="text-sm font-semibold">
+              <h2
+                id={titleId}
+                ref={titleRef}
+                tabIndex={-1}
+                className="rounded-sm text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
                 Notifications
               </h2>
             }

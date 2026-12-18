@@ -2,7 +2,7 @@
 // personal channel is shown as a toast and brings the bell up to date. Opening
 // the toast reads the notification; dismissing it or letting it pass does not.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@/test/query';
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -198,6 +198,74 @@ describe('a notification delivered in the app', () => {
     expect(badge()).toHaveTextContent('4');
   });
 
+  it('leaves the focus where it is when it appears', async () => {
+    const user = userEvent.setup();
+    render(shell());
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    await user.tab();
+    const bell = screen.getByTestId('notification-bell');
+    expect(bell).toHaveFocus();
+
+    deliver(arriving());
+
+    expect(toasts()).toHaveLength(1);
+    expect(bell).toHaveFocus();
+  });
+
+  it('"Dismiss" by keyboard gives the focus back to where it was before the toast', async () => {
+    const user = userEvent.setup();
+    render(shell());
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    deliver(arriving());
+    await user.tab();
+    const bell = screen.getByTestId('notification-bell');
+    expect(bell).toHaveFocus();
+
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'Open: Grace mentioned you' })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Dismiss: Grace mentioned you' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    expect(toasts()).toHaveLength(0);
+    expect(bell).toHaveFocus();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('"Open" by keyboard leaves the focus to the page it opens, not where it was before', async () => {
+    const user = userEvent.setup();
+    render(shell());
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    deliver(arriving());
+    await user.tab();
+    expect(screen.getByTestId('notification-bell')).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'Open: Grace mentioned you' })).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+
+    expect(screen.getByTestId('address')).toHaveTextContent('/space/p1/intent/i1?discussion=d50');
+    expect(toasts()).toHaveLength(0);
+    expect(document.body).toHaveFocus();
+  });
+
+  it('gives the focus back when a newer toast pushes out the one that has it', async () => {
+    const user = userEvent.setup();
+    render(shell());
+    await waitFor(() => expect(badge()).toHaveTextContent('3'));
+    deliver(arriving());
+    deliver(arriving({ notificationId: 'n51', text: 'Alan mentioned you' }));
+    deliver(arriving({ notificationId: 'n52', text: 'Ada mentioned you' }));
+    await user.tab();
+    await user.tab();
+    expect(screen.getByRole('link', { name: 'Open: Grace mentioned you' })).toHaveFocus();
+
+    deliver(arriving({ notificationId: 'n53', text: 'Edsger mentioned you' }));
+
+    expect(screen.queryByText('Grace mentioned you')).not.toBeInTheDocument();
+    expect(screen.getByTestId('notification-bell')).toHaveFocus();
+  });
+
   it('has no "Open" when the notification leads nowhere', async () => {
     render(shell());
     await waitFor(() => expect(badge()).toHaveTextContent('3'));
@@ -322,5 +390,76 @@ describe('a toast that is left alone', () => {
     expect(toasts()).toHaveLength(0);
     expect(api.post).not.toHaveBeenCalled();
     expect(badge()).toHaveTextContent('5');
+  });
+});
+
+describe('a toast under the pointer or the focus', () => {
+  // Only `tick` moves the clock. user-event is left out: Testing Library waits
+  // for a real timer after each of its steps, which a fake clock never fires.
+  const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  const focus = (element: HTMLElement) => act(() => element.focus());
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('stays while the pointer is on it, and has its full time again once the pointer leaves', async () => {
+    render(shell());
+    await tick(0);
+    deliver(arriving());
+    await tick(NOTIFICATION_TOAST_MS / 2);
+
+    fireEvent.pointerEnter(screen.getByTestId('notification-toast'));
+    await tick(NOTIFICATION_TOAST_MS * 3);
+    expect(toasts()).toHaveLength(1);
+
+    fireEvent.pointerLeave(screen.getByTestId('notification-toast'));
+    await tick(NOTIFICATION_TOAST_MS - 1);
+    expect(toasts()).toHaveLength(1);
+    await tick(1);
+    expect(toasts()).toHaveLength(0);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('stays while the focus is in it, and goes away after its time once the focus leaves', async () => {
+    render(shell());
+    await tick(0);
+    deliver(arriving());
+    const bell = screen.getByTestId('notification-bell');
+    focus(bell);
+
+    focus(screen.getByRole('button', { name: 'Dismiss: Grace mentioned you' }));
+    await tick(NOTIFICATION_TOAST_MS * 3);
+    expect(toasts()).toHaveLength(1);
+
+    // Moving between the controls of the toast keeps it.
+    focus(screen.getByRole('link', { name: 'Open: Grace mentioned you' }));
+    await tick(NOTIFICATION_TOAST_MS * 3);
+    expect(toasts()).toHaveLength(1);
+
+    focus(bell);
+    await tick(NOTIFICATION_TOAST_MS - 1);
+    expect(toasts()).toHaveLength(1);
+    await tick(1);
+    expect(toasts()).toHaveLength(0);
+    expect(bell).toHaveFocus();
+  });
+
+  it('stays while the focus is in it and the person is in another window', async () => {
+    render(shell());
+    await tick(0);
+    deliver(arriving());
+    const open = screen.getByRole('link', { name: 'Open: Grace mentioned you' });
+    focus(open);
+
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    act(() => open.blur());
+    await tick(NOTIFICATION_TOAST_MS * 3);
+
+    expect(toasts()).toHaveLength(1);
   });
 });
