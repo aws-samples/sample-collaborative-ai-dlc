@@ -83,14 +83,15 @@ beforeEach(async () => {
     ['v1', { clientSecret: 'private-client-secret' }],
     ['v2', { clientSecret: 'private-new-secret' }],
   ]);
+  const secretsSend = vi.fn(async ({ input }) => ({
+    SecretString: JSON.stringify(secrets.get(input.VersionId)),
+  }));
   const store = createTeamsStore({
     ddb,
     tableName: settingsTableName,
     appSecretId: 'teams-app',
     clock,
-    secrets: {
-      send: async ({ input }) => ({ SecretString: JSON.stringify(secrets.get(input.VersionId)) }),
-    },
+    secrets: { send: (command) => secretsSend(command) },
   });
   const connector = vi.fn(async () => connectorReply());
   const fetchImpl = vi.fn(async (url, request) =>
@@ -162,6 +163,7 @@ beforeEach(async () => {
     platform,
     space,
     secrets,
+    secretsSend,
     store,
     notifications,
     fetchImpl,
@@ -476,6 +478,33 @@ describe('Teams delivery to the channel of a space', () => {
       },
     );
   });
+
+  it.each([
+    [
+      'gone',
+      async () =>
+        Promise.reject(Object.assign(new Error('x'), { name: 'ResourceNotFoundException' })),
+    ],
+    ['unreadable', async () => ({ SecretString: 'private-not-json' })],
+  ])(
+    'marks the connection as failing once when its stored credentials are %s',
+    async (_, answer) => {
+      const readSecret = vi.spyOn(world.store, 'readSecret');
+      world.secretsSend.mockImplementation(answer);
+
+      await world.dispatch(await world.record());
+      await world.dispatch(await world.record({ eventType: 'question.pending' }));
+
+      expect(posts()).toHaveLength(0);
+      expect(await world.store.read()).toMatchObject({
+        state: 'error',
+        revision: world.teams.revision,
+        issue: { code: 'TEAMS_SETTINGS_INVALID' },
+      });
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      expect(world.logger.warn).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('keeps the connection when Entra ID cannot be reached', async () => {
     world.fetchImpl.mockImplementationOnce(async () => new Response('{}', { status: 503 }));
