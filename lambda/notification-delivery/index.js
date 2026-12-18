@@ -34,9 +34,10 @@
 //   slack     a summary and link to a verified personal account or the space's
 //             configured Slack channel (slack.js). Space records use only
 //             their space settings, independently of personal recipients.
-//   teams     a summary and link to the space's configured Microsoft Teams
-//             channel (teams.js). A person can link a Teams account but not
-//             choose Teams yet, so personal records are not sent on it.
+//   teams     a summary and link to the Microsoft account a person linked,
+//             or to the space's configured Microsoft Teams channel
+//             (teams.js). Space records use only their space settings, as
+//             for Slack.
 //
 // A batch of the stream is answered record by record: a record that failed is
 // handled again, a limited number of times, and so are the records after it in
@@ -166,7 +167,10 @@ const sendSlack = (notification) => {
 let sharedTeams;
 const sendTeams = (notification) => {
   sharedTeams ??= createTeamsSender({
+    ddb: ddb(),
+    settingsTableName: process.env.NOTIFICATION_SETTINGS_TABLE,
     settings: settings(),
+    memberships: membershipStore,
     store: createTeamsStore({
       ddb: ddb(),
       secrets: new SecretsManagerClient({}),

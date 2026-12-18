@@ -557,39 +557,90 @@ describe('notification settings: a channel that needs no set-up', () => {
   });
 });
 
-describe('notification settings: Microsoft Teams before account linking', () => {
-  // A person cannot choose Teams yet: a configured bot is offered to
-  // the channels of a space only (lambda/notification-settings/test/space-settings.test.js).
-  const withTeamsConfigured = async () => {
-    await setChannelStates({ teams: 'configured' });
-    return createNotificationSettings({ ddb, tableName, types, clock: () => T0 });
-  };
-
-  it('is not among the channels of a person, nor a channel a notification is delivered on', async () => {
+describe('notification settings: Microsoft Teams for a person', () => {
+  const TENANT = '11111111-1111-4111-8111-111111111111';
+  const CLIENT = '22222222-2222-4222-8222-222222222222';
+  const OTHER = '99999999-9999-4999-8999-999999999999';
+  const OBJECT = '33333333-3333-4333-8333-333333333333';
+  const bot = { state: 'configured', app: { tenantId: TENANT, clientId: CLIENT } };
+  const account = { tenantId: TENANT, clientId: CLIENT, objectId: OBJECT };
+  // The bot of the platform and the account a person linked through it.
+  const withTeams = async (teams, teamsAccount) => {
     const me = person();
-    const settings = await withTeamsConfigured();
+    await ddb.send(
+      new PutCommand({
+        TableName: tableName,
+        Item: { ...PLATFORM_KEY, recordVersion: 1, channels: { teams } },
+      }),
+    );
+    await ddb.send(
+      new PutCommand({
+        TableName: tableName,
+        Item: { ...userKey(me), recordVersion: 1, teamsAccount },
+      }),
+    );
+    return { me, settings: createNotificationSettings({ ddb, tableName, types, clock: () => T0 }) };
+  };
+  const teamsOf = async (settings, me) =>
+    (await settings.getUserSettings(me)).channels.find(({ id }) => id === 'teams');
+  const choosingTeams = { types: { 'test.loud': { enabled: true, channels: ['teams'] } } };
 
-    const mine = await settings.getUserSettings(me);
-    const delivered = await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' });
+  it('is available to a person with a current link, who chooses it to get notifications on it', async () => {
+    const { me, settings } = await withTeams(bot, account);
 
-    expect(mine.channels.map(({ id }) => id)).not.toContain('teams');
-    expect(delivered).not.toContain('teams');
+    expect(await teamsOf(settings, me)).toMatchObject({ state: 'configured' });
+    expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([
+      'in-app',
+    ]);
+
+    await settings.putUserSettings(me, choosingTeams);
+
+    expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([
+      'teams',
+    ]);
   });
 
-  it('cannot be chosen by a person', async () => {
-    const settings = await withTeamsConfigured();
+  it.each([
+    ['without a link', bot, undefined],
+    ['with a link in another tenant', bot, { ...account, tenantId: OTHER }],
+    ['with a link through another app', bot, { ...account, clientId: OTHER }],
+    [
+      'once the bot was replaced by another app',
+      { ...bot, app: { tenantId: TENANT, clientId: OTHER } },
+      account,
+    ],
+    ['while the bot is disconnected', { ...bot, state: 'not_configured' }, account],
+  ])('is not available %s, and cannot be chosen', async (_, teams, teamsAccount) => {
+    const { me, settings } = await withTeams(teams, teamsAccount);
 
-    const refusal = await rejectionOf(
-      settings.putUserSettings(person(), {
-        types: { 'test.loud': { enabled: true, channels: ['teams'] } },
+    expect(await teamsOf(settings, me)).toMatchObject({ state: 'not_configured' });
+    expect(await rejectionOf(settings.putUserSettings(me, choosingTeams))).toMatchObject({
+      field: 'channels',
+      reason: 'not_configured',
+    });
+  });
+
+  it('is not delivered on any more once the link no longer matches the bot', async () => {
+    const { me, settings } = await withTeams(bot, account);
+    await settings.putUserSettings(me, choosingTeams);
+
+    await ddb.send(
+      new PutCommand({
+        TableName: tableName,
+        Item: {
+          ...PLATFORM_KEY,
+          recordVersion: 1,
+          channels: { teams: { ...bot, app: { tenantId: TENANT, clientId: OTHER } } },
+        },
       }),
     );
 
-    expect(refusal).toMatchObject({ field: 'channels', reason: 'unknown_channel' });
+    expect(await settings.getDeliveryChannels({ userId: me, eventType: 'test.loud' })).toEqual([]);
   });
 
   it('is among the channels of a space, with no channel ID until a Space Owner saves one', async () => {
-    const settings = await withTeamsConfigured();
+    await setChannelStates({ teams: 'configured' });
+    const settings = createNotificationSettings({ ddb, tableName, types, clock: () => T0 });
 
     const space = await settings.getSpaceSettings(randomUUID());
 

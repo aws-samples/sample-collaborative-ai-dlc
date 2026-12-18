@@ -65,6 +65,7 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import {
   NOTIFICATION_CHANNEL_STATES,
+  TEAMS_CHANNEL,
   notificationChannels,
   notificationTypes,
   spaceNotificationTypes,
@@ -200,6 +201,14 @@ export const linkedTeamsAccount = (user, teams) => {
   return isCurrent && isWellFormed ? account : undefined;
 };
 
+// A channel that reaches a person on an account of their own is available to
+// them only while that account is linked to what the platform uses now.
+const LINKED_ACCOUNTS = { slack: linkedSlackAccount, [TEAMS_CHANNEL]: linkedTeamsAccount };
+const hasLinkedAccount = (channelId, user, platform) => {
+  const linked = LINKED_ACCOUNTS[channelId];
+  return !linked || Boolean(linked(user, platform?.channels?.[channelId]));
+};
+
 export const userNotificationSettingsKey = (userId) => ({
   pk: notificationUserPartition(userId),
   sk: SETTINGS_SORT_KEY,
@@ -262,6 +271,19 @@ const selectedIn = (chosen, channel) => {
   }
   const choice = isMap(chosen) ? chosen[channel.id] : undefined;
   return typeof choice === 'boolean' ? choice : channel.defaultSelected;
+};
+
+// Copies into the new choices of a person what they had saved for a channel
+// they cannot choose now, for each type they had made a choice about it.
+const keepSavedChoices = (chosen, user, channel) => {
+  for (const [id, choice] of Object.entries(chosen)) {
+    const previous = user?.types?.[id]?.channels;
+    const hadChoice = Array.isArray(previous)
+      ? previous.includes(channel.id)
+      : typeof previous?.[channel.id] === 'boolean';
+    if (!hadChoice) continue;
+    choice.channels = { ...choice.channels, [channel.id]: selectedIn(previous, channel) };
+  }
 };
 
 // `types` and `channels` are the registries the settings are about; the
@@ -338,7 +360,7 @@ export const createNotificationSettings = (options = {}) => {
         label: channel.label,
         description: channel.description,
         state:
-          personal && channel.id === 'slack' && !linkedSlackAccount(user, platform?.channels?.slack)
+          personal && !hasLinkedAccount(channel.id, user, platform)
             ? NOT_CONFIGURED
             : stateOf(platform?.channels?.[channel.id], channel),
       }));
@@ -606,21 +628,13 @@ export const createNotificationSettings = (options = {}) => {
     ]);
     const configured = configuredIn(channelViews(platform, true, user));
     const chosen = validUserTypes(input, configured);
-    // Saving other choices while Slack is unavailable must not erase a saved
-    // Slack selection. Unlinking and platform disconnects retain preferences.
-    const slackChannel = channels.get('slack');
-    if (slackChannel && !configured.has('slack')) {
-      for (const [id, choice] of Object.entries(chosen)) {
-        const previousChannels = user?.types?.[id]?.channels;
-        const hadSlackChoice = Array.isArray(previousChannels)
-          ? previousChannels.includes('slack')
-          : typeof previousChannels?.slack === 'boolean';
-        if (!hadSlackChoice) continue;
-        choice.channels = {
-          ...choice.channels,
-          slack: selectedIn(previousChannels, slackChannel),
-        };
-      }
+    // Saving other choices while a channel that needs a linked account is
+    // unavailable must not erase what was chosen for it. Unlinking, a
+    // platform disconnect and a replaced Slack app or Teams bot retain
+    // preferences.
+    for (const channelId of Object.keys(LINKED_ACCOUNTS)) {
+      const channel = channels.get(channelId);
+      if (channel && !configured.has(channelId)) keepSavedChoices(chosen, user, channel);
     }
     const written = await send(
       new UpdateCommand({

@@ -791,24 +791,84 @@ describe('a linked Microsoft account', () => {
     expect(item.slackAccount).toEqual({ userId: 'UMEMBER', workspaceId: 'T123', appId: 'A123' });
   });
 
-  it('is not yet a personal delivery channel', async () => {
+  it('becomes a personal delivery channel once linked, and stops being one once unlinked', async () => {
     const s = setup();
     expect((await s.link()).body.connected).toBe(true);
+    const mentionsOnTeams = {
+      types: { 'discussion.mention': { enabled: true, channels: ['teams'] } },
+    };
+    const delivered = () =>
+      s.settings.getDeliveryChannels({ userId: s.userId, eventType: 'discussion.mention' });
 
     const mine = await s.settings.getUserSettings(s.userId);
-    const delivered = await s.settings.getDeliveryChannels({
-      userId: s.userId,
-      eventType: 'discussion.mention',
-    });
+    await s.settings.putUserSettings(s.userId, mentionsOnTeams);
 
-    expect(mine.channels.map(({ id }) => id)).not.toContain('teams');
-    expect(delivered).not.toContain('teams');
-    await expect(
-      s.settings.putUserSettings(s.userId, {
-        types: { 'discussion.mention': { enabled: true, channels: ['teams'] } },
-      }),
-    ).rejects.toMatchObject({ field: 'channels', reason: 'unknown_channel' });
+    expect(mine.channels.find(({ id }) => id === 'teams')).toMatchObject({ state: 'configured' });
+    expect(await delivered()).toContain('teams');
+
+    await s.call('DELETE');
+
+    expect(await delivered()).not.toContain('teams');
   });
+
+  // What makes Teams unavailable to the person, and what makes it available
+  // again with the same link.
+  const outages = {
+    unlink: { start: (s) => s.call('DELETE'), end: (s) => s.link() },
+    'replace the bot': {
+      start: () => putPlatform(teamsChannel({ clientId: OTHER })),
+      end: () => putPlatform(),
+    },
+    disconnect: {
+      start: () => putPlatform({ ...teamsChannel(), state: 'not_configured' }),
+      end: () => putPlatform(),
+    },
+  };
+  it.each([
+    ['unlink', true],
+    ['unlink', false],
+    ['replace the bot', true],
+    ['replace the bot', false],
+    ['disconnect', true],
+    ['disconnect', false],
+  ])(
+    'keeps Teams opt-ins and opt-outs after %s with explicit channel choices: %s',
+    async (outage, explicitChannels) => {
+      const s = setup();
+      expect((await s.link()).status).toBe(200);
+      await s.settings.putUserSettings(s.userId, {
+        types: {
+          'discussion.mention': { enabled: true, channels: ['teams'] },
+          'discussion.reply': { enabled: true, channels: [] },
+        },
+      });
+      await outages[outage].start(s);
+      // Teams is unavailable, but the person can still choose in-app
+      // notifications, or leave the channels of a type to their defaults.
+      const channelChoice = explicitChannels ? { channels: ['in-app'] } : {};
+      await s.settings.putUserSettings(s.userId, {
+        types: {
+          'discussion.mention': { enabled: false, ...channelChoice },
+          'discussion.reply': { enabled: true, ...channelChoice },
+        },
+      });
+      await outages[outage].end(s);
+
+      expect((await s.settings.getUserSettings(s.userId)).types).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'discussion.mention',
+            enabled: false,
+            channels: ['in-app', 'teams'],
+          }),
+          expect.objectContaining({ id: 'discussion.reply', enabled: true, channels: ['in-app'] }),
+        ]),
+      );
+      expect(
+        await s.settings.getDeliveryChannels({ userId: s.userId, eventType: 'discussion.reply' }),
+      ).toEqual(['in-app']);
+    },
+  );
 
   it('is removed with the settings of the person', async () => {
     const s = setup();
