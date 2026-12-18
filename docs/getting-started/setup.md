@@ -531,8 +531,8 @@ A Platform Admin can connect one Microsoft Teams bot in **Platform Admin →
 Notifications → Microsoft Teams**. Space Owners can then save the Teams
 channel of a space, and the bot posts the notifications the space chose to
 that channel. Members can connect their Microsoft account in **Account
-settings**, but cannot choose Microsoft Teams for their own notifications yet,
-so personal notifications are not sent to Teams.
+settings** and choose Microsoft Teams for their own notifications; the bot
+sends those to them in their chat with the bot.
 
 The platform uses a single-tenant bot of the Bot Framework in the Microsoft
 commercial cloud; Teams for government (GCC, GCC High and DoD) and the China
@@ -606,7 +606,7 @@ pages they link to.
    Azure Bot only.
 
 3. **Create the Teams app of the bot.** An Azure Bot alone is not a Teams app,
-   and Teams accepts a message of the bot only where its app is installed
+   and people cannot chat with a bot that is not connected to one
    ([Upload your custom app](https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-upload)).
    In the [Teams Developer Portal](https://dev.teams.microsoft.com/), select
    **Apps → New app**
@@ -627,7 +627,8 @@ pages they link to.
      ([app manifest](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-bots)).
      The Entra app, the Azure Bot, the Teams app and Platform Admin must all
      have this one ID. Select the **Team** scope, for space
-     channels (`team` in the
+     channels, and the **Personal** scope, for personal messages (`team` and
+     `personal` in the
      [app manifest](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-bots)).
    - In the manifest of the app (`manifest.json`), set `"manifestVersion"`
      to `"1.25"` or later, add `"supportsChannelFeatures": "tier1"` at the
@@ -661,8 +662,10 @@ pages they link to.
    - In **Teams apps → Manage apps**, open the app. Its app status must be
      **Unblocked**, and under **Manage access**, **Available to** must
      include the people who add it, for example **Everyone (org-wide
-     default)**. The same page has **Add to team**, to add the app to the team
-     of a space channel. If the app was submitted to the organization, its
+     default)**. **Installed for** installs the app in the personal scope of
+     the people it names, for example **Everyone**, which personal messages
+     need. The same page has **Add to team**, to add the app to the team of a
+     space channel. If the app was submitted to the organization, its
      **Publishing status** must be **Published**
      ([Manage apps](https://learn.microsoft.com/microsoftteams/manage-apps),
      [Publish a custom app](https://learn.microsoft.com/microsoftteams/submit-approve-custom-apps)).
@@ -680,10 +683,17 @@ pages they link to.
    take a few hours to take effect
    ([App setup policies](https://learn.microsoft.com/microsoftteams/teams-app-setup-policies#use-app-setup-policy-to-allow-agents)).
 
-5. **Install the app where messages go.** Add the app to each team whose
-   channel a space uses. For a private or shared channel, also add it to that
-   channel
-   ([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels)).
+5. **Install the app where messages go.**
+   - Add the app to each team whose channel a space uses. For a private or
+     shared channel, also add it to that channel
+     ([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels)).
+   - Install it for the people who want personal messages: a Teams
+     administrator sets **Installed for** on the app (step 4) or adds it to
+     an app setup policy in the Teams admin center (**Teams apps → Setup
+     policies**), which installs it for the people of that policy, or each
+     person adds the app in Teams. A change to a policy
+     can take a few hours
+     ([App setup policies](https://learn.microsoft.com/microsoftteams/teams-app-setup-policies)).
 
    The platform installs nothing for you. Teams accepts a message a bot sends
    on its own only where its app is installed
@@ -695,8 +705,12 @@ pages they link to.
      notification delivery function: `NotificationTeamsFailed` with the code
      `TEAMS_APP_NOT_IN_TEAM`, or `TEAMS_CHANNEL_NOT_FOUND` for a channel that
      does not exist.
+   - **A person without the app:** the same for that person, with the code
+     `TEAMS_APP_NOT_INSTALLED_FOR_PERSON`. Microsoft answers such a message
+     with a 403 `ForbiddenOperationException`. Other people and the space
+     channel are not affected.
    - A 403 usually means that the app is missing, but a Teams administrator
-     may also have blocked the app, or a person may have blocked the bot.
+     may also have blocked the app, or the person may have blocked the bot.
      When Microsoft names the cause, the log line has it in `providerCode`,
      for example `BotDisabledByAdmin`, `ConversationBlockedByUser` or
      `BotNotInConversationRoster`
@@ -747,13 +761,17 @@ checks them and uses the bot again.
 ### What the bot sends
 
 Each notification of a space starts a new post in its channel, with a short
-summary and an **Open in AI-DLC** button. Right before it posts, the
-platform checks again that the space still sends that kind of notification
-to the same channel.
+summary and an **Open in AI-DLC** button. A personal notification goes to the
+chat of the bot with the person, with the same summary and button: before
+each message, the platform asks Teams for that chat and posts to it. Before it
+sends a personal message, the platform checks again that the person is still
+a member of the space, chose Microsoft Teams for that kind of notification,
+and linked their account through the bot that is connected now.
 
 Delivery is best effort, as for Slack: an answer that does not confirm the
-message is not retried, because the message may already be in Teams. Posts
-to the same channel go one at a time, 0.55 seconds apart, within the per-second
+message is not retried, because the message may already be in Teams. Messages
+to the same channel or person go one at a time, 0.55 seconds apart, within the
+per-second
 [rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)
 of Teams for one conversation and within 60 in 30 seconds for one container
 of the delivery function. A refusal for a rate limit is waited for once when
@@ -761,18 +779,20 @@ Teams asks for 2 seconds or less, and is otherwise logged. If Teams refuses the 
 itself, the card in Platform Admin shows **Needs attention** and messages
 stop. Fix the Azure Bot, then select **Check connection**: the check asks
 Entra ID only, so the next message shows whether Teams accepts the bot again.
-After **Replace credentials** with a bot of another tenant, Space Owners save
-a channel of that tenant: the saved channel IDs belong to the teams of the old
-one.
 
 A member connects their account in **Account settings → Microsoft Teams** by
-signing in with their Microsoft account in the tenant of the bot. The platform
-keeps the Microsoft object ID, the tenant ID and the display name of that
-account, and no email address or token. A link counts only while the bot keeps
-the same tenant and app ID: after **Replace credentials** with another app or
-tenant, members connect again. A new client secret for the same app keeps the
-links. A guest of the tenant of the bot can also connect their account; the
-platform keeps the object ID the guest has in that tenant.
+signing in with their Microsoft account in the tenant of the bot. Microsoft
+Teams then appears in their notification settings, not selected; they choose
+it for the kinds they want. The platform keeps the Microsoft object ID, the
+tenant ID and the display name of that account, and no email address or
+token. A link counts only while the bot keeps the same tenant and app ID:
+after **Replace credentials** with another app or tenant, members connect
+again. A new client secret for the same app keeps the links. After the bot
+moves to another tenant, Space Owners save a channel of that tenant: the
+saved channel IDs belong to the teams of the old one. A guest of the tenant of
+the bot can also connect their account; the platform keeps the object ID the
+guest has in that tenant. Whether a guest receives personal messages is not
+verified.
 
 Before the bot can post to a channel, its Teams app must be installed in the
 team that holds the channel. Teams accepts a message a bot sends on its own
