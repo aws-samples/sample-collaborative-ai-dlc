@@ -844,57 +844,72 @@ describe('native-turn-start', () => {
     expect(running.deps.nativeTurn).toHaveBeenCalledOnce();
   });
 
-  it('never runs beside prepare of the same execution, in either order', async () => {
-    const activeJobs = new Map();
-    const transport = {
-      sendCallbackSuccess: vi.fn(async () => ({ delivered: true })),
-      sendCallbackHeartbeat: vi.fn(async () => ({ delivered: true })),
-      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-      activeJobs,
-    };
-    let finishPrepare;
-    let finishTurn;
-    const prepare = vi.fn(() => new Promise((resolve) => (finishPrepare = resolve)));
-    const turn = vi.fn(() => new Promise((resolve) => (finishTurn = resolve)));
-    const prepareStart = createNativePrepareStart({
-      ...transport,
-      nativePrepare: prepare,
-      completedJobs: new Map(),
-    });
-    const turnStart = createNativeTurnStart({
-      ...transport,
-      nativeTurn: turn,
-      completedJobs: new Map(),
-    });
-    const preparePayload = { command: 'native-prepare-start', ...ids, callbackId: 'cb-prepare' };
+  // Prepare has two names (shared/agent-command-registry.js), and one job
+  // under both: whichever the loop asked under, it holds the workspace against
+  // a turn, and a turn holds it against prepare. Through the dispatch of the
+  // server, with the one handler it has for each of the two commands.
+  it.each(['native-prepare-start', 'native-prepare-anew-start'])(
+    'never runs beside prepare of the same execution, in either order: %s',
+    async (prepareCommand) => {
+      const activeJobs = new Map();
+      const transport = {
+        sendCallbackSuccess: vi.fn(async () => ({ delivered: true })),
+        sendCallbackHeartbeat: vi.fn(async () => ({ delivered: true })),
+        log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        activeJobs,
+      };
+      let finishPrepare;
+      let finishTurn;
+      const prepare = vi.fn(() => new Promise((resolve) => (finishPrepare = resolve)));
+      const turn = vi.fn(() => new Promise((resolve) => (finishTurn = resolve)));
+      const handlers = {
+        nativePrepareStart: createNativePrepareStart({
+          ...transport,
+          nativePrepare: prepare,
+          completedJobs: new Map(),
+        }),
+        nativeTurnStart: createNativeTurnStart({
+          ...transport,
+          nativeTurn: turn,
+          completedJobs: new Map(),
+        }),
+      };
+      const dispatch = async (invocation) =>
+        (await dispatchInvocation({ payload: invocation, handlers })).body;
+      const preparePayload = { command: prepareCommand, ...ids, callbackId: 'cb-prepare' };
 
-    // Prepare removes and clones: a turn does not start beside it.
-    expect(await prepareStart(preparePayload)).toMatchObject({ ok: true, accepted: true });
-    expect(await turnStart(payload)).toEqual({
-      ok: false,
-      reason: 'native_workspace_busy',
-      detail: 'i1:native-workspace is held by native-prepare',
-    });
-    expect(turn).not.toHaveBeenCalled();
-    finishPrepare({ ok: true });
-    await flush();
+      // Prepare removes and clones: a turn does not start beside it.
+      expect(await dispatch(preparePayload)).toMatchObject({
+        ok: true,
+        accepted: true,
+        jobKey: 'i1:native-workspace',
+      });
+      expect(await dispatch(payload)).toMatchObject({
+        ok: false,
+        reason: 'native_workspace_busy',
+        detail: 'i1:native-workspace is held by native-prepare',
+      });
+      expect(turn).not.toHaveBeenCalled();
+      finishPrepare({ ok: true });
+      await flush();
 
-    // And prepare does not start beside a turn.
-    expect(await turnStart(payload)).toMatchObject({ ok: true, accepted: true });
-    expect(await prepareStart({ ...preparePayload, callbackId: 'cb-prepare-2' })).toEqual({
-      ok: false,
-      reason: 'native_workspace_busy',
-      detail: 'i1:native-workspace is held by native-turn',
-    });
-    expect(prepare).toHaveBeenCalledOnce();
-    finishTurn({ ok: true, result: 'waiting', message: '' });
-    await flush();
+      // And prepare does not start beside a turn.
+      expect(await dispatch(payload)).toMatchObject({ ok: true, accepted: true });
+      expect(await dispatch({ ...preparePayload, callbackId: 'cb-prepare-2' })).toMatchObject({
+        ok: false,
+        reason: 'native_workspace_busy',
+        detail: 'i1:native-workspace is held by native-turn',
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+      finishTurn({ ok: true, result: 'waiting', message: '' });
+      await flush();
 
-    // Another execution is not held up by either.
-    expect(
-      await turnStart({ ...payload, executionId: 'i2', intentId: 'i2', callbackId: 'cb-i2' }),
-    ).toMatchObject({ ok: true, accepted: true });
-    finishTurn({ ok: true, result: 'waiting', message: '' });
-    await flush();
-  });
+      // Another execution is not held up by either.
+      expect(
+        await dispatch({ ...payload, executionId: 'i2', intentId: 'i2', callbackId: 'cb-i2' }),
+      ).toMatchObject({ ok: true, accepted: true });
+      finishTurn({ ok: true, result: 'waiting', message: '' });
+      await flush();
+    },
+  );
 });

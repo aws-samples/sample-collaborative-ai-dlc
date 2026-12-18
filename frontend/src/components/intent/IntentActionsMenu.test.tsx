@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@/test/query';
+import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import type { IntentStatus } from '@/services/intents';
+import type { IntentDetail, IntentStatus } from '@/services/intents';
 import {
   IntentActionsMenu,
   cancelConfirmationCopy,
@@ -371,5 +371,234 @@ describe('Cancel while a native intent runs', () => {
     await userEvent.click(item);
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(handlers.onCancel).not.toHaveBeenCalled();
+  });
+});
+
+// A native intent that failed or was cancelled can be started over: its
+// workspace is emptied and set up again. The menu holds the rule, as it does
+// for Cancel, and asks before anything is sent.
+describe('Start over of a native intent', () => {
+  const DESCRIPTION =
+    'The workspace is emptied and set up again, and the agent starts from the request of this intent. What the agent wrote and was not delivered is lost, the answers given so far are not passed on, and the agent spends again.';
+  const STATUSES: IntentStatus[] = [
+    'DRAFT',
+    'CREATED',
+    'RUNNING',
+    'WAITING',
+    'SUCCEEDED',
+    'FAILED',
+    'CANCELLED',
+  ];
+  const native = (status: IntentStatus) => ({
+    status,
+    engine: 'native' as const,
+    title: 'Health endpoint',
+  });
+  const renderNative = (status: IntentStatus, props: Partial<IntentActionsMenuProps> = {}) => {
+    const onStartOver = vi.fn(() => Promise.resolve());
+    const utils = renderMenu({ intent: native(status), onStartOver, ...props });
+    return { ...utils, onStartOver };
+  };
+  const item = () => screen.getByRole('menuitem', { name: /^Start over/ });
+  const openConfirmation = async () => {
+    await openMenu();
+    await userEvent.click(item());
+    return screen.findByRole('alertdialog', { name: 'Start this intent over?' });
+  };
+
+  it('stands with the items that end or discard something, before them', async () => {
+    renderNative('FAILED');
+    await openMenu();
+    expect(menuItemNames()).toEqual([
+      'Intent configuration',
+      'Reshape remaining stages',
+      'Download workspace',
+      'Audit',
+      'Start over',
+      'Close failed run',
+      'Delete intent',
+    ]);
+    expect(item()).not.toHaveAttribute('aria-disabled');
+  });
+
+  it('is offered for a cancelled native intent, where nothing is left to cancel', async () => {
+    renderNative('CANCELLED');
+    await openMenu();
+    expect(menuItemNames().slice(3)).toEqual(['Audit', 'Start over', 'Delete intent']);
+  });
+
+  it('is the one item below the line for a member who may neither cancel nor delete', async () => {
+    renderNative('CANCELLED', { onCancel: undefined, onDelete: undefined });
+    await openMenu();
+    expect(menuItemNames().slice(3)).toEqual(['Audit', 'Start over']);
+    expect(screen.getAllByRole('separator')).toHaveLength(1);
+  });
+
+  it.each<IntentStatus>(['DRAFT', 'CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED'])(
+    'is left out for a %s native intent',
+    async (status) => {
+      renderNative(status);
+      await openMenu();
+      expect(screen.queryByRole('menuitem', { name: /Start over/ })).toBeNull();
+    },
+  );
+
+  it.each(STATUSES)('is left out for a %s platform intent', async (status) => {
+    const onStartOver = vi.fn();
+    renderMenu({ intent: { status, title: 'Cart quantity stepper' }, onStartOver });
+    await openMenu();
+    expect(screen.queryByRole('menuitem', { name: /Start over/ })).toBeNull();
+  });
+
+  it('is left out of a menu that is given no handler for it', async () => {
+    renderMenu({ intent: native('FAILED') });
+    await openMenu();
+    expect(screen.queryByRole('menuitem', { name: /Start over/ })).toBeNull();
+    expect(menuItemNames().slice(3)).toEqual(['Audit', 'Close failed run', 'Delete intent']);
+  });
+
+  it('asks in a destructive AlertDialog that says what is lost, and "Keep workspace" sends nothing', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    const { onStartOver } = renderNative('FAILED');
+
+    const dialog = await openConfirmation();
+    expect(within(dialog).getByText(DESCRIPTION)).toBeInTheDocument();
+    expect(dialog).toHaveTextContent('What the agent wrote and was not delivered is lost');
+    // A native intent has neither.
+    expect(dialog).not.toHaveTextContent(/stage|workflow/i);
+    const keep = within(dialog).getByRole('button', { name: 'Keep workspace' });
+    await waitFor(() => expect(keep).toHaveFocus());
+    expect(within(dialog).getByRole('button', { name: 'Start over' })).toHaveClass(
+      'bg-destructive',
+    );
+    expect(onStartOver).not.toHaveBeenCalled();
+
+    await userEvent.click(keep);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(onStartOver).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Intent actions' })).toHaveFocus(),
+    );
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it('leaves the intent as it is when the confirmation is dismissed with Escape', async () => {
+    const { onStartOver } = renderNative('CANCELLED');
+    await openConfirmation();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(onStartOver).not.toHaveBeenCalled();
+  });
+
+  it('calls the handler once when it is confirmed, and closes', async () => {
+    const { handlers, onStartOver } = renderNative('FAILED');
+    const dialog = await openConfirmation();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start over' }));
+
+    await waitFor(() => expect(onStartOver).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    // It is no cancel and no delete.
+    expect(handlers.onCancel).not.toHaveBeenCalled();
+    expect(handlers.onDelete).not.toHaveBeenCalled();
+  });
+
+  it('ends the confirmation with what the intent has cost so far', async () => {
+    const spent = {
+      metricId: 'm-1',
+      stageInstanceId: null,
+      metrics: { tokensInput: 1000, tokensOutput: 200 },
+      timestamp: '2026-12-08T10:00:00.000Z',
+      cost: {
+        model: null,
+        inputCost: 0.3,
+        outputCost: 0.12,
+        totalCost: 0.42,
+        currency: 'USD',
+        priced: true,
+        estimated: false,
+      },
+    } as IntentDetail['metrics'][number];
+    renderNative('FAILED', { metrics: [spent] });
+    const dialog = await openConfirmation();
+    expect(
+      within(dialog).getByText(`${DESCRIPTION} So far this intent has cost $0.42.`),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps the dialog open and busy while the start over is pending', async () => {
+    let resolve!: () => void;
+    const onStartOver = vi.fn(() => new Promise<void>((r) => (resolve = r)));
+    renderNative('FAILED', { onStartOver });
+    const dialog = await openConfirmation();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Start over' }));
+
+    expect(within(dialog).getByRole('button', { name: 'Start over' })).toHaveAttribute(
+      'aria-busy',
+      'true',
+    );
+    expect(within(dialog).getByRole('button', { name: 'Start over' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Keep workspace' })).toBeDisabled();
+    // A second press while it runs sends nothing more.
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    expect(onStartOver).toHaveBeenCalledTimes(1);
+
+    resolve();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  it('closes when the start over is refused, and can be pressed again', async () => {
+    const onStartOver = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Intent is RUNNING, cannot start over'))
+      .mockResolvedValue(undefined);
+    renderNative('FAILED', { onStartOver });
+
+    await userEvent.click(
+      within(await openConfirmation()).getByRole('button', { name: 'Start over' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(onStartOver).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(
+      within(await openConfirmation()).getByRole('button', { name: 'Start over' }),
+    );
+    await waitFor(() => expect(onStartOver).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  it('shows a reader who may not start it over the item, disabled with the reason', async () => {
+    const { onStartOver } = renderNative('FAILED', {
+      startOverDisabledReason: 'You have view-only access to this space.',
+    });
+    await openMenu();
+    expect(item()).toHaveAttribute('aria-disabled', 'true');
+    expect(item()).toHaveTextContent('You have view-only access to this space.');
+    await userEvent.click(item());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onStartOver).not.toHaveBeenCalled();
+  });
+
+  it('leaves the confirmations of Cancel and Delete as they were beside it', async () => {
+    const { handlers, onStartOver } = renderNative('FAILED');
+    await openMenu();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Close failed run' }));
+    const close = await screen.findByRole('alertdialog', { name: 'Close this failed run?' });
+    expect(close).toHaveTextContent(
+      'The failed run "Health endpoint" will be closed and its pending questions retired. History and documents are preserved.',
+    );
+    await userEvent.click(within(close).getByRole('button', { name: 'Keep run' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    await openMenu();
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete intent' }));
+    const remove = await screen.findByRole('alertdialog', { name: 'Delete this intent?' });
+    expect(remove).toHaveTextContent(
+      '"Health endpoint" and all of its documents, questions, discussions and run history will be permanently removed. This cannot be undone.',
+    );
+    await userEvent.click(within(remove).getByRole('button', { name: 'Delete intent' }));
+    await waitFor(() => expect(handlers.onDelete).toHaveBeenCalledTimes(1));
+    expect(handlers.onCancel).not.toHaveBeenCalled();
+    expect(onStartOver).not.toHaveBeenCalled();
   });
 });

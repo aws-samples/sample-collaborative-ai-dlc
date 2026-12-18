@@ -92,6 +92,7 @@ const PREPARE_REASONS = [
   'native_methodology_install_failed',
   'native_methodology_record_failed',
   'native_workspace_busy',
+  'native_workspace_not_emptied',
   'native_prepare_already_running',
   'native_prepare_callback_heartbeat_failed',
   'native_prepare_job_crashed',
@@ -181,6 +182,30 @@ describe('describeFailure for a native intent', () => {
     );
     expect(native('credential_invalid').sentence).toMatch(/settings/);
   });
+
+  it('says of a workspace that lost a checkout that a resume cannot work, and what does', () => {
+    expect(native('native_checkout_missing').sentence).toBe(
+      'A repository checkout is missing from the workspace of this intent, so the run cannot be resumed.',
+    );
+    // The same from a row that holds the reason as the start of its text.
+    expect(native(null, 'native_checkout_missing: shop is gone').sentence).toBe(
+      native('native_checkout_missing').sentence,
+    );
+  });
+
+  it('says of a start over that could not empty the workspace what went wrong', () => {
+    expect(native('native_workspace_not_emptied').sentence).toBe(
+      'The workspace of this intent could not be emptied before it is set up again.',
+    );
+  });
+
+  it.each(['native_checkout_missing', 'native_workspace_not_emptied'])(
+    'keeps %s a reason of a native run alone',
+    (code) => {
+      expect(FAILURE_SENTENCES[code]).toBeUndefined();
+      expect(describeFailure(code).sentence).toBe(GENERIC_FAILURE_SENTENCE);
+    },
+  );
 
   it('answers a platform intent as before for a reason only a native run has', () => {
     for (const code of Object.keys(NATIVE_FAILURE_SENTENCES)) {

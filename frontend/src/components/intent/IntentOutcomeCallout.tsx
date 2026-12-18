@@ -30,8 +30,12 @@ import { Button } from '@/components/ui/button';
 import { gateTabLabel } from '@/components/intent/PendingQuestionsTabs';
 import { displayStageName } from '@/lib/displayNames';
 import { describeFailure } from '@/lib/failureReasons';
+import {
+  costSoFarSentence,
+  nativeResumeCannotWork,
+  startOverConfirmationCopy,
+} from '@/lib/intentActions';
 import { isNativeIntent } from '@/lib/nativeIntent';
-import { formatCost, summarizeCost } from '@/lib/metricAggregation';
 import { ageLabel, deriveIntentStatus, latestActivityAt } from '@/lib/statusModel';
 import { gitRepoSlug } from '@/services/gitProvider';
 import type { IntentDetail, IntentGate, IntentStage } from '@/services/intents';
@@ -62,6 +66,12 @@ export interface IntentOutcomeActions {
    * beginning ("Restart workflow"), a native intent resumes its run ("Resume").
    */
   startAgain?: IntentOutcomeAction;
+  /**
+   * Start a native intent over: its workspace is emptied and set up again.
+   * The line offers it in the place of "Resume" for a failure that a resume
+   * runs into again (`nativeResumeCannotWork`), and in no other state.
+   */
+  startOver?: IntentOutcomeAction;
   /** Re-send a recorded answer whose callback failed (`intent.resumeRequired`). */
   resume?: IntentOutcomeAction;
   /** Inspect or retry publication after success (secondary). */
@@ -241,6 +251,10 @@ interface Confirmation {
   title: string;
   description: string;
   confirm: string;
+  /** The cancel button, which says what is kept. Default: "Keep run". */
+  keep?: string;
+  /** The action discards data: its button in the dialog is the destructive one. */
+  destructive?: boolean;
 }
 
 function ActionButton({
@@ -280,8 +294,9 @@ function ActionButton({
           <AlertDialogDescription>{confirm.description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Keep run</AlertDialogCancel>
+          <AlertDialogCancel>{confirm.keep ?? 'Keep run'}</AlertDialogCancel>
           <AlertDialogAction
+            variant={confirm.destructive ? 'destructive' : 'default'}
             onClick={() => {
               setOpen(false);
               action.onClick();
@@ -358,11 +373,7 @@ export function IntentOutcomeCallout({
   const failedEarly = native ? 'Failed' : 'Failed before the first stage';
 
   // Every attempt's metrics: the intent's spend so far, not one run's.
-  const spentSoFar = summarizeCost(detail.metrics);
-  const costSentence =
-    spentSoFar && spentSoFar.priced
-      ? ` So far this intent has cost ${spentSoFar.estimated ? 'about ' : ''}${formatCost(spentSoFar.totalCost, spentSoFar.currency)}.`
-      : '';
+  const costSentence = costSoFarSentence(detail.metrics);
   const restartWorkflowConfirm: Confirmation = {
     title: 'Restart this workflow from the beginning?',
     description: `A new run starts and agents begin working — and spending — again. The ${intent.status === 'FAILED' ? 'failed' : 'current'} run stays in history.${costSentence}`,
@@ -381,19 +392,37 @@ export function IntentOutcomeCallout({
     confirm: 'Restart from this stage',
   });
   // Restart from the stage when the caller allows it, else the whole workflow,
-  // or the run of a native intent.
+  // or the run of a native intent. Where a resume of that run fails again, a
+  // start over stands in its place.
   const restartStage = actions.restartFromStage;
-  const restartAction = () =>
-    restartStage ? (
-      <ActionButton
-        action={restartStage}
-        variant="default"
-        icon={RotateCcw}
-        confirm={restartStageConfirm(restartStage.stageId)}
-      >
-        Restart from {stageName(restartStage.stageId)}
-      </ActionButton>
-    ) : actions.startAgain ? (
+  const startOver = nativeResumeCannotWork(intent) ? actions.startOver : undefined;
+  const restartAction = () => {
+    if (restartStage) {
+      return (
+        <ActionButton
+          action={restartStage}
+          variant="default"
+          icon={RotateCcw}
+          confirm={restartStageConfirm(restartStage.stageId)}
+        >
+          Restart from {stageName(restartStage.stageId)}
+        </ActionButton>
+      );
+    }
+    if (startOver) {
+      return (
+        <ActionButton
+          action={startOver}
+          variant="default"
+          icon={RotateCcw}
+          confirm={{ ...startOverConfirmationCopy(detail.metrics), destructive: true }}
+        >
+          Start over
+        </ActionButton>
+      );
+    }
+    if (!actions.startAgain) return null;
+    return (
       <ActionButton
         action={actions.startAgain}
         variant="default"
@@ -402,7 +431,8 @@ export function IntentOutcomeCallout({
       >
         {native ? 'Resume' : 'Restart workflow'}
       </ActionButton>
-    ) : null;
+    );
+  };
   const pullRequest = pullRequestLinks(detail)[0];
   const pullRequestAction = pullRequest ? (
     <ExternalLinkButton href={pullRequest.href}>{pullRequest.label}</ExternalLinkButton>
