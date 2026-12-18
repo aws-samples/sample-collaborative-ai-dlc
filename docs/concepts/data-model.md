@@ -2146,12 +2146,13 @@ marker and publishes nothing. A `DiscussionNotificationPublishFailed` with
 `<project>-notification-discussion-publish-failed-<environment>`. One with
 `dropped: false`, the requests of a redaction that a later pass publishes
 again, raises `<project>-notification-discussion-redaction-publish-failed-<environment>`
-when it is logged in 2 of 3 periods of 5 minutes: until those requests are
+when it is logged in 2 of 9 periods of 5 minutes: until those requests are
 published, the notification records still hold an excerpt of the redacted
-text. The pass tries them again with no limit, up to 15 minutes apart, so
-the alarm can clear while the text is still there; check the event bus
-of the platform and the logs of the discussions function. An entry of a failed
-step of the pass (`operation` `read`, `rearmMarker` or `clearMarker`) has no
+text. The pass tries them again with no limit, about 16 minutes apart (more
+while many markers are due), so the alarm stays raised while the failures go
+on and clears about 30 minutes after the last one; check the event bus of the
+platform and the logs of the discussions function. An entry of a failed step
+of the pass (`operation` `read`, `rearmMarker` or `clearMarker`) has no
 `dropped` and raises neither alarm.
 
 ### Gate notification records

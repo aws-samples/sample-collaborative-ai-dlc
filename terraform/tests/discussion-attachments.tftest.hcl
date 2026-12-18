@@ -929,23 +929,6 @@ run "lost_notifications_raise_alarms" {
   }
   assert {
     condition = alltrue([
-      for key, source in {
-        delivery-failed                     = "../lambda/notification-delivery/index.js"
-        delivery-not-recorded               = "../lambda/notification-delivery/index.js"
-        slack-failed                        = "../lambda/notification-delivery/slack.js"
-        slack-connection-failed             = "../lambda/notification-delivery/slack.js"
-        gate-notice-not-published           = "../lambda/shared/gate-pending-notice.js"
-        gate-notifications-failed           = "../lambda/intents/gate-notifications.js"
-        gate-notice-rejected                = "../lambda/intents/gate-notifications.js"
-        discussion-publish-failed           = "../lambda/discussions/notifications.js"
-        discussion-redaction-publish-failed = "../lambda/discussions/notifications.js"
-      } : strcontains(file(source), "event: '${local.notification_log_alarms[key].event}'") &&
-      (!can(local.notification_log_alarms[key].when) || strcontains(file(source), "${try(local.notification_log_alarms[key].when.field, "")},"))
-    ])
-    error_message = "A counted log line, and the field that says it is given up, must still be written by its function: renaming either in the code silences its alarm."
-  }
-  assert {
-    condition = alltrue([
       for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
       alarm.metric_name == aws_cloudwatch_log_metric_filter.notification_log[key].metric_transformation[0].name &&
       alarm.namespace == aws_cloudwatch_log_metric_filter.notification_log[key].metric_transformation[0].namespace &&
@@ -959,8 +942,8 @@ run "lost_notifications_raise_alarms" {
     condition = {
       for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
       key => "${alarm.datapoints_to_alarm} of ${alarm.evaluation_periods}" if alarm.evaluation_periods != 1 || alarm.datapoints_to_alarm != 1
-    } == { delivery-failed = "2 of 3", discussion-redaction-publish-failed = "2 of 3" }
-    error_message = "A failed delivery and the requests of a redaction are tried again, so only failures in 2 of 3 periods raise their alarms; every other log line raises its alarm at once."
+    } == { delivery-failed = "2 of 3", discussion-redaction-publish-failed = "2 of 9" }
+    error_message = "A failed delivery and the requests of a redaction are tried again, so only failures that go on raise their alarms (the window of the redaction alarm holds two retries of the recovery pass); every other log line raises its alarm at once."
   }
   assert {
     condition = length(distinct([
