@@ -174,6 +174,31 @@ describe('RuleStack', () => {
     expect(within(stage).queryByText(/filed under/)).not.toBeInTheDocument();
   });
 
+  it('shows deduplicated skip and unplaced warnings on every duplicate ref row', () => {
+    renderStack({
+      workflow: workflow([
+        { ruleId: 'stage-rule', layer: 'stage', ruleTenant: 'SYSTEM' },
+        { ruleId: 'stage-rule', layer: 'project', ruleTenant: 'SYSTEM' },
+        { ruleId: 'p-rule', layer: 'phase', ruleTenant: 'SYSTEM' },
+        { ruleId: 'p-rule', layer: 'project', ruleTenant: 'SYSTEM' },
+      ]),
+      ruleLib: [
+        ...ruleLib,
+        rule({ id: 'p-rule', name: 'Phase Rule', layer: 'phase', phase: 'operation' }),
+      ],
+      unresolved: [],
+      inapplicable: [{ ruleId: 'stage-rule', layer: 'stage', reason: 'stage_layer' }],
+      unplaced: [{ ruleId: 'p-rule', layer: 'phase', phase: 'operation' }],
+    });
+
+    const stage = screen.getByTestId('rule-layer-stage');
+    expect(within(stage).getAllByText(/not applied to runs yet/)).toHaveLength(2);
+    const phase = screen.getByTestId('rule-layer-phase');
+    expect(
+      within(phase).getAllByText(/no stage is placed in the operation phase yet/),
+    ).toHaveLength(2);
+  });
+
   it('notes a phase rule whose phase has no placed stage', () => {
     renderStack({
       workflow: workflow([{ ruleId: 'p-rule', layer: 'phase', ruleTenant: 'SYSTEM' }]),

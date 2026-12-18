@@ -290,14 +290,28 @@ const inapplicableReason = (rule) => {
 };
 
 const compileRules = (placements, ruleRefs, rulesById, stagesById) => {
-  const resolved = ruleRefs.map((ref) => rulesById[ref.ruleId]).filter(Boolean);
-  const unresolved = ruleRefs.filter((ref) => !rulesById[ref.ruleId]).map((ref) => ref.ruleId);
-  // Refs that resolve but that runs skip: the composer warns about them, since
-  // they are otherwise indistinguishable from rules that apply.
-  const inapplicable = ruleRefs.flatMap((ref) => {
+  // A rule can have duplicate refs (for example, after concurrent attaches).
+  // Resolve each canonical block once and use its own layer for application.
+  const resolvedById = new Map();
+  const unresolvedIds = new Set();
+  for (const ref of ruleRefs) {
     const rule = rulesById[ref.ruleId];
-    const reason = rule ? inapplicableReason(rule) : null;
-    return reason ? [{ ruleId: ref.ruleId, layer: ref.layer, reason }] : [];
+    if (!rule) {
+      unresolvedIds.add(ref.ruleId);
+      continue;
+    }
+    const ruleId = rule.blockId ?? rule.id ?? ref.ruleId;
+    if (!resolvedById.has(ruleId)) resolvedById.set(ruleId, { rule, ref, ruleId });
+  }
+  const resolvedEntries = [...resolvedById.values()];
+  const resolved = resolvedEntries.map(({ rule }) => rule);
+  const unresolved = [...unresolvedIds];
+  // Refs that resolve but that runs skip: the composer warns about them, since
+  // they are otherwise indistinguishable from rules that apply. Use the first
+  // stored ref's layer to preserve the existing diagnostic output contract.
+  const inapplicable = resolvedEntries.flatMap(({ rule, ref, ruleId }) => {
+    const reason = inapplicableReason(rule);
+    return reason ? [{ ruleId, layer: ref.layer, reason }] : [];
   });
   // Phase rules that apply, but to a phase no stage of the workflow is placed
   // in, so no run of this workflow loads them. A scope that skips a phase is
@@ -305,12 +319,11 @@ const compileRules = (placements, ruleRefs, rulesById, stagesById) => {
   const placedPhases = new Set(
     placements.map((p) => stagesById[p.stageId]?.phase).filter((phase) => phase),
   );
-  const unplaced = ruleRefs.flatMap((ref) => {
-    const rule = rulesById[ref.ruleId];
-    return rule?.layer === 'phase' && rule.phase && !placedPhases.has(rule.phase)
-      ? [{ ruleId: ref.ruleId, layer: ref.layer, phase: rule.phase }]
-      : [];
-  });
+  const unplaced = resolvedEntries.flatMap(({ rule, ref, ruleId }) =>
+    rule.layer === 'phase' && rule.phase && !placedPhases.has(rule.phase)
+      ? [{ ruleId, layer: ref.layer, phase: rule.phase }]
+      : [],
+  );
 
   const universal = resolved
     .filter((rule) => UNIVERSAL_LAYERS.includes(rule.layer))
