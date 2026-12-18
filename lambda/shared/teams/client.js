@@ -1,8 +1,9 @@
-// The Microsoft side of the Teams set-up: it asks Microsoft Entra ID for a
-// token of the Bot Framework with the credentials of the bot. A token proves
-// that the tenant, the app (client) ID and the client secret belong together.
-// It does not prove that the bot is registered for Teams or installed
-// anywhere: only a message does.
+// The Microsoft side of Teams: it asks Microsoft Entra ID for a token of the
+// Bot Framework with the credentials of the bot, and posts a message to a
+// Teams channel through the Bot Framework Connector. A token proves that the
+// tenant, the app (client) ID and the client secret belong together. It does
+// not prove that the bot is registered for Teams or installed anywhere: only
+// a message does.
 //
 // It also verifies the Microsoft account of a person who connects Microsoft
 // Teams in Account settings: it redeems the authorization code of that
@@ -13,12 +14,13 @@ import { GUID } from './ids.js';
 // Microsoft answers and fetch errors can contain trace data and request
 // values. Only fixed messages and allowlisted codes leave this adapter.
 export class TeamsSettingsError extends Error {
-  constructor(status, code, message, { permanent = false } = {}) {
+  constructor(status, code, message, { permanent = false, retryAfterMs } = {}) {
     super(message);
     this.name = 'TeamsSettingsError';
     this.status = status;
     this.code = code;
     this.permanent = permanent;
+    if (retryAfterMs !== undefined) this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -35,6 +37,14 @@ const LOGIN_HOST = 'https://login.microsoftonline.com';
 
 // The scope of a token for the Bot Framework Connector, which sends to Teams.
 const BOT_FRAMEWORK_SCOPE = 'https://api.botframework.com/.default';
+
+// The global address Microsoft gives for a message a bot sends on its own,
+// when no incoming activity names the address to answer on. The bot of the
+// platform never receives an activity, so it always uses this one. It is the
+// address of the commercial cloud, like the Entra ID endpoint below: GCC,
+// GCC High and DoD have their own and are not supported.
+// https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages
+const BOT_CONNECTOR_URL = 'https://smba.trafficmanager.net/teams/';
 
 // Entra ID error codes (AADSTS…) that name what is wrong with the credentials.
 // Each one is permanent: the same credentials fail again until they change.
@@ -64,6 +74,101 @@ const unavailable = () =>
     'TEAMS_UNAVAILABLE',
     'Microsoft Entra ID could not be reached. Try again later.',
   );
+
+// What the Bot Connector answered to a message, as a fixed code. A 401 is
+// about the bot itself, so it is permanent for the whole connection; a 403 or
+// a 404 is about one channel. Microsoft asks to retry 412 and 429 after the
+// time it names (Retry-After, in seconds or as an HTTP date). Any other
+// server error or a lost answer may come after the message was posted.
+// https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit
+const SEND_REFUSALS = {
+  401: () =>
+    new TeamsSettingsError(
+      401,
+      'TEAMS_BOT_UNAUTHORIZED',
+      'Microsoft Teams refused the bot. Check that an Azure Bot uses this app and has the Microsoft Teams channel.',
+      { permanent: true },
+    ),
+  403: () =>
+    new TeamsSettingsError(
+      403,
+      'TEAMS_APP_NOT_IN_TEAM',
+      'Microsoft Teams refused the post to this channel. Check that the Teams app of the bot is added to the team of the channel.',
+    ),
+  404: () =>
+    new TeamsSettingsError(404, 'TEAMS_CHANNEL_NOT_FOUND', 'Microsoft Teams has no such channel.'),
+};
+
+const DEFAULT_RETRY_AFTER_MS = 1000;
+
+const retryAfterMsOf = (header, now) => {
+  if (!header) return DEFAULT_RETRY_AFTER_MS;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? DEFAULT_RETRY_AFTER_MS : Math.max(0, date - now);
+};
+
+const notConfirmed = () =>
+  new TeamsSettingsError(
+    503,
+    'TEAMS_UNAVAILABLE',
+    'Microsoft Teams did not confirm the message. Try again later.',
+  );
+
+// The error codes of Microsoft's table for the Bot Connector that say why a
+// message was refused (`error.code` of the answer). A 403 has several: the
+// Teams app of the bot is missing where the message goes, or an administrator
+// or the person blocked the bot. Only these leave the adapter, as
+// `providerCode`, so that the log tells them apart.
+// https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#status-codes-from-agent-conversational-apis
+const PROVIDER_CODES = new Set([
+  'BotDisabledByAdmin',
+  'BotNotInConversationRoster',
+  'ConversationBlockedByUser',
+  'ForbiddenOperationException',
+  'InvalidBotApiHost',
+  'NotEnoughPermissions',
+]);
+const providerCodeOf = (data) => {
+  const code = data?.error?.code;
+  return PROVIDER_CODES.has(code) ? code : undefined;
+};
+
+// Microsoft answers `InvalidBotApiHost` when the tenant is in a government
+// cloud, whose Teams has another address. That holds for every message of
+// the bot, so it is permanent for the connection.
+const unsupportedCloud = () =>
+  new TeamsSettingsError(
+    403,
+    'TEAMS_CLOUD_NOT_SUPPORTED',
+    'The tenant of the bot is in a Microsoft government cloud, which the platform does not support.',
+    { permanent: true },
+  );
+
+const failureOf = (response, now) => {
+  const { status } = response;
+  if (status === 412 || status === 429) {
+    return new TeamsSettingsError(503, 'TEAMS_RATE_LIMITED', 'Microsoft Teams is busy.', {
+      retryAfterMs: retryAfterMsOf(response.headers.get('retry-after'), now),
+    });
+  }
+  if (SEND_REFUSALS[status]) return SEND_REFUSALS[status]();
+  if (status >= 500) return notConfirmed();
+  return new TeamsSettingsError(
+    400,
+    'TEAMS_MESSAGE_REFUSED',
+    'Microsoft Teams refused the message.',
+  );
+};
+
+const sendFailureOf = (response, data, now) => {
+  const providerCode = providerCodeOf(data);
+  if (providerCode === 'InvalidBotApiHost') return unsupportedCloud();
+  const failure = failureOf(response, now);
+  if (providerCode) failure.providerCode = providerCode;
+  return failure;
+};
 
 const errorCodesOf = (data) =>
   Array.isArray(data?.error_codes) ? data.error_codes.filter(Number.isInteger) : [];
@@ -123,7 +228,8 @@ const displayNameOf = (name) =>
 
 // `timeoutMs` bounds one request to Microsoft, reading the answer included.
 // A sign-in makes at most two, the code exchange and the signing keys, so
-// both end well inside the 25 s of the settings Lambda. `identityKeys` gives
+// both end well inside the 25 s of the settings Lambda. A message to a
+// channel makes two as well, the token and the post. `identityKeys` gives
 // the signing keys of a tenant.
 export const createTeamsClient = ({
   fetchImpl = fetch,
@@ -145,6 +251,27 @@ export const createTeamsClient = ({
     } catch {
       throw unavailable();
     }
+  };
+
+  // Posts to the Bot Connector and answers with the JSON it returned, if any.
+  // The answer is always read, so that the connection is released. A body
+  // that cannot be read changes nothing: the status already decided.
+  const postToConnector = async (accessToken, path, body) => {
+    let response;
+    try {
+      response = await fetchImpl(`${BOT_CONNECTOR_URL}${path}`, {
+        method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw notConfirmed();
+    }
+    const data = await response.json().catch(() => undefined);
+    if (!response.ok) throw sendFailureOf(response, data, clock());
+    return data;
   };
 
   // The Bot Framework token Entra ID issues for the credentials, and how many
@@ -205,6 +332,19 @@ export const createTeamsClient = ({
     // Resolves when Entra ID issues a Bot Framework token for the credentials.
     async check(credentials) {
       await issueToken(credentials);
+    },
+    issueToken,
+    // Starts a new conversation in the channel with the activity as its first
+    // message, in one request: the one botbuilder's
+    // TeamsInfo.sendMessageToTeamsChannel makes, with the tenant of the bot.
+    // https://learn.microsoft.com/azure/bot-service/rest-api/bot-framework-rest-connector-api-reference#create-conversation
+    async sendToChannel(accessToken, { tenantId, channelId, activity }) {
+      const body = {
+        isGroup: true,
+        channelData: { channel: { id: channelId }, tenant: { id: tenantId } },
+        activity,
+      };
+      await postToConnector(accessToken, 'v3/conversations', body);
     },
 
     // Redeems the authorization code of a person's sign-in and answers with
