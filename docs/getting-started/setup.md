@@ -1002,11 +1002,26 @@ The option implies `--reapply`. It writes the current UTC ISO week, for
 example `os_packages_epoch = "2026-W48"`, to the environment's `.tfvars` file,
 so later deployments, including a direct `terraform plan`, keep that value. A
 new value gives both images a new tag and reruns only their last layer, which
-upgrades the OS packages; the tool and dependency layers stay cached. A plain
-`update` never changes the value. Every deployment prints
-`OS package epoch: <value> (<source>)`, where the source is the name of the
-`.tfvars` file, `--var`, `TF_VAR_os_packages_epoch` or `default`, and notes when the value is older than
-the current week.
+upgrades the OS packages; the tool and dependency layers stay cached. Every
+deployment prints `OS package epoch: <value> (<source>)`, where the source is
+the name of the `.tfvars` file, `--var`, `TF_VAR_os_packages_epoch` or
+`default`, and notes when the value is older than the current week. Under the
+installer, the note and the summary print the full command that refreshes this
+installation, with its release, `--profile` and `XDG_*` folders.
+
+An `update` run at a terminal without `--yes` offers the refresh when the
+`.tfvars` file (or `TF_VAR_os_packages_epoch`) holds an epoch from an earlier
+week, before anything is deployed:
+
+```text
+OS packages were last refreshed in 2026-W40. Refresh them now? This rebuilds the AgentCore and Yjs images and creates a new AgentCore runtime version. [y/N]
+```
+
+`y` or `yes` does the same as `--refresh-os-packages`, so the update deploys
+even when the release is unchanged. Any other answer, including Enter, keeps the
+plain update, which never changes the value. There is no question with `--yes`,
+without a terminal (scripts and CI), with `--refresh-os-packages`, without an
+epoch, or with a custom value such as `2026-W48.2`.
 
 A second refresh in the same week writes the same value and rebuilds nothing.
 To refresh again within the week, set a custom value in the `.tfvars` file, for

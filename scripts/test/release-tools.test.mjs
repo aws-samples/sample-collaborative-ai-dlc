@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   appendFileSync,
   cpSync,
   existsSync,
@@ -3414,7 +3415,7 @@ test('installer summary repeats the deployed OS package epoch, with the refresh 
   assert.equal(old.status, 0, old.stderr);
   assert.match(
     old.stdout,
-    /^  OS packages: +last refreshed 2026-W01; refresh with update --refresh-os-packages$/m,
+    /^  OS packages: +last refreshed 2026-W01; refresh with: XDG_CONFIG_HOME=\S+ XDG_DATA_HOME=\S+ bash \S+\/scripts\/install\.sh update --refresh-os-packages --version 2\.0\.0( --profile \S+)?$/m,
   );
 
   const current = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], {
@@ -4330,7 +4331,9 @@ const stubIsoWeek = (bin) =>
     { mode: 0o755 },
   );
 
-test('installer refreshes OS packages only on request and persists the epoch', () => {
+// A v2.2.0 release whose deploy-terraform.sh logs the phase, the epoch in the
+// tfvars file and the refresh command the installer passes to it.
+const osRefreshFixture = () => {
   const repository = createReleaseRepository();
   writeFileSync(
     join(repository, 'scripts/deploy-terraform.sh'),
@@ -4339,6 +4342,7 @@ test('installer refreshes OS packages only on request and persists the epoch', (
       'tfvars="$AIDLC_CONFIG_DIR/environments/$1.tfvars"',
       'epoch="$(sed -nE \'s/^os_packages_epoch = "(.*)"$/\\1/p\' "$tfvars")"',
       'printf "%s %s\\n" "$3" "${epoch:-none}" >> "$AIDLC_DEPLOY_LOG"',
+      'printf "%s\\n" "${AIDLC_OS_PACKAGES_REFRESH_COMMAND:-}" > "$AIDLC_DEPLOY_LOG.command"',
       '[[ "$3" == "${AIDLC_FAIL_PHASE:-}" ]] && exit 42',
       'exit 0',
       '',
@@ -4370,7 +4374,11 @@ test('installer refreshes OS packages only on request and persists the epoch', (
   const deployments = () => readFileSync(env.AIDLC_DEPLOY_LOG, 'utf8').trim().split('\n');
   const update = (args, extra = {}) =>
     run('bash', [installer, 'update', ...args], { env: { ...env, ...extra } });
+  return { env, tfvars, pending, deployments, update };
+};
 
+test('installer refreshes OS packages only on request and persists the epoch', () => {
+  const { env, tfvars, pending, deployments, update } = osRefreshFixture();
   const installed = run('bash', [installer, 'install'], { env });
   assert.equal(installed.status, 0, installed.stderr);
   assert.deepEqual(deployments(), ['plan none', 'apply none']);
@@ -4439,6 +4447,174 @@ test('installer refreshes OS packages only on request and persists the epoch', (
     pinned.stderr.includes(`does not rebuild pinned images (agentcore in ${tfvars})`),
     pinned.stderr,
   );
+});
+
+// Runs the installer with a terminal on stdin and stdout, as an operator's
+// shell has, and types each answer once its prompt appears. stdout holds
+// stdout and stderr together, with \r\n line ends. A prompt nobody answers
+// would wait forever, so the run is killed after 30 s without output. Python
+// itself runs with this process's environment: a python3 shim, such as
+// mise's, reads its own folders from the XDG variables the installer gets.
+const installerOnTerminal = (args, env, answers = []) => {
+  const program = `
+import json, os, pty, select, sys
+answers = json.loads(sys.argv[1])
+child_env = json.loads(sys.argv[2])
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvpe("bash", ["bash", *sys.argv[3:]], child_env)
+out, seen = b"", 0
+while True:
+    ready, _, _ = select.select([fd], [], [], 30)
+    if not ready:
+        os.kill(pid, 9)
+        break
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    if answers and answers[0][0].encode() in out[seen:]:
+        seen = out.index(answers[0][0].encode(), seen) + len(answers[0][0])
+        os.write(fd, answers.pop(0)[1].encode())
+_, status = os.waitpid(pid, 0)
+sys.stdout.write(out.decode())
+sys.exit(os.waitstatus_to_exitcode(status))
+`;
+  const childEnv = JSON.stringify({ ...process.env, ...env, PWD: root });
+  return spawnSync(
+    'python3',
+    ['-c', program, JSON.stringify(answers), childEnv, installer, ...args],
+    {
+      cwd: root,
+      encoding: 'utf8',
+    },
+  );
+};
+
+const refreshPrompt =
+  'OS packages were last refreshed in 2026-W40. Refresh them now? This rebuilds the AgentCore and Yjs images and creates a new AgentCore runtime version. [y/N]';
+
+// An installation whose tfvars file holds the given epoch, in week 2026-W53,
+// updated by an operator who answers the prompts.
+const installedWithEpoch = (epoch) => {
+  const fixture = osRefreshFixture();
+  const installed = run('bash', [installer, 'install'], { env: fixture.env });
+  assert.equal(installed.status, 0, installed.stderr);
+  appendFileSync(fixture.tfvars, `os_packages_epoch = "${epoch}"\n`);
+  return { ...fixture, env: { ...fixture.env, AIDLC_YES: '0' } };
+};
+
+test('an interactive update offers to refresh old OS packages, and yes refreshes them', () => {
+  const { env, tfvars, deployments } = installedWithEpoch('2026-W40');
+  const result = installerOnTerminal(['update'], env, [
+    ['Refresh them now?', 'y\n'],
+    ['again? [y/N]', 'y\n'],
+  ]);
+  assert.equal(result.status, 0, result.stdout);
+  assert.ok(result.stdout.includes(refreshPrompt), result.stdout);
+  assert.deepEqual(deployments().slice(2), ['plan 2026-W53', 'apply 2026-W53']);
+  assert.match(readFileSync(tfvars, 'utf8'), /^os_packages_epoch = "2026-W53"$/m);
+});
+
+for (const [label, answer] of [
+  ['n', 'n\n'],
+  ['Enter', '\n'],
+]) {
+  test(`an interactive update keeps the OS packages when the answer is ${label}`, () => {
+    const { env, tfvars, deployments } = installedWithEpoch('2026-W40');
+    const result = installerOnTerminal(['update'], env, [['Refresh them now?', answer]]);
+    assert.equal(result.status, 0, result.stdout);
+    assert.ok(result.stdout.includes(refreshPrompt), result.stdout);
+    assert.match(result.stdout, /Already on AI-DLC v2\.2\.0\./);
+    assert.deepEqual(deployments(), ['plan none', 'apply none']);
+    assert.match(readFileSync(tfvars, 'utf8'), /^os_packages_epoch = "2026-W40"$/m);
+  });
+}
+
+test('an update with --yes does not offer the OS package refresh', () => {
+  const { env } = installedWithEpoch('2026-W40');
+  const result = installerOnTerminal(['update', '--yes'], env);
+  assert.equal(result.status, 0, result.stdout);
+  assert.doesNotMatch(result.stdout, /Refresh them now\?/);
+  assert.match(result.stdout, /Already on AI-DLC v2\.2\.0\./);
+});
+
+test('an update without a terminal does not offer the OS package refresh', () => {
+  const { update } = installedWithEpoch('2026-W40');
+  const result = update([], { AIDLC_YES: '0' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, /Refresh them now\?/);
+  assert.match(result.stdout, /Already on AI-DLC v2\.2\.0\./);
+});
+
+test('an update with --refresh-os-packages does not ask again', () => {
+  const { env, deployments } = installedWithEpoch('2026-W40');
+  const result = installerOnTerminal(['update', '--refresh-os-packages'], env, [
+    ['again? [y/N]', 'y\n'],
+  ]);
+  assert.equal(result.status, 0, result.stdout);
+  assert.doesNotMatch(result.stdout, /Refresh them now\?/);
+  assert.deepEqual(deployments().slice(2), ['plan 2026-W53', 'apply 2026-W53']);
+});
+
+test('an update in the week of the last refresh does not offer it', () => {
+  const { env } = installedWithEpoch('2026-W53');
+  const result = installerOnTerminal(['update'], env);
+  assert.equal(result.status, 0, result.stdout);
+  assert.doesNotMatch(result.stdout, /Refresh them now\?/);
+  assert.match(result.stdout, /Already on AI-DLC v2\.2\.0\./);
+});
+
+test('an update with a custom OS package epoch does not offer the refresh', () => {
+  const { env } = installedWithEpoch('2026-W40.2');
+  const result = installerOnTerminal(['update'], env);
+  assert.equal(result.status, 0, result.stdout);
+  assert.doesNotMatch(result.stdout, /Refresh them now\?/);
+});
+
+test('a downloaded copy of the installer names its own file in the refresh command', () => {
+  const { env } = osRefreshFixture();
+  const copy = join(mkdtempSync(join(tmpdir(), 'aidlc-download-')), 'aidlc-install.sh');
+  copyFileSync(join(root, installer), copy);
+  const installed = run('bash', [copy, 'install', '--profile', 'aidlc-test'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+
+  const reapplied = run('bash', [copy, 'update', '--reapply'], { env });
+
+  assert.equal(reapplied.status, 0, reapplied.stderr);
+  const command = readFileSync(`${env.AIDLC_DEPLOY_LOG}.command`, 'utf8').trim();
+  assert.ok(command.includes(` bash ${copy} update --refresh-os-packages `), command);
+  assert.match(
+    reapplied.stdout,
+    /^  Status: +XDG_CONFIG_HOME=\S+ XDG_DATA_HOME=\S+ bash \S+\/aidlc-install\.sh status --profile aidlc-test$/m,
+  );
+});
+
+test('the installer hands deploy-terraform.sh the command that refreshes this installation', () => {
+  const { env, deployments, update } = osRefreshFixture();
+  const installed = run('bash', [installer, 'install', '--profile', 'aidlc-test'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  const reapplied = update(['--reapply']);
+  assert.equal(reapplied.status, 0, reapplied.stderr);
+  const command = readFileSync(`${env.AIDLC_DEPLOY_LOG}.command`, 'utf8').trim();
+  assert.equal(
+    command,
+    `XDG_CONFIG_HOME=${env.XDG_CONFIG_HOME} XDG_DATA_HOME=${env.XDG_DATA_HOME} ` +
+      `bash ${join(root, installer)} update --refresh-os-packages --version 2.2.0 --profile aidlc-test`,
+  );
+
+  // Pasted into a shell whose XDG folders name another place, it refreshes
+  // this installation.
+  const elsewhere = mkdtempSync(join(tmpdir(), 'aidlc-elsewhere-'));
+  const pasted = run('bash', ['-c', command], {
+    env: { ...env, XDG_CONFIG_HOME: elsewhere, XDG_DATA_HOME: elsewhere },
+  });
+  assert.equal(pasted.status, 0, pasted.stderr);
+  assert.deepEqual(deployments().slice(-2), ['plan 2026-W53', 'apply 2026-W53']);
+  assert.match(readFileSync(join(env.AIDLC_AWS_LOG), 'utf8'), /^profile=aidlc-test /m);
 });
 
 test('tfvars_upsert appends on a new line when the file lacks a final newline', () => {
