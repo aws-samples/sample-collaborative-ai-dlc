@@ -191,7 +191,9 @@ each kind in **Notifications**, not selected. Choose which kinds should use
 Teams and select **Save notifications**. The bot then sends a short summary,
 an excerpt when one is available, and an **Open in AI-DLC** button to your
 chat with the bot in Teams. The Teams app of the bot must be installed for
-you: if your messages do not arrive, ask a Platform Admin to check it (see
+you: if your messages do not arrive, ask your Teams administrator to install
+it for you, or add it yourself in Teams. A Platform Admin can check in the
+logs why a message was refused (see
 [Microsoft Teams setup](../getting-started/setup.md#set-up-the-microsoft-side)).
 **Unlink** hides the Teams checkboxes and keeps your choices, as for Slack.
 A Space Owner can also save a

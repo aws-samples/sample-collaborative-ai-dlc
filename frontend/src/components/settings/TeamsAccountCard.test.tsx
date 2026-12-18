@@ -135,7 +135,7 @@ describe('Microsoft Teams account card', () => {
 
     expect(
       await screen.findByText(
-        'Messages arrive in your chat with the bot in Microsoft Teams. If none arrive, ask a Platform Admin to install the Teams app of the bot for you.',
+        'Messages arrive in your chat with the bot in Microsoft Teams. If none arrive, ask your Teams administrator to install the Teams app of the bot for you, or add it yourself in Teams.',
       ),
     ).toBeVisible();
   });

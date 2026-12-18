@@ -736,7 +736,8 @@ pages they link to.
      connect** or **Check connection**; during delivery only the log line does,
      and the connection stays as it is.
 
-   The platform shows a Teams app missing from a team only in the logs.
+   The platform shows a missing Teams app (in a team, or for a person) only
+   in the logs.
 
 ### Connect the bot to the platform
 
