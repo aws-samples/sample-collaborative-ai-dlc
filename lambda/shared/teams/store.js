@@ -1,11 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { GetSecretValueCommand, PutSecretValueCommand } from '@aws-sdk/client-secrets-manager';
-import { changed, invalid } from './client.js';
+import { TeamsSettingsError, changed } from './client.js';
 
 // The item of the platform settings, shared with the other channels.
 const KEY = { pk: 'platform', sk: 'settings' };
 const RECORD_VERSION = 1;
+
+// Stored credentials that cannot be used fail the same way until they are
+// saved again, so delivery marks the connection as failing (permanent).
+const unusableCredentials = (message) =>
+  new TeamsSettingsError(400, 'TEAMS_SETTINGS_INVALID', message, { permanent: true });
 
 const isConflict = (error) =>
   ['ConditionalCheckFailedException', 'TransactionConflictException'].includes(error?.name);
@@ -105,13 +110,17 @@ export const createTeamsStore = ({ ddb, secrets, tableName, appSecretId, clock =
         // The version is gone, for example after the secret was recreated:
         // only saving the credentials again helps.
         if (error?.name !== 'ResourceNotFoundException') throw error;
-        throw invalid('The stored Microsoft Teams credentials are gone. Save them again.');
+        throw unusableCredentials(
+          'The stored Microsoft Teams credentials are gone. Save them again.',
+        );
       }
       // Do not let a JSON parser include credential contents in an error.
       try {
         return JSON.parse(result.SecretString);
       } catch {
-        throw invalid('Stored Microsoft Teams credentials could not be read. Save them again.');
+        throw unusableCredentials(
+          'Stored Microsoft Teams credentials could not be read. Save them again.',
+        );
       }
     },
   };

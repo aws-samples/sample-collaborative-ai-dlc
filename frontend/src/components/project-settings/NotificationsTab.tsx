@@ -283,7 +283,8 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
               </p>
               {invalidDestination(channel) && (
                 <p role="alert" className="text-xs text-destructive">
-                  Enter a valid destination for {channel.label}.
+                  Enter the {channel.destination.label}, for example{' '}
+                  {channel.destination.placeholder}.
                 </p>
               )}
             </div>

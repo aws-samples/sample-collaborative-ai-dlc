@@ -21,7 +21,7 @@
 // what is sent. A record that is handled again
 // after a failure is read again as well.
 //
-// Three channels are delivered today:
+// Four channels are delivered today:
 //   in-app    the notification is sent to the personal channel of the person
 //             on the WebSocket of the platform (lambda/shared/ws-fanout.js).
 //             The open applications of that person show it. A person who has
@@ -34,6 +34,9 @@
 //   slack     a summary and link to a verified personal account or the space's
 //             configured Slack channel (slack.js). Space records use only
 //             their space settings, independently of personal recipients.
+//   teams     a summary and link to the space's configured Microsoft Teams
+//             channel (teams.js). A person can link a Teams account but not
+//             choose Teams yet, so personal records are not sent on it.
 //
 // A batch of the stream is answered record by record: a record that failed is
 // handled again, a limited number of times, and so are the records after it in
@@ -41,11 +44,11 @@
 // notification was sent on is recorded on the notification
 // (recordNotificationDelivery of the notification store), and a record that is
 // handled again is sent only on the channels that are not recorded as sent.
-// Slack claims and records its own attempts (slack.js); in-app and browser
-// push are recorded here. A browser shows a push notification again that the
-// person dismissed or opened, so browser push also keeps what a push service
-// answers to itself (web-push.js): a record fails only when something of the
-// platform could not be read.
+// Slack and Teams claim and record their own attempts (slack.js, teams.js);
+// in-app and browser push are recorded here. A browser shows a push
+// notification again that the person dismissed or opened, so browser push
+// also keeps what a push service answers to itself (web-push.js): a record
+// fails only when something of the platform could not be read.
 //
 // No log line holds the text of a notification, an excerpt or a name.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
@@ -55,7 +58,11 @@ import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { notificationEntryOf } from '../shared/notification-entry.js';
 import { createNotificationPushDevices } from '../shared/notification-push-devices.js';
-import { IN_APP_CHANNEL, WEB_PUSH_CHANNEL } from '../shared/notification-registry.js';
+import {
+  IN_APP_CHANNEL,
+  TEAMS_CHANNEL,
+  WEB_PUSH_CHANNEL,
+} from '../shared/notification-registry.js';
 import { createNotificationSettings } from '../shared/notification-settings.js';
 import { createNotificationStore } from '../shared/notification-store.js';
 import {
@@ -70,6 +77,9 @@ import { createWebPushSender } from './web-push.js';
 import { createSlackSender } from './slack.js';
 import { createSlackStore } from '../shared/slack/store.js';
 import { createSlackClient } from '../shared/slack/client.js';
+import { createTeamsSender } from './teams.js';
+import { createTeamsStore } from '../shared/teams/store.js';
+import { createTeamsClient } from '../shared/teams/client.js';
 import { membershipStore } from '../shared/space-membership.js';
 
 const logger = new Logger({ persistentKeys: { component: 'notification-delivery' } });
@@ -91,6 +101,7 @@ const channelSenders = {
     }),
   [WEB_PUSH_CHANNEL]: (notification) => sendWebPush(notification),
   slack: (notification) => sendSlack(notification),
+  [TEAMS_CHANNEL]: (notification) => sendTeams(notification),
 };
 
 // The notification settings, the notification store and the sender of browser
@@ -117,8 +128,9 @@ const defaultRecordSent = ({ record, channel }) =>
     outcome: { status: 'sent' },
     expectedOccurrence: record,
   });
-// The channels whose delivery this function records. Slack claims a channel
-// before it posts and records the outcome itself (slack.js).
+// The channels whose delivery this function records. Slack and Teams claim a
+// channel before they post and record the outcome themselves (slack.js,
+// teams.js).
 const RECORDED_HERE = new Set([IN_APP_CHANNEL, WEB_PUSH_CHANNEL]);
 let sharedWebPush;
 const sendWebPush = (notification) => {
@@ -150,6 +162,23 @@ const sendSlack = (notification) => {
     logger,
   });
   return sharedSlack(notification);
+};
+let sharedTeams;
+const sendTeams = (notification) => {
+  sharedTeams ??= createTeamsSender({
+    settings: settings(),
+    store: createTeamsStore({
+      ddb: ddb(),
+      secrets: new SecretsManagerClient({}),
+      tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+      appSecretId: process.env.TEAMS_APP_SECRET_ARN,
+    }),
+    client: createTeamsClient(),
+    notifications: notifications(),
+    platformUrl: process.env.PLATFORM_URL,
+    logger,
+  });
+  return sharedTeams(notification);
 };
 
 // The value of an attribute of a stream image. A record of the notification

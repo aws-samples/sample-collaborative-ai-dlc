@@ -500,7 +500,7 @@ describe('the Microsoft Teams channel of a space', () => {
 
     await user.type(field, 'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/General');
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Enter a valid destination for Microsoft Teams.',
+      'Enter the Microsoft Teams channel ID, for example 19:abc123@thread.tacv2.',
     );
     expect(save).toBeDisabled();
 

@@ -264,7 +264,7 @@ describe('notification channels', () => {
       showsSettings: false,
       spaceDestination: expect.objectContaining({
         label: 'Microsoft Teams channel ID',
-        description: expect.stringMatching(/^Delivery to Teams is not available yet\. /),
+        description: expect.stringMatching(/^In Teams, open the channel menu /),
         placeholder: '19:abc123@thread.tacv2',
       }),
     });

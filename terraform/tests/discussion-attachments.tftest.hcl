@@ -620,6 +620,11 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
     override_during = plan
     values          = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test" }
   }
+  override_resource {
+    target          = aws_secretsmanager_secret.teams_app
+    override_during = plan
+    values          = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:teams-app-test" }
+  }
   variables {
     connections_table_arn   = "arn:aws:dynamodb:us-east-1:123456789012:table/connections"
     websocket_execution_arn = "arn:aws:execute-api:us-east-1:123456789012:ws123"
@@ -677,7 +682,7 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]) }
       if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && can(statement.Condition["ForAllValues:StringEquals"])
     ] == [{ actions = "dynamodb:UpdateItem", partitions = "platform" }]
-    error_message = "Slack may update its platform connection during token refresh, but must not write personal or space settings."
+    error_message = "Slack and Teams may update their platform connection, but must not write personal or space settings."
   }
   assert {
     condition = (
@@ -691,6 +696,13 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       ]))) == "secretsmanager:GetSecretValue,secretsmanager:PutSecretValue"
     )
     error_message = "Slack delivery may read app credentials and rotate the bot token, but must not change app credentials."
+  }
+  assert {
+    condition = join(",", flatten([
+      for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+      if contains(flatten([statement.Resource]), aws_secretsmanager_secret.teams_app.arn)
+    ])) == "secretsmanager:GetSecretValue"
+    error_message = "Teams delivery may read the bot secret to ask for a token, but must not change the bot credentials."
   }
   assert {
     condition = join(",", flatten([
@@ -714,6 +726,7 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
           var.access_table_arn,
           aws_secretsmanager_secret.slack_app.arn,
           aws_secretsmanager_secret.slack_tokens.arn,
+          aws_secretsmanager_secret.teams_app.arn,
           var.notification_store_table_arn,
           var.notification_settings_table_arn,
           local.notification_vapid_private_key_arn,
@@ -789,6 +802,7 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       local.notification_delivery_environment.NOTIFICATION_SETTINGS_TABLE == var.notification_settings_table_name &&
       local.notification_delivery_environment.SLACK_APP_SECRET_ARN == aws_secretsmanager_secret.slack_app.arn &&
       local.notification_delivery_environment.SLACK_TOKEN_SECRET_ARN == aws_secretsmanager_secret.slack_tokens.arn &&
+      local.notification_delivery_environment.TEAMS_APP_SECRET_ARN == aws_secretsmanager_secret.teams_app.arn &&
       local.notification_delivery_environment.PLATFORM_URL == var.application_url &&
       local.notification_delivery_environment.ACCESS_TABLE == var.access_table_name &&
       local.notification_delivery_environment.CONNECTIONS_TABLE == var.connections_table_name &&
