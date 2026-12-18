@@ -1,6 +1,6 @@
 // The Microsoft side of Teams: it asks Microsoft Entra ID for a token of the
 // Bot Framework with the credentials of the bot, and posts a message to a
-// Teams channel through the Bot Framework Connector. A token proves that the
+// Teams channel or to a person through the Bot Framework Connector. A token proves that the
 // tenant, the app (client) ID and the client secret belong together. It does
 // not prove that the bot is registered for Teams or installed anywhere: only
 // a message does.
@@ -101,18 +101,20 @@ const unavailable = () =>
 
 // What the Bot Connector answered to a message, as a fixed code. A 401 is
 // about the bot itself, so it is permanent for the whole connection; a 403 or
-// a 404 is about one channel. Microsoft asks to retry 412 and 429 after the
-// time it names (Retry-After, in seconds or as an HTTP date). Any other
-// server error or a lost answer may come after the message was posted.
+// a 404 is about one channel, and a 403 to a person is about that person.
+// Microsoft asks to retry 412 and 429 after the time it names (Retry-After,
+// in seconds or as an HTTP date). Any other server error or a lost answer may
+// come after the message was posted.
 // https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit
-const SEND_REFUSALS = {
-  401: () =>
-    new TeamsSettingsError(
-      401,
-      'TEAMS_BOT_UNAUTHORIZED',
-      'Microsoft Teams refused the bot. Check that an Azure Bot uses this app and has the Microsoft Teams channel.',
-      { permanent: true },
-    ),
+const botRefused = () =>
+  new TeamsSettingsError(
+    401,
+    'TEAMS_BOT_UNAUTHORIZED',
+    'Microsoft Teams refused the bot. Check that an Azure Bot uses this app and has the Microsoft Teams channel.',
+    { permanent: true },
+  );
+const CHANNEL_REFUSALS = {
+  401: botRefused,
   403: () =>
     new TeamsSettingsError(
       403,
@@ -121,6 +123,18 @@ const SEND_REFUSALS = {
     ),
   404: () =>
     new TeamsSettingsError(404, 'TEAMS_CHANNEL_NOT_FOUND', 'Microsoft Teams has no such channel.'),
+};
+// Teams answers 403 (ForbiddenOperationException) to a message for a person
+// who does not have the Teams app of the bot.
+// https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages
+const PERSON_REFUSALS = {
+  401: botRefused,
+  403: () =>
+    new TeamsSettingsError(
+      403,
+      'TEAMS_APP_NOT_INSTALLED_FOR_PERSON',
+      'Microsoft Teams refused the message to this person. Check that the Teams app of the bot is installed for them.',
+    ),
 };
 
 const DEFAULT_RETRY_AFTER_MS = 1000;
@@ -175,14 +189,14 @@ const unsupportedCloud = () =>
     { permanent: true },
   );
 
-const failureOf = (response, now) => {
+const failureOf = (response, now, refusals) => {
   const { status } = response;
   if (status === 412 || status === 429) {
     return new TeamsSettingsError(503, 'TEAMS_RATE_LIMITED', 'Microsoft Teams is busy.', {
       retryAfterMs: retryAfterMsOf(response.headers.get('retry-after'), now),
     });
   }
-  if (SEND_REFUSALS[status]) return SEND_REFUSALS[status]();
+  if (refusals[status]) return refusals[status]();
   if (status >= 500) return notConfirmed();
   return new TeamsSettingsError(
     400,
@@ -191,10 +205,10 @@ const failureOf = (response, now) => {
   );
 };
 
-const sendFailureOf = (response, data, now) => {
+const sendFailureOf = (response, data, now, refusals) => {
   const providerCode = providerCodeOf(data);
   if (providerCode === 'InvalidBotApiHost') return unsupportedCloud();
-  const failure = failureOf(response, now);
+  const failure = failureOf(response, now, refusals);
   if (providerCode) failure.providerCode = providerCode;
   return failure;
 };
@@ -258,8 +272,9 @@ const displayNameOf = (name) =>
 // `timeoutMs` bounds one request to Microsoft, reading the answer included.
 // A sign-in makes at most two, the code exchange and the signing keys, so
 // both end well inside the 25 s of the settings Lambda. A message to a
-// channel makes two as well, the token and the post. `identityKeys` gives
-// the signing keys of a tenant.
+// channel makes two as well, the token and the post; a message to a person
+// makes three: the token, the chat and the post. `identityKeys` gives the
+// signing keys of a tenant.
 export const createTeamsClient = ({
   fetchImpl = fetch,
   timeoutMs = 8000,
@@ -285,7 +300,7 @@ export const createTeamsClient = ({
   // Posts to the Bot Connector and answers with the JSON it returned, if any.
   // The answer is always read, so that the connection is released. A body
   // that cannot be read changes nothing: the status already decided.
-  const postToConnector = async (accessToken, path, body) => {
+  const postToConnector = async (accessToken, path, body, refusals) => {
     let response;
     try {
       response = await fetchImpl(`${BOT_CONNECTOR_URL}${path}`, {
@@ -299,7 +314,7 @@ export const createTeamsClient = ({
       throw notConfirmed();
     }
     const data = await response.json().catch(() => undefined);
-    if (!response.ok) throw sendFailureOf(response, data, clock());
+    if (!response.ok) throw sendFailureOf(response, data, clock(), refusals);
     return data;
   };
 
@@ -374,7 +389,30 @@ export const createTeamsClient = ({
         channelData: { channel: { id: channelId }, tenant: { id: tenantId } },
         activity,
       };
-      await postToConnector(accessToken, 'v3/conversations', body);
+      await postToConnector(accessToken, 'v3/conversations', body, CHANNEL_REFUSALS);
+    },
+
+    // Sends the activity to a person, in the one-on-one chat of the bot with
+    // them: the first request opens that chat, the second posts to it. The
+    // platform opens the chat before each message and does not store its ID:
+    // in the settings table, the delivery function may update only the item
+    // of the platform. Microsoft advises creating the chat once and storing
+    // its ID.
+    // https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages#create-the-conversation
+    // A person is named by their Microsoft Entra object ID, which Microsoft
+    // accepts as the member ID.
+    // https://learn.microsoft.com/azure/bot-service/rest-api/bot-framework-rest-connector-api-reference#create-conversation
+    // https://learn.microsoft.com/azure/bot-service/rest-api/bot-framework-rest-connector-api-reference#send-to-conversation
+    async sendToPerson(accessToken, { tenantId, objectId, activity }) {
+      const chat = await postToConnector(
+        accessToken,
+        'v3/conversations',
+        { isGroup: false, members: [{ id: objectId }], channelData: { tenant: { id: tenantId } } },
+        PERSON_REFUSALS,
+      );
+      if (typeof chat?.id !== 'string' || chat.id === '') throw notConfirmed();
+      const path = `v3/conversations/${encodeURIComponent(chat.id)}/activities`;
+      await postToConnector(accessToken, path, activity, PERSON_REFUSALS);
     },
 
     // Redeems the authorization code of a person's sign-in and answers with
