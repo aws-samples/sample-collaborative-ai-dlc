@@ -715,8 +715,12 @@ pages they link to.
      refused to issue a token for a reason other than the credentials, for
      example a Conditional Access policy of the tenant, or a request the
      platform should not send. The message and the `providerCode` of the log
-     line name the OAuth error, such as `access_denied` or `invalid_scope`;
-     report it. The connection stays as it is.
+     line name the OAuth error, such as `access_denied` or `invalid_scope`.
+     For `access_denied`, ask the Entra administrator of the tenant to check
+     its Conditional Access policies; for another error, open an issue in the
+     project repository with it. The card shows the refusal after **Save and
+     connect** or **Check connection**; during delivery only the log line does,
+     and the connection stays as it is.
 
    The platform shows a Teams app missing from a team only in the logs.
 
@@ -749,7 +753,7 @@ to the same channel.
 
 Delivery is best effort, as for Slack: an answer that does not confirm the
 message is not retried, because the message may already be in Teams. Posts
-to the same channel start at least 0.55 seconds apart, within the per-second
+to the same channel take their turn at least 0.55 seconds apart, within the per-second
 [rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)
 of Teams for one conversation and within 60 in 30 seconds for one container
 of the delivery function. A refusal for a rate limit is waited for once when
