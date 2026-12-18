@@ -1,5 +1,6 @@
 // Vitest setup for frontend tests: jest-dom matchers + per-test cleanup.
 import '@testing-library/jest-dom/vitest';
+import '@/lib/i18n';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import type { QueryClient } from '@tanstack/react-query';
