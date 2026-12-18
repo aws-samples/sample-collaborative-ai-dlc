@@ -155,6 +155,11 @@ const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
 const s3 = new S3Client({});
 const lambda = new LambdaClient({});
+// Unit branch deletion is never retried by the SDK: a retry that succeeds
+// doesn't prove the first invocation has ended, so the cleanup lease must
+// treat a failed call as unconfirmed instead (section.js cleanUpUnitBranch).
+const singleAttemptLambda = new LambdaClient({ maxAttempts: 1 });
+const SINGLE_ATTEMPT_OPERATIONS = new Set(['delete-integrated-branch']);
 const agentcore = new BedrockAgentCoreClient({});
 const defaultStore = createProcessStore({ ddb });
 const gatewayGrantIssuer = gatewayGrantIssuerFromEnv();
@@ -265,41 +270,40 @@ const streamToString = async (body) => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
-const defaultSourceControlOperation = async ({
-  projectId,
-  provider,
-  repo,
-  operation,
-  args = {},
-}) => {
-  if (!SOURCE_CONTROL_FN()) throw new Error('SOURCE_CONTROL_FUNCTION is not configured');
-  const response = await lambda.send(
-    new InvokeCommand({
-      FunctionName: SOURCE_CONTROL_FN(),
-      InvocationType: 'RequestResponse',
-      Payload: Buffer.from(
-        JSON.stringify({
-          action: 'operate',
-          projectId,
-          provider,
-          repo,
-          operation,
-          args,
-        }),
-      ),
-    }),
-  );
-  if (response.FunctionError) throw new Error('Source-control service invocation failed');
-  const body = parseLambdaPayload(response.Payload);
-  if (!body?.ok) {
-    // The service answered: whatever it did has ended (unlike a lost call).
-    throw Object.assign(new Error('Source-control operation failed'), {
-      code: body?.code || 'SOURCE_CONTROL_OPERATION_FAILED',
-      answered: true,
-    });
-  }
-  return body.result;
-};
+export const sourceControlOperation =
+  ({ client = lambda, singleAttemptClient = singleAttemptLambda } = {}) =>
+  async ({ projectId, provider, repo, operation, args = {} }) => {
+    if (!SOURCE_CONTROL_FN()) throw new Error('SOURCE_CONTROL_FUNCTION is not configured');
+    const response = await (
+      SINGLE_ATTEMPT_OPERATIONS.has(operation) ? singleAttemptClient : client
+    ).send(
+      new InvokeCommand({
+        FunctionName: SOURCE_CONTROL_FN(),
+        InvocationType: 'RequestResponse',
+        Payload: Buffer.from(
+          JSON.stringify({
+            action: 'operate',
+            projectId,
+            provider,
+            repo,
+            operation,
+            args,
+          }),
+        ),
+      }),
+    );
+    if (response.FunctionError) throw new Error('Source-control service invocation failed');
+    const body = parseLambdaPayload(response.Payload);
+    if (!body?.ok) {
+      // The service answered: whatever it did has ended (unlike a lost call).
+      throw Object.assign(new Error('Source-control operation failed'), {
+        code: body?.code || 'SOURCE_CONTROL_OPERATION_FAILED',
+        answered: true,
+      });
+    }
+    return body.result;
+  };
+const defaultSourceControlOperation = sourceControlOperation();
 
 // Map a timeline event type to the live broadcast payload the UI routes on
 // (useIntentEvents → refetch on agent.workspace / agent.execution). The

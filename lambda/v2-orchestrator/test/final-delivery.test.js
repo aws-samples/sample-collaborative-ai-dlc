@@ -9,7 +9,9 @@ import {
   deliveryView,
   currentDelivery,
 } from '../../shared/final-delivery.js';
-import { __durableHandler } from '../index.js';
+import { LambdaClient } from '@aws-sdk/client-lambda';
+import { __durableHandler, sourceControlOperation } from '../index.js';
+import { deleteIntegratedUnitBranches } from '../../shared/intent-branch-cleanup.js';
 import { finalizeUnitCompletion, unitPlanIdentity } from '../../shared/unit-completion.js';
 import { inspectDelivery } from '../../shared/delivery-provider.js';
 
@@ -1144,6 +1146,63 @@ describe('integrated unit branch cleanup lease (real DynamoDB)', () => {
       }),
     ).toBe(true);
     expect(await takeOver('run2')).toBe('claimed');
+  });
+
+  it('never retries a lost delete call, so a replacement run stays blocked while it may still run', async () => {
+    // A real SDK client whose transport drops the connection once the service
+    // has started deleting; a retry would answer, and release the lease.
+    let sent = 0;
+    const transport = {
+      handle: async () => {
+        sent += 1;
+        if (sent === 1) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+        return {
+          response: {
+            statusCode: 200,
+            headers: {},
+            body: Buffer.from(
+              JSON.stringify({ ok: true, result: { deleted: ['b'], kept: [], absent: true } }),
+            ),
+          },
+        };
+      },
+    };
+    const client = (maxAttempts) =>
+      new LambdaClient({
+        region: 'eu-west-1',
+        credentials: { accessKeyId: 'a', secretAccessKey: 'b' },
+        requestHandler: transport,
+        ...(maxAttempts ? { maxAttempts } : {}),
+      });
+    process.env.SOURCE_CONTROL_FUNCTION = 'source-control';
+    try {
+      const operation = sourceControlOperation({
+        client: client(),
+        singleAttemptClient: client(1),
+      });
+      const leaseUntil = await claim();
+      const results = await deleteIntegratedUnitBranches({
+        projectId: 'project',
+        executionId: meta.executionId,
+        repos: ['owner/api'],
+        branch: 'intent/feature--s1-unit-a',
+        intentBranch: 'intent/feature',
+        operation,
+        until: Date.parse(leaseUntil),
+        now: () => timestamp,
+      });
+      expect(sent).toBe(1);
+      expect(results[0]).toMatchObject({ repoId: 'owner/api', unconfirmed: true });
+      // As the orchestrator does for an unconfirmed result: hold, don't release.
+      await store.holdUnitBranchCleanup({
+        executionId: meta.executionId,
+        runId: 'run1',
+        leaseUntil,
+      });
+      expect(await takeOver('run2')).toBe('ConditionalCheckFailedException');
+    } finally {
+      delete process.env.SOURCE_CONTROL_FUNCTION;
+    }
   });
 
   it('frees the run once the lease expires, even if it was never released', async () => {
