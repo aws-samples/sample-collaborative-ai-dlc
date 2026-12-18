@@ -2257,6 +2257,11 @@ notification settings. The discussions, intents and users functions are
 the producers today. The orchestrator has `events:PutEvents` on the bus as
 well, for the gate notice, and holds no permission on memberships, business
 roles or sign-in claims: the intents function works out who may act on a gate.
+Each function may put only the events it publishes: the permission names the
+source and the detail types (`internal_event_types` and
+`notification_event_types` in `terraform/modules/api/lambda/main.tf`). A
+function that starts publishing another event type needs it added there, or
+the bus refuses the event.
 
 A further caller needs:
 
