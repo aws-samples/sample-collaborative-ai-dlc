@@ -61,11 +61,10 @@ const releaseOrigin = (block: Block | undefined): string | null =>
   block?.source === 'release' && typeof block.releaseId === 'string' ? block.releaseId : null;
 
 async function loadComposerState(workflowId: string, requestedLibraryRelease: string | null) {
-  const [workflow, stages, scopes, rules] = await Promise.all([
+  const [workflow, stages, scopes] = await Promise.all([
     workflowsService.get(workflowId),
     blocksService.list('stage'),
     blocksService.list('scope'),
-    blocksService.list('rule'),
   ]);
   const release = await loadWorkflowLibraryRelease(workflow.readOnly, requestedLibraryRelease);
   const compiled = await compiledOver(workflowId, release?.releaseId ?? null, !release?.explicit);
@@ -73,7 +72,6 @@ async function loadComposerState(workflowId: string, requestedLibraryRelease: st
     workflow,
     stages: stages.blocks,
     scopes: scopes.blocks,
-    rules: rules.blocks,
     release,
     compiled,
   };
@@ -146,6 +144,8 @@ export default function WorkflowComposer() {
   const [stageLib, setStageLib] = useState<Block[]>([]);
   const [scopeLib, setScopeLib] = useState<Block[]>([]);
   const [ruleLib, setRuleLib] = useState<Block[]>([]);
+  const [ruleLibLoading, setRuleLibLoading] = useState(false);
+  const [ruleLibError, setRuleLibError] = useState<string | null>(null);
   const [compiled, setCompiled] = useState<CompiledWorkflow | null>(null);
   const [preview, setPreview] = useState<ExecutionPreview | null>(null);
   const [previewSettled, setPreviewSettled] = useState(false);
@@ -207,13 +207,47 @@ export default function WorkflowComposer() {
     setScopeLib([]);
     setSuccess(null);
     setRuleLib([]);
+    setRuleLibError(null);
     releaseScopesRef.current = null;
     releaseRulesRef.current = null;
-    if (!workflowId) return;
+    if (!workflowId) {
+      setRuleLibLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
+    setRuleLibLoading(true);
+    const rulesPromise = blocksService.list('rule');
+    const statePromise = loadComposerState(workflowId, requestedLibraryRelease);
+    // Load the rule library apart from the rest so a slow or failing rule
+    // request only affects the Rules tab instead of blocking the whole composer.
+    void rulesPromise.then(
+      async (rulesRes) => {
+        let releaseRules: ReleaseBlock[] | null = null;
+        try {
+          const state = await statePromise;
+          releaseRules = state.release?.rules ?? null;
+        } catch {
+          return;
+        }
+        if (generation !== loadGeneration.current) return;
+        setRuleLib(mergeReleaseLibraryBlocks(rulesRes.blocks, releaseRules));
+        setRuleLibError(null);
+        setRuleLibLoading(false);
+      },
+      async (err) => {
+        try {
+          await statePromise;
+        } catch {
+          return;
+        }
+        if (generation !== loadGeneration.current) return;
+        setRuleLibError(err instanceof Error ? err.message : 'Failed to load rule library');
+        setRuleLibLoading(false);
+      },
+    );
     try {
-      const result = await loadComposerState(workflowId, requestedLibraryRelease);
+      const result = await statePromise;
       if (generation !== loadGeneration.current) return;
       const { release } = result;
       setLibraryRelease(release);
@@ -222,7 +256,11 @@ export default function WorkflowComposer() {
       releaseScopesRef.current = release?.scopes ?? null;
       setScopeLib(mergeReleaseLibraryBlocks(result.scopes, release?.scopes ?? null));
       releaseRulesRef.current = release?.rules ?? null;
-      setRuleLib(mergeReleaseLibraryBlocks(result.rules, release?.rules ?? null));
+      if (release?.rules) {
+        setRuleLib((prev) =>
+          prev.length > 0 ? prev : mergeReleaseLibraryBlocks([], release.rules ?? null),
+        );
+      }
       setCompiled(result.compiled);
       loadedKeyRef.current = requestKey;
       setLoadedKey(requestKey);
@@ -240,11 +278,17 @@ export default function WorkflowComposer() {
     const generation = loadGeneration.current;
     if (!workflowId || loadedKeyRef.current !== requestKey) return;
     try {
-      const [wf, comp, scopes, rules] = await Promise.all([
+      const [wf, comp, scopes, rulesResult] = await Promise.all([
         workflowsService.get(workflowId),
         compiledOver(workflowId, libraryRelease?.releaseId ?? null, !libraryRelease?.explicit),
         blocksService.list('scope'),
-        blocksService.list('rule'),
+        blocksService.list('rule').then(
+          (res) => ({ ok: true as const, blocks: res.blocks }),
+          (err) => ({
+            ok: false as const,
+            error: err instanceof Error ? err.message : 'Failed to load rule library',
+          }),
+        ),
       ]);
       if (generation !== loadGeneration.current || loadedKeyRef.current !== requestKey) return;
       setWorkflow(wf);
@@ -253,7 +297,13 @@ export default function WorkflowComposer() {
       // release's. A scope created since the load is in the library now, so a
       // later add reuses it instead of creating it again.
       setScopeLib(mergeReleaseLibraryBlocks(scopes.blocks, releaseScopesRef.current));
-      setRuleLib(mergeReleaseLibraryBlocks(rules.blocks, releaseRulesRef.current));
+      if (rulesResult.ok) {
+        setRuleLib(mergeReleaseLibraryBlocks(rulesResult.blocks, releaseRulesRef.current));
+        setRuleLibError(null);
+      } else {
+        setRuleLibError(rulesResult.error);
+      }
+      setRuleLibLoading(false);
     } catch {
       // silent — the optimistic state is good enough for now
     }
@@ -1167,6 +1217,8 @@ export default function WorkflowComposer() {
             <RuleStack
               workflow={workflow}
               ruleLib={ruleLib}
+              ruleLibLoading={ruleLibLoading}
+              ruleLibError={ruleLibError}
               unresolved={compiled?.rules.unresolved ?? []}
               inapplicable={compiled?.rules.inapplicable ?? []}
               unplaced={compiled?.rules.unplaced ?? []}
