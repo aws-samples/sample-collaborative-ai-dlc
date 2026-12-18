@@ -584,6 +584,11 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       lambda_function_name = "notification-delivery"
     }
   }
+  override_resource {
+    target          = aws_sqs_queue.notification_delivery_dlq
+    override_during = plan
+    values          = { arn = "arn:aws:sqs:us-east-1:123456789012:test-notification-delivery-dlq-test" }
+  }
   plan_options {
     target = [
       aws_iam_role_policy.notification_delivery,
@@ -667,10 +672,32 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
           local.notification_vapid_private_key_arn,
           "${var.connections_table_arn}/index/DocumentIdIndex",
           "${var.websocket_execution_arn}/*",
+          aws_sqs_queue.notification_delivery_dlq.arn,
         ], resource)
       ])
     ])
-    error_message = "The role of the delivery function must hold no permission outside the stream and the table of the notification store, the settings, the private key of browser push, the channel index of the connections and the WebSocket API."
+    error_message = "The role of the delivery function must hold no permission outside the stream and the table of the notification store, the settings, the private key of browser push, the channel index of the connections, the WebSocket API and its dead-letter queue."
+  }
+  assert {
+    condition = (
+      join(",", flatten([
+        for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement : statement.Action
+        if contains(flatten([statement.Resource]), aws_sqs_queue.notification_delivery_dlq.arn)
+      ])) == "sqs:SendMessage" &&
+      aws_lambda_event_source_mapping.notification_delivery.destination_config[0].on_failure[0].destination_arn == aws_sqs_queue.notification_delivery_dlq.arn
+    )
+    error_message = "A batch the delivery function gives up must be described in its dead-letter queue, which the role may only send to."
+  }
+  assert {
+    condition = (
+      aws_sqs_queue.notification_delivery_dlq.sqs_managed_sse_enabled == true &&
+      aws_sqs_queue.notification_delivery_dlq.kms_master_key_id == null
+    )
+    error_message = "Like the other dead-letter queues, the queue of the delivery function is encrypted with the key of SQS: its messages hold no notification."
+  }
+  assert {
+    condition     = aws_sqs_queue.notification_delivery_dlq.message_retention_seconds == 4 * 24 * 3600
+    error_message = "The dead-letter queue of the delivery function keeps a message for 4 days: it cannot be replayed after the 24 hours of the stream."
   }
   assert {
     condition = join(",", flatten([
@@ -722,6 +749,162 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       local.notification_delivery_environment.NOTIFICATION_VAPID_PRIVATE_KEY_PARAMETER == "/test/test/notifications/web-push/vapid-private-key"
     )
     error_message = "The delivery function must know the notification store table, the notification settings table, the connections table, the WebSocket endpoint and the parameter of the private key of browser push."
+  }
+}
+
+run "lost_notifications_raise_alarms" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  override_module {
+    target = module.notification_delivery_lambda
+    outputs = {
+      lambda_function_arn              = "arn:aws:lambda:us-east-1:123456789012:function:notification-delivery"
+      lambda_function_name             = "notification-delivery"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/notification-delivery"
+    }
+  }
+  override_module {
+    target = module.intents_lambda
+    outputs = {
+      lambda_function_name             = "intents"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/intents"
+    }
+  }
+  override_module {
+    target = module.v2_orchestrator_lambda
+    outputs = {
+      lambda_function_name             = "v2-orchestrator"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/v2-orchestrator"
+    }
+  }
+  plan_options {
+    target = [
+      aws_cloudwatch_log_metric_filter.notification_log,
+      aws_cloudwatch_metric_alarm.notification_log,
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+      aws_cloudwatch_metric_alarm.notification_delivery_errors,
+    ]
+  }
+  assert {
+    condition = {
+      for key, filter in aws_cloudwatch_log_metric_filter.notification_log :
+      key => { log_group = filter.log_group_name, pattern = filter.pattern }
+      } == {
+      delivery-failed                     = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationDeliveryFailed\" }" }
+      delivery-not-recorded               = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationDeliveryNotRecorded\" }" }
+      slack-failed                        = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationSlackFailed\" }" }
+      slack-connection-failed             = { log_group = "/aws/lambda/notification-delivery", pattern = "{ $.event = \"NotificationSlackConnectionFailed\" }" }
+      gate-notice-not-published           = { log_group = "/aws/lambda/v2-orchestrator", pattern = "{ $.event = \"GatePendingNoticeNotPublished\" }" }
+      gate-notifications-failed           = { log_group = "/aws/lambda/intents", pattern = "{ $.event = \"GateNotificationsFailed\" && $.rejected IS TRUE }" }
+      gate-notice-rejected                = { log_group = "/aws/lambda/intents", pattern = "{ $.event = \"GateNotificationNoticeRejected\" }" }
+      discussion-publish-failed           = { log_group = "/aws/lambda/discussions", pattern = "{ $.event = \"DiscussionNotificationPublishFailed\" && $.dropped IS TRUE }" }
+      discussion-redaction-publish-failed = { log_group = "/aws/lambda/discussions", pattern = "{ $.event = \"DiscussionNotificationPublishFailed\" && $.dropped IS FALSE }" }
+    }
+    error_message = "Each log line of a notification that may be lost or sent twice must be counted in the log group of the function that writes it; a gate request or a discussion request only when it is given up (rejected or dropped), and the requests of a redaction (dropped: false) apart, since they are tried again."
+  }
+  assert {
+    condition = alltrue([
+      for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
+      alarm.metric_name == aws_cloudwatch_log_metric_filter.notification_log[key].metric_transformation[0].name &&
+      alarm.namespace == aws_cloudwatch_log_metric_filter.notification_log[key].metric_transformation[0].namespace &&
+      alarm.threshold == 1 &&
+      alarm.comparison_operator == "GreaterThanOrEqualToThreshold" &&
+      alarm.treat_missing_data == "notBreaching"
+    ])
+    error_message = "A log line of a lost notification must raise its alarm."
+  }
+  assert {
+    condition = {
+      for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
+      key => "${alarm.datapoints_to_alarm} of ${alarm.evaluation_periods}" if alarm.evaluation_periods != 1 || alarm.datapoints_to_alarm != 1
+    } == { delivery-failed = "2 of 3", discussion-redaction-publish-failed = "2 of 9" }
+    error_message = "A failed delivery and the requests of a redaction are tried again, so only failures that go on raise their alarms (the window of the redaction alarm holds two retries of the recovery pass); every other log line raises its alarm at once."
+  }
+  assert {
+    condition = length(distinct([
+      for filter in aws_cloudwatch_log_metric_filter.notification_log : "${filter.log_group_name} ${filter.name}"
+    ])) == length(aws_cloudwatch_log_metric_filter.notification_log)
+    error_message = "Two filters of the same log group must not share a name: the second would replace the first, and its alarm would stay quiet."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.namespace == "AWS/SQS" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.metric_name == "NumberOfMessagesSent" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.statistic == "Sum" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.dimensions.QueueName == aws_sqs_queue.notification_delivery_dlq.name &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.comparison_operator == "GreaterThanThreshold" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters.threshold == 0
+    )
+    error_message = "Each batch the delivery function gives up must raise the dead-letter alarm, which clears by itself."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age.metric_name == "IteratorAge" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age.dimensions.FunctionName == "notification-delivery" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age.threshold < local.notification_delivery_record_age_seconds * 1000 &&
+      aws_cloudwatch_metric_alarm.notification_delivery_errors.metric_name == "Errors" &&
+      aws_cloudwatch_metric_alarm.notification_delivery_errors.dimensions.FunctionName == "notification-delivery"
+    )
+    error_message = "The delivery function must raise an alarm when it falls behind the stream before its records are left out, and when a batch fails."
+  }
+  assert {
+    condition = alltrue([
+      for alarm in concat(values(aws_cloudwatch_metric_alarm.notification_log), [
+        aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+        aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+        aws_cloudwatch_metric_alarm.notification_delivery_errors,
+      ]) : length(coalesce(alarm.alarm_actions, [])) == 0 && length(coalesce(alarm.ok_actions, [])) == 0
+    ])
+    error_message = "Without alarm_actions, the notification alarms notify no one, as before the setting existed."
+  }
+}
+
+run "notification_alarms_notify_configured_actions" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  variables {
+    alarm_actions = ["arn:aws:sns:us-east-1:123456789012:ops-alerts"]
+  }
+  override_module {
+    target = module.notification_delivery_lambda
+    outputs = {
+      lambda_function_arn              = "arn:aws:lambda:us-east-1:123456789012:function:notification-delivery"
+      lambda_function_name             = "notification-delivery"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/notification-delivery"
+    }
+  }
+  override_module {
+    target = module.intents_lambda
+    outputs = {
+      lambda_function_name             = "intents"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/intents"
+    }
+  }
+  override_module {
+    target = module.v2_orchestrator_lambda
+    outputs = {
+      lambda_function_name             = "v2-orchestrator"
+      lambda_cloudwatch_log_group_name = "/aws/lambda/v2-orchestrator"
+    }
+  }
+  plan_options {
+    target = [
+      aws_cloudwatch_metric_alarm.notification_log,
+      aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+      aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+      aws_cloudwatch_metric_alarm.notification_delivery_errors,
+    ]
+  }
+  assert {
+    condition = length(aws_cloudwatch_metric_alarm.notification_log) == 9 && alltrue([
+      for alarm in concat(values(aws_cloudwatch_metric_alarm.notification_log), [
+        aws_cloudwatch_metric_alarm.notification_delivery_dead_letters,
+        aws_cloudwatch_metric_alarm.notification_delivery_iterator_age,
+        aws_cloudwatch_metric_alarm.notification_delivery_errors,
+      ]) : tolist(alarm.alarm_actions) == var.alarm_actions && tolist(alarm.ok_actions) == var.alarm_actions
+    ])
+    error_message = "Every notification alarm must notify the configured actions when it fires and when it recovers."
   }
 }
 
