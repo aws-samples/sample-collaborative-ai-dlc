@@ -354,6 +354,17 @@ describe('nativePrepare', () => {
       });
     });
 
+    it('checks out only the repositories the intent selected', async () => {
+      mounted();
+      // The space may hold more repositories; the row lists the selected ones.
+      const deps = depsFor(nativeMeta({ repos: ['acme/web'], orchestratorRunId: 'run-1' }));
+      const result = await nativePrepare({ ...ids, orchestratorRunId: 'run-1' }, deps);
+      expect(result.ok).toBe(true);
+      expect(result.repos.map(({ repo }) => repo)).toEqual(['acme/web']);
+      const [args] = deps.checkoutRepos.mock.calls[0];
+      expect(args.repos).toEqual(['acme/web']);
+    });
+
     it('prepares for the run that the row names', async () => {
       mounted();
       const deps = depsFor(nativeMeta({ orchestratorRunId: 'run-7' }));

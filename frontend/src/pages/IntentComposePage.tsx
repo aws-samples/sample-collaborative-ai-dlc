@@ -10,6 +10,7 @@ import {
 } from '@/components/intent/IntentAgentPicker';
 import { IntentWizardProgress } from '@/components/intent/IntentWizardProgress';
 import type { SelectedSourceIssue } from '@/components/intent/TrackerSourceLabel';
+import { IntentRepositorySelection } from '@/components/intent/IntentRepositorySelection';
 import { IntentInitialConfiguration } from '@/components/intent/IntentInitialConfiguration';
 import {
   IntentGitConfiguration,
@@ -305,7 +306,9 @@ function IntentComposePageContent() {
           if (cancelled) return;
           if (state.status === 'DRAFT' && state.draftRevision <= intentDraftRevision) return;
           if (state.status !== 'DRAFT') {
-            void navigate(`/space/${projectId}/intent/${intentId}`, { replace: true });
+            void navigate(`/space/${projectId}/intent/${intentId}`, {
+              replace: true,
+            });
             return;
           }
           const { intent: latest } = await intentsService.get(projectId, intentId);
@@ -507,7 +510,15 @@ function IntentComposePageContent() {
     withdrawnSettings,
     previewNote,
     previewErrors,
-  } = useIntentScope({ projectId, intentId, project, intent, draft, draftReady, setError });
+  } = useIntentScope({
+    projectId,
+    intentId,
+    project,
+    intent,
+    draft,
+    draftReady,
+    setError,
+  });
 
   const validationStartBlocked = Boolean(intent?.methodologyReleaseTest && !isPlatformAdmin);
   const saveGit = async () => {
@@ -549,6 +560,32 @@ function IntentComposePageContent() {
     } finally {
       setSavingGit(false);
     }
+  };
+  const saveRepositories = async (repositories: string[]) => {
+    if (!projectId || !intentId || !intent || !draftReady) return;
+    await draft.flushDraft();
+    const { intent: latest } = await intentsService.get(projectId, intentId);
+    const keep = (selection: IntentGitSelection): IntentGitSelection => ({
+      baseBranches: Object.fromEntries(
+        Object.entries(selection.baseBranches).filter(([url]) => repositories.includes(url)),
+      ),
+      sparseCheckout: Object.fromEntries(
+        Object.entries(selection.sparseCheckout).filter(([url]) => repositories.includes(url)),
+      ),
+    });
+    const saved = normalizedGitSelection({
+      baseBranches: latest.baseBranches ?? {},
+      sparseCheckout: latest.sparseCheckout ?? {},
+    });
+    const edited = keep(normalizedGitSelection(gitEdit?.selection ?? saved));
+    const updated = await intentsService.configure(projectId, intentId, latest.draftRevision ?? 0, {
+      kind: 'git',
+      repositories,
+      baseBranches: edited.baseBranches,
+      ...(!native ? { sparseCheckout: edited.sparseCheckout } : {}),
+    });
+    setIntent(updated);
+    if (gitEdit) setGitEdit({ selection: edited, base: keep(saved) });
   };
   const handleStart = async () => {
     if (!validateDefinition()) return;
@@ -972,6 +1009,14 @@ function IntentComposePageContent() {
               </div>
             )}
           </div>
+          {wizardStep === 3 && intent && (
+            <IntentRepositorySelection
+              project={project}
+              intent={intent}
+              disabled={readOnly || starting || savingGit}
+              onSave={saveRepositories}
+            />
+          )}
           {wizardStep === 3 && intent && (
             <IntentGitConfiguration
               project={project}
