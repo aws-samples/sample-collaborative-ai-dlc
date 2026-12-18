@@ -2135,8 +2135,13 @@ marker is deleted. Messages saved before the feature was deployed have no
 marker and get no notification.
 
 **Operations.** Each completed pass logs `DiscussionNotificationRecoveryCompleted`
-with the counts `due`, `cleared` and `rearmed`. An alarm reports 15 minutes
-without a completed pass. A publish that failed logs
+with the counts `due`, `cleared` and `rearmed`, and with `behind`: `true` when
+the pass ran out of time with markers still due, which it leaves to the next
+pass. An alarm reports 15 minutes without a completed pass, and
+`<project>-discussion-notifications-behind-<environment>` reports a pass that
+is behind in each of 3 periods of 5 minutes: the markers then wait longer than
+their delay, for example while every publish to the bus waits for its
+deadline. A publish that failed logs
 `DiscussionNotificationPublishFailed` and a failed pass
 `DiscussionNotificationRecoveryFailed`. The entry of a failed publish names the
 message and says with `dropped` what follows: `true` when the requests are
@@ -2150,12 +2155,13 @@ marker and publishes nothing. A `DiscussionNotificationPublishFailed` with
 `<project>-notification-discussion-publish-failed-<environment>`. One with
 `dropped: false`, the requests of a redaction that a later pass publishes
 again, raises `<project>-notification-discussion-redaction-publish-failed-<environment>`
-when it is logged in 2 of 3 periods of 5 minutes: until those requests are
+when it is logged in 2 of 9 periods of 5 minutes: until those requests are
 published, the notification records still hold an excerpt of the redacted
-text. The pass tries them again with no limit, up to 15 minutes apart, so
-the alarm can clear while the text is still there; check the event bus
-of the platform and the logs of the discussions function. An entry of a failed
-step of the pass (`operation` `read`, `rearmMarker` or `clearMarker`) has no
+text. The pass tries them again with no limit, about 16 minutes apart (more
+while many markers are due), so the alarm stays raised while the failures go
+on and clears about 30 minutes after the last one; check the event bus of the
+platform and the logs of the discussions function. An entry of a failed step
+of the pass (`operation` `read`, `rearmMarker` or `clearMarker`) has no
 `dropped` and raises neither alarm.
 
 ### Gate notification records

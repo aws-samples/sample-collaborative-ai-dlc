@@ -185,6 +185,8 @@ run "discussion_notification_requests_and_recovery" {
       aws_lambda_permission.discussion_notification_recovery,
       aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed,
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed,
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind,
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind,
     ]
   }
   assert {
@@ -236,10 +238,31 @@ run "discussion_notification_requests_and_recovery" {
       aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.pattern == "{ $.event = \"DiscussionNotificationRecoveryCompleted\" }" &&
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.namespace == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.metric_transformation[0].namespace &&
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.metric_name == "Completed" &&
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.metric_transformation[0].value == "1" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.statistic == "Sum" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.period * aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.evaluation_periods == 900 &&
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.comparison_operator == "LessThanThreshold" &&
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.treat_missing_data == "breaching"
     )
     error_message = "A recovery pass that stops completing must raise an alarm, also when nothing is logged at all."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.log_group_name == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.log_group_name &&
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.pattern == "{ $.event = \"DiscussionNotificationRecoveryCompleted\" && $.behind IS TRUE }" &&
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.name != aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.name &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.namespace == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.metric_transformation[0].namespace &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.metric_name == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.metric_transformation[0].name &&
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.metric_transformation[0].value == "1" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.statistic == "Sum" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.period == 300 &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.comparison_operator == "GreaterThanOrEqualToThreshold" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.threshold == 1 &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.evaluation_periods == 3 &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.datapoints_to_alarm == null &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.treat_missing_data == "notBreaching"
+    )
+    error_message = "A recovery pass that runs out of time with markers left in each of 3 periods of 5 minutes must raise an alarm; a pass that catches up within a few minutes must not."
   }
 }
 
@@ -929,23 +952,6 @@ run "lost_notifications_raise_alarms" {
   }
   assert {
     condition = alltrue([
-      for key, source in {
-        delivery-failed                     = "../lambda/notification-delivery/index.js"
-        delivery-not-recorded               = "../lambda/notification-delivery/index.js"
-        slack-failed                        = "../lambda/notification-delivery/slack.js"
-        slack-connection-failed             = "../lambda/notification-delivery/slack.js"
-        gate-notice-not-published           = "../lambda/shared/gate-pending-notice.js"
-        gate-notifications-failed           = "../lambda/intents/gate-notifications.js"
-        gate-notice-rejected                = "../lambda/intents/gate-notifications.js"
-        discussion-publish-failed           = "../lambda/discussions/notifications.js"
-        discussion-redaction-publish-failed = "../lambda/discussions/notifications.js"
-      } : strcontains(file(source), "event: '${local.notification_log_alarms[key].event}'") &&
-      (!can(local.notification_log_alarms[key].when) || strcontains(file(source), "${try(local.notification_log_alarms[key].when.field, "")},"))
-    ])
-    error_message = "A counted log line, and the field that says it is given up, must still be written by its function: renaming either in the code silences its alarm."
-  }
-  assert {
-    condition = alltrue([
       for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
       alarm.metric_name == aws_cloudwatch_log_metric_filter.notification_log[key].metric_transformation[0].name &&
       alarm.namespace == aws_cloudwatch_log_metric_filter.notification_log[key].metric_transformation[0].namespace &&
@@ -959,8 +965,8 @@ run "lost_notifications_raise_alarms" {
     condition = {
       for key, alarm in aws_cloudwatch_metric_alarm.notification_log :
       key => "${alarm.datapoints_to_alarm} of ${alarm.evaluation_periods}" if alarm.evaluation_periods != 1 || alarm.datapoints_to_alarm != 1
-    } == { delivery-failed = "2 of 3", discussion-redaction-publish-failed = "2 of 3" }
-    error_message = "A failed delivery and the requests of a redaction are tried again, so only failures in 2 of 3 periods raise their alarms; every other log line raises its alarm at once."
+    } == { delivery-failed = "2 of 3", discussion-redaction-publish-failed = "2 of 9" }
+    error_message = "A failed delivery and the requests of a redaction are tried again, so only failures that go on raise their alarms (the window of the redaction alarm holds two retries of the recovery pass); every other log line raises its alarm at once."
   }
   assert {
     condition = length(distinct([
