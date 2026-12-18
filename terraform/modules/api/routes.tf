@@ -4603,6 +4603,19 @@ resource "aws_api_gateway_resource" "slack_account_action" {
   path_part   = each.key
 }
 
+resource "aws_api_gateway_resource" "teams_account_settings" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.user_notification_settings.id
+  path_part   = "teams"
+}
+
+resource "aws_api_gateway_resource" "teams_account_action" {
+  for_each    = toset(["authorize", "callback"])
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.teams_account_settings.id
+  path_part   = each.key
+}
+
 resource "aws_api_gateway_resource" "space_notification_settings" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.project.id
@@ -4621,8 +4634,10 @@ locals {
     slack_account = aws_api_gateway_resource.slack_account_settings.id
     slack         = aws_api_gateway_resource.slack_notification_settings.id
     teams         = aws_api_gateway_resource.teams_notification_settings.id
+    teams_account = aws_api_gateway_resource.teams_account_settings.id
     }, { for action, resource in aws_api_gateway_resource.slack_notification_action : "slack_${action}" => resource.id },
     { for action, resource in aws_api_gateway_resource.teams_notification_action : "teams_${action}" => resource.id },
+    { for action, resource in aws_api_gateway_resource.teams_account_action : "teams_account_${action}" => resource.id },
   { for action, resource in aws_api_gateway_resource.slack_account_action : "slack_account_${action}" => resource.id })
   notification_settings_methods = {
     user          = ["GET", "PUT"]
@@ -4650,12 +4665,19 @@ locals {
     }
   })
   notification_settings_teams_routes = merge({
-    teams_get    = { resource = aws_api_gateway_resource.teams_notification_settings.id, method = "GET" }
-    teams_delete = { resource = aws_api_gateway_resource.teams_notification_settings.id, method = "DELETE" }
+    teams_get            = { resource = aws_api_gateway_resource.teams_notification_settings.id, method = "GET" }
+    teams_delete         = { resource = aws_api_gateway_resource.teams_notification_settings.id, method = "DELETE" }
+    teams_account_get    = { resource = aws_api_gateway_resource.teams_account_settings.id, method = "GET" }
+    teams_account_delete = { resource = aws_api_gateway_resource.teams_account_settings.id, method = "DELETE" }
     }, {
     for action, resource in aws_api_gateway_resource.teams_notification_action : "teams_${action}" => {
       resource = resource.id
       method   = action == "app" ? "PUT" : "POST"
+    }
+    }, {
+    for action, resource in aws_api_gateway_resource.teams_account_action : "teams_account_${action}" => {
+      resource = resource.id
+      method   = "POST"
     }
   })
   notification_settings_routes = merge(local.notification_settings_slack_routes, local.notification_settings_teams_routes, [

@@ -86,9 +86,27 @@ describe('Microsoft Teams platform connection', () => {
       clientId: CLIENT,
       checkedAt: s.time.now,
       issue: null,
+      accountRedirectUri: null,
     });
     expect(JSON.stringify([saved, await raw()])).not.toContain(SECRET);
     expect([...s.versions.values()]).toEqual([JSON.stringify({ clientSecret: SECRET })]);
+  });
+
+  it('stores the IDs in lower case, as people link against them', async () => {
+    const s = setup();
+
+    const saved = await s.settings.saveApp(
+      {
+        revision: 0,
+        tenantId: ` ${TENANT.toUpperCase()} `,
+        clientId: CLIENT.toUpperCase(),
+        clientSecret: SECRET,
+      },
+      actor,
+    );
+
+    expect(saved).toMatchObject({ tenantId: TENANT, clientId: CLIENT });
+    expect((await raw()).channels.teams.app).toMatchObject({ tenantId: TENANT, clientId: CLIENT });
   });
 
   it('shows the bot as configured in the platform channels after a save', async () => {
@@ -421,6 +439,7 @@ describe('Microsoft Teams admin routes', () => {
     expect(logger.warn).toHaveBeenCalledWith('Teams settings refused', {
       operation: 'check',
       actorId: actor,
+      scope: 'platform',
       code: 'TEAMS_UNAVAILABLE',
     });
   });
@@ -514,6 +533,17 @@ describe('Microsoft Entra ID adapter', () => {
       client_secret: SECRET,
       scope: 'https://api.botframework.com/.default',
     });
+  });
+
+  it('never sends a check for a tenant that is not a GUID', async () => {
+    const fetchImpl = vi.fn();
+
+    const failure = await createTeamsClient({ fetchImpl })
+      .check({ ...credentials, tenantId: 'evil.example.com/x' })
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({ status: 400, code: 'TEAMS_SETTINGS_INVALID' });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it.each([

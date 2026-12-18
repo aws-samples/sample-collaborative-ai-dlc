@@ -15,7 +15,7 @@
 //   user#<userId>   for each notification type: enabled or not, and for each
 //                   channel that was configured when the person saved,
 //                   whether they chose it
-//                   and their verified Slack account
+//                   and their verified Slack and Microsoft accounts
 //   space#<spaceId> shared-channel destinations and opt-in notification types
 // Further items of a person have sort keys of their own in the partition of
 // that person: the devices of browser push
@@ -77,6 +77,7 @@ import {
   isMap,
   isNotificationRetentionDays,
 } from './notification-store-record.js';
+import { GUID } from './teams/ids.js';
 
 export const NOTIFICATION_SETTINGS_RECORD_VERSION = 1;
 
@@ -180,6 +181,23 @@ export const linkedSlackAccount = (user, slack) => {
     /^[UW][A-Z0-9]{1,127}$/.test(account.userId)
     ? account
     : undefined;
+};
+
+// A Microsoft account is proved by a Microsoft sign-in through the app of the
+// bot (lambda/notification-settings/teams-account.js). A link made with
+// another app or in another tenant must not become a delivery destination.
+export const linkedTeamsAccount = (user, teams) => {
+  const account = user?.teamsAccount;
+  const isCurrent =
+    user?.recordVersion === NOTIFICATION_SETTINGS_RECORD_VERSION &&
+    teams?.state === CONFIGURED &&
+    account?.tenantId === teams?.app?.tenantId &&
+    account?.clientId === teams?.app?.clientId;
+  const isWellFormed =
+    GUID.test(account?.tenantId ?? '') &&
+    GUID.test(account?.clientId ?? '') &&
+    GUID.test(account?.objectId ?? '');
+  return isCurrent && isWellFormed ? account : undefined;
 };
 
 export const userNotificationSettingsKey = (userId) => ({
@@ -728,7 +746,9 @@ export const createNotificationSettings = (options = {}) => {
       // both the current provider state and the space destination below.
       channels: Array.isArray(space?.types?.[id]?.channels)
         ? space.types[id].channels.filter((channel) => channels.get(channel)?.spaceDestination)
-        : spaceChannels.filter(({ defaultSelected }) => defaultSelected).map(({ id }) => id),
+        : spaceChannels
+            .filter(({ defaultSelected }) => defaultSelected)
+            .map(({ id: channelId }) => channelId),
     })),
     channels: spaceChannels
       .filter((channel) => stateOf(platform?.channels?.[channel.id], channel) === CONFIGURED)

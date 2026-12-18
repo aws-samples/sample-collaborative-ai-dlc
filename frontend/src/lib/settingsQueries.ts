@@ -9,6 +9,7 @@ import type {
   SlackNotificationSettings,
   SpaceNotificationSettings,
   SlackAccountSettings,
+  TeamsAccountSettings,
   TeamsNotificationSettings,
 } from '@/services/notificationSettings';
 
@@ -52,6 +53,9 @@ export const notificationDevicesQuery = () =>
 
 export const personalSlackAccountQuery = () =>
   summary<SlackAccountSettings>(qk.personalSlackAccount(), '/users/me/notification-settings/slack');
+
+export const personalTeamsAccountQuery = () =>
+  summary<TeamsAccountSettings>(qk.personalTeamsAccount(), '/users/me/notification-settings/teams');
 
 // ── Platform ──
 
