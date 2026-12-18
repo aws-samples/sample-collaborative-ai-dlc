@@ -166,11 +166,11 @@ describe('the stream filter of the delivery function', () => {
     },
   );
 
-  it('drops the claim Slack writes before it posts', async () => {
+  it.each(['slack', 'teams'])('drops the claim %s writes before it posts', async (channel) => {
     const notification = await mention();
     await store.claimNotificationDelivery({
       ...notification,
-      channel: 'slack',
+      channel,
       expectedOccurrence: notification,
     });
 
