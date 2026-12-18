@@ -4180,6 +4180,13 @@ describe('unit PR review feedback', () => {
       state: 'FAILED',
       failureReason: 'workspace_restore_failed',
     });
+    // A real revision failure also fails the unit lane (laneFailed).
+    const unitKey = keyOf(`EXEC#${intent.id}`, 'UNIT#S1#auth');
+    procStore.set(unitKey, {
+      ...procStore.get(unitKey),
+      state: 'FAILED',
+      failureReason: 'review-feedback: workspace_restore_failed',
+    });
 
     const get = await request('GET');
     expect(JSON.parse(get.body).comments[0]).toMatchObject({

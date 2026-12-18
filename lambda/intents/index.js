@@ -2439,7 +2439,12 @@ const handleUnitReviewFeedback = async ({
   }
   const unit = await store.getUnit(intentId, sectionIndex, unitSlug);
   const activeUnitStates = new Set(['PR_DRAFT', 'RECONCILING', 'PR_READY', 'ADDRESSING_FEEDBACK']);
-  if (!unit || !activeUnitStates.has(unit.state)) {
+  // A failed feedback revision fails its lane (laneFailed, stage review-feedback).
+  // Its comments can be queued again while the lane waits for recovery; the
+  // new batch is processed when the lane is retried, before it returns to review.
+  const failedFeedbackRevision =
+    unit?.state === 'FAILED' && String(unit.failureReason ?? '').startsWith('review-feedback:');
+  if (!unit || !(activeUnitStates.has(unit.state) || failedFeedbackRevision)) {
     return response(409, { error: 'The unit lane is not in active review' });
   }
   const prs = (await store.listUnitPrs(intentId, { sectionIndex, slug: unitSlug })).filter(

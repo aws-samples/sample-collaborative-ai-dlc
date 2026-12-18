@@ -118,7 +118,9 @@ const FEEDBACK_UNIT_STATES: ReadonlySet<UnitState> = new Set([
   'ADDRESSING_FEEDBACK',
 ]);
 const canReviewFeedback = (unit: IntentUnit, prs: IntentUnitPr[]) =>
-  FEEDBACK_UNIT_STATES.has(unit.state) &&
+  (FEEDBACK_UNIT_STATES.has(unit.state) ||
+    // A failed feedback revision: its comments can be queued again for the retry.
+    (unit.state === 'FAILED' && unit.failureReason?.startsWith('review-feedback:'))) &&
   prs.some((pr) => pr.number != null && pr.state !== 'UNCHANGED' && pr.state !== 'CLOSED');
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
