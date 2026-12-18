@@ -13,7 +13,7 @@ import { Alert } from '@/components/ui/alert';
 import { EmptyState, ErrorState } from '@/components/ui/empty-state';
 import { StatusPill } from '@/components/ui/status-pill';
 import { cn } from '@/lib/utils';
-import { getBranding } from '@/lib/branding';
+import { BrandLogo } from '@/components/layout/BrandMark';
 import {
   deriveIntentStatus,
   useIntentStatus,
@@ -363,11 +363,7 @@ export default function MyWork() {
   return (
     <div className="h-full">
       <header className="mb-6 flex items-center gap-3 sm:mb-8 sm:gap-4">
-        <img
-          src={getBranding().logo}
-          alt={getBranding().name}
-          className="h-10 w-10 shrink-0 sm:h-14 sm:w-14"
-        />
+        <BrandLogo className="h-10 w-10 shrink-0 sm:h-14 sm:w-14" />
         <div className="min-w-0">
           <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">My work</h1>
           <p className="mt-0.5 text-sm text-muted-foreground">

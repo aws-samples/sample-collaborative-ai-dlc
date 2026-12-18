@@ -1,8 +1,11 @@
 // lambda/notification-delivery — delivers a new notification on the channels
 // of its recipient. It runs on the stream of the notification store, so it
-// sees every record the writer of the store has written
-// (lambda/shared/notification-ingest.js), whatever produced it. It has no
-// route.
+// sees the records the writer of the store has written
+// (lambda/shared/notification-ingest.js), whatever produced it. The event
+// source mapping drops the updates that are not a new notification (its own
+// delivery entries, a read, a redaction) before they reach the function
+// (terraform/modules/api/lambda/notification-delivery-stream-filters.json).
+// It has no route.
 //
 // For each new notification it asks the notification settings for the
 // channels of the recipient (lambda/shared/notification-settings.js): the
@@ -175,6 +178,11 @@ const itemOf = (image) =>
 //           out): its new image has `displayReplacedAt`, which the record of
 //           a newer occurrence never has.
 //   REMOVE  a notification that expired
+// The filter of the event source mapping
+// (terraform/modules/api/lambda/notification-delivery-stream-filters.json)
+// drops most of the records left out here before they reach the function;
+// test/stream-filter.test.js keeps the two in agreement. This check stays:
+// the filter names the channels of the store one by one.
 const newNotificationOf = ({ eventName, dynamodb }) => {
   if (!dynamodb?.NewImage || (eventName !== 'INSERT' && eventName !== 'MODIFY')) return undefined;
   const record = toNotificationRecord(itemOf(dynamodb.NewImage));

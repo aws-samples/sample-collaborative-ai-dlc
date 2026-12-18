@@ -13,6 +13,27 @@ interface Props {
   decorative?: boolean;
 }
 
+/** The app's mark. The built-in one has a variant for the dark theme. */
+export function BrandLogo({
+  className,
+  decorative = false,
+}: {
+  /** Size classes for the image, e.g. "h-6 w-6". */
+  className: string;
+  /** See `decorative` of BrandMark. */
+  decorative?: boolean;
+}) {
+  const { name, logo, logoDark } = getBranding();
+  const alt = decorative ? '' : name;
+  if (!logoDark) return <img src={logo} alt={alt} className={className} />;
+  return (
+    <>
+      <img src={logo} alt={alt} className={cn(className, 'dark:hidden')} />
+      <img src={logoDark} alt={alt} className={cn(className, 'hidden dark:block')} />
+    </>
+  );
+}
+
 /** The deployment's wordmark (light and dark), or the fallback. */
 export function BrandMark({ wordmarkClassName, fallback, decorative = false }: Props) {
   const { name, wordmark, wordmarkDark } = getBranding();

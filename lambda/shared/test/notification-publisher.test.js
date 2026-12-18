@@ -98,7 +98,7 @@ describe('publishing notification requests', () => {
 
     const result = await publisher.publish([
       once({ recipients: ['sub-grace', 'sub-edsger', 'sub-grace'] }),
-      latest({ projectId: undefined, target: null }),
+      latest({ intentId: undefined, target: null }),
     ]);
 
     expect(result).toEqual({ messages: 2 });
@@ -128,7 +128,7 @@ describe('publishing notification requests', () => {
         version: NOTIFICATION_MESSAGE_VERSION,
         eventType: 'test.latest',
         sourceEventId: 'test.latest:thing-1',
-        intentId: 'intent-1',
+        projectId: 'space-1',
         display: { authorName: 'Ada Lovelace', excerpt: 'Can you look at this?' },
         occurredAt: 1_800_000_000_000,
         occurrenceId: 'occurrence-1',
@@ -226,6 +226,9 @@ describe('publishing notification requests', () => {
       'unknown_type',
     ],
     ['no source event', once({ sourceEventId: '' }), 'sourceEventId', 'required'],
+    ['no space', once({ projectId: undefined }), 'projectId', 'required'],
+    ['no space as the latest', latest({ projectId: null }), 'projectId', 'required'],
+    ['a space that is not text', once({ projectId: 7 }), 'projectId', 'invalid_type'],
     ['no list of recipients', once({ recipients: undefined }), 'recipients', 'required'],
     [
       'a recipient that is not a user ID',

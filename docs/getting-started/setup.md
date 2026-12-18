@@ -91,6 +91,7 @@ For managed installations, set the deployment name, AWS Region, application doma
 
 | Variable                                                                                      | Description                                                                                |
 | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [`alarm_actions`](#alarm_actions)                                                             | Existing SNS topics (or other alarm actions) that every platform alarm notifies.           |
 | [`acm_certificate_arn`](#acm_certificate_arn)                                                 | Existing us-east-1 certificate for the application hostnames.                              |
 | [`agentcore_image_tag`](#agentcore_image_tag)                                                 | Use a pre-built AgentCore ECR image instead of a local build.                              |
 | [`aidlc_custom_source_gitlab_token_secret_arn`](#aidlc_custom_source_gitlab_token_secret_arn) | Token secret for importing private GitLab methodology releases.                            |
@@ -357,17 +358,17 @@ A deployment can carry its own logo, wordmark, colours and fonts without changin
 1. Put the assets in a folder outside the repository, for example `brand/` holding `brand.css`, `logo.svg`, `wordmark.svg`, `wordmark-dark.svg` and any fonts. Set `AIDLC_BRANDING_DIR` to it, and `deploy-frontend.sh` copies it to `/branding/` in the site.
 2. Point the build at the files with these variables, exported when you run `deploy-frontend.sh`:
 
-| Variable                   | Effect                                                                                          | Default           |
-| -------------------------- | ----------------------------------------------------------------------------------------------- | ----------------- |
-| `VITE_BRAND_STYLESHEET`    | stylesheet loaded after the app's own CSS, before the first paint                               | none              |
-| `VITE_BRAND_WORDMARK`      | wordmark in the header and on the sign-in card, replacing the icon                              | none              |
-| `VITE_BRAND_WORDMARK_DARK` | wordmark for the dark theme                                                                     | the wordmark      |
-| `VITE_BRAND_LOGO`          | the app's mark: header icon when there is no wordmark, the Spaces page header, and the tab icon | `/logo.svg`       |
-| `VITE_BRAND_NAME`          | alt text for the logo and wordmark                                                              | `AI-DLC`          |
-| `VITE_BRAND_FAVICON`       | browser tab icon                                                                                | the logo          |
-| `VITE_BRAND_TITLE`         | browser tab title                                                                               | the default title |
-| `VITE_BRAND_MANIFEST`      | web app manifest: the name and icons of the [installed app](#install-as-an-app)                 | see below         |
-| `VITE_BRAND_APP_ICON`      | home-screen icon on iPhone and iPad: an opaque square PNG of 180 px or more                     | see below         |
+| Variable                   | Effect                                                                                                           | Default                                             |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `VITE_BRAND_STYLESHEET`    | stylesheet loaded after the app's own CSS, before the first paint                                                | none                                                |
+| `VITE_BRAND_WORDMARK`      | wordmark in the header and on the sign-in card, replacing the icon                                               | none                                                |
+| `VITE_BRAND_WORDMARK_DARK` | wordmark for the dark theme                                                                                      | the wordmark                                        |
+| `VITE_BRAND_LOGO`          | the app's mark, in both themes: header icon when there is no wordmark, the My work page header, and the tab icon | `/logo.svg`, and `/logo-dark.svg` in the dark theme |
+| `VITE_BRAND_NAME`          | alt text for the logo and wordmark                                                                               | `AI-DLC`                                            |
+| `VITE_BRAND_FAVICON`       | browser tab icon                                                                                                 | the logo                                            |
+| `VITE_BRAND_TITLE`         | browser tab title                                                                                                | the default title                                   |
+| `VITE_BRAND_MANIFEST`      | web app manifest: the name and icons of the [installed app](#install-as-an-app)                                  | see below                                           |
+| `VITE_BRAND_APP_ICON`      | home-screen icon on iPhone and iPad: a square PNG of 180 px or more                                              | see below                                           |
 
 ```bash
 export AIDLC_BRANDING_DIR="$PWD/../brand"
@@ -390,6 +391,8 @@ export VITE_BRAND_MANIFEST=/branding/manifest.webmanifest
 export VITE_BRAND_APP_ICON=/branding/app-icon.png
 ```
 
+The background of the home-screen icon decides how it looks on an iPhone or iPad. iOS puts an icon with a transparent background on a tile of its own: white by default, dark in the dark icon style of the Home Screen, glass in the clear and tinted styles (seen on iOS 27.2; older versions paint a transparent background black). The built-in icon is made that way. An icon with a background of its own keeps it in every style.
+
 #### Access the application
 
 ```bash
@@ -400,7 +403,7 @@ Open the domain in your browser to reach the sign-in page.
 
 #### Install as an app
 
-The application can be installed, with its own icon and window: in Chrome or Edge use the install button in the address bar, on an iPhone or iPad choose **Share → Add to Home Screen** in Safari.
+The application can be installed, with its own icon and window: in Chrome or Edge use the install button in the address bar, on an iPhone or iPad choose **Share → Add to Home Screen** in Safari. There the icon follows the icon style of the Home Screen: on a white tile by default, on a dark one in the dark style.
 
 ## Users and access
 
@@ -536,7 +539,7 @@ terraform -chdir=terraform output -raw application_domain
 
 ### GitHub (code host + GitHub Issues)
 
-The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
+The settings below configure GitHub.com. For GitHub Enterprise Server, configure OAuth through [`github_instance_secrets`](#github_instance_secrets), GitHub Apps through [`github_instance_app_secrets`](#github_instance_app_secrets), or both. See [GHES setup](../development/git-integration.md#register-a-github-enterprise-server-instance). Public and private hosts keep separate credentials.
 
 Configure OAuth and GitHub App independently. They remain enabled simultaneously, and each space chooses its authentication type.
 
@@ -832,7 +835,7 @@ Find the setting you want in the [configuration reference](#configuration-refere
 bash /tmp/aidlc-install.sh update --reapply
 ```
 
-`--reapply` tells the installer to deploy again even if the selected software version is already installed. This applies your saved settings and rebuilds the web application.
+`--reapply` tells the installer to deploy again even if the selected software version is already installed. This applies your saved settings and deploys the web application again. It rebuilds the web application only when its sources or settings changed; otherwise it reuses the last build (see [Installer files](#installer-files)). To force a rebuild, delete the `frontend-build` folder of the data directory first.
 
 The command still checks for the newest release. To change settings while keeping your current software version, first look up that version with `status`, then include it:
 
@@ -848,6 +851,7 @@ By default, the installer stores these files in your home directory (`~`):
 
 - **Downloaded releases:** `~/.local/share/collaborative-ai-dlc/releases/`, with a separate folder for each fixed release version.
 - **Terraform settings:** `~/.config/collaborative-ai-dlc/terraform/environments/`, reused across updates.
+- **Last frontend build:** `~/.local/share/collaborative-ai-dlc/frontend-build/`, reused by the next update when the frontend has not changed (see below).
 - **Terraform providers:** `~/.local/share/collaborative-ai-dlc/terraform-plugin-cache/`, shared by the release folders so an update does not download them again.
 - **Terraform modules:** `terraform/.terraform/modules/` inside each release folder. The installer's `terraform init` skips the modules that only the tests in `terraform/tests` use, because a deployment never runs them. A release folder then holds about 60 MB of modules instead of about 850 MB.
 
@@ -867,6 +871,8 @@ AWS_PROFILE=<aws-profile> TF_PLUGIN_CACHE_DIR="$data/terraform-plugin-cache" \
 ```
 
 The installer skips the test modules by pointing `terraform init` at the empty folder `terraform/.terraform/no-tests`; do not put files there. Because of this, a plain `terraform validate` or `terraform test` in a release folder fails with `Module not installed`. Run a plain `terraform init` in that folder first, as above, or use `terraform validate -no-tests`. In your own clone of the repository, `scripts/deploy-terraform.sh` and `scripts/destroy.sh` keep the full `init`, so both commands work after a deployment.
+
+The data directory also keeps the last frontend build (`frontend-build`). An update reuses it, without `npm ci` and the build, when the committed frontend sources, the root `package.json` (the version shown in the app), `scripts/deploy-frontend.sh` (the build commands), the generated settings, the branding assets, the `VITE_*` and `NODE_ENV` environment and the Node.js version are all unchanged; a checkout with local changes, or a saved build that cannot be read, always builds. It holds one build, is kept after `destroy`, and is safe to delete. Do not run two updates that share the data directory at the same time. A standalone `scripts/deploy-frontend.sh` run reuses a build only when `AIDLC_FRONTEND_BUILD_CACHE` names such a directory.
 
 ### Update a manual installation
 
@@ -1110,7 +1116,7 @@ Operators have two equivalent paths, both idempotent:
     --payload '{"dryRun":true}' --cli-binary-format raw-in-base64-out /tmp/out.json
   ```
 
-Both paths share the same shared core, so the result is identical. Migration is **never** automatic — operators run it on demand. See [Git and Tracker Integration → Migrating from legacy issue integration](../using-the-platform/git-integration.md#migrating-from-legacy-issue-integration) for full context, including why nothing is removed and the migration tooling stays deployed permanently.
+Both paths share the same shared core, so the result is identical. Migration is **never** automatic — operators run it on demand. See [Git and Tracker Integration → Migrating from legacy issue integration](../development/git-integration.md#migrating-from-legacy-issue-integration) for full context, including why nothing is removed and the migration tooling stays deployed permanently.
 
 ## Terraform variable details
 
@@ -1177,7 +1183,7 @@ Example: `environment = "prod"` for production; `environment = "test"` for a dis
 | `"public-egress"` | Also routes OAuth connectors, Slack notification settings, the credential broker, and seed-blocks through NAT, useful for provider IP allowlists or private GitLab. |
 | `"all"`           | Places every Lambda in the private subnets, adding a dependency on the VPC's outbound connectivity for public services.                                             |
 
-Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment (the `NAT egress IPs` line of the summary and of `install.sh status`): one for non-production, two for `prod`. See [static egress IPs](../using-the-platform/git-integration.md#static-egress-ips).
+Example: `lambda_vpc_scope = "public-egress"`. Allowlist every NAT address printed by deployment (the `NAT egress IPs` line of the summary and of `install.sh status`): one for non-production, two for `prod`. See [static egress IPs](../development/git-integration.md#static-egress-ips).
 
 #### `vpc_block_public_access_exclusion`
 
@@ -1229,6 +1235,16 @@ Example: `cors_allow_localhost = false` is recommended for production deployment
 
 ### Logging, encryption, and data protection
 
+#### `alarm_actions`
+
+**Type:** list of strings. **Default:** `[]`.
+
+Existing CloudWatch alarm-action ARNs, typically SNS topics, that every platform alarm notifies: when it fires and again when it recovers. The platform alarms on problems an operator has to act on, such as a failed user access or discussion file cleanup, a missed scheduled run, a notification request moved to its dead-letter queue, and Yjs worker capacity. With `[]` no alarm notifies anyone, and alarms only change state in the CloudWatch console.
+
+Example: `alarm_actions = ["arn:aws:sns:us-east-1:111122223333:ops-alerts"]`. The deployment does not create the topic or its subscriptions: create the topic, subscribe an email address or chat integration, and confirm the subscription before you rely on it. The topic policy must let CloudWatch (`cloudwatch.amazonaws.com`) publish to it, and an encrypted topic's key must allow it too.
+
+On a new deployment, the apply creates the alarms and each one sends a notification as it settles into its first state, so expect a short burst. On an existing deployment, setting `alarm_actions` updates the alarms without changing their state, and an alarm notifies only when its state changes: the apply sends nothing, and an alarm that is already in ALARM stays silent until it recovers and fires again. After the apply, check the CloudWatch console for alarms already in ALARM. Alarms added by later updates notify the same actions. [`yjs_scaling.alarm_actions`](#yjs_scaling), when set, replaces this list for the Yjs worker alarm only.
+
 #### `api_access_log_identity`
 
 **Type:** bool. **Default:** `null` (enabled when `environment` is `prod`).
@@ -1262,7 +1278,7 @@ The log group keeps records for 7 days (30 in `prod`). CloudWatch Logs bills the
 
 **Type:** string. **Default:** `"INFO"`.
 
-Allowed values are case-sensitive. `DEBUG` includes diagnostic messages; `INFO` includes normal operation messages; `WARN` keeps warnings and more severe messages; `ERROR` keeps errors and critical messages; `CRITICAL` keeps only critical messages; `SILENT` suppresses Powertools logger output. Each level except `SILENT` includes higher-severity messages. This does not suppress every log written directly by a dependency or CLI.
+Allowed values are case-sensitive. `DEBUG` includes diagnostic messages; `INFO` includes normal operation messages; `WARN` keeps warnings and more severe messages; `ERROR` keeps errors and critical messages; `CRITICAL` keeps only critical messages; `SILENT` suppresses Powertools logger output. Each level except `SILENT` includes higher-severity messages. This does not suppress every log written directly by a dependency or CLI. Some alarms of lost notifications count warnings, so they need `WARN` or below, and `SILENT` quiets every alarm that counts a log line (see [Notification delivery](../concepts/data-model.md#notification-delivery)).
 
 Example: `powertools_log_level = "DEBUG"` while diagnosing a problem, then restore `"INFO"` to reduce log volume.
 
@@ -1436,7 +1452,7 @@ github_instance_secrets = {
 }
 ```
 
-See [GHES setup](../using-the-platform/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
+See [GHES setup](../development/git-integration.md#register-a-github-enterprise-server-instance) for OAuth registration, network access, and deployment verification. Disconnect users before removing an instance.
 
 #### `github_instance_app_secrets`
 
@@ -1452,7 +1468,7 @@ github_instance_app_secrets = {
 }
 ```
 
-See [GHES App setup and independent testing](../using-the-platform/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
+See [GHES App setup and independent testing](../development/git-integration.md#github-app-setup). Installation IDs are discovered per repository. Changing the App ID requires rebinding that host's spaces.
 
 #### `gitlab_instance_secrets`
 
@@ -1468,7 +1484,7 @@ gitlab_instance_secrets = {
 }
 ```
 
-Register the OAuth app and provide network access as described in [self-managed GitLab setup](../using-the-platform/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
+Register the OAuth app and provide network access as described in [self-managed GitLab setup](../development/git-integration.md#register-a-self-managed-gitlab-instance). Disconnect users before removing an instance.
 
 #### `lane_sync_policy`
 
@@ -1659,7 +1675,7 @@ Controls the Yjs collaboration server's Fargate workers, memory safeguards, and 
 | `max_document_bytes`       | `8388608` (8 MiB)     | Maximum encoded size of one document; positive whole number of bytes.                                                                                                    |
 | `max_total_document_bytes` | `67108864` (64 MiB)   | Total encoded-document budget per worker; positive whole number of bytes, at least `max_document_bytes`.                                                                 |
 | `max_buffered_bytes`       | `16777216` (16 MiB)   | Socket-buffer limit in bytes; positive whole number, at least `max_document_bytes + 1024` for framing.                                                                   |
-| `alarm_actions`            | `[]`                  | Existing CloudWatch alarm-action ARNs, typically SNS topics; `[]` sends no alarm notifications. The same actions run for alarm and recovery transitions.                 |
+| `alarm_actions`            | `[]`                  | Alarm-action ARNs for the Yjs worker alarm only; `[]` uses the root [`alarm_actions`](#alarm_actions). The same actions run for alarm and recovery transitions.          |
 | `autoscaling`              | `null`                | Omit or use `null` for fixed capacity; `{}` enables scaling with the default bounds below and requires cluster mode.                                                     |
 | `autoscaling.min_capacity` | `2`                   | Minimum workers, a whole number at least 2 and no greater than `max_capacity`.                                                                                           |
 | `autoscaling.max_capacity` | `8`                   | Maximum workers, a whole number between `min_capacity` and 64.                                                                                                           |

@@ -23,7 +23,8 @@ yjs_scaling = {
     min_capacity = 2
     max_capacity = 8
   }
-  # Add existing SNS topic ARNs to receive capacity/error alarms:
+  # Capacity/error alarms notify the root alarm_actions; set this only to
+  # send them somewhere else:
   # alarm_actions = ["arn:aws:sns:REGION:ACCOUNT:TOPIC"]
 }
 ```
@@ -119,8 +120,8 @@ within that window.
 ## Metrics and incident checks
 
 Run `terraform output -json yjs_scaling` for sizing and the CloudWatch service
-name. Metrics use the `CollaborativeAI/Yjs` namespace. Configure `alarm_actions`
-to receive notifications.
+name. Metrics use the `CollaborativeAI/Yjs` namespace. Set the root `alarm_actions` (or
+`yjs_scaling.alarm_actions` to override it) to receive notifications.
 
 | Symptom                           | Check                                                                                  |
 | --------------------------------- | -------------------------------------------------------------------------------------- |
@@ -138,7 +139,9 @@ ECS restart. Recovery depends on storage availability and lease expiry.
 
 Deletion blocks new document owners, stops existing ones from writing, and removes all S3
 versions under the scope. A `409 deletion_pending` response means cleanup needs
-more time: retry shortly. Scheduled cleanup removes late uploads.
+more time: retry shortly. Scheduled cleanup removes late uploads: it purges each
+scope about a minute after deletion and again about an hour later, then drops
+the marker from the `cleanup` index so later passes skip it.
 
 Keep deletion markers (tombstones) permanently, and never reuse document namespaces.
 Do not apply blanket S3 age-based expiration: it can delete the only checkpoint

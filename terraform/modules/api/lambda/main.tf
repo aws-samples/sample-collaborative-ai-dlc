@@ -3170,6 +3170,8 @@ resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_errors" {
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
@@ -3183,6 +3185,8 @@ resource "aws_cloudwatch_metric_alarm" "discussion_attachment_cleanup_missed" {
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 # This pass publishes the discussion notifications that no post request
@@ -3236,6 +3240,8 @@ resource "aws_cloudwatch_metric_alarm" "discussion_notification_recovery_missed"
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 locals {
@@ -4042,6 +4048,22 @@ resource "aws_sqs_queue_policy" "intents_attachment_events_dlq" {
       }
     }]
   })
+}
+
+resource "aws_cloudwatch_metric_alarm" "intents_dead_letters" {
+  alarm_name          = "${var.project_name}-intents-dead-letters-${var.environment}"
+  alarm_description   = "An event for the intents function was given up and moved to its dead-letter queue, which nothing reads: an intent attachment upload that was not promoted, a gate notice that was not delivered, or a failed scheduled run (action reconcile-provider-state or cleanup-yjs-deletions, which run again every minute and need no redrive). Check the intents Lambda logs. A message that the event bus could not hand over holds the event as its body; a message that the function gave up holds it as requestPayload of its body. Delete a message once it is handled: the alarm stays on while the queue holds one."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
+  dimensions          = { QueueName = aws_sqs_queue.intents_attachment_events_dlq.name }
+  statistic           = "Maximum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
 
 resource "aws_cloudwatch_event_rule" "intents_attachment_created" {

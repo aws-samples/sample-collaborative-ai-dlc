@@ -1,6 +1,6 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { artifactReference } from '@/contexts/artifactContent';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Loader2, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { CollaborativeTextarea } from '@/components/CollaborativeTextarea';
@@ -81,17 +81,34 @@ export function ArtifactContentEditor({
   // has loaded (first editor wins; later joiners see the live state). A body
   // that is too large or failed to load is never seeded: saving an empty doc
   // would overwrite the real body.
-  const unavailable = artifact.contentUnavailable ?? null;
-  const contentLoaded = artifact.content !== undefined && !unavailable;
-  const seededRef = useRef(false);
+  //
+  // From then on the document is live and the shared text is what gets saved.
+  // Every save makes the page fetch the stored body again; a live document
+  // does not wait for it, so typing is not interrupted.
+  const documentKey = [
+    artifact.collaborationKey,
+    artifact.contentKey,
+    artifact.id,
+    artifact.collaborationEpoch,
+  ].join('\n');
+  const [liveDocument, setLiveDocument] = useState<string | null>(null);
+  const live = liveDocument === documentKey;
+  const unavailable = live ? null : (artifact.contentUnavailable ?? null);
+  const contentLoaded = live || (artifact.content !== undefined && !unavailable);
   useEffect(() => {
-    seededRef.current = false;
-  }, [artifact.collaborationKey, artifact.contentKey, artifact.id, artifact.collaborationEpoch]);
-  useEffect(() => {
-    if (documentReadOnly || readOnly || !synced || !contentLoaded || seededRef.current) return;
-    seededRef.current = true;
+    if (documentReadOnly || readOnly || !synced || !contentLoaded || live) return;
     initContent(artifact.content ?? '');
-  }, [documentReadOnly, readOnly, synced, contentLoaded, initContent, artifact.content]);
+    setLiveDocument(documentKey);
+  }, [
+    documentReadOnly,
+    readOnly,
+    synced,
+    contentLoaded,
+    live,
+    documentKey,
+    initContent,
+    artifact.content,
+  ]);
 
   const finish = async () => {
     setFinishing(true);

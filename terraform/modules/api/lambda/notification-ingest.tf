@@ -153,6 +153,7 @@ module "notification_ingest_lambda" {
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   timeout       = local.notification_ingest_timeout_seconds
+  memory_size   = 512
 
   create_package         = false
   local_existing_package = module.notification_ingest_package.filename
@@ -239,4 +240,6 @@ resource "aws_cloudwatch_metric_alarm" "notification_ingest_dead_letters" {
   threshold           = 0
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
 }
