@@ -184,7 +184,9 @@ tenant, the card shows **Not linked**: connect again. A guest of the tenant of
 the bot can connect too. If your organization has to approve the app first,
 the page asks you to turn to your Microsoft administrator. Microsoft Teams does
 not appear in your notification settings yet: sending messages to Teams is not
-implemented.
+implemented. A Space Owner can save a
+[Teams channel for the space](projects.md#notifications), but delivery to Teams
+is not available yet either.
 
 A change applies from the next notification on. Switching a kind off leaves the entries you already have in the list until they expire, and switching it on again does not bring back what happened in between. Each message gives you one kind of notification: when a message mentions you while mentions are switched off, you get no entry for it, also not as a reply.
 

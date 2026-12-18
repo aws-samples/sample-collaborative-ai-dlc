@@ -403,13 +403,22 @@ export const notificationChannels = createNotificationChannelRegistry([
       pattern: '^[CG][A-Z0-9]{1,127}$',
     },
   },
-  // Only a platform administrator sets the bot up so far. A person links
-  // their account and a Space Owner chooses a channel once those are built,
-  // so the channel is offered to neither yet.
+  // A Space Owner can choose a channel once a platform administrator set the
+  // bot up. A person cannot link an account yet, so the channel is not
+  // offered for personal notifications.
   {
     id: TEAMS_CHANNEL,
     label: 'Microsoft Teams',
     description: 'Microsoft Teams bot used for notifications.',
     personalDelivery: false,
+    // Channel IDs end in @thread.tacv2, or in @thread.skype for channels of
+    // older teams; the Microsoft Graph reference shows both forms.
+    spaceDestination: {
+      label: 'Microsoft Teams channel ID',
+      description:
+        'Delivery to Teams is not available yet. In Teams, open the channel menu and select Get link to channel. Copy the part of the link that begins with 19: and ends with @thread.tacv2 (or @thread.skype in older teams). Replace %3A with : and %40 with @. Use the ID, not the link or the channel name.',
+      placeholder: '19:abc123@thread.tacv2',
+      pattern: '^19:[A-Za-z0-9_\\-]{1,128}@thread\\.(tacv2|skype)$',
+    },
   },
 ]);

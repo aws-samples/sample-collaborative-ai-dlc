@@ -33,6 +33,21 @@ const SLACK: SpaceNotificationChannel = {
   },
 };
 
+// As the API sends the registered Teams channel (lambda/shared/notification-registry.js).
+const TEAMS: SpaceNotificationChannel = {
+  id: 'teams',
+  label: 'Microsoft Teams',
+  description: 'Microsoft Teams bot used for notifications.',
+  state: 'configured',
+  channelId: '',
+  destination: {
+    label: 'Microsoft Teams channel ID',
+    description: 'Copy the channel ID from its link in Teams.',
+    placeholder: '19:abc123@thread.tacv2',
+    pattern: '^19:[A-Za-z0-9_\\-]{1,128}@thread\\.(tacv2|skype)$',
+  },
+};
+
 const defaults = (): SpaceNotificationSettings => ({
   types: [
     {
@@ -85,6 +100,10 @@ const saveButton = () => screen.getByRole('button', { name: 'Save notifications'
 const channelSaveButton = () => screen.getByRole('button', { name: 'Save Slack channel' });
 const channelField = () => screen.getByRole('textbox', { name: 'Slack channel ID' });
 const ready = () => screen.findByRole('switch', { name: 'Gates' });
+// The icon tile sits before the title block in the header of a settings card.
+const iconOf = (title: string) =>
+  screen.getByRole('heading', { name: title }).parentElement!.parentElement!
+    .previousElementSibling!;
 const configure = (channelId = 'C123456789') => {
   stored.channels = [{ ...SLACK, channelId }];
 };
@@ -396,36 +415,36 @@ describe('space notifications', () => {
     expect(screen.getByRole('checkbox', { name: 'Gates: Slack' })).toBeChecked();
     expect(channelField()).toBeEnabled();
 
-    // Provider metadata comes from the API; this is a stand-in for Teams.
+    // Provider metadata comes from the API; this is a stand-in for any other provider.
     stored.channels.push({
-      id: 'teams',
-      label: 'Teams',
-      description: 'Notifications in Teams.',
+      id: 'chat',
+      label: 'Chat',
+      description: 'Notifications in Chat.',
       state: 'configured',
       channelId: '',
       destination: {
-        label: 'Teams channel ID',
+        label: 'Chat channel ID',
         description: 'Test destination.',
-        placeholder: 'test-team-1',
-        pattern: '^test-team-[0-9]+$',
+        placeholder: 'test-chat-1',
+        pattern: '^test-chat-[0-9]+$',
       },
     });
     await act(() =>
       queryClient.invalidateQueries({ queryKey: qk.spaceNotificationSettings('one') }),
     );
-    const teams = screen.getByRole('checkbox', { name: 'Gates: Teams' });
-    expect(teams).not.toBeChecked();
-    await user.click(teams);
-    await user.type(screen.getByRole('textbox', { name: 'Teams channel ID' }), 'test-team-1');
-    await user.click(screen.getByRole('button', { name: 'Save Teams channel' }));
+    const chat = screen.getByRole('checkbox', { name: 'Gates: Chat' });
+    expect(chat).not.toBeChecked();
+    await user.click(chat);
+    await user.type(screen.getByRole('textbox', { name: 'Chat channel ID' }), 'test-chat-1');
+    await user.click(screen.getByRole('button', { name: 'Save Chat channel' }));
     expect(await screen.findByText('Saved')).toBeVisible();
     expect(api.put).toHaveBeenLastCalledWith(path(), {
-      channels: { teams: { channelId: 'test-team-1' } },
+      channels: { chat: { channelId: 'test-chat-1' } },
     });
     await waitFor(() => expect(saveButton()).toBeEnabled());
     await user.click(saveButton());
     await waitFor(() =>
-      expect(stored.types[0]).toMatchObject({ enabled: true, channels: ['slack', 'teams'] }),
+      expect(stored.types[0]).toMatchObject({ enabled: true, channels: ['slack', 'chat'] }),
     );
 
     stored.channels = [];
@@ -437,5 +456,61 @@ describe('space notifications', () => {
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
     expect(saveButton()).toBeDisabled();
+  });
+});
+
+describe('the Microsoft Teams channel of a space', () => {
+  it('shows the Microsoft logo on the Teams card, hidden from screen readers', async () => {
+    stored.channels = [TEAMS];
+    render(<NotificationsTab projectId="one" canEdit />);
+
+    await screen.findByRole('heading', { name: 'Microsoft Teams' });
+    const logo = iconOf('Microsoft Teams').querySelector('svg[aria-label="Microsoft"]');
+
+    expect(logo).not.toBeNull();
+    expect(logo?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(screen.queryByRole('img', { name: 'Microsoft' })).toBeNull();
+  });
+
+  it('keeps the Slack logo on the Slack card', async () => {
+    stored.channels = [SLACK, TEAMS];
+    render(<NotificationsTab projectId="one" canEdit />);
+
+    await screen.findByRole('heading', { name: 'Slack' });
+    const logo = iconOf('Slack').querySelector('svg');
+
+    expect(logo?.getAttribute('viewBox')).toBe('4 4 24 24');
+  });
+
+  it('shows the generic icon for a channel without a logo', async () => {
+    stored.channels = [{ ...TEAMS, id: 'chat', label: 'Chat' }];
+    render(<NotificationsTab projectId="one" canEdit />);
+
+    await screen.findByRole('heading', { name: 'Chat' });
+
+    expect(iconOf('Chat').querySelector('svg.lucide-send')).not.toBeNull();
+  });
+
+  it('refuses the channel link and saves the channel ID', async () => {
+    const user = userEvent.setup();
+    stored.channels = [TEAMS];
+    render(<NotificationsTab projectId="one" canEdit />);
+    const field = await screen.findByRole('textbox', { name: 'Microsoft Teams channel ID' });
+    const save = screen.getByRole('button', { name: 'Save Microsoft Teams channel' });
+
+    await user.type(field, 'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/General');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Enter a valid destination for Microsoft Teams.',
+    );
+    expect(save).toBeDisabled();
+
+    await user.clear(field);
+    await user.type(field, '19:abc123@thread.tacv2');
+    await user.click(save);
+
+    expect(await screen.findByText('Saved')).toBeVisible();
+    expect(api.put).toHaveBeenLastCalledWith(path(), {
+      channels: { teams: { channelId: '19:abc123@thread.tacv2' } },
+    });
   });
 });
