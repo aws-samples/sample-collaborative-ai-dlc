@@ -15,6 +15,7 @@ import {
 import { createTeamsStore } from '../../shared/teams/store.js';
 import { createTeamsClient } from '../../shared/teams/client.js';
 import {
+  createDeliveryTeamsClient,
   createTeamsSender,
   TEAMS_REQUEST_TIMEOUT_MS,
   TEAMS_RETRY_BUDGET_MS,
@@ -840,10 +841,20 @@ describe('Teams delivery to a person', () => {
     expect(await deliveryOf(item)).toEqual({});
   });
 
-  it('ends ten messages to one person, each with a retry, before a record is left out', () => {
-    // A record of the stream is left out after 300 seconds. Each message opens
-    // the chat and posts, is refused, waits and does both again; the token
-    // comes first.
+  it('waits at most TEAMS_REQUEST_TIMEOUT_MS for each answer of Microsoft', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const client = createDeliveryTeamsClient({ fetchImpl: async () => tokenReply() });
+
+    await client.issueToken({ tenantId: TENANT, clientId: CLIENT, clientSecret: 'private-secret' });
+
+    expect(timeout).toHaveBeenCalledWith(TEAMS_REQUEST_TIMEOUT_MS);
+    timeout.mockRestore();
+  });
+
+  it('ends ten messages to one person, each with a retry, early enough for the next batch', () => {
+    // The records of the next batch wait behind this one, and a record of the
+    // stream is left out after 300 seconds. Each message opens the chat and
+    // posts, is refused, waits and does both again; the token comes first.
     const message = 4 * TEAMS_REQUEST_TIMEOUT_MS + TEAMS_RETRY_BUDGET_MS + TEAMS_SEND_SPACING_MS;
     const tenMessages = TEAMS_REQUEST_TIMEOUT_MS + 10 * message;
 

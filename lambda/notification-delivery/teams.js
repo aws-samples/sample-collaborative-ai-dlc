@@ -8,7 +8,7 @@ import {
   spaceNotificationTypeRegistry,
   TEAMS_CHANNEL,
 } from '../shared/notification-registry.js';
-import { TeamsSettingsError } from '../shared/teams/client.js';
+import { createTeamsClient, TeamsSettingsError } from '../shared/teams/client.js';
 import { createDestinationQueue } from './destination-queue.js';
 import { teamsNotificationMessage } from './teams-message.js';
 
@@ -25,6 +25,11 @@ export const TEAMS_SEND_SPACING_MS = 550;
 // (terraform/modules/api/lambda/notification-delivery.tf). An answer that
 // does not come in time is not confirmed, and the message is not sent again.
 export const TEAMS_REQUEST_TIMEOUT_MS = 5000;
+
+// The Teams client of delivery: each request to Microsoft, the token
+// included, waits at most TEAMS_REQUEST_TIMEOUT_MS.
+export const createDeliveryTeamsClient = (options = {}) =>
+  createTeamsClient({ ...options, timeoutMs: TEAMS_REQUEST_TIMEOUT_MS });
 // A token is used until this long before Entra ID says it expires, so that it
 // cannot expire between the check and the post. The check happens before a
 // send waits for its turn, so the margin also covers that wait (at most a

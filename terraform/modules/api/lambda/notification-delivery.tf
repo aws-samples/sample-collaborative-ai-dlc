@@ -208,9 +208,13 @@ module "notification_delivery_lambda" {
   # the chat (5 s), posts and hits a rate limit (5 s), waits (at most 2 s),
   # then opens the chat (5 s) and posts (5 s) again: with the token (5 s),
   # ten of them to one person take about 230 seconds; ten channel posts take
-  # about 130 seconds. Slack and Teams run side by side. A batch must also
-  # end well before a record of the stream is left out (300 seconds, below).
-  # Leave time for settings reads, token refresh and publication as well.
+  # about 130 seconds. Slack and Teams run side by side. The records of the
+  # next batch wait behind it and are then about 230 seconds old, still below
+  # the 300 seconds after which a record of the stream is left out (below);
+  # two such batches in a row would lose the records of the third. When
+  # Microsoft does not answer at all, a timeout is not retried and ten
+  # messages take about 60 seconds. Leave time for settings reads, token
+  # refresh and publication as well.
   timeout     = 300
   memory_size = 512
 

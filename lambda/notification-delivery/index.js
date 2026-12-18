@@ -78,9 +78,8 @@ import { createWebPushSender } from './web-push.js';
 import { createSlackSender } from './slack.js';
 import { createSlackStore } from '../shared/slack/store.js';
 import { createSlackClient } from '../shared/slack/client.js';
-import { createTeamsSender, TEAMS_REQUEST_TIMEOUT_MS } from './teams.js';
+import { createDeliveryTeamsClient, createTeamsSender } from './teams.js';
 import { createTeamsStore } from '../shared/teams/store.js';
-import { createTeamsClient } from '../shared/teams/client.js';
 import { membershipStore } from '../shared/space-membership.js';
 
 const logger = new Logger({ persistentKeys: { component: 'notification-delivery' } });
@@ -177,7 +176,7 @@ const sendTeams = (notification) => {
       tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
       appSecretId: process.env.TEAMS_APP_SECRET_ARN,
     }),
-    client: createTeamsClient({ timeoutMs: TEAMS_REQUEST_TIMEOUT_MS }),
+    client: createDeliveryTeamsClient(),
     notifications: notifications(),
     platformUrl: process.env.PLATFORM_URL,
     logger,
