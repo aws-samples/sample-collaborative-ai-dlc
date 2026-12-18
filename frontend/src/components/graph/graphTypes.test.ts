@@ -74,7 +74,7 @@ describe('dense graph layout and camera', () => {
   });
 });
 
-describe('node label formatter (G1)', () => {
+describe('node label formatter', () => {
   it('strips the suffix shared by sibling records of one type and keeps other labels intact', () => {
     const labels = formatNodeLabels([
       { id: 'i', type: 'Intent', label: 'Cart page: item quantity selector resets to 1' },
@@ -112,7 +112,7 @@ describe('node label formatter (G1)', () => {
   });
 });
 
-describe('team knowledge cluster (G2)', () => {
+describe('team knowledge cluster', () => {
   const intent: GraphNode = { id: 'intent', type: 'Intent', label: 'Intent' };
   const artifact: GraphNode = { id: 'art', type: 'Artifact', label: 'Architecture' };
   const shared: GraphNode[] = [
@@ -177,7 +177,7 @@ describe('team knowledge cluster (G2)', () => {
   });
 });
 
-describe('hierarchy layout grouped by phase (G2)', () => {
+describe('hierarchy layout grouped by phase', () => {
   it('assigns lifecycle phases from node types and artifact kinds', () => {
     expect(phaseOfNode({ id: '1', type: 'Intent', label: '' })).toBe('intent');
     expect(
@@ -233,7 +233,7 @@ describe('hierarchy layout grouped by phase (G2)', () => {
   });
 });
 
-describe('camera insets and overlap resolution (G2, G3)', () => {
+describe('camera insets and overlap resolution', () => {
   it('fits nodes into the canvas area left free by docked overlays', () => {
     const nodes = [
       { x: -400, y: -200 },
@@ -291,7 +291,7 @@ describe('camera insets and overlap resolution (G2, G3)', () => {
   });
 });
 
-describe('narrow canvas: compact columns and fit-to-width camera (G2 mobile)', () => {
+describe('narrow canvas: compact columns and fit-to-width camera', () => {
   const cards = Array.from({ length: 8 }, (_, index) => ({
     id: `n-${index}`,
     type: index === 0 ? 'Intent' : 'Artifact',
@@ -346,7 +346,7 @@ describe('narrow canvas: compact columns and fit-to-width camera (G2 mobile)', (
   });
 });
 
-describe('edge clearance (G3)', () => {
+describe('edge clearance', () => {
   it('moves a card off a straight edge between two other cards and keeps cards apart', () => {
     const nodes = [
       { id: 's', type: 'Intent', label: 's', x: -400, y: 0, vx: 0, vy: 0 },
