@@ -71,6 +71,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { installNavIntent } from '@/lib/navIntent';
 import { notifyNavigation } from '@/lib/routePrefetch';
 import { useIdleNext } from '@/hooks/useIdleNext';
+import { isImeComposing } from '@/lib/ime';
 
 // ---------------------------------------------------------------------------
 // Route classification: determines whether the activity panel should default
@@ -756,6 +757,10 @@ function AppShellLayout() {
                         side="right"
                         id={ACTIVITY_PANEL_ID}
                         aria-describedby={undefined}
+                        // Escape during an IME composition only cancels the composition.
+                        onEscapeKeyDown={(event) => {
+                          if (isImeComposing(event)) event.preventDefault();
+                        }}
                         className="flex w-[calc(100%-28px)] max-w-md p-0 sm:max-w-md [&>button]:hidden"
                       >
                         <SheetTitle className="sr-only">

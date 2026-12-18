@@ -13,6 +13,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { countWorkProductDocuments, isDocumentArtifact } from '@/components/intent/documentHelpers';
 import { getDocumentOrder, setDocumentOrder } from '@/lib/workProductsPreference';
 import { humanizeSlug } from '@/lib/displayNames';
+import { isImeComposing } from '@/lib/ime';
 import { ArrowDownUp, Info, Search, X } from 'lucide-react';
 
 export interface WorkProductsSectionProps {
@@ -125,7 +126,7 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Escape' && filter) {
+                  if (event.key === 'Escape' && filter && !isImeComposing(event)) {
                     event.preventDefault();
                     setFilter('');
                   }
