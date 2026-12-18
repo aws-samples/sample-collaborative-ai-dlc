@@ -1,14 +1,17 @@
+import { useState, type ReactNode, type RefObject } from 'react';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
 import { cn } from '@/lib/utils';
+import { humanizeSlug } from '@/lib/displayNames';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Disclosure } from '@/components/ui/disclosure';
+import { KeyValueList, type KeyValueItem } from '@/components/ui/key-value-list';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { TechnicalDetails, type TechnicalDetailItem } from '@/components/ui/technical-details';
+import { SHARED_KNOWLEDGE_TYPES } from './graphTypes';
+import { ArtifactMarkdown } from '@/components/intent/ArtifactMarkdown';
 import { X, ArrowRight, ArrowLeft, ChevronRight } from 'lucide-react';
 import { type LayoutNode, getNodeCfg, EDGE_LABELS } from './graphTypes';
-
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
 
 export interface GraphNodePanelProps {
   selectedNodeData: LayoutNode;
@@ -16,11 +19,8 @@ export interface GraphNodePanelProps {
   nodeMap: Map<string, LayoutNode>;
   selectedNode: string;
   onSelectNode: (id: string | null) => void;
+  headingRef: RefObject<HTMLHeadingElement | null>;
 }
-
-// ---------------------------------------------------------------------------
-// GraphNodePanel
-// ---------------------------------------------------------------------------
 
 export function GraphNodePanel({
   selectedNodeData,
@@ -28,160 +28,157 @@ export function GraphNodePanel({
   nodeMap,
   selectedNode,
   onSelectNode,
+  headingRef,
 }: GraphNodePanelProps) {
   const cfg = getNodeCfg(selectedNodeData.type);
+  const Icon = cfg.icon;
   const nodeEdges = edges.filter((e) => e.source === selectedNode || e.target === selectedNode);
-  const outgoing = nodeEdges.filter((e) => e.source === selectedNode);
-  const incoming = nodeEdges.filter((e) => e.target === selectedNode);
 
   return (
-    <div className="absolute top-0 right-0 bottom-0 w-80 z-20 border-l bg-background/95 backdrop-blur-sm shadow-2xl flex flex-col">
-      <div className="shrink-0 px-4 pt-4 pb-3" style={{ borderBottom: `2px solid ${cfg.color}` }}>
-        <div className="flex items-start justify-between">
-          <div className="flex items-start gap-3 min-w-0 flex-1">
-            <div
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl shadow-md"
-              style={{
-                background: `linear-gradient(135deg, ${cfg.gradientFrom}, ${cfg.gradientTo})`,
-              }}
-            >
-              {(() => {
-                const Icon = cfg.icon;
-                return <Icon className="h-5 w-5 text-white" />;
-              })()}
-            </div>
-            <div className="min-w-0 flex-1">
-              <span
-                className="text-[10px] font-medium uppercase tracking-wider"
-                style={{ color: cfg.color }}
-              >
-                {cfg.label}
-              </span>
-              <h3 className="text-sm font-semibold mt-0.5 leading-snug">
-                {selectedNodeData.label}
-              </h3>
-            </div>
+    <section
+      aria-label={`${cfg.label} details`}
+      // A sheet from the bottom on a phone. From `md` a card on the canvas: it
+      // keeps the 24 px gutter of the app shell free, where the grip of the
+      // activity panel stands.
+      className="absolute inset-x-0 bottom-0 top-auto z-20 flex max-h-[72%] flex-col overflow-hidden border-t bg-background/95 shadow-2xl backdrop-blur-sm md:inset-y-3 md:left-auto md:right-6 md:w-80 md:max-h-none md:rounded-xl md:border md:shadow-xl"
+    >
+      <div className="shrink-0 px-4 pt-3 pb-3" style={{ borderBottom: `2px solid ${cfg.color}` }}>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 text-2xs font-medium text-muted-foreground">
+            <span aria-hidden="true" className="flex" style={{ color: cfg.color }}>
+              <Icon className="h-3.5 w-3.5" />
+            </span>
+            <span>{cfg.label}</span>
           </div>
           <Button
             variant="ghost"
             size="icon"
-            className="h-7 w-7 shrink-0 -mt-1 -mr-1"
+            className="-mr-2 -mt-1 h-7 w-7 shrink-0"
             onClick={() => onSelectNode(null)}
+            aria-label="Close node details"
           >
             <X className="h-3.5 w-3.5" />
           </Button>
         </div>
-
-        <div className="flex items-center gap-3 mt-3">
-          <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            <ArrowRight className="h-3 w-3" />
-            <span>{outgoing.length} outgoing</span>
-          </div>
-          <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            <ArrowLeft className="h-3 w-3" />
-            <span>{incoming.length} incoming</span>
-          </div>
-        </div>
+        <h2
+          ref={headingRef}
+          tabIndex={-1}
+          data-graph-node-panel-heading
+          className="mt-1 text-sm font-semibold leading-snug focus:outline-none"
+        >
+          {selectedNodeData.label}
+        </h2>
       </div>
 
-      <ScrollArea className="flex-1">
-        <div className="p-4 space-y-5">
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="space-y-5 p-4">
+          {SHARED_KNOWLEDGE_TYPES.has(selectedNodeData.type) && (
+            <p className="rounded-md border border-dashed bg-muted/30 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+              Shared team knowledge, available to this intent. Availability does not mean the intent
+              recorded a relationship to it.
+            </p>
+          )}
+
           <NodeDetailContent node={selectedNodeData} />
 
-          {nodeEdges.length > 0 && (
-            <div>
-              <span className="text-[10px] uppercase font-semibold text-muted-foreground tracking-wider">
-                Relationships
-              </span>
+          <RelatedRecords
+            key={selectedNode}
+            selectedId={selectedNode}
+            edges={nodeEdges}
+            nodeMap={nodeMap}
+            onSelect={onSelectNode}
+          />
 
-              {outgoing.length > 0 && (
-                <div className="mt-2">
-                  <span className="text-[9px] uppercase text-muted-foreground/60 tracking-wider font-medium flex items-center gap-1 mb-1">
-                    <ArrowRight className="h-2.5 w-2.5" /> Outgoing
-                  </span>
-                  <div className="space-y-0.5">
-                    {outgoing.map((edge, i) => {
-                      const other = nodeMap.get(edge.target);
-                      if (!other) return null;
-                      const otherCfg = getNodeCfg(other.type);
-                      return (
-                        <button
-                          key={`o-${i}`}
-                          className="flex items-center gap-2 w-full text-left rounded-lg px-2 py-1.5 hover:bg-muted/50 transition-colors group"
-                          onClick={() => onSelectNode(edge.target)}
-                        >
-                          <span
-                            className="h-2.5 w-2.5 rounded shrink-0 ring-1 ring-black/5"
-                            style={{ backgroundColor: otherCfg.color }}
-                          />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-[11px] truncate block font-medium">
-                              {other.label}
-                            </span>
-                            <span className="text-[9px] text-muted-foreground/60">
-                              {EDGE_LABELS[edge.label] || edge.label} &middot; {otherCfg.label}
-                            </span>
-                          </div>
-                          <ChevronRight className="h-3 w-3 text-muted-foreground/30 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {incoming.length > 0 && (
-                <div className="mt-2">
-                  <span className="text-[9px] uppercase text-muted-foreground/60 tracking-wider font-medium flex items-center gap-1 mb-1">
-                    <ArrowLeft className="h-2.5 w-2.5" /> Incoming
-                  </span>
-                  <div className="space-y-0.5">
-                    {incoming.map((edge, i) => {
-                      const other = nodeMap.get(edge.source);
-                      if (!other) return null;
-                      const otherCfg = getNodeCfg(other.type);
-                      return (
-                        <button
-                          key={`i-${i}`}
-                          className="flex items-center gap-2 w-full text-left rounded-lg px-2 py-1.5 hover:bg-muted/50 transition-colors group"
-                          onClick={() => onSelectNode(edge.source)}
-                        >
-                          <span
-                            className="h-2.5 w-2.5 rounded shrink-0 ring-1 ring-black/5"
-                            style={{ backgroundColor: otherCfg.color }}
-                          />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-[11px] truncate block font-medium">
-                              {other.label}
-                            </span>
-                            <span className="text-[9px] text-muted-foreground/60">
-                              {EDGE_LABELS[edge.label] || edge.label} &middot; {otherCfg.label}
-                            </span>
-                          </div>
-                          <ChevronRight className="h-3 w-3 text-muted-foreground/30 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {nodeEdges.length === 0 && (
-            <div className="rounded-lg border border-dashed p-3 text-center">
-              <p className="text-[11px] text-muted-foreground">No relationships yet</p>
-            </div>
-          )}
+          <TechnicalDetails items={technicalItems(selectedNodeData)} />
         </div>
       </ScrollArea>
-    </div>
+    </section>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Helper: safely get a string property from a node
-// ---------------------------------------------------------------------------
+const RELATIONSHIP_PAGE_SIZE = 5;
+
+function RelatedRecords({
+  selectedId,
+  edges,
+  nodeMap,
+  onSelect,
+}: {
+  selectedId: string;
+  edges: GraphEdge[];
+  nodeMap: Map<string, LayoutNode>;
+  onSelect: (id: string) => void;
+}) {
+  const [limit, setLimit] = useState(RELATIONSHIP_PAGE_SIZE);
+  if (!edges.length) {
+    return (
+      <div>
+        <h3 className="text-xs font-semibold text-muted-foreground">Relations</h3>
+        <p className="mt-1 text-xs text-muted-foreground">No relations in this view.</p>
+      </div>
+    );
+  }
+  const remaining = edges.length - limit;
+  return (
+    <div>
+      <h3 className="text-xs font-semibold text-muted-foreground">Relations</h3>
+      <div className="mt-2 space-y-0.5">
+        {edges.slice(0, limit).map((edge, index) => {
+          const outgoing = edge.source === selectedId;
+          const other = nodeMap.get(outgoing ? edge.target : edge.source);
+          if (!other) return null;
+          const config = getNodeCfg(other.type);
+          const relation = EDGE_LABELS[edge.label] || edge.label;
+          const Arrow = outgoing ? ArrowRight : ArrowLeft;
+          return (
+            <button
+              key={index}
+              className="group flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => onSelect(other.id)}
+              aria-label={`${outgoing ? 'Leads to' : 'Comes from'}: ${relation}: ${other.label} (${config.label})`}
+            >
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded"
+                style={{ backgroundColor: config.color }}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-medium">{other.label}</span>
+                <span className="text-2xs text-muted-foreground">
+                  <Arrow aria-hidden="true" className="mr-1 inline h-3 w-3" />
+                  {relation} · {config.label}
+                </span>
+              </span>
+              <ChevronRight
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-muted-foreground/60 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100"
+              />
+            </button>
+          );
+        })}
+      </div>
+      {remaining > 0 && (
+        <Button
+          variant="link"
+          size="sm"
+          className="px-2"
+          onClick={() => setLimit((value) => value + 10)}
+        >
+          Show {remaining} more {remaining === 1 ? 'relation' : 'relations'}
+        </Button>
+      )}
+      {limit > RELATIONSHIP_PAGE_SIZE && (
+        <Button
+          variant="link"
+          size="sm"
+          className="px-2"
+          onClick={() => setLimit(RELATIONSHIP_PAGE_SIZE)}
+        >
+          Show fewer
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function str(node: GraphNode, key: string): string {
   const v = node[key];
@@ -198,441 +195,472 @@ function tryParseJson(raw: string): unknown | null {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Status badge component
-// ---------------------------------------------------------------------------
-
-const STATUS_STYLES: Record<string, string> = {
-  todo: 'bg-muted text-muted-foreground',
-  in_progress: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
-  done: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
-  PENDING: 'bg-amber-500/15 text-amber-700 dark:text-amber-400',
-  PASSED: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400',
-  FAILED: 'bg-red-500/15 text-red-700 dark:text-red-400',
+const HIDDEN_TECHNICAL_KEYS = new Set([
+  'x',
+  'y',
+  'vx',
+  'vy',
+  'pinned',
+  'label',
+  'content',
+  'contentPreview',
+  'itemFields',
+]);
+const COPYABLE_KEY = /(^id$|Id$|_id$|slug|sha|ref$)/i;
+const TECHNICAL_LABELS: Record<string, string> = {
+  id: 'ID',
+  type: 'Type',
+  artifactType: 'Kind',
+  artifactId: 'Document ID',
+  graphLayer: 'Layer',
+  createdByStageInstanceId: 'Stage instance',
+  stage_instance_id: 'Stage instance',
+  createdByIntentId: 'Source intent',
+  intent_id: 'Intent ID',
+  createdAt: 'Created',
+  updatedAt: 'Updated',
+  answeredAt: 'Answered',
+  answeredBy: 'Answered by',
+  answeredByName: 'Answered by',
+  contentLength: 'Length',
+  agentRef: 'Agent',
+  entityType: 'Entity',
+  targetGateId: 'Gate',
+  targetStageId: 'Stage',
+  createdBy: 'Author',
+  createdByName: 'Author',
+  file_path: 'Path',
+  commit_ref: 'Commit',
+  head_sha: 'Head SHA',
+  pr_url: 'URL',
+  pr_number: 'PR number',
+  unit_slug: 'Unit',
+  section_index: 'Section',
+  source_branch: 'Source branch',
+  target_branch: 'Target branch',
+  base_branch: 'Base branch',
+  file_kind: 'File kind',
+  traceability_source: 'Traced from',
 };
 
+function technicalItems(node: GraphNode): TechnicalDetailItem[] {
+  return Object.entries(node)
+    .filter(([key, value]) => !HIDDEN_TECHNICAL_KEYS.has(key) && value != null && value !== '')
+    .map(([key, value]) => ({
+      label: TECHNICAL_LABELS[key] ?? humanizeSlug(key),
+      value: typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value),
+      copy: COPYABLE_KEY.test(key),
+    }));
+}
+
 function StatusBadge({ status }: { status: string }) {
-  const display = status.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
   return (
-    <span
-      className={cn(
-        'inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold',
-        STATUS_STYLES[status] || 'bg-muted text-muted-foreground',
+    <Badge variant="outline" size="sm">
+      {humanizeSlug(status.toLowerCase())}
+    </Badge>
+  );
+}
+
+function Facts({ items }: { items: KeyValueItem[] }) {
+  const present = items.filter((item) => item.value !== '' && item.value != null);
+  if (present.length === 0) return null;
+  return <KeyValueList items={present} className="gap-y-2 [&_dd]:text-xs" />;
+}
+
+const PREVIEW_LIMIT = 320;
+
+function LongText({ value }: { value: string }) {
+  if (!value) return null;
+  if (value.length <= PREVIEW_LIMIT) {
+    return <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{value}</p>;
+  }
+  return (
+    <div>
+      <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+        {value.slice(0, PREVIEW_LIMIT).trimEnd()}…
+      </p>
+      <Disclosure variant="inline" title="Show full text" className="mt-1">
+        <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">{value}</p>
+      </Disclosure>
+    </div>
+  );
+}
+
+function stripLeadingTitle(markdown: string): string {
+  return markdown.replace(/^\s*#\s[^\n]*\n+/, '');
+}
+
+const WIKI_LINK = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
+// A preview cut mid-link by the server ("…stories, and [[team…") leaves an
+// unterminated `[[` that the full pattern cannot match.
+const DANGLING_WIKI_LINK = /\[\[([^\]|\n]*)(?:\|([^\]\n]*))?(…?)$/;
+
+function wikiLinkText(target: string, alias?: string): string {
+  const text = (alias ?? target.split('/').at(-1) ?? target).trim();
+  return text.replace(/\.md$/i, '');
+}
+
+/** `[[path/to/target|alias]]` → "alias" (or the target's last path segment). */
+export function renderWikiLinks(markdown: string): string {
+  return markdown
+    .replace(WIKI_LINK, (_match, target: string, alias?: string) => wikiLinkText(target, alias))
+    .replace(
+      DANGLING_WIKI_LINK,
+      (_match, target: string, alias: string | undefined, ellipsis: string) =>
+        `${wikiLinkText(target, alias)}${ellipsis}`,
+    );
+}
+
+function Excerpt({ node }: { node: GraphNode }) {
+  const full = str(node, 'content');
+  const preview = full || str(node, 'contentPreview');
+  if (!preview) return null;
+  const excerpt = renderWikiLinks(stripLeadingTitle(preview));
+  const truncated = Boolean(full) && full.length > PREVIEW_LIMIT;
+  return (
+    <div className="space-y-1">
+      <section
+        aria-label="Excerpt"
+        className="prose prose-sm dark:prose-invert line-clamp-6 max-w-none text-xs leading-relaxed prose-headings:mb-1 prose-headings:mt-2 prose-headings:text-xs prose-headings:font-semibold prose-p:my-1 prose-li:my-0"
+      >
+        <ArtifactMarkdown content={truncated ? excerpt.slice(0, PREVIEW_LIMIT * 2) : excerpt} />
+      </section>
+      {truncated && (
+        <Disclosure variant="inline" title="Show full text">
+          <div className="prose prose-sm dark:prose-invert max-w-none text-xs leading-relaxed">
+            <ArtifactMarkdown content={renderWikiLinks(full)} />
+          </div>
+        </Disclosure>
       )}
-    >
-      {display}
+    </div>
+  );
+}
+
+type RecordContent = (props: { node: GraphNode }) => ReactNode;
+
+/** What the panel shows of a record, by its type. Any other type lists its fields. */
+const CONTENT_BY_TYPE: Record<string, RecordContent> = {
+  Artifact: DocumentContent,
+  TeamKnowledge: DocumentContent,
+  LearningRule: DocumentContent,
+  GeneralInfo: DocumentContent,
+  Requirement: RequirementContent,
+  UserStory: UserStoryContent,
+  Task: TaskContent,
+  CodeFile: CodeFileContent,
+  Review: ReviewContent,
+  Question: QuestionContent,
+  UnitPullRequest: PullRequestContent,
+  PullRequest: PullRequestContent,
+};
+
+function NodeDetailContent({ node }: { node: GraphNode }) {
+  const Content = CONTENT_BY_TYPE[node.type] ?? OtherContent;
+  return <Content node={node} />;
+}
+
+/** "3 tasks", "1 task". */
+const counted = (count: number | string, noun: string) =>
+  `${count} ${noun}${String(count) === '1' ? '' : 's'}`;
+
+function DocumentContent({ node }: { node: GraphNode }) {
+  const agentRef = str(node, 'agentRef');
+  const pairing = str(node, 'pairing');
+  const infoType = node.type === 'GeneralInfo' ? str(node, 'type') : '';
+  const hasContent = Boolean(str(node, 'content') || str(node, 'contentPreview'));
+  return (
+    <div className="space-y-3">
+      <Excerpt node={node} />
+      <Facts
+        items={[
+          { label: 'Applies to', value: humanizeSlug(str(node, 'layer')) },
+          { label: 'For', value: agentRef === 'shared' ? 'All agents' : agentRef },
+          {
+            label: 'Paired with',
+            value: pairing === 'feedforward-only' ? '' : humanizeSlug(pairing),
+          },
+          { label: 'Category', value: infoType === 'GeneralInfo' ? '' : infoType },
+        ]}
+      />
+      {!hasContent && <EmptyContent />}
+    </div>
+  );
+}
+
+function RequirementContent({ node }: { node: GraphNode }) {
+  const description = str(node, 'description');
+  const criteria = str(node, 'acceptance_criteria');
+  return (
+    <div className="space-y-3">
+      {description && <Section label="Description">{<LongText value={description} />}</Section>}
+      {criteria && <Section label="Acceptance criteria">{<LongText value={criteria} />}</Section>}
+      {!description && !criteria && <EmptyContent />}
+    </div>
+  );
+}
+
+function UserStoryContent({ node }: { node: GraphNode }) {
+  const description = str(node, 'description');
+  const points = str(node, 'story_points');
+  const estimated = points !== '' && points !== '0';
+  return (
+    <div className="space-y-3">
+      <Facts items={[{ label: 'Estimate', value: estimated ? counted(points, 'point') : '' }]} />
+      {description && <Section label="Description">{<LongText value={description} />}</Section>}
+      {!description && !estimated && <EmptyContent />}
+    </div>
+  );
+}
+
+function TaskContent({ node }: { node: GraphNode }) {
+  const status = str(node, 'status');
+  const description = str(node, 'description');
+  const depList = tryParseJson(str(node, 'dependencies'));
+  const depCount = Array.isArray(depList) ? depList.length : 0;
+  return (
+    <div className="space-y-3">
+      <Facts
+        items={[
+          { label: 'Status', value: status && <StatusBadge status={status} /> },
+          {
+            label: 'Dependencies',
+            value: depCount > 0 ? `${counted(depCount, 'task')} must complete first` : '',
+          },
+        ]}
+      />
+      {description && <Section label="Description">{<LongText value={description} />}</Section>}
+      {!status && !description && <EmptyContent />}
+    </div>
+  );
+}
+
+function CodeFileContent({ node }: { node: GraphNode }) {
+  const filePath = str(node, 'file_path');
+  const summary = str(node, 'summary');
+  const repository = str(node, 'repository');
+  const unitSlug = str(node, 'unit_slug');
+  const fileKind = str(node, 'file_kind');
+  const traceabilitySource = str(node, 'traceability_source');
+  const hasFacts = filePath || repository || unitSlug || fileKind || traceabilitySource;
+  return (
+    <div className="space-y-3">
+      {summary && <LongText value={summary} />}
+      <Facts
+        items={[
+          {
+            label: 'File',
+            value: filePath && <code className="break-all font-mono text-xs">{filePath}</code>,
+          },
+          { label: 'Repository', value: repository },
+          { label: 'Work unit', value: humanizeSlug(unitSlug) },
+          { label: 'Kind', value: humanizeSlug(fileKind) },
+          { label: 'Traced from', value: humanizeSlug(traceabilitySource) },
+        ]}
+      />
+      {!summary && !hasFacts && <EmptyContent />}
+    </div>
+  );
+}
+
+function ReviewContent({ node }: { node: GraphNode }) {
+  const status = str(node, 'status');
+  const comments = str(node, 'comments');
+  const blindReview = str(node, 'blind_review');
+  const fullReview = str(node, 'full_review');
+  return (
+    <div className="space-y-3">
+      <Facts items={[{ label: 'Status', value: status && <StatusBadge status={status} /> }]} />
+      {comments && <Section label="Comments">{<LongText value={comments} />}</Section>}
+      {blindReview && (
+        <Section label="Technical review">{<LongText value={blindReview} />}</Section>
+      )}
+      {fullReview && <Section label="Business review">{<LongText value={fullReview} />}</Section>}
+      {!status && !comments && !blindReview && !fullReview && <EmptyContent />}
+    </div>
+  );
+}
+
+function BranchFact({ branch, baseBranch }: { branch: string; baseBranch: string }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1 text-xs">
+      <code className="rounded bg-muted/60 px-1.5 py-0.5 font-mono">{branch}</code>
+      {baseBranch && (
+        <>
+          <ArrowRight aria-hidden="true" className="h-3 w-3 text-muted-foreground" />
+          <code className="rounded bg-muted/60 px-1.5 py-0.5 font-mono">{baseBranch}</code>
+        </>
+      )}
     </span>
   );
 }
 
-// ---------------------------------------------------------------------------
-// Detail field helper
-// ---------------------------------------------------------------------------
+function PullRequestContent({ node }: { node: GraphNode }) {
+  const prUrl = str(node, 'pr_url');
+  const prNumber = str(node, 'pr_number');
+  const numbered = prNumber && `#${prNumber}`;
+  const branch = str(node, 'branch') || str(node, 'source_branch');
+  const baseBranch = str(node, 'base_branch') || str(node, 'target_branch');
+  const unit = humanizeSlug(str(node, 'unit_slug'));
+  const sectionIndex = str(node, 'section_index');
+  const section = sectionIndex && `section ${sectionIndex}`;
+  const state = humanizeSlug(str(node, 'state').toLowerCase());
+  return (
+    <div className="space-y-3">
+      {prUrl && (
+        <Button asChild size="xs" variant="outline">
+          <a href={prUrl} target="_blank" rel="noopener noreferrer">
+            Open pull request{numbered && ` ${numbered}`}
+          </a>
+        </Button>
+      )}
+      <Facts
+        items={[
+          { label: 'Work unit', value: unit && [unit, section].filter(Boolean).join(' · ') },
+          {
+            label: 'Review state',
+            value: [str(node, 'provider'), state].filter(Boolean).join(' · '),
+          },
+          { label: 'Pull request', value: prUrl ? '' : numbered },
+          {
+            label: 'Branch',
+            value: branch && <BranchFact branch={branch} baseBranch={baseBranch} />,
+          },
+        ]}
+      />
+      {!prNumber && !prUrl && <EmptyContent />}
+    </div>
+  );
+}
 
-function DetailField({ label, children }: { label: string; children: React.ReactNode }) {
+const HIDDEN_FIELD_KEYS = new Set([
+  'id',
+  'type',
+  'label',
+  'x',
+  'y',
+  'vx',
+  'vy',
+  'pinned',
+  'sprint_id',
+  'graphLayer',
+  'artifactId',
+  'artifactType',
+  'slug',
+  'itemFields',
+  'createdAt',
+  'created_at',
+  'updatedAt',
+]);
+
+/** A record of a type without a view of its own: its plain fields, one by one. */
+function OtherContent({ node }: { node: GraphNode }) {
+  const entries = Object.entries(node)
+    .filter(([k]) => !HIDDEN_FIELD_KEYS.has(k))
+    .filter(([, v]) => v != null && v !== '' && typeof v !== 'object');
+  if (entries.length === 0) return <EmptyContent />;
+  return (
+    <div className="space-y-3">
+      {entries.map(([key, value]) => (
+        <Section key={key} label={humanizeSlug(key)}>
+          <LongText value={String(value)} />
+        </Section>
+      ))}
+    </div>
+  );
+}
+
+function QuestionContent({ node }: { node: GraphNode }) {
+  const agent = str(node, 'agent');
+  const parsedQuestions = tryParseJson(str(node, 'questions')) as Array<{
+    text?: string;
+    question?: string;
+    options?: Array<{ label: string; description?: string }>;
+  }> | null;
+  const parsedAnswer = tryParseJson(str(node, 'answer') || str(node, 'structured_answer')) as {
+    answers?: Array<{ selectedOptions?: number[]; freeText?: string }>;
+  } | null;
+  const answerItems = parsedAnswer?.answers;
+  const answeredByName = str(node, 'answeredByName');
+
+  return (
+    <div className="space-y-3">
+      <Facts
+        items={[
+          { label: 'Asked by', value: agent ? `${humanizeSlug(agent)} agent` : '' },
+          { label: 'Answered by', value: answeredByName },
+        ]}
+      />
+      {Array.isArray(parsedQuestions) && parsedQuestions.length > 0 && (
+        <div className="space-y-3">
+          {parsedQuestions.map((q, i) => {
+            const questionText = q?.text || q?.question || '';
+            const options = q?.options;
+            const a = Array.isArray(answerItems) ? answerItems[i] : null;
+            const selectedIdxs = a?.selectedOptions || [];
+            const freeText = a?.freeText || '';
+            const hasAnswer = selectedIdxs.length > 0 || !!freeText;
+
+            return (
+              <div key={i} className="overflow-hidden rounded-lg border">
+                <div className="bg-muted/30 px-3 py-2">
+                  <span className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                    Question {parsedQuestions.length > 1 ? i + 1 : ''}
+                  </span>
+                  <p className="mt-0.5 text-xs font-medium leading-relaxed">{questionText}</p>
+                </div>
+                <div className="px-3 py-2">
+                  <span
+                    className={cn(
+                      'text-2xs font-medium uppercase tracking-wider',
+                      hasAnswer ? 'text-agent-success-fg' : 'text-muted-foreground',
+                    )}
+                  >
+                    {hasAnswer ? 'Answer' : 'Awaiting answer'}
+                  </span>
+                  {selectedIdxs.length > 0 && Array.isArray(options) && (
+                    <ul className="mt-1 space-y-0.5">
+                      {selectedIdxs.map((idx) => (
+                        <li key={idx} className="flex items-start gap-1.5 text-xs">
+                          <span
+                            aria-hidden="true"
+                            className="mt-0.5 shrink-0 text-agent-success-fg"
+                          >
+                            &#10003;
+                          </span>
+                          <span>{options[idx]?.label || `Option ${idx + 1}`}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {freeText && (
+                    <p className="mt-1 text-xs italic leading-relaxed text-foreground/80">
+                      {freeText}
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {!Array.isArray(parsedQuestions) && !agent && <EmptyContent />}
+    </div>
+  );
+}
+
+function Section({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
-      <span className="text-[10px] uppercase font-medium text-muted-foreground/60 tracking-wider">
-        {label}
-      </span>
+      <h3 className="text-xs font-semibold text-muted-foreground">{label}</h3>
       <div className="mt-1">{children}</div>
     </div>
   );
 }
 
-function DetailText({ value, limit = 600 }: { value: string; limit?: number }) {
-  if (!value) return <p className="text-[11px] text-muted-foreground/40 italic">Not provided</p>;
-  const display = value.length > limit ? value.slice(0, limit) + '...' : value;
-  return <p className="text-xs text-foreground leading-relaxed whitespace-pre-wrap">{display}</p>;
-}
-
-// ---------------------------------------------------------------------------
-// Node Detail Content -- type-aware rendering
-// ---------------------------------------------------------------------------
-
-function NodeDetailContent({ node }: { node: GraphNode }) {
-  const type = node.type;
-
-  switch (type) {
-    case 'Requirement': {
-      const description = str(node, 'description');
-      const criteria = str(node, 'acceptance_criteria');
-      return (
-        <div className="space-y-3">
-          {description && (
-            <DetailField label="Description">
-              <DetailText value={description} />
-            </DetailField>
-          )}
-          {criteria && (
-            <DetailField label="Acceptance Criteria">
-              <DetailText value={criteria} />
-            </DetailField>
-          )}
-          {!description && !criteria && <EmptyContent />}
-        </div>
-      );
-    }
-
-    case 'UserStory': {
-      const description = str(node, 'description');
-      const points = str(node, 'story_points');
-      return (
-        <div className="space-y-3">
-          {points && points !== '0' && (
-            <DetailField label="Story Points">
-              <div className="flex items-center gap-1.5">
-                <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
-                  {points}
-                </span>
-                <span className="text-[11px] text-muted-foreground">
-                  point{points !== '1' ? 's' : ''} estimated
-                </span>
-              </div>
-            </DetailField>
-          )}
-          {description && (
-            <DetailField label="Description">
-              <DetailText value={description} />
-            </DetailField>
-          )}
-          {!description && (!points || points === '0') && <EmptyContent />}
-        </div>
-      );
-    }
-
-    case 'Task': {
-      const status = str(node, 'status');
-      const description = str(node, 'description');
-      const deps = str(node, 'dependencies');
-      const depList = tryParseJson(deps);
-      const depCount = Array.isArray(depList) ? depList.length : 0;
-      return (
-        <div className="space-y-3">
-          {status && (
-            <DetailField label="Status">
-              <StatusBadge status={status} />
-            </DetailField>
-          )}
-          {description && (
-            <DetailField label="Description">
-              <DetailText value={description} />
-            </DetailField>
-          )}
-          {depCount > 0 && (
-            <DetailField label="Dependencies">
-              <span className="text-xs text-muted-foreground">
-                {depCount} task{depCount !== 1 ? 's' : ''} must complete first
-              </span>
-            </DetailField>
-          )}
-          {!status && !description && <EmptyContent />}
-        </div>
-      );
-    }
-
-    case 'CodeFile': {
-      const filePath = str(node, 'file_path');
-      const summary = str(node, 'summary');
-      const repository = str(node, 'repository');
-      const commitRef = str(node, 'commit_ref');
-      const unitSlug = str(node, 'unit_slug');
-      const stageInstanceId = str(node, 'stage_instance_id');
-      const fileKind = str(node, 'file_kind');
-      const traceabilitySource = str(node, 'traceability_source');
-      return (
-        <div className="space-y-3">
-          {filePath && (
-            <DetailField label="File Path">
-              <code className="text-[11px] font-mono bg-muted/40 rounded px-1.5 py-0.5 break-all">
-                {filePath}
-              </code>
-            </DetailField>
-          )}
-          {repository && (
-            <DetailField label="Repository">
-              <code className="text-[11px] font-mono break-all">{repository}</code>
-            </DetailField>
-          )}
-          {summary && (
-            <DetailField label="Summary">
-              <DetailText value={summary} />
-            </DetailField>
-          )}
-          {(fileKind || traceabilitySource) && (
-            <div className="flex flex-wrap gap-1.5">
-              {fileKind && <Badge variant="outline">{fileKind}</Badge>}
-              {traceabilitySource && <Badge variant="secondary">{traceabilitySource}</Badge>}
-            </div>
-          )}
-          {unitSlug && (
-            <DetailField label="Unit">
-              <span className="text-xs">{unitSlug}</span>
-            </DetailField>
-          )}
-          {stageInstanceId && (
-            <DetailField label="Stage Instance">
-              <code className="text-[10px] font-mono break-all">{stageInstanceId}</code>
-            </DetailField>
-          )}
-          {commitRef && (
-            <DetailField label="Commit">
-              <code className="text-[10px] font-mono text-muted-foreground bg-muted/40 rounded px-1.5 py-0.5">
-                {commitRef.slice(0, 12)}
-              </code>
-            </DetailField>
-          )}
-          {!filePath &&
-            !summary &&
-            !repository &&
-            !commitRef &&
-            !unitSlug &&
-            !stageInstanceId &&
-            !fileKind &&
-            !traceabilitySource && <EmptyContent />}
-        </div>
-      );
-    }
-
-    case 'Review': {
-      const status = str(node, 'status');
-      const comments = str(node, 'comments');
-      const blindReview = str(node, 'blind_review');
-      const fullReview = str(node, 'full_review');
-      return (
-        <div className="space-y-3">
-          {status && (
-            <DetailField label="Review Status">
-              <StatusBadge status={status} />
-            </DetailField>
-          )}
-          {comments && (
-            <DetailField label="Comments">
-              <DetailText value={comments} />
-            </DetailField>
-          )}
-          {blindReview && (
-            <DetailField label="Technical Review">
-              <DetailText value={blindReview} />
-            </DetailField>
-          )}
-          {fullReview && (
-            <DetailField label="Business Review">
-              <DetailText value={fullReview} />
-            </DetailField>
-          )}
-          {!status && !comments && !blindReview && !fullReview && <EmptyContent />}
-        </div>
-      );
-    }
-
-    case 'Question': {
-      const rawQuestions = str(node, 'questions');
-      const agent = str(node, 'agent');
-      const rawAnswer = str(node, 'structured_answer');
-      const parsedQuestions = tryParseJson(rawQuestions) as Array<{
-        text?: string;
-        question?: string;
-        type?: string;
-        options?: Array<{ label: string; description?: string }>;
-      }> | null;
-      const parsedAnswer = tryParseJson(rawAnswer) as {
-        answers?: Array<{ selectedOptions?: number[]; freeText?: string }>;
-      } | null;
-      const answerItems = parsedAnswer?.answers;
-
-      return (
-        <div className="space-y-3">
-          {agent && (
-            <DetailField label="Asked by">
-              <span className="text-xs font-medium capitalize">{agent} agent</span>
-            </DetailField>
-          )}
-          {Array.isArray(parsedQuestions) && parsedQuestions.length > 0 && (
-            <div className="space-y-3">
-              {parsedQuestions.map((q, i) => {
-                const questionText = q?.text || q?.question || '';
-                const options = q?.options;
-                const a = Array.isArray(answerItems) ? answerItems[i] : null;
-                const selectedIdxs = a?.selectedOptions || [];
-                const freeText = a?.freeText || '';
-                const hasAnswer = selectedIdxs.length > 0 || !!freeText;
-
-                return (
-                  <div key={i} className="rounded-lg border overflow-hidden">
-                    <div className="bg-muted/30 px-3 py-2">
-                      <span className="text-[9px] uppercase font-medium text-muted-foreground/60 tracking-wider">
-                        Question {parsedQuestions.length > 1 ? i + 1 : ''}
-                      </span>
-                      <p className="text-xs leading-relaxed mt-0.5 font-medium">{questionText}</p>
-                    </div>
-
-                    {hasAnswer && (
-                      <div className="px-3 py-2 bg-emerald-500/5">
-                        <span className="text-[9px] uppercase font-medium text-emerald-600 dark:text-emerald-400 tracking-wider">
-                          Answer
-                        </span>
-                        {selectedIdxs.length > 0 && Array.isArray(options) && (
-                          <div className="mt-1 space-y-0.5">
-                            {selectedIdxs.map((idx) => {
-                              const opt = options[idx];
-                              return (
-                                <div key={idx} className="flex items-start gap-1.5">
-                                  <span className="text-emerald-600 dark:text-emerald-400 text-xs mt-0.5 shrink-0">
-                                    &#10003;
-                                  </span>
-                                  <span className="text-xs">
-                                    {opt?.label || `Option ${idx + 1}`}
-                                  </span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                        {freeText && (
-                          <p className="text-xs leading-relaxed mt-1 text-foreground/80 italic">
-                            {freeText}
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                    {!hasAnswer && (
-                      <div className="px-3 py-2">
-                        <span className="text-[10px] text-muted-foreground/50 italic">
-                          Awaiting answer
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {!Array.isArray(parsedQuestions) && !agent && <EmptyContent />}
-        </div>
-      );
-    }
-
-    case 'GeneralInfo': {
-      const infoType = str(node, 'type');
-      const content = str(node, 'content');
-      return (
-        <div className="space-y-3">
-          {infoType && infoType !== 'GeneralInfo' && (
-            <DetailField label="Category">
-              <Badge variant="outline" className="text-[10px]">
-                {infoType}
-              </Badge>
-            </DetailField>
-          )}
-          {content && (
-            <DetailField label="Content">
-              <DetailText value={content} />
-            </DetailField>
-          )}
-          {!content && <EmptyContent />}
-        </div>
-      );
-    }
-
-    case 'UnitPullRequest':
-    case 'PullRequest': {
-      const prUrl = str(node, 'pr_url');
-      const prNumber = str(node, 'pr_number');
-      const branch = str(node, 'branch') || str(node, 'source_branch');
-      const baseBranch = str(node, 'base_branch') || str(node, 'target_branch');
-      const unitSlug = str(node, 'unit_slug');
-      const sectionIndex = str(node, 'section_index');
-      const provider = str(node, 'provider');
-      const state = str(node, 'state');
-      return (
-        <div className="space-y-3">
-          {unitSlug && (
-            <DetailField label="Unit">
-              <span className="text-xs font-semibold">
-                {unitSlug}
-                {sectionIndex ? ` · section ${sectionIndex}` : ''}
-              </span>
-            </DetailField>
-          )}
-          {(provider || state) && (
-            <DetailField label="Review state">
-              <span className="text-xs">{[provider, state].filter(Boolean).join(' · ')}</span>
-            </DetailField>
-          )}
-          {prNumber && (
-            <DetailField label="Pull Request">
-              <span className="text-xs font-semibold">#{prNumber}</span>
-            </DetailField>
-          )}
-          {branch && (
-            <DetailField label="Branch">
-              <div className="flex items-center gap-1.5 text-[11px]">
-                <code className="font-mono bg-muted/40 rounded px-1.5 py-0.5">{branch}</code>
-                {baseBranch && (
-                  <>
-                    <ArrowRight className="h-3 w-3 text-muted-foreground/40" />
-                    <code className="font-mono bg-muted/40 rounded px-1.5 py-0.5">
-                      {baseBranch}
-                    </code>
-                  </>
-                )}
-              </div>
-            </DetailField>
-          )}
-          {prUrl && (
-            <DetailField label="Link">
-              <a
-                href={prUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-xs text-primary hover:underline underline-offset-2 break-all"
-              >
-                Open link
-              </a>
-            </DetailField>
-          )}
-          {!prNumber && !prUrl && <EmptyContent />}
-        </div>
-      );
-    }
-
-    default: {
-      const internalKeys = new Set([
-        'id',
-        'type',
-        'label',
-        'x',
-        'y',
-        'vx',
-        'vy',
-        'pinned',
-        'sprint_id',
-        'createdAt',
-        'created_at',
-      ]);
-      const entries = Object.entries(node)
-        .filter(([k]) => !internalKeys.has(k))
-        .filter(([, v]) => v != null && v !== '');
-      if (entries.length === 0) return <EmptyContent />;
-      return (
-        <div className="space-y-3">
-          {entries.map(([key, value]) => (
-            <DetailField key={key} label={key.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}>
-              <DetailText value={String(value)} />
-            </DetailField>
-          ))}
-        </div>
-      );
-    }
-  }
-}
-
 function EmptyContent() {
   return (
     <div className="rounded-lg border border-dashed p-3 text-center">
-      <p className="text-[11px] text-muted-foreground">No details available yet</p>
+      <p className="text-xs text-muted-foreground">No details available yet</p>
     </div>
   );
 }
