@@ -119,6 +119,7 @@ describe('renderConversationLanguageBlock', () => {
     expect(block).toContain('`units:`');
     expect(block).toContain('`[[slug]]`');
     expect(block).toContain('`X. Other (please specify)`');
+    expect(block).toContain('`Some need changing (please specify which and how)`');
     // Upstream's preserved tokens (v2.6.18 core/memory/org.md): literals the
     // engine compares, sensors match or reviewers emit.
     for (const token of [
