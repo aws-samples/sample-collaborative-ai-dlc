@@ -252,6 +252,105 @@ describe('GraphNodePanel', () => {
     );
   });
 
+  const record = (fields: Record<string, unknown>) =>
+    ({ id: 'record', label: 'Record', x: 0, y: 0, vx: 0, vy: 0, ...fields }) as LayoutNode;
+
+  it.each<[string, Record<string, unknown>, string[]]>([
+    [
+      'a requirement',
+      {
+        type: 'Requirement',
+        description: 'Save a card',
+        acceptance_criteria: 'Given a saved card',
+      },
+      ['Description', 'Save a card', 'Acceptance criteria', 'Given a saved card'],
+    ],
+    [
+      'a story of one point',
+      { type: 'UserStory', story_points: '1', description: 'As a shopper' },
+      ['Estimate', '1 point', 'As a shopper'],
+    ],
+    ['a story of several points', { type: 'UserStory', story_points: 5 }, ['5 points']],
+    [
+      'a task',
+      { type: 'Task', status: 'IN_PROGRESS', dependencies: '["a","b"]', description: 'Wire it' },
+      ['In Progress', '2 tasks must complete first', 'Wire it'],
+    ],
+    [
+      'a task that waits for one other',
+      { type: 'Task', status: 'todo', dependencies: '["a"]' },
+      ['Todo', '1 task must complete first'],
+    ],
+    [
+      'a code file',
+      {
+        type: 'CodeFile',
+        file_path: 'src/cards.ts',
+        summary: 'Stores cards',
+        repository: 'org/shop',
+        unit_slug: 'checkout-api',
+        file_kind: 'source',
+      },
+      ['Stores cards', 'src/cards.ts', 'org/shop', 'Checkout API', 'Source'],
+    ],
+    [
+      'a review',
+      {
+        type: 'Review',
+        status: 'APPROVED',
+        comments: 'Fine',
+        blind_review: 'No findings',
+        full_review: 'Meets the story',
+      },
+      ['Approved', 'Fine', 'Technical review', 'No findings', 'Business review', 'Meets the story'],
+    ],
+    [
+      'a pull request',
+      {
+        type: 'PullRequest',
+        pr_url: 'https://example.com/pull/12',
+        pr_number: 12,
+        branch: 'feat/cards',
+        base_branch: 'main',
+        unit_slug: 'checkout-api',
+        section_index: 2,
+        provider: 'github',
+        state: 'OPEN',
+      },
+      ['Open pull request #12', 'Checkout API · section 2', 'github · Open', 'feat/cards', 'main'],
+    ],
+    [
+      'a pull request without a link',
+      { type: 'UnitPullRequest', pr_number: '7', source_branch: 'feat/list', target_branch: 'dev' },
+      ['#7', 'feat/list', 'dev'],
+    ],
+    [
+      'a record of any other type',
+      { type: 'Decision', outcome: 'accepted', slug: 'not-shown' },
+      ['Outcome', 'accepted'],
+    ],
+  ])('shows what %s has to say', (_name, fields, texts) => {
+    renderPanel(record(fields), []);
+    for (const text of texts) expect(screen.getByText(text)).toBeInTheDocument();
+    expect(screen.queryByText('No details available yet')).not.toBeInTheDocument();
+    expect(screen.queryByText('not-shown')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    'Artifact',
+    'Requirement',
+    'UserStory',
+    'Task',
+    'CodeFile',
+    'Review',
+    'Question',
+    'PullRequest',
+    'Decision',
+  ])('says so when a %s has nothing to show yet', (type) => {
+    renderPanel(record({ type }), []);
+    expect(screen.getByText('No details available yet')).toBeInTheDocument();
+  });
+
   it('renders a dangling aliased wiki-link by its alias', () => {
     expect(renderWikiLinks('see [[docs/plan.md|the plan')).toBe('see the plan');
     expect(renderWikiLinks('see [[docs/plan.md')).toBe('see plan');

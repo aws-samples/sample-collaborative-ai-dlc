@@ -899,35 +899,41 @@ export function fitWidthViewBox(
   return { x: centerX - freeCenterX * unit, y, width: viewWidth, height: viewHeight };
 }
 
+const OVERLAP_GAP_X = NODE_W + OVERLAP_MARGIN;
+const OVERLAP_GAP_Y = NODE_H + OVERLAP_MARGIN;
+
+/**
+ * Push two overlapping cards apart along the axis they overlap least on; a
+ * pinned card stays and the other one moves the whole way. Cards exactly above
+ * each other part towards `tieSide`. True when the two overlapped.
+ */
+function separateCards(a: LayoutNode, b: LayoutNode, tieSide: number): boolean {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const overlapX = OVERLAP_GAP_X - Math.abs(dx);
+  const overlapY = OVERLAP_GAP_Y - Math.abs(dy);
+  if (overlapX <= 0 || overlapY <= 0) return false;
+  const share = a.pinned || b.pinned ? 1 : 0.5;
+  if (overlapX / OVERLAP_GAP_X < overlapY / OVERLAP_GAP_Y) {
+    const shift = (Math.sign(dx) || tieSide) * overlapX * share;
+    if (!a.pinned) a.x -= shift;
+    if (!b.pinned) b.x += shift;
+  } else {
+    const shift = (Math.sign(dy) || 1) * overlapY * share;
+    if (!a.pinned) a.y -= shift;
+    if (!b.pinned) b.y += shift;
+  }
+  return true;
+}
+
 export function resolveOverlaps<T extends LayoutNode>(nodes: T[], iterations = 40): T[] {
   const next = nodes.map((node) => ({ ...node }));
-  const minDx = NODE_W + OVERLAP_MARGIN;
-  const minDy = NODE_H + OVERLAP_MARGIN;
   for (let iteration = 0; iteration < iterations; iteration++) {
     let moved = false;
     for (let i = 0; i < next.length; i++) {
+      const tieSide = i % 2 ? 1 : -1;
       for (let j = i + 1; j < next.length; j++) {
-        const a = next[i];
-        const b = next[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const overlapX = minDx - Math.abs(dx);
-        const overlapY = minDy - Math.abs(dy);
-        if (overlapX <= 0 || overlapY <= 0) continue;
-        moved = true;
-        const pushX = overlapX / minDx < overlapY / minDy;
-        const shift = pushX ? overlapX : overlapY;
-        const signX = dx === 0 ? (i % 2 ? 1 : -1) : Math.sign(dx);
-        const signY = dy === 0 ? 1 : Math.sign(dy);
-        const share = a.pinned || b.pinned ? 1 : 0.5;
-        if (!a.pinned) {
-          if (pushX) a.x -= signX * shift * share;
-          else a.y -= signY * shift * share;
-        }
-        if (!b.pinned) {
-          if (pushX) b.x += signX * shift * share;
-          else b.y += signY * shift * share;
-        }
+        if (separateCards(next[i], next[j], tieSide)) moved = true;
       }
     }
     if (!moved) break;

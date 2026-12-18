@@ -22,8 +22,6 @@ export interface GraphNodePanelProps {
   headingRef: RefObject<HTMLHeadingElement | null>;
 }
 
-const DOCUMENT_TYPES = new Set(['Artifact', 'TeamKnowledge', 'LearningRule', 'GeneralInfo']);
-
 export function GraphNodePanel({
   selectedNodeData,
   edges,
@@ -338,251 +336,237 @@ function Excerpt({ node }: { node: GraphNode }) {
   );
 }
 
+type RecordContent = (props: { node: GraphNode }) => ReactNode;
+
+/** What the panel shows of a record, by its type. Any other type lists its fields. */
+const CONTENT_BY_TYPE: Record<string, RecordContent> = {
+  Artifact: DocumentContent,
+  TeamKnowledge: DocumentContent,
+  LearningRule: DocumentContent,
+  GeneralInfo: DocumentContent,
+  Requirement: RequirementContent,
+  UserStory: UserStoryContent,
+  Task: TaskContent,
+  CodeFile: CodeFileContent,
+  Review: ReviewContent,
+  Question: QuestionContent,
+  UnitPullRequest: PullRequestContent,
+  PullRequest: PullRequestContent,
+};
+
 function NodeDetailContent({ node }: { node: GraphNode }) {
-  const type = node.type;
+  const Content = CONTENT_BY_TYPE[node.type] ?? OtherContent;
+  return <Content node={node} />;
+}
 
-  if (DOCUMENT_TYPES.has(type)) {
-    const layer = str(node, 'layer');
-    const agentRef = str(node, 'agentRef');
-    const pairing = str(node, 'pairing');
-    const infoType = type === 'GeneralInfo' ? str(node, 'type') : '';
-    const hasContent = Boolean(str(node, 'content') || str(node, 'contentPreview'));
-    return (
-      <div className="space-y-3">
-        <Excerpt node={node} />
-        <Facts
-          items={[
-            { label: 'Applies to', value: layer ? humanizeSlug(layer) : '' },
-            {
-              label: 'For',
-              value: agentRef ? (agentRef === 'shared' ? 'All agents' : agentRef) : '',
-            },
-            {
-              label: 'Paired with',
-              value: pairing && pairing !== 'feedforward-only' ? humanizeSlug(pairing) : '',
-            },
-            { label: 'Category', value: infoType && infoType !== 'GeneralInfo' ? infoType : '' },
-          ]}
-        />
-        {!hasContent && <EmptyContent />}
-      </div>
-    );
-  }
+/** "3 tasks", "1 task". */
+const counted = (count: number | string, noun: string) =>
+  `${count} ${noun}${String(count) === '1' ? '' : 's'}`;
 
-  switch (type) {
-    case 'Requirement': {
-      const description = str(node, 'description');
-      const criteria = str(node, 'acceptance_criteria');
-      return (
-        <div className="space-y-3">
-          {description && <Section label="Description">{<LongText value={description} />}</Section>}
-          {criteria && (
-            <Section label="Acceptance criteria">{<LongText value={criteria} />}</Section>
-          )}
-          {!description && !criteria && <EmptyContent />}
-        </div>
-      );
-    }
+function DocumentContent({ node }: { node: GraphNode }) {
+  const agentRef = str(node, 'agentRef');
+  const pairing = str(node, 'pairing');
+  const infoType = node.type === 'GeneralInfo' ? str(node, 'type') : '';
+  const hasContent = Boolean(str(node, 'content') || str(node, 'contentPreview'));
+  return (
+    <div className="space-y-3">
+      <Excerpt node={node} />
+      <Facts
+        items={[
+          { label: 'Applies to', value: humanizeSlug(str(node, 'layer')) },
+          { label: 'For', value: agentRef === 'shared' ? 'All agents' : agentRef },
+          {
+            label: 'Paired with',
+            value: pairing === 'feedforward-only' ? '' : humanizeSlug(pairing),
+          },
+          { label: 'Category', value: infoType === 'GeneralInfo' ? '' : infoType },
+        ]}
+      />
+      {!hasContent && <EmptyContent />}
+    </div>
+  );
+}
 
-    case 'UserStory': {
-      const description = str(node, 'description');
-      const points = str(node, 'story_points');
-      return (
-        <div className="space-y-3">
-          <Facts
-            items={[
-              {
-                label: 'Estimate',
-                value:
-                  points && points !== '0' ? `${points} point${points !== '1' ? 's' : ''}` : '',
-              },
-            ]}
-          />
-          {description && <Section label="Description">{<LongText value={description} />}</Section>}
-          {!description && (!points || points === '0') && <EmptyContent />}
-        </div>
-      );
-    }
+function RequirementContent({ node }: { node: GraphNode }) {
+  const description = str(node, 'description');
+  const criteria = str(node, 'acceptance_criteria');
+  return (
+    <div className="space-y-3">
+      {description && <Section label="Description">{<LongText value={description} />}</Section>}
+      {criteria && <Section label="Acceptance criteria">{<LongText value={criteria} />}</Section>}
+      {!description && !criteria && <EmptyContent />}
+    </div>
+  );
+}
 
-    case 'Task': {
-      const status = str(node, 'status');
-      const description = str(node, 'description');
-      const depList = tryParseJson(str(node, 'dependencies'));
-      const depCount = Array.isArray(depList) ? depList.length : 0;
-      return (
-        <div className="space-y-3">
-          <Facts
-            items={[
-              { label: 'Status', value: status ? <StatusBadge status={status} /> : '' },
-              {
-                label: 'Dependencies',
-                value:
-                  depCount > 0
-                    ? `${depCount} task${depCount !== 1 ? 's' : ''} must complete first`
-                    : '',
-              },
-            ]}
-          />
-          {description && <Section label="Description">{<LongText value={description} />}</Section>}
-          {!status && !description && <EmptyContent />}
-        </div>
-      );
-    }
+function UserStoryContent({ node }: { node: GraphNode }) {
+  const description = str(node, 'description');
+  const points = str(node, 'story_points');
+  const estimated = points !== '' && points !== '0';
+  return (
+    <div className="space-y-3">
+      <Facts items={[{ label: 'Estimate', value: estimated ? counted(points, 'point') : '' }]} />
+      {description && <Section label="Description">{<LongText value={description} />}</Section>}
+      {!description && !estimated && <EmptyContent />}
+    </div>
+  );
+}
 
-    case 'CodeFile': {
-      const filePath = str(node, 'file_path');
-      const summary = str(node, 'summary');
-      const repository = str(node, 'repository');
-      const unitSlug = str(node, 'unit_slug');
-      const fileKind = str(node, 'file_kind');
-      const traceabilitySource = str(node, 'traceability_source');
-      const hasFacts = filePath || repository || unitSlug || fileKind || traceabilitySource;
-      return (
-        <div className="space-y-3">
-          {summary && <LongText value={summary} />}
-          <Facts
-            items={[
-              {
-                label: 'File',
-                value: filePath ? (
-                  <code className="break-all font-mono text-xs">{filePath}</code>
-                ) : (
-                  ''
-                ),
-              },
-              { label: 'Repository', value: repository },
-              { label: 'Work unit', value: unitSlug ? humanizeSlug(unitSlug) : '' },
-              { label: 'Kind', value: fileKind ? humanizeSlug(fileKind) : '' },
-              {
-                label: 'Traced from',
-                value: traceabilitySource ? humanizeSlug(traceabilitySource) : '',
-              },
-            ]}
-          />
-          {!summary && !hasFacts && <EmptyContent />}
-        </div>
-      );
-    }
+function TaskContent({ node }: { node: GraphNode }) {
+  const status = str(node, 'status');
+  const description = str(node, 'description');
+  const depList = tryParseJson(str(node, 'dependencies'));
+  const depCount = Array.isArray(depList) ? depList.length : 0;
+  return (
+    <div className="space-y-3">
+      <Facts
+        items={[
+          { label: 'Status', value: status && <StatusBadge status={status} /> },
+          {
+            label: 'Dependencies',
+            value: depCount > 0 ? `${counted(depCount, 'task')} must complete first` : '',
+          },
+        ]}
+      />
+      {description && <Section label="Description">{<LongText value={description} />}</Section>}
+      {!status && !description && <EmptyContent />}
+    </div>
+  );
+}
 
-    case 'Review': {
-      const status = str(node, 'status');
-      const comments = str(node, 'comments');
-      const blindReview = str(node, 'blind_review');
-      const fullReview = str(node, 'full_review');
-      return (
-        <div className="space-y-3">
-          <Facts
-            items={[{ label: 'Status', value: status ? <StatusBadge status={status} /> : '' }]}
-          />
-          {comments && <Section label="Comments">{<LongText value={comments} />}</Section>}
-          {blindReview && (
-            <Section label="Technical review">{<LongText value={blindReview} />}</Section>
-          )}
-          {fullReview && (
-            <Section label="Business review">{<LongText value={fullReview} />}</Section>
-          )}
-          {!status && !comments && !blindReview && !fullReview && <EmptyContent />}
-        </div>
-      );
-    }
+function CodeFileContent({ node }: { node: GraphNode }) {
+  const filePath = str(node, 'file_path');
+  const summary = str(node, 'summary');
+  const repository = str(node, 'repository');
+  const unitSlug = str(node, 'unit_slug');
+  const fileKind = str(node, 'file_kind');
+  const traceabilitySource = str(node, 'traceability_source');
+  const hasFacts = filePath || repository || unitSlug || fileKind || traceabilitySource;
+  return (
+    <div className="space-y-3">
+      {summary && <LongText value={summary} />}
+      <Facts
+        items={[
+          {
+            label: 'File',
+            value: filePath && <code className="break-all font-mono text-xs">{filePath}</code>,
+          },
+          { label: 'Repository', value: repository },
+          { label: 'Work unit', value: humanizeSlug(unitSlug) },
+          { label: 'Kind', value: humanizeSlug(fileKind) },
+          { label: 'Traced from', value: humanizeSlug(traceabilitySource) },
+        ]}
+      />
+      {!summary && !hasFacts && <EmptyContent />}
+    </div>
+  );
+}
 
-    case 'Question':
-      return <QuestionContent node={node} />;
+function ReviewContent({ node }: { node: GraphNode }) {
+  const status = str(node, 'status');
+  const comments = str(node, 'comments');
+  const blindReview = str(node, 'blind_review');
+  const fullReview = str(node, 'full_review');
+  return (
+    <div className="space-y-3">
+      <Facts items={[{ label: 'Status', value: status && <StatusBadge status={status} /> }]} />
+      {comments && <Section label="Comments">{<LongText value={comments} />}</Section>}
+      {blindReview && (
+        <Section label="Technical review">{<LongText value={blindReview} />}</Section>
+      )}
+      {fullReview && <Section label="Business review">{<LongText value={fullReview} />}</Section>}
+      {!status && !comments && !blindReview && !fullReview && <EmptyContent />}
+    </div>
+  );
+}
 
-    case 'UnitPullRequest':
-    case 'PullRequest': {
-      const prUrl = str(node, 'pr_url');
-      const prNumber = str(node, 'pr_number');
-      const branch = str(node, 'branch') || str(node, 'source_branch');
-      const baseBranch = str(node, 'base_branch') || str(node, 'target_branch');
-      const unitSlug = str(node, 'unit_slug');
-      const sectionIndex = str(node, 'section_index');
-      const provider = str(node, 'provider');
-      const state = str(node, 'state');
-      return (
-        <div className="space-y-3">
-          {prUrl && (
-            <Button asChild size="xs" variant="outline">
-              <a href={prUrl} target="_blank" rel="noopener noreferrer">
-                Open pull request{prNumber ? ` #${prNumber}` : ''}
-              </a>
-            </Button>
-          )}
-          <Facts
-            items={[
-              {
-                label: 'Work unit',
-                value: unitSlug
-                  ? `${humanizeSlug(unitSlug)}${sectionIndex ? ` · section ${sectionIndex}` : ''}`
-                  : '',
-              },
-              {
-                label: 'Review state',
-                value: [provider, state ? humanizeSlug(state.toLowerCase()) : '']
-                  .filter(Boolean)
-                  .join(' · '),
-              },
-              { label: 'Pull request', value: prNumber && !prUrl ? `#${prNumber}` : '' },
-              {
-                label: 'Branch',
-                value: branch ? (
-                  <span className="inline-flex flex-wrap items-center gap-1 text-xs">
-                    <code className="rounded bg-muted/60 px-1.5 py-0.5 font-mono">{branch}</code>
-                    {baseBranch && (
-                      <>
-                        <ArrowRight aria-hidden="true" className="h-3 w-3 text-muted-foreground" />
-                        <code className="rounded bg-muted/60 px-1.5 py-0.5 font-mono">
-                          {baseBranch}
-                        </code>
-                      </>
-                    )}
-                  </span>
-                ) : (
-                  ''
-                ),
-              },
-            ]}
-          />
-          {!prNumber && !prUrl && <EmptyContent />}
-        </div>
-      );
-    }
+function BranchFact({ branch, baseBranch }: { branch: string; baseBranch: string }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1 text-xs">
+      <code className="rounded bg-muted/60 px-1.5 py-0.5 font-mono">{branch}</code>
+      {baseBranch && (
+        <>
+          <ArrowRight aria-hidden="true" className="h-3 w-3 text-muted-foreground" />
+          <code className="rounded bg-muted/60 px-1.5 py-0.5 font-mono">{baseBranch}</code>
+        </>
+      )}
+    </span>
+  );
+}
 
-    default: {
-      const internalKeys = new Set([
-        'id',
-        'type',
-        'label',
-        'x',
-        'y',
-        'vx',
-        'vy',
-        'pinned',
-        'sprint_id',
-        'graphLayer',
-        'artifactId',
-        'artifactType',
-        'slug',
-        'itemFields',
-        'createdAt',
-        'created_at',
-        'updatedAt',
-      ]);
-      const entries = Object.entries(node)
-        .filter(([k]) => !internalKeys.has(k))
-        .filter(([, v]) => v != null && v !== '' && typeof v !== 'object');
-      if (entries.length === 0) return <EmptyContent />;
-      return (
-        <div className="space-y-3">
-          {entries.map(([key, value]) => (
-            <Section key={key} label={humanizeSlug(key)}>
-              <LongText value={String(value)} />
-            </Section>
-          ))}
-        </div>
-      );
-    }
-  }
+function PullRequestContent({ node }: { node: GraphNode }) {
+  const prUrl = str(node, 'pr_url');
+  const prNumber = str(node, 'pr_number');
+  const numbered = prNumber && `#${prNumber}`;
+  const branch = str(node, 'branch') || str(node, 'source_branch');
+  const baseBranch = str(node, 'base_branch') || str(node, 'target_branch');
+  const unit = humanizeSlug(str(node, 'unit_slug'));
+  const sectionIndex = str(node, 'section_index');
+  const section = sectionIndex && `section ${sectionIndex}`;
+  const state = humanizeSlug(str(node, 'state').toLowerCase());
+  return (
+    <div className="space-y-3">
+      {prUrl && (
+        <Button asChild size="xs" variant="outline">
+          <a href={prUrl} target="_blank" rel="noopener noreferrer">
+            Open pull request{numbered && ` ${numbered}`}
+          </a>
+        </Button>
+      )}
+      <Facts
+        items={[
+          { label: 'Work unit', value: unit && [unit, section].filter(Boolean).join(' · ') },
+          {
+            label: 'Review state',
+            value: [str(node, 'provider'), state].filter(Boolean).join(' · '),
+          },
+          { label: 'Pull request', value: prUrl ? '' : numbered },
+          {
+            label: 'Branch',
+            value: branch && <BranchFact branch={branch} baseBranch={baseBranch} />,
+          },
+        ]}
+      />
+      {!prNumber && !prUrl && <EmptyContent />}
+    </div>
+  );
+}
+
+const HIDDEN_FIELD_KEYS = new Set([
+  'id',
+  'type',
+  'label',
+  'x',
+  'y',
+  'vx',
+  'vy',
+  'pinned',
+  'sprint_id',
+  'graphLayer',
+  'artifactId',
+  'artifactType',
+  'slug',
+  'itemFields',
+  'createdAt',
+  'created_at',
+  'updatedAt',
+]);
+
+/** A record of a type without a view of its own: its plain fields, one by one. */
+function OtherContent({ node }: { node: GraphNode }) {
+  const entries = Object.entries(node)
+    .filter(([k]) => !HIDDEN_FIELD_KEYS.has(k))
+    .filter(([, v]) => v != null && v !== '' && typeof v !== 'object');
+  if (entries.length === 0) return <EmptyContent />;
+  return (
+    <div className="space-y-3">
+      {entries.map(([key, value]) => (
+        <Section key={key} label={humanizeSlug(key)}>
+          <LongText value={String(value)} />
+        </Section>
+      ))}
+    </div>
+  );
 }
 
 function QuestionContent({ node }: { node: GraphNode }) {

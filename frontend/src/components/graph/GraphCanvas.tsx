@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
 import { cn } from '@/lib/utils';
-import { Network, Loader2, Sparkles, Minimize2, Waypoints } from 'lucide-react';
+import { Network, Minimize2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   NODE_TYPES,
@@ -73,6 +73,8 @@ import { GraphZoomControls } from './GraphZoomControls';
 import { GraphKeyboardHelp } from './GraphKeyboardHelp';
 import { GraphBackdrop } from './GraphBackdrop';
 import { GraphReplayBar } from './GraphReplayBar';
+import { GraphLineageBar } from './GraphLineageBar';
+import { GraphPlaceholder } from './GraphPlaceholder';
 import { GraphScene, type GraphSceneActions } from './GraphScene';
 
 // Re-export for consumers that imported NODE_TYPES from GraphCanvas
@@ -117,6 +119,12 @@ const widen = (view: ViewBox, factor: number): ViewBox => ({
   width: view.width * factor,
   height: view.height * factor,
 });
+
+/** Width of a card on screen, in px. Unknown, so not small, until the canvas has been measured. */
+const cardWidthOnScreen = (view: ViewBox, stage: { width: number; height: number }) =>
+  stage.width > 0 && stage.height > 0
+    ? NODE_W * Math.min(stage.width / view.width, stage.height / view.height)
+    : Infinity;
 
 const sameView = (a: ViewBox, b: ViewBox) =>
   Math.abs(a.x - b.x) < 0.01 &&
@@ -1347,16 +1355,13 @@ export function GraphCanvas({
     return counts;
   }, [sourceNodes]);
 
-  const nodesByType = useMemo(() => {
+  // The visible cards by type, for the hulls drawn around each type.
+  const hulls = useMemo(() => {
+    if (!showClusters) return null;
     const map: Record<string, LayoutNode[]> = {};
-    nodes
-      .filter((n) => filteredNodeIds.has(n.id))
-      .forEach((n) => {
-        if (!map[n.type]) map[n.type] = [];
-        map[n.type].push(n);
-      });
+    for (const node of visibleNodes) (map[node.type] ??= []).push(node);
     return map;
-  }, [nodes, filteredNodeIds]);
+  }, [visibleNodes, showClusters]);
 
   // What stays bright: the neighbors of the hovered or selected record, or,
   // when tracing, everything the selected record comes from and leads to.
@@ -1554,16 +1559,10 @@ export function GraphCanvas({
     );
   }
 
-  // Cards too small to read become tiles in the colour of their type.
-  const cardPx =
-    stageSize.width > 0 && stageSize.height > 0
-      ? NODE_W * Math.min(stageSize.width / viewBox.width, stageSize.height / viewBox.height)
-      : Infinity;
-  const lineageSummary = lineage
-    ? lineage.upstream.size + lineage.downstream.size === 0
-      ? 'No lineage on this map'
-      : `Comes from ${lineage.upstream.size} · leads to ${lineage.downstream.size}`
-    : null;
+  // The map shows once its first layout has been painted; until then, and
+  // while the records load, the canvas says what it is waiting for.
+  const hasNodes = nodes.length > 0;
+  const showMap = hasNodes && painted && !loading;
 
   // ---- Render ----
   return (
@@ -1603,221 +1602,151 @@ export function GraphCanvas({
 
       {/* ==================== MAIN GRAPH AREA ==================== */}
       <div className="flex-1 relative overflow-hidden" ref={containerRef}>
-        {(loading || !painted) && nodes.length !== 0 ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 z-30">
-            <div className="relative">
-              <div className="h-16 w-16 rounded-2xl bg-primary/10 flex items-center justify-center">
-                <Network className="h-8 w-8 text-primary animate-pulse" />
-              </div>
-              <Loader2 className="absolute -bottom-1 -right-1 h-5 w-5 animate-spin text-muted-foreground" />
-            </div>
-            <div className="text-center">
-              <p className="text-sm font-medium">
-                {loading ? 'Loading graph' : 'Arranging layout'}
-              </p>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                {loading ? 'Fetching artifacts and relationships...' : 'Settling node positions...'}
-              </p>
-            </div>
-          </div>
-        ) : loading ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-4">
-            <div className="relative">
-              <div className="h-16 w-16 rounded-2xl bg-primary/10 flex items-center justify-center">
-                <Network className="h-8 w-8 text-primary animate-pulse" />
-              </div>
-              <Loader2 className="absolute -bottom-1 -right-1 h-5 w-5 animate-spin text-muted-foreground" />
-            </div>
-            <div className="text-center">
-              <p className="text-sm font-medium">Loading graph</p>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Fetching artifacts and relationships...
-              </p>
-            </div>
-          </div>
-        ) : nodes.length === 0 ? (
-          emptyState ? (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-4">
-              {emptyState}
-            </div>
-          ) : (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-4">
-              <div className="h-20 w-20 rounded-2xl bg-muted/50 flex items-center justify-center">
-                <Sparkles className="h-10 w-10 text-muted-foreground/40" />
-              </div>
-              <div className="text-center max-w-xs">
-                <p className="text-sm font-semibold">No data yet</p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  The knowledge graph will appear here once data is available.
-                </p>
-              </div>
-            </div>
-          )
-        ) : (
-          painted && (
-            <>
-              <GraphBackdrop viewBox={viewBox} width={stageSize.width} height={stageSize.height} />
+        {!showMap && (
+          <GraphPlaceholder
+            loading={loading}
+            arranging={hasNodes && !painted}
+            emptyState={emptyState}
+          />
+        )}
+        {showMap && (
+          <>
+            <GraphBackdrop viewBox={viewBox} width={stageSize.width} height={stageSize.height} />
 
-              {/* ===== SVG Canvas ===== */}
-              <svg
-                ref={svgRef}
-                role="group"
-                aria-label={`Knowledge graph with ${visibleNodes.length} visible nodes`}
-                className={cn(
-                  'relative w-full h-full select-none',
-                  dragNode ? 'cursor-grabbing' : isPanning ? 'cursor-grabbing' : 'cursor-grab',
-                )}
-                data-graph-lod={cardPx < FAR_CARD_PX ? 'far' : 'near'}
-                data-graph-layout={layoutMode}
-                data-graph-highlight={litNodes ? '' : undefined}
-                style={{ touchAction: 'none' }}
-                viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`}
-                onPointerDown={(e) => handlePointerDown(e)}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerUp}
-              >
-                <GraphScene
-                  nodes={visibleNodes}
-                  edges={filteredEdges}
-                  nodeMap={nodeMap}
-                  layoutMode={layoutMode}
-                  phaseBands={phaseBands}
-                  hulls={showClusters ? nodesByType : null}
-                  presentTypes={presentTypes}
-                  rootId={rootId}
-                  selectedNode={selectedNode}
-                  hoveredNode={hoveredNode}
-                  focusedNode={nodeWithDOMFocus}
-                  rovingNodeId={rovingNodeId ?? undefined}
-                  litNodes={litNodes}
-                  litEdges={litEdges}
-                  knowledgeIsExpanded={knowledgeIsExpanded}
-                  blooming={blooming}
-                  paintShadows={paintShadows}
-                  denseEdges={denseEdges}
-                  actions={sceneActions}
-                />
-              </svg>
-
-              {/* ===== Canvas Zoom Widget (hidden while a bottom sheet leaves only a strip) ===== */}
-              {!panelInsets.bottom && (
-                <GraphZoomControls
-                  ref={zoomControlsRef}
-                  viewBox={viewBox}
-                  onViewBoxChange={setViewBox}
-                  onZoomIn={zoomIn}
-                  onZoomOut={zoomOut}
-                  onFitToContent={fitToContent}
-                  offset={{ right: panelInsets.right ? panelInsets.right : undefined }}
-                />
+            {/* ===== SVG Canvas ===== */}
+            <svg
+              ref={svgRef}
+              role="group"
+              aria-label={`Knowledge graph with ${visibleNodes.length} visible nodes`}
+              className={cn(
+                'relative w-full h-full select-none',
+                dragNode || isPanning ? 'cursor-grabbing' : 'cursor-grab',
               )}
+              // Cards too small to read become tiles in the colour of their type.
+              data-graph-lod={cardWidthOnScreen(viewBox, stageSize) < FAR_CARD_PX ? 'far' : 'near'}
+              data-graph-layout={layoutMode}
+              data-graph-highlight={litNodes ? '' : undefined}
+              style={{ touchAction: 'none' }}
+              viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`}
+              onPointerDown={(e) => handlePointerDown(e)}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+            >
+              <GraphScene
+                nodes={visibleNodes}
+                edges={filteredEdges}
+                nodeMap={nodeMap}
+                layoutMode={layoutMode}
+                phaseBands={phaseBands}
+                hulls={hulls}
+                presentTypes={presentTypes}
+                rootId={rootId}
+                selectedNode={selectedNode}
+                hoveredNode={hoveredNode}
+                focusedNode={nodeWithDOMFocus}
+                rovingNodeId={rovingNodeId ?? undefined}
+                litNodes={litNodes}
+                litEdges={litEdges}
+                knowledgeIsExpanded={knowledgeIsExpanded}
+                blooming={blooming}
+                paintShadows={paintShadows}
+                denseEdges={denseEdges}
+                actions={sceneActions}
+              />
+            </svg>
 
-              {/* ===== Replay: the map in the order it was built ===== */}
-              {replayPlan && !panelInsets.bottom && (
-                <GraphReplayBar
-                  plan={replayPlan}
-                  step={replayStepCount}
-                  playing={replayPlaying}
-                  shown={visibleNodes.length}
-                  total={nodes.filter((n) => nodeMatchesType(n, typeFilters)).length}
-                  onStart={startReplay}
-                  onTogglePlay={toggleReplayPlaying}
-                  onStep={(step) => {
-                    setReplayPlaying(false);
-                    setReplayStep(step);
-                  }}
-                  onExit={endReplay}
-                  // Clear of the record card, or else of the minimap beside the zoom bar.
-                  insetRight={panelInsets.right || (minimapData ? MINIMAP_WIDTH + 10 : 0)}
-                />
-              )}
+            {/* ===== Canvas Zoom Widget (hidden while a bottom sheet leaves only a strip) ===== */}
+            {!panelInsets.bottom && (
+              <GraphZoomControls
+                ref={zoomControlsRef}
+                viewBox={viewBox}
+                onViewBoxChange={setViewBox}
+                onZoomIn={zoomIn}
+                onZoomOut={zoomOut}
+                onFitToContent={fitToContent}
+                offset={{ right: panelInsets.right || undefined }}
+              />
+            )}
 
-              {/* ===== Lineage of the selected record ===== */}
-              {selectedNodeData && !selectedNodeData.cluster && (
-                <div
-                  className="absolute top-3 z-10 flex -translate-x-1/2 items-center gap-2"
-                  style={{ left: `calc((100% - ${panelInsets.right}px) / 2)` }}
+            {/* ===== Replay: the map in the order it was built ===== */}
+            {replayPlan && !panelInsets.bottom && (
+              <GraphReplayBar
+                plan={replayPlan}
+                step={replayStepCount}
+                playing={replayPlaying}
+                shown={visibleNodes.length}
+                total={nodes.filter((n) => nodeMatchesType(n, typeFilters)).length}
+                onStart={startReplay}
+                onTogglePlay={toggleReplayPlaying}
+                onStep={(step) => {
+                  setReplayPlaying(false);
+                  setReplayStep(step);
+                }}
+                onExit={endReplay}
+                // Clear of the record card, or else of the minimap beside the zoom bar.
+                insetRight={panelInsets.right || (minimapData ? MINIMAP_WIDTH + 10 : 0)}
+              />
+            )}
+
+            {/* ===== Lineage of the selected record ===== */}
+            {selectedNodeData && !selectedNodeData.cluster && (
+              <GraphLineageBar
+                lineage={lineage}
+                onToggle={toggleTraceLineage}
+                insetRight={panelInsets.right}
+              />
+            )}
+
+            {/* ===== Team knowledge regroup (shown while the cluster is open) ===== */}
+            {knowledgeCluster && knowledgeIsExpanded && (
+              <div className="absolute top-3 z-10" style={{ right: (panelInsets.right || 0) + 12 }}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="bg-background/95 shadow-sm backdrop-blur-sm"
+                  onClick={toggleKnowledgeCluster}
+                  aria-expanded
                 >
-                  <Button
-                    type="button"
-                    variant={traceLineage ? 'secondary' : 'outline'}
-                    size="xs"
-                    className={cn(
-                      'shadow-sm backdrop-blur-sm',
-                      !traceLineage && 'bg-background/95',
-                    )}
-                    aria-pressed={traceLineage}
-                    onClick={toggleTraceLineage}
-                    title="Show what this record comes from and leads to (T)"
-                  >
-                    <Waypoints />
-                    Trace lineage
-                  </Button>
-                  {lineageSummary && (
-                    <span
-                      role="status"
-                      className="whitespace-nowrap rounded-md border bg-background/95 px-2 py-1 text-2xs text-muted-foreground shadow-sm backdrop-blur-sm"
-                    >
-                      {lineageSummary}
-                    </span>
-                  )}
-                </div>
-              )}
+                  <Minimize2 />
+                  Group team knowledge
+                </Button>
+              </div>
+            )}
 
-              {/* ===== Team knowledge regroup (shown while the cluster is open) ===== */}
-              {knowledgeCluster && knowledgeIsExpanded && (
-                <div
-                  className="absolute top-3 z-10"
-                  style={{ right: (panelInsets.right || 0) + 12 }}
-                >
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="bg-background/95 shadow-sm backdrop-blur-sm"
-                    onClick={toggleKnowledgeCluster}
-                    aria-expanded
-                  >
-                    <Minimize2 />
-                    Group team knowledge
-                  </Button>
-                </div>
-              )}
+            {/* ===== Minimap ===== */}
+            {showMinimap && minimapData && nodes.length > 3 && (
+              <GraphMinimap
+                nodes={nodes}
+                filteredEdges={filteredEdges}
+                filteredNodeIds={filteredNodeIds}
+                nodeMap={nodeMap}
+                viewBox={viewBox}
+                selectedNode={selectedNode}
+                worldBox={minimapData.worldBox}
+                onNavigate={centerCameraOn}
+              />
+            )}
 
-              {/* ===== Minimap ===== */}
-              {showMinimap && minimapData && nodes.length > 3 && (
-                <GraphMinimap
-                  nodes={nodes}
-                  filteredEdges={filteredEdges}
-                  filteredNodeIds={filteredNodeIds}
-                  nodeMap={nodeMap}
-                  viewBox={viewBox}
-                  selectedNode={selectedNode}
-                  worldBox={minimapData.worldBox}
-                  onNavigate={centerCameraOn}
-                />
-              )}
+            {/* ===== Legend (bottom-left) ===== */}
+            {showLegend && !loading && nodes.length > 0 && (
+              <GraphLegend
+                presentTypes={presentTypes}
+                typeCounts={typeCounts}
+                typeFilters={typeFilters}
+                onToggleTypeFilter={toggleTypeFilter}
+              />
+            )}
 
-              {/* ===== Legend (bottom-left) ===== */}
-              {showLegend && !loading && nodes.length > 0 && (
-                <GraphLegend
-                  presentTypes={presentTypes}
-                  typeCounts={typeCounts}
-                  typeFilters={typeFilters}
-                  onToggleTypeFilter={toggleTypeFilter}
-                />
-              )}
+            {/* ===== Statistics Panel (top-left) ===== */}
+            {showStats && graphStats && (
+              <GraphStatsPanel graphStats={graphStats} onClose={() => setShowStats(false)} />
+            )}
 
-              {/* ===== Statistics Panel (top-left) ===== */}
-              {showStats && graphStats && (
-                <GraphStatsPanel graphStats={graphStats} onClose={() => setShowStats(false)} />
-              )}
-
-              {/* ===== Keyboard shortcuts help ===== */}
-              {showKeyboardHelp && <GraphKeyboardHelp onClose={() => setShowKeyboardHelp(false)} />}
-            </>
-          )
+            {/* ===== Keyboard shortcuts help ===== */}
+            {showKeyboardHelp && <GraphKeyboardHelp onClose={() => setShowKeyboardHelp(false)} />}
+          </>
         )}
 
         {/* ==================== DETAIL PANEL ==================== */}
