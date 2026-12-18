@@ -2049,8 +2049,13 @@ marker is deleted. Messages saved before the feature was deployed have no
 marker and get no notification.
 
 **Operations.** Each completed pass logs `DiscussionNotificationRecoveryCompleted`
-with the counts `due`, `cleared` and `rearmed`. An alarm reports 15 minutes
-without a completed pass. A publish that failed logs
+with the counts `due`, `cleared` and `rearmed`, and with `behind`: `true` when
+the pass ran out of time with markers still due, which it leaves to the next
+pass. An alarm reports 15 minutes without a completed pass, and
+`<project>-discussion-notifications-behind-<environment>` reports a pass that
+is behind in each of 3 periods of 5 minutes: the markers then wait longer than
+their delay, for example while every publish to the bus waits for its
+deadline. A publish that failed logs
 `DiscussionNotificationPublishFailed` and a failed pass
 `DiscussionNotificationRecoveryFailed`. The entry of a failed publish names the
 message and says with `dropped` what follows: `true` when the requests are
