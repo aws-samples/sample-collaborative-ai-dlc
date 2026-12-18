@@ -922,6 +922,26 @@ require_os_packages_epoch_support() {
     }
 }
 
+# True for an epoch in the ISO week format that is older than this UTC week.
+# deploy-terraform.sh notes the same values; any other value is the operator's
+# own choice and is left alone.
+is_os_packages_epoch_old() {
+    [[ "$1" =~ ^[0-9]{4}-W[0-9]{2}$ && "$1" < "$(date -u +%G-W%V)" ]]
+}
+
+# The update that refreshes this installation's OS packages: the release being
+# deployed, with the configuration folders and AWS profile of this run.
+os_packages_refresh_command() {
+    local -a command=(bash "$SCRIPT_DIR/install.sh" update --refresh-os-packages)
+    local prefix="" line
+    if [[ -n "$REF" ]]; then command+=(--ref "$REF"); else command+=(--version "$VERSION"); fi
+    [[ -n "$PROFILE" ]] && command+=(--profile "$PROFILE")
+    [[ -n "${XDG_CONFIG_HOME:-}" ]] && prefix+="XDG_CONFIG_HOME=$(printf '%q' "$XDG_CONFIG_HOME") "
+    [[ -n "${XDG_DATA_HOME:-}" ]] && prefix+="XDG_DATA_HOME=$(printf '%q' "$XDG_DATA_HOME") "
+    printf -v line '%q ' "${command[@]}"
+    printf '%s%s' "$prefix" "${line% }"
+}
+
 # Persists the epoch in the environment's tfvars, where both the installer and a
 # direct terraform plan read it. Called only for update --refresh-os-packages.
 refresh_os_packages_epoch() {
@@ -1286,7 +1306,10 @@ deploy_v2_phase() {
     #   the installer's colour decision, since their stdout may be a pipe.
     # - AIDLC_HEARTBEAT_SECONDS (from the operator's environment): the
     #   interval of the "... still" lines, 0 for none.
+    # - AIDLC_OS_PACKAGES_REFRESH_COMMAND: the installer command the note about
+    #   an old OS package epoch tells the operator to run.
     AIDLC_CONFIG_DIR="$CONFIG_ROOT/terraform" AIDLC_MANAGED_INSTALL=1 \
+        AIDLC_OS_PACKAGES_REFRESH_COMMAND="$(os_packages_refresh_command)" \
         "$checkout/scripts/deploy-terraform.sh" "$ENVIRONMENT" --phase "$phase" --plan-file "$plan"
 }
 
@@ -1519,8 +1542,8 @@ os_packages_summary() {
     epoch="$(terraform_output "$checkout" os_packages_epoch 2>/dev/null || true)"
     [[ -n "$epoch" ]] || return 0
     printf 'last refreshed %s' "$epoch"
-    if [[ "$epoch" =~ ^[0-9]{4}-W[0-9]{2}$ && "$epoch" < "$(date -u +%G-W%V)" ]]; then
-        printf '; refresh with update --refresh-os-packages'
+    if is_os_packages_epoch_old "$epoch"; then
+        printf '; refresh with: %s' "$(os_packages_refresh_command)"
     fi
 }
 
