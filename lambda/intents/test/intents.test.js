@@ -4180,13 +4180,19 @@ describe('unit PR review feedback', () => {
       state: 'FAILED',
       failureReason: 'workspace_restore_failed',
     });
-    // A real revision failure also fails the unit lane (laneFailed).
+    // A real revision failure leaves the lane FAILED on its retry question.
     const unitKey = keyOf(`EXEC#${intent.id}`, 'UNIT#S1#auth');
-    procStore.set(unitKey, {
+    const waiting = {
       ...procStore.get(unitKey),
       state: 'FAILED',
       failureReason: 'review-feedback: workspace_restore_failed',
-    });
+      blockedReason:
+        'Waiting for a decision: retry this stage, request changes, or leave it failed',
+    };
+    // Once the lane is left failed, nothing would process a new batch.
+    procStore.set(unitKey, { ...waiting, blockedReason: null });
+    expect((await request('POST')).statusCode).toBe(409);
+    procStore.set(unitKey, waiting);
 
     const get = await request('GET');
     expect(JSON.parse(get.body).comments[0]).toMatchObject({

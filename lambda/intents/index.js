@@ -2439,11 +2439,14 @@ const handleUnitReviewFeedback = async ({
   }
   const unit = await store.getUnit(intentId, sectionIndex, unitSlug);
   const activeUnitStates = new Set(['PR_DRAFT', 'RECONCILING', 'PR_READY', 'ADDRESSING_FEEDBACK']);
-  // A failed feedback revision fails its lane (laneFailed, stage review-feedback).
-  // Its comments can be queued again while the lane waits for recovery; the
-  // new batch is processed when the lane is retried, before it returns to review.
+  // A failed feedback revision leaves the lane FAILED on its own retry question
+  // (section.js askFeedbackRetry). While that question is open its comments can
+  // be queued again; retrying the lane processes them before it returns to
+  // review. Once the lane is left failed nothing would process them.
   const failedFeedbackRevision =
-    unit?.state === 'FAILED' && String(unit.failureReason ?? '').startsWith('review-feedback:');
+    unit?.state === 'FAILED' &&
+    String(unit.failureReason ?? '').startsWith('review-feedback:') &&
+    Boolean(unit.blockedReason);
   if (!unit || !(activeUnitStates.has(unit.state) || failedFeedbackRevision)) {
     return response(409, { error: 'The unit lane is not in active review' });
   }

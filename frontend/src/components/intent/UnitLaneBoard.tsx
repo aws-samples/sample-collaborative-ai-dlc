@@ -119,8 +119,11 @@ const FEEDBACK_UNIT_STATES: ReadonlySet<UnitState> = new Set([
 ]);
 const canReviewFeedback = (unit: IntentUnit, prs: IntentUnitPr[]) =>
   (FEEDBACK_UNIT_STATES.has(unit.state) ||
-    // A failed feedback revision: its comments can be queued again for the retry.
-    (unit.state === 'FAILED' && unit.failureReason?.startsWith('review-feedback:'))) &&
+    // A failed feedback revision waiting on its retry question: its comments
+    // can be queued again, and retrying the lane revises them.
+    (unit.state === 'FAILED' &&
+      Boolean(unit.failureReason?.startsWith('review-feedback:')) &&
+      Boolean(unit.blockedReason))) &&
   prs.some((pr) => pr.number != null && pr.state !== 'UNCHANGED' && pr.state !== 'CLOSED');
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
