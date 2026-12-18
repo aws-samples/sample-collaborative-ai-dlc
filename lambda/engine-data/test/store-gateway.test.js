@@ -1720,3 +1720,98 @@ describe('runtime_mcp_credentials = gateway_only', () => {
     );
   });
 });
+
+describe('a stage that runs on the row its own claim created', () => {
+  // The other stage-grant tests seed a complete stage row. A stage that has never run has
+  // no row: claimStageAttempt creates it, and the first putStage fills it in later. This
+  // applies the claim's SET to the row so the gateway reads what the claim really wrote.
+  const PINNED = { ...META, workflowId: 'aidlc-v2', workflowVersion: 3 };
+  const OWN = planStageInstanceId('aidlc-v2@3', 'requirements-analysis');
+  const GRANT = {
+    mode: 'stage',
+    projectId: 'p-1',
+    intentId: 'i-1',
+    executionId: 'e-1',
+    stageId: 'requirements-analysis',
+    stageCallbackId: 'cb-1',
+    orchestratorRunId: 'run-1',
+  };
+  const OWNED = { orchestratorRunId: 'run-1', stageCallbackId: 'cb-1', stageInstanceId: OWN };
+
+  const rows = {};
+  const applySet = (
+    row,
+    { UpdateExpression, ExpressionAttributeNames = {}, ExpressionAttributeValues },
+  ) => {
+    const assignment = /([#\w]+)\s*=\s*(?:if_not_exists\(([#\w]+),\s*(:\w+)\)|(:\w+))/g;
+    for (const [, target, guarded, guardedValue, value] of UpdateExpression.matchAll(assignment)) {
+      const name = ExpressionAttributeNames[target] ?? target;
+      if (guarded) row[name] ??= ExpressionAttributeValues[guardedValue];
+      else row[name] = ExpressionAttributeValues[value];
+    }
+  };
+
+  beforeEach(() => {
+    seed();
+    for (const key of Object.keys(rows)) delete rows[key];
+    rows.META = PINNED;
+    ddb.on(GetCommand).callsFake(({ Key }) => ({
+      Item: Key.pk === 'EXEC#e-1' ? rows[Key.sk] : undefined,
+    }));
+    ddb.on(TransactWriteCommand).callsFake(({ TransactItems }) => {
+      for (const { Update } of TransactItems) {
+        if (!Update?.Key.sk.startsWith('STAGE#')) continue;
+        rows[Update.Key.sk] ??= { ...Update.Key };
+        applySet(rows[Update.Key.sk], Update);
+      }
+      return {};
+    });
+  });
+
+  const stageStore = async () => {
+    const token = await grantFor(GRANT);
+    const remote = createRemoteProcessStore({ invoke: wire(gatewayWith()), grant: () => token });
+    // run-stage claims on the raw store and writes through one that carries the leg's ownership.
+    return { raw: remote, scoped: scopeStageAttempt(remote, OWNED) };
+  };
+
+  it('lets the strict change-control question open on a stage that was just claimed', async () => {
+    const { raw, scoped } = await stageStore();
+    await raw.claimStageAttempt({
+      executionId: 'e-1',
+      ownership: OWNED,
+      stageId: 'requirements-analysis',
+      phase: 'inception',
+    });
+    await expect(
+      scoped.createHumanTask({
+        executionId: 'e-1',
+        stageInstanceId: OWN,
+        kind: 'question',
+        questions: [{ text: 'Reconfirm before the stage runs?' }],
+      }),
+    ).resolves.toBeDefined();
+  });
+
+  // fail() records a stage's failure with updateStageState and swallows a storage error, so
+  // a refused write here would leave the row as it was with no sign of why.
+  it('records an early failure on a stage that was just claimed', async () => {
+    const { raw, scoped } = await stageStore();
+    await raw.claimStageAttempt({
+      executionId: 'e-1',
+      ownership: OWNED,
+      stageId: 'requirements-analysis',
+      phase: 'inception',
+    });
+
+    await expect(
+      scoped.updateStageState({
+        executionId: 'e-1',
+        stageInstanceId: OWN,
+        state: 'FAILED',
+        runtimeError: 'workspace_restore_failed',
+        completedAt: true,
+      }),
+    ).resolves.toBeDefined();
+  });
+});

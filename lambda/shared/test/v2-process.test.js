@@ -756,6 +756,34 @@ describe('createProcessStore', () => {
     ]);
   });
 
+  // The row a first claim creates must carry its identity: the engine-data gateway admits a
+  // stage write only when the row's executionId matches, and the first putStage comes later.
+  it('claimStageAttempt stamps the row identity without overwriting it', async () => {
+    ddb.on(TransactWriteCommand).resolves({});
+    await store.claimStageAttempt({
+      executionId: 'e1',
+      ownership: { orchestratorRunId: 'run-1', stageCallbackId: 'cb-1', stageInstanceId: 'si-1' },
+      stageId: 'domain-design',
+      phase: 'inception',
+    });
+    const items = ddb.commandCalls(TransactWriteCommand)[0].args[0].input.TransactItems;
+    const claim = items.find((item) => item.Update)?.Update;
+    expect(claim.Key).toEqual(stageKey('e1', 'si-1'));
+    expect(claim.UpdateExpression).toContain(
+      'executionId = if_not_exists(executionId, :executionId)',
+    );
+    expect(claim.UpdateExpression).toContain(
+      'stageInstanceId = if_not_exists(stageInstanceId, :stageInstanceId)',
+    );
+    expect(claim.UpdateExpression).toContain('#type = if_not_exists(#type, :stageType)');
+    expect(claim.ExpressionAttributeNames).toMatchObject({ '#type': 'type' });
+    expect(claim.ExpressionAttributeValues).toMatchObject({
+      ':executionId': 'e1',
+      ':stageInstanceId': 'si-1',
+      ':stageType': 'Stage',
+    });
+  });
+
   it('createExecution writes META guarded against overwrite', async () => {
     ddb.on(TransactWriteCommand).resolves({});
     await store.createExecution({
