@@ -8,8 +8,20 @@
 // into <workspaceDir> directly.
 
 import { Logger } from '@aws-lambda-powertools/logger';
-import { mkdir, stat, readdir, rm, symlink, lstat, readFile, readlink } from 'node:fs/promises';
+import {
+  mkdir,
+  stat,
+  readdir,
+  rm,
+  symlink,
+  lstat,
+  readFile,
+  readlink,
+  writeFile,
+  realpath,
+} from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildCloneUrl } from '../shared/git-providers.js';
 import { withGitCredential as defaultWithGitCredential } from './git-auth.js';
 import { validateSparseDirectories, validateSparseCheckout } from '../shared/sparse-checkout.js';
@@ -501,7 +513,92 @@ const WALK_SKIP = new Set([
 ]);
 
 const PNPM_MARKER_FILES = new Set(['pnpm-lock.yaml', 'pnpm-workspace.yaml']);
-const REDIRECT_FS_OPS = { mkdir, readdir, rm, symlink, lstat, readlink, readFile };
+const REDIRECT_FS_OPS = {
+  mkdir,
+  readdir,
+  rm,
+  symlink,
+  lstat,
+  readlink,
+  readFile,
+  writeFile,
+  stat,
+  realpath,
+};
+
+// npm refuses a symlinked node_modules: before writing a package it lstat()s
+// the directory and replaces a link with a real directory on the mount
+// ("Removing non-directory"). So the engine puts `npm` and `npx` shims first on
+// the CLI's PATH, which start the image's own npm with
+// npm-node-modules-guard.cjs loaded. Inside npm the guard makes an engine-owned
+// link read as the directory it points at, and writes the relative symlinks of
+// workspace and `file:` packages as absolute paths. NODE_OPTIONS can't carry
+// it: the child environment drops that variable on purpose
+// (cli/environment.js).
+const NPM_GUARD = fileURLToPath(new URL('./npm-node-modules-guard.cjs', import.meta.url));
+const NPM_ENTRIES = { npm: 'npm-cli.js', npx: 'npx-cli.js' };
+const shQuote = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
+
+// The bin directory of the npm this host runs: beside Node's own prefix (the
+// image installs npm there with `npm install -g`), else wherever the `npm` on
+// PATH leads (a separately installed npm). Null when neither has npm-cli.js.
+const findNpmBinDir = async ({ execPath, searchPath, ops }) => {
+  const candidates = [path.join(path.dirname(execPath), '..', 'lib', 'node_modules', 'npm', 'bin')];
+  for (const dir of String(searchPath ?? '').split(path.delimiter)) {
+    if (!dir) continue;
+    try {
+      candidates.push(path.dirname(await ops.realpath(path.join(dir, 'npm'))));
+    } catch {
+      /* no npm here */
+    }
+  }
+  for (const dir of candidates) {
+    try {
+      await ops.stat(path.join(dir, NPM_ENTRIES.npm));
+      return dir;
+    } catch {
+      /* not npm's bin directory */
+    }
+  }
+  return null;
+};
+
+// Writes the shims to <offMountRoot>/.npm-guard and returns that directory, or
+// null when npm can't be found (the PATH is then left alone and npm runs
+// unguarded, as before).
+export const writeNpmShims = async ({
+  offMountRoot,
+  execPath = process.execPath,
+  searchPath = process.env.PATH,
+  guard = NPM_GUARD,
+  ops = REDIRECT_FS_OPS,
+}) => {
+  const shimDir = path.join(offMountRoot, '.npm-guard');
+  const npmBinDir = await findNpmBinDir({
+    execPath,
+    // The engine's own shims are never npm itself.
+    searchPath: String(searchPath ?? '')
+      .split(path.delimiter)
+      .filter((dir) => path.resolve(dir || '.') !== shimDir)
+      .join(path.delimiter),
+    ops,
+  });
+  if (!npmBinDir) return null;
+  await ops.mkdir(shimDir, { recursive: true });
+  for (const [name, entry] of Object.entries(NPM_ENTRIES)) {
+    await ops.writeFile(
+      path.join(shimDir, name),
+      [
+        '#!/bin/sh',
+        '# Written by the AI-DLC engine: npm with node_modules kept off the session mount.',
+        `AIDLC_NODE_MODULES_ROOT=${shQuote(offMountRoot)} exec ${shQuote(execPath)} --require ${shQuote(guard)} ${shQuote(path.join(npmBinDir, entry))} "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+  }
+  return shimDir;
+};
 
 // A directory pnpm installs into: it has a pnpm lockfile or workspace file, or
 // its package.json pins pnpm as the package manager.
@@ -556,6 +653,8 @@ export const redirectHeavyDirs = async ({
   maxDepth = 5,
   maxPackages = 50,
   fsOps = {},
+  npmShims = writeNpmShims,
+  basePath = process.env.PATH ?? '',
   log = (...a) => logger.error(...a), // TODO: remove this (only used in tests)
 }) => {
   const ops = { ...REDIRECT_FS_OPS, ...fsOps };
@@ -683,6 +782,18 @@ export const redirectHeavyDirs = async ({
   // comment above: the engine owns it as the node_modules/.pnpm link instead.
   const env = {};
   if (hasPnpmRoot) env.npm_config_store_dir = pnpmStoreDir;
+  // npm installs through the whole-directory links only when it runs guarded.
+  const npmLinked = links.some(
+    (l) => l.target?.endsWith(`${path.sep}${HEAVY_DIR}`) && l.action !== 'failed',
+  );
+  if (npmLinked) {
+    try {
+      const shimDir = await npmShims({ offMountRoot, searchPath: basePath, ops });
+      if (shimDir) env.PATH = basePath ? `${shimDir}${path.delimiter}${basePath}` : shimDir;
+    } catch (e) {
+      log(`npm guard shims not written: ${e?.message}`);
+    }
+  }
   return { links, env };
 };
 
