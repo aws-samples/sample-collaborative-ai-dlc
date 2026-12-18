@@ -11,7 +11,9 @@ export const TEAMS_RETRY_BUDGET_MS = 2000;
 // 30 seconds over 60 sends, plus a margin. See below.
 export const TEAMS_SEND_SPACING_MS = 550;
 // A token is used until this long before Entra ID says it expires, so that it
-// cannot expire between the check and the post.
+// cannot expire between the check and the post. The check happens before a
+// send waits for its turn, so the margin also covers that wait (at most a
+// few minutes, the time of a batch).
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
 const ACTOR = 'notification-delivery';
 
@@ -147,14 +149,15 @@ export const createTeamsSender = ({
     client.sendToChannel(accessToken, { tenantId, channelId: destination.channelId, activity });
 
   // A rate limit comes before anything was posted, so one retry is safe. It
-  // waits for the time Teams names, in the same turn.
+  // waits for the time Teams names, in the same turn, and at least the pause
+  // between two sends, so that the retry does not follow the refusal at once.
   const post = async (accessToken, message) => {
     try {
       await sendTo(accessToken, message);
     } catch (error) {
       if (error.code !== 'TEAMS_RATE_LIMITED' || error.retryAfterMs > TEAMS_RETRY_BUDGET_MS)
         throw error;
-      await pause(error.retryAfterMs);
+      await pause(Math.max(error.retryAfterMs, TEAMS_SEND_SPACING_MS));
       await sendTo(accessToken, message);
     }
   };

@@ -604,7 +604,7 @@ describe('Teams delivery to the channel of a space', () => {
 
     const delivered = await Promise.all(items.map(deliveryOf));
     expect(delivered.map(({ teams }) => teams.status)).toEqual(Array(10).fill('sent'));
-  }, 15_000);
+  }, 30_000);
 
   it('posts to one channel one at a time, with a pause after each attempt', async () => {
     const timeline = [];
@@ -664,7 +664,7 @@ describe('Teams delivery to the channel of a space', () => {
 
     await Promise.all(items.map(world.dispatch));
 
-    expect(timeline).toEqual(['refused', 'wait:0', 'post', 'wait:550', 'post', 'wait:550']);
+    expect(timeline).toEqual(['refused', 'wait:550', 'post', 'wait:550', 'post', 'wait:550']);
   });
 
   it('asks again for a token after a request for it failed', async () => {
