@@ -483,6 +483,32 @@ describe('Microsoft Teams admin routes', () => {
     });
   });
 
+  it('logs the OAuth error of a token request that Entra ID refused', async () => {
+    const logger = quietLogger();
+    const teams = teamsLibrary();
+    teams.check.mockRejectedValue(await refusedRequest());
+    const service = createNotificationSettingsService({ teams, logger });
+
+    await service(
+      {
+        httpMethod: 'POST',
+        path: '/admin/notification-settings/teams/check',
+        body: '{"revision":1}',
+        requestContext: admin,
+      },
+      answerOf,
+      actor,
+    );
+
+    expect(logger.warn).toHaveBeenCalledWith('Teams settings refused', {
+      operation: 'check',
+      actorId: actor,
+      scope: 'platform',
+      code: 'TEAMS_TOKEN_REFUSED',
+      providerCode: 'invalid_scope',
+    });
+  });
+
   it('answers with the fixed message of a Teams error', async () => {
     const teams = teamsLibrary();
     teams.check.mockRejectedValue(rejectedSecret());
@@ -641,6 +667,23 @@ describe('Microsoft Entra ID adapter', () => {
     expect(JSON.stringify(failure)).not.toContain('test-provider-text');
   });
 
+  it('names a known AADSTS code as rejected credentials, whatever the OAuth error', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(reply({ error: 'invalid_request', error_codes: [90002] }, 400));
+
+    const failure = await createTeamsClient({ fetchImpl })
+      .check(credentials)
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({
+      status: 400,
+      code: 'TEAMS_CREDENTIALS_REJECTED',
+      message: 'Check the tenant ID.',
+      permanent: true,
+    });
+  });
+
   it('names an app that is not allowed to ask for the token as rejected credentials', async () => {
     const fetchImpl = vi
       .fn()
@@ -664,6 +707,8 @@ describe('Microsoft Entra ID adapter', () => {
     'invalid_grant',
     'unsupported_grant_type',
     'access_denied',
+    'invalid_resource',
+    'interaction_required',
   ])(
     'names a token request that Entra ID refused with %s, without rejecting the credentials',
     async (error) => {

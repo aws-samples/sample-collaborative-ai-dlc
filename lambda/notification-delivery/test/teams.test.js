@@ -14,7 +14,7 @@ import {
 } from '../../shared/notification-store-record.js';
 import { createTeamsStore } from '../../shared/teams/store.js';
 import { createTeamsClient } from '../../shared/teams/client.js';
-import { createTeamsSender } from '../teams.js';
+import { createTeamsSender, TEAMS_SEND_SPACING_MS } from '../teams.js';
 import { createNotificationDeliveryHandler } from '../index.js';
 import {
   cleanup,
@@ -615,7 +615,9 @@ describe('Teams delivery to the channel of a space', () => {
     await Promise.all(items.map((record) => world.sender({ spaceId: world.projectId, record })));
 
     expect(posts()).toHaveLength(61);
-    expect(Math.max(...world.pause.mock.calls.map(([ms]) => ms))).toBeGreaterThanOrEqual(30_000);
+    expect(Math.max(...world.pause.mock.calls.map(([ms]) => ms))).toBeGreaterThanOrEqual(
+      60 * TEAMS_SEND_SPACING_MS,
+    );
   }, 30_000);
 
   it('sends nothing to a space whose channel changes during the wait for its turn', async () => {

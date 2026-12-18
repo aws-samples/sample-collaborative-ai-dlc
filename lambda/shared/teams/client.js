@@ -74,6 +74,8 @@ const REQUEST_ERRORS = [
   'invalid_grant',
   'unsupported_grant_type',
   'access_denied',
+  'invalid_resource',
+  'interaction_required',
 ];
 
 const rejected = (message) =>

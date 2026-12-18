@@ -494,7 +494,13 @@ export const createNotificationSettingsService = ({
       return response(200, saved);
     } catch (error) {
       if (error instanceof TeamsSettingsError) {
-        log.warn('Teams settings refused', { operation, actorId: userId, scope, code: error.code });
+        log.warn('Teams settings refused', {
+          operation,
+          actorId: userId,
+          scope,
+          code: error.code,
+          ...(error.providerCode && { providerCode: error.providerCode }),
+        });
         return response(error.status, { error: error.message, code: error.code });
       }
       log.error('Teams settings request failed', { operation, scope, cause: error?.name });
