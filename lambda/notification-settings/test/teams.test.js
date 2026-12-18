@@ -577,6 +577,38 @@ describe('Microsoft Entra ID adapter', () => {
     expect(JSON.stringify(failure)).not.toContain('test-provider-text');
   });
 
+  it('names an app that is not allowed to ask for the token as rejected credentials', async () => {
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(reply({ error: 'unauthorized_client', error_codes: [12345] }, 400));
+
+    const failure = await createTeamsClient({ fetchImpl })
+      .check(credentials)
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({
+      status: 400,
+      code: 'TEAMS_CREDENTIALS_REJECTED',
+      message: 'Microsoft Entra ID rejected the credentials.',
+      permanent: true,
+    });
+  });
+
+  it.each([
+    ['a busy Entra ID', { error: 'temporarily_unavailable', error_codes: [12345] }],
+    ['an error it does not know', { error: 'test-provider-text', error_codes: [12345] }],
+    ['an answer without an error', {}],
+  ])('reports %s as unavailable, not as rejected credentials', async (_, body) => {
+    const fetchImpl = vi.fn().mockResolvedValue(reply(body, 400));
+
+    const failure = await createTeamsClient({ fetchImpl })
+      .check(credentials)
+      .catch((error) => error);
+
+    expect(failure).toMatchObject({ status: 503, code: 'TEAMS_UNAVAILABLE', permanent: false });
+    expect(failure.message).not.toContain('test-provider-text');
+  });
+
   it('gives up on Microsoft within its time budget', async () => {
     const fetchImpl = vi.fn(
       (_url, { signal }) =>

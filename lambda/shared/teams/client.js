@@ -48,6 +48,13 @@ const REJECTIONS = [
 const rejectionOf = (errorCodes) =>
   REJECTIONS.find(({ codes }) => codes.some((code) => errorCodes.includes(code)));
 
+// The OAuth errors with which Entra ID says that the app or its secret is
+// wrong. Any other refusal (`temporarily_unavailable`, or a code not named
+// here) may pass, so it is reported as Entra ID being unavailable and keeps
+// the connection as it is.
+// https://learn.microsoft.com/entra/identity-platform/reference-error-codes#handling-error-codes-in-your-application
+const CREDENTIAL_ERRORS = ['invalid_client', 'unauthorized_client'];
+
 const rejected = (message) =>
   new TeamsSettingsError(400, 'TEAMS_CREDENTIALS_REJECTED', message, { permanent: true });
 
@@ -157,7 +164,11 @@ export const createTeamsClient = ({
     }
     if (status === 429 || status >= 500) throw unavailable();
     const rejection = rejectionOf(errorCodesOf(data));
-    throw rejected(rejection?.message ?? 'Microsoft Entra ID rejected the credentials.');
+    if (rejection) throw rejected(rejection.message);
+    if (CREDENTIAL_ERRORS.includes(data?.error)) {
+      throw rejected('Microsoft Entra ID rejected the credentials.');
+    }
+    throw unavailable();
   };
 
   // The ID token proves who signed in only when Microsoft signed it for this
