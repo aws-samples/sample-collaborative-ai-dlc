@@ -18,13 +18,15 @@ beforeEach(() => {
 });
 
 describe('a change to the Microsoft Teams connection', () => {
-  it('makes the notification settings of every space outdated', async () => {
+  it('makes the notification settings of every space and of the person outdated', async () => {
     queryClient.setQueryData(qk.spaceNotificationSettings('space1'), {});
     queryClient.setQueryData(qk.spaceNotificationSettings('space2'), {});
+    queryClient.setQueryData(qk.personalNotificationSettings(), {});
 
     await teamsNotificationSettingsService.check(1);
 
     expect(isOutdated(qk.spaceNotificationSettings('space1'))).toBe(true);
     expect(isOutdated(qk.spaceNotificationSettings('space2'))).toBe(true);
+    expect(isOutdated(qk.personalNotificationSettings())).toBe(true);
   });
 });
