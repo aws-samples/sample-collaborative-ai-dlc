@@ -437,6 +437,46 @@ Available Cognito groups:
 
 Day-to-day access to a space's intents, discussions, and settings is governed by **space membership** (Owner, Member, and Viewer roles managed per space in **Space Settings → Members**), not by Cognito groups — see [Spaces and settings](../using-the-platform/projects.md).
 
+To build the images once and deploy them to several environments or accounts,
+keep them in repositories you manage and point the deployment at those:
+
+```hcl
+agentcore_image_repository_url = "111122223333.dkr.ecr.us-east-1.amazonaws.com/shared-agentcore"
+yjs_image_repository_url       = "111122223333.dkr.ecr.us-east-1.amazonaws.com/shared-yjs-server"
+```
+
+- Terraform then creates neither repository (nor the Yjs lifecycle policy), and
+  looks the tags up, deploys them and grants pull access in those repositories.
+  Managed environment builds also sign in to that registry, since they build
+  FROM the core image.
+- Each needs its image tag variable; images are never built into a repository
+  Terraform doesn't own.
+- For another account's repositories, their repository policy must let this
+  account pull (`ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`,
+  `ecr:BatchCheckLayerAvailability`, and `ecr:DescribeImages` for the plan's
+  digest lookup). The Standard managed environment shows the AgentCore image's
+  scan only if the policy also allows `ecr:DescribeImageScanFindings`.
+- These settings are meant for new deployments. To switch an existing one, keep
+  the repositories it created: Terraform would otherwise delete them (with
+  their images outside `prod`; in `prod` the delete fails part-way, after the
+  runtime has switched), while the published Standard environment, the
+  environments built on it, and earlier Yjs task definitions (used by a
+  deployment rollback) still pull from them. Apply this version once with the
+  URLs unset, then copy the images over and, before setting the URLs, run:
+
+  ```bash
+  terraform -chdir=terraform state rm \
+    'module.agentcore.aws_ecr_repository.agentcore[0]' \
+    'module.yjs_server.aws_ecr_repository.yjs_server[0]' \
+    'module.yjs_server.aws_ecr_lifecycle_policy.yjs_server[0]'
+  ```
+
+  After the switch, the Standard environment offers an update to the new
+  repository, even for the same digest. Until an admin publishes it, builds
+  based on Standard fail, because they may pull only from the new repository.
+  Publish it, update the environments built on it, and delete the old
+  repositories yourself once nothing uses them.
+
 ### Bootstrap the first platform administrator
 
 The **Admin** page (user management, agent settings and default models, provider OAuth/App configuration, migrations) and workflow/building-block authoring require the **`platform-admin`** role. For local Cognito users, bootstrap the first administrator via the CLI (users must sign out and back in to pick up the group); afterwards, additional local admins can be granted or revoked in the UI under **Admin → Users**:

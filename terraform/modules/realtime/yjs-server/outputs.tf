@@ -1,6 +1,6 @@
 output "ecr_repository_url" {
   description = "URL of the ECR repository"
-  value       = aws_ecr_repository.yjs_server.repository_url
+  value       = local.repository_url
 }
 
 output "ecs_cluster_id" {
