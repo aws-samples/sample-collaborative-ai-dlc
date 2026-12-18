@@ -158,6 +158,8 @@ For managed installations, set the deployment name, AWS Region, application doma
 | [`sso_providers`](#sso_providers)                                                             | Enterprise OIDC/SAML providers, claims, and role/access mappings.                          |
 | [`vpc_block_public_access_exclusion`](#vpc_block_public_access_exclusion)                     | Allow CloudFront origin access and NAT egress under VPC Block Public Access.               |
 | [`waf_allowed_ipv4_cidrs`](#waf_allowed_ipv4_cidrs)                                           | Restrict CloudFront to an allowlist of IPv4 source ranges.                                 |
+| [`waf_api_rate_limit`](#waf_api_rate_limit)                                                   | REST API requests per client IP in 5 minutes before the WAF rate rule matches.             |
+| [`waf_api_rate_limit_action`](#waf_api_rate_limit_action)                                     | Count or block (HTTP 429) REST API requests over the WAF rate limit.                       |
 | [`yjs_image_tag`](#yjs_image_tag)                                                             | Use a pre-built Yjs ECR image instead of a local build.                                    |
 | [`yjs_scaling`](#yjs_scaling)                                                                 | Size, safeguard, and optionally autoscale collaboration workers.                           |
 
@@ -1737,6 +1739,22 @@ Empty allows every source. When set, the CloudFront ACL blocks every request who
 
 Example: `waf_allowed_ipv4_cidrs = ["203.0.113.10/32", "198.51.100.0/24"]`. This makes the CloudFront entry point deny-by-default, so confirm every user's stable egress address first. IPv6 sources are blocked while it is set. The rule applies to CloudFront only; the regional ACL shared by API Gateway and Cognito is unchanged, so Cognito's hosted sign-in pages stay reachable from any address. Connections made directly to the WebSocket API endpoint do not pass through CloudFront and are not restricted by it.
 
+#### `waf_api_rate_limit`
+
+**Type:** number. **Default:** `2000`.
+
+With `enable_waf = true`, the CloudFront ACL counts REST API requests (paths containing `/api/`, including CORS preflight requests) per client IP address over a rolling 5-minute window, and the `RateLimitApiPerIp` rule matches once an address goes over this number. The value must be a whole number from 10 to 2,000,000,000; it is validated but has no effect when `enable_waf = false`.
+
+Example: `waf_api_rate_limit = 1000`. The limit is per IP address, not per user: people behind the same NAT or corporate proxy share one count, so size it for the busiest shared address. Each IPv6 address counts separately, so the rule caps a client looping from one address; it is not protection against distributed traffic. AWS WAF enforces it approximately: matching usually starts within 30 seconds, sometimes several minutes, and changing the limit resets the counts.
+
+#### `waf_api_rate_limit_action`
+
+**Type:** string. **Default:** `"count"`.
+
+`"count"` only records matching requests in the rule's CloudWatch metric. `"block"` answers them with HTTP 429 and `{"message":"Too Many Requests"}` until the address's rate drops below the limit. A browser on another origin (an [`app_domain_aliases`](#app_domain_aliases) host calling the API on `app_domain`) reports a network error instead: its CORS preflight is blocked too, and neither response carries CORS headers. `"block"` requires `enable_waf = true`: with the WAF off, the plan fails instead of leaving the setting without effect.
+
+Example: `waf_api_rate_limit_action = "block"`. Start with `"count"`, watch the `CountedRequests` metric (namespace `AWS/WAFV2` in `us-east-1`, dimensions `WebACL=<project_name>-<environment>-cloudfront` and `Rule=<project_name>-<environment>-cloudfront-api-rate-limit`) under normal use, and adjust `waf_api_rate_limit` before switching to `"block"`. After the switch, the same rule reports `BlockedRequests`; set `"count"` again to roll back.
+
 #### WAF rules and request handling
 
 [AWS WAF](https://docs.aws.amazon.com/waf/latest/developerguide/waf-chapter.html) (Web Application Firewall) is optional and disabled by default.
@@ -1750,6 +1768,8 @@ The ACLs use the AWS-managed Common Rule Set, Known Bad Inputs, and Amazon IP Re
 With `enable_waf = true`, the shared regional ACL also blocks application REST API requests with a missing or incorrect `X-Origin-Verify` header, including direct requests with a valid Cognito JWT. The rule checks URL-decoded paths containing `/api`, which covers every application REST route with or without the stage prefix. Cognito's supported login and token paths do not match this condition, so they do not require the header. CloudFront injects the generated secret for every request to the REST API origin, including OPTIONS preflight and OAuth callbacks. A correct header continues through the managed rules and existing authentication and application authorization checks.
 
 This retains two ACLs: one for CloudFront and one shared by API Gateway and Cognito. The origin check adds one WAF rule (currently $1/month, prorated hourly), with no additional ACL or managed rule groups. New REST routes must remain under `/api` or the rule's path scope must be updated.
+
+The CloudFront ACL also has a rate-based rule, `RateLimitApiPerIp`, for REST API requests per client IP; it counts by default and can block with HTTP 429 (see [`waf_api_rate_limit`](#waf_api_rate_limit) and [`waf_api_rate_limit_action`](#waf_api_rate_limit_action)). It runs on the CloudFront ACL because that is where AWS WAF sees the viewer's address: the regional ACL sees CloudFront's. It adds one WAF rule to the monthly rule charge.
 
 With `enable_waf = false` (the default), no WAF ACLs or origin-header restriction are enforced. Direct REST API requests remain available with the existing authentication and authorization controls. The WebSocket API is unaffected by the REST API origin check.
 
