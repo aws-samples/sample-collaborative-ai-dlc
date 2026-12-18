@@ -153,6 +153,45 @@ describe('buildUnitBranchItems', () => {
       updatedAt: null,
     }) as IntentUnit;
 
+  it('drops the branch link where a merged unit branch was deleted, keeping its PR', () => {
+    const branch = 'aidlc/i1--s1-unit-auth';
+    const merged = {
+      ...unit('auth', branch),
+      branchDeletedFrom: ['acme/api'],
+    };
+    const detail = (state: IntentUnit['state']) =>
+      detailWith({
+        repos: ['acme/api', 'acme/web'],
+        gitProvider: 'github',
+        units: [{ ...merged, state }],
+        unitPrs: [
+          {
+            sectionIndex: 1,
+            unitSlug: 'auth',
+            repository: 'acme/api',
+            provider: 'github',
+            providerId: '1',
+            number: 3,
+            url: 'https://github.com/acme/api/pull/3',
+            sourceBranch: branch,
+            targetBranch: 'aidlc/i1',
+            headSha: null,
+            readyHeadSha: null,
+            targetSha: null,
+            state: 'MERGED',
+          } as NonNullable<IntentDetail['unitPrs']>[number],
+        ],
+      });
+    const [item] = buildUnitBranchItems(detail('MERGED'));
+    expect(item.targets.map(({ repo, url, prUrl }) => ({ repo, url, prUrl }))).toEqual([
+      { repo: 'acme/api', url: null, prUrl: 'https://github.com/acme/api/pull/3' },
+      { repo: 'acme/web', url: gitBranchWebUrl('github', 'acme/web', branch), prUrl: null },
+    ]);
+    // A revision re-creates the branch, so a unit that is running again links it.
+    const [revised] = buildUnitBranchItems(detail('RUNNING'));
+    expect(revised.targets[0].url).toBe(gitBranchWebUrl('github', 'acme/api', branch));
+  });
+
   it('creates one unit entry with links to that unit branch in every repository', () => {
     const [item] = buildUnitBranchItems(
       detailWith({
