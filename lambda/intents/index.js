@@ -10779,6 +10779,8 @@ const mapFeedbackBatch = (batch) => ({
   output: batch.output ?? null,
   changedFileProvenance: batch.changedFileProvenance ?? null,
   changedFiles: batch.changedFiles ?? null,
+  // Older rows have no count: their changedFiles list is complete.
+  changedFileCount: batch.changedFileCount ?? batch.changedFiles?.length ?? null,
   verification: batch.verification ?? null,
   commitSha: batch.commitSha ?? null,
   failureReason: batch.failureReason ?? null,
