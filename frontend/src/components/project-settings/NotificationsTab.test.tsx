@@ -584,8 +584,9 @@ describe('the Microsoft Teams channel of a space', () => {
     const save = screen.getByRole('button', { name: 'Save Microsoft Teams channel' });
 
     await user.type(field, 'https://teams.microsoft.com/l/channel/19%3Aabc%40thread.tacv2/General');
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Enter a valid destination for Microsoft Teams.',
+    await user.tab();
+    expect(field).toHaveAccessibleDescription(
+      expect.stringContaining('Enter a valid destination for Microsoft Teams.'),
     );
     expect(save).toBeDisabled();
 
