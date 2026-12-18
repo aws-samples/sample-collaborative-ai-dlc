@@ -14,7 +14,13 @@ import {
 } from '../../shared/notification-store-record.js';
 import { createTeamsStore } from '../../shared/teams/store.js';
 import { createTeamsClient } from '../../shared/teams/client.js';
-import { createTeamsSender, TEAMS_SEND_SPACING_MS } from '../teams.js';
+import {
+  createDeliveryTeamsClient,
+  createTeamsSender,
+  TEAMS_REQUEST_TIMEOUT_MS,
+  TEAMS_RETRY_BUDGET_MS,
+  TEAMS_SEND_SPACING_MS,
+} from '../teams.js';
 import { createNotificationDeliveryHandler } from '../index.js';
 import {
   cleanup,
@@ -28,6 +34,8 @@ const NOW = 1_800_000_000_000;
 const TENANT = '11111111-1111-4111-8111-111111111111';
 const CLIENT = '22222222-2222-4222-8222-222222222222';
 const CHANNEL = '19:abc123@thread.tacv2';
+const OBJECT = '33333333-3333-4333-8333-333333333333';
+const OTHER = '99999999-9999-4999-8999-999999999999';
 const TOKEN_URL = `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`;
 const CONNECTOR_URL = 'https://smba.trafficmanager.net/teams/v3/conversations';
 const EXCERPT = '**approve** <at>Ada</at> [here](https://other.test) https://other.test';
@@ -76,7 +84,16 @@ beforeEach(async () => {
       'space.member.added': { enabled: true, channels: ['teams'] },
     },
   };
-  await Promise.all([put(platform), put(space)]);
+  // A person who linked a Microsoft account through the bot and chose Teams
+  // for mentions.
+  const user = {
+    pk: `user#${userId}`,
+    sk: 'settings',
+    recordVersion: 1,
+    teamsAccount: { tenantId: TENANT, clientId: CLIENT, objectId: OBJECT },
+    types: { 'discussion.mention': { enabled: true, channels: { 'in-app': false, teams: true } } },
+  };
+  await Promise.all([put(platform), put(space), put(user)]);
   const settings = createNotificationSettings({ ddb, tableName: settingsTableName, clock });
   const notifications = createNotificationStore({ ddb, tableName, clock });
   const secrets = new Map([
@@ -99,9 +116,15 @@ beforeEach(async () => {
   );
   const logger = { warn: vi.fn(), error: vi.fn() };
   const pause = vi.fn(async () => {});
-  const memberships = { membersAmong: vi.fn(async (_id, ids) => ids) };
+  const memberships = {
+    get: vi.fn(async () => ({ membershipRole: 'member' })),
+    membersAmong: vi.fn(async (_id, ids) => ids),
+  };
   const senderOptions = {
+    ddb,
+    settingsTableName,
     settings,
+    memberships,
     store,
     client: createTeamsClient({ fetchImpl, clock }),
     notifications,
@@ -128,8 +151,12 @@ beforeEach(async () => {
     memberships,
     clock,
   });
-  const record = async ({ eventType = 'gate.pending', personal = false } = {}) => {
-    const sourceEventId = randomUUID();
+  const record = async ({
+    eventType = 'gate.pending',
+    personal = false,
+    recipient = userId,
+    sourceEventId = randomUUID(),
+  } = {}) => {
     const content = {
       eventType,
       projectId,
@@ -139,11 +166,11 @@ beforeEach(async () => {
       display: { authorName: 'Ada', intentTitle: 'Project', excerpt: EXCERPT },
     };
     const request = personal
-      ? { ...content, recipients: [userId] }
+      ? { ...content, recipients: [recipient] }
       : { ...content, audience: 'space' };
     const [message] = buildNotificationMessages(request, { types: notificationTypes });
     await ingest.ingest(message, { publishedAt: now });
-    const recipientKey = personal ? personalRecipientKey(userId) : spaceRecipientKey(projectId);
+    const recipientKey = personal ? personalRecipientKey(recipient) : spaceRecipientKey(projectId);
     return notifications.getNotification({
       recipientKey,
       notificationId: deriveNotificationId({ recipientKey, sourceEventId }),
@@ -158,6 +185,9 @@ beforeEach(async () => {
   const deliver = handlerWith(settings.getDeliveryChannels);
   world = {
     projectId,
+    userId,
+    user,
+    memberships,
     settings,
     teams,
     platform,
@@ -173,6 +203,7 @@ beforeEach(async () => {
     sender,
     senderOptions,
     record,
+    clock,
     handlerWith,
     dispatch: (item) => dispatchWith(deliver, item),
     dispatchWith,
@@ -224,16 +255,6 @@ describe('Teams delivery to the channel of a space', () => {
     await world.dispatch(item);
 
     expect(posts()).toHaveLength(1);
-  });
-
-  it('never sends a personal notification to Teams, even when Teams is among its channels', async () => {
-    const item = await world.record({ eventType: 'gate.approval', personal: true });
-    const handler = world.handlerWith(async () => ['teams']);
-
-    expect(await world.dispatchWith(handler, item)).toEqual({ batchItemFailures: [] });
-
-    expect(world.fetchImpl).not.toHaveBeenCalled();
-    expect(await deliveryOf(item)).toEqual({});
   });
 
   it.each([
@@ -705,5 +726,324 @@ describe('Teams delivery to the channel of a space', () => {
     const logged = JSON.stringify([world.logger.warn.mock.calls, world.logger.error.mock.calls]);
     expect(world.logger.warn).toHaveBeenCalled();
     expect(logged).not.toMatch(/private-|approve|other\.test|19:abc123|Project/);
+  });
+});
+
+const mention = () => world.record({ eventType: 'discussion.mention', personal: true });
+const chatOpenings = () => posts().filter(({ body }) => JSON.parse(body).isGroup === false);
+const channelPosts = () => posts().filter(({ body }) => JSON.parse(body).isGroup === true);
+const CHAT_POST_URL = `${CONNECTOR_URL}/private-provider-answer/activities`;
+
+describe('Teams delivery to a person', () => {
+  it('opens the chat of the bot with the linked account in its tenant and posts the mention there, once', async () => {
+    const item = await mention();
+
+    expect(await world.dispatch(item)).toEqual({ batchItemFailures: [] });
+    await world.dispatch(item);
+
+    expect(world.connector.mock.calls.map(([url]) => url)).toEqual([CONNECTOR_URL, CHAT_POST_URL]);
+    const [opening, message] = posts();
+    expect(JSON.parse(opening.body)).toEqual({
+      isGroup: false,
+      members: [{ id: OBJECT }],
+      channelData: { tenant: { id: TENANT } },
+    });
+    expect(message.headers.Authorization).toBe('Bearer private-bot-token');
+    const card = JSON.parse(message.body).attachments[0].content;
+    expect(card.actions[0].url).toMatch(
+      new RegExp(`^https://platform\\.example\\.com/space/${world.projectId}/`),
+    );
+    expect((await deliveryOf(item)).teams.status).toBe('sent');
+  });
+
+  it.each([
+    ['has no link', ({ teamsAccount: _, ...user }) => user],
+    [
+      'linked in another tenant',
+      (user) => ({ ...user, teamsAccount: { ...user.teamsAccount, tenantId: OTHER } }),
+    ],
+    [
+      'linked through another app',
+      (user) => ({ ...user, teamsAccount: { ...user.teamsAccount, clientId: OTHER } }),
+    ],
+    [
+      'did not choose Teams for the type',
+      (user) => ({
+        ...user,
+        types: { 'discussion.mention': { enabled: true, channels: { teams: false } } },
+      }),
+    ],
+  ])('sends nothing to a person who %s', async (_, change) => {
+    const item = await mention();
+    await put(change(world.user));
+
+    await world.dispatch(item);
+
+    expect(world.fetchImpl).not.toHaveBeenCalled();
+    expect(await deliveryOf(item)).toEqual({});
+  });
+
+  it('sends nothing to a person who left the space', async () => {
+    const item = await mention();
+    world.memberships.get.mockResolvedValue(null);
+
+    await world.dispatch(item);
+
+    expect(world.memberships.get).toHaveBeenCalledWith(world.projectId, world.userId);
+    expect(world.fetchImpl).not.toHaveBeenCalled();
+    expect(await deliveryOf(item)).toEqual({});
+  });
+
+  it.each([
+    ['opening the chat', [connectorReply(403)]],
+    ['the post', [connectorReply(), connectorReply(403)]],
+  ])(
+    'keeps the connection and logs only a code when Teams refuses %s for the person',
+    async (_, answers) => {
+      for (const answer of answers) world.connector.mockResolvedValueOnce(answer);
+      const item = await mention();
+
+      expect(await world.dispatch(item)).toEqual({ batchItemFailures: [] });
+      await world.dispatch(item);
+
+      expect(posts()).toHaveLength(answers.length);
+      expect((await deliveryOf(item)).teams.status).toBe('failed');
+      expect(await world.store.read()).toEqual(world.teams);
+      expect(world.logger.warn).toHaveBeenCalledWith('Teams notification was not confirmed', {
+        event: 'NotificationTeamsFailed',
+        destination: 'person',
+        code: 'TEAMS_APP_NOT_INSTALLED_FOR_PERSON',
+      });
+    },
+  );
+
+  it.each([
+    ['left the space', () => world.memberships.get.mockResolvedValue(null)],
+    ['unlinked the account', ({ teamsAccount: _, ...user }) => put(user)],
+    [
+      'stopped choosing Teams for the type',
+      (user) =>
+        put({
+          ...user,
+          types: { 'discussion.mention': { enabled: true, channels: { teams: false } } },
+        }),
+    ],
+  ])('sends nothing when the person %s while the token is asked for', async (_, change) => {
+    const item = await mention();
+    world.fetchImpl.mockImplementationOnce(async () => {
+      await change(world.user);
+      return tokenReply();
+    });
+
+    await world.dispatch(item);
+
+    expect(posts()).toHaveLength(0);
+    expect(await deliveryOf(item)).toEqual({});
+  });
+
+  it('waits at most TEAMS_REQUEST_TIMEOUT_MS for each answer of Microsoft', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    const client = createDeliveryTeamsClient({ fetchImpl: async () => tokenReply() });
+
+    await client.issueToken({ tenantId: TENANT, clientId: CLIENT, clientSecret: 'private-secret' });
+
+    expect(timeout).toHaveBeenCalledWith(TEAMS_REQUEST_TIMEOUT_MS);
+    timeout.mockRestore();
+  });
+
+  it('ends ten messages to one person, each with a retry, early enough for the next batch', () => {
+    // The records of the next batch wait behind this one, and a record of the
+    // stream is left out after 300 seconds. Each message opens the chat and
+    // posts, is refused, waits and does both again; the token comes first.
+    const message = 4 * TEAMS_REQUEST_TIMEOUT_MS + TEAMS_RETRY_BUDGET_MS + TEAMS_SEND_SPACING_MS;
+    const tenMessages = TEAMS_REQUEST_TIMEOUT_MS + 10 * message;
+
+    expect(tenMessages).toBeLessThanOrEqual(240_000);
+  });
+
+  it('sends nothing to a person who unlinks the account while it waits for its turn', async () => {
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    world.connector.mockImplementationOnce(async () => {
+      await held;
+      return connectorReply();
+    });
+    const reads = vi.spyOn(world.settings, 'getDeliveryChannels');
+    const first = world.dispatch(await mention());
+    await vi.waitFor(() => expect(chatOpenings()).toHaveLength(1));
+    const item = await mention();
+    const readsBefore = reads.mock.calls.length;
+    const second = world.dispatch(item);
+    // The second message found the person and waits behind the first.
+    await vi.waitFor(() => expect(reads.mock.calls.length).toBe(readsBefore + 1));
+    const { teamsAccount: _, ...user } = world.user;
+    await put(user);
+
+    release();
+    await Promise.all([first, second]);
+
+    expect(chatOpenings()).toHaveLength(1);
+    expect(await deliveryOf(item)).toEqual({});
+  });
+
+  it('opens the chat again after a short rate limit of the opening, then posts once', async () => {
+    world.connector.mockResolvedValueOnce(connectorReply(429, { 'retry-after': '1' }));
+    const item = await mention();
+
+    await world.dispatch(item);
+
+    expect(world.pause).toHaveBeenCalledWith(1000);
+    expect(chatOpenings()).toHaveLength(2);
+    expect(world.connector.mock.calls.filter(([url]) => url === CHAT_POST_URL)).toHaveLength(1);
+    expect((await deliveryOf(item)).teams.status).toBe('sent');
+  });
+
+  it('opens the chat again after a short rate limit of the post, then records the message', async () => {
+    world.connector.mockResolvedValueOnce(connectorReply());
+    world.connector.mockResolvedValueOnce(connectorReply(429, { 'retry-after': '1' }));
+    const item = await mention();
+
+    await world.dispatch(item);
+
+    expect(world.pause).toHaveBeenCalledWith(1000);
+    expect(chatOpenings()).toHaveLength(2);
+    expect(world.connector.mock.calls.filter(([url]) => url === CHAT_POST_URL)).toHaveLength(2);
+    expect((await deliveryOf(item)).teams.status).toBe('sent');
+  });
+
+  it('logs the code Microsoft gives when the person blocked the bot', async () => {
+    world.connector.mockResolvedValueOnce(connectorRefusal(403, 'ConversationBlockedByUser'));
+
+    await world.dispatch(await mention());
+
+    expect(world.logger.warn).toHaveBeenCalledWith('Teams notification was not confirmed', {
+      event: 'NotificationTeamsFailed',
+      destination: 'person',
+      code: 'TEAMS_APP_NOT_INSTALLED_FOR_PERSON',
+      providerCode: 'ConversationBlockedByUser',
+    });
+  });
+
+  it('still sends and records the in-app notification when Teams refuses the person', async () => {
+    world.connector.mockResolvedValueOnce(connectorReply(403));
+    const inApp = vi.fn(async () => {});
+    const deliver = createNotificationDeliveryHandler({
+      channelsOf: async () => ['in-app', 'teams'],
+      storedOf: world.notifications.getNotification,
+      senders: { 'in-app': inApp, teams: world.sender },
+      recordSent: ({ record, channel }) =>
+        world.notifications.recordNotificationDelivery({
+          recipientKey: record.recipientKey,
+          notificationId: record.notificationId,
+          channel,
+          outcome: { status: 'sent' },
+          expectedOccurrence: record,
+        }),
+      logger: world.logger,
+      clock: world.clock,
+    });
+    const item = await mention();
+
+    expect(await world.dispatchWith(deliver, item)).toEqual({ batchItemFailures: [] });
+
+    expect(inApp).toHaveBeenCalledTimes(1);
+    expect(await deliveryOf(item)).toMatchObject({
+      'in-app': { status: 'sent' },
+      teams: { status: 'failed' },
+    });
+  });
+
+  it('posts one event once to the channel of the space and once to each person who chose Teams', async () => {
+    const otherUser = randomUUID();
+    const OTHER_OBJECT = '44444444-4444-4444-8444-444444444444';
+    const approvals = { 'gate.approval': { enabled: true, channels: { teams: true } } };
+    await put({ ...world.user, types: approvals });
+    await put({
+      ...world.user,
+      pk: `user#${otherUser}`,
+      teamsAccount: { ...world.user.teamsAccount, objectId: OTHER_OBJECT },
+      types: approvals,
+    });
+    const sourceEventId = randomUUID();
+    const items = await Promise.all([
+      world.record({ sourceEventId }),
+      world.record({ eventType: 'gate.approval', personal: true, sourceEventId }),
+      world.record({
+        eventType: 'gate.approval',
+        personal: true,
+        recipient: otherUser,
+        sourceEventId,
+      }),
+    ]);
+    const deliver = world.handlerWith(world.settings.getDeliveryChannels);
+
+    expect(
+      await deliver({
+        Records: items.map((item, index) => ({
+          eventName: 'INSERT',
+          dynamodb: { SequenceNumber: String(index + 1), NewImage: marshall(item) },
+        })),
+      }),
+    ).toEqual({ batchItemFailures: [] });
+
+    expect(channelPosts()).toHaveLength(1);
+    expect(
+      chatOpenings()
+        .map(({ body }) => JSON.parse(body).members[0].id)
+        .toSorted(),
+    ).toEqual([OBJECT, OTHER_OBJECT].toSorted());
+    expect(world.connector.mock.calls.filter(([url]) => url === CHAT_POST_URL)).toHaveLength(2);
+    const delivered = await Promise.all(items.map(deliveryOf));
+    expect(delivered.map(({ teams }) => teams.status)).toEqual(['sent', 'sent', 'sent']);
+  });
+
+  it('does not post again after a lost answer to the post, which may have posted', async () => {
+    world.connector.mockResolvedValueOnce(connectorReply());
+    world.connector.mockRejectedValueOnce(new Error('private-provider-answer'));
+    const item = await mention();
+
+    await world.dispatch(item);
+    world.advance(1000);
+    await world.dispatch(item);
+
+    expect(posts()).toHaveLength(2);
+    expect(world.pause.mock.calls).toEqual([[TEAMS_SEND_SPACING_MS], [TEAMS_SEND_SPACING_MS]]);
+    expect((await deliveryOf(item)).teams.status).toBe('failed');
+  });
+
+  it('never posts a notification for a person to the channel of the space, even of a kind the space sends there', async () => {
+    const { teamsAccount: _, ...unlinked } = world.user;
+    await put(unlinked);
+    const item = await world.record();
+
+    await world.sender({ userId: world.userId, record: item });
+
+    expect(world.connector).not.toHaveBeenCalled();
+    expect(await deliveryOf(item)).toEqual({});
+  });
+
+  it('never opens a chat with a person for a notification of the space', async () => {
+    // The person who linked an account chose Teams for every kind they get.
+    await put({
+      ...world.user,
+      types: { 'gate.pending': { enabled: true, channels: { teams: true } } },
+    });
+    const item = await world.record();
+
+    await world.dispatch(item);
+
+    expect(channelPosts()).toHaveLength(1);
+    expect(chatOpenings()).toHaveLength(0);
+    expect(world.memberships.get).not.toHaveBeenCalled();
+  });
+
+  it('logs no account, conversation, token or text', async () => {
+    world.connector.mockResolvedValueOnce(connectorReply(403));
+
+    await world.dispatch(await mention());
+
+    const logged = JSON.stringify([world.logger.warn.mock.calls, world.logger.error.mock.calls]);
+    expect(world.logger.warn).toHaveBeenCalled();
+    expect(logged).not.toMatch(/private-|approve|other\.test|33333333|11111111|Project/);
   });
 });

@@ -253,14 +253,14 @@ describe('notification channels', () => {
     });
   });
 
-  it('has Microsoft Teams registered for space channels only: no person chooses it yet', () => {
+  it('has Microsoft Teams registered for space channels and, not selected by default, for people', () => {
     expect(notificationChannels.get(TEAMS_CHANNEL)).toMatchObject({
       id: 'teams',
       label: 'Microsoft Teams',
       description: 'Microsoft Teams bot used for notifications.',
       defaultSelected: false,
       defaultState: 'not_configured',
-      personalDelivery: false,
+      personalDelivery: true,
       showsSettings: false,
       spaceDestination: expect.objectContaining({
         label: 'Microsoft Teams channel ID',

@@ -143,6 +143,7 @@ The platform currently delivers notifications through:
 - **In-app**: [toasts](#toasts) in the open application. Clear it for a kind to get that kind without a toast.
 - **Browser push**: [notifications of your browser or device](#browser-push), also while the application is closed. It can be selected once a Platform Admin has set it up, and it reaches the devices you turned it on for.
 - **Slack**: a message from the Slack app to your linked Slack account, as described below.
+- **Microsoft Teams**: a message from the Teams bot to your linked Microsoft account, in your chat with the bot, as described below.
 
 A kind with no channel selected is behind the bell only.
 
@@ -183,9 +184,19 @@ once the account is connected, and **Unlink** removes the link and keeps your
 notification choices. If the administrator connects a bot of another app or
 tenant, the card shows **Not linked**: connect again. A guest of the tenant of
 the bot can connect too. If your organization has to approve the app first,
-the page asks you to turn to your Microsoft administrator. Microsoft Teams does
-not appear in your notification settings yet: sending personal messages to
-Teams is not implemented. A Space Owner can save a
+the page asks you to turn to your Microsoft administrator.
+
+Once your account is linked, the **Microsoft Teams** checkbox appears under
+each kind in **Notifications**, not selected. Choose which kinds should use
+Teams and select **Save notifications**. The bot then sends a short summary,
+an excerpt when one is available, and an **Open in AI-DLC** button to your
+chat with the bot in Teams. The Teams app of the bot must be installed for
+you: if your messages do not arrive, ask your Teams administrator to install
+it for you, or add it yourself in Teams. A Platform Admin can check in the
+logs why a message was refused (see
+[Microsoft Teams setup](../getting-started/setup.md#set-up-the-microsoft-side)).
+**Unlink** hides the Teams checkboxes and keeps your choices, as for Slack.
+A Space Owner can also save a
 [Teams channel for the space](projects.md#notifications), and the selected
 notifications of the space are posted there.
 

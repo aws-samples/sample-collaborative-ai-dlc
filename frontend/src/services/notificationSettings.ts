@@ -156,6 +156,7 @@ const refreshTeams = <T>(write: Promise<T>) =>
     refreshAfterWrite(
       qk.platformNotificationSettings(),
       qk.teamsNotificationSettings(),
+      qk.personalNotificationSettings(),
       qk.personalTeamsAccount(),
       ...spaceNotificationSettingsKeys(),
     ),
@@ -202,7 +203,9 @@ export interface TeamsAccountSettings {
 
 const teamsAccountPath = '/users/me/notification-settings/teams';
 const refreshTeamsAccount = <T>(write: Promise<T>) =>
-  write.finally(() => refreshAfterWrite(qk.personalTeamsAccount()));
+  write.finally(() =>
+    refreshAfterWrite(qk.personalTeamsAccount(), qk.personalNotificationSettings()),
+  );
 export const teamsAccountService = {
   authorize: () => api.post<{ url: string }>(`${teamsAccountPath}/authorize`, {}),
   callback: (code: string, state: string) =>

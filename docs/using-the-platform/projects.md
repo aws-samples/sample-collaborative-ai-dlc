@@ -176,7 +176,8 @@ where its app is installed
 ([Microsoft documentation](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
 For a private or shared channel, the app must also be added to that channel.
 Without the app, nothing appears in the channel and the space settings do not
-say why yet: ask a Platform Admin to check the logs.
+say why yet: ask a Platform Admin to check the logs. Personal Teams messages of
+the members are separate and do not depend on the channel of the space.
 See [Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications).
 
 ### Members

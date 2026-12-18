@@ -157,7 +157,13 @@ function TeamsAccount({
         <p className="text-sm text-muted-foreground">
           Sign in with your work Microsoft account to verify it.
         </p>
-      ) : null}
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          Messages arrive in your chat with the bot in Microsoft Teams. If none arrive, ask your
+          Teams administrator to install the Teams app of the bot for you, or add it yourself in
+          Teams.
+        </p>
+      )}
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}

@@ -189,3 +189,95 @@ describe('Bot Framework Connector adapter', () => {
     expect(failure).toMatchObject({ code: 'TEAMS_UNAVAILABLE' });
   });
 });
+
+describe('Bot Framework Connector adapter for a person', () => {
+  const OBJECT = '33333333-3333-4333-8333-333333333333';
+  const CHAT = 'a:1test-chat';
+  const person = { tenantId: TENANT, objectId: OBJECT, activity };
+  const chatReply = (body = { id: CHAT }) => new Response(JSON.stringify(body), { status: 201 });
+  const sendToPersonWith = (...answers) => {
+    const fetchImpl = vi.fn();
+    for (const answer of answers) fetchImpl.mockImplementationOnce(answer);
+    const client = createTeamsClient({ fetchImpl, clock: () => NOW });
+    return {
+      fetchImpl,
+      send: () => client.sendToPerson('test-bot-token', person).catch((error) => error),
+    };
+  };
+
+  it('opens the chat of the bot with the person in their tenant, then posts the message to it', async () => {
+    const { fetchImpl, send } = sendToPersonWith(
+      async () => chatReply(),
+      async () => new Response('{"id":"test-activity"}', { status: 201 }),
+    );
+
+    expect(await send()).toBeUndefined();
+
+    const [[chatUrl, chatRequest], [postUrl, postRequest]] = fetchImpl.mock.calls;
+    expect(chatUrl).toBe('https://smba.trafficmanager.net/teams/v3/conversations');
+    expect(JSON.parse(chatRequest.body)).toEqual({
+      isGroup: false,
+      members: [{ id: OBJECT }],
+      channelData: { tenant: { id: TENANT } },
+    });
+    expect(postUrl).toBe(
+      'https://smba.trafficmanager.net/teams/v3/conversations/a%3A1test-chat/activities',
+    );
+    expect(JSON.parse(postRequest.body)).toEqual(activity);
+    const authorized = {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer test-bot-token' },
+    };
+    expect(chatRequest).toMatchObject(authorized);
+    expect(postRequest).toMatchObject(authorized);
+  });
+
+  it.each([
+    ['no ID', {}],
+    ['an empty ID', { id: '' }],
+    ['an ID that is not text', { id: 42 }],
+  ])('posts nothing when the chat comes back with %s', async (_, body) => {
+    const { fetchImpl, send } = sendToPersonWith(async () => chatReply(body));
+
+    expect(await send()).toMatchObject({ code: 'TEAMS_UNAVAILABLE' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['opening the chat', [async () => reply(403)]],
+    ['the post', [async () => chatReply(), async () => reply(403)]],
+  ])('names a refusal of %s for the person, without blaming the connection', async (_, answers) => {
+    const { send } = sendToPersonWith(...answers);
+
+    const failure = await send();
+
+    expect(failure).toMatchObject({
+      code: 'TEAMS_APP_NOT_INSTALLED_FOR_PERSON',
+      permanent: false,
+      message:
+        'Microsoft Teams refused the message to this person. Check that the Teams app of the bot is installed for them.',
+    });
+    expect(failure.message).not.toContain('test-provider-text');
+  });
+
+  it.each([
+    [401, 'TEAMS_BOT_UNAUTHORIZED', true],
+    [404, 'TEAMS_MESSAGE_REFUSED', false],
+    [500, 'TEAMS_UNAVAILABLE', false],
+  ])('names a %s answer to the chat %s', async (status, code, permanent) => {
+    const { fetchImpl, send } = sendToPersonWith(async () => reply(status));
+
+    expect(await send()).toMatchObject({ code, permanent });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('names a rate limit of the post with its wait', async () => {
+    const { send } = sendToPersonWith(
+      async () => chatReply(),
+      async () => reply(429, { 'retry-after': '1' }),
+    );
+
+    expect(await send()).toMatchObject({ code: 'TEAMS_RATE_LIMITED', retryAfterMs: 1000 });
+  });
+});

@@ -5,9 +5,11 @@ const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), put: vi.fn(), delet
 vi.mock('@/services/api', () => ({ api }));
 import { queryClient } from '@/lib/queryClient';
 import { TeamsAccountCard } from './TeamsAccountCard';
+import { NotificationSettingsCard } from './NotificationSettingsCard';
 import { teamsAccountService, type TeamsAccountSettings } from '@/services/notificationSettings';
 
 const PATH = '/users/me/notification-settings/teams';
+const CHOICES = '/users/me/notification-settings';
 const AUTHORIZE_URL = 'https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize?state=s';
 let stored: TeamsAccountSettings;
 let assign: ReturnType<typeof vi.fn>;
@@ -39,6 +41,52 @@ const linked = () => {
 };
 
 describe('Microsoft Teams account card', () => {
+  it('offers Teams in the notification settings once linked, and no longer once unlinked', async () => {
+    const user = userEvent.setup();
+    // The server offers Teams to a person only with a link to the bot that
+    // is connected now (lambda/shared/notification-settings.js).
+    api.get.mockImplementation(async (path: string) => {
+      if (path === PATH) return structuredClone(stored);
+      if (path === CHOICES)
+        return {
+          channels: [
+            {
+              id: 'teams',
+              label: 'Microsoft Teams',
+              description: 'Microsoft Teams bot used for notifications.',
+              state: stored.connected ? 'configured' : 'not_configured',
+            },
+          ],
+          types: [
+            {
+              id: 'discussion.mention',
+              label: 'Mentions',
+              description: 'Somebody mentions you.',
+              enabled: true,
+              channels: [],
+            },
+          ],
+        };
+      throw new Error(`Unexpected path ${path}`);
+    });
+    const teamsBox = () => screen.queryByRole('checkbox', { name: 'Mentions: Microsoft Teams' });
+    render(
+      <>
+        <NotificationSettingsCard />
+        <TeamsAccountCard />
+      </>,
+    );
+    expect(await screen.findByRole('button', { name: 'Connect Microsoft Teams' })).toBeVisible();
+    expect(teamsBox()).not.toBeInTheDocument();
+
+    await act(() => teamsAccountService.callback('code', 'state'));
+
+    const checkbox = await screen.findByRole('checkbox', { name: 'Mentions: Microsoft Teams' });
+    expect(checkbox).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Unlink' }));
+    await waitFor(() => expect(teamsBox()).not.toBeInTheDocument());
+  });
+
   it('is hidden while no administrator connected Microsoft Teams', async () => {
     stored = { available: false, connected: false, account: null };
 
@@ -79,6 +127,25 @@ describe('Microsoft Teams account card', () => {
     expect(await screen.findByText('Alice Example')).toBeVisible();
     expect(screen.getByText('Linked')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Connect Microsoft Teams' })).toBeNull();
+  });
+
+  it('says where messages arrive once linked, and whom to ask when none do', async () => {
+    linked();
+    render(<TeamsAccountCard />);
+
+    expect(
+      await screen.findByText(
+        'Messages arrive in your chat with the bot in Microsoft Teams. If none arrive, ask your Teams administrator to install the Teams app of the bot for you, or add it yourself in Teams.',
+      ),
+    ).toBeVisible();
+  });
+
+  it('does not say where messages arrive while the account does not count', async () => {
+    stored = { available: true, connected: false, account: { displayName: 'Alice Example' } };
+    render(<TeamsAccountCard />);
+
+    await screen.findByRole('button', { name: 'Connect Microsoft Teams' });
+    expect(screen.queryByText(/Messages arrive in your chat/)).not.toBeInTheDocument();
   });
 
   it('unlinks the account and offers to connect again', async () => {

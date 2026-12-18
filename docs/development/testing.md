@@ -151,9 +151,8 @@ tokens in test reports.
 
 ## Microsoft Teams delivery
 
-Use a test tenant with a single-tenant bot connected as described in
-[Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications),
-and the Teams app of the bot created as described in
+Use the test tenant of the account test, with the Teams app of the bot
+created as described in
 [Set up the Microsoft side](../getting-started/setup.md#set-up-the-microsoft-side).
 To test delivery in the deployed environment:
 
@@ -161,20 +160,28 @@ To test delivery in the deployed environment:
    enable Gates, Questions and New space members for Teams. Run an intent
    until it reaches a gate. Expect one new post in the channel, with an
    **Open in AI-DLC** button that opens the gate.
-2. Save a channel of a team without the app and produce an event. Nothing must
+2. Install the app for a linked member, choose Microsoft Teams for Mentions
+   and mention them in an intent discussion. Expect one message in their chat
+   with the bot. Clearing the Teams checkbox must stop only that channel.
+3. Save a channel of a team without the app and produce an event. Nothing must
    appear, and the delivery logs must show `NotificationTeamsFailed` with the
    code `TEAMS_APP_NOT_IN_TEAM` and `destination: "space"`, with no token,
    channel ID or message content. Other channels must keep working.
-3. Remove the Microsoft Teams channel from the Azure Bot and produce an event.
+4. Mention a linked member for whom the app is not installed. Expect
+   `NotificationTeamsFailed` with `TEAMS_APP_NOT_INSTALLED_FOR_PERSON` and
+   `destination: "person"`, and an in-app notification as usual.
+5. Remove the Microsoft Teams channel from the Azure Bot and produce an event.
    The card in Platform Admin must show **Needs attention**. Add the channel
    again, select **Check connection**, and the next event must be posted.
-4. **Replace credentials** with another app. The space channel must keep
-   getting posts once the Teams app of the new bot is in its team.
+6. **Replace credentials** with another app. Linked members must show **Not
+   linked** and get no personal message until they connect again; the space
+   channel must keep getting posts once the Teams app of the new bot is in
+   its team.
 
 Automated delivery tests use DynamoDB Local for settings, notification records
 and conditional attempt writes, and injected Microsoft HTTP responses. They
-cover replay and concurrent claims, changed destinations, opt-outs, rate
-limits, the spacing of sends to one conversation, refused messages and
+cover replay and concurrent claims, changed destinations, opt-outs, unlinking,
+rate limits, the spacing of sends to one conversation, refused messages and
 refused credentials. They do not prove delivery to a real Teams tenant.
 
 After testing, disconnect the platform and remove the test app from the test
