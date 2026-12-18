@@ -686,7 +686,7 @@ describe('a message for the channels of a space', () => {
 
     const result = await ingest(message);
 
-    expect(result).toEqual({ recipients: 1, written: 1 });
+    expect(result).toEqual({ recipients: 1, written: 1, expired: 0 });
     expect(await spaceRecordOf(store, spaceId, sourceEventId)).toMatchObject({
       eventType: 'gate.pending',
       projectId: spaceId,
@@ -700,7 +700,7 @@ describe('a message for the channels of a space', () => {
 
     const result = await ingest(message);
 
-    expect(result).toEqual({ recipients: 1, written: 0 });
+    expect(result).toEqual({ recipients: 1, written: 0, expired: 0 });
     expect(await spaceRecordOf(store, spaceId, sourceEventId)).toBeNull();
   });
 });
