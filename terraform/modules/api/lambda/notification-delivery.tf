@@ -8,8 +8,8 @@
 # text that was taken out of it is not in what is sent.
 #
 # Four channels are delivered today. Slack posts to verified accounts or
-# configured space channels, and Microsoft Teams to configured space
-# channels. In-app: the notification is sent to the personal channel of the
+# configured space channels, and Microsoft Teams to linked accounts or
+# configured space channels. In-app: the notification is sent to the personal channel of the
 # recipient on the WebSocket API, where the open applications of that person
 # show it. Browser push: the notification is sent
 # as a Web Push message to every device the recipient registered, through the
@@ -116,7 +116,8 @@ resource "aws_iam_role_policy" "notification_delivery" {
         Resource = aws_secretsmanager_secret.teams_app.arn
       },
       {
-        # Recheck access immediately before sending a personal Slack message.
+        # Recheck access immediately before sending a personal Slack or Teams
+        # message.
         Effect    = "Allow"
         Action    = ["dynamodb:GetItem"]
         Resource  = var.access_table_arn
@@ -200,12 +201,16 @@ module "notification_delivery_lambda" {
   runtime       = "nodejs24.x"
   # Ten notifications are delivered concurrently, but Slack posts to the same
   # conversation are serialized. Ten posts with an eight-second request,
-  # one retry and cooldowns can take 190 seconds. Teams posts to the same
-  # channel are serialized the same way, with 0.55 seconds after each: the
-  # token (8 s), then ten posts that each hit a rate limit (8 s), wait (at
-  # most 2 s) and post again (8 s), about 194 seconds. Slack and Teams run
-  # side by side. Leave time for settings reads, token refresh and
-  # publication as well.
+  # one retry and cooldowns can take 190 seconds. Teams sends to the same
+  # destination are serialized the same way, with 0.55 seconds after each,
+  # and each request to Microsoft is bounded at five seconds
+  # (TEAMS_REQUEST_TIMEOUT_MS). A personal Teams message, the longest, opens
+  # the chat (5 s), posts and hits a rate limit (5 s), waits (at most 2 s),
+  # then opens the chat (5 s) and posts (5 s) again: with the token (5 s),
+  # ten of them to one person take about 230 seconds; ten channel posts take
+  # about 130 seconds. Slack and Teams run side by side. A batch must also
+  # end well before a record of the stream is left out (300 seconds, below).
+  # Leave time for settings reads, token refresh and publication as well.
   timeout     = 300
   memory_size = 512
 

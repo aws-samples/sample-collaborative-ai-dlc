@@ -19,6 +19,12 @@ export const TEAMS_RETRY_BUDGET_MS = 2000;
 // The pause after each send to one destination before the next one starts:
 // 30 seconds over 60 sends, plus a margin. See below.
 export const TEAMS_SEND_SPACING_MS = 550;
+// How long delivery waits for one answer of Microsoft. Sends to one person
+// go one at a time, and ten of them, each with a retry, must end well
+// before a record of the stream is left out after 300 seconds
+// (terraform/modules/api/lambda/notification-delivery.tf). An answer that
+// does not come in time is not confirmed, and the message is not sent again.
+export const TEAMS_REQUEST_TIMEOUT_MS = 5000;
 // A token is used until this long before Entra ID says it expires, so that it
 // cannot expire between the check and the post. The check happens before a
 // send waits for its turn, so the margin also covers that wait (at most a

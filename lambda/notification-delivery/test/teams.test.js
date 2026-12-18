@@ -14,7 +14,12 @@ import {
 } from '../../shared/notification-store-record.js';
 import { createTeamsStore } from '../../shared/teams/store.js';
 import { createTeamsClient } from '../../shared/teams/client.js';
-import { createTeamsSender, TEAMS_SEND_SPACING_MS } from '../teams.js';
+import {
+  createTeamsSender,
+  TEAMS_REQUEST_TIMEOUT_MS,
+  TEAMS_RETRY_BUDGET_MS,
+  TEAMS_SEND_SPACING_MS,
+} from '../teams.js';
 import { createNotificationDeliveryHandler } from '../index.js';
 import {
   cleanup,
@@ -833,6 +838,16 @@ describe('Teams delivery to a person', () => {
 
     expect(posts()).toHaveLength(0);
     expect(await deliveryOf(item)).toEqual({});
+  });
+
+  it('ends ten messages to one person, each with a retry, before a record is left out', () => {
+    // A record of the stream is left out after 300 seconds. Each message opens
+    // the chat and posts, is refused, waits and does both again; the token
+    // comes first.
+    const message = 4 * TEAMS_REQUEST_TIMEOUT_MS + TEAMS_RETRY_BUDGET_MS + TEAMS_SEND_SPACING_MS;
+    const tenMessages = TEAMS_REQUEST_TIMEOUT_MS + 10 * message;
+
+    expect(tenMessages).toBeLessThanOrEqual(240_000);
   });
 
   it('sends nothing to a person who unlinks the account while it waits for its turn', async () => {
