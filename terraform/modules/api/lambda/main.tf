@@ -3244,6 +3244,35 @@ resource "aws_cloudwatch_metric_alarm" "discussion_notification_recovery_missed"
   ok_actions          = var.alarm_actions
 }
 
+# A pass that runs out of time leaves the due markers to the next pass. When
+# that goes on, a marker waits much longer than its delay.
+resource "aws_cloudwatch_log_metric_filter" "discussion_notification_recovery_behind" {
+  name           = "DiscussionNotificationRecoveryBehind"
+  log_group_name = module.discussions_lambda.lambda_cloudwatch_log_group_name
+  pattern        = "{ $.event = \"DiscussionNotificationRecoveryCompleted\" && $.behind IS TRUE }"
+  metric_transformation {
+    name      = "Behind"
+    namespace = "${var.project_name}/DiscussionNotificationRecovery/${var.environment}"
+    value     = "1"
+    unit      = "Count"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "discussion_notification_recovery_behind" {
+  alarm_name          = "${var.project_name}-discussion-notifications-behind-${var.environment}"
+  alarm_description   = "The discussion notification recovery pass ran out of time with markers still due in each of the last 3 periods of 5 minutes: it is behind, so the notifications of Quorum answers, and the requests that take the text of a redacted message out of the notification records, are published later than scheduled. A redaction that keeps failing is then tried less often than scheduled. Check the duration of the publishes to the notifications event bus and of the reads of the discussions Lambda: DiscussionNotificationRecoveryCompleted with behind: true and DiscussionNotificationPublishFailed in its logs."
+  namespace           = "${var.project_name}/DiscussionNotificationRecovery/${var.environment}"
+  metric_name         = "Behind"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 3
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = var.alarm_actions
+  ok_actions          = var.alarm_actions
+}
+
 locals {
   cognito_users_environment = {
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"

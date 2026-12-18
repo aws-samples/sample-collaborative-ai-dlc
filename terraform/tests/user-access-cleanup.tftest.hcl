@@ -168,6 +168,7 @@ run "alarms_notify_configured_actions" {
       aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_errors,
       aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed,
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed,
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind,
       aws_cloudwatch_metric_alarm.notification_ingest_dead_letters,
     ]
   }
@@ -179,6 +180,7 @@ run "alarms_notify_configured_actions" {
       aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_errors,
       aws_cloudwatch_metric_alarm.discussion_attachment_cleanup_missed,
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed,
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind,
       aws_cloudwatch_metric_alarm.notification_ingest_dead_letters,
     ] : tolist(alarm.alarm_actions) == var.alarm_actions && tolist(alarm.ok_actions) == var.alarm_actions])
     error_message = "Every platform alarm must notify the configured actions when it fires and when it recovers."
