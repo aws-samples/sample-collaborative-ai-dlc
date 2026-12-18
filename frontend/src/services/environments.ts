@@ -53,6 +53,7 @@ export interface FixedToolEnvironmentRecipe {
   aptPackages: { name: string; version: string }[];
   environmentVariables: Record<string, string>;
   buildCommands: string[];
+  osUpdates?: boolean;
 }
 
 export interface EnvironmentToolSnapshot {
@@ -93,6 +94,7 @@ export interface CatalogEnvironmentRecipe {
   aptPackages: { name: string; version: string }[];
   environmentVariables: Record<string, string>;
   buildCommands: string[];
+  osUpdates?: boolean;
 }
 
 export type EnvironmentRecipe = FixedToolEnvironmentRecipe | CatalogEnvironmentRecipe;
@@ -103,6 +105,8 @@ export interface EnvironmentRecipeInput {
   aptPackages: { name: string; version: string }[];
   environmentVariables: Record<string, string>;
   buildCommands: string[];
+  // Apply the OS updates published since the base image was built.
+  osUpdates?: boolean;
 }
 
 export interface EnvironmentScanFinding {
@@ -331,6 +335,51 @@ export interface EnvironmentCapabilities {
   combinations: ComputeCapability[];
 }
 
+export type RefreshFrequency = 'daily' | 'weekly';
+
+export interface RefreshSettingsInput {
+  enabled: boolean;
+  frequency: RefreshFrequency;
+  // 0 (Sunday) to 6 (Saturday); used by weekly schedules.
+  day: number;
+  // HH:MM, 24-hour, in timeZone.
+  time: string;
+  // IANA name; EventBridge Scheduler applies daylight saving.
+  timeZone: string;
+  // Also prepare a Standard revision with OS updates on the deployed core.
+  patchStandard: boolean;
+}
+
+// What one rebuild request of a run did. started: a build was submitted (or
+// carried on after an interrupted attempt); resumed: an earlier request's
+// interrupted submission was carried on instead; reused: the request's
+// revision already existed; busy: the environment's current work was kept.
+export interface RefreshTarget {
+  environmentId: string;
+  outcome: 'started' | 'resumed' | 'reused' | 'busy' | 'failed';
+  revisionId?: string | null;
+  status?: EnvironmentRevisionStatus | null;
+  buildId?: string | null;
+  buildLogUrl?: string | null;
+  code?: string | null;
+  error?: string;
+}
+
+export interface RefreshRun {
+  runId: string;
+  trigger: 'schedule' | 'manual';
+  requestedBy: string;
+  startedAt: string;
+  completedAt: string;
+  targets: RefreshTarget[];
+}
+
+export interface RefreshSettings extends RefreshSettingsInput {
+  lastRun: RefreshRun | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
 const environmentPath = (environmentId: string) =>
   `/environments/${encodeURIComponent(environmentId)}`;
 const revisionPath = (environmentId: string, revisionId: string) =>
@@ -348,6 +397,10 @@ export const environmentsService = {
     api
       .put<DefaultEnvironment>('/environments/settings/default', { environmentId })
       .finally(dropAllCapabilities),
+  getRefresh: () => api.get<RefreshSettings>('/environments/settings/refresh'),
+  saveRefresh: (settings: RefreshSettingsInput) =>
+    api.put<RefreshSettings>('/environments/settings/refresh', settings),
+  runRefresh: () => api.post<RefreshRun>('/environments/settings/refresh/run', {}),
   get: (environmentId: string) => api.get<EnvironmentDetail>(environmentPath(environmentId)),
   create: (input: {
     environmentId?: string;

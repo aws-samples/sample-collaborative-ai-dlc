@@ -987,6 +987,73 @@ Latest Base** instead.
 A failed attempt never replaces the currently published revision and never
 changes space assignments.
 
+### Scheduled refresh
+
+Environment images only change when they are rebuilt, so the Debian packages
+in them age between deployments. A scheduled refresh prepares rebuilds with
+the OS updates applied, on a schedule set in **Admin -> Environments ->
+Scheduled Refresh**, without a deployment or a new core image. Every build goes
+through the normal build, scan, security review and runtime validation, and
+waits for an administrator to publish it. The published revision keeps serving
+until then.
+
+| Setting                   | Effect                                                                                                                                                                              |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Refresh on a schedule** | Off by default. Off keeps the schedule but runs nothing.                                                                                                                            |
+| **Repeat**, **Day**       | Daily, or weekly on a chosen day.                                                                                                                                                   |
+| **Time**, **Time zone**   | A time in an IANA time zone such as `Europe/London` (or `UTC`; abbreviations such as `BST` are refused). EventBridge Scheduler runs it at that local time, through daylight saving. |
+| **Patch Standard**        | Each run also builds a Standard revision that applies the OS updates to the deployed core image.                                                                                    |
+
+Saving the card creates or updates the deployment's EventBridge Scheduler
+schedule straight away. **Run now** submits the same builds at once and shows
+what it did for each environment, with a link to the build log.
+
+A run rebuilds Standard (with **Patch Standard** on) and every environment
+whose published recipe has **Apply OS updates** on. Turn that on in the
+environment's **Definition**: its builds then install the Debian updates
+released since its base image, before its own packages. New environments have
+it off.
+
+- Each environment is built on its base's published revision as the run found
+  it. A child does not wait for a parent revision from the same run: after you
+  publish a refreshed parent, the next run, or **Rebuild on Latest Base**,
+  picks it up.
+- A run never replaces an administrator's work in progress. It rebuilds an
+  environment only when its current revision is the published one or a failed
+  rebuild; otherwise the card shows that the environment kept its
+  current work. A draft saved while the run is writing stays current.
+- Each run's requests have a stable identity per environment, so a retried or
+  repeated delivery of the same scheduled time reuses the revision it created
+  rather than building again. A run interrupted after creating or queuing a
+  revision carries on with that revision the next time. Manual rebuilds use
+  the same path.
+- Nothing is accepted, published or rebuilt downstream automatically, and a
+  core update a deployment stages for Standard is published by an
+  administrator as before.
+- Existing intents stay on the environment revision they started with.
+
+When a prepared revision fixes Critical or High findings that the published
+revision still has, its **Revisions** view says how many, so a patched image
+does not wait unnoticed.
+
+A patched Standard revision is built, scanned and verified like any other
+environment revision, with its own runtime. Node.js comes from the base image
+rather than Debian, so Node.js updates still arrive with a new core image.
+x86_64 environments based on Standard build from the core's x86_64 image; turn
+on **Apply OS updates** for them to patch it.
+
+Each refresh revision creates its own AgentCore runtime and ECR image, and
+nothing removes them yet (cleanup is tracked in
+[#427](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/427)).
+A daily schedule adds up to one runtime per opted-in environment per day, so
+keep the account's AgentCore runtime quota in mind.
+
+The schedule is created by the admin API, not by Terraform, which only
+provides its name and the role Scheduler invokes the control Lambda with.
+Destroying the stack leaves it behind: delete the
+`<project>-environment-refresh-<environment>` schedule in the `default`
+Scheduler group if you remove a deployment.
+
 ### Select an environment for a space
 
 1. Open the space.

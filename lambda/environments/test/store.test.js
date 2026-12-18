@@ -149,6 +149,56 @@ describe('environment registry store', () => {
     });
   });
 
+  it('leaves a patched Standard revision of the deployed core alone', async () => {
+    const coreDigest = `sha256:${'a'.repeat(64)}`;
+    const items = new Map([
+      [
+        'ENV#standard|META',
+        {
+          pk: 'ENV#standard',
+          sk: 'META',
+          environmentId: 'standard',
+          currentRevisionId: 'r-patch',
+          publishedRevisionId: 'r-patch',
+          status: 'PUBLISHED',
+        },
+      ],
+      [
+        'ENV#standard|REV#r-patch',
+        {
+          pk: 'ENV#standard',
+          sk: 'REV#r-patch',
+          environmentId: 'standard',
+          revisionId: 'r-patch',
+          status: 'PUBLISHED',
+          reason: 'os-patch',
+          recipe: { schemaVersion: 1, osUpdates: true },
+          imageDigest: `sha256:${'e'.repeat(64)}`,
+          coreImageDigest: coreDigest,
+          scanFindings: { status: 'COMPLETE', severityCounts: {} },
+        },
+      ],
+    ]);
+    const store = createEnvironmentStore({ ddb: createDdb(items), tableName: 'registry' });
+    const core = {
+      coreImageUri: 'core-repository',
+      coreRuntimeArn: 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/core',
+      coreScanFindings: { status: 'ACTIVE', severityCounts: { HIGH: 3 } },
+    };
+
+    expect(await store.stageCoreRevision({ ...core, coreImageDigest: coreDigest })).toBeNull();
+    // Its own scan is not replaced by the core image's.
+    expect(items.get('ENV#standard|REV#r-patch').scanFindings.severityCounts).toEqual({});
+
+    // A deployment with a new core stages it, as the core image built.
+    const staged = await store.stageCoreRevision({
+      ...core,
+      coreImageDigest: `sha256:${'b'.repeat(64)}`,
+    });
+    expect(staged.reason).toBe('core-update');
+    expect(staged.recipe).not.toHaveProperty('osUpdates');
+  });
+
   it('records the core image scan on Standard revisions and follows rescans', async () => {
     const digest = `sha256:${'a'.repeat(64)}`;
     const newDigest = `sha256:${'b'.repeat(64)}`;
