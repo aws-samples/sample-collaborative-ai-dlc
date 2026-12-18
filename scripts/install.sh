@@ -17,6 +17,9 @@ CHECKOUTS_DIR="$DATA_ROOT/checkouts"
 CURRENT_LINK="$DATA_ROOT/current"
 CONFIG_FILE="$CONFIG_ROOT/install.conf"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The installer is often run as a downloaded copy (/tmp/aidlc-install.sh),
+# so the commands it prints name this file, not scripts/install.sh.
+INSTALLER_PATH="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
 
 COMMAND="${1:-}"
 [[ -n "$COMMAND" ]] && shift || true
@@ -945,17 +948,26 @@ configured_os_packages_epoch() {
     printf '%s' "${TF_VAR_os_packages_epoch:-}"
 }
 
-# The update that refreshes this installation's OS packages: the release being
-# deployed, with the configuration folders and AWS profile of this run.
-os_packages_refresh_command() {
-    local -a command=(bash "$SCRIPT_DIR/install.sh" update --refresh-os-packages)
+# A command that runs this installer again with the configuration folders and
+# AWS profile of this run, quoted for a shell.
+installer_command() {
+    local -a command=(bash "$INSTALLER_PATH" "$@")
     local prefix="" line
-    if [[ -n "$REF" ]]; then command+=(--ref "$REF"); else command+=(--version "$VERSION"); fi
     [[ -n "$PROFILE" ]] && command+=(--profile "$PROFILE")
     [[ -n "${XDG_CONFIG_HOME:-}" ]] && prefix+="XDG_CONFIG_HOME=$(printf '%q' "$XDG_CONFIG_HOME") "
     [[ -n "${XDG_DATA_HOME:-}" ]] && prefix+="XDG_DATA_HOME=$(printf '%q' "$XDG_DATA_HOME") "
     printf -v line '%q ' "${command[@]}"
     printf '%s%s' "$prefix" "${line% }"
+}
+
+# The update that refreshes this installation's OS packages, for the release
+# being deployed.
+os_packages_refresh_command() {
+    if [[ -n "$REF" ]]; then
+        installer_command update --refresh-os-packages --ref "$REF"
+    else
+        installer_command update --refresh-os-packages --version "$VERSION"
+    fi
 }
 
 # Asks an operator at a terminal whether to refresh an old epoch now: the note
@@ -1629,7 +1641,7 @@ print_managed_summary() {
             $((PHASE_SECONDS / 60)) $((PHASE_SECONDS % 60))
         printf '  Phase times:     %s\n' "$(ui_style 2 "$(phase_times)")"
     fi
-    printf '  Status:          bash %q status\n' "$SCRIPT_DIR/install.sh"
+    printf '  Status:          %s\n' "$(installer_command status)"
 }
 
 # With an external DNS provider nothing points at the distribution until the

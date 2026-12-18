@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   appendFileSync,
   cpSync,
   existsSync,
@@ -4545,6 +4546,24 @@ test('an update with a custom OS package epoch does not offer the refresh', () =
   const result = installerOnTerminal(['update'], env);
   assert.equal(result.status, 0, result.stdout);
   assert.doesNotMatch(result.stdout, /Refresh them now\?/);
+});
+
+test('a downloaded copy of the installer names its own file in the refresh command', () => {
+  const { env } = osRefreshFixture();
+  const copy = join(mkdtempSync(join(tmpdir(), 'aidlc-download-')), 'aidlc-install.sh');
+  copyFileSync(join(root, installer), copy);
+  const installed = run('bash', [copy, 'install', '--profile', 'aidlc-test'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+
+  const reapplied = run('bash', [copy, 'update', '--reapply'], { env });
+
+  assert.equal(reapplied.status, 0, reapplied.stderr);
+  const command = readFileSync(`${env.AIDLC_DEPLOY_LOG}.command`, 'utf8').trim();
+  assert.ok(command.includes(` bash ${copy} update --refresh-os-packages `), command);
+  assert.match(
+    reapplied.stdout,
+    /^  Status: +XDG_CONFIG_HOME=\S+ XDG_DATA_HOME=\S+ bash \S+\/aidlc-install\.sh status --profile aidlc-test$/m,
+  );
 });
 
 test('the installer hands deploy-terraform.sh the command that refreshes this installation', () => {
