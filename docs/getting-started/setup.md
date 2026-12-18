@@ -770,7 +770,10 @@ a member of the space, chose Microsoft Teams for that kind of notification,
 and linked their account through the bot that is connected now.
 
 Delivery is best effort, as for Slack: an answer that does not confirm the
-message is not retried, because the message may already be in Teams. Messages
+message is not retried, because the message may already be in Teams. Delivery
+waits at most 5 seconds for each answer of Microsoft; a later answer counts as
+not confirmed, so the log may say a message was not sent while it is in Teams.
+Messages
 to the same channel or person go one at a time, 0.55 seconds apart, within the
 per-second
 [rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)
