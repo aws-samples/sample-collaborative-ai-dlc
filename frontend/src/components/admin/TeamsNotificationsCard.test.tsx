@@ -243,6 +243,25 @@ describe('Microsoft Teams admin card', () => {
     expect(screen.queryByText(/add the redirect URI below/)).not.toBeInTheDocument();
   });
 
+  it('links the steps for the Teams app of the bot, after the app registration and the Azure Bot', async () => {
+    connected();
+    const user = userEvent.setup();
+    render(<TeamsNotificationsCard />);
+
+    await user.click(await screen.findByRole('button', { name: 'Setup guide' }));
+
+    const steps = screen.getAllByRole('listitem').map(({ textContent }) => textContent);
+    expect(steps[0]).toMatch(/^In Microsoft Entra ID, register an app/);
+    expect(steps[1]).toMatch(/^Create an Azure Bot resource .* uses this app registration/);
+    expect(steps[2]).toMatch(/^Create and install the Teams app of the bot/);
+    expect(
+      screen.getByRole('link', { name: 'Create and install the Teams app of the bot' }),
+    ).toHaveAttribute(
+      'href',
+      'https://github.com/aws-samples/sample-collaborative-ai-dlc/blob/main/docs/getting-started/setup.md#set-up-the-microsoft-side',
+    );
+  });
+
   it('blocks changes while a refresh failed and offers to try again', async () => {
     connected();
     render(<TeamsNotificationsCard />);

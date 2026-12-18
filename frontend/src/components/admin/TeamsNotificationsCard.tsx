@@ -361,6 +361,10 @@ function ConnectionActions({
   );
 }
 
+// The steps on the Microsoft side that the platform cannot show here.
+const TEAMS_APP_GUIDE =
+  'https://github.com/aws-samples/sample-collaborative-ai-dlc/blob/main/docs/getting-started/setup.md#set-up-the-microsoft-side';
+
 function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null }) {
   return (
     <>
@@ -374,17 +378,29 @@ function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null 
       </a>
       <ol className="list-decimal list-inside space-y-1 leading-relaxed">
         <li>
-          Create an Azure Bot resource with the app type <strong>Single Tenant</strong> in the
-          Microsoft Entra tenant of your organization.
-        </li>
-        <li>Under Channels, add Microsoft Teams.</li>
-        <li>
-          In the app registration of the bot, create a client secret under Certificates &amp;
+          In Microsoft Entra ID, register an app for the bot alone with{' '}
+          <strong>Single tenant only</strong>, and create a client secret under Certificates &amp;
           secrets.
         </li>
         <li>
-          Copy the directory (tenant) ID, the app (client) ID and the secret value, then save them
-          above.
+          Create an Azure Bot resource with the type <strong>Single Tenant</strong> that uses this
+          app registration. Under Channels, add Microsoft Teams.
+        </li>
+        <li>
+          <a
+            href={TEAMS_APP_GUIDE}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
+          >
+            Create and install the Teams app of the bot <ExternalLink className="h-3 w-3" />
+          </a>
+          : Teams accepts the bot&apos;s messages only where this app is installed.
+        </li>
+        <li>
+          Copy the Directory (tenant) ID and the Application (client) ID from the Overview of the
+          app registration, and the <strong>Value</strong> of the secret (not its Secret ID), then
+          save them above.
         </li>
         {accountRedirectUri && (
           <li>
