@@ -1850,8 +1850,9 @@ and the tenant in `channelData`). A personal record is never sent to Teams.
 
 Right before the claim, after rereading the connection, delivery computes
 the destination again and stops when it changed: another channel or none for
-the space. Posts to the same channel from one function instance start at least
-300 ms apart, without waiting for each other
+the space. As for Slack, posts to the same channel from one function instance
+go one at a time, in order, with `TEAMS_SEND_SPACING_MS` (550 ms) after each
+attempt
 ([rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)).
 
 `delivery.teams` is claimed and recorded like `delivery.slack`. Only an

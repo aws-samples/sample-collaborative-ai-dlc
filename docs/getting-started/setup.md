@@ -753,7 +753,7 @@ to the same channel.
 
 Delivery is best effort, as for Slack: an answer that does not confirm the
 message is not retried, because the message may already be in Teams. Posts
-to the same channel take their turn at least 0.55 seconds apart, within the per-second
+to the same channel go one at a time, 0.55 seconds apart, within the per-second
 [rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)
 of Teams for one conversation and within 60 in 30 seconds for one container
 of the delivery function. A refusal for a rate limit is waited for once when

@@ -404,8 +404,8 @@ export const notificationChannels = createNotificationChannelRegistry([
     },
   },
   // A Space Owner can choose a channel once a platform administrator set the
-  // bot up. A person cannot link an account yet, so the channel is not
-  // offered for personal notifications.
+  // bot up. A person can link an account but is not offered the channel for
+  // personal notifications yet.
   {
     id: TEAMS_CHANNEL,
     label: 'Microsoft Teams',

@@ -558,7 +558,7 @@ describe('notification settings: a channel that needs no set-up', () => {
 });
 
 describe('notification settings: Microsoft Teams before account linking', () => {
-  // A person cannot link a Teams account yet: a configured bot is offered to
+  // A person cannot choose Teams yet: a configured bot is offered to
   // the channels of a space only (lambda/notification-settings/test/space-settings.test.js).
   const withTeamsConfigured = async () => {
     await setChannelStates({ teams: 'configured' });

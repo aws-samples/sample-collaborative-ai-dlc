@@ -35,8 +35,8 @@
 //             configured Slack channel (slack.js). Space records use only
 //             their space settings, independently of personal recipients.
 //   teams     a summary and link to the space's configured Microsoft Teams
-//             channel (teams.js). A person cannot link a Teams account yet,
-//             so personal records are not sent on it.
+//             channel (teams.js). A person can link a Teams account but not
+//             choose Teams yet, so personal records are not sent on it.
 //
 // A batch of the stream is answered record by record: a record that failed is
 // handled again, a limited number of times, and so are the records after it in
