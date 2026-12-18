@@ -655,8 +655,9 @@ pages they link to.
    _When it is missing:_ the app cannot be added in Teams, so step 5 cannot be
    done. When the policies of the tenant block it, adding the app to a team
    fails with "Permissions needed. Ask your IT admin to add … to this
-   team/chat/meeting." Any of these settings in the Teams admin center can be
-   the cause (labels as the admin center showed them in December 2026):
+   team/chat/meeting." (as Teams showed it in December 2026). Any of these
+   settings in the Teams admin center can be the cause (labels as the admin
+   center showed them in December 2026):
    - In **Teams apps → Manage apps**, open the app. Its app status must be
      **Unblocked**, and under **Manage access**, **Available to** must
      include the people who add it, for example **Everyone (org-wide
@@ -702,14 +703,22 @@ pages they link to.
      ([status codes](https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#status-codes-from-agent-conversational-apis)).
      A tenant in a government cloud shows on the card as **Needs attention**.
    - **A Teams app with another bot ID:** Teams cannot add the app to a team
-     ("We can't add … to the … team"). Check that the `botId` of the app is
-     the app (client) ID saved in Platform Admin.
+     ("We can't add … to the … team", as Teams showed it in December 2026).
+     Check that the `botId` of the app is the app (client) ID saved in
+     Platform Admin.
    - **The bot refused by Teams** (for example, the Azure Bot was deleted or
      has no Microsoft Teams channel): the card in Platform Admin shows **Needs
      attention** and messages stop. The same happens when the stored client
      secret is gone; save the credentials again.
+   - **"Microsoft Entra ID refused the token request"** on the card, or
+     `TEAMS_TOKEN_REFUSED` in `NotificationTeamsConnectionFailed`: Entra ID
+     refused to issue a token for a reason other than the credentials, for
+     example a Conditional Access policy of the tenant, or a request the
+     platform should not send. The message and the `providerCode` of the log
+     line name the OAuth error, such as `access_denied` or `invalid_scope`;
+     report it. The connection stays as it is.
 
-   The platform does not show the first two on screen yet.
+   The platform shows a Teams app missing from a team only in the logs.
 
 ### Connect the bot to the platform
 
@@ -739,11 +748,12 @@ platform checks again that the space still sends that kind of notification
 to the same channel.
 
 Delivery is best effort, as for Slack: an answer that does not confirm the
-message is not retried, because the message may already be in Teams, and only
-a short rate limit of Teams is waited for once. Posts to the same channel
-start at least 0.3 seconds apart, to stay within the
+message is not retried, because the message may already be in Teams. Posts
+to the same channel start at least 0.55 seconds apart, within the per-second
 [rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)
-of Teams for one conversation. If Teams refuses the bot
+of Teams for one conversation and within 60 in 30 seconds for one container
+of the delivery function. A refusal for a rate limit is waited for once when
+Teams asks for 2 seconds or less, and is otherwise logged. If Teams refuses the bot
 itself, the card in Platform Admin shows **Needs attention** and messages
 stop. Fix the Azure Bot, then select **Check connection**: the check asks
 Entra ID only, so the next message shows whether Teams accepts the bot again.

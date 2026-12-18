@@ -154,7 +154,8 @@ delivery choice for each kind. To find the channel ID:
 2. In the link, find the part after `/channel/`: it begins with `19:` and ends
    with `@thread.tacv2`; channels of older teams end with `@thread.skype`
    instead. The address of the link depends on your Teams, for example
-   `https://teams.cloud.microsoft/...` or `https://teams.microsoft.com/...`;
+   `https://teams.cloud.microsoft/...` (as Teams showed it in December 2026)
+   or `https://teams.microsoft.com/...`;
    only the part after `/channel/` matters. In the link, `:` is written `%3A`
    and `@` is written `%40`: replace them. For example, a link like
    `https://teams.cloud.microsoft/l/channel/19%3Aabc123%40thread.tacv2/General?groupId=…`
