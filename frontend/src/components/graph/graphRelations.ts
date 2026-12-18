@@ -52,6 +52,23 @@ const POINTS_AT_ORIGIN = new Set([
   'DISCUSSES',
 ]);
 
+// One relation has two readings. A story-map entry is the source of both of
+// its relations (lambda/shared/mcp/graph-writer.js): it implements the stories
+// it was written for and the unit it assigns them to. The stories came before
+// the entry; the unit follows from it.
+const UNIT_OF_WORK = 'UnitOfWork';
+
+/** Looks up the type of a record by its id. */
+type TypeOf = (id: string) => string | undefined;
+
+/** The two records of a relation, the one that came first in front. */
+function originAndResult(edge: GraphEdge, typeOf: TypeOf): [origin: string, result: string] {
+  const pointsAtOrigin =
+    POINTS_AT_ORIGIN.has(edge.label) &&
+    !(edge.label === 'IMPLEMENTS' && typeOf(edge.target) === UNIT_OF_WORK);
+  return pointsAtOrigin ? [edge.target, edge.source] : [edge.source, edge.target];
+}
+
 // Not followed when tracing: the intent's membership links would make every
 // record the origin of every other, and "relates to" has no direction.
 const NOT_LINEAGE = new Set(['CONTAINS', 'HAS_PR', 'HAS_UNIT_PR', 'RELATES_TO']);
@@ -65,16 +82,18 @@ export interface Lineage {
   edgeIndexes: Set<number>;
 }
 
-/** Everything `nodeId` comes from and everything it led to, across `edges`. */
-export function lineageOf(nodeId: string, edges: readonly GraphEdge[]): Lineage {
+/**
+ * Everything `nodeId` comes from and everything it led to, across `edges`.
+ * `typeOf` is needed because which record of a relation came first can depend
+ * on what the relation ends on.
+ */
+export function lineageOf(nodeId: string, edges: readonly GraphEdge[], typeOf: TypeOf): Lineage {
   // origin → results and result → origins, each with the edge that says so.
   const results = new Map<string, Array<{ id: string; index: number }>>();
   const origins = new Map<string, Array<{ id: string; index: number }>>();
   edges.forEach((edge, index) => {
     if (NOT_LINEAGE.has(edge.label) || edge.source === edge.target) return;
-    const [origin, result] = POINTS_AT_ORIGIN.has(edge.label)
-      ? [edge.target, edge.source]
-      : [edge.source, edge.target];
+    const [origin, result] = originAndResult(edge, typeOf);
     results.set(origin, [...(results.get(origin) ?? []), { id: result, index }]);
     origins.set(result, [...(origins.get(result) ?? []), { id: origin, index }]);
   });

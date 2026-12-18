@@ -2,10 +2,12 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Keyboard, X } from 'lucide-react';
 
 export interface GraphKeyboardHelpProps {
+  /** Whether the canvas has a minimap to switch on. */
+  minimap: boolean;
   onClose: () => void;
 }
 
-export function GraphKeyboardHelp({ onClose }: GraphKeyboardHelpProps) {
+export function GraphKeyboardHelp({ minimap, onClose }: GraphKeyboardHelpProps) {
   return (
     <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20">
       <Card className="bg-background/95 backdrop-blur-sm shadow-xl">
@@ -32,7 +34,7 @@ export function GraphKeyboardHelp({ onClose }: GraphKeyboardHelpProps) {
               ['1', 'Automatic layout'],
               ['2', 'Hierarchy layout'],
               ['c', 'Group by type'],
-              ['m', 'Toggle minimap'],
+              ...(minimap ? [['m', 'Toggle minimap']] : []),
               ['s', 'Toggle statistics'],
               ['r', 'Replay how the graph was built'],
               ['t', 'Trace lineage of the open node'],

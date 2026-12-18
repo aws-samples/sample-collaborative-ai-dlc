@@ -143,7 +143,7 @@ The intent sits in the middle of the canvas and the records it contains arrange 
 
 - **Trace lineage** appears while a record is open (or press `T`). It highlights everything the record was made from and everything that was made from it, across any number of steps, and moves the view to show that chain. Membership of the intent is not followed, because it would connect every record to every other.
 - **Replay** at the bottom of the canvas (or press `R`) rebuilds the graph in the order its records were created. Play, pause, or drag the slider to a moment. Records without a creation time are on the map from the start. The button is absent when the records carry no history to replay.
-- **Moving around.** Drag to pan (the map glides on when released), scroll or pinch to zoom, and double-click a record to bring it to the middle at full size. Press `0` to see the whole map; zoomed far out, cards become tiles in the colour of their type. The minimap (**View** menu, or `M`) can be pressed or dragged to move the view.
+- **Moving around.** Drag to pan (the map glides on when released), scroll or pinch to zoom, and double-click a record to bring it to the middle at full size. Press `0` to see the whole map; zoomed far out, cards become tiles in the colour of their type. The minimap (**View** menu, or `M`) can be pressed or dragged to move the view; it needs a window at least 768 px wide, so a phone has none.
 - Press `?` on the canvas for all keyboard shortcuts. When the operating system is set to reduce motion, the view and the cards change place without animation.
 
 ## The audit page

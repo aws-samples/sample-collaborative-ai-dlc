@@ -1,5 +1,6 @@
-import { useRef, type PointerEvent } from 'react';
+import { useCallback, useRef, useState, type PointerEvent } from 'react';
 import { type GraphEdge } from '@/services/sprintGraph';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { Card, CardContent } from '@/components/ui/card';
 import { Map as MapIcon } from 'lucide-react';
 import { type LayoutNode, type ViewBox, getNodeCfg } from './graphTypes';
@@ -20,6 +21,21 @@ const MAP_W = 160;
 const MAP_H = 100;
 /** Width of the minimap card on the canvas: the map, its padding and border. */
 export const MINIMAP_WIDTH = MAP_W + 14;
+// The windows with room for the minimap: from Tailwind's `md` the zoom bar
+// stands upright in the corner and the minimap beside it.
+const MINIMAP_QUERY = '(min-width: 768px)';
+
+/**
+ * The reader's minimap switch. On a narrower window the zoom bar lies along
+ * the bottom edge and fills the minimap's corner: the minimap is neither shown
+ * nor offered there (no `toggle`), and comes back when the window widens.
+ */
+export function useMinimapSwitch(): { shown: boolean; toggle: (() => void) | undefined } {
+  const fits = useMediaQuery(MINIMAP_QUERY);
+  const [on, setOn] = useState(false);
+  const toggle = useCallback(() => setOn((value) => !value), []);
+  return { shown: on && fits, toggle: fits ? toggle : undefined };
+}
 
 export function GraphMinimap({
   nodes,
@@ -48,8 +64,9 @@ export function GraphMinimap({
   };
 
   return (
-    // Beside the zoom bar, which stands in the corner.
-    <div className="absolute bottom-3 right-3 z-10 md:right-16">
+    // Beside the zoom bar, which stands upright in the corner on every window
+    // that shows the minimap (useMinimapSwitch).
+    <div className="absolute bottom-3 right-16 z-10">
       <Card className="bg-background/90 backdrop-blur-sm shadow-lg overflow-hidden">
         <div className="px-2 py-1 border-b flex items-center gap-1.5">
           <MapIcon className="h-2.5 w-2.5 text-muted-foreground" />

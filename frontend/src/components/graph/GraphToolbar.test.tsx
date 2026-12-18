@@ -90,4 +90,36 @@ describe('GraphToolbar', () => {
     await user.click(within(sheet).getByRole('switch', { name: 'Minimap' }));
     expect(onToggleMinimap).toHaveBeenCalledOnce();
   });
+
+  it('wraps instead of running out of a narrow canvas, with the search field on a second row', () => {
+    renderToolbar({ headerLeading: <div role="group" aria-label="Graph layer" /> });
+    const search = screen.getByRole('textbox', { name: 'Search nodes' }).parentElement!;
+    const row = search.parentElement!;
+    // jsdom lays nothing out: the classes are what keeps every control on screen.
+    expect(row).toHaveClass('flex-wrap');
+    expect(search).toHaveClass('max-sm:order-last', 'max-sm:basis-full');
+    // The title gives way to the layer switch and the buttons beside it.
+    const title = screen.getByRole('heading', { name: 'Knowledge graph' });
+    expect(title).toHaveClass('truncate');
+    expect(title.parentElement).toHaveClass('min-w-0', 'max-sm:flex-1');
+    // Title, layer switch and buttons share the first row; the search follows them.
+    expect([...row.children].map((child) => child.className.includes('max-sm:order-last'))).toEqual(
+      [false, true, false, false],
+    );
+  });
+
+  it.each([
+    ['menu', true],
+    ['sheet', false],
+  ])('offers no minimap in the View %s of a canvas without one', async (_name, desktop) => {
+    mediaMock.mockReturnValue(desktop);
+    const user = userEvent.setup();
+    renderToolbar({ onToggleMinimap: undefined });
+
+    await user.click(screen.getByRole('button', { name: 'View' }));
+    const view = screen.getByRole(desktop ? 'menu' : 'dialog', { name: 'View' });
+    const toggle = desktop ? 'menuitemcheckbox' : 'switch';
+    expect(within(view).queryByRole(toggle, { name: /Minimap/ })).not.toBeInTheDocument();
+    expect(within(view).getByRole(toggle, { name: /Statistics/ })).toBeInTheDocument();
+  });
 });

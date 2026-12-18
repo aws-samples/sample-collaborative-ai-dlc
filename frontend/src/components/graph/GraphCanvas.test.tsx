@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act, fireEvent } from '@/test/query';
+import { render, screen, act, fireEvent, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { GraphCanvas } from './GraphCanvas';
@@ -1020,7 +1020,7 @@ describe('GraphCanvas relations, lineage and replay', () => {
   const WIDTH = 1180;
   const HEIGHT = 780;
 
-  async function renderStory() {
+  async function renderStory(nodes = story, edges = storyEdges) {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
@@ -1044,7 +1044,7 @@ describe('GraphCanvas relations, lineage and replay', () => {
     await act(async () => {
       result = render(
         <TooltipProvider>
-          <GraphCanvas nodes={story} edges={storyEdges} />
+          <GraphCanvas nodes={nodes} edges={edges} />
         </TooltipProvider>,
       );
     });
@@ -1162,6 +1162,48 @@ describe('GraphCanvas relations, lineage and replay', () => {
     });
     expect(toggle).toHaveAttribute('aria-pressed', 'false');
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('traces a story through its story-map entry to the unit and its code', async () => {
+    // Items, units and code as the graph API returns them: the story-map entry
+    // is the source of both of its relations, to the story and to the unit.
+    const nodes: GraphNode[] = [
+      { id: 'intent', type: 'Intent', label: 'Saved payment methods' },
+      { id: 'fr-1', type: 'Requirement', label: 'FR-1 Save a card' },
+      { id: 'story-1', type: 'Story', label: 'Save a card at checkout' },
+      { id: 'map-1', type: 'StoryMapEntry', label: 'Vault stories' },
+      { id: 'unit', type: 'UnitOfWork', label: 'payment-vault' },
+      { id: 'code', type: 'CodeFile', label: 'src/vault/save-card.ts' },
+    ];
+    const edges: GraphEdge[] = [
+      { source: 'intent', target: 'unit', label: 'CONTAINS' },
+      { source: 'intent', target: 'code', label: 'CONTAINS' },
+      { source: 'story-1', target: 'fr-1', label: 'COVERS' },
+      { source: 'map-1', target: 'story-1', label: 'IMPLEMENTS' },
+      { source: 'map-1', target: 'unit', label: 'IMPLEMENTS' },
+      { source: 'unit', target: 'code', label: 'IMPLEMENTED_BY' },
+    ];
+    const { svg } = await renderStory(nodes, edges);
+
+    await act(async () => {
+      fireEvent.click(card('Story: Save a card at checkout'));
+    });
+    await key('t');
+    expect(screen.getByRole('status')).toHaveTextContent('Comes from 1 · leads to 3');
+    expect(litCards(svg)).toEqual([
+      'FR-1 Save a card',
+      'Save a card at checkout',
+      'Vault stories',
+      'payment-vault',
+      'src/vault/save-card.ts',
+    ]);
+
+    // And back from the code to the requirement.
+    await act(async () => {
+      fireEvent.click(card('Code File: src/vault/save-card.ts'));
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('Comes from 4 · leads to 0');
+    expect(litCards(svg)).toHaveLength(5);
   });
 
   it('frames the traced lineage and keeps the neighbors of a record without one', async () => {
@@ -1290,6 +1332,35 @@ describe('GraphCanvas relations, lineage and replay', () => {
     expect(screen.getByText('Minimap')).toBeInTheDocument();
     // The bar centers in what the minimap leaves free, not under it.
     expect(parseFloat(inset())).toBeGreaterThan(MINIMAP_WIDTH);
+  });
+
+  it('has no minimap on a window where the zoom bar lies in its corner', async () => {
+    // Narrower than the minimap's breakpoint: no min-width query matches.
+    vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query.includes('prefers-reduced-motion'),
+          media: query,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await renderStory();
+
+    await key('m');
+    expect(screen.queryByText('Minimap')).not.toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Graph zoom controls' })).toBeInTheDocument();
+
+    // Not offered either: not in the keyboard help, not in the View sheet.
+    await key('?');
+    expect(screen.getByText('Toggle statistics')).toBeInTheDocument();
+    expect(screen.queryByText('Toggle minimap')).not.toBeInTheDocument();
+    await key('Escape');
+    await user.click(screen.getByRole('button', { name: 'View' }));
+    const sheet = screen.getByRole('dialog', { name: 'View' });
+    expect(screen.queryByRole('switch', { name: 'Minimap' })).not.toBeInTheDocument();
+    expect(within(sheet).getByRole('switch', { name: 'Statistics' })).toBeInTheDocument();
   });
 
   it('offers no replay for a graph without a history', async () => {

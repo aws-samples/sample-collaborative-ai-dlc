@@ -52,7 +52,8 @@ export interface GraphToolbarProps {
   showLegend: boolean;
   onToggleLegend: () => void;
   showMinimap: boolean;
-  onToggleMinimap: () => void;
+  /** Absent where the canvas has no room for a minimap. */
+  onToggleMinimap?: () => void;
   showStats: boolean;
   onToggleStats: () => void;
   search: string;
@@ -63,7 +64,7 @@ export interface GraphToolbarProps {
 const DESKTOP_QUERY = '(min-width: 640px)';
 
 export function GraphToolbar(props: GraphToolbarProps) {
-  const { title, headerLeading, search, onSearchChange, searchRef } = props;
+  const { title, headerLeading, search, onSearchChange, searchRef, onToggleMinimap } = props;
   const desktop = useMediaQuery(DESKTOP_QUERY);
 
   const overlayToggles: GraphViewToggle[] = [
@@ -75,13 +76,17 @@ export function GraphToolbar(props: GraphToolbarProps) {
       shortcut: 'C',
       hint: 'Draw a hull around records of the same type',
     },
-    {
-      id: 'minimap',
-      label: 'Minimap',
-      checked: props.showMinimap,
-      onCheckedChange: props.onToggleMinimap,
-      shortcut: 'M',
-    },
+    ...(onToggleMinimap
+      ? [
+          {
+            id: 'minimap',
+            label: 'Minimap',
+            checked: props.showMinimap,
+            onCheckedChange: onToggleMinimap,
+            shortcut: 'M',
+          },
+        ]
+      : []),
     {
       id: 'stats',
       label: 'Statistics',
@@ -99,8 +104,11 @@ export function GraphToolbar(props: GraphToolbarProps) {
 
   return (
     <div className="shrink-0 border-b bg-background/95 z-10 min-w-0">
-      <div className="flex min-w-0 items-center gap-2 px-2 py-2 sm:flex-wrap sm:px-4">
-        <div className="flex min-w-0 shrink-0 items-center gap-2 sm:mr-1">
+      {/* The row wraps instead of running out of the canvas. On a phone the
+          title gives way to the controls beside it and the search field takes
+          a second row. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-2 px-2 py-2 sm:px-4">
+        <div className="flex min-w-0 items-center gap-2 max-sm:flex-1 sm:mr-1 sm:shrink-0">
           <div className="hidden h-6 w-6 items-center justify-center rounded-lg bg-primary/10 lg:flex">
             <Network className="h-3.5 w-3.5 text-primary" />
           </div>
@@ -109,7 +117,7 @@ export function GraphToolbar(props: GraphToolbarProps) {
           </h2>
         </div>
 
-        <div className="relative min-w-24 flex-1 sm:ml-auto sm:max-w-48">
+        <div className="relative min-w-24 flex-1 max-sm:order-last max-sm:basis-full sm:ml-auto sm:max-w-48">
           <Search className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
           <Input
             ref={searchRef}

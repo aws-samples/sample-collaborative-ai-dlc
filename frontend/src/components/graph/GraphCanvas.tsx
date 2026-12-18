@@ -68,7 +68,7 @@ import { GraphFilterBar } from './GraphFilterBar';
 import { GraphNodePanel } from './GraphNodePanel';
 import { GraphStatsPanel, type GraphStats } from './GraphStatsPanel';
 import { GraphLegend } from './GraphLegend';
-import { GraphMinimap, MINIMAP_WIDTH } from './GraphMinimap';
+import { GraphMinimap, MINIMAP_WIDTH, useMinimapSwitch } from './GraphMinimap';
 import { GraphZoomControls } from './GraphZoomControls';
 import { GraphKeyboardHelp } from './GraphKeyboardHelp';
 import { GraphBackdrop } from './GraphBackdrop';
@@ -206,7 +206,7 @@ export function GraphCanvas({
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('force');
   const layoutModeRef = useRef<LayoutMode>(layoutMode);
   const [showClusters, setShowClusters] = useState(false);
-  const [showMinimap, setShowMinimap] = useState(false);
+  const minimap = useMinimapSwitch();
   const [showLegend, setShowLegend] = useState(false);
   const [showStats, setShowStats] = useState(false);
 
@@ -724,6 +724,7 @@ export function GraphCanvas({
     fitToContent: () => fitToContent(),
     toggleReplay,
     toggleTraceLineage,
+    toggleMinimap: () => minimap.toggle?.(),
     endReplay,
   });
   useEffect(() => {
@@ -757,7 +758,7 @@ export function GraphCanvas({
           setShowClusters((prev) => !prev);
           break;
         case 'm':
-          setShowMinimap((prev) => !prev);
+          shortcuts.toggleMinimap();
           break;
         case 's':
           setShowStats((prev) => !prev);
@@ -1367,8 +1368,11 @@ export function GraphCanvas({
   // when tracing, everything the selected record comes from and leads to.
   const highlightNodeId = hoveredNode || selectedNode;
   const lineage = useMemo(
-    () => (traceLineage && selectedNode ? lineageOf(selectedNode, filteredEdges) : null),
-    [traceLineage, selectedNode, filteredEdges],
+    () =>
+      traceLineage && selectedNode
+        ? lineageOf(selectedNode, filteredEdges, (id) => nodeMap.get(id)?.type)
+        : null,
+    [traceLineage, selectedNode, filteredEdges, nodeMap],
   );
   // A record without lineage keeps its neighbors bright instead of an empty map.
   const tracing =
@@ -1452,7 +1456,7 @@ export function GraphCanvas({
 
   // ---- Minimap computation ----
   const minimapData = useMemo(() => {
-    if (!showMinimap || nodes.length < 4) return null;
+    if (!minimap.shown || nodes.length < 4) return null;
     const pad = 60;
     const xs = nodes.map((n) => n.x);
     const ys = nodes.map((n) => n.y);
@@ -1463,7 +1467,7 @@ export function GraphCanvas({
     return {
       worldBox: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
     };
-  }, [nodes, showMinimap]);
+  }, [nodes, minimap.shown]);
   const centerCameraOn = useCallback(
     (x: number, y: number) =>
       setViewBox((view) => ({ ...view, x: x - view.width / 2, y: y - view.height / 2 })),
@@ -1580,8 +1584,8 @@ export function GraphCanvas({
         onToggleClusters={() => setShowClusters(!showClusters)}
         showLegend={showLegend}
         onToggleLegend={() => setShowLegend((value) => !value)}
-        showMinimap={showMinimap}
-        onToggleMinimap={() => setShowMinimap(!showMinimap)}
+        showMinimap={minimap.shown}
+        onToggleMinimap={minimap.toggle}
         showStats={showStats}
         onToggleStats={() => setShowStats(!showStats)}
         search={search}
@@ -1716,7 +1720,7 @@ export function GraphCanvas({
             )}
 
             {/* ===== Minimap ===== */}
-            {showMinimap && minimapData && nodes.length > 3 && (
+            {minimapData && (
               <GraphMinimap
                 nodes={nodes}
                 filteredEdges={filteredEdges}
@@ -1745,7 +1749,12 @@ export function GraphCanvas({
             )}
 
             {/* ===== Keyboard shortcuts help ===== */}
-            {showKeyboardHelp && <GraphKeyboardHelp onClose={() => setShowKeyboardHelp(false)} />}
+            {showKeyboardHelp && (
+              <GraphKeyboardHelp
+                minimap={Boolean(minimap.toggle)}
+                onClose={() => setShowKeyboardHelp(false)}
+              />
+            )}
           </>
         )}
 
