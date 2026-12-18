@@ -32,7 +32,7 @@ The default intent view is the **workbench** — the working surface for humans:
 
 ### HTML artifacts
 
-The visual artifacts `wireframes`, `user-flow`, and `mockups` can be a complete HTML page instead of markdown. They render as a page wherever an artifact is shown (work products, stage review, artifact history), with a **Rendered / Source** toggle. Other artifact types stay markdown: the agent tools, Quorum rewrites, and manual edits refuse HTML for them.
+The visual artifacts `wireframes`, `user-flow`, and `mockups` can be a complete HTML page instead of markdown. They render as a page wherever an artifact is shown (work products, the document preview, artifact history), with a **Rendered / Source** toggle. Other artifact types stay markdown: the agent tools, Quorum rewrites, and manual edits refuse HTML for them.
 
 The page renders in a fixed-height, scrollable sandboxed frame with scripts and links disabled and all network requests blocked, so only inline CSS, inline SVG, and `data:` images display. To get HTML mockups from a stage, request changes at its review gate and ask for the visual outputs as static HTML.
 
@@ -214,12 +214,22 @@ The space page aggregates the same usage and cost metrics across all intents, ne
 When an agent asks a question or a stage requires validation, the run parks and the gate renders on the workbench:
 
 - **Questions** show the agent's question with structured options as buttons where applicable, plus a free-text answer.
-- **Stage reviews** show the LLM reviewer's findings; approve, or request changes with feedback.
+- **Stage reviews** open on a page of their own; see [Reviewing a stage](#reviewing-a-stage) below.
 - **Engine gates** appear after the walking skeleton, on the autonomy choice ("Continue autonomously" vs. "Gate every batch"), after each gated batch, on a unit when one of its lane stages fails (retry / request changes / leave failed), and on halt-and-ask once the section's lanes have settled with a failure (retry / skip / abort). The fan-out itself (unit plan + per-unit skip matrix) is approved on the unit-plan stage's own review gate. Skeleton and batch gates offer **approve** or **request changes with feedback** — the engine revises the increment and asks again, so a reject never fails the run.
 
 When several units need answers, their unit names appear as tabs. The badge beside **Questions for you** totals all individual pending questions, excluding reviews and approvals. Hover a tab to see its stage; the selected stage also appears before your editing permissions above the questions. Units can be at different stages. Outside unit lanes, tabs use the stage name when available.
 
 While parked the run consumes no compute — answers hours or days later resume the same agent conversation with full context.
+
+### Reviewing a stage
+
+**Review stage** on the workbench, a notification, or the link on the Execution page opens the review of one stage on its own page. The page is a brief to decide from, read top to bottom; the full material is one step away.
+
+1. **Checks** says in one line whether anything was flagged. Points that need a look are listed worst first and shown in full: blocking findings, a reviewer agent that is not ready (with its report), the agent's recommendation to send the work back, advisory findings, findings for other units, and documents that may be out of date. A reviewer that found the stage ready is one line; its report and earlier review rounds can be unfolded. When the stage was sent back before, the feedback of that round stands above the checks.
+2. **What the agent produced** lists every document of the stage with the agent's summary. Select a document to read it in full in **Preview**, beside the review; that is also where it is edited, edited with Quorum, compared with earlier versions, marked verified and discussed. **Identified items** unfolds the requirements, stories, components and decisions extracted from the documents. The questions file of the stage (a document named `<stage>-questions`) holds what the agent asked and what people answered, so it is not listed with the work to check: it is folded under **Questions and answers**.
+3. **Decision** holds the shared feedback field, attachments, and the two answers. The button in the corner of the feedback field opens it as a full-size editor for longer feedback; closing it returns to the review with the text in place. The answers are **Request changes** (needs feedback or a file) and **Approve**, which names the stage that runs next. Rarer answers appear only when the workflow offers them. The arrow next to **Approve** holds _Approve and skip ahead to a stage_, _Approve and reshape upcoming stages_ (choose later optional stages to leave out) and, for an Owner, _Approve and continue autonomously_; **Send back to a stage** appears when the agent recommended it. While a blocking finding is open, **Approve** is not offered; an Owner can accept the finding on the record with a reason instead. Each of these asks for confirmation and says what it does.
+
+**Back to intent** returns to the workbench, where the actions of the intent as a whole are (configuration, reshape, cancel).
 
 ## Steering and rewind
 

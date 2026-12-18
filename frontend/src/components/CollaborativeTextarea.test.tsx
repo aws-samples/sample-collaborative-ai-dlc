@@ -492,4 +492,119 @@ describe('CollaborativeTextarea', () => {
       dispose();
     });
   });
+  describe('full-size editor', () => {
+    const enterText = (editor: HTMLElement, text: string) =>
+      fireEvent.paste(editor, { clipboardData: { getData: () => text } });
+    const pressUndo = (editor: HTMLElement) =>
+      fireEvent.keyDown(editor, { key: 'z', code: 'KeyZ', ctrlKey: true });
+    const openButton = () =>
+      screen.getByRole('button', { name: 'Open full-size editor: Feedback for the agent' });
+
+    const renderExpandable = (initial = '') => {
+      const shared = createSharedText(initial);
+      const { unmount } = render(
+        <CollaborativeTextarea
+          id="review-feedback"
+          yText={shared.text}
+          awareness={shared.awareness}
+          fullSizeTitle="Feedback for the agent"
+        />,
+      );
+      const editor = screen.getByRole('textbox');
+      return {
+        shared,
+        editor,
+        view: EditorView.findFromDOM(editor)!,
+        dispose: () => {
+          unmount();
+          shared.awareness.destroy();
+          shared.doc.destroy();
+        },
+      };
+    };
+
+    it('moves the one editor into the dialog and back, with its text and undo history', async () => {
+      const { shared, editor, view, dispose } = renderExpandable('Keep the vault');
+      const field = editor.closest('[data-collaborative-editor]');
+      view.focus();
+      view.dispatch({ selection: { anchor: 4 } });
+      enterText(editor, ' all of');
+      expect(shared.text.toString()).toBe('Keep all of the vault');
+
+      fireEvent.click(openButton());
+      const dialog = await screen.findByRole('dialog', { name: 'Feedback for the agent' });
+      // The same editor, not a second one on the same text.
+      expect(screen.getAllByRole('textbox')).toEqual([editor]);
+      expect(dialog).toContainElement(editor);
+      await waitFor(() => expect(view.hasFocus).toBe(true));
+
+      // jsdom has no caret to keep through the move (a real browser has; see
+      // the test plan of the change), so the test puts it back where it was.
+      view.dispatch({ selection: { anchor: 11 } });
+      enterText(editor, ' and');
+      expect(shared.text.toString()).toBe('Keep all of and the vault');
+
+      fireEvent.keyDown(editor, { key: 'Escape', code: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(field).toContainElement(editor);
+      expect(shared.text.toString()).toBe('Keep all of and the vault');
+
+      // What was written in the dialog and before it is one history.
+      pressUndo(editor);
+      pressUndo(editor);
+      expect(shared.text.toString()).toBe('Keep the vault');
+
+      dispose();
+    });
+
+    it('offers the dialog only on a shared multi-line field that names one', () => {
+      const shared = createSharedText();
+      const { rerender, unmount } = render(
+        <CollaborativeTextarea yText={shared.text} awareness={shared.awareness} />,
+      );
+      const noButton = () =>
+        expect(screen.queryByRole('button', { name: /full-size editor/ })).not.toBeInTheDocument();
+      noButton();
+
+      rerender(
+        <CollaborativeTextarea
+          yText={shared.text}
+          awareness={shared.awareness}
+          fullSizeTitle="Feedback for the agent"
+          singleLine
+        />,
+      );
+      noButton();
+
+      // The plain fallback is not moved between hosts: it gets no button.
+      rerender(<CollaborativeTextarea fullSizeTitle="Feedback for the agent" />);
+      noButton();
+
+      unmount();
+      shared.awareness.destroy();
+      shared.doc.destroy();
+    });
+
+    it('lets a locked field be read in full size without taking input', async () => {
+      const shared = createSharedText('Decided: tokens only');
+      const { unmount } = render(
+        <CollaborativeTextarea
+          yText={shared.text}
+          awareness={shared.awareness}
+          fullSizeTitle="Feedback for the agent"
+          disabled
+        />,
+      );
+      fireEvent.click(openButton());
+      const dialog = await screen.findByRole('dialog', { name: 'Feedback for the agent' });
+      const editor = screen.getByRole('textbox');
+      expect(dialog).toContainElement(editor);
+      enterText(editor, 'more');
+      expect(shared.text.toString()).toBe('Decided: tokens only');
+
+      unmount();
+      shared.awareness.destroy();
+      shared.doc.destroy();
+    });
+  });
 });

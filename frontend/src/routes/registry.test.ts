@@ -12,6 +12,7 @@ const pages = vi.hoisted(() => {
     'Project',
     'ProjectSettings',
     'IntentView',
+    'IntentReviewPage',
     'InceptionPage',
     'ConstructionPage',
     'ReviewPage',
@@ -102,7 +103,7 @@ describe('APP_ROUTES', () => {
       ['/space/:projectId/intent/:intentId/graph', 'IntentGraphPage', null, null],
       ['/space/:projectId/intent/:intentId/observability', 'IntentObservabilityPage', null, null],
       ['/space/:projectId/intent/:intentId/audit', 'IntentAuditPage', null, null],
-      ['/space/:projectId/intent/:intentId/review/:humanTaskId', 'IntentView', null, null],
+      ['/space/:projectId/intent/:intentId/review/:humanTaskId', 'IntentReviewPage', null, null],
       ['/space/:projectId/intent/:intentId', 'IntentView', null, null],
       [
         '/space/:projectId/sprint/:sprintId',
@@ -149,7 +150,7 @@ describe('resolveRoute', () => {
     [
       '/space/p1/intent/i1/review/h1',
       '/space/:projectId/intent/:intentId/review/:humanTaskId',
-      'IntentView',
+      'IntentReviewPage',
     ],
   ])('resolves %s to the specific pattern %s', (href, pattern, page) => {
     expect(resolveRoute(href)?.pattern).toBe(pattern);
