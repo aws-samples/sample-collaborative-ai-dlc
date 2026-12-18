@@ -90,6 +90,52 @@ repairs and inspect all existing matching deliverables, even when the attempt's
 change list is empty.
 An incomplete workspace scan cannot prove that a blocking sensor is inapplicable.
 
+For a code-generation stage with configured repositories, a known empty change
+list raises `code_generation_no_changes`, even if the CLI exits successfully and
+the reviewer returns READY. A release-pinned stage with its own human validation
+gate presents a blocking finding: the human can request changes or choose
+**override-and-approve** with a recorded reason. Plain approval and automatic
+approval are withheld. This allows an intentional no-op after a loop-back or
+guided rewind, where earlier implementation remains on the branch but the reset
+cleared its commit references. Accepting the finding lets build-and-test run again.
+Validation revisions from **request-changes** belong to the same attempt: changes
+from an earlier round count, so a later round that only clarifies an artifact or
+answers a question can still offer plain approval. If every round is known empty,
+the finding remains; requesting changes alone does not waive it. Other findings
+and checkpoint requirements are still evaluated for the current round.
+Unit lanes initially fail this check and open their unit retry gate. An owner can
+choose **override-and-approve**, with a required reason explaining why the existing
+implementation is sufficient (for example, after a rewind or when a dependency
+already delivered the work). The gate records the decision and reruns the stage
+allowing no new changes; its reviewer, sensors, and delivery checks still apply.
+The override applies to that whole retry attempt, including pauses for questions
+or plan approval and their resumes. The agent receives the recorded reason and
+continues verification without being asked to create an unnecessary edit. The
+retry event records the approver identity, reason and gate ID; accepting the empty
+result also logs the approver identity and gate ID. Plain retry and request-changes
+do not waive the check, and a subsequent failure requires a new decision.
+
+Review-feedback batches on an existing pull request may complete without new
+changes, such as when answering a question or an already-addressed comment.
+Unpinned or ungated stages outside unit lanes still fail; retrying or rewinding
+them without new repository changes will fail again.
+
+The runtime delegates a no-change result to a validation gate only when the
+invoking orchestrator explicitly advertises support. During a mixed-version
+deployment, an older dispatch to the new runtime fails closed with guidance to
+update the orchestrator and rewind the stage for a new dispatch. No deployment
+order assumption is needed, and previously checkpointed dispatches retain their
+original payload.
+
+The engine identifies code generation
+from the stage's declared `code-generation-plan` output, as it does for construction
+loop-back targets. It checks after reviewer repairs and includes commits retained
+from parked legs and ensemble drafts. Changes in one repository are sufficient;
+every repository need not change. Graph artifacts, metrics and approval alone are
+not repository changes. Pending questions still park normally. Unknown Git
+provenance retains the sensor handling described above and is not classified as
+zero changes.
+
 ## Parallel construction
 
 Construction stages that are marked to run **per unit of work** form a parallel section. At the fan-out point, the methodology's own unit-of-work dependency DAG — produced by an inception stage whose review gate doubles as the fan-out approval (the approve answer may re-pick the walking skeleton or adjust the per-unit skip matrix) — becomes the schedule:

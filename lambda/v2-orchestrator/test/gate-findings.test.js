@@ -209,6 +209,102 @@ describe('validation gate with findings', () => {
     expect(gate.findings[0].code).toBe('review_advisory_findings');
   });
 
+  it('holds a clean code-generation attempt for an explicit override before build-and-test', async () => {
+    const codeStage = {
+      ...GATED_STAGE,
+      stageId: 'code-generation',
+      policy: POLICY,
+      outputArtifacts: [{ artifact: 'code-generation-plan' }],
+    };
+    deps.loadPlan = vi.fn(async () => ({
+      valid: true,
+      plan: {
+        stages: [
+          codeStage,
+          {
+            stageId: 'build-and-test',
+            stageInstanceId: 'si-bt',
+            humanValidation: 'none',
+          },
+        ],
+      },
+    }));
+    deps.store.getStage = vi.fn(async () => ({
+      stageInstanceId: 'si-1',
+      attempt: 1,
+      pendingCodeCommitRefs: null,
+    }));
+    stageVerdict = () => ({
+      ok: true,
+      state: 'SUCCEEDED',
+      changedFileProvenance: { state: 'known', files: [] },
+    });
+    const reason = 'The implementation is already present; npm run lint ENOENT was environmental.';
+    deps.store.getHumanTask = answeredGate({
+      decision: 'override-and-approve',
+      reason,
+    });
+    deps.store.createHumanTask.mockImplementation(async (args) => {
+      expect(invokes.filter((p) => p.command === 'run-stage-start').map((p) => p.stageId)).toEqual([
+        'code-generation',
+      ]);
+      return { ...args, status: 'pending' };
+    });
+
+    const result = await run();
+    expect(result.ok).toBe(true);
+    expect(invokes.find((p) => p.command === 'run-stage-start').orchestratorCapabilities).toEqual({
+      codeGenerationNoChangesGate: true,
+    });
+    expect(openedGate().options).toEqual(['request-changes', 'override-and-approve']);
+    expect(openedGate().findings).toEqual([
+      expect.objectContaining({
+        code: 'code_generation_no_changes',
+        severity: 'blocking',
+      }),
+    ]);
+    expect(deps.store.putReceipt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'stage-approval',
+        attempt: 1,
+        choice: 'override-and-approve',
+        decidedBy: 'u1',
+        detail: expect.objectContaining({
+          findingCodes: ['code_generation_no_changes'],
+          reason,
+        }),
+      }),
+    );
+    expect(invokes.filter((p) => p.command === 'run-stage-start').map((p) => p.stageId)).toEqual([
+      'code-generation',
+      'build-and-test',
+    ]);
+  });
+
+  it('does not require repository changes when no repositories are configured', async () => {
+    deps.store.getExecution = vi.fn(async () => ({ ...META, repos: [] }));
+    deps.loadPlan = vi.fn(async () => ({
+      valid: true,
+      plan: {
+        stages: [
+          {
+            ...GATED_STAGE,
+            policy: POLICY,
+            outputArtifacts: ['code-generation-plan'],
+          },
+        ],
+      },
+    }));
+    stageVerdict = () => ({
+      ok: true,
+      state: 'SUCCEEDED',
+      changedFileProvenance: { state: 'known', files: [] },
+    });
+    await run();
+    expect(openedGate().options).toEqual(['approve', 'request-changes']);
+    expect(openedGate()).not.toHaveProperty('findings');
+  });
+
   it('keeps a terminal adversarial NOT-READY advisory at a human gate', async () => {
     stageVerdict = () => ({
       ok: true,
@@ -937,6 +1033,120 @@ describe('checkpoint receipts across validation revisions', () => {
     expect(gates[1].findings.map((finding) => finding.code)).toEqual([
       'summary_confirmation_missing',
     ]);
+  });
+});
+
+describe('repository changes across validation revisions', () => {
+  const empty = { state: 'known', files: [] };
+  const changed = { state: 'known', files: ['repo/src/main.js'] };
+  const unknown = { state: 'unknown', reason: 'git_observation_failed' };
+  const approveOptions = ['approve', 'request-changes'];
+  const overrideOptions = ['request-changes', 'override-and-approve'];
+
+  it.each([
+    {
+      name: 'allows an approver to accept empty revisions after the initial round changed code',
+      provenance: [changed, empty, empty],
+      options: [approveOptions, approveOptions, approveOptions],
+    },
+    {
+      name: 'counts code first produced by a revision in later empty revisions',
+      provenance: [empty, changed, empty],
+      options: [overrideOptions, approveOptions, approveOptions],
+    },
+    {
+      name: 'keeps requiring an override when every round is empty',
+      provenance: [empty, empty, empty],
+      options: [overrideOptions, overrideOptions, overrideOptions],
+    },
+    {
+      name: 'does not turn an earlier unknown observation into a known empty attempt',
+      provenance: [unknown, empty],
+      options: [approveOptions, approveOptions],
+    },
+    {
+      name: 'does not treat an older runtime result without provenance as known empty',
+      provenance: [undefined, empty],
+      options: [approveOptions, approveOptions],
+    },
+    {
+      name: 'still holds a revision for its current blocking sensor',
+      provenance: [changed, empty],
+      options: [approveOptions, overrideOptions],
+      sensorVerdicts: [[], [BLOCKING_SENSOR]],
+      findingCodes: [[], ['sensor_gate_blocking']],
+    },
+  ])('$name', async ({ provenance, options, sensorVerdicts = [], findingCodes }) => {
+    deps.loadPlan = vi.fn(async () => ({
+      valid: true,
+      plan: {
+        stages: [
+          {
+            ...GATED_STAGE,
+            stageId: 'code-generation',
+            policy: POLICY,
+            outputArtifacts: [{ artifact: 'code-generation-plan' }],
+          },
+        ],
+      },
+    }));
+    let round = 0;
+    stageVerdict = () => {
+      const revision = round++;
+      return {
+        ok: true,
+        state: 'SUCCEEDED',
+        changedFileProvenance: provenance[revision],
+        gateSensorVerdicts: sensorVerdicts[revision] ?? [],
+      };
+    };
+    const seen = new Set();
+    deps.store.getHumanTask = vi.fn(async (_executionId, humanTaskId) => {
+      if (!seen.has(humanTaskId)) {
+        seen.add(humanTaskId);
+        return null;
+      }
+      const finalRound = round === provenance.length;
+      // Answer only an option actually offered, so a regression still terminates
+      // and the assertions below expose the unexpected owner-only requirement.
+      const approval = openedGate().options.includes('approve')
+        ? 'approve'
+        : 'override-and-approve';
+      return {
+        humanTaskId,
+        status: finalRound ? 'answered' : 'rejected',
+        answer: finalRound
+          ? { decision: approval, reason: 'Accepted existing implementation.' }
+          : { decision: 'request-changes', feedback: 'Clarify the implementation notes.' },
+        answeredBy: approval === 'approve' ? 'approver' : 'owner',
+        stageInstanceId: 'si-1',
+      };
+    });
+
+    const result = await run();
+    expect(result.ok).toBe(true);
+    const gates = deps.store.createHumanTask.mock.calls.map(([gate]) => gate);
+    expect(gates.map((gate) => gate.options)).toEqual(options);
+    expect(gates.map((gate) => (gate.findings ?? []).map((finding) => finding.code))).toEqual(
+      findingCodes ??
+        options.map((offered) =>
+          offered.includes('approve') ? [] : ['code_generation_no_changes'],
+        ),
+    );
+    expect(
+      invokes
+        .filter((payload) => payload.command === 'run-stage-start')
+        .map((payload) => payload.validationRound ?? 0),
+    ).toEqual(provenance.map((_, index) => index));
+    if (options.at(-1).includes('approve')) {
+      expect(deps.store.putReceipt).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'stage-approval',
+          choice: 'approve',
+          decidedBy: 'approver',
+        }),
+      );
+    }
   });
 });
 
