@@ -180,6 +180,25 @@ const walkTo = async (workspace, path) => {
   return join(directory, names.at(-1));
 };
 
+// Walk from the workspace down a path, never through a link: `true` when every
+// level is a real directory, `false` when one is something else, `null` when a
+// level is not there. The runtime sees the whole storage, and a turn can leave
+// a link anywhere in its workspace; followed, it would lead the runtime into
+// another workspace.
+export const realDirectory = async (workspace, path) => {
+  let directory = workspace;
+  for (const name of path.split(sep)) {
+    directory = join(directory, name);
+    const entry = await lstat(directory).catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!entry) return null;
+    if (!entry.isDirectory()) return false;
+  }
+  return true;
+};
+
 // The text of a file below a workspace, or `null`: when the path is not there,
 // leaves the workspace, passes a link, names no regular file, or holds more
 // than `maxBytes`.
