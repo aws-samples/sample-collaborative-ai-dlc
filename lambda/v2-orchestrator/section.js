@@ -212,22 +212,46 @@ const isIntegratedUnitPr = (row) => row?.state === 'MERGED' || row?.state === 'P
 // rebuilds the same ids from there).
 export { laneSessionIdFor };
 
+// The most paths a feedback report keeps. The report is written to the
+// feedback batch row three times (the summary, changedFiles and the
+// provenance) and posted as the pull request summary. A revision that merges
+// the base branch can change hundreds of files, and the whole list then takes
+// the row past DynamoDB's 400 KB item limit, so the run fails after its fix
+// was pushed. changedFileCount keeps the real total.
+export const FEEDBACK_CHANGED_FILES_LIMIT = 50;
+
 export const feedbackChangedFileReport = (result = {}) => {
   // Explicit provenance is authoritative. Older stage results may only carry
   // changedFiles; preserve those as known provenance without allowing an
   // explicit unknown state to collapse back to a file list.
-  const changedFileProvenance = normalizeChangedFileProvenance(
+  const provenance = normalizeChangedFileProvenance(
     result.changedFileProvenance ??
       (Array.isArray(result.changedFiles)
         ? { state: 'known', files: result.changedFiles }
         : undefined),
   );
-  const changedFiles = changedFileProvenance.state === 'known' ? changedFileProvenance.files : null;
-  const changedFilesSummary =
-    changedFileProvenance.state === 'known'
-      ? changedFiles.join(', ') || 'none'
-      : `unknown (${changedFileProvenance.reason})`;
-  return { changedFileProvenance, changedFiles, changedFilesSummary };
+  if (provenance.state !== 'known') {
+    return {
+      changedFileProvenance: provenance,
+      changedFiles: null,
+      changedFileCount: null,
+      changedFilesSummary: `unknown (${provenance.reason})`,
+    };
+  }
+  const changedFileCount = provenance.files.length;
+  const changedFiles = provenance.files.slice(0, FEEDBACK_CHANGED_FILES_LIMIT);
+  const omitted = changedFileCount - changedFiles.length;
+  return {
+    // A shortened list says so, with its total, so no reader takes it as complete.
+    changedFileProvenance:
+      omitted > 0 ? { state: 'known', files: changedFiles, total: changedFileCount } : provenance,
+    changedFiles,
+    changedFileCount,
+    changedFilesSummary:
+      omitted > 0
+        ? `${changedFileCount} files, including ${changedFiles.join(', ')} and ${omitted} more`
+        : changedFiles.join(', ') || 'none',
+  };
 };
 
 // ── engine gates ─────────────────────────────────────────────────────────────
@@ -1334,7 +1358,7 @@ export const runParallelSection = async (segment, toolkit) => {
       }
 
       const result = revision.result ?? {};
-      const { changedFileProvenance, changedFiles, changedFilesSummary } =
+      const { changedFileProvenance, changedFiles, changedFileCount, changedFilesSummary } =
         feedbackChangedFileReport(result);
       const refs = (next.comments ?? [])
         .map((comment) => `${comment.repository}#${comment.prNumber}:${comment.id}`)
@@ -1374,6 +1398,7 @@ export const runParallelSection = async (segment, toolkit) => {
             output: summary,
             changedFileProvenance,
             changedFiles,
+            changedFileCount,
             verification: result.verification ?? 'Stage completed',
             commitSha: result.commitSha ?? null,
           },
