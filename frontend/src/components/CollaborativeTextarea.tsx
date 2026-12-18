@@ -13,6 +13,16 @@ import {
 import * as Y from 'yjs';
 import type { Awareness } from 'y-protocols/awareness';
 import { yCollab, yUndoManagerKeymap } from 'y-codemirror.next';
+import { Maximize2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
 
 interface Props {
@@ -34,6 +44,12 @@ interface Props {
   className?: string;
   rows?: number;
   singleLine?: boolean;
+  /**
+   * Offers a full-size editor for this field, in a dialog with this title. It
+   * is the same editor, moved there and back, so the text, the caret and the
+   * undo history stay. Shared multi-line fields only.
+   */
+  fullSizeTitle?: string;
   onFocus?: () => void;
   onBlur?: () => void;
 }
@@ -165,12 +181,14 @@ export function CollaborativeTextarea({
   className,
   rows = 4,
   singleLine = false,
+  fullSizeTitle,
   onFocus,
   onBlur,
 }: Props) {
   const { readOnly } = useSpacePermissions();
   const disabled = disabledProp || readOnly;
   const hostRef = useRef<HTMLDivElement>(null);
+  const fullSizeHostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onFocusRef = useRef(onFocus);
   const onBlurRef = useRef(onBlur);
@@ -182,6 +200,7 @@ export function CollaborativeTextarea({
   const editable = useMemo(() => new Compartment(), []);
   const placeholderText = useMemo(() => new Compartment(), []);
   const [focused, setFocused] = useState(false);
+  const [fullSize, setFullSize] = useState(false);
   const [localLine, setLocalLine] = useState(1);
   const [remotePositions, setRemotePositions] = useState<RemotePosition[]>([]);
 
@@ -277,7 +296,8 @@ export function CollaborativeTextarea({
         doc: yText.toString(),
         extensions,
       }),
-      parent: host,
+      // An editor rebuilt while the full-size dialog is open belongs there.
+      parent: fullSizeHostRef.current ?? host,
     });
     viewRef.current = view;
     awareness.on('change', updatePositions);
@@ -308,6 +328,30 @@ export function CollaborativeTextarea({
 
   const height = singleLine ? '2.25rem' : `${Math.max(rows, 1) * 1.25 + 1}rem`;
   const shared = !!yText && !!awareness;
+  const canExpand = Boolean(fullSizeTitle) && shared && !singleLine;
+
+  // The editor's DOM sits in one of two hosts: the field, or the full-size
+  // dialog. Moving it keeps the view, and with it the text, the caret and the
+  // undo history; a second editor on the same text would have its own.
+  const moveEditorTo = useCallback((target: HTMLElement | null) => {
+    const view = viewRef.current;
+    if (!view || !target || view.dom.parentElement === target) return;
+    // Browsers differ on whether content taken out of the page reports the
+    // loss of focus; the editor's own state follows the event.
+    if (view.hasFocus) view.contentDOM.blur();
+    target.append(view.dom);
+    view.requestMeasure();
+  }, []);
+  const attachFullSizeHost = useCallback(
+    (node: HTMLDivElement | null) => {
+      fullSizeHostRef.current = node;
+      moveEditorTo(node);
+    },
+    [moveEditorTo],
+  );
+  useEffect(() => {
+    if (!fullSize) moveEditorTo(hostRef.current);
+  }, [fullSize, moveEditorTo]);
   const contributionTools = !singleLine && rows >= 4;
   const nearbyUsers = focused
     ? remotePositions.filter((position) => position.line === localLine)
@@ -369,18 +413,63 @@ export function CollaborativeTextarea({
     );
   }
 
+  const hostClassName = cn(
+    'w-full overflow-hidden focus-within:border-ring focus-within:outline-none focus-within:ring-1 focus-within:ring-ring',
+    disabled && 'cursor-not-allowed opacity-50',
+    className,
+  );
+
   return (
-    <div className="w-full">
+    <div className="relative w-full">
       <div
         ref={hostRef}
         data-collaborative-editor
-        className={cn(
-          'w-full overflow-hidden focus-within:border-ring focus-within:outline-none focus-within:ring-1 focus-within:ring-ring',
-          disabled && 'cursor-not-allowed opacity-50',
-          className,
-        )}
+        // Room for the full-size button, so no text runs under it.
+        className={cn(hostClassName, canExpand && 'pr-9')}
         style={{ height }}
       />
+      {canExpand && (
+        <Dialog open={fullSize} onOpenChange={setFullSize}>
+          {/* As the dialog's trigger, the button gets focus back when it closes. */}
+          <DialogTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="absolute right-1 top-1 h-7 w-7 text-muted-foreground"
+              title="Open full-size editor"
+            >
+              <Maximize2 className="h-3 w-3" aria-hidden="true" />
+              <span className="sr-only">Open full-size editor: {fullSizeTitle}</span>
+            </Button>
+          </DialogTrigger>
+          <DialogContent
+            className="grid h-[92vh] w-[96vw] max-w-none grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0"
+            onOpenAutoFocus={(event) => {
+              // Writing continues where it stopped, not on the close button. A
+              // locked editor takes no focus: the dialog then picks its own.
+              const view = viewRef.current;
+              view?.focus();
+              if (view?.hasFocus) event.preventDefault();
+            }}
+          >
+            <DialogHeader className="border-b px-6 py-4 pr-14">
+              <DialogTitle className="truncate text-base">{fullSizeTitle}</DialogTitle>
+              <DialogDescription className="sr-only">
+                Full-size editor for {fullSizeTitle}. Close it to return to the page; the text stays
+                in the field.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="min-h-0 p-4 sm:p-6">
+              <div
+                ref={attachFullSizeHost}
+                data-collaborative-editor
+                className={cn(hostClassName, 'h-full min-h-0')}
+              />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
       {contributionTools && remotePositions.length > 0 && (
         <div className="mt-1 flex h-7 min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">

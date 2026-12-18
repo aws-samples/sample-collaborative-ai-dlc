@@ -306,7 +306,10 @@ export function StageReviewDecision({
           awareness={awareness}
           value={feedback}
           onChange={setFeedback}
-          rows={3}
+          // Four rows: from there the editor shows who else is writing, and where.
+          rows={4}
+          // Long feedback is written in a full-size editor (#1235).
+          fullSizeTitle="Feedback for the agent"
           placeholder="Guidance for the next stages, or what has to change before you approve"
           className={cn(FIELD_CLASS, 'min-h-[60px]')}
           disabled={documentReadOnly || cannotEdit || submitting || !synced}

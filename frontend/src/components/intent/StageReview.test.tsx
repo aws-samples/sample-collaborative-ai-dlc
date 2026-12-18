@@ -88,6 +88,8 @@ vi.mock('@/components/CollaborativeTextarea', () => ({
       id={props.id as string}
       disabled={props.disabled as boolean}
       value={props.value as string}
+      data-rows={props.rows as number}
+      data-full-size-title={props.fullSizeTitle as string}
       onChange={(e) => (props.onChange as (v: string) => void)(e.target.value)}
     />
   ),
@@ -324,6 +326,16 @@ describe('StageReview — the decision', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Approve stage' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(onDecided).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('StageReview — the feedback field', () => {
+  it('can be opened at full size, and is tall enough to show who else is writing', () => {
+    renderReview(gate());
+    // Long feedback is written in the full-size editor of the shared field
+    // (#1235); from four rows up that field shows where others are writing.
+    expect(feedbackField()).toHaveAttribute('data-full-size-title', 'Feedback for the agent');
+    expect(feedbackField()).toHaveAttribute('data-rows', '4');
   });
 });
 
