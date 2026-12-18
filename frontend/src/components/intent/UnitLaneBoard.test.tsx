@@ -442,6 +442,22 @@ describe('UnitLaneBoardView', () => {
     // Outside active review, the feedback API refuses a batch.
     rerenderWith({ units: [unit('auth', 'MERGED', { sectionIndex: 1 })] });
     expect(screen.queryByRole('button', { name: 'Address feedback' })).not.toBeInTheDocument();
+    // A failed feedback revision waiting on its retry question: comments can
+    // be selected again. Once the unit is left failed, they can't.
+    const failedRevision = unit('auth', 'FAILED', {
+      sectionIndex: 1,
+      failureReason: 'review-feedback: workspace_restore_failed',
+      blockedReason:
+        'Waiting for a decision: retry this stage, request changes, or leave it failed',
+    });
+    rerenderWith({ units: [failedRevision] });
+    expect(screen.getByRole('button', { name: 'Address feedback' })).toBeInTheDocument();
+    rerenderWith({ units: [{ ...failedRevision, blockedReason: null }] });
+    expect(screen.queryByRole('button', { name: 'Address feedback' })).not.toBeInTheDocument();
+    rerenderWith({
+      units: [{ ...failedRevision, failureReason: 'code-generation: agent_failed' }],
+    });
+    expect(screen.queryByRole('button', { name: 'Address feedback' })).not.toBeInTheDocument();
 
     // No open review PR: unchanged and closed repositories have nothing to review.
     rerenderWith({
