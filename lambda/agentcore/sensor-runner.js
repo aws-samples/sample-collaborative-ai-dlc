@@ -49,6 +49,7 @@ import {
   evalRequiredSections,
   evalUpstreamCoverage,
   evalGraphCoverage,
+  isScaffoldingArtifact,
   TOOL_UNAVAILABLE_EXIT,
 } from '../shared/v2-sensor-contract.js';
 import {
@@ -674,6 +675,26 @@ export { isReleaseDependencyError };
 // artifact content); `loadBlockScript` fetches a sensor's `.ts` from S3;
 // `workspaceDir` is the session checkout root; `substitutions` is the
 // SERVER-CONTROLLED template map (e.g. { HARNESS_DIR }).
+// Whether this stage instance (and unit) wrote an artifact row. A row that
+// records no stage instance or unit, and a pass that names none, keep counting.
+const isOwnRow = (row, { stageInstanceId = null, unitSlug = null } = {}) => {
+  const rowStage = row?.created_by_stage_instance_id;
+  const rowUnit = row?.unit_slug;
+  if (stageInstanceId && rowStage && rowStage !== stageInstanceId) return false;
+  if (unitSlug && rowUnit && rowUnit !== unitSlug) return false;
+  return true;
+};
+
+// An upstream-coverage consume whose lookup failed was not checked. A pass that
+// leaves it out is not a verdict, so it reads INCONCLUSIVE; a gap found in a
+// checked input stays a FAIL.
+const withUnverifiedConsumes = (outcome, unverified) => {
+  if (unverified.length === 0) return outcome;
+  const result =
+    outcome.result === SENSOR_RESULT.PASS ? SENSOR_RESULT.INCONCLUSIVE : outcome.result;
+  return { ...outcome, result, detail: { ...outcome.detail, unverifiedConsumes: unverified } };
+};
+
 export const createSensorRunner = ({
   graph,
   loadBlockScript,
@@ -696,11 +717,66 @@ export const createSensorRunner = ({
   const sensitiveValues = sensitiveEnvironmentValues(childEnv);
   const readRemainingStageMs = () =>
     typeof remainingStageMs === 'function' ? remainingStageMs() : remainingStageMs;
+  // The consumes some stage actually wrote. One that was never written cannot
+  // be cited, so every release's dispatcher drops it (`presentConsumes`): its
+  // producer may have skipped at runtime (reverse-engineering on a greenfield
+  // project), which the plan's `expectedAbsent` cannot know. A consume whose
+  // lookup failed is `unverified`: it is neither checked nor dropped.
+  const writtenConsumes = async (consumes) => {
+    const lookups = await Promise.all(
+      consumes.map((artifactType) => graph.lookupArtifacts({ artifactType }).catch(() => null)),
+    );
+    return {
+      written: consumes.filter((_, i) => Array.isArray(lookups[i]) && lookups[i].length > 0),
+      unverified: consumes.filter((_, i) => !Array.isArray(lookups[i])),
+    };
+  };
+  // Upstream-coverage over the stage's whole output, for a catalog whose sensor
+  // judges it that way: the deliverables are read as one text, so a citation in
+  // a sibling deliverable counts. Scaffolding is left out of it, and so is a row
+  // another stage or unit wrote, which the intent-wide lookup also returns.
+  const runStageCoverage = async ({ sensor, produced, consumes, plane, owner }) => {
+    const missing = [];
+    const scanned = [];
+    const bodies = [];
+    for (const { artifact: artifactType, optional } of produced) {
+      if (isScaffoldingArtifact(artifactType)) continue;
+      const rows = (
+        await graph.lookupArtifacts({ artifactType, includeContent: true }).catch(() => [])
+      ).filter((row) => isOwnRow(row, owner));
+      if (!rows.length && !optional) {
+        missing.push({ artifact: artifactType, reason: 'not found in graph' });
+      }
+      for (const row of rows) {
+        scanned.push({ artifact: artifactType, id: row.id ?? null });
+        bodies.push(row.content ?? '');
+      }
+    }
+    if (scanned.length === 0) {
+      if (gatePlane(sensor, plane) && missing.length === 0) {
+        return notApplicable('no matching deliverable at the gate', { fireOn: FIRE_ON_GATE });
+      }
+      const result = missing.length ? SENSOR_RESULT.INCONCLUSIVE : SENSOR_RESULT.PASS;
+      return { result, detail: { artifacts: missing, reason: 'no deliverables yet' } };
+    }
+    const evalled = evalUpstreamCoverage(bodies.join('\n'), consumes);
+    const result =
+      evalled.result === SENSOR_RESULT.PASS && missing.length
+        ? SENSOR_RESULT.INCONCLUSIVE
+        : evalled.result;
+    return { result, detail: { artifacts: [...missing, ...scanned], ...evalled.detail } };
+  };
   // Evaluate one `graph` sensor against the artifacts this stage produced. Each
   // produced artifact's content is read from Neptune and fed to the in-process
   // evaluator. The worst result across the produced artifacts wins (a single
   // FAIL fails the sensor). `consumes` is the upstream artifact-name list.
-  const runGraphSensor = async ({ sensor, outputArtifacts = [], consumes = [], plane = null }) => {
+  const runGraphSensor = async ({
+    sensor,
+    outputArtifacts = [],
+    consumes = [],
+    plane = null,
+    owner = {},
+  }) => {
     // graph-coverage is INTENT-WIDE (typed-item joins across all artifacts),
     // not per-produced-artifact like the content evaluators below.
     if (sensor.sensorId === 'graph-coverage') {
@@ -722,6 +798,20 @@ export const createSensorRunner = ({
         result: SENSOR_RESULT.INCONCLUSIVE,
         detail: { reason: 'stage produced no artifacts' },
       };
+    }
+    const isCoverage = sensor.sensorId === 'upstream-coverage';
+    const { written: checkedConsumes, unverified } = isCoverage
+      ? await writtenConsumes(consumes)
+      : { written: [], unverified: [] };
+    if (isCoverage && sensor.coversStageDeliverables) {
+      const outcome = await runStageCoverage({
+        sensor,
+        produced,
+        consumes: checkedConsumes,
+        plane,
+        owner,
+      });
+      return withUnverifiedConsumes(outcome, unverified);
     }
     const details = [];
     let worst = SENSOR_RESULT.PASS;
@@ -748,7 +838,7 @@ export const createSensorRunner = ({
         const body = row?.content ?? '';
         const evalled =
           sensor.sensorId === 'upstream-coverage'
-            ? evalUpstreamCoverage(body, consumes)
+            ? evalUpstreamCoverage(body, checkedConsumes)
             : evalRequiredSections(body, artifactType, {
                 // Strictness ladder: the sensor ROW (authored in the block
                 // library) opts a workflow into failing on ABSENT structured
@@ -756,15 +846,19 @@ export const createSensorRunner = ({
                 // field-test compliance justifies flipping the switch.
                 strictStructuredBlocks: Boolean(sensor.strictStructuredBlocks),
                 recordTimestampExempt: Boolean(sensor.recordTimestampExempt),
+                noHeadingFloor: Boolean(sensor.noHeadingFloor),
               });
         details.push({ artifact: artifactType, id: row.id ?? null, ...evalled.detail });
         if (evalled.result === SENSOR_RESULT.FAIL) worst = SENSOR_RESULT.FAIL;
       }
     }
     if (gatePlane(sensor, plane) && deliverables === 0 && details.length === 0) {
-      return notApplicable('no matching deliverable at the gate', { fireOn: FIRE_ON_GATE });
+      return withUnverifiedConsumes(
+        notApplicable('no matching deliverable at the gate', { fireOn: FIRE_ON_GATE }),
+        unverified,
+      );
     }
-    return { result: worst, detail: { artifacts: details } };
+    return withUnverifiedConsumes({ result: worst, detail: { artifacts: details } }, unverified);
   };
 
   // Run one `script` sensor: glob the workspace for files the sensor matches,
@@ -1044,6 +1138,10 @@ export const createSensorRunner = ({
     outputArtifacts = [],
     inputArtifacts = [],
     stageId,
+    // The stage instance and unit this pass judges, which the graph stamps on
+    // every artifact the stage writes. Absent, every row of a type counts.
+    stageInstanceId = null,
+    unitSlug = null,
     changedFiles = null,
     planes = null,
   }) => {
@@ -1067,7 +1165,13 @@ export const createSensorRunner = ({
       try {
         outcome =
           kind === 'graph'
-            ? await runGraphSensor({ sensor, outputArtifacts, consumes, plane })
+            ? await runGraphSensor({
+                sensor,
+                outputArtifacts,
+                consumes,
+                plane,
+                owner: { stageInstanceId, unitSlug },
+              })
             : await runScriptSensor({ sensor, stageId, changedFiles, plane });
       } catch (e) {
         outcome = {
