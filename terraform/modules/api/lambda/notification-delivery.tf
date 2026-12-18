@@ -201,12 +201,13 @@ module "notification_delivery_lambda" {
   # Ten notifications are delivered concurrently, but Slack posts to the same
   # conversation are serialized. Ten posts with an eight-second request,
   # one retry and cooldowns can take 190 seconds. Teams posts to the same
-  # channel start 0.3 seconds apart without waiting for each other, so the
-  # last of ten starts after 2.7 seconds, and each request to Microsoft is
-  # bounded at eight seconds. A channel post is the token (8 s), a post that
-  # hits a rate limit (8 s), the wait (at most 2 s) and the post again (8 s):
-  # 26 seconds, so 29 seconds for the last of ten. Leave time for settings
-  # reads, token refresh and publication as well.
+  # channel start 0.55 seconds apart without waiting for each other, so the
+  # last of ten starts after 4.95 seconds, and each request to Microsoft is
+  # bounded at eight seconds. A channel post is the token (8 s), its turn
+  # (at most 4.95 s), a post that hits a rate limit (8 s), the wait (at most
+  # 2 s), its turn again (at most 5.5 s) and the post again (8 s): about 37
+  # seconds for the last of ten. Leave time for settings reads, token refresh
+  # and publication as well.
   timeout     = 300
   memory_size = 512
 

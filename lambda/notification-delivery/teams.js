@@ -6,8 +6,10 @@ import { teamsNotificationMessage } from './teams-message.js';
 // retried, once, and only within this small time budget. A timeout or an
 // uncertain answer may already have posted the message, so it is not retried.
 export const TEAMS_RETRY_BUDGET_MS = 2000;
-// Sends to the same destination start at least this long apart; see below.
-export const TEAMS_SEND_SPACING_MS = 300;
+// Sends to the same destination start at least this long apart: 30 seconds
+// over 60 sends, plus a margin, because the network can bring two requests
+// closer together than they started. See below.
+export const TEAMS_SEND_SPACING_MS = 550;
 // A token is used until this long before Entra ID says it expires, so that it
 // cannot expire between the check and the post.
 const TOKEN_MARGIN_MS = 5 * 60 * 1000;
@@ -36,11 +38,15 @@ const failureFields = (error) => {
 // one conversation (here a channel) to 7 operations in 1 second, 8 in 2 and
 // 60 in 30, and the requests of an app in a tenant to 50 a second. Sends to
 // the same channel from this container start at least TEAMS_SEND_SPACING_MS
-// apart, which keeps the ten notifications of a batch within 8 in 2 seconds.
-// A send does not wait for the previous one to end, as a Slack post does:
-// ten posts in a row, each up to 26 seconds, would take most of the 300
-// seconds of the function. A refusal for more than 60 posts to one channel in
-// 30 seconds, or for the limit of the tenant, is answered by the retry below.
+// apart, which keeps them within the limits per second and within 60 in 30
+// seconds. That holds for one container only: another container of the
+// function, delivering another batch, keeps its own turns. A send waits for
+// its turn before it checks the settings again and claims the attempt, so
+// that what it checks still holds when it posts. It does not wait for the
+// previous send to end, as a Slack post does: ten posts in a row, each up to
+// 26 seconds, would take most of the 300 seconds of the function. A refusal
+// of Teams with a Retry-After of at most TEAMS_RETRY_BUDGET_MS is waited for
+// once; after a longer one the message is logged as not sent.
 // https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit
 export const createTeamsSender = ({
   settings,
@@ -137,7 +143,8 @@ export const createTeamsSender = ({
 
   // When the next send to each destination may start, by its ID.
   const nextStart = new Map();
-  const startInTurn = async (id) => {
+  const startInTurn = async (destination) => {
+    const id = destination.channelId;
     const now = clock();
     for (const [other, at] of nextStart) if (at <= now) nextStart.delete(other);
     const start = Math.max(now, nextStart.get(id) ?? now);
@@ -145,13 +152,11 @@ export const createTeamsSender = ({
     if (start > now) await pause(start - now);
   };
 
-  const sendTo = async (accessToken, { tenantId, destination, activity }) => {
-    const { channelId } = destination;
-    await startInTurn(channelId);
-    return client.sendToChannel(accessToken, { tenantId, channelId, activity });
-  };
+  const sendTo = (accessToken, { tenantId, destination, activity }) =>
+    client.sendToChannel(accessToken, { tenantId, channelId: destination.channelId, activity });
 
-  // A rate limit comes before anything was posted, so one retry is safe.
+  // A rate limit comes before anything was posted, so one retry is safe. It
+  // waits for the time Teams names, then for its turn again.
   const post = async (accessToken, message) => {
     try {
       await sendTo(accessToken, message);
@@ -159,8 +164,19 @@ export const createTeamsSender = ({
       if (error.code !== 'TEAMS_RATE_LIMITED' || error.retryAfterMs > TEAMS_RETRY_BUDGET_MS)
         throw error;
       await pause(error.retryAfterMs);
+      await startInTurn(message.destination);
       await sendTo(accessToken, message);
     }
+  };
+
+  // The connection as it is now, if the bot was neither disconnected nor set
+  // up again since the attempt started and the notification still goes to
+  // the same destination.
+  const currentConnectionFor = async (notification, initial, destination) => {
+    const current = await store.read();
+    if (!isSameConnection(current, initial)) return undefined;
+    const latest = await destinationOf(notification);
+    return isSameDestination(latest, destination) ? current : undefined;
   };
 
   return async (notification) => {
@@ -171,11 +187,9 @@ export const createTeamsSender = ({
     if (!destination) return;
     const accessToken = await tokenOrNothing(initial);
     if (!accessToken) return;
-    // Stop if the bot was disconnected or set up again in the meantime, or if
-    // the notification goes elsewhere now.
-    const current = await store.read();
-    if (!isSameConnection(current, initial)) return;
-    if (!isSameDestination(await destinationOf(notification), destination)) return;
+    await startInTurn(destination);
+    const current = await currentConnectionFor(notification, initial, destination);
+    if (!current) return;
     // Validate the configured origin before reserving the attempt.
     messageOf(record);
     const delivery = {

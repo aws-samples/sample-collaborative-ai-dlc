@@ -414,6 +414,7 @@ describe('Teams delivery to the channel of a space', () => {
     const item = await world.record();
 
     await world.dispatch(item);
+    world.advance(1000);
     await world.dispatch(item);
 
     expect(posts()).toHaveLength(1);
@@ -440,6 +441,7 @@ describe('Teams delivery to the channel of a space', () => {
     const item = await world.record();
 
     expect(await world.dispatch(item)).toEqual({ batchItemFailures: [] });
+    world.advance(1000);
     await world.dispatch(item);
 
     expect(posts()).toHaveLength(1);
@@ -576,14 +578,17 @@ describe('Teams delivery to the channel of a space', () => {
   });
 
   it('spaces out ten posts to one channel so that Teams accepts all of them', async () => {
-    // Teams refuses a ninth operation in two seconds in one conversation.
+    // Teams refuses an eighth operation in one second, or a ninth in two
+    // seconds, in one conversation.
     const started = new Map();
     const strictConnector = async (_url, request) => {
       const id = JSON.parse(request.body).channelData.channel.id;
       const now = Date.now();
       const recent = (started.get(id) ?? []).filter((at) => at > now - 2000);
       started.set(id, [...recent, now]);
-      return recent.length >= 8 ? connectorReply(429, { 'retry-after': '30' }) : connectorReply();
+      const lastSecond = recent.filter((at) => at > now - 1000);
+      const isRefused = recent.length >= 8 || lastSecond.length >= 7;
+      return isRefused ? connectorReply(429, { 'retry-after': '30' }) : connectorReply();
     };
     const fetchImpl = async (url, request) =>
       url === TOKEN_URL ? tokenReply() : strictConnector(url, request);
@@ -600,6 +605,44 @@ describe('Teams delivery to the channel of a space', () => {
     const delivered = await Promise.all(items.map(deliveryOf));
     expect(delivered.map(({ teams }) => teams.status)).toEqual(Array(10).fill('sent'));
   }, 15_000);
+
+  it('starts the 61st post to one channel at least 30 seconds after the first', async () => {
+    // Teams refuses a 61st operation in 30 seconds in one conversation. The
+    // clock stands still, so each wait for a turn is the start of that post
+    // after the first.
+    const items = await Promise.all(Array.from({ length: 61 }, () => world.record()));
+
+    await Promise.all(items.map((record) => world.sender({ spaceId: world.projectId, record })));
+
+    expect(posts()).toHaveLength(61);
+    expect(Math.max(...world.pause.mock.calls.map(([ms]) => ms))).toBeGreaterThanOrEqual(30_000);
+  }, 30_000);
+
+  it('sends nothing to a space whose channel changes during the wait for its turn', async () => {
+    await world.dispatch(await world.record());
+    const item = await world.record({ eventType: 'question.pending' });
+    world.pause.mockImplementationOnce(async () => {
+      await put({ ...world.space, 'channel#teams': '19:other@thread.tacv2' });
+    });
+
+    await world.dispatch(item);
+
+    expect(world.pause).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(1);
+    expect(await deliveryOf(item)).toEqual({});
+  });
+
+  it('waits for its turn again after a Retry-After', async () => {
+    await world.dispatch(await world.record());
+    world.connector.mockResolvedValueOnce(connectorReply(429, { 'retry-after': '0' }));
+    world.advance(1000);
+    const item = await world.record({ eventType: 'question.pending' });
+
+    await world.dispatch(item);
+
+    expect(world.pause.mock.calls).toEqual([[0], [550]]);
+    expect((await deliveryOf(item)).teams.status).toBe('sent');
+  });
 
   it('asks again for a token after a request for it failed', async () => {
     world.fetchImpl.mockImplementationOnce(async () => new Response('{}', { status: 503 }));
