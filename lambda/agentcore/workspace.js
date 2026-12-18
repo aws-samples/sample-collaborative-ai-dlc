@@ -564,8 +564,9 @@ const findNpmBinDir = async ({ execPath, searchPath, ops }) => {
 };
 
 // Writes the shims to <offMountRoot>/.npm-guard and returns that directory, or
-// null when npm can't be found (the PATH is then left alone and npm runs
-// unguarded, as before).
+// null when npm or the guard can't be found. The PATH is then left alone and
+// npm runs unguarded, as before: a shim that names a missing guard would make
+// every npm and npx call fail.
 export const writeNpmShims = async ({
   offMountRoot,
   execPath = process.execPath,
@@ -584,6 +585,11 @@ export const writeNpmShims = async ({
     ops,
   });
   if (!npmBinDir) return null;
+  try {
+    await ops.stat(guard);
+  } catch {
+    return null;
+  }
   await ops.mkdir(shimDir, { recursive: true });
   for (const [name, entry] of Object.entries(NPM_ENTRIES)) {
     await ops.writeFile(

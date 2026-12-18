@@ -936,6 +936,18 @@ describe('npm guard shims', () => {
     expect(res.env).toEqual({});
   });
 
+  it('leaves PATH alone when the guard is missing from the image', async () => {
+    await pkg(ws);
+    const res = await redirectHeavyDirs({
+      workspaceDir: ws,
+      offMountRoot: off,
+      npmShims: (args) => writeNpmShims({ ...args, guard: path.join(root, 'missing-guard.cjs') }),
+    });
+    expect(res.links.map((l) => l.action)).toEqual(['created']);
+    expect(res.env).toEqual({});
+    await expect(lstat(path.join(off, '.npm-guard'))).rejects.toThrow();
+  });
+
   it('sets no PATH for a workspace with only pnpm roots', async () => {
     await pkg(ws);
     await writeFile(path.join(ws, 'pnpm-lock.yaml'), '');
