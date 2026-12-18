@@ -117,6 +117,17 @@ tfvar_string() {
     printf '%s' "$value"
 }
 
+# How to refresh an old epoch. The managed installer passes the exact command
+# for its installation; on its own this script names the --var form.
+os_packages_refresh_hint() {
+    local current_week="$1"
+    if [[ -n "${AIDLC_OS_PACKAGES_REFRESH_COMMAND:-}" ]]; then
+        printf 'To refresh them, run: %s' "$AIDLC_OS_PACKAGES_REFRESH_COMMAND"
+        return
+    fi
+    printf "To refresh them, run the installer's update --refresh-os-packages, or pass --var os_packages_epoch=%s." "$current_week"
+}
+
 # Reports which os_packages_epoch the plan uses. Terraform gives --var
 # precedence over the tfvars files, and both over TF_VAR_os_packages_epoch.
 report_os_packages_epoch() {
@@ -140,7 +151,8 @@ report_os_packages_epoch() {
 
     current_week="$(date -u +%G-W%V)"
     if [[ "$source" != "--var" && "$value" =~ ^[0-9]{4}-W[0-9]{2}$ && "$value" < "$current_week" ]]; then
-        echo "$(ui_style 2 Note:) the images' OS packages were last refreshed in $value. To refresh them, run the installer's update --refresh-os-packages, or pass --var os_packages_epoch=$current_week." >&2
+        echo "$(ui_style 2 Note:) the images' OS packages were last refreshed in $value. $(os_packages_refresh_hint "$current_week")" >&2
+        echo "  A refresh rebuilds the AgentCore and Yjs images and creates a new AgentCore runtime version: run it when no intent is running." >&2
     fi
 
     # States from releases without the output have no deployed epoch to keep.

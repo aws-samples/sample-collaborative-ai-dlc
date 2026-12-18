@@ -3387,7 +3387,7 @@ test('installer summary repeats the deployed OS package epoch, with the refresh 
   assert.equal(old.status, 0, old.stderr);
   assert.match(
     old.stdout,
-    /^  OS packages: +last refreshed 2026-W01; refresh with update --refresh-os-packages$/m,
+    /^  OS packages: +last refreshed 2026-W01; refresh with: XDG_CONFIG_HOME=\S+ XDG_DATA_HOME=\S+ bash \S+\/scripts\/install\.sh update --refresh-os-packages --version 2\.0\.0( --profile \S+)?$/m,
   );
 
   const current = run('bash', [installer, 'update', '--version', '2.0.0', '--reapply'], {
@@ -4303,7 +4303,9 @@ const stubIsoWeek = (bin) =>
     { mode: 0o755 },
   );
 
-test('installer refreshes OS packages only on request and persists the epoch', () => {
+// A v2.2.0 release whose deploy-terraform.sh logs the phase, the epoch in the
+// tfvars file and the refresh command the installer passes to it.
+const osRefreshFixture = () => {
   const repository = createReleaseRepository();
   writeFileSync(
     join(repository, 'scripts/deploy-terraform.sh'),
@@ -4312,6 +4314,7 @@ test('installer refreshes OS packages only on request and persists the epoch', (
       'tfvars="$AIDLC_CONFIG_DIR/environments/$1.tfvars"',
       'epoch="$(sed -nE \'s/^os_packages_epoch = "(.*)"$/\\1/p\' "$tfvars")"',
       'printf "%s %s\\n" "$3" "${epoch:-none}" >> "$AIDLC_DEPLOY_LOG"',
+      'printf "%s\\n" "${AIDLC_OS_PACKAGES_REFRESH_COMMAND:-}" > "$AIDLC_DEPLOY_LOG.command"',
       '[[ "$3" == "${AIDLC_FAIL_PHASE:-}" ]] && exit 42',
       'exit 0',
       '',
@@ -4343,7 +4346,11 @@ test('installer refreshes OS packages only on request and persists the epoch', (
   const deployments = () => readFileSync(env.AIDLC_DEPLOY_LOG, 'utf8').trim().split('\n');
   const update = (args, extra = {}) =>
     run('bash', [installer, 'update', ...args], { env: { ...env, ...extra } });
+  return { env, tfvars, pending, deployments, update };
+};
 
+test('installer refreshes OS packages only on request and persists the epoch', () => {
+  const { env, tfvars, pending, deployments, update } = osRefreshFixture();
   const installed = run('bash', [installer, 'install'], { env });
   assert.equal(installed.status, 0, installed.stderr);
   assert.deepEqual(deployments(), ['plan none', 'apply none']);
@@ -4412,6 +4419,30 @@ test('installer refreshes OS packages only on request and persists the epoch', (
     pinned.stderr.includes(`does not rebuild pinned images (agentcore in ${tfvars})`),
     pinned.stderr,
   );
+});
+
+test('the installer hands deploy-terraform.sh the command that refreshes this installation', () => {
+  const { env, deployments, update } = osRefreshFixture();
+  const installed = run('bash', [installer, 'install', '--profile', 'aidlc-test'], { env });
+  assert.equal(installed.status, 0, installed.stderr);
+  const reapplied = update(['--reapply']);
+  assert.equal(reapplied.status, 0, reapplied.stderr);
+  const command = readFileSync(`${env.AIDLC_DEPLOY_LOG}.command`, 'utf8').trim();
+  assert.equal(
+    command,
+    `XDG_CONFIG_HOME=${env.XDG_CONFIG_HOME} XDG_DATA_HOME=${env.XDG_DATA_HOME} ` +
+      `bash ${join(root, installer)} update --refresh-os-packages --version 2.2.0 --profile aidlc-test`,
+  );
+
+  // Pasted into a shell whose XDG folders name another place, it refreshes
+  // this installation.
+  const elsewhere = mkdtempSync(join(tmpdir(), 'aidlc-elsewhere-'));
+  const pasted = run('bash', ['-c', command], {
+    env: { ...env, XDG_CONFIG_HOME: elsewhere, XDG_DATA_HOME: elsewhere },
+  });
+  assert.equal(pasted.status, 0, pasted.stderr);
+  assert.deepEqual(deployments().slice(-2), ['plan 2026-W53', 'apply 2026-W53']);
+  assert.match(readFileSync(join(env.AIDLC_AWS_LOG), 'utf8'), /^profile=aidlc-test /m);
 });
 
 test('tfvars_upsert appends on a new line when the file lacks a final newline', () => {
