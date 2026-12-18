@@ -559,6 +559,101 @@ describe('IntentContext', () => {
     },
   );
 
+  function RestartProbe() {
+    const { mayControlStage, mayRewindStage, mayCancelRun, mayReshapeStages, mayRetryFailedStage } =
+      useIntent();
+    return (
+      <output>
+        {JSON.stringify({
+          decide: mayControlStage('design'),
+          restart: mayRewindStage('design'),
+          guided: mayRewindStage('design', { guided: true }),
+          cancel: mayCancelRun(),
+          reshape: mayReshapeStages(['design']),
+          retry: mayRetryFailedStage('design'),
+        })}
+      </output>
+    );
+  }
+  const enforcedAccess = (restartAccess: Record<string, unknown>) => ({
+    enforceStageRoles: true,
+    stages: [{ stageId: 'design', stageInstanceId: 'si-1', access: { edit: true, decide: true } }],
+    restartAccess,
+  });
+
+  it('follows the API restart fence even when the member decides the named stage', async () => {
+    get.mockResolvedValue(detail({ status: 'WAITING', currentStage: 'design' }));
+    getResponsibilities.mockResolvedValue(
+      enforcedAccess({
+        cancel: false,
+        recoveryRetry: false,
+        reshape: false,
+        rewind: { design: { restart: false, guided: false } },
+      }),
+    );
+    renderProvider(<RestartProbe />);
+    expect(await screen.findByText(/"decide":true/)).toHaveTextContent(
+      '{"decide":true,"restart":false,"guided":false,"cancel":false,"reshape":false,"retry":false}',
+    );
+  });
+
+  it('allows a plain restart when only the guided rewind resets a later stage', async () => {
+    get.mockResolvedValue(detail({ status: 'WAITING', currentStage: 'design' }));
+    getResponsibilities.mockResolvedValue(
+      enforcedAccess({
+        cancel: true,
+        recoveryRetry: true,
+        reshape: true,
+        rewind: { design: { restart: true, guided: false } },
+      }),
+    );
+    renderProvider(<RestartProbe />);
+    expect(await screen.findByText(/"decide":true/)).toHaveTextContent(
+      '{"decide":true,"restart":true,"guided":false,"cancel":true,"reshape":true,"retry":true}',
+    );
+  });
+
+  it.each([
+    ['not_implemented', true],
+    ['section_aborted', false],
+  ])('retries a failed stage by the recovery capability (failure=%s)', async (code, retry) => {
+    get.mockResolvedValue(
+      detail({ status: 'FAILED', currentStage: 'design', failure: { code, message: code } }),
+    );
+    getResponsibilities.mockResolvedValue(
+      enforcedAccess({
+        cancel: false,
+        recoveryRetry: true,
+        reshape: false,
+        rewind: { design: { restart: false, guided: false } },
+      }),
+    );
+    renderProvider(<RestartProbe />);
+    expect(await screen.findByText(/"decide":true/)).toHaveTextContent(`"retry":${retry}`);
+  });
+
+  it('offers no restart to a member until the access response arrives', async () => {
+    get.mockResolvedValue(detail({ status: 'WAITING', currentStage: 'design' }));
+    getResponsibilities.mockReturnValue(new Promise(() => {}));
+    renderProvider(<RestartProbe />);
+    expect(await screen.findByText(/"decide":false/)).toHaveTextContent(
+      '{"decide":false,"restart":false,"guided":false,"cancel":false,"reshape":false,"retry":false}',
+    );
+  });
+
+  it('keeps the space role for restarts when stage roles are not enforced', async () => {
+    get.mockResolvedValue(detail({ status: 'WAITING', currentStage: 'design' }));
+    getResponsibilities.mockResolvedValue({
+      enforceStageRoles: false,
+      stages: [],
+      unattributedAccess: { edit: true, decide: true },
+    });
+    renderProvider(<RestartProbe />);
+    expect(await screen.findByText(/"decide":true/)).toHaveTextContent(
+      '{"decide":true,"restart":true,"guided":true,"cancel":true,"reshape":true,"retry":true}',
+    );
+  });
+
   it('stageRows: scope-filters the plan and appends live rows outside it', async () => {
     get.mockResolvedValue({
       ...detail(),
