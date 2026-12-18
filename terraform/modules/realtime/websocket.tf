@@ -106,6 +106,16 @@ resource "aws_apigatewayv2_stage" "main" {
       integrationErr = "$context.integrationErrorMessage"
     })
   }
+
+  # The stage sets no default route settings, and the AWS provider records the
+  # throttling limits it never set as 0. Without this, an apply after any
+  # change to these settings outside Terraform writes 0 and 0, and API Gateway
+  # then answers every $connect with 429 (hashicorp/terraform-provider-aws#30373).
+  # To manage these settings in Terraform, remove this rule and set both
+  # throttling limits explicitly: with the rule, a block only applies on create.
+  lifecycle {
+    ignore_changes = [default_route_settings]
+  }
 }
 
 # Lambda permissions for API Gateway
