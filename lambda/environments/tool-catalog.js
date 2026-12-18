@@ -161,11 +161,11 @@ export const SYSTEM_TOOL_TEMPLATES = [
     category: 'language-sdk',
     publisher: 'The Go project',
     version: archiveVersion({
-      version: '1.27.4',
+      version: '1.27.5',
       distribution: 'Official Go',
       publisher: 'The Go project',
-      url: 'https://go.dev/dl/go1.27.4.linux-arm64.tar.gz',
-      checksum: '3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92',
+      url: 'https://go.dev/dl/go1.27.5.linux-arm64.tar.gz',
+      checksum: '6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb',
       checksumEvidenceUrl: 'https://go.dev/dl/?mode=json&include=all',
       preset: 'go',
       executables: [
@@ -255,8 +255,8 @@ const X86_64_TEMPLATE_SOURCES = {
       'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.8%2B9/OpenJDK21U-jdk_x64_linux_hotspot_21.0.8_9.tar.gz.sha256.txt',
   },
   go: {
-    url: 'https://go.dev/dl/go1.27.4.linux-amd64.tar.gz',
-    checksum: '7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840',
+    url: 'https://go.dev/dl/go1.27.5.linux-amd64.tar.gz',
+    checksum: '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91',
     evidenceUrl: 'https://go.dev/dl/?mode=json&include=all',
   },
   rust: {
