@@ -1,6 +1,6 @@
 {
   "name": "sample-collaborative-ai-dlc",
-  "version": "2.6.0-dev",
+  "version": "2.6.0",
   "private": true,
   "workspaces": [
     "lambda/agentcore",
