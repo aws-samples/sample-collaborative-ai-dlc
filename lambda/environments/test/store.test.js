@@ -386,6 +386,69 @@ describe('environment registry store', () => {
     });
   });
 
+  it('versions the shared agent context with each revision it writes', async () => {
+    const ddb = { send: vi.fn().mockResolvedValue({}) };
+    const store = createEnvironmentStore({
+      ddb,
+      tableName: 'registry',
+      ids: () => 'new',
+      clock: () => '2026-08-12T12:00:00.000Z',
+    });
+    const recipe = {
+      schemaVersion: 1,
+      base: {
+        environmentId: 'standard',
+        revisionId: 'core-new',
+        imageUri: 'core-repository',
+        imageDigest: `sha256:${'c'.repeat(64)}`,
+      },
+      tools: {},
+      buildTools: {},
+      aptPackages: [],
+      environmentVariables: {},
+      buildCommands: [],
+    };
+    const lastTransaction = () => ddb.send.mock.calls.at(-1)[0].input.TransactItems;
+    const createWith = (extra) =>
+      store.createEnvironment({
+        environmentId: 'custom',
+        name: 'Custom',
+        description: 'Use glab.',
+        recipe,
+        createdBy: 'admin@example.com',
+        ...extra,
+      });
+
+    await createWith({ shareWithAgents: true });
+    expect(lastTransaction()[1].Put.Item.agentContext).toEqual({ description: 'Use glab.' });
+
+    await createWith({});
+    expect(lastTransaction()[1].Put.Item.agentContext).toBeNull();
+
+    await store.createRevision({
+      environment: { environmentId: 'custom' },
+      recipe,
+      createdBy: 'admin@example.com',
+      agentContext: { description: 'Use glab.' },
+    });
+    expect(lastTransaction()[0].Put.Item.agentContext).toEqual({ description: 'Use glab.' });
+  });
+
+  it('saves whether an environment is shared with agents', async () => {
+    const ddb = { send: vi.fn().mockResolvedValue({ Attributes: { environmentId: 'custom' } }) };
+    const store = createEnvironmentStore({
+      ddb,
+      tableName: 'registry',
+      clock: () => '2026-08-10T00:00:00.000Z',
+    });
+
+    await store.updateEnvironment('custom', { shareWithAgents: true });
+
+    const { input } = ddb.send.mock.calls[0][0];
+    expect(input.UpdateExpression).toContain('shareWithAgents = :shareWithAgents');
+    expect(input.ExpressionAttributeValues[':shareWithAgents']).toBe(true);
+  });
+
   it('only sends expression-name aliases that an environment update uses', async () => {
     const ddb = {
       send: vi.fn().mockResolvedValue({

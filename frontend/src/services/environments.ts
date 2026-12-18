@@ -117,6 +117,7 @@ export interface ManagedEnvironment {
   environmentId: string;
   name: string;
   description: string;
+  shareWithAgents?: boolean;
   system: boolean;
   status: EnvironmentStatus;
   baseEnvironmentId: string | null;
@@ -353,6 +354,7 @@ export const environmentsService = {
     environmentId?: string;
     name: string;
     description?: string;
+    shareWithAgents?: boolean;
     baseEnvironmentId: string;
     compute?: ComputeSelection;
     recipe: EnvironmentRecipeInput;
@@ -362,6 +364,7 @@ export const environmentsService = {
     input: {
       name?: string;
       description?: string;
+      shareWithAgents?: boolean;
       baseEnvironmentId: string;
       recipe: EnvironmentRecipeInput;
     },
