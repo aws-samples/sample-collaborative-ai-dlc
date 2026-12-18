@@ -1068,9 +1068,10 @@ Personal choices require a verified account for the connected app and workspace.
 The delivery function uses these settings for personal and shared Slack messages.
 Microsoft Teams supports platform setup, personal account linking and space
 destinations, with `personalDelivery: false`, so a person cannot choose it
-yet; whether it is selected by default is decided when the platform sends to
-Teams. Nothing sends to it yet: the delivery function has no Teams sender and
-leaves the channel out.
+yet; whether it is selected by default is decided when the platform sends
+personal messages. The delivery function sends shared Teams messages only:
+each one starts a new conversation in the space's channel through the Bot
+Framework Connector, and a personal record is never sent to Teams.
 
 A channel has one of three states: `not_configured`, `configured` or `error`.
 The state is a platform setting, not part of the registry. A channel that needs
@@ -1308,8 +1309,16 @@ Microsoft Entra ID for a Bot Framework token (client credentials, scope
 `https://api.botframework.com/.default`) first and stores nothing when Entra ID
 refuses it. Save and disconnect advance the admin revision; a check preserves
 it. A refused check marks the channel `error`; a check that cannot reach Entra
-ID keeps the state and records the issue. Like Slack, the state of Teams shows
-in `GET /admin/notification-settings` without its record.
+ID keeps the state and records the issue. Delivery keeps the Bot Framework
+token in memory for the tenant, app ID and secret version it was issued for,
+until five minutes before it expires; sends that need a new token at the same
+time share one request. It marks the channel `error`, without advancing the
+revision, when Entra ID refuses the credentials (an `AADSTS` code the
+platform names, or `invalid_client` or `unauthorized_client`), the stored
+secret version is gone or unreadable, or the Bot Connector refuses the bot
+(401); any other refusal of Entra ID counts as Entra ID being unavailable,
+and a refusal for one channel (403, 404) is only logged. Like Slack, the state
+of Teams shows in `GET /admin/notification-settings` without its record.
 
 OAuth state binds the administrator, expected revision and server-owned callback.
 The callback rechecks current platform-admin authorization and claims the attempt
@@ -1406,7 +1415,8 @@ The settings function also has `secretsmanager:GetSecretValue` and
 `SLACK_ACCOUNT_REDIRECT_URI` is the canonical HTTPS account callback URL.
 It has the same two actions on the Teams secret, supplied through
 `TEAMS_APP_SECRET_ARN`. `TEAMS_ACCOUNT_REDIRECT_URI` is the canonical HTTPS
-callback URL of a Microsoft account sign-in.
+callback URL of a Microsoft account sign-in. The delivery function has only
+`secretsmanager:GetSecretValue` on that secret, under the same variable.
 
 No data migration is needed. Existing retention and user preferences remain
 unchanged; spaces without a settings item start with every shared kind off.
@@ -1832,6 +1842,28 @@ not replay delivery on other channels.
 Admin checks and delivery share token refresh through
 `lambda/shared/slack/connection.js`, using the existing revision and secret-version
 guards. Permanent token failures mark the platform connection as needing attention.
+
+**Teams channel.** Delivery uses a Bot Framework token of the connected bot and
+rereads the connection right before it sends. A shared message starts a new
+conversation in the space's channel (`POST /v3/conversations` with the channel
+and the tenant in `channelData`). A personal record is never sent to Teams.
+
+Right before the claim, after rereading the connection, delivery computes
+the destination again and stops when it changed: another channel or none for
+the space. Posts to the same channel from one function instance start at least
+300 ms apart, without waiting for each other
+([rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)).
+
+`delivery.teams` is claimed and recorded like `delivery.slack`. Only an
+explicit rate limit (412 or 429) within two seconds is retried, once; a rate
+limit comes before anything is posted. A 403 for a channel
+(`TEAMS_APP_NOT_IN_TEAM`) is logged and leaves the connection as it is. It
+usually means that the Teams app of the bot is missing, but an administrator
+or a person may also have blocked the bot: the log line names Microsoft's code
+(`providerCode`) when it is one of the codes Microsoft documents for these
+refusals. `InvalidBotApiHost`, a tenant in a government cloud, marks the
+channel `error` (`TEAMS_CLOUD_NOT_SUPPORTED`). Failure log lines say that
+the destination was a `space`, never which one.
 
 **In-app channel.** The notification is sent to the personal channel of the
 recipient on the application WebSocket. The message holds the entry the inbox

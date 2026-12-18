@@ -142,6 +142,7 @@ The platform currently delivers notifications through:
 
 - **In-app**: [toasts](#toasts) in the open application. Clear it for a kind to get that kind without a toast.
 - **Browser push**: [notifications of your browser or device](#browser-push), also while the application is closed. It can be selected once a Platform Admin has set it up, and it reaches the devices you turned it on for.
+- **Slack**: a message from the Slack app to your linked Slack account, as described below.
 
 A kind with no channel selected is behind the bell only.
 
@@ -183,10 +184,10 @@ notification choices. If the administrator connects a bot of another app or
 tenant, the card shows **Not linked**: connect again. A guest of the tenant of
 the bot can connect too. If your organization has to approve the app first,
 the page asks you to turn to your Microsoft administrator. Microsoft Teams does
-not appear in your notification settings yet: sending messages to Teams is not
-implemented. A Space Owner can save a
-[Teams channel for the space](projects.md#notifications), but delivery to Teams
-is not available yet either.
+not appear in your notification settings yet: sending personal messages to
+Teams is not implemented. A Space Owner can save a
+[Teams channel for the space](projects.md#notifications), and the selected
+notifications of the space are posted there.
 
 A change applies from the next notification on. Switching a kind off leaves the entries you already have in the list until they expire, and switching it on again does not bring back what happened in between. Each message gives you one kind of notification: when a message mentions you while mentions are switched off, you get no entry for it, also not as a reply.
 

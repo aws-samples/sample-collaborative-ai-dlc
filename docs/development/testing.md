@@ -149,6 +149,37 @@ DynamoDB Local and mocked Microsoft HTTP responses. They do not prove the
 consent and sign-in flow of a real tenant. Do not put authorization codes or
 tokens in test reports.
 
+## Microsoft Teams delivery
+
+Use a test tenant with a single-tenant bot connected as described in
+[Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications),
+and the Teams app of the bot created as described in
+[Set up the Microsoft side](../getting-started/setup.md#set-up-the-microsoft-side).
+To test delivery in the deployed environment:
+
+1. Add the app to a test team, save one of its channel IDs for a space, and
+   enable Gates, Questions and New space members for Teams. Run an intent
+   until it reaches a gate. Expect one new post in the channel, with an
+   **Open in AI-DLC** button that opens the gate.
+2. Save a channel of a team without the app and produce an event. Nothing must
+   appear, and the delivery logs must show `NotificationTeamsFailed` with the
+   code `TEAMS_APP_NOT_IN_TEAM` and `destination: "space"`, with no token,
+   channel ID or message content. Other channels must keep working.
+3. Remove the Microsoft Teams channel from the Azure Bot and produce an event.
+   The card in Platform Admin must show **Needs attention**. Add the channel
+   again, select **Check connection**, and the next event must be posted.
+4. **Replace credentials** with another app. The space channel must keep
+   getting posts once the Teams app of the new bot is in its team.
+
+Automated delivery tests use DynamoDB Local for settings, notification records
+and conditional attempt writes, and injected Microsoft HTTP responses. They
+cover replay and concurrent claims, changed destinations, opt-outs, rate
+limits, the spacing of sends to one conversation, refused messages and
+refused credentials. They do not prove delivery to a real Teams tenant.
+
+After testing, disconnect the platform and remove the test app from the test
+team. Do not put credentials or tokens in test reports.
+
 ## Local Git tests
 
 Run `npm run test:git` for verbose Git tests (requires Docker), or

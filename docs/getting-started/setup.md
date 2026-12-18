@@ -528,48 +528,198 @@ For a separate free workspace and a repeatable test procedure, see
 ## Configure Microsoft Teams notifications
 
 A Platform Admin can connect one Microsoft Teams bot in **Platform Admin →
-Notifications → Microsoft Teams**. This release stores and checks the bot
-credentials, lets members connect their Microsoft account and lets Space
-Owners save the Teams channel of a space; members cannot choose Teams for their
-notifications, and no message is sent to Teams yet.
+Notifications → Microsoft Teams**. Space Owners can then save the Teams
+channel of a space, and the bot posts the notifications the space chose to
+that channel. Members can connect their Microsoft account in **Account
+settings**, but cannot choose Microsoft Teams for their own notifications yet,
+so personal notifications are not sent to Teams.
 
 The platform uses a single-tenant bot of the Bot Framework in the Microsoft
-commercial cloud; government and China clouds are not supported. Microsoft no
-longer lets you create
+commercial cloud; Teams for government (GCC, GCC High and DoD) and the China
+cloud are not supported. Microsoft no longer lets you create
 [multi-tenant bots](https://learn.microsoft.com/azure/bot-service/bot-service-quickstart-registration),
 and the
 [Office 365 connectors](https://devblogs.microsoft.com/microsoft365dev/retirement-of-office-365-connectors-within-microsoft-teams/)
 (incoming webhooks) in Teams were retired.
 
-1. In the Azure portal, create an **Azure Bot** resource. Under **Microsoft App
-   ID**, choose the type **Single Tenant** in the Microsoft Entra tenant of your
-   organization, and let it create a new app registration for the bot alone.
-   Whoever holds the client secret can act as that app, so give the app
-   registration no Microsoft Graph application permissions.
-2. Under **Channels**, add **Microsoft Teams**.
-3. Open the app registration of the bot and create a client secret under
-   **Certificates & secrets**. Copy its value; Entra ID shows it only once.
-4. In the platform's Microsoft Teams card, enter the **Directory (tenant) ID**,
-   the **App (client) ID** and the **Client secret**, then select **Save and
-   connect**.
-5. So that members can connect their Microsoft account, open
-   **Authentication** in the same app registration, add the **Web** platform
-   and add the redirect URI
-   `https://<your-platform-host>/teams/account/callback`. The setup guide of
-   the card shows it with a copy button. No ID token or implicit grant setting
-   is needed. Members sign in with the delegated `openid` and `profile`
-   permissions. If your tenant limits user consent or requires user
-   assignment for the app, an administrator of the tenant grants consent for
-   these permissions, according to your tenant's policy (see
-   [Configure how users consent to applications](https://learn.microsoft.com/entra/identity/enterprise-apps/configure-user-consent)).
-   An app registration with a custom signing key (a claims-mapping policy) is
-   not supported: the sign-in fails with "could not be verified".
+### Set up the Microsoft side
 
-The platform asks Microsoft Entra ID for a Bot Framework token with these
-credentials before it stores them. If Entra ID refuses them, the card shows
-what is wrong (the tenant, the app ID, or a wrong or expired secret) and
-nothing is stored. A token proves that the three values belong together; it
-does not prove that the bot is registered for Teams.
+If you have never set up a Teams bot, follow these steps in order. Each step
+names where it is done and what you see when it is missing. Microsoft now
+calls bots "agents" on some of its pages; the steps use the labels of the
+pages they link to.
+
+1. **Register an app in Microsoft Entra ID.** In the
+   [Microsoft Entra admin center](https://entra.microsoft.com), open **Entra
+   ID → App registrations → New registration** and choose **Single tenant
+   only** under **Supported account types**
+   ([Register an app](https://learn.microsoft.com/entra/identity-platform/quickstart-register-app)).
+   Use this app for the bot alone. Whoever holds its client secret can act as
+   the app, so give it no Microsoft Graph application permissions.
+   - On the **Overview** of the app, copy the **Application (client) ID** and
+     the **Directory (tenant) ID**.
+   - Under **Certificates & secrets**, create a client secret and copy its
+     **Value**; Entra ID shows it only once
+     ([Add a client secret](https://learn.microsoft.com/entra/identity-platform/how-to-add-credentials)).
+     Do not copy the **Secret ID**: Entra ID refuses it as an invalid client
+     secret (`AADSTS7000215`), and the card says to check the client secret.
+   - Under **Authentication**, add the **Web** platform with the redirect URI
+     `https://<your-platform-host>/teams/account/callback`. The setup guide of
+     the platform's Microsoft Teams card shows it with a copy button. No ID
+     token or implicit grant setting is needed. Members sign in with the
+     delegated `openid` and `profile` permissions. If your tenant limits user
+     consent or requires user assignment for the app, an administrator of the
+     tenant grants consent for these permissions, according to your tenant's
+     policy (see
+     [Configure how users consent to applications](https://learn.microsoft.com/entra/identity/enterprise-apps/configure-user-consent)).
+     An app registration with a custom signing key (a claims-mapping policy)
+     is not supported: the sign-in fails with "could not be verified".
+
+   _When it is missing:_ **Save and connect** in Platform Admin says what
+   Entra ID refused (the tenant, the app ID, or a wrong or expired secret) and
+   stores nothing. Without the redirect URI, Microsoft refuses the sign-in of
+   a member on its own page
+   ([redirect URI mismatch](https://learn.microsoft.com/troubleshoot/entra/entra-id/app-integration/error-code-aadsts50011-redirect-uri-mismatch)).
+
+2. **Register the bot as an Azure Bot.** In the
+   [Azure portal](https://portal.azure.com/), create an **Azure Bot**
+   resource. Under **Microsoft App ID**, choose the type **Single Tenant** and
+   use the existing app registration of step 1
+   ([Register a bot with Azure](https://learn.microsoft.com/azure/bot-service/bot-service-quickstart-registration)).
+   Under **Channels**, select **Microsoft Teams**, read and agree to the terms
+   of service, keep the commercial cloud on the **Messaging** tab (not a
+   government cloud), and select **Apply**
+   ([Connect a bot to Microsoft Teams](https://learn.microsoft.com/azure/bot-service/channel-connect-teams)).
+   The platform only sends messages and receives none, so it has no messaging
+   endpoint to give you.
+
+   _When it is missing:_ the credentials are still accepted, because a token
+   of Entra ID does not prove that the bot is registered for Teams. The first
+   message fails instead: when Teams refuses the bot, the card in Platform
+   Admin shows **Needs attention**.
+
+   Microsoft also documents a Teams-managed registration of the bot, made in
+   the Teams Developer Portal or with the Teams developer CLI, which needs no
+   Azure subscription
+   ([Choose a registration type](https://learn.microsoft.com/microsoftteams/platform/agents-in-teams/choose-agent-registration-type)).
+   It is not verified with this platform yet, so this guide describes the
+   Azure Bot only.
+
+3. **Create the Teams app of the bot.** An Azure Bot alone is not a Teams app,
+   and Teams accepts a message of the bot only where its app is installed
+   ([Upload your custom app](https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-upload)).
+   In the [Teams Developer Portal](https://dev.teams.microsoft.com/), select
+   **Apps → New app**
+   ([Developer Portal](https://learn.microsoft.com/microsoftteams/platform/concepts/build-and-test/teams-developer-portal)).
+   - Under **Basic information**, fill in the app names, the short and full
+     descriptions, the developer name and the website, privacy and terms of
+     use URLs: the
+     [app manifest](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-developer)
+     requires them before the app can be published.
+   - Under **Branding**, add a color icon of 192×192 pixels and an outline
+     icon of 32×32 pixels, both PNG
+     ([icons](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-icons)).
+   - Under **App features**, add a **Bot** with the app (client) ID of step
+     1, which is the Microsoft App ID of the Azure Bot of step 2: enter that
+     ID or pick that bot, and do not let the Developer Portal create a bot of
+     its own. The manifest keeps it as `botId`, the Microsoft App ID of the
+     bot
+     ([app manifest](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-bots)).
+     The Entra app, the Azure Bot, the Teams app and Platform Admin must all
+     have this one ID. Select the **Team** scope, for space
+     channels (`team` in the
+     [app manifest](https://learn.microsoft.com/microsoft-365/extensibility/schema/root-bots)).
+   - In the manifest of the app (`manifest.json`), set `"manifestVersion"`
+     to `"1.25"` or later, add `"supportsChannelFeatures": "tier1"` at the
+     top level, and remove `"supportedChannelTypes"` if it is there: an app
+     with manifest v1.25 or later that declares `supportedChannelTypes` cannot
+     be uploaded. For a private or shared channel, also add the app to that
+     channel in step 5
+     ([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels#migrate-from-supportedchanneltypes)).
+
+   _When it is missing:_ there is nothing to install in steps 4 and 5, and
+   every message is refused as described in step 6.
+
+4. **Make the app available in your organization.** In the Developer Portal,
+   select **Publish → Publish to org**; a Teams administrator approves it in
+   the Teams admin center
+   ([Publish your app](https://learn.microsoft.com/microsoftteams/platform/concepts/deploy-and-publish/apps-publish-overview)).
+   Or upload it as a custom app in Teams: first download the app package, a
+   zip file, from the Developer Portal (**Publish → Publish to store →
+   Download app package**,
+   [Manage your apps](https://learn.microsoft.com/microsoftteams/platform/concepts/build-and-test/manage-your-apps-in-developer-portal)),
+   then select **Apps → Manage your apps → Upload an app → Upload a custom
+   app** in Teams; the Teams administrator must allow custom apps for you
+   ([Upload custom apps](https://learn.microsoft.com/microsoftteams/teams-custom-app-policies-and-settings)).
+
+   _When it is missing:_ the app cannot be added in Teams, so step 5 cannot be
+   done. When the policies of the tenant block it, adding the app to a team
+   fails with "Permissions needed. Ask your IT admin to add … to this
+   team/chat/meeting." Any of these settings in the Teams admin center can be
+   the cause (labels as the admin center showed them in December 2026):
+   - In **Teams apps → Manage apps**, open the app. Its app status must be
+     **Unblocked**, and under **Manage access**, **Available to** must
+     include the people who add it, for example **Everyone (org-wide
+     default)**. The same page has **Add to team**, to add the app to the team
+     of a space channel. If the app was submitted to the organization, its
+     **Publishing status** must be **Published**
+     ([Manage apps](https://learn.microsoft.com/microsoftteams/manage-apps),
+     [Publish a custom app](https://learn.microsoft.com/microsoftteams/submit-approve-custom-apps)).
+   - Custom apps must be allowed in **Org-wide app settings**, and **Upload
+     custom apps** must be on in the app setup policy of those people, under
+     **Teams apps → Setup policies**, where **Global (Org-wide default)**
+     applies to everyone without another policy
+     ([Manage custom app policies and settings](https://learn.microsoft.com/microsoftteams/teams-custom-app-policies-and-settings),
+     [App setup policies](https://learn.microsoft.com/microsoftteams/teams-app-setup-policies)).
+
+   A bot works in Teams only as part of a Teams app package, with custom app
+   upload allowed and the app allowed in the organization. To upload a
+   changed manifest again, delete the existing app first, then upload the
+   changed package. After a policy is edited or assigned, the change can
+   take a few hours to take effect
+   ([App setup policies](https://learn.microsoft.com/microsoftteams/teams-app-setup-policies#use-app-setup-policy-to-allow-agents)).
+
+5. **Install the app where messages go.** Add the app to each team whose
+   channel a space uses. For a private or shared channel, also add it to that
+   channel
+   ([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels)).
+
+   The platform installs nothing for you. Teams accepts a message a bot sends
+   on its own only where its app is installed
+   ([Send proactive messages](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
+
+6. **Know the symptoms of a missing step.**
+   - **A team without the app:** Teams refuses the post (403) and nothing
+     appears in the channel. The refusal shows only in the logs of the
+     notification delivery function: `NotificationTeamsFailed` with the code
+     `TEAMS_APP_NOT_IN_TEAM`, or `TEAMS_CHANNEL_NOT_FOUND` for a channel that
+     does not exist.
+   - A 403 usually means that the app is missing, but a Teams administrator
+     may also have blocked the app, or a person may have blocked the bot.
+     When Microsoft names the cause, the log line has it in `providerCode`,
+     for example `BotDisabledByAdmin`, `ConversationBlockedByUser` or
+     `BotNotInConversationRoster`
+     ([status codes](https://learn.microsoft.com/microsoftteams/platform/bots/build-conversational-capability#status-codes-from-agent-conversational-apis)).
+     A tenant in a government cloud shows on the card as **Needs attention**.
+   - **A Teams app with another bot ID:** Teams cannot add the app to a team
+     ("We can't add … to the … team"). Check that the `botId` of the app is
+     the app (client) ID saved in Platform Admin.
+   - **The bot refused by Teams** (for example, the Azure Bot was deleted or
+     has no Microsoft Teams channel): the card in Platform Admin shows **Needs
+     attention** and messages stop. The same happens when the stored client
+     secret is gone; save the credentials again.
+
+   The platform does not show the first two on screen yet.
+
+### Connect the bot to the platform
+
+In the platform's Microsoft Teams card, enter the **Directory (tenant) ID**,
+the **App (client) ID** and the **Client secret** of step 1, then select
+**Save and connect**. The platform asks Microsoft Entra ID for a Bot Framework
+token with these credentials before it stores them. If Entra ID refuses them,
+the card shows what is wrong and nothing is stored. A token proves that the
+three values belong together; it does not prove that the bot is registered for
+Teams.
 
 The client secret is stored in Secrets Manager, never in Terraform variables,
 DynamoDB or frontend configuration, and is not returned to the browser.
@@ -577,8 +727,29 @@ DynamoDB or frontend configuration, and is not returned to the browser.
 **Check connection** asks Entra ID for a token again: an expired or deleted
 secret then shows as **Needs attention**. **Replace credentials** stores new
 ones, also after a secret expired. The previous secret stays valid in Entra ID
-until you delete it there, so delete it once the new one is saved. **Disconnect** stops using the bot and keeps
-its credentials; **Connect** checks them and uses the bot again.
+until you delete it there, so delete it once the new one is saved.
+**Disconnect** stops using the bot and keeps its credentials; **Connect**
+checks them and uses the bot again.
+
+### What the bot sends
+
+Each notification of a space starts a new post in its channel, with a short
+summary and an **Open in AI-DLC** button. Right before it posts, the
+platform checks again that the space still sends that kind of notification
+to the same channel.
+
+Delivery is best effort, as for Slack: an answer that does not confirm the
+message is not retried, because the message may already be in Teams, and only
+a short rate limit of Teams is waited for once. Posts to the same channel
+start at least 0.3 seconds apart, to stay within the
+[rate limits](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/rate-limit)
+of Teams for one conversation. If Teams refuses the bot
+itself, the card in Platform Admin shows **Needs attention** and messages
+stop. Fix the Azure Bot, then select **Check connection**: the check asks
+Entra ID only, so the next message shows whether Teams accepts the bot again.
+After **Replace credentials** with a bot of another tenant, Space Owners save
+a channel of that tenant: the saved channel IDs belong to the teams of the old
+one.
 
 A member connects their account in **Account settings → Microsoft Teams** by
 signing in with their Microsoft account in the tenant of the bot. The platform
@@ -602,8 +773,10 @@ channel, also add the app to that channel
 ([Build apps for shared and private channels](https://learn.microsoft.com/microsoftteams/platform/build-apps-for-shared-private-channels)).
 
 The Notification Settings Lambda reaches `login.microsoftonline.com` over the
-internet. With [`lambda_vpc_scope`](#lambda_vpc_scope) set to `"public-egress"`
-or `"all"`, it does so through the NAT gateway.
+internet, and the Notification Delivery Lambda reaches it and
+`smba.trafficmanager.net`, the address of Teams for messages a bot sends on
+its own. With [`lambda_vpc_scope`](#lambda_vpc_scope) set to `"public-egress"`
+or `"all"`, they do so through the NAT gateway.
 
 ## Configure provider OAuth apps
 

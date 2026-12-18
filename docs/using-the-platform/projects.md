@@ -151,25 +151,31 @@ a **Microsoft Teams** card appears as well, and Microsoft Teams becomes a
 delivery choice for each kind. To find the channel ID:
 
 1. In Teams, open the menu of the channel (**⋯**) and select **Get link to channel**.
-2. Copy the part of the link that begins with `19:` and ends with
-   `@thread.tacv2`; channels of older teams end with `@thread.skype` instead.
-   In the link, `:` is written `%3A` and `@` is written `%40`: replace them. For example,
-   the link `https://teams.microsoft.com/l/channel/19%3Aabc123%40thread.tacv2/General?groupId=…`
+2. In the link, find the part after `/channel/`: it begins with `19:` and ends
+   with `@thread.tacv2`; channels of older teams end with `@thread.skype`
+   instead. The address of the link depends on your Teams, for example
+   `https://teams.cloud.microsoft/...` or `https://teams.microsoft.com/...`;
+   only the part after `/channel/` matters. In the link, `:` is written `%3A`
+   and `@` is written `%40`: replace them. For example, a link like
+   `https://teams.cloud.microsoft/l/channel/19%3Aabc123%40thread.tacv2/General?groupId=…`
    holds the ID `19:abc123@thread.tacv2`.
 3. Enter the ID in the Microsoft Teams card and select **Save Microsoft Teams
    channel**. The link itself and the channel name are refused.
 
-To remove the channel, clear the field and save. Disconnecting the bot, or a
-check that finds its credentials refused, hides the Microsoft Teams choices and
-card; the saved choices and channel ID remain for when the bot is connected
-again.
+To remove the channel, clear the field and save. Disconnecting the bot, or
+Microsoft refusing its credentials or the bot itself, hides the Microsoft Teams
+choices and card; the saved choices and channel ID remain for when the bot is
+connected again.
 
-The channel ID is saved, but delivery to Teams is not available yet: nothing is
-posted to the Teams channel. To receive posts later, the Teams app of the bot
-must be installed in the team that holds the channel, because Teams accepts a
-message a bot sends on its own only in a team where its app is installed
+Selected gates, questions and new members start a new post in the Teams
+channel, with a short summary and an **Open in AI-DLC** button, one post per
+event. The Teams app of the bot must be installed in the team that holds the
+channel, because Teams accepts a message a bot sends on its own only in a team
+where its app is installed
 ([Microsoft documentation](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages)).
 For a private or shared channel, the app must also be added to that channel.
+Without the app, nothing appears in the channel and the space settings do not
+say why yet: ask a Platform Admin to check the logs.
 See [Microsoft Teams setup](../getting-started/setup.md#configure-microsoft-teams-notifications).
 
 ### Members
