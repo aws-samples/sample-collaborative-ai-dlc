@@ -95,25 +95,28 @@ export interface SlackNotificationSettings {
   redirectUri: string;
 }
 
+// Space choices depend on the admin connection of a channel too. Include
+// reads that started during the write, and restart any still returning the
+// old state.
+const spaceNotificationSettingsKeys = () =>
+  queryClient
+    .getQueryCache()
+    .findAll({
+      predicate: ({ queryKey }) =>
+        queryKey[0] === 'project' && queryKey[2] === 'notification-settings',
+    })
+    .map(({ queryKey }) => queryKey);
+
 const slackPath = '/admin/notification-settings/slack';
 const refreshSlack = <T>(write: Promise<T>) =>
-  write.finally(() => {
-    // Space choices depend on the admin connection too. Include reads that
-    // started during this write, and restart any still returning the old state.
-    const spaceKeys = queryClient
-      .getQueryCache()
-      .findAll({
-        predicate: ({ queryKey }) =>
-          queryKey[0] === 'project' && queryKey[2] === 'notification-settings',
-      })
-      .map(({ queryKey }) => queryKey);
+  write.finally(() =>
     refreshAfterWrite(
       qk.platformNotificationSettings(),
       qk.personalNotificationSettings(),
       qk.personalSlackAccount(),
-      ...spaceKeys,
-    );
-  });
+      ...spaceNotificationSettingsKeys(),
+    ),
+  );
 
 export const slackNotificationSettingsService = {
   saveApp: (revision: number, clientId: string, clientSecret: string) =>
@@ -154,6 +157,7 @@ const refreshTeams = <T>(write: Promise<T>) =>
       qk.platformNotificationSettings(),
       qk.teamsNotificationSettings(),
       qk.personalTeamsAccount(),
+      ...spaceNotificationSettingsKeys(),
     ),
   );
 
