@@ -575,3 +575,26 @@ run "build_context_logs_and_expires_old_versions" {
     error_message = "By default the build context bucket must expire noncurrent versions after 30 days, delete markers left without versions, and incomplete multipart uploads after 7 days."
   }
 }
+
+# The release check tick is always deployed and invokes the tool control
+# lambda, which already builds tools. Whether a family follows its feed is a
+# runtime setting on the family, so no variable turns the tick on.
+run "tool_release_tick_invokes_the_tool_control_lambda" {
+  command = plan
+  module {
+    source = "./modules/compute/managed-environments"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_event_target.tool_releases.arn == "arn:aws:lambda:us-east-1:123456789012:function:tool-control"
+    error_message = "The tick must invoke the tool control lambda."
+  }
+  assert {
+    condition     = jsondecode(aws_cloudwatch_event_target.tool_releases.input).action == "check-releases"
+    error_message = "The tick must send the check-releases action."
+  }
+  assert {
+    condition     = aws_cloudwatch_event_rule.tool_releases.schedule_expression == "rate(1 hour)"
+    error_message = "Feeds are read hourly."
+  }
+}
