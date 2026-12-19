@@ -545,6 +545,30 @@ describe('github handler', () => {
       expect(JSON.parse(res.body).error).toBe('Missing state parameter');
     });
 
+    // An authorize URL can be passed on: the person who approves at GitHub
+    // and comes back with a code is then not the account in the state.
+    it.each([
+      ['a caller without a session', {}, 401],
+      ['another account than the state names', { claims: { sub: 'user-456' } }, 403],
+    ])('refuses %s and redeems no code', async (_case, authorizer, status) => {
+      mockOAuthSecret();
+      const fetchMock = mockFetch([{ body: { access_token: 'ghp_new', token_type: 'bearer' } }]);
+      const state = createSignedState({ userId: USER_ID, ts: Date.now() }, CLIENT_SECRET);
+
+      const handler = await loadHandler();
+      const res = await handler(
+        makeEvent('GET', '/github/callback', {
+          authorizer,
+          queryStringParameters: { code: 'valid-code', state },
+        }),
+      );
+
+      expect(res.statusCode).toBe(status);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(0);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+    });
+
     it('rejects state older than 10 minutes', async () => {
       mockOAuthSecret();
       const fetchMock = mockFetch([{ body: {} }]);

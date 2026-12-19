@@ -18,6 +18,7 @@ import { Logger } from '@aws-lambda-powertools/logger';
 import { buildResponse } from './response.js';
 import { redactEventForLogging } from './safe-event-logger.js';
 import {
+  OAUTH_ACCOUNT_MISMATCH_ERROR,
   getOAuthCredentials,
   createSignedState,
   verifySignedState,
@@ -135,7 +136,7 @@ export const createGitHandler = (provider, routes, instance) => {
     return Item ? buildCtx(Item) : null;
   };
 
-  const handleOAuthCallback = async (params, response) => {
+  const handleOAuthCallback = async (userId, params, response) => {
     const { code, state } = params || {};
     if (!code) return response(400, { error: 'Missing code parameter' });
     if (!state) return response(400, { error: 'Missing state parameter' });
@@ -148,6 +149,14 @@ export const createGitHandler = (provider, routes, instance) => {
     const statePayload = verifySignedState(decodeURIComponent(state), client_secret);
     if (!statePayload || !statePayload.userId || statePayload.instance !== instance) {
       return response(400, { error: 'Invalid or tampered state parameter' });
+    }
+    // The state names the account that asked for the authorize URL, but the
+    // person who approves at the provider can be somebody else: an authorize
+    // URL can be passed on. The grant belongs to whoever approved it, so it is
+    // stored only when that person is signed in as the account in the state.
+    // Checked before the exchange, so a foreign code is never redeemed.
+    if (statePayload.userId !== userId) {
+      return response(403, { error: OAUTH_ACCOUNT_MISMATCH_ERROR });
     }
     if (Date.now() - statePayload.ts > 10 * 60 * 1000) {
       return response(400, { error: 'OAuth state expired, please try again' });
@@ -396,18 +405,23 @@ export const createGitHandler = (provider, routes, instance) => {
     const { httpMethod, path, queryStringParameters, body } = event;
 
     try {
-      // The OAuth redirect identifies the caller through the verified signed state.
-      if (httpMethod === 'GET' && path.endsWith('/callback')) {
-        return await handleOAuthCallback(queryStringParameters, response);
-      }
-      // Only a dedicated API Gateway callback resource accepts an OAuth form.
-      // A path captured by a repository proxy must still authenticate below.
-      if (httpMethod === 'POST' && event.resource?.endsWith('/callback')) {
-        return await handleOAuthCallback(Object.fromEntries(new URLSearchParams(body)), response);
-      }
-
       const userId = getUserId(event);
       if (!userId) return response(401, { error: 'Unauthorized' });
+
+      // The provider redirects the browser to the application's callback
+      // page, and that page calls this route with the session of whoever is
+      // signed in. The callback compares that caller with the signed state.
+      if (httpMethod === 'GET' && path.endsWith('/callback')) {
+        return await handleOAuthCallback(userId, queryStringParameters, response);
+      }
+      // Only a dedicated API Gateway callback resource accepts an OAuth form.
+      if (httpMethod === 'POST' && event.resource?.endsWith('/callback')) {
+        return await handleOAuthCallback(
+          userId,
+          Object.fromEntries(new URLSearchParams(body)),
+          response,
+        );
+      }
 
       if (httpMethod === 'GET' && path.endsWith('/auth')) {
         return await handleAuthorize(userId, response);

@@ -118,6 +118,24 @@ export const api = {
     return sessionResult(await response.json(), generation);
   },
 
+  // A form-encoded POST, for a route that reads its input as a form: an
+  // authorization code that is too long for a query string. `init` carries
+  // fetch options the request needs, such as its referrer policy.
+  async postForm<T>(
+    path: string,
+    form: URLSearchParams,
+    init: Pick<RequestInit, 'referrerPolicy'> = {},
+  ): Promise<T> {
+    const generation = sessionGeneration;
+    const response = await fetchWithAuth(path, {
+      ...init,
+      method: 'POST',
+      body: form,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    });
+    return sessionResult(await response.json(), generation);
+  },
+
   async put<T>(path: string, body: unknown): Promise<T> {
     const generation = sessionGeneration;
     const response = await fetchWithAuth(path, {

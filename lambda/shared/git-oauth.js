@@ -70,8 +70,16 @@ const getOAuthCredentials = async (secretsClient, secretName, providerLabel) => 
   return { client_id, client_secret, ...(parsed.tenant && { tenant: parsed.tenant }) };
 };
 
+// Answer of an OAuth callback whose signed state names another account than
+// the signed-in caller. Shared by the Git providers and the Jira Cloud tracker.
+const OAUTH_ACCOUNT_MISMATCH_ERROR =
+  'This authorization was started by another account. Start the connection again.';
+
 /**
- * Create HMAC-signed state parameter to prevent CSRF/forgery attacks on OAuth callback.
+ * Create the HMAC-signed state parameter of an OAuth authorize URL. The
+ * signature proves that the platform issued the state for `payload.userId`;
+ * it does not prove who comes back with it. The callback must compare
+ * `userId` with its authenticated caller.
  * @param {object} payload
  * @param {string} secret
  * @returns {string}
@@ -131,6 +139,7 @@ const getUserId = (event) => {
 
 export {
   GIT_TOKEN_PARAM_PATTERN,
+  OAUTH_ACCOUNT_MISMATCH_ERROR,
   validateParamName,
   getOAuthCredentials,
   createSignedState,
@@ -140,6 +149,7 @@ export {
 };
 export default {
   GIT_TOKEN_PARAM_PATTERN,
+  OAUTH_ACCOUNT_MISMATCH_ERROR,
   validateParamName,
   getOAuthCredentials,
   createSignedState,

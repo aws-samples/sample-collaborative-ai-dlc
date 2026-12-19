@@ -16,12 +16,13 @@ const secrets = mockClient(SecretsManagerClient);
 const ssm = mockClient(SSMClient);
 const ddb = mockClient(DynamoDBDocumentClient);
 const path = '/api/azure-devops/callback';
-const postCallback = (code, state) =>
+const postCallback = (code, state, sub = 'test-user') =>
   handler({
     httpMethod: 'POST',
     resource: path,
     path,
     body: new URLSearchParams({ code, state }).toString(),
+    requestContext: { authorizer: { claims: sub ? { sub } : {} } },
   });
 
 beforeEach(() => {
@@ -46,7 +47,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it('exchanges the complete form-encoded code and stores the connection for the user in signed state', async () => {
+it('exchanges the complete form-encoded code and stores the connection for the signed-in user of the signed state', async () => {
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(Response.json({ access_token: 'test-token', token_type: 'Bearer' }))
@@ -76,6 +77,23 @@ it('rejects a form with a mismatched signature before contacting Entra or storin
   expect(ssm.calls()).toHaveLength(0);
   expect(ddb.calls()).toHaveLength(0);
 });
+
+it.each([
+  ['without a session', null, 401],
+  ['signed in as another account than the state names', 'other-user', 403],
+])(
+  'refuses a form %s before contacting Entra or storing credentials',
+  async (_case, sub, status) => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const state = createSignedState({ userId: 'test-user', ts: Date.now() }, 'test-key');
+    const result = await postCallback('test-code', state, sub);
+    expect(result.statusCode).toBe(status);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(ssm.calls()).toHaveLength(0);
+    expect(ddb.calls()).toHaveLength(0);
+  },
+);
 
 it('requires authentication on a proxy route whose last path segment is callback', async () => {
   const result = await handler({
