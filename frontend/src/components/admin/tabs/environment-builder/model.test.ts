@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import type { ManagedTool, ManagedToolVersion } from '@/services/environments';
-import { formArchitecture, toolsForArchitecture } from './model';
+import type {
+  EnvironmentRevision,
+  ManagedEnvironment,
+  ManagedTool,
+  ManagedToolVersion,
+} from '@/services/environments';
+import {
+  emptyEnvironmentForm,
+  findingsFixedSincePublished,
+  formArchitecture,
+  formFromRevision,
+  recipeFromForm,
+  toolsForArchitecture,
+} from './model';
 
 const version = (versionId: string, architecture?: 'x86_64') =>
   ({
@@ -49,5 +61,74 @@ describe('toolsForArchitecture', () => {
     expect(formArchitecture({ compute: { type: 'instances', architecture: 'arm64' } })).toBe(
       'arm64',
     );
+  });
+});
+
+describe('OS updates in the environment form', () => {
+  const environment = {
+    environmentId: 'custom',
+    name: 'Custom',
+    description: '',
+    baseEnvironmentId: 'standard',
+  } as ManagedEnvironment;
+  const revision = (osUpdates?: boolean) =>
+    ({
+      recipe: {
+        schemaVersion: 2,
+        toolVersionIds: [],
+        tools: [],
+        aptPackages: [],
+        environmentVariables: {},
+        buildCommands: [],
+        ...(osUpdates === undefined ? {} : { osUpdates }),
+      },
+    }) as unknown as EnvironmentRevision;
+
+  it('starts new environments with OS updates off', () => {
+    expect(emptyEnvironmentForm().osUpdates).toBe(false);
+    expect(recipeFromForm(emptyEnvironmentForm())).not.toHaveProperty('osUpdates');
+  });
+
+  it('sends OS updates when they are turned on', () => {
+    expect(recipeFromForm({ ...emptyEnvironmentForm(), osUpdates: true }).osUpdates).toBe(true);
+  });
+
+  it('keeps an existing recipe as it is', () => {
+    expect(formFromRevision(environment, revision()).osUpdates).toBe(false);
+    expect(formFromRevision(environment, revision(true)).osUpdates).toBe(true);
+    expect(recipeFromForm(formFromRevision(environment, revision()))).not.toHaveProperty(
+      'osUpdates',
+    );
+  });
+});
+
+describe('findingsFixedSincePublished', () => {
+  const scan = (findings: [string, string, string][], extra = {}) =>
+    ({
+      scanFindings: {
+        status: 'COMPLETE',
+        findings: findings.map(([id, severity, packageName]) => ({ id, severity, packageName })),
+        ...extra,
+      },
+    }) as unknown as EnvironmentRevision;
+  const published = scan([
+    ['CVE-1', 'CRITICAL', 'openssl'],
+    ['CVE-2', 'HIGH', 'libc6'],
+    ['CVE-3', 'MEDIUM', 'zlib'],
+  ]);
+
+  it('counts the Critical and High findings the prepared revision no longer has', () => {
+    expect(findingsFixedSincePublished(scan([['CVE-2', 'HIGH', 'libc6']]), published)).toBe(1);
+    expect(findingsFixedSincePublished(scan([]), published)).toBe(2);
+    expect(findingsFixedSincePublished(published, published)).toBe(0);
+  });
+
+  it('claims no fix from a missing or partial scan', () => {
+    expect(findingsFixedSincePublished(scan([]), null)).toBeNull();
+    expect(findingsFixedSincePublished({} as EnvironmentRevision, published)).toBeNull();
+    expect(findingsFixedSincePublished(scan([], { incomplete: true }), published)).toBeNull();
+    expect(
+      findingsFixedSincePublished(scan([], { findingsTruncated: true }), published),
+    ).toBeNull();
   });
 });

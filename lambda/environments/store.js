@@ -30,6 +30,13 @@ const revisionKey = (environmentId, revisionId) => ({
   sk: `REV#${revisionId}`,
 });
 const lookupKey = (kind, id) => ({ pk: `${kind}#${id}`, sk: 'LOOKUP' });
+// Scheduled refresh settings (refresh.js): beside the default-environment
+// setting, outside the ENV# key space and without GSI attributes.
+const REFRESH_SETTINGS_KEY = Object.freeze({ pk: 'SETTINGS#ENVIRONMENTS', sk: 'REFRESH' });
+// Attributes a caller may set on a new revision besides its recipe: the core
+// image a patched Standard revision is built on, and that core's x86_64
+// variant, which x86_64 environments based on Standard build from.
+const REVISION_ATTRIBUTES = new Set(['coreImageDigest', 'amd64Image']);
 const revisionStatusIndex = (status, updatedAt, environmentId, revisionId) => ({
   GSI1PK: `REVISION_STATUS#${status}`,
   GSI1SK: `${updatedAt}#${environmentId}#${revisionId}`,
@@ -202,10 +209,23 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     createdBy,
     reason = 'edited',
     clearUpdateAvailable = false,
+    // A rebuild request (rebuild.js) names its revision, so a retry of the
+    // same request finds the revision instead of creating another.
+    revisionId: requestedRevisionId = null,
+    requestId = null,
+    attributes = {},
+    // The current revision the caller found the environment on. Background
+    // rebuilds pass it so that a draft an administrator saved after their
+    // check stays the current work: the write then fails.
+    expectedCurrentRevisionId = null,
   }) => {
     const createdAt = now();
-    const revisionId = `r-${nextId()}`;
+    const revisionId = requestedRevisionId ?? `r-${nextId()}`;
     const revision = {
+      ...Object.fromEntries(
+        Object.entries(attributes).filter(([key]) => REVISION_ATTRIBUTES.has(key)),
+      ),
+      ...(requestId ? { requestId } : {}),
       ...revisionKey(environment.environmentId, revisionId),
       ...revisionStatusIndex('DRAFT', createdAt, environment.environmentId, revisionId),
       type: 'EnvironmentRevision',
@@ -231,35 +251,59 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       verification: null,
       scanFindings: null,
     };
-    await ddb.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            Put: {
-              TableName: table(),
-              Item: revision,
-              ConditionExpression: 'attribute_not_exists(pk)',
-            },
-          },
-          {
-            Update: {
-              TableName: table(),
-              Key: environmentKey(environment.environmentId),
-              UpdateExpression: `SET currentRevisionId = :revision, #status = :status, updatedAt = :updated${
-                clearUpdateAvailable ? ', updateAvailable = :no' : ''
-              }`,
-              ExpressionAttributeNames: { '#status': 'status' },
-              ExpressionAttributeValues: {
-                ':revision': revisionId,
-                ':status': 'DRAFT',
-                ':updated': createdAt,
-                ...(clearUpdateAvailable ? { ':no': false } : {}),
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: table(),
+                Item: revision,
+                ConditionExpression: 'attribute_not_exists(pk)',
               },
             },
-          },
-        ],
-      }),
-    );
+            {
+              Update: {
+                TableName: table(),
+                Key: environmentKey(environment.environmentId),
+                UpdateExpression: `SET currentRevisionId = :revision, #status = :status, updatedAt = :updated${
+                  clearUpdateAvailable ? ', updateAvailable = :no' : ''
+                }`,
+                ...(expectedCurrentRevisionId
+                  ? {
+                      ConditionExpression:
+                        'currentRevisionId = :expectedCurrent AND #status <> :retired',
+                    }
+                  : {}),
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: {
+                  ':revision': revisionId,
+                  ':status': 'DRAFT',
+                  ':updated': createdAt,
+                  ...(clearUpdateAvailable ? { ':no': false } : {}),
+                  ...(expectedCurrentRevisionId
+                    ? { ':expectedCurrent': expectedCurrentRevisionId, ':retired': 'RETIRED' }
+                    : {}),
+                },
+              },
+            },
+          ],
+        }),
+      );
+    } catch (error) {
+      if (error?.name !== 'TransactionCanceledException') throw error;
+      if (requestId) {
+        const existing = await getRevision(environment.environmentId, revisionId);
+        if (existing?.requestId === requestId) return existing;
+      }
+      if (expectedCurrentRevisionId) {
+        throw Object.assign(new Error('The environment changed; its current work is kept'), {
+          statusCode: 409,
+          code: 'CURRENT_REVISION_CHANGED',
+        });
+      }
+      throw error;
+    }
     return revision;
   };
 
@@ -733,6 +777,9 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     const environment = await getEnvironment('standard');
     if (!environment?.publishedRevisionId) return null;
     const published = await getRevision('standard', environment.publishedRevisionId);
+    // A patched Standard revision (refresh.js) is its own image built on this
+    // core, with its own scan: nothing to stage or backfill.
+    if (published?.coreImageDigest === coreImageDigest) return null;
     if (published?.imageDigest === coreImageDigest) {
       // Same core as this deployment — backfill fields that predate them being
       // stored with the revision. The amd64 variant belongs to THIS digest, so
@@ -776,6 +823,9 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
         imageDigest: coreImageDigest,
       },
     };
+    // The staged revision is the core image as built; OS updates belong to the
+    // patched revisions the refresh builds from it.
+    delete recipe.osUpdates;
     const flattenedRecipe = flattenRecipe(recipe);
     const revision = {
       ...revisionKey('standard', revisionId),
@@ -893,6 +943,56 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     }
   };
 
+  // Scheduled refresh settings. The schedule itself lives in EventBridge
+  // Scheduler; this record is what the admin panel shows and what a scheduled
+  // invocation reads (enabled, patchStandard), with the last run's outcome.
+  const getRefreshSettings = async () => {
+    const { Item } = await ddb.send(
+      new GetCommand({ TableName: table(), Key: REFRESH_SETTINGS_KEY, ConsistentRead: true }),
+    );
+    return Item ?? null;
+  };
+
+  const saveRefreshSettings = async ({ settings, actor }) => {
+    const { Attributes } = await ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: REFRESH_SETTINGS_KEY,
+        UpdateExpression:
+          'SET #enabled = :enabled, #frequency = :frequency, #day = :day, #time = :time, #timeZone = :timeZone, patchStandard = :patchStandard, updatedAt = :updated, updatedBy = :actor',
+        ExpressionAttributeNames: {
+          '#enabled': 'enabled',
+          '#frequency': 'frequency',
+          '#day': 'day',
+          '#time': 'time',
+          '#timeZone': 'timeZone',
+        },
+        ExpressionAttributeValues: {
+          ':enabled': settings.enabled,
+          ':frequency': settings.frequency,
+          ':day': settings.day,
+          ':time': settings.time,
+          ':timeZone': settings.timeZone,
+          ':patchStandard': settings.patchStandard,
+          ':updated': now(),
+          ':actor': actor ?? null,
+        },
+        ReturnValues: 'ALL_NEW',
+      }),
+    );
+    return Attributes;
+  };
+
+  const recordRefreshRun = (run) =>
+    ddb.send(
+      new UpdateCommand({
+        TableName: table(),
+        Key: REFRESH_SETTINGS_KEY,
+        UpdateExpression: 'SET lastRun = :run',
+        ExpressionAttributeValues: { ':run': run },
+      }),
+    );
+
   // Default environment for new spaces (shared/environment-default.js).
   const getDefaultEnvironment = () => readDefaultEnvironment({ ddb, tableName: table() });
   const setDefaultEnvironment = ({ environmentId, actor }) =>
@@ -931,6 +1031,9 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     scanRegistry,
     seedSystemEnvironments,
     stageCoreRevision,
+    getRefreshSettings,
+    saveRefreshSettings,
+    recordRefreshRun,
   };
 };
 

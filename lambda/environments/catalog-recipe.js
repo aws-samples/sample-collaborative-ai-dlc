@@ -5,6 +5,7 @@ import {
   SECRET_COMMAND,
   SECRET_NAME,
   SECRET_VALUE,
+  OS_UPDATE_LINE,
   protectedManifestStageLines,
   protectedRuntimeEpilogueLines,
   verificationEpilogue,
@@ -148,6 +149,7 @@ export const normalizeCatalogRecipeInput = (input = {}) => {
       ]),
     ),
     buildCommands: (input.buildCommands ?? []).map((command) => String(command).trim()),
+    ...(input.osUpdates === true ? { osUpdates: true } : {}),
   };
   const issues = validateCommonFields(recipe);
   if (issues.length) {
@@ -341,6 +343,7 @@ export const generateCatalogEnvironmentDockerfile = (recipe) => {
     'COPY manifest.json checksums.json sbom.spdx.json verification.sh /opt/managed/',
     'RUN chmod 0555 /opt/managed/verification.sh',
   );
+  if (recipe.osUpdates) lines.push(OS_UPDATE_LINE);
   const packages = directPackages(recipe);
   if (packages.length) {
     lines.push(
