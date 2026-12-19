@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import { GATE_ANSWER_MAX_BYTES } from '../../shared/gate-answer.js';
 import {
+  NATIVE_GATE_MESSAGE_CHARACTERS,
+  NATIVE_GATE_QUESTIONS_BYTES,
+  answeredNativeGate,
+} from '../../shared/native-gate.js';
+import {
+  MAX_ATTACHMENTS,
   activePendingAttachments,
   attachmentCommittedKey,
   attachmentStagingKey,
@@ -312,5 +319,72 @@ describe('intent attachments', () => {
       pendingAttachmentUploads: [sibling, creation],
     });
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+// The loop of a native intent reads an answered gate back as the result of one
+// durable step, which holds 256 KiB. The row of a gate holds its questions, the
+// message of the turn, a draft, the answer and the files of the answer, each
+// within a bound of its own, and their sum does not fit. The step holds what
+// the loop reads of the row (answeredNativeGate), and that has to fit with
+// every bound reached at once.
+describe('the gate of a native intent with the files of its answer', () => {
+  const id = '0f8fad5b-d9cb-469f-a165-70867728950e';
+  const gateId = 'eg-native-gate-999-run-1765362000000-abcdefgh';
+  // The row at its bounds. A quote takes two bytes in the result of a step,
+  // which is JSON: the questions are a string of JSON themselves.
+  const row = {
+    pk: `EXEC#${id}`,
+    sk: `HUMAN#${gateId}`,
+    type: 'HumanTask',
+    executionId: id,
+    humanTaskId: gateId,
+    orchestratorRunId: 'run-1765362000000-abcdefgh',
+    kind: 'question',
+    status: 'answered',
+    prompt: '界'.repeat(200),
+    questions: '"'.repeat(NATIVE_GATE_QUESTIONS_BYTES),
+    // Bounded in characters, and a character takes up to three bytes.
+    message: '界'.repeat(NATIVE_GATE_MESSAGE_CHARACTERS),
+    // What a member had written before the answer was sent stays on the row.
+    draftAnswer: { answers: [{ freeText: '界'.repeat(20_000) }] },
+    draftSavedBy: id,
+    draftSavedByName: 'n'.repeat(254),
+    draftSavedAt: '2026-12-10T09:59:00.000Z',
+    answer: '"'.repeat(GATE_ANSWER_MAX_BYTES / 2),
+    answeredBy: id,
+    answeredByName: 'n'.repeat(254),
+    answeredAt: '2026-12-10T10:00:00.000Z',
+    createdAt: '2026-12-10T09:00:00.000Z',
+    callbackId: 'c'.repeat(1024),
+    attachments: Array.from({ length: MAX_ATTACHMENTS }, () => ({
+      attachmentId: id,
+      // The longest name the upload takes: 255 bytes, each of them a quote.
+      filename: `${'"'.repeat(250)}.docx`,
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      size: 5 * 1024 * 1024,
+      s3Key: attachmentCommittedKey(id, id, '.docx'),
+      s3VersionId: 'v'.repeat(64),
+      uploadedBy: id,
+      uploadedByName: 'n'.repeat(254),
+      uploadedAt: '2026-12-10T09:30:00.000Z',
+      humanTaskId: gateId,
+      questionIndex: 31,
+    })),
+  };
+  const bytes = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
+  const STEP_RESULT_BYTES = 256 * 1024;
+
+  it('does not fit one result of a durable step as the row holds it', () => {
+    // Why the loop keeps a part: this is what the step held before.
+    expect(bytes(row)).toBeGreaterThan(STEP_RESULT_BYTES);
+  });
+
+  it('fits it as the loop keeps it, with every bound reached at once', () => {
+    const kept = { status: row.status, ...answeredNativeGate(row) };
+    expect(kept.attachments).toHaveLength(MAX_ATTACHMENTS);
+    expect(bytes(kept)).toBeLessThan(STEP_RESULT_BYTES);
+    // With room to spare: none of it grows with the message or with a draft.
+    expect(bytes(kept)).toBeLessThan(200 * 1024);
   });
 });

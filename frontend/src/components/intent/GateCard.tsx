@@ -94,7 +94,8 @@ export function GateCard({
   const permission = gateAccess(gate);
   // A note rides the answer into the conversation of a stage. A native intent
   // has none, and nothing would deliver the note, so it is not offered. Files
-  // with an answer sit in the same block; a native intent takes none either.
+  // for the whole answer sit in the same block; a native intent is offered
+  // them in a block of their own.
   const offersNote = !isNativeIntent(detail?.intent);
   const readOnly =
     spaceReadOnly || !permission.access?.decide || (supportsAttachments && upload.busy);
@@ -416,6 +417,9 @@ export function GateCard({
         // The choices of a native intent are those a run of its methodology
         // reported, described in its own words.
         ownWordsByLabel={isNativeIntent(detail?.intent)}
+        // And a choice takes a comment, as the review of a platform stage
+        // takes feedback with an approval: the run is given both.
+        commentOnChoice={isNativeIntent(detail?.intent)}
         references={references}
         scope={{ kind: 'intent', id: intentId, projectId }}
         userName={userName}
@@ -433,7 +437,13 @@ export function GateCard({
         }}
       >
         {(agentNote) =>
-          offersNote && (
+          !offersNote ? (
+            supportsAttachments && (
+              <div className="rounded-md border bg-background/60 p-3">
+                <GateAttachments upload={upload} disabled={readOnly} />
+              </div>
+            )
+          ) : (
             <div className="space-y-3 rounded-md border bg-background/60 p-3">
               <Disclosure
                 variant="inline"

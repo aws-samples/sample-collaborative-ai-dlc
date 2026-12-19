@@ -1,4 +1,5 @@
 import { isLoopBackAnswer } from './gate-answer.js';
+import { isNativeExecution } from './v2-process-keys.js';
 
 // Attachment limits and committed-object keys shared by the intents Lambda,
 // which writes them, and the runtime and engine-data, which read them back.
@@ -42,7 +43,10 @@ export const currentAnswerAttachments = (meta, { stages = [], humanTasks = [] })
     // Section-wide decisions have no stage lifetime; they belong to their run.
     if (isLoopBackAnswer(gate, gate.loopBackTarget))
       return latestLoopBack.get(gate.stageInstanceId) === gate;
-    if (!gate.stageInstanceId) return fromCurrentRun(gate);
+    // A native intent has no stage and no run that starts its work again: a
+    // resume carries the same conversation on in the same workspace under a
+    // new run. The files of an answer stay its inputs for as long as it lives.
+    if (!gate.stageInstanceId) return isNativeExecution(meta) || fromCurrentRun(gate);
     const stage = stageById.get(gate.stageInstanceId);
     if (!stage) return false;
     if (Number.isInteger(file.stageAttempt))
