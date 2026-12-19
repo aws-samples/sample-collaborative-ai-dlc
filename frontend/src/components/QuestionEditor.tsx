@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useId, useState, useCallback, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
@@ -117,6 +118,7 @@ export default function QuestionEditor({
   onRetry,
   hideConnectionAlert = false,
 }: Props) {
+  const { t } = useTranslation();
   const { readOnly } = useSpacePermissions();
   const {
     doc,
@@ -326,7 +328,11 @@ export default function QuestionEditor({
           loading={submitting}
         >
           <Send aria-hidden="true" />
-          {submitting ? 'Submitting…' : total > 1 ? 'Submit all answers' : 'Submit answer'}
+          {submitting
+            ? t('gate.submitting')
+            : total > 1
+              ? t('gate.submitAllAnswers')
+              : t('gate.submitAnswer')}
         </Button>
       </div>
     </div>
