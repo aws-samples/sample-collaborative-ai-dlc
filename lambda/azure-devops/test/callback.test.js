@@ -16,6 +16,14 @@ const secrets = mockClient(SecretsManagerClient);
 const ssm = mockClient(SSMClient);
 const ddb = mockClient(DynamoDBDocumentClient);
 const path = '/api/azure-devops/callback';
+// A state as the handler signs it. Its nonce has no record here: a delete on
+// the mocked table always succeeds, so the state counts as unused. One-time
+// use is covered in lambda/shared/test/git-handler-callback.test.js.
+const signedState = (secret) =>
+  createSignedState({ userId: 'test-user', ts: Date.now(), nonce: 'test-nonce' }, secret);
+// What the handler did in DynamoDB apart from using the state up.
+const connectionCalls = () =>
+  ddb.calls().filter((call) => !String(call.args[0].input.Key?.userId).startsWith('oauth-state#'));
 const postCallback = (code, state, sub = 'test-user') =>
   handler({
     httpMethod: 'POST',
@@ -55,7 +63,7 @@ it('exchanges the complete form-encoded code and stores the connection for the s
   vi.stubGlobal('fetch', fetch);
   ssm.on(PutParameterCommand).resolves({});
   ddb.on(PutCommand).resolves({});
-  const state = createSignedState({ userId: 'test-user', ts: Date.now() }, 'test-key');
+  const state = signedState('test-key');
   const code = `${'x'.repeat(2500)}+/=`;
   const result = await postCallback(code, state);
   expect(result.statusCode).toBe(200);
@@ -69,7 +77,7 @@ it('exchanges the complete form-encoded code and stores the connection for the s
 it('rejects a form with a mismatched signature before contacting Entra or storing credentials', async () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
-  const state = createSignedState({ userId: 'test-user', ts: Date.now() }, 'other-test-key');
+  const state = signedState('other-test-key');
   const result = await postCallback('test-code', state);
   expect(result.statusCode).toBe(400);
   expect(JSON.parse(result.body).error).toMatch(/state/);
@@ -86,12 +94,12 @@ it.each([
   async (_case, sub, status) => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    const state = createSignedState({ userId: 'test-user', ts: Date.now() }, 'test-key');
+    const state = signedState('test-key');
     const result = await postCallback('test-code', state, sub);
     expect(result.statusCode).toBe(status);
     expect(fetch).not.toHaveBeenCalled();
     expect(ssm.calls()).toHaveLength(0);
-    expect(ddb.calls()).toHaveLength(0);
+    expect(connectionCalls()).toHaveLength(0);
   },
 );
 
@@ -166,9 +174,9 @@ it('treats an invalid authorization code as a callback error without invalidatin
     'fetch',
     vi.fn().mockResolvedValue(Response.json({ error: 'invalid_grant' }, { status: 400 })),
   );
-  const state = createSignedState({ userId: 'test-user', ts: Date.now() }, 'test-key');
+  const state = signedState('test-key');
   const result = await postCallback('used-code', state);
   expect(result.statusCode).toBe(400);
   expect(JSON.parse(result.body)).not.toHaveProperty('code');
-  expect(ddb.calls()).toHaveLength(0);
+  expect(connectionCalls()).toHaveLength(0);
 });

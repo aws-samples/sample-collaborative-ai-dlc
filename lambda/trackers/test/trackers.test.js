@@ -1,7 +1,7 @@
 import { seedMembership, removeMembership } from '../../../test/seed-membership.js';
 import { beforeAll, beforeEach, afterAll, afterEach, describe, it, expect, vi } from 'vitest';
 import { mockClient } from 'aws-sdk-client-mock';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
 import {
@@ -25,6 +25,8 @@ import {
   PutSecretValueCommand,
 } from '@aws-sdk/client-secrets-manager';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
+import { OAUTH_STATE_USED_ERROR } from '../../shared/git-oauth.js';
+import { keepOAuthStateRecords } from '../../shared/test/helpers/oauth-state-records.js';
 
 const ddbMock = mockClient(DynamoDBDocumentClient);
 const ssmMock = mockClient(SSMClient);
@@ -1238,6 +1240,26 @@ describe('Legacy github-issues binding (#194)', () => {
   });
 });
 
+// A Jira state as the handler signs it, with the client secret the handler
+// reads from Secrets Manager. Its nonce has no record here: a delete on the
+// mocked table always succeeds, so the state counts as unused, except where a
+// test keeps the records (keepOAuthStateRecords).
+const jiraState = (payload = {}) => {
+  const data = Buffer.from(
+    JSON.stringify({ userId: 'user-1', ts: Date.now(), nonce: 'test-nonce', ...payload }),
+  ).toString('base64url');
+  return `${data}.${createHmac('sha256', JIRA_CLIENT_SECRET).update(data).digest('hex')}`;
+};
+const jiraCallback = (state, caller = claims()) =>
+  handler({
+    httpMethod: 'GET',
+    path: '/trackers/callback/jira-cloud',
+    pathParameters: { provider: 'jira-cloud' },
+    headers: { origin: 'https://example.com' },
+    queryStringParameters: { code: 'auth-code', state },
+    ...caller,
+  });
+
 // Helper for the multi-step Jira finalize flow: pulls a fresh ticket from a
 // just-completed multi-resource callback so the test can POST it back. Keeps
 // the inner HMAC details opaque to the assertion code.
@@ -1258,14 +1280,7 @@ const captureMultiResourceTicket = async () => {
       ],
       headers: makeHeaders(),
     });
-  // Build a valid signed state. Signing must use the same client_secret the
-  // handler reads from Secrets Manager.
-  const { createHmac } = await import('node:crypto');
-  const data = Buffer.from(JSON.stringify({ userId: 'user-1', ts: Date.now() })).toString(
-    'base64url',
-  );
-  const sig = createHmac('sha256', JIRA_CLIENT_SECRET).update(data).digest('hex');
-  const state = `${data}.${sig}`;
+  const state = jiraState();
 
   const cb = await handler({
     httpMethod: 'GET',
@@ -1337,12 +1352,7 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
         headers: makeHeaders(),
       });
 
-    const { createHmac } = await import('node:crypto');
-    const data = Buffer.from(JSON.stringify({ userId: 'user-1', ts: Date.now() })).toString(
-      'base64url',
-    );
-    const sig = createHmac('sha256', JIRA_CLIENT_SECRET).update(data).digest('hex');
-    const state = `${data}.${sig}`;
+    const state = jiraState();
 
     const res = await handler({
       httpMethod: 'GET',
@@ -1385,13 +1395,7 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
   it('rejects a state envelope older than STATE_TTL_MS', async () => {
     // Sign a valid envelope, but with a `ts` 11 minutes in the past (TTL is
     // 10 min). The signature is correct; verifyEnvelope must still reject.
-    const { createHmac } = await import('node:crypto');
-    const elevenMinutesAgo = Date.now() - 11 * 60 * 1000;
-    const data = Buffer.from(JSON.stringify({ userId: 'user-1', ts: elevenMinutesAgo })).toString(
-      'base64url',
-    );
-    const sig = createHmac('sha256', JIRA_CLIENT_SECRET).update(data).digest('hex');
-    const state = `${data}.${sig}`;
+    const state = jiraState({ ts: Date.now() - 11 * 60 * 1000 });
 
     const res = await handler({
       httpMethod: 'GET',
@@ -1413,11 +1417,7 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
     ['a caller without a session', { requestContext: { authorizer: { claims: {} } } }, 401],
     ['another account than the state names', claims('user-2'), 403],
   ])('refuses %s and redeems no code', async (_case, caller, status) => {
-    const { createHmac } = await import('node:crypto');
-    const data = Buffer.from(JSON.stringify({ userId: 'user-1', ts: Date.now() })).toString(
-      'base64url',
-    );
-    const sig = createHmac('sha256', JIRA_CLIENT_SECRET).update(data).digest('hex');
+    const state = jiraState();
     const ssmPuts = ssmMock.commandCalls(PutParameterCommand).length;
     const rowPuts = ddbMock.commandCalls(PutCommand).length;
 
@@ -1426,7 +1426,7 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
       path: '/trackers/callback/jira-cloud',
       pathParameters: { provider: 'jira-cloud' },
       headers: { origin: 'https://example.com' },
-      queryStringParameters: { code: 'auth-code', state: `${data}.${sig}` },
+      queryStringParameters: { code: 'auth-code', state },
       ...caller,
     });
     expect(res.statusCode).toBe(status);
@@ -1434,6 +1434,83 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(ssmPuts);
     expect(ddbMock.commandCalls(PutCommand)).toHaveLength(rowPuts);
+  });
+
+  describe('a state is used once', () => {
+    const oneSite = () => [
+      {
+        ok: true,
+        status: 200,
+        json: async () => ({ access_token: 'jat', refresh_token: 'jrt', expires_in: 3600 }),
+        headers: makeHeaders(),
+      },
+      {
+        ok: true,
+        status: 200,
+        json: async () => [{ id: JIRA_CLOUD_ID, name: 'Acme', url: `https://${JIRA_SITE_HOST}` }],
+        headers: makeHeaders(),
+      },
+    ];
+    // The state of the authorize URL the platform hands to a signed-in account.
+    const issuedState = async (caller = claims()) => {
+      const res = await handler({
+        httpMethod: 'GET',
+        path: '/trackers/auth/jira-cloud',
+        pathParameters: { provider: 'jira-cloud' },
+        headers: { origin: 'https://example.com' },
+        ...caller,
+      });
+      expect(res.statusCode).toBe(200);
+      return new URL(JSON.parse(res.body).url).searchParams.get('state');
+    };
+
+    beforeEach(() => {
+      keepOAuthStateRecords(ddbMock);
+      for (const answer of [...oneSite(), ...oneSite()]) fetchMock.mockResolvedValueOnce(answer);
+    });
+
+    it('redeems one code with it, also for the account that started it', async () => {
+      const state = await issuedState();
+      const first = await jiraCallback(state);
+      expect(first.statusCode).toBe(200);
+      expect(JSON.parse(first.body)).toEqual({ success: true });
+
+      const second = await jiraCallback(state);
+      expect(second.statusCode).toBe(400);
+      expect(JSON.parse(second.body)).toEqual({ error: OAUTH_STATE_USED_ERROR });
+      // One exchange and one site lookup: the second presentation reached neither.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(1);
+    });
+
+    it('counts a presentation it refused as the one use of the state', async () => {
+      const state = await issuedState();
+      expect((await jiraCallback(state, claims('user-2'))).statusCode).toBe(403);
+
+      const res = await jiraCallback(state);
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body)).toEqual({ error: OAUTH_STATE_USED_ERROR });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    // A state signed before states were single-use has no record to use up.
+    it('refuses a signed state that was not issued for one use', async () => {
+      const res = await jiraCallback(jiraState({ nonce: undefined }));
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body)).toEqual({ error: OAUTH_STATE_USED_ERROR });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ['a signature that is too short', (state) => state.slice(0, -2)],
+    ['a stray percent sign', (state) => `%${state}`],
+    ['no signature', (state) => state.split('.')[0]],
+  ])('answers 400 for a state with %s', async (_case, damage) => {
+    const res = await jiraCallback(damage(jiraState()));
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body)).toEqual({ error: 'Invalid or expired state' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('returns 400 when accessible-resources is empty', async () => {
@@ -1451,12 +1528,7 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
         headers: makeHeaders(),
       });
 
-    const { createHmac } = await import('node:crypto');
-    const data = Buffer.from(JSON.stringify({ userId: 'user-1', ts: Date.now() })).toString(
-      'base64url',
-    );
-    const sig = createHmac('sha256', JIRA_CLIENT_SECRET).update(data).digest('hex');
-    const state = `${data}.${sig}`;
+    const state = jiraState();
 
     const res = await handler({
       httpMethod: 'GET',

@@ -19,6 +19,8 @@ import { buildResponse } from './response.js';
 import { redactEventForLogging } from './safe-event-logger.js';
 import {
   OAUTH_ACCOUNT_MISMATCH_ERROR,
+  OAUTH_STATE_USED_ERROR,
+  decodeOAuthState,
   getOAuthCredentials,
   createSignedState,
   verifySignedState,
@@ -26,6 +28,7 @@ import {
   getUserId,
 } from './git-oauth.js';
 import { getGitConnection, putGitConnection, deleteGitConnection } from './git-connection-store.js';
+import { consumeOAuthStateNonce, issueOAuthStateNonce } from './oauth-state-store.js';
 import { INVALID_PAGE_ERROR, parsePageParam } from './list-page.js';
 import {
   invalidateBindingsByCredentialRef,
@@ -146,9 +149,16 @@ export const createGitHandler = (provider, routes, instance) => {
       secretName(),
       providerLabel,
     );
-    const statePayload = verifySignedState(decodeURIComponent(state), client_secret);
+    const statePayload = verifySignedState(decodeOAuthState(state), client_secret);
     if (!statePayload || !statePayload.userId || statePayload.instance !== instance) {
       return response(400, { error: 'Invalid or tampered state parameter' });
+    }
+    // A state is presented once: the first presentation uses it up, also when
+    // the checks below then refuse it. The same state gets no second code
+    // redeemed, for the account that started the authorization either. This
+    // is about the state only; a code is not tied to the state it came with.
+    if (!(await consumeOAuthStateNonce(ddb, statePayload.nonce))) {
+      return response(400, { error: OAUTH_STATE_USED_ERROR });
     }
     // The state names the account that asked for the authorize URL, but the
     // person who approves at the provider can be somebody else: an authorize
@@ -272,7 +282,8 @@ export const createGitHandler = (provider, routes, instance) => {
       secretName(),
       providerLabel,
     );
-    const state = createSignedState({ userId, ts: Date.now(), instance }, client_secret);
+    const nonce = await issueOAuthStateNonce(ddb);
+    const state = createSignedState({ userId, ts: Date.now(), instance, nonce }, client_secret);
     const url = provider.oauth.buildAuthorizeUrl({
       clientId: client_id,
       ...(tenant && { tenant }),
