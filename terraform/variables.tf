@@ -122,6 +122,33 @@ variable "github_instance_app_secrets" {
   }
 }
 
+variable "gitlab_platform_identity_secrets" {
+  description = "GitLab hosts (gitlab.com, or a self-managed hostname from gitlab_instance_secrets) mapped to existing Secrets Manager secret ARNs holding the access token of a GitLab platform identity, such as a service account. Spaces can then bind GitLab repositories as that identity instead of a member's OAuth connection. The secret must be in the deployment's own account and Region and encrypted with the default aws/secretsmanager key. It holds the token, or JSON with an accessToken field; keep it current outside Terraform and rotate it before the token expires."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([for host, arn in var.gitlab_platform_identity_secrets :
+      length(split(":", host)[0]) <= 253 && split(":", host)[0] != "public" &&
+      (length(split(":", host)) == 1 || (can(regex(":[1-9][0-9]{0,4}$", host)) && length(split(":", host)) == 2 && try(tonumber(split(":", host)[1]) <= 65535 && tonumber(split(":", host)[1]) != 443, false))) &&
+      alltrue([for label in split(".", split(":", host)[0]) : can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", label))]) &&
+      can(regex("^arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+$", arn))
+    ])
+    error_message = "Use gitlab.com or a lowercase self-managed GitLab hostname, mapped to an exact Secrets Manager ARN."
+  }
+}
+
+variable "gitlab_default_auth_type" {
+  description = "How new GitLab repository bindings authenticate by default: gitlab-oauth (a member's own connection) or gitlab-platform (the identity in gitlab_platform_identity_secrets, on hosts that have one). Space Owners can still choose either."
+  type        = string
+  default     = "gitlab-oauth"
+
+  validation {
+    condition     = contains(["gitlab-oauth", "gitlab-platform"], var.gitlab_default_auth_type)
+    error_message = "gitlab_default_auth_type must be gitlab-oauth or gitlab-platform."
+  }
+}
+
 variable "gitlab_instance_secrets" {
   description = "Self-managed GitLab HTTPS hostnames mapped to existing Secrets Manager OAuth application secret ARNs (client_id and client_secret)."
   type        = map(string)

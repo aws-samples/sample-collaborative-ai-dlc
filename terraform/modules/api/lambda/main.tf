@@ -1313,7 +1313,7 @@ resource "aws_iam_role_policy" "source_control" {
           var.gitlab_oauth_secret_arn,
           var.bitbucket_oauth_secret_arn,
           var.azure_devops_oauth_secret_arn,
-        ]), values(var.gitlab_instance_secrets), values(var.github_instance_app_secrets))
+        ]), values(var.gitlab_instance_secrets), values(var.github_instance_app_secrets), values(var.gitlab_platform_identity_secrets))
       },
       {
         # CodeCommit (`codecommit-role` bindings): assume the tenant's repository
@@ -1329,6 +1329,28 @@ resource "aws_iam_role_policy" "source_control" {
       },
     ]
   })
+
+  lifecycle {
+    # GitLab platform identity (#1210): a host must be one the platform can
+    # reach, and its secret readable by these roles, which have no
+    # kms:Decrypt and no cross-account access (so the secret must also use the
+    # default aws/secretsmanager key; that is documented, not checkable here).
+    precondition {
+      condition = alltrue([
+        for host in keys(var.gitlab_platform_identity_secrets) :
+        host == "gitlab.com" || contains(keys(var.gitlab_instance_secrets), host)
+      ])
+      error_message = "Each gitlab_platform_identity_secrets host must be gitlab.com or a host in gitlab_instance_secrets."
+    }
+    precondition {
+      condition = alltrue([
+        for arn in values(var.gitlab_platform_identity_secrets) :
+        split(":", arn)[3] == data.aws_region.current.region &&
+        split(":", arn)[4] == data.aws_caller_identity.current.account_id
+      ])
+      error_message = "Each gitlab_platform_identity_secrets secret must be in the deployment's own account and Region."
+    }
+  }
 }
 
 module "source_control_package" {
@@ -1384,6 +1406,8 @@ module "source_control_lambda" {
     GITHUB_APP_CONFIG_PARAM            = var.github_app_config_param_name
     GITHUB_APP_PRIVATE_KEY_SECRET_NAME = var.github_app_private_key_secret_name
     GITLAB_INSTANCE_SECRETS            = jsonencode(var.gitlab_instance_secrets)
+    GITLAB_PLATFORM_IDENTITY_SECRETS   = jsonencode(var.gitlab_platform_identity_secrets)
+    GITLAB_DEFAULT_AUTH_TYPE           = var.gitlab_default_auth_type
     GITLAB_OAUTH_SECRET_NAME           = var.gitlab_oauth_secret_name
     GITLAB_REDIRECT_URI                = var.gitlab_redirect_uri
     BITBUCKET_OAUTH_SECRET_NAME        = var.bitbucket_oauth_secret_name
@@ -1565,7 +1589,7 @@ resource "aws_iam_role_policy" "credential_broker" {
           var.gitlab_oauth_secret_arn,
           var.bitbucket_oauth_secret_arn,
           var.azure_devops_oauth_secret_arn,
-        ]), values(var.gitlab_instance_secrets), values(var.github_instance_app_secrets))
+        ]), values(var.gitlab_instance_secrets), values(var.github_instance_app_secrets), values(var.gitlab_platform_identity_secrets))
       },
       {
         # CodeCommit (`codecommit-role` bindings): assume the tenant's repository
@@ -1626,6 +1650,8 @@ module "credential_broker_lambda" {
     GITHUB_APP_CONFIG_PARAM            = var.github_app_config_param_name
     GITHUB_APP_PRIVATE_KEY_SECRET_NAME = var.github_app_private_key_secret_name
     GITLAB_INSTANCE_SECRETS            = jsonencode(var.gitlab_instance_secrets)
+    GITLAB_PLATFORM_IDENTITY_SECRETS   = jsonencode(var.gitlab_platform_identity_secrets)
+    GITLAB_DEFAULT_AUTH_TYPE           = var.gitlab_default_auth_type
     GITLAB_OAUTH_SECRET_NAME           = var.gitlab_oauth_secret_name
     GITLAB_REDIRECT_URI                = var.gitlab_redirect_uri
     BITBUCKET_OAUTH_SECRET_NAME        = var.bitbucket_oauth_secret_name
@@ -2386,19 +2412,21 @@ module "gitlab_lambda" {
   environment_variables = {
     POWERTOOLS_SDK_UA_APP_ID_DISABLED = "true"
 
-    AWS_SDK_UA_APP_ID              = var.aws_sdk_ua_app_id
-    POWERTOOLS_SERVICE_NAME        = local.powertools_service_name
-    POWERTOOLS_LOG_LEVEL           = var.powertools_log_level
-    POWERTOOLS_LOGGER_LOG_EVENT    = tostring(var.powertools_log_event)
-    GITLAB_INSTANCE_SECRETS        = jsonencode(var.gitlab_instance_secrets)
-    GITLAB_OAUTH_SECRET_NAME       = var.gitlab_oauth_secret_name
-    GIT_CONNECTIONS_TABLE          = var.git_connections_table_name
-    GIT_PROVIDER_CONNECTIONS_TABLE = var.git_provider_connections_table_name
-    SOURCE_CONTROL_BINDINGS_TABLE  = var.source_control_bindings_table_name
-    GIT_TOKEN_SSM_PREFIX           = "${var.project_name}/${var.environment}/git-token"
-    GITLAB_REDIRECT_URI            = var.gitlab_redirect_uri
-    ENVIRONMENT                    = var.environment
-    CORS_ALLOWED_ORIGINS           = var.cors_allowed_origins
+    AWS_SDK_UA_APP_ID                = var.aws_sdk_ua_app_id
+    POWERTOOLS_SERVICE_NAME          = local.powertools_service_name
+    POWERTOOLS_LOG_LEVEL             = var.powertools_log_level
+    POWERTOOLS_LOGGER_LOG_EVENT      = tostring(var.powertools_log_event)
+    GITLAB_INSTANCE_SECRETS          = jsonencode(var.gitlab_instance_secrets)
+    GITLAB_PLATFORM_IDENTITY_SECRETS = jsonencode(var.gitlab_platform_identity_secrets)
+    GITLAB_DEFAULT_AUTH_TYPE         = var.gitlab_default_auth_type
+    GITLAB_OAUTH_SECRET_NAME         = var.gitlab_oauth_secret_name
+    GIT_CONNECTIONS_TABLE            = var.git_connections_table_name
+    GIT_PROVIDER_CONNECTIONS_TABLE   = var.git_provider_connections_table_name
+    SOURCE_CONTROL_BINDINGS_TABLE    = var.source_control_bindings_table_name
+    GIT_TOKEN_SSM_PREFIX             = "${var.project_name}/${var.environment}/git-token"
+    GITLAB_REDIRECT_URI              = var.gitlab_redirect_uri
+    ENVIRONMENT                      = var.environment
+    CORS_ALLOWED_ORIGINS             = var.cors_allowed_origins
   }
 
   depends_on = [aws_iam_role_policy_attachment.gitlab_connector_vpc]

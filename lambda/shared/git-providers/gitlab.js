@@ -196,6 +196,7 @@ const getAuthenticatedUser = async (ctx) => {
     throw new ProviderError(res.status || 400, data?.message || 'Failed to fetch user');
   }
   return {
+    id: data.id ?? null,
     login: data.username,
     authorName: data.name || data.username,
     authorEmail:

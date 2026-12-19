@@ -179,6 +179,9 @@ jobs:
       - name: Methodology connections alias and its grant (mock providers)
         run: terraform test -filter=tests/methodology-connections.tftest.hcl
 
+      - name: GitLab platform identity secret grants (mock providers)
+        run: terraform test -filter=tests/gitlab-platform-identity.tftest.hcl
+
       # The Lambda packager (scripts/package-lambda.mjs) needs Node 22.2 or
       # later. Only this test runs it: the others mock the external provider,
       # and its fixture workspace has no dependencies to install.

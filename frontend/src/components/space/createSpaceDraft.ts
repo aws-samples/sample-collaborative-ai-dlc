@@ -54,6 +54,7 @@ function isCreateSpaceDraft(value: unknown): value is CreateSpaceDraft {
     !(
       (data.provider !== 'codecommit' && data.authType === `${data.provider}-oauth`) ||
       (data.provider === 'github' && data.authType === 'github-app') ||
+      (data.provider === 'gitlab' && data.authType === 'gitlab-platform') ||
       (data.provider === 'codecommit' && data.authType === 'codecommit-role')
     )
   )

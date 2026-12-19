@@ -117,6 +117,35 @@ For a private endpoint or an IP allowlist, also set `lambda_vpc_scope = "public-
 
 In **Create New Space**, select **GitLab**, select the instance, then connect and delegate access. Existing GitLab.com spaces continue to use their original connection. Disconnecting an instance affects spaces delegated to that connection. Disconnect users before removing an instance from the Terraform map. To verify the setup, select a private subgroup repository, enable its issue tracker, and run an intent that pushes a branch and opens a merge request. The release import setting `AIDLC_GITLAB_URL` configures workflow imports separately.
 
+### GitLab platform identity
+
+A GitLab platform identity lets spaces deliver to GitLab as one account the operator manages, rather than as the Space Owner who connected GitLab. Branches, merge requests, review replies and GitLab Issues comments then come from that account. Engine commits name it as the committer and, as with the GitHub App, the person who started the intent as the author. Use a [GitLab service account](https://docs.gitlab.com/user/profile/service_accounts/), or a group or project access token.
+
+1. Create the account and give it the Developer role on the groups or projects spaces should deliver to. Developer can push branches and open merge requests; protected branches and approval rules still apply. Methodology repositories need only read access (Reporter).
+2. Create an access token for it with the `api` scope. Store it in a Secrets Manager secret in the deployment account and Region, encrypted with the default `aws/secretsmanager` key, as the token itself or as JSON with an `accessToken` field. The roles that read it have no `kms:Decrypt` and no cross-account access, so a secret under a customer managed key, or in another account, cannot be read; Terraform refuses a secret ARN in another account or Region.
+3. Map the host to the secret ARN in `gitlab_platform_identity_secrets` (`gitlab.com`, or a self-managed hostname from `gitlab_instance_secrets`; Terraform refuses any other host). To preselect it for new bindings, also set `gitlab_default_auth_type = "gitlab-platform"`. Apply Terraform.
+
+```hcl
+gitlab_platform_identity_secrets = {
+  "gitlab.com" = "arn:aws:secretsmanager:eu-west-1:123456789012:secret:collab/gitlab-platform-AbCdEf"
+}
+gitlab_default_auth_type = "gitlab-platform"
+```
+
+A Space Owner then chooses **GitLab platform identity** in **Git Provider** or in **Space Settings → Repositories**. One choice covers every GitLab host in a space, so it is offered only when each of them has a platform identity. The Owner still connects their own GitLab account: the platform token usually reaches many more repositories than any one person, so the Owner can bind only repositories they can push to themselves (read, for a methodology repository), and the platform identity must have the same access. A bind is also refused when the identity has a higher role on the repository than the Owner, so a Developer cannot deliver with a Maintainer's rights. Nothing of the Owner's connection is stored on the binding, and no delegation is confirmed.
+
+What is checked, and when:
+
+- **The Owner's access is checked only when the repository is bound.** It is not checked again: the binding stays active if the Owner who bound it leaves the space, disconnects GitLab, or later loses access to the repository. Rebind to bind under another member's access.
+- **The identity's access is checked whenever an intent starts.** If the identity loses Developer access to a repository, or is removed from a private project, that repository's binding is invalidated and must be rebound.
+- **The identity's account is checked whenever an intent starts.** Bindings record the GitLab account they were verified as. If the secret is replaced with another account's token, intents cannot start until the repositories are rebound, so the committer never changes without a rebind.
+
+Rotate the token by updating the secret. Bindings refer to the host's identity, not the token, so no rebind is needed, and the next operation reads the new token: the old one can be revoked straight away. GitLab tokens expire (service-account tokens after at most a year), so rotate before the token's expiry date. A revoked or expired token does not invalidate bindings, because only an operator can fix it: new intents cannot start, with a message saying a platform administrator must update the secret, and running ones fail at their next Git operation. Everything recovers once the secret holds a valid token. Each such fault is logged with a `platformIdentityFault` field (`GITLAB_PLATFORM_UNAUTHORIZED`, `GITLAB_PLATFORM_UNAVAILABLE`, `GITLAB_PLATFORM_NOT_CONFIGURED` or `GITLAB_PLATFORM_ACCOUNT_CHANGED`) and a `gitlabHost` field, which a CloudWatch metric filter such as `{ $.platformIdentityFault = "GITLAB_PLATFORM_UNAUTHORIZED" }` can alarm on.
+
+Keeping the person who started the intent as the author lets GitLab's **Prevent approvals by users who add commits** merge request setting (GitLab Premium and Ultimate) stop them approving their own intent's merge request alone, when the email they sign in with belongs to their GitLab account.
+
+Rolling back to a version without the GitLab platform identity treats these bindings as OAuth bindings with no connection, so they are invalidated the first time they are used and must be rebound after upgrading again.
+
 ### Space-bound authentication
 
 GitHub OAuth and GitHub App configuration remain available at the same time. There is no platform-wide runtime mode:
@@ -125,7 +154,7 @@ GitHub OAuth and GitHub App configuration remain available at the same time. The
 - A space may use only one GitHub authentication type, but different spaces may choose differently.
 - OAuth delegation is explicit. The Owner can delegate only their own connected identity and must confirm that the space may act through it.
 - For GitHub App bindings, the platform discovers and stores the installation for each repository. No global installation ID is configured.
-- GitLab repositories use an explicitly delegated GitLab OAuth connection.
+- GitLab repositories use an explicitly delegated GitLab OAuth connection, or the [GitLab platform identity](#gitlab-platform-identity) on hosts that have one.
 - CodeCommit repositories use one shared **IAM role** in the repository account, set by a platform admin as a single connection (no OAuth, no personal connection, nothing per user). The platform assumes it per request with a session policy narrowed to the one repository and the actions that request needs. See [CodeCommit](#codecommit) below.
 
 Every repository is verified before any binding is written. Existing repository-backed spaces remain unbound after upgrade and cannot start until an Owner completes this step. Repository-free spaces are unaffected.
