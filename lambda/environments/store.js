@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   DeleteCommand,
   GetCommand,
@@ -733,7 +733,12 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     const environment = await getEnvironment('standard');
     if (!environment?.publishedRevisionId) return null;
     const published = await getRevision('standard', environment.publishedRevisionId);
-    if (published?.imageDigest === coreImageDigest) {
+    // The same digest in another repository (agentcore_image_repository_url set
+    // on an existing deployment) is a new core: environments build FROM the
+    // revision's imageUri, so it must be staged too. Revisions recorded without
+    // an imageUri keep matching on the digest alone.
+    const sameRepository = (revision) => !revision?.imageUri || revision.imageUri === coreImageUri;
+    if (published?.imageDigest === coreImageDigest && sameRepository(published)) {
       // Same core as this deployment — backfill fields that predate them being
       // stored with the revision. The amd64 variant belongs to THIS digest, so
       // attaching it here is exact (pre-existing revisions gain their variant).
@@ -753,15 +758,23 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       return null;
     }
 
-    const revisionId = `core-${coreRuntimeVersion}-${String(coreImageDigest)
+    const digestRevisionId = `core-${coreRuntimeVersion}-${String(coreImageDigest)
       .replace(/^sha256:/, '')
       .slice(0, 12)}`;
-    const existing = await getRevision('standard', revisionId);
+    let revisionId = digestRevisionId;
+    let existing = await getRevision('standard', revisionId);
+    if (existing && !sameRepository(existing)) {
+      // That id already names this digest in the previous repository.
+      revisionId = `${digestRevisionId}-${createHash('sha256').update(coreImageUri).digest('hex').slice(0, 8)}`;
+      existing = await getRevision('standard', revisionId);
+    }
     if (existing) {
       // A staged update can be created before its image scan finishes; the
       // admin reviewing it should see the scan once it is there.
       if (coreScanFindings && !sameScanResult(existing.scanFindings, coreScanFindings)) {
-        return updateRevision('standard', revisionId, { scanFindings: coreScanFindings });
+        return updateRevision('standard', revisionId, {
+          scanFindings: coreScanFindings,
+        });
       }
       return existing;
     }

@@ -111,6 +111,7 @@ describe('managed environment handler', () => {
 
     expect(response.statusCode).toBe(200);
     expect(ecrClient.send.mock.calls[0][0].input).toEqual({
+      registryId: '111111111111',
       repositoryName: 'core',
       imageId: { imageDigest: BASE.imageDigest },
     });
