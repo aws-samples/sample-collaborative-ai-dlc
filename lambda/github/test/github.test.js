@@ -79,8 +79,11 @@ const mockFetch = (responses = []) => {
   return mock;
 };
 
+// A state as the handler signs it. Its nonce has no record here: a delete on
+// the mocked table always succeeds, so the state counts as unused. One-time
+// use is covered in lambda/shared/test/git-handler-callback.test.js.
 const createSignedState = (payload, secret) => {
-  const data = Buffer.from(JSON.stringify(payload)).toString('base64');
+  const data = Buffer.from(JSON.stringify({ nonce: 'test-nonce', ...payload })).toString('base64');
   const hmac = crypto.createHmac('sha256', secret).update(data).digest('hex');
   return `${data}.${hmac}`;
 };
@@ -136,7 +139,10 @@ describe('github handler', () => {
         state: consent.searchParams.get('state'),
       });
       expect(JSON.parse(callback.body)).toEqual({ success: true, instance });
-      const row = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item;
+      // Besides the connection, the table gets the record of the state's nonce
+      // at consent and loses it at the callback.
+      const row = ddbMock.commandCalls(PutCommand, { Item: { userId: USER_ID } })[0].args[0].input
+        .Item;
       expect(row).toMatchObject({
         userId: USER_ID,
         providerInstance: `github#${instance}`,
@@ -163,7 +169,7 @@ describe('github handler', () => {
       expect(ssmMock).toHaveReceivedCommandWith(DeleteParameterCommand, {
         Name: row.parameterName,
       });
-      expect(ddbMock).toHaveReceivedCommandTimes(DeleteCommand, 1);
+      expect(ddbMock.commandCalls(DeleteCommand, { Key: { userId: USER_ID } })).toHaveLength(1);
       expect(ddbMock).toHaveReceivedCommandWith(DeleteCommand, {
         Key: { userId: USER_ID, providerInstance: row.providerInstance },
       });
@@ -543,6 +549,30 @@ describe('github handler', () => {
 
       expect(res.statusCode).toBe(400);
       expect(JSON.parse(res.body).error).toBe('Missing state parameter');
+    });
+
+    // An authorize URL can be passed on: the person who approves at GitHub
+    // and comes back with a code is then not the account in the state.
+    it.each([
+      ['a caller without a session', {}, 401],
+      ['another account than the state names', { claims: { sub: 'user-456' } }, 403],
+    ])('refuses %s and redeems no code', async (_case, authorizer, status) => {
+      mockOAuthSecret();
+      const fetchMock = mockFetch([{ body: { access_token: 'ghp_new', token_type: 'bearer' } }]);
+      const state = createSignedState({ userId: USER_ID, ts: Date.now() }, CLIENT_SECRET);
+
+      const handler = await loadHandler();
+      const res = await handler(
+        makeEvent('GET', '/github/callback', {
+          authorizer,
+          queryStringParameters: { code: 'valid-code', state },
+        }),
+      );
+
+      expect(res.statusCode).toBe(status);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(0);
+      expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
     });
 
     it('rejects state older than 10 minutes', async () => {
