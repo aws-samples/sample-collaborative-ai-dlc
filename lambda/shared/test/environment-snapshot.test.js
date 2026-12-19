@@ -30,9 +30,9 @@ const revision = {
   },
 };
 
-const ddb = (revisionValue = revision) => ({
+const ddb = (revisionValue = revision, environmentValue = environment) => ({
   send: async (command) =>
-    command.input.Key.sk === 'META' ? { Item: environment } : { Item: revisionValue },
+    command.input.Key.sk === 'META' ? { Item: environmentValue } : { Item: revisionValue },
 });
 
 describe('environment snapshots', () => {
@@ -56,6 +56,45 @@ describe('environment snapshots', () => {
       });
       expect(snapshot.sandboxEnforcement).toBe(supported ? true : undefined);
     }
+  });
+
+  it('carries agent context only when the published revision shares it with agents', async () => {
+    const resolve = (revisionValue) =>
+      resolveEnvironmentSnapshot({
+        ddb: ddb(revisionValue),
+        tableName: 'registry',
+        environmentId: 'custom',
+        fallback: { compatibilityVersion: '2' },
+      });
+    const shared = { ...revision, agentContext: { description: 'GitLab CLI is signed in.' } };
+
+    expect((await resolve(revision)).agentContext).toBeUndefined();
+    expect((await resolve({ ...revision, agentContext: null })).agentContext).toBeUndefined();
+    expect((await resolve(shared)).agentContext).toEqual({
+      description: 'GitLab CLI is signed in.',
+    });
+    expect((await resolve({ ...revision, agentContext: {} })).agentContext).toEqual({
+      description: '',
+    });
+  });
+
+  it('ignores a description saved on META until its revision is published', async () => {
+    // Saving creates a DRAFT r-2 that adds glab and patches META straight
+    // away; the published r-1 has neither, so the agent must not be told.
+    const snapshot = await resolveEnvironmentSnapshot({
+      ddb: ddb(revision, {
+        ...environment,
+        currentRevisionId: 'r-2',
+        shareWithAgents: true,
+        description: 'Use `glab` for merge request work.',
+      }),
+      tableName: 'registry',
+      environmentId: 'custom',
+      fallback: { compatibilityVersion: '2' },
+    });
+
+    expect(snapshot.revisionId).toBe('r-1');
+    expect(snapshot.agentContext).toBeUndefined();
   });
 
   it('returns immutable image and runtime fields from the published revision', async () => {
