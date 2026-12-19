@@ -1195,6 +1195,29 @@ resource "aws_lambda_permission" "tool_catalog_bootstrap" {
   source_arn    = aws_cloudwatch_event_rule.tool_catalog_bootstrap.arn
 }
 
+# Release check tick: reads the publisher feeds of tool families whose feed
+# an administrator enabled and drafts, builds and (when the feed allows)
+# publishes new releases. With no feed enabled a tick only lists the tools.
+resource "aws_cloudwatch_event_rule" "tool_releases" {
+  name                = "${var.project_name}-tool-releases-${var.environment}"
+  schedule_expression = "rate(1 hour)"
+}
+
+resource "aws_cloudwatch_event_target" "tool_releases" {
+  rule      = aws_cloudwatch_event_rule.tool_releases.name
+  target_id = "managed-tool-releases"
+  arn       = module.tool_control_lambda.lambda_function_arn
+  input     = jsonencode({ action = "check-releases" })
+}
+
+resource "aws_lambda_permission" "tool_releases" {
+  statement_id  = "AllowManagedToolReleases"
+  action        = "lambda:InvokeFunction"
+  function_name = module.tool_control_lambda.lambda_function_name
+  principal     = "events.${local.dns_suffix}"
+  source_arn    = aws_cloudwatch_event_rule.tool_releases.arn
+}
+
 resource "aws_iam_role" "tool_status" {
   path                 = var.iam_role_path
   permissions_boundary = var.iam_permissions_boundary_arn == "" ? null : var.iam_permissions_boundary_arn
