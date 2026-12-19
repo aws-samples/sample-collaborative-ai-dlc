@@ -79,8 +79,11 @@ const mockFetch = (responses = []) => {
   return mock;
 };
 
+// A state as the handler signs it. Its nonce has no record here: a delete on
+// the mocked table always succeeds, so the state counts as unused. One-time
+// use is covered in lambda/shared/test/git-handler-callback.test.js.
 const createSignedState = (payload, secret) => {
-  const data = Buffer.from(JSON.stringify(payload)).toString('base64');
+  const data = Buffer.from(JSON.stringify({ nonce: 'test-nonce', ...payload })).toString('base64');
   const hmac = crypto.createHmac('sha256', secret).update(data).digest('hex');
   return `${data}.${hmac}`;
 };
@@ -136,7 +139,10 @@ describe('github handler', () => {
         state: consent.searchParams.get('state'),
       });
       expect(JSON.parse(callback.body)).toEqual({ success: true, instance });
-      const row = ddbMock.commandCalls(PutCommand)[0].args[0].input.Item;
+      // Besides the connection, the table gets the record of the state's nonce
+      // at consent and loses it at the callback.
+      const row = ddbMock.commandCalls(PutCommand, { Item: { userId: USER_ID } })[0].args[0].input
+        .Item;
       expect(row).toMatchObject({
         userId: USER_ID,
         providerInstance: `github#${instance}`,
@@ -163,7 +169,7 @@ describe('github handler', () => {
       expect(ssmMock).toHaveReceivedCommandWith(DeleteParameterCommand, {
         Name: row.parameterName,
       });
-      expect(ddbMock).toHaveReceivedCommandTimes(DeleteCommand, 1);
+      expect(ddbMock.commandCalls(DeleteCommand, { Key: { userId: USER_ID } })).toHaveLength(1);
       expect(ddbMock).toHaveReceivedCommandWith(DeleteCommand, {
         Key: { userId: USER_ID, providerInstance: row.providerInstance },
       });

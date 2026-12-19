@@ -30,7 +30,12 @@ import { requirePlatformAdmin } from '../shared/authz.js';
 import { trackerBindingProjectionStep, mapBinding } from '../shared/trackers.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import { getGitConnection, deleteGitConnection } from '../shared/git-connection-store.js';
-import { OAUTH_ACCOUNT_MISMATCH_ERROR } from '../shared/git-oauth.js';
+import {
+  OAUTH_ACCOUNT_MISMATCH_ERROR,
+  OAUTH_STATE_USED_ERROR,
+  decodeOAuthState,
+} from '../shared/git-oauth.js';
+import { consumeOAuthStateNonce, issueOAuthStateNonce } from '../shared/oauth-state-store.js';
 import {
   invalidateBindingsByCredentialRef,
   oauthCredentialRef,
@@ -693,7 +698,8 @@ const handleTrackerAuth = async ({
       if (path.includes('/trackers/auth/')) {
         if (!userId) return response(401, { error: 'Unauthorized' });
         const { clientId, clientSecret } = await getJiraOAuthCredentials();
-        const state = signEnvelope({ userId, clientId, ts: Date.now() }, clientSecret);
+        const nonce = await issueOAuthStateNonce(ddb);
+        const state = signEnvelope({ userId, clientId, ts: Date.now(), nonce }, clientSecret);
         const url = buildAuthorizeUrl({
           clientId,
           redirectUri: process.env.JIRA_REDIRECT_URI,
@@ -708,9 +714,13 @@ const handleTrackerAuth = async ({
       if (!code) return response(400, { error: 'Missing code parameter' });
       if (!state) return response(400, { error: 'Missing state parameter' });
       const { clientId, clientSecret } = await getJiraOAuthCredentials();
-      const statePayload = verifyEnvelope(decodeURIComponent(state), clientSecret);
+      const statePayload = verifyEnvelope(decodeOAuthState(state), clientSecret);
       if (!statePayload?.userId || (statePayload.clientId && statePayload.clientId !== clientId)) {
         return response(400, { error: 'Invalid or expired state' });
+      }
+      // A state is presented once; see lambda/shared/oauth-state-store.js.
+      if (!(await consumeOAuthStateNonce(ddb, statePayload.nonce))) {
+        return response(400, { error: OAUTH_STATE_USED_ERROR });
       }
       // The state names the account that asked for the authorize URL; the
       // person who approved at Atlassian can be somebody else. Their grant is
