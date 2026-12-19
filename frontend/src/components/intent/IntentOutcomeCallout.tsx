@@ -38,7 +38,7 @@ import {
 import { isNativeIntent } from '@/lib/nativeIntent';
 import { ageLabel, deriveIntentStatus, latestActivityAt } from '@/lib/statusModel';
 import { gitRepoSlug } from '@/services/gitProvider';
-import type { IntentDetail, IntentGate, IntentStage } from '@/services/intents';
+import type { Intent, IntentDetail, IntentGate, IntentStage } from '@/services/intents';
 import { cn } from '@/lib/utils';
 
 export interface IntentOutcomeLinks {
@@ -59,7 +59,10 @@ export interface IntentOutcomeAction {
 }
 
 export interface IntentOutcomeActions {
-  /** Rewind to `stageId`; the line, the button and its confirmation name that stage. */
+  /**
+   * Rewind to `stageId`; the line, the button and its confirmation name that
+   * stage. A native intent is never offered it.
+   */
   restartFromStage?: IntentOutcomeAction & { stageId: string };
   /**
    * Start the intent again: a platform intent runs its workflow from the
@@ -337,6 +340,10 @@ function ExternalLinkButton({ href, children }: { href: string; children: React.
   );
 }
 
+// A native intent has no stage engine to restart from a stage, whatever the caller passes.
+const restartFromStageOf = (intent: Pick<Intent, 'engine'>, actions: IntentOutcomeActions) =>
+  isNativeIntent(intent) ? undefined : actions.restartFromStage;
+
 export function IntentOutcomeCallout({
   detail,
   now = Date.now(),
@@ -394,7 +401,7 @@ export function IntentOutcomeCallout({
   // Restart from the stage when the caller allows it, else the whole workflow,
   // or the run of a native intent. Where a resume of that run fails again, a
   // start over stands in its place.
-  const restartStage = actions.restartFromStage;
+  const restartStage = restartFromStageOf(intent, actions);
   const startOver = nativeResumeCannotWork(intent) ? actions.startOver : undefined;
   const restartAction = () => {
     if (restartStage) {

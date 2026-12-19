@@ -1,17 +1,22 @@
 import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ArtifactImpact, IntentArtifact } from '@/services/intents';
+import type { ArtifactImpact, Intent, IntentArtifact } from '@/services/intents';
 
 const artifactImpact = vi.fn();
 const startQuorumEdit = vi.fn();
+const verifyArtifact = vi.fn();
+// The intent the context holds: a waiting platform intent until a test sets another.
+const context = vi.hoisted(() => ({
+  intent: { status: 'WAITING' } as Pick<Intent, 'status' | 'engine'>,
+}));
 
 vi.mock('@/contexts/IntentContext', () => ({
   useIntent: () => ({
     projectId: 'p1',
     intentId: 'i1',
     reload: vi.fn(),
-    detail: { intent: { status: 'WAITING' }, quorumEdits: [] },
+    detail: { intent: context.intent, quorumEdits: [] },
     compiled: null,
     stageAccess: () => ({ edit: true, decide: true }),
   }),
@@ -21,11 +26,11 @@ vi.mock('@/services/intents', () => ({
   intentsService: {
     artifactImpact: (...args: unknown[]) => artifactImpact(...args),
     startQuorumEdit: (...args: unknown[]) => startQuorumEdit(...args),
-    verifyArtifact: vi.fn(),
+    verifyArtifact: (...args: unknown[]) => verifyArtifact(...args),
   },
 }));
 
-import { ArtifactEditControls } from './ArtifactEditControls';
+import { ArtifactEditControls, ArtifactStaleBadge } from './ArtifactEditControls';
 
 const artifact: IntentArtifact = {
   id: 'architecture',
@@ -67,11 +72,14 @@ const impact: ArtifactImpact = {
   activeQuorumEditId: null,
 };
 
-describe('ArtifactEditControls — impact dialog', () => {
-  beforeEach(() => {
-    artifactImpact.mockReset().mockResolvedValue(impact);
-  });
+beforeEach(() => {
+  context.intent = { status: 'WAITING' };
+  artifactImpact.mockReset().mockResolvedValue(impact);
+  startQuorumEdit.mockReset();
+  verifyArtifact.mockReset().mockResolvedValue({});
+});
 
+describe('ArtifactEditControls — impact dialog', () => {
   it('describes the impact with display names and plain sentences, not slugs or edge labels', async () => {
     const user = userEvent.setup();
     render(<ArtifactEditControls artifact={artifact} onStartEdit={() => {}} />);
@@ -122,5 +130,75 @@ describe('ArtifactEditControls — impact dialog', () => {
     await user.click(screen.getByRole('button', { name: 'Edit document' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/No other work depends on this document/)).toBeInTheDocument();
+  });
+});
+
+// The edit of a document, a Quorum edit and the verification of a document
+// that may be stale are carried into a run by the stage engine. A native
+// intent has none, and the API refuses the three: a document of it shows none
+// of their controls. The reader may decide on the document in every case.
+describe('the controls of a document of a native intent', () => {
+  // Every status past the draft: the controls of a platform intent render in
+  // each, disabled with the reason while the run is executing.
+  const STATUSES = ['CREATED', 'RUNNING', 'WAITING', 'SUCCEEDED', 'FAILED', 'CANCELLED'] as const;
+  const stale: IntentArtifact = { ...artifact, staleSince: '2026-01-04T00:00:00.000Z' };
+  const edit = () => screen.queryByRole('button', { name: 'Edit document' });
+  const quorum = () => screen.queryByRole('button', { name: 'Edit with Quorum' });
+  const markVerified = () => screen.queryByRole('button', { name: 'Mark verified' });
+
+  it.each(STATUSES)(
+    'renders "Edit document" and "Edit with Quorum" for a %s platform intent',
+    (status) => {
+      context.intent = { status };
+      render(<ArtifactEditControls artifact={artifact} onStartEdit={() => {}} />);
+      expect(edit()).toBeInTheDocument();
+      expect(quorum()).toBeInTheDocument();
+    },
+  );
+
+  it.each(STATUSES)('renders nothing for the same document of a %s native intent', (status) => {
+    context.intent = { status, engine: 'native' };
+    const onStartEdit = vi.fn();
+    const { container } = render(
+      <ArtifactEditControls artifact={artifact} onStartEdit={onStartEdit} />,
+    );
+    expect(container).toBeEmptyDOMElement();
+    expect(edit()).toBeNull();
+    expect(quorum()).toBeNull();
+    expect(artifactImpact).not.toHaveBeenCalled();
+    expect(onStartEdit).not.toHaveBeenCalled();
+  });
+
+  it.each(STATUSES)(
+    'offers "Mark verified" on a document of a %s platform intent that may be stale',
+    async (status) => {
+      context.intent = { status };
+      render(<ArtifactStaleBadge artifact={stale} />);
+      expect(screen.getByText('possibly stale')).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: 'Mark verified' }));
+      expect(verifyArtifact).toHaveBeenCalledWith('p1', 'i1', 'architecture');
+    },
+  );
+
+  it.each(STATUSES)(
+    'keeps the badge of the same document of a %s native intent, without "Mark verified"',
+    (status) => {
+      context.intent = { status, engine: 'native' };
+      render(<ArtifactStaleBadge artifact={stale} />);
+      expect(screen.getByText('possibly stale')).toBeInTheDocument();
+      expect(markVerified()).toBeNull();
+      expect(screen.queryByRole('button')).toBeNull();
+      expect(verifyArtifact).not.toHaveBeenCalled();
+    },
+  );
+
+  it('shows no badge for a document that is not stale, native or not', () => {
+    const platform = render(<ArtifactStaleBadge artifact={artifact} />);
+    expect(platform.container).toBeEmptyDOMElement();
+    platform.unmount();
+
+    context.intent = { status: 'WAITING', engine: 'native' };
+    expect(render(<ArtifactStaleBadge artifact={artifact} />).container).toBeEmptyDOMElement();
   });
 });

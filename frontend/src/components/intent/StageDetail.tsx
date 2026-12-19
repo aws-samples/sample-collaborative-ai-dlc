@@ -51,6 +51,7 @@ import { useReturnFocus } from '@/components/intent/useReturnFocus';
 import { GATE_NOUN, GATE_VERB } from '@/components/intent/IntentOutcomeCallout';
 import { ageLabel, deriveSensorStatus, getStatus } from '@/lib/statusModel';
 import { describeFailure } from '@/lib/failureReasons';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import type { IntentArtifact, IntentGate, IntentMetric } from '@/services/intents';
 
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
@@ -319,7 +320,10 @@ export function StageDetail({
   const [expandedArtifactInstance, setExpandedArtifactInstance] = useState<string | null>(null);
   const detailsRequestSeq =
     stageDetailsRequest?.rowKey === stageRowKey(row) ? stageDetailsRequest.seq : undefined;
+  // A native intent has no stage engine to restart or retry a stage with.
+  const native = isNativeIntent(detail?.intent);
   const canRewind =
+    !native &&
     mayControlStage(row.stageId) &&
     row.planned &&
     REWINDABLE_STATUSES.has(detail?.intent.status ?? '') &&
@@ -330,6 +334,7 @@ export function StageDetail({
   // Any writer may retry a FAILED run (recovery); otherwise retry is a
   // stage decision.
   const canRetry =
+    !native &&
     row.state === 'FAILED' &&
     (canRewind ||
       (!readOnly &&
