@@ -26,6 +26,7 @@ import { resolveStageModel } from './model-resolver.js';
 import { renderConversationLanguageBlock } from '../shared/conversation-language.js';
 import { attachmentPromptManifest } from './attachments.js';
 import {
+  ARTIFACT_CONTENT_RULES,
   hasInvokeToken,
   invokeDialectAnnex,
   invokesCheckpointLog,
@@ -124,6 +125,7 @@ export const composePersonaPrompt = ({
     `## ${roleLabel(role)} role`,
     neutralizeTokens(persona) || `(no ${role} persona supplied)`,
     knowledge ? `\n## Reference knowledge\n${neutralizeTokens(knowledge)}` : '',
+    ...(mcpRole === 'author' ? ['', ARTIFACT_CONTENT_RULES] : []),
     ...(hasInvokeToken(persona, knowledge)
       ? [
           '',

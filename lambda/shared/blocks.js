@@ -380,6 +380,7 @@ const validateId = (id) => {
 export {
   RELEASE_LIBRARY_TYPES,
   BLOCK_TYPES,
+  DEPTHS,
   KNOWLEDGE_TIERS,
   AGENT_TIERS,
   UNIT_KINDS,
