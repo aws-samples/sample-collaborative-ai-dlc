@@ -1011,7 +1011,7 @@ Bitbucket OAuth scopes are the singular scope names (`account`, `email`, `reposi
 
 Collab users choose **Connect Azure Repos** and authorize access with their work account. Microsoft can reuse an existing Entra browser session, including one used to sign into Collab. The connector obtains a separate Azure DevOps token. The user then selects repositories and confirms delegation for the space. Space owners can use that connection to [add Azure Boards](../using-the-platform/git-integration.md#binding-a-tracker-to-a-space) for the Azure DevOps project.
 
-Entra redirects the browser to `/azure-devops/callback`. That page sends the authorization code and signed state to `POST /api/azure-devops/callback` in the request body because Entra codes can exceed the regional WAF's 2 KB query-string limit.
+Entra redirects the browser to `/azure-devops/callback`. That page sends the authorization code and signed state to `POST /api/azure-devops/callback` in the request body because Entra codes can exceed the regional WAF's 2 KB query-string limit. Like every provider callback, the request carries the session of the signed-in person, the connection is stored only for the account that started it, and the signed state is accepted once.
 
 If Microsoft returns `AADSTS650052`, verify the tenant ID in step 1. In that tenant, search **Entra ID → Enterprise applications → All applications** for the Azure DevOps application ID `499b84ac-1321-427f-aa17-267ca6975798`. If it is missing, ask an Entra administrator to [create the Azure DevOps service principal](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/create-service-principal-cross-tenant) in that tenant. Then choose **Connect Azure Repos** again.
 

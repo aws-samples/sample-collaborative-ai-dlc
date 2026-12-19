@@ -2862,12 +2862,15 @@ resource "aws_api_gateway_integration" "github_auth_get" {
   uri                     = var.github_lambda_invoke_arn
 }
 
-# GET /github/callback (no auth - OAuth redirect)
+# GET /github/callback (authenticated). GitHub redirects the browser to the
+# application's callback page, which calls this route with the session of
+# whoever is signed in; the handler compares that caller with the signed state.
 resource "aws_api_gateway_method" "github_callback_get" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.github_callback.id
   http_method   = "GET"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 
 resource "aws_api_gateway_integration" "github_callback_get" {
@@ -3195,12 +3198,14 @@ resource "aws_api_gateway_integration" "bitbucket_auth_get" {
   uri                     = var.bitbucket_lambda_invoke_arn
 }
 
-# GET /bitbucket/callback (no auth - OAuth redirect)
+# GET /bitbucket/callback (authenticated, called by the application's
+# callback page; see GET /github/callback)
 resource "aws_api_gateway_method" "bitbucket_callback_get" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.bitbucket_callback.id
   http_method   = "GET"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 
 resource "aws_api_gateway_integration" "bitbucket_callback_get" {
@@ -3640,12 +3645,14 @@ resource "aws_api_gateway_integration" "gitlab_auth_get" {
   uri                     = var.gitlab_lambda_invoke_arn
 }
 
-# GET /gitlab/callback (no auth - OAuth redirect)
+# GET /gitlab/callback (authenticated, called by the application's callback
+# page; see GET /github/callback)
 resource "aws_api_gateway_method" "gitlab_callback_get" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.gitlab_callback.id
   http_method   = "GET"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 
 resource "aws_api_gateway_integration" "gitlab_callback_get" {
@@ -3958,15 +3965,17 @@ module "cors_trackers_auth_provider" {
   resource_id = aws_api_gateway_resource.trackers_auth_provider.id
 }
 
-# GET /trackers/callback/{provider} — no auth (the OAuth provider redirects
-# the user's browser here without a Cognito JWT). The handler validates the
-# HMAC-signed `state` parameter to bind the callback to the user who started
-# the flow.
+# GET /trackers/callback/{provider} — authenticated. The OAuth provider
+# redirects the browser to the application's callback page, which calls this
+# route with the session of whoever is signed in. The handler validates the
+# HMAC-signed `state` parameter and stores the grant only when the caller is
+# the user who started the flow.
 resource "aws_api_gateway_method" "trackers_callback_provider_get" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.trackers_callback_provider.id
   http_method   = "GET"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
   request_parameters = {
     "method.request.path.provider" = true
   }
@@ -5178,8 +5187,9 @@ resource "aws_lambda_permission" "source_control_api_gateway" {
   source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
 }
 
-# The signed OAuth callback is public. Personal connection and repository
-# routes share the authenticated handler, including query-based repository IDs.
+# The OAuth callback, personal connection and repository routes share the
+# authenticated handler, including query-based repository IDs. The callback is
+# called by the application's callback page (see GET /github/callback).
 resource "aws_api_gateway_resource" "azure_devops" {
   rest_api_id = aws_api_gateway_rest_api.main.id
   parent_id   = aws_api_gateway_resource.api.id
@@ -5195,8 +5205,8 @@ resource "aws_api_gateway_method" "azure_devops_callback" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.azure_devops_callback.id
   http_method   = "GET"
-  authorization = "NONE"
-
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 resource "aws_api_gateway_integration" "azure_devops_callback" {
   rest_api_id             = aws_api_gateway_rest_api.main.id
@@ -5211,7 +5221,8 @@ resource "aws_api_gateway_method" "azure_devops_callback_post" {
   rest_api_id   = aws_api_gateway_rest_api.main.id
   resource_id   = aws_api_gateway_resource.azure_devops_callback.id
   http_method   = "POST"
-  authorization = "NONE"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
 }
 resource "aws_api_gateway_integration" "azure_devops_callback_post" {
   rest_api_id             = aws_api_gateway_rest_api.main.id

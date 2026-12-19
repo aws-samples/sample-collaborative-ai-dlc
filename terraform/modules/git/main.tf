@@ -131,6 +131,11 @@ resource "aws_dynamodb_table" "git_connections" {
 # 'github#public', 'gitlab#public'). Only the 'public' SaaS instance exists
 # today; the composite value is stored now so future self-hosted/enterprise
 # instances (e.g. 'gitlab#self-hosted') slot in with no data migration.
+#
+# The table also holds the one-use records of OAuth states (userId
+# 'oauth-state#<hash>', providerInstance 'attempt'; see
+# lambda/shared/oauth-state-store.js). They are the items the TTL below
+# removes: connection items carry no expiry in seconds.
 resource "aws_dynamodb_table" "git_provider_connections" {
   name                        = "${var.project_name}-${var.environment}-git-provider-connections"
   billing_mode                = "PAY_PER_REQUEST"
