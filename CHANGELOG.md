@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-19
+
+Security fix for the provider connections of GitHub, GitLab, Bitbucket, Azure Repos and Jira Cloud ([#1297](https://github.com/aws-samples/sample-collaborative-ai-dlc/pull/1297)).
+
+### Security
+
+- A provider connection is stored only for the signed-in account that started it. To connect a provider, a member is sent to the provider's authorization page with a link that the platform signs for their account, and the provider sends the browser back with a code. The routes that redeem this code were reachable without a session and stored the provider's token for the account the link was signed for, whoever had approved it. A member could pass their link on to another person; when that person approved it, their grant became the member's connection, and the member could read and write that person's repositories or Jira issues through the platform and delegate the connection to a space. The six callback routes now require the session of the signed-in person, and a link that was started by another account is refused before the code is redeemed: nothing is stored for either account. Slack and Microsoft Teams account linking were not affected. See [Connecting your account](docs/development/git-integration.md#connecting-your-account) ([#1297](https://github.com/aws-samples/sample-collaborative-ai-dlc/pull/1297)).
+
+### Notes
+
+- **Affected versions.** Every earlier release, back to v1.1.0. The misuse needs an account on the deployment and a second person who approves a link that the account holder sent them.
+- **Upgrade from v2.6.0.** `install.sh update` deploys everything that is needed. No setting changes and no data is migrated. Terraform moves the callback routes of the API to the Cognito authorizer and deploys the API stage again, and the frontend sends the session with the callback. A manual installation deploys both: with the earlier frontend on the new API, a new provider connection ends with "connection incomplete". An authorization that is under way during the update ends the same way; start it again.
+- **Existing connections.** The update neither checks nor removes stored connections, and a connection that was created from a passed-on link keeps working. For a Git provider, an item of the `git-provider-connections` table records the provider account that approved the connection (`githubLogin`, `authorName`, `authorEmail`, for every Git provider, when the provider returned them) next to the platform account (`userId`), so an administrator can compare the two. A Jira connection in the `tracker-connections` table records only the Atlassian site. **Disconnect** removes a connection and its token from the platform; the person whose account was connected can also revoke the access of the OAuth application at the provider.
+- **Connecting a provider.** The provider's page is approved in the browser in which the person is signed in. A person who is signed out when the provider sends them back signs in first, and the connection then completes while the authorization is valid, at most ten minutes after it was started. The provider sends the browser to the canonical hostname (`app_domain`), so a person who works on a hostname of `app_domain_aliases` signs in on the canonical hostname before the connection completes; until now that sign-in came after it.
+
 ## [2.6.0] - 2026-12-18
 
 ### Added
