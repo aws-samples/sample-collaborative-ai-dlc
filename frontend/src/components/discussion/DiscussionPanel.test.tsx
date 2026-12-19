@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@/test/query';
+import { fireEvent, render, screen } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 
 const useDiscussion = vi.hoisted(() =>
@@ -98,6 +98,21 @@ describe('DiscussionPanel close behavior', () => {
     screen.getByRole('button', { name: 'Close discussion' }).focus();
 
     await userEvent.keyboard('{Escape}');
+    expect(close).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the panel open on an Escape that cancels an IME composition', () => {
+    const onClose = vi.fn();
+    render(<DiscussionPanel onClose={onClose} />);
+    const target = screen.getByRole('button', { name: 'Close discussion' });
+
+    fireEvent.keyDown(target, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(target, { key: 'Escape', isComposing: false, keyCode: 229 });
+    expect(close).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(target, { key: 'Escape', keyCode: 27 });
     expect(close).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
   });

@@ -25,6 +25,7 @@ import { DiscussionThread } from './DiscussionThread';
 import { DiscussionComposer } from './DiscussionComposer';
 import { ResolveDialog } from './ResolveDialog';
 import { useDiscussions } from './DiscussionProvider';
+import { isImeComposing } from '@/lib/ime';
 
 // DiscussionPanel: NON-modal thread view hosted inside the right
 // ActivityPanel's Discuss tab — no overlay, the rest of the app stays fully
@@ -204,6 +205,7 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
       className="flex min-h-0 flex-1 w-full flex-col"
       onKeyDown={(event) => {
         if (!onClose || event.key !== 'Escape' || event.defaultPrevented) return;
+        if (isImeComposing(event)) return;
         event.stopPropagation();
         closePanel();
       }}

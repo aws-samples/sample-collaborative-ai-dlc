@@ -161,6 +161,19 @@ describe('WorkProductsSection — filter', () => {
     expect(screen.queryByText('Competitive analysis')).not.toBeInTheDocument();
   });
 
+  it('keeps the filter on an Escape that cancels an IME composition', () => {
+    render(<WorkProductsSection detail={detail()} gates={[]} />);
+    const input = screen.getByRole('searchbox', { name: 'Filter documents' });
+    fireEvent.change(input, { target: { value: 'compet' } });
+
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: false, keyCode: 229 });
+    expect(input).toHaveValue('compet');
+
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 27 });
+    expect(input).toHaveValue('');
+  });
+
   it('keeps the plan warnings behind a disclosure, without a native details element', () => {
     const { container } = render(
       <WorkProductsSection
