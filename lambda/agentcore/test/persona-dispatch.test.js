@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { dispatchPersona, composePersonaPrompt } from '../persona-dispatch.js';
-import { INVOKE_DIALECT_ANNEX } from '../stage-materializer.js';
+import { ARTIFACT_CONTENT_RULES, INVOKE_DIALECT_ANNEX } from '../stage-materializer.js';
 import { __test as runStageInternals } from '../commands/run-stage.js';
 import { toolsForRole } from '../mcp/server.js';
 
@@ -453,6 +453,28 @@ describe('dispatchPersona — the trusted scope of a dispatched persona', () => 
       },
     });
     expect(scopes[0]).toMatchObject({ canAsk: false });
+  });
+});
+
+describe('composePersonaPrompt — artifact content rules', () => {
+  it('gives a persona session that writes artifacts the content rules', () => {
+    const prompt = composePersonaPrompt({
+      brief: 'b',
+      persona: 'p',
+      knowledge: 'k',
+      role: 'support',
+    });
+    expect(prompt).toContain(ARTIFACT_CONTENT_RULES);
+  });
+
+  it('leaves them out of the read-only reviewer prompt', () => {
+    const prompt = composePersonaPrompt({
+      brief: 'b',
+      persona: 'p',
+      knowledge: 'k',
+      role: 'reviewer',
+    });
+    expect(prompt).not.toContain(ARTIFACT_CONTENT_RULES);
   });
 });
 
