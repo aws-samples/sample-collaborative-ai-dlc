@@ -473,6 +473,16 @@ export function EnvironmentRegistry() {
     });
 
   const environment = detail?.environment ?? null;
+  // A tool-update warning sets the same marker as a newer base, so with a
+  // warning open the marker does not say whether a rebuild would change the
+  // base. The revision the environment runs on does.
+  const publishedBaseRevisionId = environments.find(
+    (item) => item.environmentId === environment?.baseEnvironmentId,
+  )?.publishedRevisionId;
+  const baseMoved =
+    Boolean(publishedBaseRevisionId) &&
+    (detail?.publishedRevision ?? currentRevision)?.recipe.base?.revisionId !==
+      publishedBaseRevisionId;
   const isDefault = Boolean(environment) && environment?.environmentId === defaultEnvironmentId;
   // Only known once the default has loaded, so the action never offers a no-op.
   const canBeDefault =
@@ -724,7 +734,7 @@ export function EnvironmentRegistry() {
                       <div className="flex flex-wrap gap-2">
                         {environment.updateAvailable &&
                           environment.baseEnvironmentId &&
-                          !(environment.toolUpdates?.length ?? 0) && (
+                          (!(environment.toolUpdates?.length ?? 0) || baseMoved) && (
                             <Button
                               size="sm"
                               variant="outline"

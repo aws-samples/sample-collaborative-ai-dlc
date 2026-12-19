@@ -471,17 +471,19 @@ export const createToolsHandler = ({
         }
         await assertRecommendationGraph(store, tool, candidate);
         const architecture = toolArchitecture(candidate.definition);
+        const replacedVersionId = recommendedVersionIdFor(tool, architecture);
         const updated = await store.setRecommendedVersion({
           toolId: tool.toolId,
           versionId: versionIdToRecommend,
           actor,
           architecture,
         });
-        const environments = await environmentStore.markToolUpdatesAvailable?.(
-          tool.toolId,
-          versionIdToRecommend,
+        const environments = await environmentStore.markToolUpdatesAvailable?.({
+          toolId: tool.toolId,
+          replacedVersionId,
+          recommendedVersionId: versionIdToRecommend,
           architecture,
-        );
+        });
         return response(200, { tool: updated, environments: environments ?? [] });
       }
 
