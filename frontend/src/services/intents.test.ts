@@ -104,6 +104,15 @@ describe('intentsService request paths', () => {
     });
   });
 
+  it('start names a start over only when it is asked for one', async () => {
+    post.mockReset().mockResolvedValue({});
+    await intentsService.start('p1', 'i1', { startOver: true });
+    expect(post).toHaveBeenLastCalledWith('/projects/p1/intents/i1/start', { startOver: true });
+    // A first start and a resume carry no field.
+    await intentsService.start('p1', 'i1');
+    expect(post).toHaveBeenLastCalledWith('/projects/p1/intents/i1/start', {});
+  });
+
   it('outputs — lazy transcript with pane + cursor params', async () => {
     await intentsService.outputs('p1', 'i1');
     expect(get).toHaveBeenCalledWith('/projects/p1/intents/i1/outputs');

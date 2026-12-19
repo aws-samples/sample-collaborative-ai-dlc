@@ -655,7 +655,8 @@ describe('native-prepare under the grant of its invocation', () => {
     );
   let meta;
   let denials;
-  // The launch each install record named.
+  // The launch each record of the checkouts and of the install named.
+  let preparedIn;
   let installedIn;
   let checkoutRepos;
 
@@ -672,11 +673,13 @@ describe('native-prepare under the grant of its invocation', () => {
       durableExecutionName: LAUNCH,
     };
     denials = [];
+    preparedIn = [];
     installedIn = [];
     const store = {
       getExecution: async (executionId) => (executionId === meta.executionId ? meta : null),
       getStage: async () => null,
-      recordNativeWorkspace: async ({ repos }) => {
+      recordNativeWorkspace: async ({ repos, ifDurableExecutionName }) => {
+        preparedIn.push(ifDurableExecutionName);
         meta = { ...meta, nativeWorkspace: { repos, preparedAt: 'T' } };
         return meta;
       },
@@ -757,8 +760,9 @@ describe('native-prepare under the grant of its invocation', () => {
     ]);
     expect(meta.nativeWorkspace.repos).toEqual([{ repo: 'acme/api', startCommit: COMMIT }]);
     expect(meta.nativeInstall).toEqual({ ...installed, installedAt: 'T' });
-    // The install names the launch that prepare read on the row, and the
-    // gateway hands it to the store.
+    // The checkouts and the install name the launch that prepare read on the
+    // row, and the gateway hands it to the store.
+    expect(preparedIn).toEqual([LAUNCH]);
     expect(installedIn).toEqual([LAUNCH]);
     expect(denials).toEqual([]);
     expect(directCallCount()).toBe(0);
