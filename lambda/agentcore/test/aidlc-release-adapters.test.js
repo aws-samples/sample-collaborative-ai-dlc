@@ -380,6 +380,45 @@ describe('AGENT.maxTurns on the OpenCode driver', () => {
   });
 });
 
+describe('AGENT.disallowedTools on the OpenCode driver', () => {
+  const base = { mcpEntry: '/srv/mcp.js', scope: SCOPE };
+
+  it('denies the subagent tool under its OpenCode name', () => {
+    expect(buildOpenCodeConfig({ ...base, disallowedTools: 'Task' }).agent).toEqual({
+      [OPENCODE_DEFAULT_AGENT]: { permission: { task: 'deny' } },
+    });
+  });
+
+  it('keeps other authored names as written', () => {
+    const config = buildOpenCodeConfig({ ...base, disallowedTools: ['Task', 'webfetch'] });
+
+    expect(config.agent[OPENCODE_DEFAULT_AGENT].permission).toEqual({
+      task: 'deny',
+      webfetch: 'deny',
+    });
+  });
+
+  it('puts the deny rules next to the turn cap on the same agent', () => {
+    expect(buildOpenCodeConfig({ ...base, maxTurns: 60, disallowedTools: 'Task' }).agent).toEqual({
+      [OPENCODE_DEFAULT_AGENT]: { steps: 60, permission: { task: 'deny' } },
+    });
+  });
+
+  it('emits no agent block when the agent denies nothing', () => {
+    expect(buildOpenCodeConfig({ ...base, disallowedTools: ' , ' }).agent).toBeUndefined();
+  });
+
+  it('caps subagent nesting at 0 when the subagent tool is denied', () => {
+    expect(buildOpenCodeConfig({ ...base, disallowedTools: 'Task' }).subagent_depth).toBe(0);
+  });
+
+  it('leaves subagent nesting alone when the subagent tool stays allowed', () => {
+    const config = buildOpenCodeConfig({ ...base, maxTurns: 60, disallowedTools: 'webfetch' });
+
+    expect(config).not.toHaveProperty('subagent_depth');
+  });
+});
+
 describe('sensor fire_on planes', () => {
   let workspaceDir;
   beforeEach(async () => {
