@@ -768,13 +768,12 @@ test('Azure Repos connection requests reach the Lambda under the frontend /api p
   const callbackPost = resourceBlocks(routes, 'aws_api_gateway_method').find(
     ({ name }) => name === 'azure_devops_callback_post',
   );
-  assert.ok(callbackPost, 'the frontend posts long Entra codes to the public callback');
+  assert.ok(callbackPost, 'the frontend posts long Entra codes to the callback');
   assert.match(
     callbackPost.body,
     /resource_id\s+= aws_api_gateway_resource\.azure_devops_callback\.id/,
   );
   assert.match(callbackPost.body, /http_method\s+= "POST"/);
-  assert.match(callbackPost.body, /authorization\s+= "NONE"/);
 
   const deployment = read('terraform/modules/api/main.tf');
   assert.match(deployment, /aws_api_gateway_integration\.azure_devops_callback_post\.id,/);
@@ -788,6 +787,34 @@ test('Azure Repos connection requests reach the Lambda under the frontend /api p
     permission.body.match(/source_arn\s+= "([^"]+)"/)?.[1],
     '${aws_api_gateway_rest_api.main.execution_arn}/*/*',
   );
+});
+
+test('OAuth callbacks require the Cognito authorizer and redeploy the stage when that changes', () => {
+  // The handlers store a provider grant for the user in the signed state only
+  // when the authorizer's claims name that user. A public method would reach
+  // them without claims, and a stage that is not deployed again keeps serving
+  // the previous authorization.
+  const methods = resourceBlocks(read('terraform/modules/api/routes.tf'), 'aws_api_gateway_method');
+  const deployment = read('terraform/modules/api/main.tf');
+  const callbacks = methods.filter(({ body }) =>
+    /resource_id\s+= aws_api_gateway_resource\.\w*callback\w*\.id/.test(body),
+  );
+  assert.deepEqual(callbacks.map(({ name }) => name).toSorted(), [
+    'azure_devops_callback',
+    'azure_devops_callback_post',
+    'bitbucket_callback_get',
+    'github_callback_get',
+    'gitlab_callback_get',
+    'trackers_callback_provider_get',
+  ]);
+  for (const { name, body } of callbacks) {
+    assert.match(body, /authorization\s+= "COGNITO_USER_POOLS"/, name);
+    assert.match(body, /authorizer_id\s+= aws_api_gateway_authorizer\.cognito\.id/, name);
+    assert.ok(
+      deployment.includes(`aws_api_gateway_method.${name}.authorization,`),
+      `${name}: the stage is deployed again when the authorization changes`,
+    );
+  }
 });
 
 test('the frontend distribution sends security headers with the application shell', () => {

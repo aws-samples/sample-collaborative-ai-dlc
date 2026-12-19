@@ -7,6 +7,16 @@ import { GitOAuthCallback } from './GitOAuthCallback';
 import { queryClient } from '@/lib/queryClient';
 import { qk } from '@/lib/queryKeys';
 
+// The exchange is sent as the person who is signed in.
+vi.mock('@/services/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/auth')>()),
+  authService: {
+    resolveSession: async () => ({ session: { idToken: 'session-token' }, expired: false }),
+  },
+}));
+const answer = (body: unknown, status = 200) =>
+  vi.fn().mockImplementation(async () => Response.json(body, { status }));
+
 afterEach(() => {
   vi.unstubAllGlobals();
   sessionStorage.clear();
@@ -27,7 +37,7 @@ function show(query: string, provider = 'github-issues') {
 }
 
 it('returns successful Git authorization to the saved space wizard', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: async () => ({ success: true }) }));
+  vi.stubGlobal('fetch', answer({ success: true }));
   sessionStorage.setItem('oauth_return_to', '/spaces/new?resumeGit=1');
   const reposKey = qk.gitRepositoryList('bitbucket');
   queryClient.setQueryData(reposKey, { pages: [{ repos: [], nextPage: null }], pageParams: [1] });
@@ -41,12 +51,7 @@ it('returns successful Git authorization to the saved space wizard', async () =>
 });
 
 it('clears discovery only for the reauthorized GitLab host', async () => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockResolvedValue({
-      json: async () => ({ success: true, instance: 'git.example.org' }),
-    }),
-  );
+  vi.stubGlobal('fetch', answer({ success: true, instance: 'git.example.org' }));
   const changed = qk.gitRepositorySearch('gitlab', 'git.example.org', 'repo');
   const unchanged = qk.gitRepositorySearch('gitlab', undefined, 'repo');
   queryClient.setQueryData(changed, []);
@@ -64,7 +69,7 @@ it.each([
   ['bitbucket', 'general'],
   ['azure-devops', 'source-control'],
 ])('returns successful %s authorization to the %s settings tab', async (provider, tab) => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: async () => ({ success: true }) }));
+  vi.stubGlobal('fetch', answer({ success: true }));
   const returnTo = `/space/example/settings?tab=${tab}`;
   sessionStorage.setItem('oauth_return_to', returnTo);
   show('code=sample&state=s', provider);
@@ -100,7 +105,7 @@ it('returns a declined connection to its settings tab without restarting the pic
 });
 
 it('exchanges a single-use code once when effects replay, and keeps query values intact', async () => {
-  const exchange = vi.fn().mockResolvedValue({ json: async () => ({ success: true }) });
+  const exchange = answer({ success: true });
   vi.stubGlobal('fetch', exchange);
   show('code=sample%2Bcode&state=a%26b');
   await waitFor(() => expect(screen.getByRole('heading', { name: /connected$/ })).toBeVisible());
@@ -132,8 +137,8 @@ it.each<{ params: Record<string, string>; message: string }>([
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it('sends a long Entra code and signed state in the POST body', async () => {
-  const fetch = vi.fn().mockResolvedValue(Response.json({ error: 'Example exchange error' }));
+it('sends a long Entra code and signed state in the POST body, with the session', async () => {
+  const fetch = answer({ error: 'Example exchange error' }, 400);
   vi.stubGlobal('fetch', fetch);
   const params = { code: `${'x'.repeat(2500)}+/=`, state: 'signed+/=state' };
   show(new URLSearchParams({ ...params, session_state: 'unneeded' }).toString(), 'azure-devops');
@@ -144,28 +149,55 @@ it('sends a long Entra code and signed state in the POST body', async () => {
       method: 'POST',
       body: new URLSearchParams(params),
       referrerPolicy: 'no-referrer',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        Authorization: 'Bearer session-token',
+      },
     },
   );
 });
 
-it.each(['github', 'gitlab', 'bitbucket'])('keeps the %s GET callback', async (provider) => {
-  const fetch = vi.fn().mockResolvedValue(Response.json({ error: 'Example exchange error' }));
-  vi.stubGlobal('fetch', fetch);
-  show(
-    new URLSearchParams({
-      code: 'example+code',
-      state: 'signed/state',
-    }).toString(),
-    `${provider}-issues`,
+it.each(['github', 'gitlab', 'bitbucket'])(
+  'keeps the %s GET callback and sends it with the session',
+  async (provider) => {
+    const fetch = answer({ error: 'Example exchange error' }, 400);
+    vi.stubGlobal('fetch', fetch);
+    show(
+      new URLSearchParams({
+        code: 'example+code',
+        state: 'signed/state',
+      }).toString(),
+      `${provider}-issues`,
+    );
+    expect(await screen.findByText('Example exchange error')).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      `${import.meta.env.VITE_API_BASE_URL}/${provider}/callback?code=example%2Bcode&state=signed%2Fstate`,
+      { headers: { 'Content-Type': 'application/json', Authorization: 'Bearer session-token' } },
+    );
+  },
+);
+
+it('shows why the API refused an authorization that another account started', async () => {
+  const refusal = 'This authorization was started by another account. Start the connection again.';
+  vi.stubGlobal('fetch', answer({ error: refusal }, 403));
+  show('code=sample&state=s');
+  expect(await screen.findByText(refusal)).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'GitHub connection incomplete' })).toBeVisible();
+});
+
+it("shows the general text for an answer that is not the API's", async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation(async () => new Response('<html>Forbidden</html>', { status: 403 })),
   );
-  expect(await screen.findByText('Example exchange error')).toBeInTheDocument();
-  expect(fetch).toHaveBeenCalledExactlyOnceWith(
-    `${import.meta.env.VITE_API_BASE_URL}/${provider}/callback?code=example%2Bcode&state=signed%2Fstate`,
-  );
+  show('code=sample&state=s');
+  expect(
+    await screen.findByText('Could not connect to GitHub. Try again from settings.'),
+  ).toBeInTheDocument();
 });
 
 it('without a settings page to resume, continues the Create space flow on the Spaces dashboard', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: async () => ({ success: true }) }));
+  vi.stubGlobal('fetch', answer({ success: true }));
   show('code=sample&state=s');
   await waitFor(
     () =>
@@ -179,12 +211,7 @@ it('without a settings page to resume, continues the Create space flow on the Sp
 it.each(['github', 'gitlab'])(
   'carries the %s instance back to the Create space flow',
   async (provider) => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        json: async () => ({ success: true, instance: 'git.example.org' }),
-      }),
-    );
+    vi.stubGlobal('fetch', answer({ success: true, instance: 'git.example.org' }));
     render(
       <MemoryRouter initialEntries={[`/${provider}/callback?code=sample&state=s`]}>
         <CurrentLocation />

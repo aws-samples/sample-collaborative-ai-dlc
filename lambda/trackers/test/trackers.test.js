@@ -1273,7 +1273,7 @@ const captureMultiResourceTicket = async () => {
     pathParameters: { provider: 'jira-cloud' },
     headers: { origin: 'https://example.com' },
     queryStringParameters: { code: 'auth-code', state },
-    requestContext: { authorizer: { claims: {} } },
+    ...claims(),
   });
   expect(cb.statusCode).toBe(200);
   const cbBody = JSON.parse(cb.body);
@@ -1350,7 +1350,7 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
       pathParameters: { provider: 'jira-cloud' },
       headers: { origin: 'https://example.com' },
       queryStringParameters: { code: 'auth-code', state },
-      requestContext: { authorizer: { claims: {} } },
+      ...claims(),
     });
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body)).toEqual({ success: true });
@@ -1377,7 +1377,7 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
       pathParameters: { provider: 'jira-cloud' },
       headers: { origin: 'https://example.com' },
       queryStringParameters: { code: 'auth-code', state: 'bogus.signature' },
-      requestContext: { authorizer: { claims: {} } },
+      ...claims(),
     });
     expect(res.statusCode).toBe(400);
   });
@@ -1399,12 +1399,41 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
       pathParameters: { provider: 'jira-cloud' },
       headers: { origin: 'https://example.com' },
       queryStringParameters: { code: 'auth-code', state },
-      requestContext: { authorizer: { claims: {} } },
+      ...claims(),
     });
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).error).toMatch(/Invalid or expired state/);
     // No token exchange should have been attempted on a stale state.
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  // An authorize URL can be passed on: the person who approves at Atlassian
+  // is then not the account the state was issued for.
+  it.each([
+    ['a caller without a session', { requestContext: { authorizer: { claims: {} } } }, 401],
+    ['another account than the state names', claims('user-2'), 403],
+  ])('refuses %s and redeems no code', async (_case, caller, status) => {
+    const { createHmac } = await import('node:crypto');
+    const data = Buffer.from(JSON.stringify({ userId: 'user-1', ts: Date.now() })).toString(
+      'base64url',
+    );
+    const sig = createHmac('sha256', JIRA_CLIENT_SECRET).update(data).digest('hex');
+    const ssmPuts = ssmMock.commandCalls(PutParameterCommand).length;
+    const rowPuts = ddbMock.commandCalls(PutCommand).length;
+
+    const res = await handler({
+      httpMethod: 'GET',
+      path: '/trackers/callback/jira-cloud',
+      pathParameters: { provider: 'jira-cloud' },
+      headers: { origin: 'https://example.com' },
+      queryStringParameters: { code: 'auth-code', state: `${data}.${sig}` },
+      ...caller,
+    });
+    expect(res.statusCode).toBe(status);
+    expect(JSON.parse(res.body)).not.toHaveProperty('pendingChoice');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(ssmPuts);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(rowPuts);
   });
 
   it('returns 400 when accessible-resources is empty', async () => {
@@ -1435,7 +1464,7 @@ describe('Jira Cloud — /trackers/callback/jira-cloud', () => {
       pathParameters: { provider: 'jira-cloud' },
       headers: { origin: 'https://example.com' },
       queryStringParameters: { code: 'auth-code', state },
-      requestContext: { authorizer: { claims: {} } },
+      ...claims(),
     });
     expect(res.statusCode).toBe(400);
   });

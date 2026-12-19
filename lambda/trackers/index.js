@@ -30,6 +30,7 @@ import { requirePlatformAdmin } from '../shared/authz.js';
 import { trackerBindingProjectionStep, mapBinding } from '../shared/trackers.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
 import { getGitConnection, deleteGitConnection } from '../shared/git-connection-store.js';
+import { OAUTH_ACCOUNT_MISMATCH_ERROR } from '../shared/git-oauth.js';
 import {
   invalidateBindingsByCredentialRef,
   oauthCredentialRef,
@@ -700,7 +701,9 @@ const handleTrackerAuth = async ({
         });
         return response(200, { url });
       }
-      // /trackers/callback/jira-cloud — Atlassian redirect, no Cognito JWT.
+      // /trackers/callback/jira-cloud — Atlassian redirects the browser to the
+      // application's callback page, which calls this route with the session
+      // of whoever is signed in.
       const { code, state } = queryStringParameters || {};
       if (!code) return response(400, { error: 'Missing code parameter' });
       if (!state) return response(400, { error: 'Missing state parameter' });
@@ -708,6 +711,13 @@ const handleTrackerAuth = async ({
       const statePayload = verifyEnvelope(decodeURIComponent(state), clientSecret);
       if (!statePayload?.userId || (statePayload.clientId && statePayload.clientId !== clientId)) {
         return response(400, { error: 'Invalid or expired state' });
+      }
+      // The state names the account that asked for the authorize URL; the
+      // person who approved at Atlassian can be somebody else. Their grant is
+      // stored, or handed out as a ticket, only to the account in the state,
+      // and the code is not redeemed otherwise.
+      if (statePayload.userId !== userId) {
+        return response(403, { error: OAUTH_ACCOUNT_MISMATCH_ERROR });
       }
       const tokens = await exchangeCode({
         clientId,
@@ -1195,14 +1205,14 @@ export const handler = async (event, context) => {
   // for the route-prefix matching below — same pattern Phase 2 relied on
   // with `endsWith(...)` and `pathParameters`.
 
-  // The OAuth callback is the only public route — it's invoked by the
-  // tracker provider (Atlassian) and cannot carry a Cognito JWT. Every
-  // other route in this handler requires an authenticated user.
-  const isPublicCallback = path.includes('/trackers/callback/');
-  if (!isPublicCallback && !userId) return response(401, { error: 'Unauthorized' });
+  // Every route in this handler requires an authenticated user, the OAuth
+  // callback included.
+  if (!userId) return response(401, { error: 'Unauthorized' });
 
-  // /trackers/auth/{provider} — Cognito-authed; Atlassian for jira-cloud.
-  // /trackers/callback/{provider} — NONE auth; the OAuth provider redirects here.
+  // /trackers/auth/{provider} — returns the authorize URL (Atlassian for
+  // jira-cloud).
+  // /trackers/callback/{provider} — called by the application's callback page
+  // after the provider redirected the browser there.
   if (path.includes('/trackers/auth/') || path.includes('/trackers/callback/')) {
     return await handleTrackerAuth({
       pathParameters,
