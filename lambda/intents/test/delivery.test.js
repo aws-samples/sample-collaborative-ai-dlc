@@ -116,6 +116,13 @@ const launches = () =>
   lambda
     .commandCalls(InvokeCommand)
     .filter((c) => c.args[0].input.FunctionName === 'delivery-orchestrator');
+const deliveryRequests = async () =>
+  (
+    await store.getExecutionRecords(meta.executionId, {
+      includeOutputs: false,
+      consistentRead: true,
+    })
+  ).events.filter((e) => e.eventType === 'v2.delivery.requested');
 it('checks historical delivery read-only then admits exactly one repeated/concurrent confirmation', async () => {
   const p = await request({ preview: true });
   expect(p.statusCode).toBe(200);
@@ -123,12 +130,17 @@ it('checks historical delivery read-only then admits exactly one repeated/concur
   expect(preview.historical).toBe(true);
   expect(await store.getDelivery(meta.executionId, 'run-one')).toBeNull();
   expect(launches()).toHaveLength(0);
+  expect(await deliveryRequests()).toHaveLength(0);
   const results = await Promise.all([
     request({ previewToken: preview.previewToken }),
     request({ previewToken: preview.previewToken }),
   ]);
-  expect(results.map((r) => r.statusCode).sort()).toEqual([202, 409]);
+  expect(results.map((r) => r.statusCode).toSorted()).toEqual([202, 409]);
   expect(launches()).toHaveLength(1);
+  // Only the request that won the claim records who asked for the delivery.
+  const requested = await deliveryRequests();
+  expect(requested).toHaveLength(1);
+  expect(requested[0]).toMatchObject({ actor: userId, actorId: userId, actorType: 'human' });
   expect(
     (await request({}, { path: `/projects/${projectId}/intents/${meta.executionId}/rewind` }))
       .statusCode,
@@ -176,6 +188,7 @@ it('rejects a changed branch preview and never starts publication', async () => 
   const result = await request({ previewToken: preview.previewToken });
   expect(result.statusCode).toBe(409);
   expect(launches()).toHaveLength(0);
+  expect(await deliveryRequests()).toHaveLength(0);
 });
 it('keeps an uncertain accepted launch fenced until the bounded lease expires', async () => {
   const preview = JSON.parse((await request({ preview: true })).body);
