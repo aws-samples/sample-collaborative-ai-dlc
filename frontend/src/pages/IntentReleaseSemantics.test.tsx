@@ -2,7 +2,7 @@ vi.mock('@/contexts/SpacePermissionsContext', () => ({
   useSpacePermissions: () => ({ readOnly: false, role: 'owner' }),
 }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@/test/query';
+import { render, screen, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router';
 
@@ -81,6 +81,7 @@ vi.mock('@/services/workflows', () => ({
 }));
 
 import IntentView from './IntentView';
+import IntentReviewPage from './IntentReviewPage';
 import { ApiError } from '@/services/api';
 import { IntentProvider, clearIntentCache } from '@/contexts/IntentContext';
 
@@ -100,7 +101,7 @@ const renderAt = (initialEntry = '/space/p1/intent/i1') =>
           path="/space/:projectId/intent/:intentId/review/:humanTaskId"
           element={
             <IntentProvider>
-              <IntentView />
+              <IntentReviewPage />
             </IntentProvider>
           }
         />
@@ -301,7 +302,8 @@ describe('validation gate findings and override', () => {
   it('renders nothing new for a gate without findings', async () => {
     get.mockResolvedValue(reviewDetail({}));
     await openReview();
-    expect(screen.queryByText('Findings for your decision')).not.toBeInTheDocument();
+    expect(screen.getByText(/Nothing was flagged for this stage/)).toBeInTheDocument();
+    expect(screen.queryByText(/your attention before you decide/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /blocking finding/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Approve stage/i })).toBeInTheDocument();
   });
@@ -323,9 +325,11 @@ describe('validation gate findings and override', () => {
       }),
     );
     await openReview();
-    expect(screen.getByText('Findings for your decision')).toBeInTheDocument();
-    expect(screen.getByText('Advisory review (arch-reviewer): NOT-READY')).toBeInTheDocument();
-    expect(screen.getByText(/The advisory reviewer does not block/)).toBeInTheDocument();
+    // Findings are the first thing on the page, above what the agent produced.
+    const checks = within(screen.getByRole('region', { name: 'Checks' }));
+    expect(checks.getByText('1 point needs your attention before you decide')).toBeInTheDocument();
+    expect(checks.getByText('Advisory review (arch-reviewer): NOT-READY')).toBeInTheDocument();
+    expect(checks.getByText(/The advisory reviewer does not block/)).toBeInTheDocument();
     // Advisory findings never change the answer options.
     expect(screen.queryByRole('button', { name: /blocking finding/i })).not.toBeInTheDocument();
   });
@@ -357,34 +361,37 @@ describe('validation gate findings and override', () => {
     // Plain approve is gone; the override button NAMES what it accepts and the
     // click is confirmed explicitly before the answer is sent.
     expect(screen.queryByRole('button', { name: /Approve stage/i })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Approving is not offered while a blocking finding is open/),
+    ).toBeInTheDocument();
     const overrideButton = screen.getByRole('button', {
-      name: 'Accept 1 blocking finding(s) & approve',
+      name: 'Accept the blocking finding and approve…',
     });
-    // The override is refused until the human says why.
-    expect(overrideButton).toBeDisabled();
-    await userEvent.type(
-      screen.getByLabelText(/Why are you accepting the blocking finding/i),
-      'Sourced in the linked ADR',
-    );
-    expect(screen.getByText('25/300')).toBeInTheDocument();
 
-    // Declining the confirmation sends nothing.
     const confirmSpy = vi.spyOn(window, 'confirm');
     await userEvent.click(overrideButton);
     const dialog = await screen.findByRole('alertdialog', {
-      name: 'Accept 1 blocking finding and approve?',
+      name: 'Accept the blocking finding and approve?',
     });
     expect(dialog).toHaveTextContent(
       'Your name and the finding codes are recorded with this approval',
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(dialog).toHaveTextContent('Sensor claim-sources (gate) → FAIL on requirements.md');
+    // The override is refused until the human says why.
+    expect(screen.getByRole('button', { name: 'Accept and approve' })).toBeDisabled();
+    await userEvent.type(
+      screen.getByLabelText('Why are you accepting it?'),
+      'Sourced in the linked ADR',
+    );
+    expect(screen.getByText('25/300')).toBeInTheDocument();
+
+    // Declining the confirmation sends nothing, and keeps the reason.
+    await userEvent.click(screen.getByRole('button', { name: 'Keep reviewing' }));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(answerGate).not.toHaveBeenCalled();
 
     await userEvent.click(overrideButton);
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Accept findings and approve' }),
-    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Accept and approve' }));
     expect(answerGate).toHaveBeenCalledWith('p1', 'i1', 'eg-validation-si-a-0-run1', {
       answer: { decision: 'override-and-approve', reason: 'Sourced in the linked ADR' },
       status: 'approved',
