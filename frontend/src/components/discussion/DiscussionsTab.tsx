@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
 import { MessageSquare, CheckCircle2, Search, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -15,18 +17,36 @@ import { useDiscussions } from './DiscussionProvider';
 // the tab to the shared non-modal DiscussionPanel.
 
 const ENTITY_LABELS: Record<string, string> = {
-  sprint: 'Sprint',
-  inception: 'Inception',
-  question: 'Question',
-  requirement: 'Req',
+  get sprint() {
+    return uiI18n.t('discussionPanel.sprint');
+  },
+  get inception() {
+    return uiI18n.t('navigation.inception');
+  },
+  get question() {
+    return uiI18n.t('discussionPanel.question');
+  },
+  get requirement() {
+    return uiI18n.t('discussionsTab.req');
+  },
   userstory: 'Story',
   task: 'Task',
-  review: 'Review',
-  generalinfo: 'Info',
+  get review() {
+    return uiI18n.t('navigation.review');
+  },
+  get generalinfo() {
+    return uiI18n.t('discussionsTab.info');
+  },
   // v2 intent-scoped anchors.
-  intent: 'Intent',
-  artifact: 'Artifact',
-  item: 'Item',
+  get intent() {
+    return uiI18n.t('intent.singular');
+  },
+  get artifact() {
+    return uiI18n.t('toolsRegistry.artifact');
+  },
+  get item() {
+    return uiI18n.t('discussionPanel.item');
+  },
 };
 
 const EMPTY_DISCUSSIONS: Discussion[] = [];
@@ -34,6 +54,7 @@ const EMPTY_DISCUSSIONS: Discussion[] = [];
 type StatusFilter = 'all' | 'open' | 'resolved';
 
 export function DiscussionsTab() {
+  const { t } = useTranslation();
   const ctx = useDiscussions();
   const scope = ctx?.scope ?? null;
   const [query, setQuery] = useState('');
@@ -81,7 +102,7 @@ export function DiscussionsTab() {
           <Input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search messages… (min 3 chars)"
+            placeholder={t('discussionsTab.searchMessagesMin3Chars')}
             className="h-7 pl-7 text-xs"
           />
           {searching && (
@@ -111,7 +132,9 @@ export function DiscussionsTab() {
       {searchResults !== null ? (
         <div className="p-2 space-y-1">
           {searchResults.length === 0 && !searching && (
-            <p className="text-center text-xs text-muted-foreground py-6">No matches.</p>
+            <p className="text-center text-xs text-muted-foreground py-6">
+              {t('discussionsTab.noMatches')}
+            </p>
           )}
           {searchResults.map((r, i) => (
             <button
@@ -125,7 +148,7 @@ export function DiscussionsTab() {
                   {ENTITY_LABELS[r.discussion.entityType] || r.discussion.entityType}
                 </Badge>
                 <span className="text-xs font-medium truncate">
-                  {r.discussion.entityTitle || 'Discussion'}
+                  {r.discussion.entityTitle || t('discussionPanel.discussion')}
                 </span>
               </div>
               {r.message && (
@@ -143,11 +166,13 @@ export function DiscussionsTab() {
           {filtered.length === 0 && (
             <div className="flex flex-col items-center justify-center py-10 text-center">
               <MessageSquare className="h-5 w-5 text-muted-foreground mb-2" />
-              <p className="text-xs text-muted-foreground">No discussions yet</p>
+              <p className="text-xs text-muted-foreground">
+                {t('discussionsTab.noDiscussionsYet')}
+              </p>
               <p className="text-2xs text-muted-foreground/60 mt-0.5">
                 {scope?.kind === 'sprint'
-                  ? 'v1 discussions are read-only.'
-                  : 'Open one from any question, artifact or the sprint'}
+                  ? uiI18n.t('discussionsTab.v1DiscussionsAreReadOnly')
+                  : t('discussionsTab.openOneFromAnyQuestionArtifactOr')}
               </p>
             </div>
           )}
@@ -161,6 +186,7 @@ export function DiscussionsTab() {
 }
 
 function DiscussionRow({ d, onOpen }: { d: Discussion; onOpen: () => void }) {
+  const { t } = useTranslation();
   const unread = d.unreadCount ?? 0;
   return (
     <button
@@ -176,7 +202,7 @@ function DiscussionRow({ d, onOpen }: { d: Discussion; onOpen: () => void }) {
           {ENTITY_LABELS[d.entityType] || d.entityType}
         </Badge>
         <span className={cn('text-xs truncate flex-1', unread > 0 && 'font-semibold')}>
-          {d.entityTitle || 'Discussion'}
+          {d.entityTitle || t('discussionPanel.discussion')}
         </span>
         {d.status === 'resolved' ? (
           <Tooltip>
@@ -184,7 +210,10 @@ function DiscussionRow({ d, onOpen }: { d: Discussion; onOpen: () => void }) {
               <CheckCircle2 className="h-3 w-3 text-agent-success shrink-0" />
             </TooltipTrigger>
             <TooltipContent className="max-w-60">
-              {d.resolutionSummary || `Resolved by ${d.resolvedByName || 'a member'}`}
+              {d.resolutionSummary ||
+                t('discussionsTab.resolvedByValue', {
+                  value: d.resolvedByName || uiI18n.t('common.aMember'),
+                })}
             </TooltipContent>
           </Tooltip>
         ) : null}
@@ -196,7 +225,8 @@ function DiscussionRow({ d, onOpen }: { d: Discussion; onOpen: () => void }) {
       </div>
       <div className="flex items-center gap-2 mt-1 text-2xs text-muted-foreground">
         <span>
-          {d.messageCount ?? 0} message{(d.messageCount ?? 0) === 1 ? '' : 's'}
+          {d.messageCount ?? 0}{' '}
+          {uiI18n.t('quantities.messageLabel', { count: d.messageCount ?? 0 })}
         </span>
         <span>·</span>
         <span>{getTimeAgo(d.lastMessageAt)}</span>

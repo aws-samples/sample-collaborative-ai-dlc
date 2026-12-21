@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { agentsService } from '../services/agents';
 import type { AgentExecution, AgentQuestion } from '../services/agents';
@@ -23,8 +24,7 @@ interface UseAgentStatusOptions {
 
 function formatAgentErrorMessage(message?: string) {
   return `\n\n### Agent failed\n\n${
-    message ||
-    'The agent failed before it could complete. Please check the agent settings and try again.'
+    message || uiI18n.t('useAgentStatus.theAgentFailedBeforeItCouldComplete')
   }\n`;
 }
 
@@ -128,7 +128,7 @@ export function useAgentStatus({
       if (questionsRes) setQuestions(questionsRes.questions || []);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch status');
+      setError(err instanceof Error ? err.message : uiI18n.t('useAgentStatus.failedToFetchStatus'));
     } finally {
       setLoading(false);
     }

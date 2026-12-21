@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { GitProviderIcon } from '@/components/icons/git-providers';
 import { GitConnectButton } from '@/components/GitConnectButton';
 import { Alert } from '@/components/ui/alert';
@@ -51,6 +53,7 @@ export function SpaceGitProviderStep({
   onAuthTypeChange,
   beforeConnect,
 }: Props) {
+  const { t } = useTranslation();
   const usesGitHubApp = authType === 'github-app';
   const hosts = provider === 'github' ? githubInstances : gitlabInstances;
   const publicHost = provider === 'github' ? 'github.com' : 'gitlab.com';
@@ -61,15 +64,15 @@ export function SpaceGitProviderStep({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <div className="flex items-center gap-1">
-          <Label htmlFor="git-provider-select">Git provider</Label>
-          <span className="text-destructive" title="Required" aria-hidden="true">
+          <Label htmlFor="git-provider-select">{t('wizard.provider')}</Label>
+          <span className="text-destructive" title={t('common.required')} aria-hidden="true">
             *
           </span>
         </div>
-        <p className="text-xs text-muted-foreground">A space connects to a single git provider.</p>
+        <p className="text-xs text-muted-foreground">{t('wizard.single')}</p>
         <Select value={provider} onValueChange={(v) => onProviderChange(v as GitProvider)}>
           <SelectTrigger id="git-provider-select" aria-required="true">
-            <SelectValue placeholder="Select a git provider" />
+            <SelectValue placeholder={t('wizard.selectProvider')} />
           </SelectTrigger>
           <SelectContent>
             {availableProviders.map((choice) => (
@@ -86,8 +89,8 @@ export function SpaceGitProviderStep({
       {(provider === 'github' || provider === 'gitlab') && (hosts?.length || instance) ? (
         <div className="space-y-1.5">
           <div className="flex items-center gap-1">
-            <Label htmlFor="git-instance-select">{label} instance</Label>
-            <span className="text-destructive" title="Required" aria-hidden="true">
+            <Label htmlFor="git-instance-select">{t('wizard.instance', { provider: label })}</Label>
+            <span className="text-destructive" title={t('common.required')} aria-hidden="true">
               *
             </span>
           </div>
@@ -114,7 +117,7 @@ export function SpaceGitProviderStep({
           tone="danger"
           action={
             <Button type="button" variant="outline" size="sm" onClick={gitRefresh}>
-              Retry
+              {t('common.retry')}
             </Button>
           }
         >
@@ -124,8 +127,8 @@ export function SpaceGitProviderStep({
       {provider === 'github' && (
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium">
-            Authentication{' '}
-            <span className="text-destructive" title="Required" aria-hidden="true">
+            {t('wizard.auth')}{' '}
+            <span className="text-destructive" title={t('common.required')} aria-hidden="true">
               *
             </span>
           </legend>
@@ -141,9 +144,7 @@ export function SpaceGitProviderStep({
               />
               <span className="text-sm">
                 <span className="font-medium">GitHub App</span>
-                <span className="block text-xs text-muted-foreground">
-                  Uses the platform GitHub App installation. No personal GitHub connection needed.
-                </span>
+                <span className="block text-xs text-muted-foreground">{t('wizard.appHint')}</span>
               </span>
             </label>
           )}
@@ -158,10 +159,8 @@ export function SpaceGitProviderStep({
                 className="mt-1 accent-primary"
               />
               <span className="text-sm">
-                <span className="font-medium">My GitHub OAuth identity</span>
-                <span className="block text-xs text-muted-foreground">
-                  The space delegates your personal connection for repository access.
-                </span>
+                <span className="font-medium">{t('wizard.personal')}</span>
+                <span className="block text-xs text-muted-foreground">{t('wizard.delegate')}</span>
               </span>
             </label>
           )}
@@ -189,30 +188,30 @@ export function providerStepNavigation(
   { loading, status }: GitConnection,
   authorizationRequired: boolean,
 ) {
-  if (!provider) return { canProceed: false, hint: 'Select a git provider' };
+  if (!provider) return { canProceed: false, hint: uiI18n.t('wizard.selectProvider') };
   if (usesGitHubApp) {
     return {
       canProceed: appConfigured === true,
-      hint: appConfigured === false ? 'GitHub App is not configured' : null,
+      hint: appConfigured === false ? uiI18n.t('wizard.noApp') : null,
     };
   }
   if (loading) return { canProceed: false, hint: null };
   if (status?.configured === false) {
     return {
       canProceed: false,
-      hint: `${gitProviderTerminology(provider).label} is not configured`,
+      hint: uiI18n.t('wizard.unconfigured', { provider: gitProviderTerminology(provider).label }),
     };
   }
   if (authorizationRequired)
     return {
       canProceed: false,
-      hint: 'Review your Git Provider connection to continue',
+      hint: uiI18n.t('wizard.review'),
     };
   if (status?.connected) return { canProceed: true, hint: null };
   const hint =
     provider === 'codecommit'
-      ? 'CodeCommit is not set up yet'
-      : `Connect ${gitProviderTerminology(provider).label} to continue`;
+      ? uiI18n.t('wizard.noCodeCommit')
+      : uiI18n.t('wizard.connect', { provider: gitProviderTerminology(provider).label });
   return { canProceed: false, hint };
 }
 
@@ -233,26 +232,30 @@ function ProviderConnectionNotice({
   authorizationRequired: boolean;
   beforeConnect: () => void;
 }) {
+  const { t } = useTranslation();
   if (!provider) return null;
   if (usesGitHubApp && appConfigured !== null) return null;
   if (usesGitHubApp || loading) {
     return (
       <p className="text-sm text-muted-foreground" role="status">
-        {usesGitHubApp ? 'Checking GitHub App configuration…' : 'Checking connection…'}
+        {usesGitHubApp ? t('wizard.checkingApp') : t('wizard.checking')}
       </p>
     );
   }
   if (provider === 'codecommit') {
     return status?.connected ? null : (
-      <Alert tone="warning" title="CodeCommit is not set up yet.">
-        Ask a platform admin to set up CodeCommit in Platform Admin › Source Control.
+      <Alert tone="warning" title={t('wizard.codeCommitNotice')}>
+        {t('wizard.configureCodeCommit')}
       </Alert>
     );
   }
   if (status?.configured === false) {
     return (
-      <Alert tone="warning" title={`${gitProviderTerminology(provider).label} is not set up yet.`}>
-        Ask a platform admin to configure it in Platform Admin › Source Control.
+      <Alert
+        tone="warning"
+        title={t('wizard.notice', { provider: gitProviderTerminology(provider).label })}
+      >
+        {t('wizard.configure')}
       </Alert>
     );
   }

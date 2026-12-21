@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { isNativeIntent } from '@/lib/nativeIntent';
 import type { Intent } from '@/services/intents';
@@ -15,16 +16,17 @@ export function NativeBadge({
   intent: Pick<Intent, 'engine'> | null | undefined;
   className?: string;
 }) {
+  const { t } = useTranslation();
   if (!isNativeIntent(intent)) return null;
   return (
     <Badge
       variant="outline"
       size="sm"
-      aria-label="Native intent"
+      aria-label={t('work.nativeIntent')}
       data-testid="native-intent-badge"
       className={cn('shrink-0 font-medium text-muted-foreground', className)}
     >
-      Native
+      {t('work.native')}
     </Badge>
   );
 }

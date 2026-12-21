@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { TechnicalDetails } from '@/components/ui/technical-details';
 import { describeFailure, failureDetail } from '@/lib/failureReasons';
 import { isNativeIntent } from '@/lib/nativeIntent';
@@ -15,6 +16,7 @@ export function NativeFailureDetails({
 }: {
   intent: Pick<Intent, 'engine' | 'status' | 'failure' | 'failureReason'>;
 }) {
+  const { t } = useTranslation();
   if (!isNativeIntent(intent) || intent.status !== 'FAILED') return null;
   const failure = describeFailure(
     intent.failure?.code,
@@ -23,9 +25,16 @@ export function NativeFailureDetails({
   );
   const items = [
     ...(failureDetail(failure)
-      ? [{ label: 'Error', value: failure.technical, copy: true, multiline: true }]
+      ? [
+          {
+            label: t('nativeFailureDetails.error'),
+            value: failure.technical,
+            copy: true,
+            multiline: true,
+          },
+        ]
       : []),
-    ...(failure.code ? [{ label: 'Code', value: failure.code }] : []),
+    ...(failure.code ? [{ label: t('graphTypes.code'), value: failure.code }] : []),
   ];
   if (items.length === 0) return null;
   // Pulled up to the line above it, which the page sets a section apart from.

@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { isGitProvider, type GitProvider } from '@/services/gitProvider';
 import type { SourceControlAuthType } from '@/services/sourceControl';
 import type { ExternalProject } from '@/services/trackers';
@@ -98,13 +99,11 @@ export function readCreateSpaceDraft(): CreateSpaceDraft | null {
 }
 
 export function saveCreateSpaceDraft(data: CreateSpaceDraft): void {
-  if (!isCreateSpaceDraft(data)) throw new Error('Could not save invalid space choices.');
+  if (!isCreateSpaceDraft(data)) throw new Error(uiI18n.t('wizard.invalid'));
   const choices = formChoices(data);
   persist(KEY, { data: choices, fetchedAt: Date.now() });
   if (JSON.stringify(readCreateSpaceDraft()) !== JSON.stringify(choices))
-    throw new Error(
-      'Could not save your space choices. Allow session storage before connecting your account.',
-    );
+    throw new Error(uiI18n.t('wizard.storage'));
 }
 
 export const clearCreateSpaceDraft = () => removePersisted(KEY);

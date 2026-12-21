@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, CornerDownRight, Loader2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -57,6 +59,7 @@ export function TrackerIssueTree({
   onSelect,
   formatError,
 }: Props) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [branches, setBranches] = useState<Map<string, Branch>>(new Map());
   const pending = useRef(new Map<string, object>());
@@ -160,8 +163,10 @@ export function TrackerIssueTree({
     const open = expandable && expanded.has(expansionKey);
     const busy = loading.has(id);
     const isSelected = selected?.bindingId === binding.id && selected.resourceId === id;
-    const noun = linkedItems ? 'linked items' : 'children';
-    const label = `${noun} of ${id}`;
+    const noun = linkedItems
+      ? uiI18n.t('trackerIssueTree.linkedItems')
+      : uiI18n.t('trackerIssueTree.childIssues');
+    const label = uiI18n.t('trackerIssueTree.nounOfId', { noun, id });
     return (
       <li key={id}>
         <Collapsible
@@ -188,8 +193,8 @@ export function TrackerIssueTree({
                   ref={keepIssueFocus}
                   type="button"
                   className="shrink-0 px-2 text-muted-foreground hover:text-foreground hover:bg-accent/40 rounded-l-md focus-visible:outline-2 focus-visible:outline-ring"
-                  aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}
-                  title={`${open ? 'Collapse' : 'Expand'} ${label}`}
+                  aria-label={`${open ? t('trackerIssueTree.collapse') : t('trackerIssueTree.expand')} ${label}`}
+                  title={`${open ? t('trackerIssueTree.collapse') : t('trackerIssueTree.expand')} ${label}`}
                 >
                   {open ? (
                     <ChevronDown className="h-4 w-4" aria-hidden />
@@ -230,7 +235,8 @@ export function TrackerIssueTree({
                 </p>
               )}
               <p className="text-[11px] text-muted-foreground mt-0.5">
-                Opened by {issue.author.handle} · {new Date(issue.createdAt).toLocaleDateString()}
+                {t('trackerIssueListPanel.openedBy')} {issue.author.handle} ·{' '}
+                {new Date(issue.createdAt).toLocaleDateString()}
               </p>
             </button>
           </div>
@@ -244,7 +250,7 @@ export function TrackerIssueTree({
                 className="flex items-center gap-1.5 p-2 text-xs text-muted-foreground"
               >
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-                Loading {noun}…
+                {t('trackerIssueTree.loading')} {noun}…
               </p>
             ) : branch?.error ? (
               <div className="p-2 text-xs">
@@ -258,9 +264,9 @@ export function TrackerIssueTree({
                   size="sm"
                   className="mt-1 h-7"
                   onClick={() => void loadChildren(issue)}
-                  aria-label={`Retry ${label}`}
+                  aria-label={t('trackerIssueTree.retryLabel', { label })}
                 >
-                  Retry
+                  {t('common.retry')}
                 </Button>
               </div>
             ) : null}
@@ -273,7 +279,7 @@ export function TrackerIssueTree({
                 className="mt-1 h-7"
                 onClick={() => void loadChildren(issue)}
               >
-                Load more {label}
+                {t('intentSourcePicker.loadMore')} {label}
               </Button>
             )}
           </CollapsibleContent>
@@ -283,7 +289,7 @@ export function TrackerIssueTree({
   };
 
   return (
-    <ul aria-label="Tracker issues" className="space-y-1.5">
+    <ul aria-label={t('trackerIssueTree.trackerIssues')} className="space-y-1.5">
       {tree.roots.map((issue) => renderIssue(issue))}
     </ul>
   );

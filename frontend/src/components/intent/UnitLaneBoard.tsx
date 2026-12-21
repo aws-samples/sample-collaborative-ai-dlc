@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -121,8 +123,6 @@ const canReviewFeedback = (unit: IntentUnit, prs: IntentUnitPr[]) =>
   FEEDBACK_UNIT_STATES.has(unit.state) &&
   prs.some((pr) => pr.number != null && pr.state !== 'UNCHANGED' && pr.state !== 'CLOSED');
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
 // ── Card ─────────────────────────────────────────────────────────────────────
 interface UnitCardProps {
   unit: IntentUnit;
@@ -152,6 +152,7 @@ function UnitCard({
   laneWait,
   completionNote,
 }: UnitCardProps) {
+  const { t } = useTranslation();
   useTick((unit.state === 'RUNNING' && !laneWait) || unit.state === 'MERGING');
   const displayState = displayStateOf(unit, laneWait);
   const entry = getStatus('unit', displayState);
@@ -185,10 +186,10 @@ function UnitCard({
                     className="mt-1 gap-1 font-normal text-phase-construction"
                   >
                     <Hammer aria-hidden="true" />
-                    Walking skeleton
+                    {t('unitLaneBoard.walkingSkeleton')}
                   </Badge>
                 </TooltipTrigger>
-                <TooltipContent>Built on its own first to validate the plan.</TooltipContent>
+                <TooltipContent>{t('unitLaneBoard.builtOnItsOwnFirstToValidate')}</TooltipContent>
               </Tooltip>
             </TooltipProvider>
           )}
@@ -200,7 +201,7 @@ function UnitCard({
         <div className="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
           {unit.dependsOn.length > 0 && (
             <span className="min-w-0 flex-1">
-              Depends on{' '}
+              {t('artifactGraphPopover.dependsOn')}{' '}
               {unit.dependsOn.map((dep, i) => (
                 <span key={dep}>
                   {i > 0 && ', '}
@@ -214,11 +215,15 @@ function UnitCard({
       )}
 
       {unit.state === 'BLOCKED' && unit.blockedOn && (
-        <p className="mt-1.5 text-xs text-warning-fg">Waiting: {unit.blockedOn}</p>
+        <p className="mt-1.5 text-xs text-warning-fg">
+          {t('unitLaneBoard.waiting')} {unit.blockedOn}
+        </p>
       )}
       {completionNote && <p className="mt-1 text-xs text-muted-foreground">{completionNote}</p>}
       {unit.integrationOwner && (
-        <p className="mt-1.5 text-xs font-medium text-warning-fg">Integration turn</p>
+        <p className="mt-1.5 text-xs font-medium text-warning-fg">
+          {t('unitLaneBoard.integrationTurn')}
+        </p>
       )}
       {unit.blockedReason && (
         <p className="mt-1 text-xs text-muted-foreground">{unit.blockedReason}</p>
@@ -236,7 +241,7 @@ function UnitCard({
         </p>
       )}
       {unit.state === 'MERGING' && (
-        <p className="mt-1.5 text-xs text-agent-running-fg">Merging back&hellip;</p>
+        <p className="mt-1.5 text-xs text-agent-running-fg">{t('unitLaneBoard.mergingBack')}</p>
       )}
       {unit.state === 'FAILED' && unit.failureReason && (
         <p className="mt-1.5 text-xs text-agent-error-fg">{unit.failureReason}</p>
@@ -270,7 +275,7 @@ function UnitCard({
                   <span className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
                     <MessageSquare aria-hidden="true" className="h-3.5 w-3.5" />
                     {pr.commentCount}
-                    <span className="sr-only"> comments</span>
+                    <span className="sr-only"> {t('unitLaneBoard.comments')}</span>
                   </span>
                 )}
                 {pr.url && (
@@ -278,7 +283,9 @@ function UnitCard({
                     href={pr.url}
                     target="_blank"
                     rel="noreferrer"
-                    aria-label={`Open ${pr.repository} pull request`}
+                    aria-label={t('unitLaneBoard.openRepositoryPullRequest', {
+                      repository: pr.repository,
+                    })}
                     className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
                   >
                     <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
@@ -304,7 +311,7 @@ function UnitCard({
               <Disclosure
                 key={batch.batchId}
                 variant="inline"
-                title={`${plural(batch.comments.length, 'comment')} · ${batchEntry.label}`}
+                title={`${uiI18n.t('quantities.comment', { count: batch.comments.length })} · ${batchEntry.label}`}
                 status={
                   <StatusPill
                     kind="stage"
@@ -320,13 +327,17 @@ function UnitCard({
                     )}
                     {batch.changedFiles && batch.changedFiles.length > 0 && (
                       <p>
-                        <span className="font-medium text-foreground/80">Changed:</span>{' '}
+                        <span className="font-medium text-foreground/80">
+                          {t('unitLaneBoard.changed')}
+                        </span>{' '}
                         {batch.changedFiles.join(', ')}
                       </p>
                     )}
                     {batch.verification && (
                       <p>
-                        <span className="font-medium text-foreground/80">Verification:</span>{' '}
+                        <span className="font-medium text-foreground/80">
+                          {t('unitLaneBoard.verification')}
+                        </span>{' '}
                         {batch.verification}
                       </p>
                     )}
@@ -335,12 +346,15 @@ function UnitCard({
                     )}
                     {batch.commitSha && (
                       <p>
-                        Commit <code className="font-mono">{batch.commitSha.slice(0, 8)}</code>
+                        {t('graphNodePanel.commit')}{' '}
+                        <code className="font-mono">{batch.commitSha.slice(0, 8)}</code>
                       </p>
                     )}
                   </div>
                 ) : (
-                  <p className="text-xs text-muted-foreground">No output recorded yet.</p>
+                  <p className="text-xs text-muted-foreground">
+                    {t('unitLaneBoard.noOutputRecordedYet')}
+                  </p>
                 )}
               </Disclosure>
             );
@@ -367,7 +381,7 @@ function UnitCard({
               size="xs"
               onClick={() => onViewLiveOutput(runningStageInstanceId)}
             >
-              View live output
+              {t('agentProgressCard.viewLiveOutput')}
             </Button>
           )}
           {canReviewFeedback(unit, prs) && onAddressFeedback && (
@@ -378,7 +392,7 @@ function UnitCard({
               onClick={() => onAddressFeedback(unit)}
             >
               <MessageSquare aria-hidden="true" />
-              Address feedback
+              {t('unitLaneBoard.addressFeedback')}
             </Button>
           )}
         </div>
@@ -425,10 +439,10 @@ function integratedLabel({ total, integrated }: UnitSummary): string | null {
   if (integrated === 0) return null;
   if (integrated === total) {
     if (total === 1) return 'integrated';
-    if (total === 2) return 'both integrated';
-    return `all ${total} integrated`;
+    if (total === 2) return uiI18n.t('unitLaneBoard.bothIntegrated');
+    return uiI18n.t('unitLaneBoard.allTotalIntegrated', { total });
   }
-  return `${integrated} of ${total} integrated`;
+  return uiI18n.t('unitLaneBoard.integratedOfTotalIntegrated', { integrated, total });
 }
 
 export function UnitLaneBoardView({
@@ -446,6 +460,7 @@ export function UnitLaneBoardView({
   onAddressFeedback,
   laneWaitBySlug = {},
 }: UnitLaneBoardViewProps) {
+  const { t } = useTranslation();
   const unitByLane = useMemo(() => {
     const m = new Map<string, IntentUnit>();
     for (const u of units) m.set(unitLaneKey(u.sectionIndex, u.slug), u);
@@ -494,7 +509,9 @@ export function UnitLaneBoardView({
 
   const description = (
     <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-      <span className="text-foreground">{plural(summary.total, 'unit')}</span>
+      <span className="text-foreground">
+        {uiI18n.t('quantities.unit', { count: summary.total })}
+      </span>
       {integrated && (
         <span>
           <span aria-hidden="true">· </span>
@@ -502,7 +519,8 @@ export function UnitLaneBoardView({
           {intentBranch && branchInSummary && (
             <>
               {' '}
-              into <code className="break-all font-mono text-foreground">{intentBranch}</code>
+              {t('unitLaneBoard.into')}{' '}
+              <code className="break-all font-mono text-foreground">{intentBranch}</code>
             </>
           )}
         </span>
@@ -521,7 +539,7 @@ export function UnitLaneBoardView({
   return (
     <Disclosure
       variant="card"
-      title="Units"
+      title={t('unitLaneBoard.units')}
       headingLevel={2}
       defaultOpen={!allIntegrated}
       description={description}
@@ -547,20 +565,21 @@ export function UnitLaneBoardView({
       {completion?.state === 'incomplete' ? (
         <p className="mb-3 flex items-center gap-2 text-xs text-warning-fg">
           <TriangleAlert aria-hidden="true" className="size-4 shrink-0" />
-          {plural(completion.unresolved.length, 'unfinished unit')}:{' '}
+          {uiI18n.t('quantities.unfinishedUnit', { count: completion.unresolved.length })}:{' '}
           {completion.unresolved.map((unit) => unit.slug).join(', ')}
         </p>
       ) : completion?.state === 'partial' ? (
         <p className="mb-3 text-xs text-muted-foreground">
-          {plural(completion.skipped, 'unit')} skipped by decision
+          {uiI18n.t('quantities.unit', { count: completion.skipped })}{' '}
+          {t('unitLaneBoard.skippedByDecision')}
         </p>
       ) : (
         <p className="mb-3 text-xs text-muted-foreground">
-          {plural(waves.length, 'wave')}
-          {unitPlan.autonomyMode ? ` · ${humanizeSlug(unitPlan.autonomyMode)} mode` : ''}
-          {intentBranch
-            ? '. Integrated units land on the intent branch; the final pull request is reviewed and merged separately.'
-            : '.'}
+          {uiI18n.t('quantities.wave', { count: waves.length })}
+          {unitPlan.autonomyMode
+            ? uiI18n.t('unitLaneBoard.valueMode', { value: humanizeSlug(unitPlan.autonomyMode) })
+            : ''}
+          {intentBranch ? uiI18n.t('unitLaneBoard.integratedUnitsLandOnTheIntentBranch') : '.'}
         </p>
       )}
       <div className="space-y-5">
@@ -568,7 +587,9 @@ export function UnitLaneBoardView({
           <section key={sectionIndex ?? 'legacy'}>
             {sections.length > 1 && (
               <h3 className="mb-2 text-xs font-semibold">
-                {sectionIndex === null ? 'Legacy section' : `Section ${sectionIndex}`}
+                {sectionIndex === null
+                  ? t('unitLaneBoard.legacySection')
+                  : t('unitLaneBoard.sectionSectionIndex', { sectionIndex })}
               </h3>
             )}
             {/* Horizontal scroll so many waves (or narrow/mobile widths) keep each
@@ -583,14 +604,16 @@ export function UnitLaneBoardView({
                 {waves.map((slugs, waveIdx) => {
                   const label =
                     waveIdx === 0
-                      ? '· runs first'
+                      ? uiI18n.t('unitLaneBoard.runsFirst')
                       : waveIdx === waves.length - 1
-                        ? '· last'
-                        : '· parallel';
+                        ? uiI18n.t('unitLaneBoard.last')
+                        : uiI18n.t('unitLaneBoard.parallel');
                   return (
                     <div key={waveIdx}>
                       <div className="mb-2 flex items-center gap-2 text-xs">
-                        <span className="font-semibold">Wave {waveIdx + 1}</span>
+                        <span className="font-semibold">
+                          {t('unitLaneBoard.wave')} {waveIdx + 1}
+                        </span>
                         <span className="rounded-full border px-1.5 text-2xs tabular-nums text-muted-foreground">
                           {slugs.length}
                         </span>
@@ -634,7 +657,9 @@ export function UnitLaneBoardView({
                           );
                         })}
                         {slugs.length === 0 && (
-                          <p className="py-2 text-xs text-muted-foreground">No units</p>
+                          <p className="py-2 text-xs text-muted-foreground">
+                            {t('unitLaneBoard.noUnits')}
+                          </p>
                         )}
                       </div>
                     </div>
@@ -800,6 +825,7 @@ function ReviewCommentRow({
   readOnly: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const { t } = useTranslation();
   const key = reviewCommentSelectionKey(comment);
   return (
     <label
@@ -819,10 +845,12 @@ function ReviewCommentRow({
       />
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">{comment.user.login ?? 'Unknown'}</span>
+          <span className="font-medium text-foreground">
+            {comment.user.login ?? t('common.unknown')}
+          </span>
           {isAutomated(comment) && (
             <Badge variant="outline" size="sm" className="font-normal text-muted-foreground">
-              Automated
+              {t('unitLaneBoard.automated')}
             </Badge>
           )}
           <span className="truncate">{repoShortName(comment.repository)}</span>
@@ -834,7 +862,7 @@ function ReviewCommentRow({
           )}
           {comment.previouslySelected && (
             <Badge variant="outline" size="sm" className="font-normal text-muted-foreground">
-              Already handled
+              {t('unitLaneBoard.alreadyHandled')}
             </Badge>
           )}
         </span>
@@ -851,6 +879,7 @@ export function UnitReviewDrawer({
   unit: IntentUnit | null;
   onClose: () => void;
 }) {
+  const { t } = useTranslation();
   const { projectId, intentId, stageRows, stageAccess, enforceStageRoles } = useIntent();
   const { readOnly: spaceReadOnly } = useSpacePermissions();
   const producer = stageRows
@@ -945,7 +974,7 @@ export function UnitReviewDrawer({
       );
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not queue feedback');
+      setError(cause instanceof Error ? cause.message : t('unitLaneBoard.couldNotQueueFeedback'));
     } finally {
       setSubmitting(false);
     }
@@ -957,9 +986,14 @@ export function UnitReviewDrawer({
     <Sheet open={Boolean(unit)} onOpenChange={(open) => !open && onClose()}>
       <SheetContent className="flex w-full flex-col sm:max-w-lg">
         <SheetHeader>
-          <SheetTitle>Review feedback</SheetTitle>
+          <SheetTitle>{t('unitLaneBoard.reviewFeedback')}</SheetTitle>
           <SheetDescription>
-            {unit ? `${unitName(unit.slug)} · Section ${unit.sectionIndex}` : ''}
+            {unit
+              ? uiI18n.t('unitLaneBoard.valueSectionSectionIndex', {
+                  value: unitName(unit.slug),
+                  sectionIndex: unit.sectionIndex,
+                })
+              : ''}
           </SheetDescription>
         </SheetHeader>
         <ScrollArea className="min-h-0 flex-1 pr-3">
@@ -969,18 +1003,20 @@ export function UnitReviewDrawer({
               className="flex items-center gap-2 py-8 text-sm text-muted-foreground"
             >
               <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
-              Loading comments
+              {t('unitLaneBoard.loadingComments')}
             </div>
           )}
           {!loading && comments.length === 0 && !error && (
-            <p className="py-8 text-sm text-muted-foreground">No review comments yet.</p>
+            <p className="py-8 text-sm text-muted-foreground">
+              {t('unitLaneBoard.noReviewCommentsYet')}
+            </p>
           )}
           {!loading && comments.length > 0 && (
             <div className="space-y-2 py-2">
               {humanComments.length > 0 && (
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs text-muted-foreground">
-                    {plural(humanComments.length, 'reviewer comment')}
+                    {uiI18n.t('quantities.reviewerComment', { count: humanComments.length })}
                   </p>
                   {!readOnly && selectableHuman.length > 0 && (
                     <Button
@@ -989,7 +1025,9 @@ export function UnitReviewDrawer({
                       size="xs"
                       onClick={allHumanSelected ? () => setSelected(new Set()) : selectAllHuman}
                     >
-                      {allHumanSelected ? 'Clear selection' : 'Select all'}
+                      {allHumanSelected
+                        ? t('graphKeyboardHelp.clearSelection')
+                        : t('unitLaneBoard.selectAll')}
                     </Button>
                   )}
                 </div>
@@ -1006,8 +1044,10 @@ export function UnitReviewDrawer({
               {automatedComments.length > 0 && (
                 <Disclosure
                   variant="row"
-                  title={plural(automatedComments.length, 'automated comment')}
-                  description="From bots and CI; usually nothing for the agent to address."
+                  title={uiI18n.t('quantities.automatedComment', {
+                    count: automatedComments.length,
+                  })}
+                  description={t('unitLaneBoard.fromBotsAndCIUsuallyNothingFor')}
                   contentClassName="space-y-2"
                 >
                   {automatedComments.map((comment) => (
@@ -1038,8 +1078,13 @@ export function UnitReviewDrawer({
           >
             {comments.length > 0
               ? tooMany
-                ? `Select at most ${MAX_SELECTED_COMMENTS} comments per batch`
-                : `${selected.size} of ${selectableTotal} selected`
+                ? t('unitLaneBoard.selectAtMostMAXSELECTEDCOMMENTSComments', {
+                    MAX_SELECTED_COMMENTS,
+                  })
+                : uiI18n.t('unitLaneBoard.sizeOfSelectableTotalSelected', {
+                    size: selected.size,
+                    selectableTotal,
+                  })
               : ''}
           </p>
           <Button
@@ -1049,7 +1094,7 @@ export function UnitReviewDrawer({
             disabled={loading || submitting}
           >
             <RefreshCw aria-hidden="true" className={cn(loading && 'animate-spin')} />
-            Refresh
+            {t('common.refresh')}
           </Button>
           <Button
             type="button"
@@ -1058,7 +1103,7 @@ export function UnitReviewDrawer({
             disabled={readOnly || submitting || selected.size === 0 || tooMany}
           >
             {!submitting && <MessageSquare aria-hidden="true" />}
-            Address feedback
+            {t('unitLaneBoard.addressFeedback')}
           </Button>
         </SheetFooter>
       </SheetContent>

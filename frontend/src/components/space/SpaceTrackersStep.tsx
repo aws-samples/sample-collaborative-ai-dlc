@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import {
   JiraProjectPickerDialog,
   type JiraProjectSelection,
@@ -41,21 +42,21 @@ export function SpaceTrackersStep({
   onJiraSelectionChange,
   onAuthorizeJira,
 }: Props) {
+  const { t } = useTranslation();
   const providerLabel = provider ? gitProviderTerminology(provider).label : 'Git';
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">
-        Issue trackers are optional. Connect one to start intents from issues, or continue without
-        one.
-      </p>
+      <p className="text-sm text-muted-foreground">{t('wizard.trackersHint')}</p>
       {(provider === 'github' || provider === 'gitlab' || canEnableBoards) && (
         <section
           aria-labelledby="issue-tracker-heading"
           className="space-y-3 rounded-md border bg-card p-4"
         >
           <h3 id="issue-tracker-heading" className="text-sm font-medium">
-            {provider === 'azure-devops' ? 'Azure Boards' : `${providerLabel} Issues`}{' '}
-            <span className="font-normal text-muted-foreground">(optional)</span>
+            {provider === 'azure-devops'
+              ? 'Azure Boards'
+              : t('wizard.providerIssues', { provider: providerLabel })}{' '}
+            <span className="font-normal text-muted-foreground">{t('common.optional')}</span>
           </h3>
           <label className="flex cursor-pointer items-start gap-2">
             <input
@@ -71,16 +72,12 @@ export function SpaceTrackersStep({
             <span className="text-sm">
               <span className="font-medium">
                 {canEnableBoards
-                  ? 'Enable Azure Boards issues'
-                  : `Enable ${provider === 'gitlab' ? 'GitLab' : 'GitHub'} issue integration`}
+                  ? t('wizard.boards')
+                  : t('wizard.issues', { provider: provider === 'gitlab' ? 'GitLab' : 'GitHub' })}
               </span>
               <span className="block text-xs text-muted-foreground">
-                {canEnableBoards
-                  ? 'Start intents from work items in the selected repositories’ Azure Boards projects.'
-                  : 'Browse issues on the space page and start intents from them.'}
-                {!canEnableBoards && repoCount > 1
-                  ? ' Applies to the primary repository only.'
-                  : ''}
+                {canEnableBoards ? t('wizard.boardsHint') : t('wizard.issuesHint')}
+                {!canEnableBoards && repoCount > 1 ? t('wizard.primaryOnly') : ''}
               </span>
             </span>
           </label>
@@ -92,8 +89,8 @@ export function SpaceTrackersStep({
           className="space-y-3 rounded-md border bg-card p-4"
         >
           <h3 id="jira-tracker-heading" className="text-sm font-medium">
-            Connect to Jira project{' '}
-            <span className="font-normal text-muted-foreground">(optional)</span>
+            {t('wizard.jira')}{' '}
+            <span className="font-normal text-muted-foreground">{t('common.optional')}</span>
           </h3>
           <label className="flex cursor-pointer items-start gap-2">
             <input
@@ -104,10 +101,8 @@ export function SpaceTrackersStep({
               disabled={disabled || !hasRepositories}
             />
             <span className="text-sm">
-              <span className="font-medium">Enable Jira issue integration</span>
-              <span className="block text-xs text-muted-foreground">
-                Browse issues on the space page and start intents from them.
-              </span>
+              <span className="font-medium">{t('wizard.enableJira')}</span>
+              <span className="block text-xs text-muted-foreground">{t('wizard.issuesHint')}</span>
             </span>
           </label>
           {jiraEnabled && (

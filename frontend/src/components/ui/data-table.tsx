@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import * as React from 'react';
 import { Link } from 'react-router';
 import {
@@ -65,6 +66,7 @@ export function DataTable<T>({
   className,
   ...props
 }: DataTableProps<T>) {
+  const { t } = useTranslation();
   const fixed = columns.some((column) => column.width);
   const columnCount = columns.length + (rowActions ? 1 : 0);
   const [first, ...rest] = columns;
@@ -120,7 +122,7 @@ export function DataTable<T>({
             ))}
             {rowActions ? (
               <TableHead className="px-1">
-                <span className="sr-only">Actions</span>
+                <span className="sr-only">{t('palette.actions')}</span>
               </TableHead>
             ) : null}
           </TableRow>

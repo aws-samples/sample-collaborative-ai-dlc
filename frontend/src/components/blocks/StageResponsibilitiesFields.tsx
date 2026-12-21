@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useId } from 'react';
 import type { BusinessRole } from '@/services/projects';
 import type { StagePermissions } from '@/services/workflows';
@@ -16,6 +17,7 @@ export function StageResponsibilitiesFields({
   | { readOnly: true; onChange?: never }
   | { readOnly?: boolean; onChange: (value: StagePermissions | null) => void }
 )) {
+  const { t } = useTranslation();
   const id = useId();
   const permissions = value ?? { decisionMakerRoles: [], contributorRoles: [] };
   const setValue = (next: StagePermissions) => {
@@ -29,18 +31,18 @@ export function StageResponsibilitiesFields({
     }
   };
   return (
-    <section aria-label="Stage responsibilities">
+    <section aria-label={t('stageResponsibilitiesFields.stageResponsibilities')}>
       {!readOnly && !roles.length && (
         <p role="status" className="mb-4 text-sm text-muted-foreground">
-          The business role catalog is unavailable. Reload to configure responsibilities.
+          {t('stageResponsibilitiesFields.theBusinessRoleCatalogIsUnavailableReload')}
         </p>
       )}
       <fieldset disabled={disabled || readOnly || !roles.length}>
         <div className="grid gap-4 sm:grid-cols-2">
           {(
             [
-              ['decisionMakerRoles', 'Decision Makers'],
-              ['contributorRoles', 'Contributors'],
+              ['decisionMakerRoles', t('stageResponsibilitiesFields.decisionMakers')],
+              ['contributorRoles', t('stageResponsibilitiesFields.contributors')],
             ] as const
           ).map(([field, title]) => (
             <fieldset key={field} className="space-y-2">
@@ -77,7 +79,7 @@ export function StageResponsibilitiesFields({
                 </label>
               ))}
               {!roles.length && !permissions[field].length && (
-                <p className="text-sm text-muted-foreground">None</p>
+                <p className="text-sm text-muted-foreground">{t('common.none')}</p>
               )}
             </fieldset>
           ))}

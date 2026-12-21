@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Button } from '@/components/ui/button';
@@ -16,14 +18,30 @@ const TYPE_COLORS: Record<string, string> = {
 };
 
 const EDGE_LABELS: Record<string, string> = {
-  BREAKS_INTO: 'Breaks into',
-  IMPLEMENTED_BY: 'Implemented by',
-  DEPENDS_ON: 'Depends on',
-  REVIEWS: 'Reviews',
-  VALIDATES: 'Validates',
-  INFLUENCES: 'Influences',
-  RELATES_TO: 'Relates to',
-  CARRIED_FROM: 'Carried from',
+  get BREAKS_INTO() {
+    return uiI18n.t('artifactGraphPopover.breaksInto');
+  },
+  get IMPLEMENTED_BY() {
+    return uiI18n.t('artifactGraphPopover.implementedBy');
+  },
+  get DEPENDS_ON() {
+    return uiI18n.t('artifactGraphPopover.dependsOn');
+  },
+  get REVIEWS() {
+    return uiI18n.t('artifactGraphPopover.reviews');
+  },
+  get VALIDATES() {
+    return uiI18n.t('artifactGraphPopover.validates');
+  },
+  get INFLUENCES() {
+    return uiI18n.t('artifactGraphPopover.influences');
+  },
+  get RELATES_TO() {
+    return uiI18n.t('artifactGraphPopover.relatesTo');
+  },
+  get CARRIED_FROM() {
+    return uiI18n.t('artifactGraphPopover.carriedFrom');
+  },
 };
 
 interface ArtifactGraphPopoverProps {
@@ -33,6 +51,7 @@ interface ArtifactGraphPopoverProps {
 }
 
 export function ArtifactGraphPopover({ neighbors, loading, className }: ArtifactGraphPopoverProps) {
+  const { t } = useTranslation();
   if (loading) {
     return (
       <Button variant="ghost" size="icon" className={cn('h-6 w-6', className)} disabled>
@@ -65,9 +84,10 @@ export function ArtifactGraphPopover({ neighbors, loading, className }: Artifact
         <div className="px-3 py-2 border-b">
           <div className="flex items-center gap-1.5">
             <Network className="h-3.5 w-3.5 text-muted-foreground" />
-            <span className="text-xs font-medium">Graph Context</span>
+            <span className="text-xs font-medium">{t('artifactGraphPopover.graphContext')}</span>
             <Badge variant="secondary" className="h-4 px-1 text-[9px] ml-auto">
-              {neighbors.length} connection{neighbors.length !== 1 ? 's' : ''}
+              {neighbors.length}{' '}
+              {uiI18n.t('quantities.connectionLabel', { count: neighbors.length })}
             </Badge>
           </div>
         </div>

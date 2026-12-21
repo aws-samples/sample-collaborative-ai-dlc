@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { Bot, CheckCircle2, XCircle, MessageCircleQuestion, Wrench } from 'lucide-react';
@@ -19,21 +21,30 @@ const EVENT_CONFIG: Record<string, { icon: typeof Bot; color: string }> = {
 };
 
 const SEMANTIC_LABELS: Record<string, string> = {
-  'agent.started': 'Agent started',
-  'agent.completed': 'Agent completed',
-  'agent.error': 'Agent failed',
-  'agent.question': '⚠ Question asked — pipeline blocked',
+  get 'agent.started'() {
+    return uiI18n.t('activityFeed.agentStarted');
+  },
+  get 'agent.completed'() {
+    return uiI18n.t('activityFeed.agentCompleted');
+  },
+  get 'agent.error'() {
+    return uiI18n.t('activityFeed.agentFailed');
+  },
+  get 'agent.question'() {
+    return uiI18n.t('activityFeed.questionAskedPipelineBlocked');
+  },
 };
 
 function timeAgo(ts: number): string {
   const s = Math.floor((Date.now() - ts) / 1000);
   if (s < 5) return 'now';
-  if (s < 60) return `${s}s`;
+  if (s < 60) return uiI18n.t('agentStreamPanel.sS', { s });
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   return `${Math.floor(s / 3600)}h`;
 }
 
 export function ActivityFeed({ events, projectNames = {} }: Props) {
+  const { t } = useTranslation();
   const multiProject = Object.keys(projectNames).length > 1;
 
   // Collapse consecutive tool calls with same semantic label + same sprint
@@ -66,7 +77,7 @@ export function ActivityFeed({ events, projectNames = {} }: Props) {
             const isSignificant = evt.type !== 'agent.tool';
             const label = isSignificant
               ? (SEMANTIC_LABELS[evt.type] ?? evt.type)
-              : semanticTool(evt.detail ?? 'Tool call');
+              : semanticTool(evt.detail ?? t('activityFeed.toolCall'));
 
             const projectName = evt.sprintId ? projectNames[evt.sprintId] : undefined;
             // Show project name when multi-project; show agent type for significant events

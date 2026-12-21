@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { IntentGate, IntentStage } from '@/services/intents';
 
 export interface LaneWaitStatus {
@@ -59,7 +60,10 @@ export function deriveLaneWaits(
         since: ownedGate.createdAt ?? stage.parkedAt ?? null,
         blocker: preview
           ? `${stage.stageId}: ${preview}`
-          : `${stage.stageId} is waiting on question ${ownedGate.humanTaskId}.`,
+          : uiI18n.t('intentRecovery.stageidIsWaitingOnQuestionHumanTaskId', {
+              stageId: stage.stageId,
+              humanTaskId: ownedGate.humanTaskId,
+            }),
       };
     } else if (stage.laneResuming) {
       // The answer is reaching the run; the stage stays parked only until its
@@ -70,7 +74,9 @@ export function deriveLaneWaits(
         stageInstanceId: stage.stageInstanceId,
         humanTaskId: stage.pendingHumanTaskId ?? null,
         since: stage.parkedAt ?? null,
-        blocker: `${stage.stageId} is resuming after the answer.`,
+        blocker: uiI18n.t('intentRecovery.stageidIsResumingAfterTheAnswer', {
+          stageId: stage.stageId,
+        }),
       };
     } else {
       result[key] = {
@@ -79,7 +85,9 @@ export function deriveLaneWaits(
         stageInstanceId: stage.stageInstanceId,
         humanTaskId: null,
         since: stage.parkedAt ?? null,
-        blocker: `${stage.stageId} is parked without a pending question. Repair is required.`,
+        blocker: uiI18n.t('intentRecovery.stageidIsParkedWithoutAPendingQuestion', {
+          stageId: stage.stageId,
+        }),
       };
     }
   }

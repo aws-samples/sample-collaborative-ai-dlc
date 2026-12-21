@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dialog,
@@ -52,9 +54,15 @@ type Props = CommonProps &
 // Large sites list hundreds of projects, so the list is searchable by name and
 // key, and each project shows its type (Product Discovery, Software, ...).
 const PROJECT_TYPE_LABEL: Record<string, string> = {
-  software: 'Software',
-  business: 'Business',
-  service_desk: 'Service management',
+  get software() {
+    return uiI18n.t('jira.software');
+  },
+  get business() {
+    return uiI18n.t('jira.business');
+  },
+  get service_desk() {
+    return uiI18n.t('jira.service');
+  },
   product_discovery: 'Product Discovery',
 };
 
@@ -75,6 +83,7 @@ export function JiraProjectPickerDialog({
   projectKey,
   projectId,
 }: Props) {
+  const { t } = useTranslation();
   const meta = getTrackerProvider('jira-cloud');
   const [projects, setProjects] = useState<ExternalProject[]>([]);
   const [loading, setLoading] = useState(false);
@@ -125,7 +134,7 @@ export function JiraProjectPickerDialog({
       setError(
         authorizationError instanceof Error
           ? authorizationError.message
-          : 'Failed to authorize Jira',
+          : uiI18n.t('jira.authError'),
       );
     }
   }, []);
@@ -140,7 +149,7 @@ export function JiraProjectPickerDialog({
         await authorize(signal);
         return;
       }
-      setError(err instanceof Error ? err.message : 'Failed to load Jira projects');
+      setError(err instanceof Error ? err.message : uiI18n.t('jira.loadError'));
     },
     [authorize, autoAuthorize, onSelectionChange],
   );
@@ -194,7 +203,7 @@ export function JiraProjectPickerDialog({
       if (!signal.aborted) onOpenChange(false);
     } catch (err) {
       if (!signal.aborted) {
-        setError(err instanceof Error ? err.message : 'Failed to add Jira project');
+        setError(err instanceof Error ? err.message : t('jira.addError'));
       }
     } finally {
       if (!signal.aborted) setSaving(false);
@@ -205,11 +214,8 @@ export function JiraProjectPickerDialog({
     <>
       {!inline && (
         <DialogHeader>
-          <DialogTitle>{projectKey ? 'Reconnect Jira project' : 'Add Jira project'}</DialogTitle>
-          <DialogDescription>
-            Pick the Jira project to bind to this collaborative space. The "Start a sprint from a
-            Jira issue" panel will list issues from this project.
-          </DialogDescription>
+          <DialogTitle>{projectKey ? t('jira.reconnect') : t('jira.add')}</DialogTitle>
+          <DialogDescription>{t('jira.pick')}</DialogDescription>
         </DialogHeader>
       )}
       <JiraProjectList
@@ -233,8 +239,7 @@ export function JiraProjectPickerDialog({
               else setDialogConfirmed(event.target.checked);
             }}
           />
-          Allow all space members and automated delivery to read issues and post comments through my
-          Jira account for this project, including linked Product Discovery issues.
+          {t('jira.allow')}
         </label>
       )}
       {(!inline || (onAuthorize && authorizationRequired)) && (
@@ -249,7 +254,7 @@ export function JiraProjectPickerDialog({
                 if (signal) void authorize(signal);
               }}
             >
-              {inline ? 'Connect Jira' : 'Connect another Jira account'}
+              {inline ? t('jira.connect') : t('jira.another')}
             </Button>
           )}
           {!inline && (
@@ -260,14 +265,14 @@ export function JiraProjectPickerDialog({
                 onClick={() => handleOpenChange(false)}
                 disabled={saving}
               >
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button
                 type="button"
                 onClick={handleConfirm}
                 disabled={saving || authorizing || !chosenKey || !confirmed}
               >
-                {saving ? 'Saving…' : projectKey ? 'Reconnect' : 'Add'}
+                {saving ? t('jira.saving') : projectKey ? t('jira.retry') : t('jira.addAction')}
               </Button>
             </>
           )}
@@ -306,30 +311,31 @@ function JiraProjectList({
   onFilterChange,
   onChooseProject,
 }: JiraProjectListProps) {
+  const { t } = useTranslation();
   return (
     <>
       {!loading && !authorizing && !error && projects.length > 0 && (
         <Input
           value={filter}
           onChange={(e) => onFilterChange(e.target.value)}
-          placeholder={`Search ${projects.length} projects by name or key…`}
-          aria-label="Search Jira projects"
+          placeholder={t('jira.search', { total: projects.length })}
+          aria-label={t('jira.searchLabel')}
           autoFocus
         />
       )}
       <div className="space-y-2 py-2 max-h-80 overflow-y-auto">
         {authorizing ? (
-          <p className="text-sm text-muted-foreground">Connecting to Jira…</p>
+          <p className="text-sm text-muted-foreground">{t('jira.connecting')}</p>
         ) : loading ? (
-          <p className="text-sm text-muted-foreground">Loading projects…</p>
+          <p className="text-sm text-muted-foreground">{t('jira.loading')}</p>
         ) : error ? (
           <p className="text-sm text-destructive">{error}</p>
         ) : projects.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No Jira projects accessible. Check that your Atlassian user has read access.
-          </p>
+          <p className="text-sm text-muted-foreground">{t('jira.empty')}</p>
         ) : visible.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No projects match "{filter.trim()}".</p>
+          <p className="text-sm text-muted-foreground">
+            {t('jira.noMatch', { query: filter.trim() })}
+          </p>
         ) : (
           visible.map((p) => (
             <label

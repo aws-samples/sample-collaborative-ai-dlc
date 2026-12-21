@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type {
   AgentAuthAction,
   AgentAuthImpactReview,
@@ -27,61 +28,63 @@ const KIND_BY_TYPE: Record<string, 'connection' | 'environment'> = {
 type Kind = 'work' | 'connection' | 'environment' | 'summary';
 const kindOf = (item: ImpactItem): Kind => KIND_BY_TYPE[item.type] ?? 'work';
 
-const plural = (count: number, one: string, many: string) => (count === 1 ? one : many);
-const NOUNS: Record<Kind, [string, string]> = {
-  work: ['agent task', 'agent tasks'],
-  connection: ['shared connection', 'shared connections'],
-  environment: ['published runtime environment', 'published runtime environments'],
-  // Counts without item details (a resumed review) cannot say what they are.
-  summary: ['item', 'items'],
-};
-const counted = (kind: Kind, count: number) => `${count} ${plural(count, ...NOUNS[kind])}`;
-
+const counted = (kind: Kind, count: number) =>
+  uiI18n.t(
+    (
+      {
+        work: 'quantities.impactWork',
+        connection: 'quantities.impactConnection',
+        environment: 'quantities.impactEnvironment',
+        summary: 'quantities.impactSummary',
+      } as const
+    )[kind],
+    { count },
+  );
 const cannotTell = (key: string, kind: Kind, count: number): Message => ({
   key,
-  text: `We could not tell how this change affects ${counted(kind, count)}.`,
-  action: 'Continue only if you are sure this is safe.',
+  text: uiI18n.t('impact.weCouldNotTellHowThisChange', { value: counted(kind, count) }),
+  action: uiI18n.t('impact.continueOnlyIfYouAreSureThis'),
 });
 
 // One plain sentence, and what to do, per kind of record and server outcome.
 const warningFor = (kind: Kind, outcome: string, count: number): Message => {
   const key = `${kind}:${outcome}`;
-  const it = plural(count, 'it', 'they');
-  const finishes = plural(count, 'it finishes', 'they finish');
+  const it = uiI18n.t('quantities.pronoun', { count });
+  const finishes = uiI18n.t('quantities.finishes', { count });
   if (kind === 'connection')
     return outcome === 'repair'
       ? {
           key,
-          text: `${counted(kind, count)} ${plural(count, 'needs', 'need')} reconnecting by an administrator.`,
-          action: `Agents that use ${it} cannot start until then.`,
+          text: uiI18n.t('quantities.reconnect', { count, items: counted(kind, count) }),
+          action: uiI18n.t('impact.agentsThatUseItCannotStartUntil', { it }),
         }
       : cannotTell(key, kind, count);
   if (kind === 'environment')
     return outcome === 'unknown'
       ? {
           key,
-          text: `${counted(kind, count)} ${plural(count, 'has', 'have')} not confirmed support for this change.`,
-          action: 'An administrator should publish and verify a compatible environment.',
+          text: uiI18n.t('quantities.support', { count, items: counted(kind, count) }),
+          action: uiI18n.t('impact.anAdministratorShouldPublishAndVerifyA'),
         }
       : cannotTell(key, kind, count);
   switch (outcome) {
     case 'loses-access':
       return {
         key,
-        text: `${counted(kind, count)} will lose access the next time ${it} ${plural(count, 'needs', 'need')} this key.`,
-        action: `To avoid this, keep the current key until ${finishes}.`,
+        text: uiI18n.t('quantities.access', { count, items: counted(kind, count) }),
+        action: uiI18n.t('impact.toAvoidThisKeepTheCurrentKey', { finishes }),
       };
     case 'repair':
       return {
         key,
-        text: `${counted(kind, count)} cannot continue until ${plural(count, 'its', 'their')} connection is reconnected.`,
-        action: 'A platform administrator needs to reconnect it.',
+        text: uiI18n.t('quantities.repair', { count, items: counted(kind, count) }),
+        action: uiI18n.t('impact.aPlatformAdministratorNeedsToReconnectIt'),
       };
     case 'unknown':
       return {
         key,
-        text: `We could not check whether ${counted(kind, count)} will be affected.`,
-        action: `If ${it} might still be running, wait until ${finishes} before you continue.`,
+        text: uiI18n.t('impact.weCouldNotCheckWhetherValueWill', { value: counted(kind, count) }),
+        action: uiI18n.t('impact.ifItMightStillBeRunningWait', { it, finishes }),
       };
     default:
       return cannotTell(key, kind, count);
@@ -119,17 +122,17 @@ export const summarizeImpact = (review: AgentAuthImpactReview) => {
     } else if (kind === 'work' || kind === 'summary')
       notes.push({
         key: `${kind}:${outcome}`,
-        text: `${counted(kind, count)} that already started ${plural(count, 'keeps', 'keep')} working.`,
+        text: uiI18n.t('quantities.continue', { count, items: counted(kind, count) }),
       });
   }
   // Name only what the warnings are about: started work, records of unknown kind,
   // or shared setup (connections, published environments) alone.
   const heading = warned.has('work')
-    ? 'Some work that already started may be affected'
+    ? uiI18n.t('impact.someWorkThatAlreadyStartedMayBe')
     : warned.has('summary')
-      ? 'Some existing work or setup may be affected'
+      ? uiI18n.t('impact.someExistingWorkOrSetupMayBe')
       : warned.size > 0
-        ? 'Some shared setup may need attention'
+        ? uiI18n.t('impact.someSharedSetupMayNeedAttention')
         : null;
   return {
     warnings,
@@ -143,14 +146,22 @@ export const summarizeImpact = (review: AgentAuthImpactReview) => {
 export const reviewHasNoImpact = (review: AgentAuthImpactReview) =>
   !summarizeImpact(review).needsConfirmation;
 
-export const NOT_AFFECTED_MESSAGE = 'Agents that are running now are not affected.';
-export const APPLIES_AT_NEXT_START = 'This applies the next time an agent starts.';
+export const notAffectedMessage = () => uiI18n.t('impact.agentsThatAreRunningNowAreNot');
+export const appliesAtNextStart = () => uiI18n.t('impact.thisAppliesTheNextTimeAnAgent');
 
 const KEY_NAMES: Record<string, string> = {
-  bedrock: 'Bedrock API key',
-  bedrockBearerToken: 'Bedrock API key',
-  kiro: 'Kiro API key',
-  kiroApiKey: 'Kiro API key',
+  get bedrock() {
+    return uiI18n.t('impact.bedrockAPIKey');
+  },
+  get bedrockBearerToken() {
+    return uiI18n.t('impact.bedrockAPIKey');
+  },
+  get kiro() {
+    return uiI18n.t('impact.kiroAPIKey');
+  },
+  get kiroApiKey() {
+    return uiI18n.t('impact.kiroAPIKey');
+  },
 };
 
 /** What a key change does for whoever runs agents, in the future tense. */
@@ -162,15 +173,15 @@ export const credentialChangeEffect = (
   const key = KEY_NAMES[provider] ?? `${provider} key`;
   if (source === 'user')
     return action === 'clear'
-      ? `Your agent runs will use the space or platform ${key} instead of yours.`
-      : `Your agent runs in every space will use this ${key}.`;
+      ? uiI18n.t('impact.yourAgentRunsWillUseTheSpace', { value: key })
+      : uiI18n.t('impact.yourAgentRunsInEverySpaceWill', { value: key });
   if (source === 'space')
     return action === 'clear'
-      ? `Agent runs in this space will use members' own keys or the platform ${key}.`
-      : `Agent runs in this space will use this ${key}, unless a member has set their own.`;
+      ? uiI18n.t('impact.agentRunsInThisSpaceWillUse', { value: key })
+      : uiI18n.t('impact.agentRunsInThisSpaceWillUse2', { value: key });
   return action === 'clear'
-    ? `Only people or spaces with their own ${key} will be able to run these agents.`
-    : `Agent runs will use this ${key}, unless a person or space has set their own.`;
+    ? uiI18n.t('impact.onlyPeopleOrSpacesWithTheirOwn', { value: key })
+    : uiI18n.t('impact.agentRunsWillUseThisValueUnless', { value: key });
 };
 
 /** The change itself, described for a confirmation. */
@@ -194,23 +205,20 @@ export const describeCandidate = (
       return {
         lines: [
           connection.source === 'space'
-            ? `Agents in this space will use this ${noun}.`
-            : `Agents will use this ${noun}, unless a space has its own.`,
+            ? uiI18n.t('impact.agentsInThisSpaceWillUseThis', { noun })
+            : uiI18n.t('impact.agentsWillUseThisNounUnlessA', { noun }),
         ],
         details: summarizeConfiguration(ui, connection.configuration),
       };
     }
     case 'space-selection':
       return {
-        lines:
-          candidate.connectionId === null
-            ? ['Agents in this space will use the platform connection again.']
-            : [],
+        lines: candidate.connectionId === null ? [uiI18n.t('impact.platformAgain')] : [],
         details: [],
       };
     case 'policy-change': {
       const label = modes?.find((mode) => mode.id === candidate.mode)?.label ?? candidate.mode;
-      return { lines: [`Agents will switch to ${label}.`], details: [] };
+      return { lines: [uiI18n.t('impact.switchTo', { label })], details: [] };
     }
   }
 };
@@ -221,11 +229,11 @@ export const authChangeErrorMessage = (error: unknown, fallback: string) => {
   // The card hides the Bedrock key outside Keys mode, so this means the mode
   // changed after the page loaded.
   if (code === 'AGENT_AUTH_MODE_MISMATCH')
-    return "Your administrators now manage Bedrock access, so a Bedrock key can't be used. Reload the page to see the current setup.";
+    return uiI18n.t('impact.yourAdministratorsNowManageBedrockAccessSo');
   if (code === 'AGENT_AUTH_REVIEW_STALE')
-    return 'Something changed while saving, so nothing was saved. Please try again.';
+    return uiI18n.t('impact.somethingChangedWhileSavingSoNothingWas');
   if (code === 'AGENT_AUTH_CHANGE_IN_PROGRESS')
-    return 'Another change is still being finished. Please try again in a moment.';
+    return uiI18n.t('impact.anotherChangeIsStillBeingFinishedPlease');
   return error instanceof Error ? error.message : fallback;
 };
 

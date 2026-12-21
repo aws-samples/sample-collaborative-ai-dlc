@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -208,19 +209,19 @@ function navigationHints({
 >): string[] {
   const hints: string[] = [];
   if (wizardStep === 2 && editingVersion) {
-    hints.push('Save or cancel the version change to continue');
+    hints.push(uiI18n.t('intentWizardNavigation.saveOrCancelTheVersionChangeTo'));
   }
   if (wizardStep >= 2 && languageRejected) {
-    hints.push('Choose the output language again in AI-DLC options to continue');
+    hints.push(uiI18n.t('intentWizardNavigation.chooseTheOutputLanguageAgainInAI'));
   }
   if (wizardStep >= 2 && gitDirty) {
-    hints.push('Save your repository settings before starting');
+    hints.push(uiI18n.t('intentWizardNavigation.saveYourRepositorySettingsBeforeStarting'));
   }
   if (!starting && !hasDescription) {
-    hints.push('Write a description to continue');
+    hints.push(uiI18n.t('intentWizardNavigation.writeADescriptionToContinue'));
   }
   if (!starting && !hasTitle) {
-    hints.push('Write a title to continue');
+    hints.push(uiI18n.t('intentWizardNavigation.writeATitleToContinue'));
   }
   if (
     wizardStep === 2 &&
@@ -230,13 +231,17 @@ function navigationHints({
     !native &&
     !scope
   ) {
-    hints.push('Pick a scope to continue');
+    hints.push(uiI18n.t('intentWizardNavigation.pickAScopeToContinue'));
   }
   if (wizardStep === 2 && !starting && hasDescription && !native && !selectedCli) {
-    hints.push('Select an agent CLI to continue');
+    hints.push(uiI18n.t('intentWizardNavigation.selectAnAgentCLIToContinue'));
   }
   if (!draftReady) {
-    hints.push(draftSynced ? 'loading shared draft…' : 'connecting live session…');
+    hints.push(
+      draftSynced
+        ? uiI18n.t('intentWizardNavigation.loadingSharedDraft')
+        : uiI18n.t('intentWizardNavigation.connectingLiveSession'),
+    );
   }
   return hints;
 }

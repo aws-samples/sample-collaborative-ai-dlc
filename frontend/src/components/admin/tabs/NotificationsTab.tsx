@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Platform Admin → Notifications: how long a notification is kept, the state
 // of the delivery channels the platform has registered
 // (lambda/shared/notification-registry.js), and the set-up of Slack and of
@@ -49,19 +51,20 @@ const CHANNEL_STATUS: Record<NotificationChannelState, ConfigStatusKey> = {
 };
 
 export function NotificationsTab() {
+  const { t } = useTranslation();
   const settings = useQuery({
     ...platformNotificationSettingsQuery(),
     enabled: querySessionOpen,
   });
 
   if (settings.isPending) {
-    return <Skeleton className="h-40 w-full" label="Loading notification settings" />;
+    return <Skeleton className="h-40 w-full" label={t('account.loading')} />;
   }
   if (!settings.data) {
     return (
       <div className="flex flex-wrap items-center gap-3">
         <p role="alert" className="text-sm text-destructive">
-          Couldn&apos;t load the notification settings.
+          {t('notificationsTab.couldnTLoadTheNotificationSettings')}
         </p>
         <Button
           variant="outline"
@@ -69,7 +72,7 @@ export function NotificationsTab() {
           onClick={() => void settings.refetch()}
           loading={settings.isFetching}
         >
-          Try again
+          {t('notifications.tryAgain')}
         </Button>
       </div>
     );
@@ -88,6 +91,7 @@ export function NotificationsTab() {
 }
 
 function RetentionCard({ settings }: { settings: PlatformNotificationSettings }) {
+  const { t } = useTranslation();
   const { minDays, maxDays, defaultDays } = settings.retentionLimits;
   // The text of the field once it was edited. A text that equals the stored
   // period is no change.
@@ -116,13 +120,13 @@ function RetentionCard({ settings }: { settings: PlatformNotificationSettings })
   return (
     <SettingsCard
       icon={<Clock />}
-      title="Retention"
-      description="How long a notification stays in the inbox of a person before it is removed."
+      title={t('notificationsTab.retention')}
+      description={t('notificationsTab.howLongANotificationStaysInThe')}
     >
       <div className="space-y-4">
         <div className="space-y-1.5">
           <label htmlFor="notification-retention-days" className="text-xs font-medium">
-            Keep notifications for (days)
+            {t('notificationsTab.keepNotificationsForDays')}
           </label>
           <Input
             id="notification-retention-days"
@@ -142,23 +146,23 @@ function RetentionCard({ settings }: { settings: PlatformNotificationSettings })
           />
           {!valid && (
             <p role="alert" className="text-xs text-destructive">
-              Enter a whole number of days from {minDays} to {maxDays}.
+              {t('notificationsTab.enterAWholeNumberOfDaysFrom')} {minDays}{' '}
+              {t('notificationsTab.to')} {maxDays}.
             </p>
           )}
           <p id="notification-retention-help" className="text-[11px] text-muted-foreground">
-            From {minDays} to {maxDays} days; {defaultDays} unless you change it. The period counts
-            from the time a notification is written, read or not. A change applies to notifications
-            written afterwards, within a few minutes; the ones that exist keep the date they were
-            given.
+            {t('notificationsTab.from')} {minDays} {t('notificationsTab.to')} {maxDays}{' '}
+            {t('notificationsTab.days')} {defaultDays}{' '}
+            {t('notificationsTab.unlessYouChangeItThePeriodCounts')}
           </p>
         </div>
         <SaveStatusButton
           onClick={save}
           disabled={!valid || days === settings.retentionDays}
           saving={saving}
-          label="Save retention"
+          label={t('notificationsTab.saveRetention')}
           result={saveResult}
-          errorMessage="Couldn't save the retention period. Try again."
+          errorMessage={t('notificationsTab.couldnTSaveTheRetentionPeriodTry')}
         />
       </div>
     </SettingsCard>
@@ -166,11 +170,12 @@ function RetentionCard({ settings }: { settings: PlatformNotificationSettings })
 }
 
 function ChannelsCard({ channels }: { channels: NotificationChannel[] }) {
+  const { t } = useTranslation();
   return (
     <SettingsCard
       icon={<Send />}
-      title="Delivery channels"
-      description="Where a notification reaches a person besides the inbox. A person can choose a channel once it is configured."
+      title={t('account.channels')}
+      description={t('notificationsTab.whereANotificationReachesAPersonBesides')}
     >
       <ul className="divide-y rounded-lg border">
         {channels.map((channel) => (
@@ -191,6 +196,7 @@ function ChannelsCard({ channels }: { channels: NotificationChannel[] }) {
 // platform generates itself, and the contact the push services are given.
 // The private key is stored as a secret and never comes back to the browser.
 function BrowserPushCard({ channel }: { channel: NotificationChannel }) {
+  const { t } = useTranslation();
   const { user } = useAuth();
   const stored = webPushSettingsOf(channel);
   // The text of the field once it was edited. Until a contact is stored, the
@@ -225,25 +231,26 @@ function BrowserPushCard({ channel }: { channel: NotificationChannel }) {
   return (
     <SettingsCard
       icon={<BellRing />}
-      title="Browser push"
+      title={t('account.push')}
       badge={<ConfigStatusBadge status={CHANNEL_STATUS[channel.state]} />}
-      description="Notifications that reach a person in their browser or on their device, also while the application is closed. It needs a key pair, which the platform generates here."
+      description={t('notificationsTab.notificationsThatReachAPersonInTheir')}
     >
       <div className="space-y-4">
         <p className="text-xs text-muted-foreground" data-testid="browser-push-key-state">
           {stored ? (
             <>
-              A key pair exists. <RelativeTime value={stored.generatedAt} prefix="Generated" />. The
-              private key is stored as a secret and is not shown.
+              {t('notificationsTab.aKeyPairExists')}{' '}
+              <RelativeTime value={stored.generatedAt} prefix={t('notificationsTab.generated')} />
+              {uiI18n.t('notificationsTab.thePrivateKeyIsStoredAsA')}
             </>
           ) : (
-            'No key pair yet. Generate one to make browser push available to everybody.'
+            t('notificationsTab.noKeyPairYetGenerateOneTo')
           )}
         </p>
 
         <div className="space-y-1.5">
           <label htmlFor="browser-push-contact" className="text-xs font-medium">
-            Contact
+            {t('notificationsTab.contact')}
           </label>
           <Input
             id="browser-push-contact"
@@ -259,13 +266,11 @@ function BrowserPushCard({ channel }: { channel: NotificationChannel }) {
           />
           {!valid && (
             <p role="alert" className="text-xs text-destructive">
-              Enter an address that starts with mailto: or https://.
+              {t('notificationsTab.enterAnAddressThatStartsWithMailto')}
             </p>
           )}
           <p id="browser-push-contact-help" className="text-[11px] text-muted-foreground">
-            The push services of the browser vendors are given this address with every message, to
-            reach the operator of this platform if something is wrong. Use a shared mailbox or a
-            page, not a person who may leave.
+            {t('notificationsTab.thePushServicesOfTheBrowserVendors')}
           </p>
         </div>
 
@@ -278,7 +283,7 @@ function BrowserPushCard({ channel }: { channel: NotificationChannel }) {
                 disabled={!valid || contact === stored.contact || busy !== null}
                 loading={busy === 'contact'}
               >
-                Save contact
+                {t('notificationsTab.saveContact')}
               </Button>
               <Button
                 variant="outline"
@@ -287,7 +292,7 @@ function BrowserPushCard({ channel }: { channel: NotificationChannel }) {
                 disabled={!valid || busy !== null}
                 loading={busy === 'keys'}
               >
-                Generate a new key pair
+                {t('notificationsTab.generateANewKeyPair')}
               </Button>
             </>
           ) : (
@@ -297,22 +302,22 @@ function BrowserPushCard({ channel }: { channel: NotificationChannel }) {
               disabled={!valid}
               loading={busy === 'keys'}
             >
-              Generate key pair
+              {t('notificationsTab.generateKeyPair')}
             </Button>
           )}
           {result === 'generated' && (
             <span role="status" className="text-xs text-muted-foreground">
-              Key pair generated
+              {t('notificationsTab.keyPairGenerated')}
             </span>
           )}
           {result === 'saved' && (
             <span role="status" className="text-xs text-muted-foreground">
-              Saved
+              {t('keys.saved')}
             </span>
           )}
           {result === 'error' && (
             <span role="alert" className="text-xs text-destructive">
-              Couldn&apos;t change the set-up of browser push. Try again.
+              {t('notificationsTab.couldnTChangeTheSetUpOf')}
             </span>
           )}
         </div>
@@ -321,23 +326,20 @@ function BrowserPushCard({ channel }: { channel: NotificationChannel }) {
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Generate a new key pair?</AlertDialogTitle>
+            <AlertDialogTitle>{t('notificationsTab.generateANewKeyPair2')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Every device that has browser push turned on stops receiving it: a device works only
-              with the key pair it subscribed with. Each browser subscribes again by itself the next
-              time its person opens the application; until then that person gets no push
-              notifications. Notifications still arrive under the bell.
+              {t('notificationsTab.everyDeviceThatHasBrowserPushTurned')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
                 setConfirming(false);
                 void generate();
               }}
             >
-              Generate a new key pair
+              {t('notificationsTab.generateANewKeyPair')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

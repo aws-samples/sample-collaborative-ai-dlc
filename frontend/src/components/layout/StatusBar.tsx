@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useParams } from 'react-router';
 import { CircleCheck, Wifi, WifiOff, Loader2 } from 'lucide-react';
@@ -6,15 +7,6 @@ import type { ConnectionStatus } from '@/services/realtime';
 import { useIntentOptional } from '@/contexts/IntentContext';
 import { useProjectCache } from '@/hooks/useProjectsCache';
 import { isTerminalIntentStatus } from '@/lib/statusModel';
-
-const LIVE_HINT =
-  'Status changes appear without refreshing. Collaborative editing shows its own status on the page.';
-const ENDED_HINT = 'This run has ended. Nothing on this page changes on its own.';
-const LEGACY_HINT = 'Legacy space, read-only. Nothing on this page changes on its own.';
-const CONNECTING_HINT = 'Connecting to live updates.';
-const PAUSED_HINT = 'Live updates paused. Reconnecting automatically.';
-const COLLAB_HINT =
-  'Live collaboration on this page is unavailable. The page says what is affected.';
 
 // Pages with live collaboration (Yjs) report when it is unavailable, so the
 // footer never says "Live updates" above a page that says the opposite.
@@ -64,6 +56,7 @@ function useNoLiveSubject(): 'ended' | 'legacy' | null {
 }
 
 export function StatusBar() {
+  const { t } = useTranslation();
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>(
     realtimeService.getStatus(),
   );
@@ -85,22 +78,22 @@ export function StatusBar() {
       {live && noLiveSubject && (
         <div
           className="flex items-center gap-1.5"
-          title={noLiveSubject === 'ended' ? ENDED_HINT : LEGACY_HINT}
+          title={noLiveSubject === 'ended' ? t('shell.endedHint') : t('shell.legacyHint')}
         >
           <CircleCheck className="h-3 w-3" aria-hidden="true" />
-          <span>Up to date</span>
+          <span>{t('shell.current')}</span>
         </div>
       )}
       {live && !noLiveSubject && (
-        <div className="flex items-center gap-1.5" title={LIVE_HINT}>
+        <div className="flex items-center gap-1.5" title={t('shell.liveHint')}>
           <Wifi className="h-3 w-3 text-agent-success-fg" aria-hidden="true" />
-          <span>Live updates</span>
+          <span>{t('status.live')}</span>
         </div>
       )}
       {connectionStatus === 'connecting' && (
-        <div className="flex items-center gap-1.5" role="status" title={CONNECTING_HINT}>
+        <div className="flex items-center gap-1.5" role="status" title={t('status.connectingHelp')}>
           <Loader2 className="h-3 w-3 animate-spin text-agent-waiting-fg" aria-hidden="true" />
-          <span>Live updates paused</span>
+          <span>{t('status.paused')}</span>
         </div>
       )}
       {(connectionStatus === 'disconnected' ||
@@ -109,15 +102,15 @@ export function StatusBar() {
         <div
           className="flex items-center gap-1.5"
           role="status"
-          title={connectionStatus === 'connected' ? COLLAB_HINT : PAUSED_HINT}
+          title={connectionStatus === 'connected' ? t('shell.collabHint') : t('shell.pausedHint')}
         >
           <WifiOff className="h-3 w-3 text-agent-error-fg" aria-hidden="true" />
-          <span>Live updates paused</span>
+          <span>{t('status.paused')}</span>
         </div>
       )}
 
       {build && (
-        <span className="ml-auto" title="Application version and deployment environment">
+        <span className="ml-auto" title={t('shell.version')}>
           {build}
         </span>
       )}

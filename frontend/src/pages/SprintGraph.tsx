@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router';
 import { sprintGraphService, type GraphNode, type GraphEdge } from '@/services/sprintGraph';
@@ -20,6 +22,7 @@ export function clearGraphCacheForTests() {
 }
 
 export default function SprintGraph() {
+  const { t } = useTranslation();
   const { sprintId, projectId } = useParams<{ projectId: string; sprintId: string }>();
   const { sprint } = useSprint();
   const navigate = useNavigate();
@@ -48,7 +51,7 @@ export default function SprintGraph() {
     <GraphCanvas
       nodes={nodes}
       edges={edges}
-      title={`${sprint?.name || 'Sprint'} Graph`}
+      title={uiI18n.t('sprintGraph.title', { name: sprint?.name || t('discussionPanel.sprint') })}
       loading={loading}
       emptyState={
         <>
@@ -56,10 +59,9 @@ export default function SprintGraph() {
             <Sparkles className="h-10 w-10 text-muted-foreground/40" />
           </div>
           <div className="text-center max-w-xs">
-            <p className="text-sm font-semibold">No artifacts yet</p>
+            <p className="text-sm font-semibold">{t('sprintGraph.noArtifactsYet')}</p>
             <p className="text-xs text-muted-foreground mt-1">
-              Run the inception agent to generate requirements, user stories, and tasks. They'll
-              appear here as an interactive knowledge graph.
+              {t('sprintGraph.runTheInceptionAgentToGenerateRequirements')}
             </p>
           </div>
           <Button
@@ -69,7 +71,7 @@ export default function SprintGraph() {
             onClick={() => navigate(`/space/${projectId}/sprint/${sprintId}`)}
           >
             <ArrowLeft className="h-3 w-3" />
-            Go to Inception
+            {t('sprintGraph.goToInception')}
           </Button>
         </>
       }

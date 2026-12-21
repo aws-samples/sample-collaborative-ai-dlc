@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useBlocker } from 'react-router';
@@ -94,6 +95,7 @@ function deriveDirtyState(registrations: Iterable<DirtyRegistration>): DirtyStat
 }
 
 export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
   const registrations = useRef(new Map<string, DirtyRegistration>());
   const [state, setState] = useState<DirtyState>(CLEAN);
   const [registry] = useState<DirtyRegistry>(() => ({
@@ -138,9 +140,9 @@ export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+            <AlertDialogTitle>{t('unsavedChangesGuard.discardUnsavedChanges')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Your changes will be lost if you leave this editor.
+              {t('unsavedChangesGuard.yourChangesWillBeLostIfYou')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -150,7 +152,7 @@ export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
                 if (blocker.state === 'blocked') blocker.reset();
               }}
             >
-              Keep editing
+              {t('unsavedChangesGuard.keepEditing')}
             </AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
@@ -158,7 +160,7 @@ export function UnsavedChangesGuard({ children }: { children: ReactNode }) {
                 if (blocker.state === 'blocked') blocker.proceed();
               }}
             >
-              Discard changes
+              {t('unsavedChangesGuard.discardChanges')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 // Project Settings → Members tab: member list with role management and the
 // add-member flow. Self-contained — loads members and the Cognito user
@@ -59,15 +61,27 @@ import { AccessRequestsCard } from './AccessRequestsCard';
 import { StageResponsibilitiesTable } from '@/components/stage-responsibilities/StageResponsibilitiesTable';
 
 const ROLE_LABELS: Record<ProjectRole, string> = {
-  owner: 'Owner',
-  member: 'Member',
-  viewer: 'Viewer',
+  get owner() {
+    return uiI18n.t('settings.owner');
+  },
+  get member() {
+    return uiI18n.t('settings.member');
+  },
+  get viewer() {
+    return uiI18n.t('settings.viewer');
+  },
 };
 
 const ROLE_DESCRIPTIONS: Record<ProjectRole, string> = {
-  owner: 'Full control: manage space, members, and settings',
-  member: 'Create intents, answer questions, and collaborate',
-  viewer: 'Read space content, questions, discussions, and history',
+  get owner() {
+    return uiI18n.t('membersTab.fullControlManageSpaceMembersAndSettings');
+  },
+  get member() {
+    return uiI18n.t('membersTab.createIntentsAnswerQuestionsAndCollaborate');
+  },
+  get viewer() {
+    return uiI18n.t('membersTab.readSpaceContentQuestionsDiscussionsAndHistory');
+  },
 };
 
 const BusinessRoleIcon = ({ id }: { id: string }) => {
@@ -85,7 +99,9 @@ const initials = (m: { email?: string; userId: string }) => {
 };
 
 const identityLabel = (user: AssignableUser) =>
-  user.identitySource === 'sso' ? user.identityProvider || 'Enterprise SSO' : 'Cognito account';
+  user.identitySource === 'sso'
+    ? user.identityProvider || uiI18n.t('login.enterpriseSso')
+    : uiI18n.t('login.cognitoAccount');
 
 const sameRoles = (a: string[], b: string[]) => {
   const sortedA = a.toSorted();
@@ -103,6 +119,7 @@ export function MembersTab({ projectId, userRole }: Props) {
 }
 
 function MembersTabContent({ projectId, userRole }: Props) {
+  const { t } = useTranslation();
   const { canManage } = useSpacePermissions();
   const canManageMembers = canManage ?? userRole === 'owner';
 
@@ -145,7 +162,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
       setMembers(Array.isArray(mems) ? mems : []);
       setBusinessRoles(catalog);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load members');
+      setError(err instanceof Error ? err.message : uiI18n.t('membersTab.failedToLoadMembers'));
     } finally {
       setLoading(false);
     }
@@ -220,7 +237,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
         } catch (err) {
           failed.push({
             user,
-            message: err instanceof Error ? err.message : 'Failed to add member',
+            message: err instanceof Error ? err.message : t('membersTab.failedToAddMember'),
           });
         }
       }
@@ -241,9 +258,11 @@ function MembersTabContent({ projectId, userRole }: Props) {
         setAddMemberError(
           selectedUsers.length === 1
             ? failed[0].message
-            : `Could not add ${failed.length} of ${selectedUsers.length}: ${failed
-                .map(({ user, message }) => `${user.email} (${message})`)
-                .join('; ')}`,
+            : t('membersTab.couldNotAddLengthOfLengthNextValue', {
+                length: failed.length,
+                lengthNext: selectedUsers.length,
+                value: failed.map(({ user, message }) => `${user.email} (${message})`).join('; '),
+              }),
         );
       }
       if (failed.length < selectedUsers.length) await load();
@@ -263,7 +282,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
       setConfirmRoleChange(null);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to change role');
+      setError(err instanceof Error ? err.message : t('membersTab.failedToChangeRole'));
     }
   };
 
@@ -276,7 +295,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
       setConfirmRemove(null);
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to remove member');
+      setError(err instanceof Error ? err.message : t('membersTab.failedToRemoveMember'));
     }
   };
 
@@ -317,7 +336,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
       }
       setEditingMember(null);
     } catch (err) {
-      setRolesError(err instanceof Error ? err.message : 'Failed to save business roles');
+      setRolesError(err instanceof Error ? err.message : t('membersTab.failedToSaveBusinessRoles'));
       await load();
     } finally {
       if (memberChanged) setResponsibilitiesVersion((version) => version + 1);
@@ -332,11 +351,13 @@ function MembersTabContent({ projectId, userRole }: Props) {
     const member = members.find((candidate) => candidate.userId === userId);
     if (newRole !== 'viewer' || !member || member.role === 'viewer') return null;
     const roles = member.effectiveRoles ?? member.localRoles ?? [];
-    return `Viewers can read space content, questions, discussions, and history, but cannot decide or contribute to any stage.${
-      roles.length
-        ? ` Their business roles (${roles.map(roleName).join(', ')}) stay assigned and apply again if they become a Member or Owner.`
-        : ''
-    }`;
+    return uiI18n.t('membersTab.viewersCanReadSpaceContentQuestionsDiscussions', {
+      value: roles.length
+        ? uiI18n.t('membersTab.theirBusinessRolesValueStayAssignedAnd', {
+            value: roles.map(roleName).join(', '),
+          })
+        : '',
+    });
   };
   // A Viewer keeps their business roles, but they do not apply while the
   // member is a Viewer: show them as inactive rather than hiding them.
@@ -358,11 +379,13 @@ function MembersTabContent({ projectId, userRole }: Props) {
           </Badge>
         ))}
         {inactive && (
-          <span className="self-center text-xs text-muted-foreground">Inactive while Viewer</span>
+          <span className="self-center text-xs text-muted-foreground">
+            {t('membersTab.inactiveWhileViewer')}
+          </span>
         )}
       </>
     ) : (
-      <span className="text-xs text-muted-foreground">No business roles</span>
+      <span className="text-xs text-muted-foreground">{t('membersTab.noBusinessRoles')}</span>
     );
 
   return (
@@ -376,19 +399,19 @@ function MembersTabContent({ projectId, userRole }: Props) {
       )}
       <SettingsCard
         icon={<Users />}
-        title="Members"
+        title={t('settings.members')}
         badge={
           !loading && (
             <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium leading-4 text-muted-foreground">
-              {members.length} member{members.length === 1 ? '' : 's'}
+              {members.length} {uiI18n.t('quantities.memberLabel', { count: members.length })}
             </span>
           )
         }
-        description="Who can access this space and what they're allowed to do."
+        description={t('membersTab.whoCanAccessThisSpaceAndWhat')}
         headerAction={
           canManageMembers && (
             <Button size="sm" className="h-8 gap-1.5 text-xs" onClick={openAddMemberModal}>
-              <Plus className="h-3.5 w-3.5" /> Add Member
+              <Plus className="h-3.5 w-3.5" /> {t('membersTab.addMember')}
             </Button>
           )
         }
@@ -411,13 +434,13 @@ function MembersTabContent({ projectId, userRole }: Props) {
                 <thead className="bg-muted/40 text-[13px] text-muted-foreground">
                   <tr>
                     <th scope="col" className="px-3.5 py-2 font-medium">
-                      Member
+                      {t('settings.member')}
                     </th>
                     <th scope="col" className="px-3.5 py-2 font-medium">
-                      Business roles
+                      {t('businessRolesCard.businessRoles')}
                     </th>
                     <th scope="col" className="px-3.5 py-2 font-medium">
-                      Space access
+                      {t('membersTab.spaceAccess')}
                     </th>
                   </tr>
                 </thead>
@@ -443,7 +466,9 @@ function MembersTabContent({ projectId, userRole }: Props) {
                         {canManageMembers ? (
                           <button
                             type="button"
-                            aria-label={`Edit business roles for ${member.email || member.userId}`}
+                            aria-label={t('membersTab.editBusinessRolesForValue', {
+                              value: member.email || member.userId,
+                            })}
                             className="group flex w-full items-center gap-2 rounded-md bg-muted/50 p-2 text-left hover:bg-muted focus-visible:outline-ring"
                             onClick={() => {
                               setEditingMember(member);
@@ -485,7 +510,9 @@ function MembersTabContent({ projectId, userRole }: Props) {
                               }}
                             >
                               <SelectTrigger
-                                aria-label={`Space access for ${member.email || member.userId}`}
+                                aria-label={t('membersTab.spaceAccessForValue', {
+                                  value: member.email || member.userId,
+                                })}
                                 className="h-8 w-28 bg-background text-xs"
                               >
                                 <SelectValue />
@@ -512,7 +539,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
                               size="icon"
                               className="h-7 w-7 text-muted-foreground hover:text-destructive"
                               onClick={() => setConfirmRemove(member.userId)}
-                              title="Remove member"
+                              title={t('membersTab.removeMember')}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
@@ -526,7 +553,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
             </div>
           )}
           <p className="text-xs text-muted-foreground">
-            Space Owners can manage business role assignments here.
+            {t('membersTab.spaceOwnersCanManageBusinessRoleAssignments')}
           </p>
 
           {/* Role legend */}
@@ -551,8 +578,8 @@ function MembersTabContent({ projectId, userRole }: Props) {
 
       <SettingsCard
         icon={<UserKey />}
-        title="Stage responsibilities"
-        description="Decision Makers and Contributors for this space's workflow."
+        title={t('stageResponsibilitiesFields.stageResponsibilities')}
+        description={t('membersTab.decisionMakersAndContributorsForThisSpace')}
       >
         <SpaceStageRoleSwitch projectId={projectId} canManage={canManageMembers} />
         <StageResponsibilitiesTable
@@ -570,10 +597,11 @@ function MembersTabContent({ projectId, userRole }: Props) {
       >
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>Edit business roles</DialogTitle>
+            <DialogTitle>{t('membersTab.editBusinessRoles')}</DialogTitle>
             <DialogDescription>
-              Responsibilities in this space for {editingMember?.email || editingMember?.userId}.
-              Changing business roles keeps this person’s space access level.
+              {t('membersTab.responsibilitiesInThisSpaceFor')}{' '}
+              {editingMember?.email || editingMember?.userId}
+              {uiI18n.t('membersTab.changingBusinessRolesKeepsThisPersonS')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
@@ -582,7 +610,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
                 place with no way to restore it. */}
             {new Set([...(editingMember?.ssoRoles ?? []), ...draftExcluded]).size > 0 && (
               <div className="space-y-2">
-                <Label>Company roles (from SSO)</Label>
+                <Label>{t('membersTab.companyRolesFromSSO')}</Label>
                 <div className="flex flex-wrap gap-2">
                   {[...new Set([...(editingMember?.ssoRoles ?? []), ...draftExcluded])]
                     .toSorted()
@@ -599,13 +627,15 @@ function MembersTabContent({ projectId, userRole }: Props) {
                           {roleName(id)}
                           {!inherited && (
                             <span className="text-[10px] no-underline">
-                              (not currently received)
+                              {t('membersTab.notCurrentlyReceived')}
                             </span>
                           )}
                           <button
                             type="button"
                             aria-label={
-                              excluded ? `Restore ${roleName(id)}` : `Exclude ${roleName(id)}`
+                              excluded
+                                ? t('membersTab.restoreValue', { value: roleName(id) })
+                                : t('membersTab.excludeValue', { value: roleName(id) })
                             }
                             className="rounded-sm px-1 py-0.5 text-[10px] font-medium no-underline hover:bg-muted"
                             disabled={savingRoles}
@@ -617,20 +647,19 @@ function MembersTabContent({ projectId, userRole }: Props) {
                               )
                             }
                           >
-                            {excluded ? 'Restore' : 'Exclude'}
+                            {excluded ? t('membersTab.restore') : t('membersTab.exclude')}
                           </button>
                         </Badge>
                       );
                     })}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Excluding an inherited role applies to this space only. The company groups and the
-                  central mapping stay the same.
+                  {t('membersTab.excludingAnInheritedRoleAppliesToThis')}
                 </p>
               </div>
             )}
             <div className="space-y-2">
-              <Label htmlFor="business-role-select">Roles added in this space</Label>
+              <Label htmlFor="business-role-select">{t('membersTab.rolesAddedInThisSpace')}</Label>
               <Select
                 value=""
                 disabled={savingRoles || draftRoles.length === businessRoles.length}
@@ -639,7 +668,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
                 }
               >
                 <SelectTrigger id="business-role-select" className="bg-background">
-                  <SelectValue placeholder="Select a role" />
+                  <SelectValue placeholder={t('membersTab.selectARole')} />
                 </SelectTrigger>
                 <SelectContent>
                   {businessRoles
@@ -662,7 +691,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
                       {roleName(id)}
                       <button
                         type="button"
-                        aria-label={`Remove ${roleName(id)}`}
+                        aria-label={t('businessRolesCard.removeValue', { value: roleName(id) })}
                         className="rounded-sm p-1 hover:bg-muted"
                         disabled={savingRoles}
                         onClick={() =>
@@ -674,12 +703,14 @@ function MembersTabContent({ projectId, userRole }: Props) {
                     </Badge>
                   ))
                 ) : (
-                  <p className="text-xs text-muted-foreground">No roles added in this space.</p>
+                  <p className="text-xs text-muted-foreground">
+                    {t('membersTab.noRolesAddedInThisSpace')}
+                  </p>
                 )}
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label>Roles in this space</Label>
+              <Label>{t('membersTab.rolesInThisSpace')}</Label>
               <div className="flex flex-wrap gap-1 rounded-md bg-muted/50 p-2">
                 {roleChips(
                   [
@@ -701,10 +732,10 @@ function MembersTabContent({ projectId, userRole }: Props) {
           </div>
           <DialogFooter>
             <Button variant="outline" disabled={savingRoles} onClick={() => setEditingMember(null)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button disabled={savingRoles} onClick={handleSaveBusinessRoles}>
-              {savingRoles ? 'Saving...' : 'Save changes'}
+              {savingRoles ? t('common.saving') : t('businessRolesCard.saveChanges')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -722,16 +753,19 @@ function MembersTabContent({ projectId, userRole }: Props) {
         <DialogContent className="sm:max-w-md">
           <form onSubmit={handleAddMember}>
             <DialogHeader>
-              <DialogTitle>Add Member</DialogTitle>
+              <DialogTitle>{t('membersTab.addMember')}</DialogTitle>
               <DialogDescription>
-                Pick one or more available identities and assign them a role on this space.
+                {t('membersTab.pickOneOrMoreAvailableIdentitiesAnd')}
               </DialogDescription>
             </DialogHeader>
             <div className="space-y-4 py-4">
               <div className="space-y-1.5">
-                <Label htmlFor="add-member-user-search">Users</Label>
+                <Label htmlFor="add-member-user-search">{t('settings.users')}</Label>
                 {selectedUsers.length > 0 && (
-                  <ul aria-label="Selected users" className="max-h-48 space-y-1.5 overflow-y-auto">
+                  <ul
+                    aria-label={t('membersTab.selectedUsers')}
+                    className="max-h-48 space-y-1.5 overflow-y-auto"
+                  >
                     {selectedUsers.map((u) => (
                       <li
                         key={u.userId}
@@ -761,7 +795,10 @@ function MembersTabContent({ projectId, userRole }: Props) {
                           type="button"
                           variant="ghost"
                           size="icon"
-                          aria-label={`Remove ${u.email} (${identityLabel(u)})`}
+                          aria-label={t('membersTab.removeEmailValue', {
+                            email: u.email,
+                            value: identityLabel(u),
+                          })}
                           className="ml-2 h-6 w-6 text-muted-foreground"
                           onClick={() =>
                             setSelectedUsers((current) =>
@@ -785,7 +822,11 @@ function MembersTabContent({ projectId, userRole }: Props) {
                       setShowUserDropdown(true);
                     }}
                     onFocus={() => setShowUserDropdown(true)}
-                    placeholder={loadingUsers ? 'Loading users...' : 'Search by email or name...'}
+                    placeholder={
+                      loadingUsers
+                        ? t('membersTab.loadingUsers')
+                        : t('membersTab.searchByEmailOrName')
+                    }
                     disabled={addingMember || loadingUsers}
                   />
                   {showUserDropdown && !loadingUsers && !addingMember && !allUsersSelected && (
@@ -793,8 +834,8 @@ function MembersTabContent({ projectId, userRole }: Props) {
                       {filteredUsers.length === 0 ? (
                         <div className="px-3 py-2 text-sm text-muted-foreground">
                           {assignableUsers.length === 0
-                            ? 'No users available'
-                            : 'No matching users'}
+                            ? t('membersTab.noUsersAvailable')
+                            : t('membersTab.noMatchingUsers')}
                         </div>
                       ) : (
                         filteredUsers.map((u) => (
@@ -834,7 +875,7 @@ function MembersTabContent({ projectId, userRole }: Props) {
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="add-member-role">Role</Label>
+                <Label htmlFor="add-member-role">{t('codeCommitSourceControlCard.role')}</Label>
                 <Select
                   value={newMemberRole}
                   onValueChange={(value) => setNewMemberRole(value as ProjectRole)}
@@ -866,14 +907,14 @@ function MembersTabContent({ projectId, userRole }: Props) {
                 onClick={() => setShowAddMember(false)}
                 disabled={addingMember}
               >
-                Cancel
+                {t('common.cancel')}
               </Button>
               <Button type="submit" disabled={addingMember || selectedUsers.length === 0}>
                 {addingMember
-                  ? 'Adding...'
+                  ? t('membersTab.adding')
                   : selectedUsers.length > 1
-                    ? `Add ${selectedUsers.length} Members`
-                    : 'Add Member'}
+                    ? t('membersTab.addLengthMembers', { length: selectedUsers.length })
+                    : t('membersTab.addMember')}
               </Button>
             </DialogFooter>
           </form>
@@ -884,11 +925,11 @@ function MembersTabContent({ projectId, userRole }: Props) {
       <AlertDialog open={!!confirmRoleChange} onOpenChange={() => setConfirmRoleChange(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Change Role</AlertDialogTitle>
+            <AlertDialogTitle>{t('membersTab.changeRole')}</AlertDialogTitle>
             <AlertDialogDescription>
               {confirmRoleChange && (
                 <>
-                  Change this member's role to{' '}
+                  {t('membersTab.changeThisMemberSRoleTo')}{' '}
                   <span className="font-semibold text-foreground">
                     {ROLE_LABELS[confirmRoleChange.newRole]}
                   </span>
@@ -900,14 +941,14 @@ function MembersTabContent({ projectId, userRole }: Props) {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() =>
                 confirmRoleChange &&
                 handleRoleChange(confirmRoleChange.userId, confirmRoleChange.newRole)
               }
             >
-              Confirm
+              {t('membersTab.confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -917,19 +958,18 @@ function MembersTabContent({ projectId, userRole }: Props) {
       <AlertDialog open={!!confirmRemove} onOpenChange={() => setConfirmRemove(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove Member</AlertDialogTitle>
+            <AlertDialogTitle>{t('membersTab.removeMember2')}</AlertDialogTitle>
             <AlertDialogDescription>
-              This member will lose access to the space; existing realtime connections expire within
-              ten minutes.
+              {t('membersTab.thisMemberWillLoseAccessToThe')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => confirmRemove && handleRemoveMember(confirmRemove)}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              Remove
+              {t('account.remove')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState, useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import {
@@ -31,6 +32,7 @@ const isBlockType = (v: string | undefined): v is BlockType =>
   !!v && (BLOCK_TYPES as readonly string[]).includes(v);
 
 export default function BlockLibrary() {
+  const { t: translate } = useTranslation();
   const navigate = useNavigate();
   const { type: typeParam } = useParams<{ type: string }>();
   const activeType: BlockType = isBlockType(typeParam) ? typeParam : 'stage';
@@ -112,9 +114,11 @@ export default function BlockLibrary() {
               <BlocksIcon className="h-7 w-7 text-primary" />
             </div>
             <div>
-              <h1 className="text-3xl font-bold tracking-tight">Block Library</h1>
+              <h1 className="text-3xl font-bold tracking-tight">
+                {translate('navigation.blockLibrary')}
+              </h1>
               <p className="text-sm text-muted-foreground mt-0.5">
-                Reusable stages, scopes, agents, artifacts, sensors, and rules
+                {translate('blockLibrary.reusableStagesScopesAgentsArtifactsSensorsAnd')}
               </p>
             </div>
           </div>
@@ -124,7 +128,7 @@ export default function BlockLibrary() {
             disabled={Boolean((requestedLibraryRelease || requestedRelease) && releaseError)}
           >
             <Plus className="h-4 w-4" />
-            New {labels.singular}
+            {translate('discussionThread.new')} {labels.singular}
           </Button>
         </div>
 
@@ -147,7 +151,9 @@ export default function BlockLibrary() {
         <div className="relative flex-1 max-w-sm mb-6">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder={`Search ${labels.plural.toLowerCase()}...`}
+            placeholder={translate('blockLibrary.searchValue', {
+              value: labels.plural.toLowerCase(),
+            })}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="pl-9 h-9"
@@ -174,13 +180,17 @@ export default function BlockLibrary() {
               </div>
               <h3 className="text-lg font-semibold mb-1">
                 {blocks.length === 0
-                  ? `No ${labels.plural.toLowerCase()} yet`
-                  : `No ${labels.plural.toLowerCase()} match "${searchQuery}"`}
+                  ? translate('blockLibrary.noValueYet', { value: labels.plural.toLowerCase() })
+                  : translate('blockLibrary.noValueMatchSearchQuery', {
+                      value: labels.plural.toLowerCase(),
+                      searchQuery,
+                    })}
               </h3>
               {blocks.length === 0 && (
                 <>
                   <p className="text-sm text-muted-foreground mb-6 text-center max-w-sm">
-                    Create a {labels.singular.toLowerCase()} to add it to the shared library.
+                    {translate('blockLibrary.createA')} {labels.singular.toLowerCase()}{' '}
+                    {translate('blockLibrary.toAddItToTheSharedLibrary')}
                   </p>
                   <Button
                     onClick={() => navigate(`/blocks/${activeType}/new${authoringQuery}`)}
@@ -190,7 +200,7 @@ export default function BlockLibrary() {
                     )}
                   >
                     <Plus className="h-4 w-4" />
-                    New {labels.singular}
+                    {translate('discussionThread.new')} {labels.singular}
                   </Button>
                 </>
               )}
@@ -215,7 +225,7 @@ export default function BlockLibrary() {
                     {block.readOnly ? (
                       <Badge variant="outline" className="h-5 gap-1 text-[9px] shrink-0">
                         <Lock className="h-2.5 w-2.5" />
-                        SYSTEM
+                        {translate('blockLibrary.system')}
                       </Badge>
                     ) : (
                       <Button
@@ -259,20 +269,24 @@ export default function BlockLibrary() {
       <AlertDialog open={!!confirmDelete} onOpenChange={() => setConfirmDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {labels.singular}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {translate('composer.delete')} {labels.singular}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete <strong>{confirmDelete?.name}</strong>? This removes
-              every version and cannot be undone.
+              {translate('composer.deleteBefore')} <strong>{confirmDelete?.name}</strong>
+              {translate('blockLibrary.thisRemovesEveryVersionAndCannotBe')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={!!deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={!!deleting}>
+              {translate('common.cancel')}
+            </AlertDialogCancel>
             <AlertDialogAction
               onClick={handleDeleteConfirm}
               disabled={!!deleting}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
-              {deleting ? 'Deleting...' : 'Delete'}
+              {deleting ? translate('composer.deleting') : translate('composer.delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

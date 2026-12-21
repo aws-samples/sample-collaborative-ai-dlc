@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -61,6 +62,7 @@ export function PhaseLanes({
   onApplySkeleton,
   onOpenStage,
 }: PhaseLanesProps) {
+  const { t } = useTranslation();
   const [dragOverPath, setDragOverPath] = useState<string | null>(null);
   const visiblePhases = visibleWorkflowPhases(phases);
 
@@ -185,7 +187,7 @@ export function PhaseLanes({
               >
                 {lanePlacements.length === 0 && (
                   <span className="text-[10px] text-muted-foreground italic py-4 text-center">
-                    Drop stages here
+                    {t('phaseLanes.dropStagesHere')}
                   </span>
                 )}
                 {lanePlacements.map((p, idx) => (
@@ -235,7 +237,9 @@ export function PhaseLanes({
               onDrop={(e) => handleDrop(e, null)}
             >
               <div className="flex items-center gap-1.5 p-2 border-b border-dashed bg-muted/40 rounded-t-lg">
-                <span className="text-xs font-medium text-muted-foreground">Unphased</span>
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t('phaseLanes.unphased')}
+                </span>
                 <span className="ml-auto flex items-center gap-1">
                   {visiblePhases.length === 0 && (
                     <Button
@@ -246,7 +250,7 @@ export function PhaseLanes({
                       disabled={readOnly}
                     >
                       <Layers className="h-3 w-3" />
-                      Skeleton
+                      {t('phaseLanes.skeleton')}
                     </Button>
                   )}
                   <Button
@@ -257,14 +261,14 @@ export function PhaseLanes({
                     disabled={readOnly}
                   >
                     <Plus className="h-3 w-3" />
-                    Add phase
+                    {t('phaseLanes.addPhase')}
                   </Button>
                 </span>
               </div>
               <div className="flex-1 p-1.5 flex flex-col gap-1 min-h-[80px] bg-muted/15 rounded-b-lg">
                 {lanePlacements.length === 0 && (
                   <span className="text-[10px] text-muted-foreground italic py-4 text-center">
-                    Stages without a phase
+                    {t('phaseLanes.stagesWithoutAPhase')}
                   </span>
                 )}
                 {lanePlacements.map((p, idx) => (
@@ -321,15 +325,17 @@ function EditablePhaseName({
   onCancelEdit: () => void;
   onCommitEdit: (path: string, name: string) => void;
 }) {
-  const [draft, setDraft] = useState(name);
+  const { t, i18n } = useTranslation();
+  const defaultName = name === 'New phase' && i18n.resolvedLanguage === 'ja';
+  const [draft, setDraft] = useState(defaultName ? '' : name);
   const inputRef = useRef<HTMLInputElement>(null);
   // Escape unmounts the input, which fires a browser blur whose closure still
   // holds the pre-cancel draft — this ref stops that blur from committing it.
   const cancelledRef = useRef(false);
 
   useEffect(() => {
-    setDraft(name);
-  }, [name]);
+    setDraft(defaultName ? '' : name);
+  }, [name, defaultName]);
 
   useEffect(() => {
     if (!editing) return;
@@ -341,6 +347,7 @@ function EditablePhaseName({
       <Input
         ref={inputRef}
         value={draft}
+        placeholder={defaultName ? t('phaseLanes.newPhase') : undefined}
         onChange={(e) => setDraft(e.target.value)}
         className="h-7 min-w-0 text-xs font-medium"
         onBlur={() => {
@@ -358,7 +365,7 @@ function EditablePhaseName({
           if (e.key === 'Escape') {
             e.preventDefault();
             cancelledRef.current = true;
-            setDraft(name);
+            setDraft(defaultName ? '' : name);
             onCancelEdit();
           }
         }}
@@ -373,7 +380,7 @@ function EditablePhaseName({
       onClick={() => onStartEdit(phasePath)}
       disabled={readOnly}
     >
-      {name}
+      {defaultName ? t('phaseLanes.newPhase') : name}
     </button>
   );
 }
@@ -411,6 +418,7 @@ function PlacementChip({
   onReorder: (stageId: string, targetPhasePath: string | null, targetIndex: number) => void;
   onDropNewStage: (stageId: string, phasePath: string | null) => void;
 }) {
+  const { t } = useTranslation();
   const [dropEdge, setDropEdge] = useState<'top' | 'bottom' | null>(null);
 
   const autonomy =
@@ -470,7 +478,7 @@ function PlacementChip({
         draggable={!readOnly}
         role="button"
         tabIndex={0}
-        title="Open stage"
+        title={t('phaseLanes.openStage')}
         onClick={() => onOpenStage()}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -498,11 +506,11 @@ function PlacementChip({
           {unwired && (
             <span
               className="inline-flex items-center gap-1 shrink-0"
-              title="Not wired to EXECUTE in any scope — this stage will never run. Enable it in the scope matrix below."
+              title={t('phaseLanes.notWiredToEXECUTEInAnyScope')}
             >
               <AlertTriangle className="h-2.5 w-2.5 text-amber-500" />
               <span className="text-[10px] text-amber-600 dark:text-amber-500">
-                No scope — never runs
+                {t('phaseLanes.noScopeNeverRuns')}
               </span>
             </span>
           )}
@@ -510,12 +518,15 @@ function PlacementChip({
             <span
               className="inline-flex items-center gap-1 shrink-0"
               title={
-                branchIssues.length > 0 ? branchIssues.join('\n') : 'Runs once per unit of work'
+                branchIssues.length > 0
+                  ? branchIssues.join('\n')
+                  : t('workflowScopeGraph.runsOncePerUnitOfWork')
               }
             >
               <GitBranch className="h-2.5 w-2.5 text-primary" />
               <span className="text-[10px] text-primary">
-                Unit branch{execution ? ` · ${execution}` : ''}
+                {t('phaseLanes.unitBranch')}
+                {execution ? ` · ${execution}` : ''}
               </span>
             </span>
           )}
@@ -523,7 +534,7 @@ function PlacementChip({
             <span className="inline-flex items-center gap-1 shrink-0">
               <AlertTriangle className="h-2.5 w-2.5 text-amber-500" />
               <span className="text-[10px] text-amber-600 dark:text-amber-500">
-                Unsupported branch: {forEach}
+                {t('phaseLanes.unsupportedBranch')} {forEach}
               </span>
             </span>
           )}

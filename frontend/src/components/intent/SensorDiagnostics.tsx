@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import type { SensorDetail, SensorFileDiagnostic, SensorHarnessFailure } from '@/services/intents';
 
@@ -70,14 +72,11 @@ function safeExitCode(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : null;
 }
 
-function plural(count: number, singular: string): string {
-  return `${count} ${singular}${count === 1 ? '' : 's'}`;
-}
-
 function HarnessFailure({ failure }: { failure: SensorHarnessFailure }) {
+  const { t } = useTranslation();
   const reason =
     redactRenderedDiagnostic(failure.reason, SENSOR_DIAGNOSTIC_LIMITS.reasonChars) ??
-    'Harness failure';
+    t('sensorDiagnostics.harnessFailure');
   const result = redactRenderedDiagnostic(failure.result, 64);
   const stderr = redactRenderedDiagnostic(
     failure.stderr,
@@ -97,15 +96,22 @@ function HarnessFailure({ failure }: { failure: SensorHarnessFailure }) {
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="font-medium text-foreground">{reason}</span>
         {result && <Badge variant="outline">{result}</Badge>}
-        {fileCount && <span>{plural(fileCount, 'file')}</span>}
-        {exitCode !== null && <span>exit {exitCode}</span>}
+        {fileCount && <span>{uiI18n.t('quantities.file', { count: fileCount })}</span>}
+        {exitCode !== null && (
+          <span>
+            {t('sensorDiagnostics.exit')} {exitCode}
+          </span>
+        )}
       </div>
       {sampleFiles.length > 0 && (
-        <p className="mt-1 break-all font-mono text-2xs">Samples: {sampleFiles.join(', ')}</p>
+        <p className="mt-1 break-all font-mono text-2xs">
+          {t('sensorDiagnostics.samples')} {sampleFiles.join(', ')}
+        </p>
       )}
       {sampleFilesOmitted > 0 && (
         <p className="mt-1 text-2xs">
-          {plural(sampleFilesOmitted, 'additional sample')} hidden — frontend display limit.
+          {uiI18n.t('quantities.additionalSample', { count: sampleFilesOmitted })}{' '}
+          {t('sensorDiagnostics.hiddenFrontendDisplayLimit')}
         </p>
       )}
       {stderr && (
@@ -118,8 +124,10 @@ function HarnessFailure({ failure }: { failure: SensorHarnessFailure }) {
 }
 
 function FileDiagnostic({ entry }: { entry: SensorFileDiagnostic }) {
+  const { t } = useTranslation();
   const file =
-    redactRenderedDiagnostic(entry.file, SENSOR_DIAGNOSTIC_LIMITS.pathChars) ?? 'Unknown file';
+    redactRenderedDiagnostic(entry.file, SENSOR_DIAGNOSTIC_LIMITS.pathChars) ??
+    t('sensorDiagnostics.unknownFile');
   const result = redactRenderedDiagnostic(entry.result, 64);
   const reason = redactRenderedDiagnostic(
     entry.detail?.reason,
@@ -136,8 +144,12 @@ function FileDiagnostic({ entry }: { entry: SensorFileDiagnostic }) {
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="break-all font-mono text-2xs text-foreground">{file}</span>
         {result && <Badge variant="outline">{result}</Badge>}
-        {entry.timedOut === true && <span>timed out</span>}
-        {exitCode !== null && <span>exit {exitCode}</span>}
+        {entry.timedOut === true && <span>{t('sensorDiagnostics.timedOut')}</span>}
+        {exitCode !== null && (
+          <span>
+            {t('sensorDiagnostics.exit')} {exitCode}
+          </span>
+        )}
         {reason && <span>{reason}</span>}
       </div>
       {stderr && (
@@ -156,6 +168,7 @@ export function SensorDiagnostics({
   detail: SensorDetail | null;
   sensorId: string;
 }) {
+  const { t } = useTranslation();
   if (!detail || typeof detail !== 'object') return null;
 
   const rawHarnessFailures = Array.isArray(detail.harnessFailures) ? detail.harnessFailures : [];
@@ -189,9 +202,9 @@ export function SensorDiagnostics({
   return (
     <div
       className="mt-1.5 space-y-1.5 rounded-md border border-dashed px-2.5 py-2 text-2xs text-muted-foreground"
-      aria-label={`Bounded diagnostics for ${safeSensorId}`}
+      aria-label={t('sensorDiagnostics.boundedDiagnosticsForSafeSensorId', { safeSensorId })}
     >
-      <p className="font-medium text-foreground">Harness diagnostics</p>
+      <p className="font-medium text-foreground">{t('sensorDiagnostics.harnessDiagnostics')}</p>
       {harnessFailures.length > 0 && (
         <ul className="space-y-1">
           {harnessFailures.map((failure, index) => (
@@ -208,19 +221,21 @@ export function SensorDiagnostics({
       )}
       {filesOmitted !== null && (
         <p className="rounded bg-muted/60 px-2 py-1" role="note">
-          {plural(filesOmitted, 'file result')} omitted —{' '}
-          {omissionReason ?? 'omission reason unavailable'}.
+          {uiI18n.t('quantities.fileResult', { count: filesOmitted })}{' '}
+          {t('sensorDiagnostics.omitted')}{' '}
+          {omissionReason ?? uiI18n.t('sensorDiagnostics.reasonMissing')}.
         </p>
       )}
       {harnessFailuresOmitted > 0 && (
         <p className="rounded bg-muted/60 px-2 py-1" role="note">
-          {plural(harnessFailuresOmitted, 'additional harness failure group')} hidden — frontend
-          display limit.
+          {uiI18n.t('quantities.additionalHarnessFailureGroup', { count: harnessFailuresOmitted })}{' '}
+          {t('sensorDiagnostics.hiddenFrontendDisplayLimit')}
         </p>
       )}
       {fileResultsHidden > 0 && (
         <p className="rounded bg-muted/60 px-2 py-1" role="note">
-          {plural(fileResultsHidden, 'additional file result')} hidden — frontend display limit.
+          {uiI18n.t('quantities.additionalFileResult', { count: fileResultsHidden })}{' '}
+          {t('sensorDiagnostics.hiddenFrontendDisplayLimit')}
         </p>
       )}
     </div>

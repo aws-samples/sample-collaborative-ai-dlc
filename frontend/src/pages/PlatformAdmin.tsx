@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // Platform Admin — tabbed replacement for the old single-scroll Admin page.
 // Tabs grouped by concern, among them:
 //   Users          → platform-admin role management
@@ -52,6 +53,7 @@ const isTabId = (value: string | null): value is TabId =>
   value !== null && (TAB_IDS as readonly string[]).includes(value);
 
 export default function PlatformAdmin() {
+  const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
   const activeTab: TabId = isTabId(tabParam) ? tabParam : DEFAULT_TAB;
@@ -75,10 +77,8 @@ export default function PlatformAdmin() {
     <div className="relative h-full overflow-y-auto">
       <div className="space-y-6">
         <div>
-          <h1 className="text-xl font-bold tracking-tight">Platform Admin</h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Users, agents, source control and issue trackers — all platform-wide settings.
-          </p>
+          <h1 className="text-xl font-bold tracking-tight">{t('navigation.platformAdmin')}</h1>
+          <p className="mt-0.5 text-sm text-muted-foreground">{t('settings.adminHint')}</p>
         </div>
 
         <DeploymentInfoCard />
@@ -86,25 +86,25 @@ export default function PlatformAdmin() {
         <Tabs value={activeTab} onValueChange={selectTab}>
           <TabsList className="h-10 max-w-full gap-1 overflow-x-auto bg-muted/60 p-1">
             <TabsTrigger value="users" className="gap-1.5 px-3.5">
-              <Users className="h-3.5 w-3.5" /> Users
+              <Users className="h-3.5 w-3.5" /> {t('settings.users')}
             </TabsTrigger>
             <TabsTrigger value="agents" className="gap-1.5 px-3.5">
-              <Bot className="h-3.5 w-3.5" /> Agents
+              <Bot className="h-3.5 w-3.5" /> {t('settings.agents')}
             </TabsTrigger>
             <TabsTrigger value="environments" className="gap-1.5 px-3.5">
-              <Boxes className="h-3.5 w-3.5" /> Environments
+              <Boxes className="h-3.5 w-3.5" /> {t('settings.environments')}
             </TabsTrigger>
             <TabsTrigger value="aidlc-versions" className="gap-1.5 px-3.5">
-              <Milestone className="h-3.5 w-3.5" /> AI-DLC versions
+              <Milestone className="h-3.5 w-3.5" /> {t('settings.versions')}
             </TabsTrigger>
             <TabsTrigger value="source-control" className="gap-1.5 px-3.5">
-              <GitBranch className="h-3.5 w-3.5" /> Source Control
+              <GitBranch className="h-3.5 w-3.5" /> {t('settings.source')}
             </TabsTrigger>
             <TabsTrigger value="trackers" className="gap-1.5 px-3.5">
-              <ClipboardList className="h-3.5 w-3.5" /> Trackers
+              <ClipboardList className="h-3.5 w-3.5" /> {t('settings.trackers')}
             </TabsTrigger>
             <TabsTrigger value="notifications" className="gap-1.5 px-3.5">
-              <Bell className="h-3.5 w-3.5" /> Notifications
+              <Bell className="h-3.5 w-3.5" /> {t('navigation.notifications')}
             </TabsTrigger>
           </TabsList>
 
@@ -117,10 +117,10 @@ export default function PlatformAdmin() {
             <Tabs defaultValue="general">
               <TabsList className="mb-5">
                 <TabsTrigger value="general" className="gap-1.5">
-                  <Bot className="h-3.5 w-3.5" /> General
+                  <Bot className="h-3.5 w-3.5" /> {t('settings.general')}
                 </TabsTrigger>
                 <TabsTrigger value="sandboxing" className="gap-1.5">
-                  <Shield className="h-3.5 w-3.5" /> Sandboxing
+                  <Shield className="h-3.5 w-3.5" /> {t('settings.sandbox')}
                 </TabsTrigger>
               </TabsList>
               <TabsContent value="general" className="space-y-6">

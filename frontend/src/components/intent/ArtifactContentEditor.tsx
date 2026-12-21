@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { artifactReference } from '@/contexts/artifactContent';
 import { useEffect, useRef, useState } from 'react';
@@ -23,6 +25,7 @@ export function ArtifactContentEditor({
   artifact: IntentArtifact;
   onDone: () => void;
 }) {
+  const { t } = useTranslation();
   const { projectId, intentId, reload, stageAccess } = useIntent();
   const { readOnly: spaceReadOnly } = useSpacePermissions();
   const readOnly = spaceReadOnly || !stageAccess(artifact.createdByStageInstanceId)?.decide;
@@ -56,11 +59,11 @@ export function ArtifactContentEditor({
         artifactReference(artifact),
       );
       if (current.collaborationEpoch !== (artifact.collaborationEpoch ?? null))
-        throw new Error('Artifact was replaced — reload before editing');
+        throw new Error(t('artifactContentEditor.artifactWasReplacedReloadBeforeEditing'));
       return current.editRevision;
     },
     onSaveError: (error) => {
-      setSaveError(error instanceof Error ? error.message : 'Save failed');
+      setSaveError(error instanceof Error ? error.message : t('artifactContentEditor.saveFailed'));
     },
     onAutoSave: readOnly
       ? undefined
@@ -100,7 +103,7 @@ export function ArtifactContentEditor({
       await reload();
       onDone();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : 'Save failed');
+      setSaveError(err instanceof Error ? err.message : t('artifactContentEditor.saveFailed'));
     } finally {
       setFinishing(false);
     }
@@ -115,12 +118,12 @@ export function ArtifactContentEditor({
         disabled={documentReadOnly || readOnly || !synced || !contentLoaded}
         placeholder={
           unavailable
-            ? 'Editing is unavailable'
+            ? t('artifactContentEditor.editingIsUnavailable')
             : !synced
-              ? 'Connecting…'
+              ? t('jiraConnectButton.connecting')
               : contentLoaded
-                ? 'Document content (markdown)…'
-                : 'Loading…'
+                ? t('artifactContentEditor.documentContentMarkdown')
+                : t('wizard.loadingOption')
         }
         className="min-h-64 rounded-md border bg-background p-3 font-mono text-xs leading-relaxed"
         rows={18}
@@ -133,17 +136,21 @@ export function ArtifactContentEditor({
           disabled={documentReadOnly || readOnly || finishing || !synced || !contentLoaded}
         >
           {finishing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
-          Done
+          {t('artifactContentEditor.done')}
         </Button>
-        {!synced && <span className="text-[11px] text-muted-foreground">Connecting…</span>}
+        {!synced && (
+          <span className="text-[11px] text-muted-foreground">
+            {t('jiraConnectButton.connecting')}
+          </span>
+        )}
         {unavailable === 'too_large' && (
           <span className="text-[11px] text-destructive">
-            This document is too large to load here, so it can't be edited.
+            {t('artifactContentEditor.thisDocumentIsTooLargeToLoad')}
           </span>
         )}
         {unavailable === 'error' && (
           <span className="inline-flex items-center gap-1.5 text-[11px] text-destructive">
-            The document couldn't be loaded.
+            {t('artifactBodyStatus.theDocumentCouldnTBeLoaded')}
             <Button
               type="button"
               size="sm"
@@ -151,19 +158,20 @@ export function ArtifactContentEditor({
               className="h-6 px-2 text-[11px]"
               onClick={() => void reload()}
             >
-              Retry
+              {t('common.retry')}
             </Button>
           </span>
         )}
         {remoteUsers.size > 0 && (
           <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
             <Users className="h-3 w-3" />
-            {remoteUsers.size} other{remoteUsers.size > 1 ? 's' : ''} editing
+            {remoteUsers.size} {uiI18n.t('quantities.otherLabel', { count: remoteUsers.size })}{' '}
+            {t('artifactContentEditor.editing')}
           </span>
         )}
         {saveError && <span className="text-[11px] text-destructive">{saveError}</span>}
         <span className="ml-auto text-2xs text-muted-foreground/60">
-          Auto-saves as you type · downstream artifacts get a “possibly stale” marker
+          {t('artifactContentEditor.autoSavesAsYouTypeDownstreamArtifacts')}
         </span>
       </div>
     </div>

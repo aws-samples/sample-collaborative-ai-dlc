@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Advisory format hints for the write-only agent credential fields.
 //
 // A key pasted into the other provider's field saves without complaint and only
@@ -27,13 +28,21 @@ export function agentCredentialFormatWarning(
   const typingPrefix = KIRO_API_KEY_PREFIX.startsWith(trimmed);
   if (field === 'kiroApiKey' && !looksLikeKiroKey && !typingPrefix) {
     const bedrockField = bedrockGateway
-      ? 'A Bedrock gateway key goes in Bedrock Gateway Key.'
-      : 'An Amazon Bedrock API key goes in Bedrock Bearer Token.';
-    return `This does not look like a Kiro API key, which starts with "${KIRO_API_KEY_PREFIX}" (create one in the Kiro portal). ${bedrockField}`;
+      ? uiI18n.t('agentCredentialFormat.aBedrockGatewayKeyGoesInBedrock')
+      : uiI18n.t('agentCredentialFormat.anAmazonBedrockAPIKeyGoesIn');
+    return uiI18n.t('agentCredentialFormat.thisDoesNotLookLikeAKiro', {
+      KIRO_API_KEY_PREFIX,
+      bedrockField,
+    });
   }
   if (field === 'bedrockBearerToken' && looksLikeKiroKey) {
-    const bedrockKey = bedrockGateway ? 'a Bedrock gateway key' : 'an Amazon Bedrock API key';
-    return `This looks like a Kiro API key ("${KIRO_API_KEY_PREFIX}…"). It goes in Kiro API Key; this field takes ${bedrockKey}.`;
+    const bedrockKey = bedrockGateway
+      ? uiI18n.t('agentCredentialFormat.aBedrockGatewayKey')
+      : uiI18n.t('agentCredentialFormat.anAmazonBedrockAPIKey');
+    return uiI18n.t('agentCredentialFormat.thisLooksLikeAKiroAPIKey', {
+      KIRO_API_KEY_PREFIX,
+      bedrockKey,
+    });
   }
   return null;
 }

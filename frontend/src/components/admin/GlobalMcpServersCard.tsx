@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // Platform-wide custom MCP servers card (Admin → Agents tab). Self-loads from
 // agent settings (SSM-backed) and saves through agentsService, mirroring
 // DefaultModelsCard. The editor + validation live in CustomMcpServersSection;
@@ -8,6 +9,7 @@ import { agentsService } from '@/services/agents';
 import { CustomMcpServersSection } from '@/components/settings/CustomMcpServersSection';
 
 export function GlobalMcpServersCard() {
+  const { t } = useTranslation();
   const [value, setValue] = useState('{}');
   const [mcpSecretsSet, setMcpSecretsSet] = useState<Record<string, boolean>>({});
   const [gatewayOnly, setGatewayOnly] = useState(false);
@@ -43,7 +45,7 @@ export function GlobalMcpServersCard() {
       onChange={setValue}
       onSave={save}
       canEdit={true}
-      description="Custom MCP servers injected into every agent session across all spaces. A space's own MCP servers are merged on top (space wins when names collide)."
+      description={t('globalMcpServersCard.customMCPServersInjectedIntoEveryAgent')}
       mcpSecretsSet={mcpSecretsSet}
       onSaveSecrets={saveSecrets}
       gatewayOnly={gatewayOnly}

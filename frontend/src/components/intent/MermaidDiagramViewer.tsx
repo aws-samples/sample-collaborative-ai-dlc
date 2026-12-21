@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Download, Maximize2, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -43,7 +45,7 @@ export function svgFile(svg: string, background: string | null): string {
   const template = document.createElement('template');
   template.innerHTML = svg;
   const root = template.content.querySelector('svg');
-  if (!root) throw new Error('The diagram has no SVG element');
+  if (!root) throw new Error(uiI18n.t('mermaidDiagramViewer.theDiagramHasNoSVGElement'));
   // The serializer declares each element's namespace itself; a copied xmlns
   // attribute can come out as a second, duplicate declaration.
   for (const element of [root, ...root.querySelectorAll('[xmlns]')])
@@ -88,6 +90,7 @@ export function MermaidDiagramActions({
   diagramId,
   backgroundFrom,
 }: MermaidDiagramActionsProps) {
+  const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const background = () => {
     const element = backgroundFrom();
@@ -101,8 +104,8 @@ export function MermaidDiagramActions({
           variant="outline"
           size="icon"
           className="h-7 w-7"
-          aria-label="View diagram full size"
-          title="View full size"
+          aria-label={t('mermaidDiagramViewer.viewDiagramFullSize')}
+          title={t('mermaidDiagramViewer.viewFullSize')}
           onClick={() => setOpen(true)}
         >
           <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -112,8 +115,8 @@ export function MermaidDiagramActions({
           variant="outline"
           size="icon"
           className="h-7 w-7"
-          aria-label="Download diagram as SVG"
-          title="Download SVG"
+          aria-label={t('mermaidDiagramViewer.downloadDiagramAsSVG')}
+          title={t('mermaidDiagramViewer.downloadSVG')}
           onClick={() => downloadSvg(svg, 'diagram.svg', background())}
         >
           <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -122,10 +125,9 @@ export function MermaidDiagramActions({
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="grid h-[92vh] w-[96vw] max-w-none grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0">
           <DialogHeader className="border-b px-6 py-3 pr-14">
-            <DialogTitle className="text-base">Diagram</DialogTitle>
+            <DialogTitle className="text-base">{t('mermaidDiagramViewer.diagram')}</DialogTitle>
             <DialogDescription className="sr-only">
-              Zoom with the buttons, the plus and minus keys, or Ctrl or Command with the scroll
-              wheel. Drag to move around.
+              {t('mermaidDiagramViewer.zoomWithTheButtonsThePlusAnd')}
             </DialogDescription>
           </DialogHeader>
           {open && (
@@ -141,6 +143,7 @@ export function MermaidDiagramActions({
 }
 
 function DiagramViewer({ svg, onDownload }: { svg: string; onDownload: () => void }) {
+  const { t } = useTranslation();
   const size = useMemo(() => svgSize(svg), [svg]);
   const viewportRef = useRef<HTMLDivElement>(null);
   // Opens at the diagram's own size: the size it was drawn to be read at.
@@ -217,7 +220,7 @@ function DiagramViewer({ svg, onDownload }: { svg: string; onDownload: () => voi
       <div
         ref={viewportRef}
         role="region"
-        aria-label="Diagram, full size"
+        aria-label={t('mermaidDiagramViewer.diagramFullSize')}
         tabIndex={0}
         onPointerDown={(event) => {
           if (event.button !== 0) return;
@@ -252,7 +255,7 @@ function DiagramViewer({ svg, onDownload }: { svg: string; onDownload: () => voi
           variant="ghost"
           size="icon"
           className="h-7 w-7"
-          aria-label="Zoom out"
+          aria-label={t('graphZoomControls.zoomOut')}
           onClick={() => zoomTo(scale / STEP)}
           disabled={scale <= MIN_SCALE}
         >
@@ -261,8 +264,8 @@ function DiagramViewer({ svg, onDownload }: { svg: string; onDownload: () => voi
         <button
           type="button"
           className="min-w-12 rounded px-1 text-xs tabular-nums text-muted-foreground hover:bg-muted"
-          aria-label="Actual size"
-          title="Actual size"
+          aria-label={t('mermaidDiagramViewer.actualSize')}
+          title={t('mermaidDiagramViewer.actualSize')}
           onClick={() => zoomTo(1)}
         >
           {Math.round(scale * 100)}%
@@ -272,7 +275,7 @@ function DiagramViewer({ svg, onDownload }: { svg: string; onDownload: () => voi
           variant="ghost"
           size="icon"
           className="h-7 w-7"
-          aria-label="Zoom in"
+          aria-label={t('graphZoomControls.zoomIn')}
           onClick={() => zoomTo(scale * STEP)}
           disabled={scale >= MAX_SCALE}
         >
@@ -283,8 +286,8 @@ function DiagramViewer({ svg, onDownload }: { svg: string; onDownload: () => voi
           variant="ghost"
           size="icon"
           className="h-7 w-7"
-          aria-label="Fit to window"
-          title="Fit to window"
+          aria-label={t('mermaidDiagramViewer.fitToWindow')}
+          title={t('mermaidDiagramViewer.fitToWindow')}
           onClick={fit}
           disabled={!size}
         >
@@ -295,8 +298,8 @@ function DiagramViewer({ svg, onDownload }: { svg: string; onDownload: () => voi
           variant="ghost"
           size="icon"
           className="h-7 w-7"
-          aria-label="Download diagram as SVG"
-          title="Download SVG"
+          aria-label={t('mermaidDiagramViewer.downloadDiagramAsSVG')}
+          title={t('mermaidDiagramViewer.downloadSVG')}
           onClick={onDownload}
         >
           <Download className="h-4 w-4" aria-hidden="true" />

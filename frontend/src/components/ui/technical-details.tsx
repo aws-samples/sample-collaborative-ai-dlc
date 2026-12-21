@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import * as React from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -23,10 +25,11 @@ const COPIED_FEEDBACK_MS = 2000;
 
 export function TechnicalDetails({
   items,
-  title = 'Technical details',
+  title = uiI18n.t('toolsRegistry.technicalDetails'),
   defaultOpen = false,
   className,
 }: TechnicalDetailsProps) {
+  const { t } = useTranslation();
   const [copied, setCopied] = React.useState<string | null>(null);
   const timer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   React.useEffect(() => () => clearTimeout(timer.current), []);
@@ -69,11 +72,13 @@ export function TechnicalDetails({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    aria-label={`Copy ${item.label}`}
+                    aria-label={t('key-value-list.copyLabel', { label: item.label })}
                     onClick={() => void copyValue(item.label, item.value!)}
                   >
                     {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-                    {isCopied ? 'Copied' : 'Copy'}
+                    {isCopied
+                      ? t('codeCommitSourceControlCard.copied')
+                      : t('agentSandboxingCard.copy')}
                   </Button>
                 ) : null}
               </dd>
@@ -82,7 +87,7 @@ export function TechnicalDetails({
         })}
       </dl>
       <span role="status" aria-live="polite" className="sr-only">
-        {copied ? `Copied ${copied}` : ''}
+        {copied ? t('technical-details.copiedCopied', { copied }) : ''}
       </span>
     </Disclosure>
   );

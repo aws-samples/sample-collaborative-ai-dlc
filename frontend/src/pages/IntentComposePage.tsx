@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 import { useIntentScope } from '@/hooks/useIntentScope';
 import { IntentDraftSource } from '@/components/intent/IntentDraftSource';
@@ -143,7 +144,7 @@ function IntentComposePageContent() {
     !agentCapabilities && capabilities.error
       ? capabilities.error instanceof Error
         ? capabilities.error.message
-        : 'Failed to load agent CLIs'
+        : t('intentComposePage.failedToLoadAgentCLIs')
       : null;
   const [chosenCli, setSelectedCli] = useState<AgentCli | null>(null);
   // The choice counts while the current answer offers that CLI. A later read
@@ -178,7 +179,7 @@ function IntentComposePageContent() {
     const title = draft.titleText?.toString() ?? displayedTitle;
     const prompt = draft.promptText?.toString() ?? displayedPrompt;
     if (title.trim() && prompt.trim()) return true;
-    setError('Write a title and description to continue.');
+    setError(t('intentComposePage.writeATitleAndDescriptionToContinue'));
     return false;
   };
   const changeSource = async (issue: TrackerIssue, binding: TrackerBinding) => {
@@ -243,7 +244,9 @@ function IntentComposePageContent() {
         },
       });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not change source issue');
+      setError(
+        cause instanceof Error ? cause.message : t('intentComposePage.couldNotChangeSourceIssue'),
+      );
     } finally {
       setChangingSource(false);
     }
@@ -286,7 +289,10 @@ function IntentComposePageContent() {
         setAttachmentRevision(detail.intent.attachmentRevision ?? 0);
       })
       .catch((e) => {
-        if (!cancelled) setLoadError(e instanceof Error ? e.message : 'Failed to load intent');
+        if (!cancelled)
+          setLoadError(
+            e instanceof Error ? e.message : uiI18n.t('intentContext.failedToLoadIntent'),
+          );
       });
     return () => {
       cancelled = true;
@@ -358,7 +364,7 @@ function IntentComposePageContent() {
   const uploadFile = (upload: { url: string; fields: Record<string, string> }, file: File) =>
     uploadAttachment(upload, file, new AbortController().signal, setUploadProgress).catch(
       (cause) => {
-        throw new Error(`Failed to upload ${file.name}`, { cause });
+        throw new Error(t('intentComposePage.failedToUploadName', { name: file.name }), { cause });
       },
     );
 
@@ -366,13 +372,13 @@ function IntentComposePageContent() {
     if (!projectId || !intentId || !draftReady || !selected.length) return;
     setAttachmentError(null);
     if (attachments.length + selected.length > MAX_ATTACHMENTS) {
-      setAttachmentError('Attach up to 50 files.');
+      setAttachmentError(t('intent.fileLimit'));
       return;
     }
     try {
       selected.forEach(validateAttachmentFile);
     } catch (cause) {
-      setAttachmentError(cause instanceof Error ? cause.message : 'Could not attach files');
+      setAttachmentError(cause instanceof Error ? cause.message : t('intent.attachError'));
       return;
     }
     if (
@@ -380,7 +386,7 @@ function IntentComposePageContent() {
         selected.reduce((sum, file) => sum + file.size, 0) >
       MAX_ATTACHMENT_TOTAL_BYTES
     ) {
-      setAttachmentError('Attachments cannot exceed 25 MB in total.');
+      setAttachmentError(t('intent.sizeLimit'));
       return;
     }
     setUploadProgress(0);
@@ -422,10 +428,10 @@ function IntentComposePageContent() {
         const message =
           rejected?.reason instanceof Error
             ? rejected.reason.message
-            : 'Failed to upload attachments';
+            : t('intentComposePage.failedToUploadAttachments');
         throw new Error(
           unreleased
-            ? `${message}. Start may be refused for up to 5 minutes while the failed upload expires.`
+            ? uiI18n.t('intentComposePage.messageStartMayBeRefusedForUp', { message })
             : message,
         );
       }
@@ -440,14 +446,16 @@ function IntentComposePageContent() {
         );
         if ([...expectedIds].every((attachmentId) => committedIds.has(attachmentId))) break;
         if (Date.now() >= deadline) {
-          throw new Error('Upload is still being processed; refresh and retry.');
+          throw new Error(t('intentComposePage.uploadIsStillBeingProcessedRefreshAnd'));
         }
         await new Promise<void>((resolve) => window.setTimeout(resolve, ATTACHMENT_INGEST_POLL_MS));
       }
       setUploadProgress(null);
     } catch (e) {
       setUploadProgress(null);
-      setAttachmentError(e instanceof Error ? e.message : 'Failed to upload attachments');
+      setAttachmentError(
+        e instanceof Error ? e.message : t('intentComposePage.failedToUploadAttachments'),
+      );
     }
   };
 
@@ -463,7 +471,9 @@ function IntentComposePageContent() {
       setAttachments(refreshed.attachments);
       setAttachmentRevision(refreshed.attachmentRevision);
     } catch (e) {
-      setAttachmentError(e instanceof Error ? e.message : 'Failed to remove attachment');
+      setAttachmentError(
+        e instanceof Error ? e.message : t('intentComposePage.failedToRemoveAttachment'),
+      );
     } finally {
       setRemovingAttachmentId(null);
     }
@@ -527,9 +537,7 @@ function IntentComposePageContent() {
       setIntent(latest);
       if (JSON.stringify(latestSelection) !== JSON.stringify(gitEdit.base)) {
         setGitEdit({ selection: gitEdit.selection, base: latestSelection });
-        throw new Error(
-          'Repository settings changed in another session. Review your choices and save again.',
-        );
+        throw new Error(t('intentComposePage.repositorySettingsChangedInAnotherSessionReview'));
       }
       const selection = normalizedGitSelection(gitSelection);
       const updated = await intentsService.configure(
@@ -546,7 +554,11 @@ function IntentComposePageContent() {
       setGitEdit(null);
       return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save repository settings');
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : t('intentComposePage.couldNotSaveRepositorySettings'),
+      );
       return false;
     } finally {
       setSavingGit(false);
@@ -565,7 +577,7 @@ function IntentComposePageContent() {
       await draft.flushDraft();
       if (!validateDefinition()) return;
       if (draft.isConversationLanguageRejected()) {
-        setError('Choose the output language again: the server did not accept the last one.');
+        setError(t('intentComposePage.chooseTheOutputLanguageAgainTheServer'));
         return;
       }
       if (!selectedCli) return;
@@ -578,7 +590,7 @@ function IntentComposePageContent() {
       await reload();
       navigate(`/space/${projectId}/intent/${intentId}`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to start intent');
+      setError(e instanceof Error ? e.message : t('intentComposePage.failedToStartIntent'));
     } finally {
       setStarting(false);
     }
@@ -594,7 +606,7 @@ function IntentComposePageContent() {
   }
 
   if (!project || loadError) {
-    return <div className="text-sm text-destructive">{loadError ?? 'Space not found'}</div>;
+    return <div className="text-sm text-destructive">{loadError ?? t('space.notFound')}</div>;
   }
 
   const remoteCount = draft.remoteUsers.size;
@@ -611,7 +623,8 @@ function IntentComposePageContent() {
                 data-testid="draft-collaborators"
               >
                 <Users className="h-3.5 w-3.5" />
-                {remoteCount} other{remoteCount === 1 ? '' : 's'} editing
+                {remoteCount} {uiI18n.t('quantities.otherLabel', { count: remoteCount })}{' '}
+                {t('artifactContentEditor.editing')}
               </span>
             )
           }
@@ -627,14 +640,12 @@ function IntentComposePageContent() {
         {(intent?.methodologyReleaseTest ||
           (configurationPending && draftSetup?.testReleaseMode)) && (
           <p role="status" className="rounded-md border bg-muted p-3 text-sm">
-            Version validation intent: shared with this space. Only a platform administrator can
-            start or retry this test.
+            {t('intentComposePage.versionValidationIntentSharedWithThisSpace')}
           </p>
         )}
         {configurationPending && draftSetup?.fromIntentId && (
           <p role="status" className="rounded-md border bg-muted p-3 text-sm">
-            This is a new intent copied from an existing intent. Its title and description are
-            editable; the original run is unchanged.
+            {t('intentComposePage.thisIsANewIntentCopiedFrom')}
           </p>
         )}
         {error && (
@@ -663,8 +674,7 @@ function IntentComposePageContent() {
             className="rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm"
             role="status"
           >
-            AI-DLC version selection was disabled while this page was open. This intent will use the
-            platform default.
+            {t('intentComposePage.aiDLCVersionSelectionWasDisabledWhile')}
           </div>
         )}
         {importWarning && (
@@ -680,10 +690,7 @@ function IntentComposePageContent() {
             data-testid="release-view-unavailable"
           >
             <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              This intent&apos;s AI-DLC version is no longer offered; the compose preview is
-              unavailable — the intent itself still runs on its pinned version.
-            </span>
+            <span>{t('intentComposePage.thisIntentSAIDLCVersionIs')}</span>
           </div>
         )}
 
@@ -743,7 +750,10 @@ function IntentComposePageContent() {
                     *
                   </span>
                 </div>
-                <DiscussButton entityType="intent" entityTitle={displayedTitle || 'Intent'} />
+                <DiscussButton
+                  entityType="intent"
+                  entityTitle={displayedTitle || t('intent.singular')}
+                />
                 {changingSource && (
                   <span
                     role="status"
@@ -771,7 +781,7 @@ function IntentComposePageContent() {
             <AttachmentPicker
               files={attachments.map((attachment) => ({
                 ...attachment,
-                description: attachment.source ? 'From source issue' : undefined,
+                description: attachment.source ? t('intentComposePage.fromSourceIssue') : undefined,
               }))}
               disabled={configurationDisabled || trackerImportBusy}
               busy={uploadProgress !== null}
@@ -861,7 +871,7 @@ function IntentComposePageContent() {
                   <div className="flex items-center gap-2 text-sm">
                     <p>
                       <span className="font-medium">
-                        AI-DLC version{' '}
+                        {t('intentInitialConfiguration.aiDLCVersion')}{' '}
                         <span
                           className="text-destructive"
                           title={t('common.required')}
@@ -873,14 +883,14 @@ function IntentComposePageContent() {
                       </span>
                       {intent?.methodologyRelease?.upstreamVersion ??
                         intent?.methodologyRelease?.releaseId ??
-                        'Platform default'}
+                        t('wizard.default')}
                     </p>
                     <Button
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
                       aria-label={t('intent.editVersion')}
-                      title="Edit AI-DLC version"
+                      title={t('intent.editVersion')}
                       disabled={configurationDisabled}
                       onClick={() => setEditingVersion(true)}
                     >
@@ -935,9 +945,13 @@ function IntentComposePageContent() {
 
                 <Disclosure
                   variant="row"
-                  title="AI-DLC options"
+                  title={t('intentComposePage.aiDLCOptions')}
                   headingLevel={2}
-                  summary={runOptionsChanged ? 'Changed for this intent' : 'Defaults'}
+                  summary={
+                    runOptionsChanged
+                      ? t('intentComposePage.changedForThisIntent')
+                      : t('intentComposePage.defaults')
+                  }
                   open={runOptionsOpen}
                   onOpenChange={setRunOptionsToggled}
                   className={`rounded-md border ${
@@ -963,20 +977,22 @@ function IntentComposePageContent() {
                       className="text-xs text-destructive"
                       data-testid="conversation-language-rejected"
                     >
-                      The server did not accept the output language
+                      {t('intentComposePage.theServerDidNotAcceptTheOutput')}
                       {` "${draft.conversationLanguageRejection.tag}"`} (
-                      {draft.conversationLanguageRejection.reason}), so the intent keeps{' '}
+                      {draft.conversationLanguageRejection.reason}
+                      {t('intentComposePage.soTheIntentKeeps')}{' '}
                       {draft.conversationLanguage
                         ? `"${draft.conversationLanguage}"`
-                        : 'no language'}
-                      . Choose the output language again before starting.
+                        : uiI18n.t('intentComposePage.noLanguage')}
+                      {uiI18n.t('intentComposePage.chooseTheOutputLanguageAgainBeforeStarting')}
                     </p>
                   )}
                 </Disclosure>
                 {withdrawnSettings.length > 0 && (
                   <p className="text-xs text-amber-600" data-testid="aidlc-settings-dropped">
-                    This selection does not offer {withdrawnSettings.join(', ')}, so the choice
-                    recorded for it was removed and the run follows the scope&rsquo;s defaults.
+                    {t('intentComposePage.thisSelectionDoesNotOffer')}{' '}
+                    {withdrawnSettings.join(', ')}
+                    {t('intentComposePage.soTheChoiceRecordedForItWas')}
                   </p>
                 )}
               </div>
@@ -1042,7 +1058,9 @@ function IntentComposePageContent() {
                 if (!validateDefinition()) return;
                 setWizardStep(wizardStep + 1);
               } catch (cause) {
-                setError(cause instanceof Error ? cause.message : 'Could not save draft');
+                setError(
+                  cause instanceof Error ? cause.message : t('intentComposePage.couldNotSaveDraft'),
+                );
               } finally {
                 setAdvancing(false);
               }

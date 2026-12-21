@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import {
   agentsService,
@@ -21,10 +23,18 @@ import { agentAuthProviderUi } from './agent-auth/registry';
 import { summarizeConfiguration } from './agent-auth/summary';
 
 const CONNECTION_STATES: Record<string, string> = {
-  ready: 'Ready',
-  'reconnect-required': 'Needs reconnecting by an administrator',
-  revoked: 'No longer valid. An administrator needs to replace it',
-  missing: 'Not set up yet',
+  get ready() {
+    return uiI18n.t('status.ready');
+  },
+  get 'reconnect-required'() {
+    return uiI18n.t('agentAuthenticationModeSettings.needsReconnectingByAnAdministrator');
+  },
+  get revoked() {
+    return uiI18n.t('agentAuthenticationModeSettings.noLongerValidAnAdministratorNeedsTo');
+  },
+  get missing() {
+    return uiI18n.t('agentAuthenticationModeSettings.notSetUpYet');
+  },
 };
 const connectionStateLabel = (state?: string) =>
   state ? (CONNECTION_STATES[state] ?? state) : CONNECTION_STATES.missing;
@@ -42,6 +52,7 @@ export function AgentAuthenticationModeSettings({
   hasOverride: boolean;
   onApplied: () => Promise<unknown>;
 }) {
+  const { t } = useTranslation();
   const { policy, modes, connection } = authentication;
   const [mode, setMode] = useState(policy.mode);
   const [review, setReview] = useState<AgentAuthImpactReview | null>(null);
@@ -64,14 +75,18 @@ export function AgentAuthenticationModeSettings({
       await operation();
     } catch (failure) {
       setReview(null);
-      setError(failure instanceof Error ? failure.message : 'Configuration changed; review again.');
+      setError(
+        failure instanceof Error
+          ? failure.message
+          : t('agentAuthenticationModeSettings.configurationChangedReviewAgain'),
+      );
     } finally {
       setBusy(false);
     }
   };
   const reconnectNotice = connection?.state === 'reconnect-required' && (
     <p role="status">
-      An administrator must reconnect this shared connection before agents can start.
+      {t('agentAuthenticationModeSettings.anAdministratorMustReconnectThisSharedConnection')}
     </p>
   );
   // The personal view has no space context: the server returns the platform
@@ -81,18 +96,22 @@ export function AgentAuthenticationModeSettings({
     if (policy.mode === 'keys')
       return connection && connection.state !== 'ready' ? (
         <p role="status" className="rounded-md bg-muted/40 p-3 text-xs">
-          There is no platform Bedrock key. Agents use a space's key where one is set; otherwise add
-          your own key below or ask an administrator.
+          {t('agentAuthenticationModeSettings.thereIsNoPlatformBedrockKeyAgents')}
         </p>
       ) : null;
     return (
       <section
-        aria-label="Platform default Bedrock access"
+        aria-label={t('agentAuthenticationModeSettings.platformDefaultBedrockAccess')}
         className="space-y-1 rounded-md bg-muted/40 p-3 text-xs"
       >
-        <p className="font-medium">Platform default Bedrock access: {labelFor(policy.mode)}</p>
-        <p>Your administrators manage this. A space can use its own access instead.</p>
-        <p>Status: {connectionStateLabel(connection?.state)}</p>
+        <p className="font-medium">
+          {t('agentAuthenticationModeSettings.platformDefaultBedrockAccess2')}{' '}
+          {labelFor(policy.mode)}
+        </p>
+        <p>{t('agentAuthenticationModeSettings.yourAdministratorsManageThisASpaceCan')}</p>
+        <p>
+          {t('agentAuthenticationModeSettings.status')} {connectionStateLabel(connection?.state)}
+        </p>
         {summary.length > 0 && (
           <div className="break-all text-muted-foreground">
             {summary.map((line) => (
@@ -104,8 +123,7 @@ export function AgentAuthenticationModeSettings({
         )}
         {connection?.state === 'reconnect-required' && (
           <p role="status">
-            An administrator must reconnect the platform default before agents that use it can
-            start.
+            {t('agentAuthenticationModeSettings.anAdministratorMustReconnectThePlatformDefault')}
           </p>
         )}
       </section>
@@ -136,7 +154,9 @@ export function AgentAuthenticationModeSettings({
       {scope === 'platform' ? (
         <>
           <div className="grid gap-2">
-            <Label htmlFor="agent-authentication-mode">Agent authentication mode</Label>
+            <Label htmlFor="agent-authentication-mode">
+              {t('agentAuthenticationModeSettings.agentAuthenticationMode')}
+            </Label>
             <Select
               value={mode}
               disabled={busy}
@@ -153,7 +173,9 @@ export function AgentAuthenticationModeSettings({
                 {modes.map((option) => (
                   <SelectItem key={option.id} value={option.id} disabled={!option.available}>
                     {option.label}
-                    {option.available ? '' : ' — not available yet'}
+                    {option.available
+                      ? ''
+                      : uiI18n.t('agentAuthenticationModeSettings.notAvailableYet')}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -162,7 +184,13 @@ export function AgentAuthenticationModeSettings({
           {!review &&
             (targetUi ? (
               <Button type="button" size="sm" disabled={busy} onClick={() => setSetupOpen(true)}>
-                {`${mode === policy.mode ? 'Change' : 'Set up'} ${labelFor(mode)} connection`}
+                {uiI18n.t('agentAuthenticationModeSettings.valueValueNextConnection', {
+                  value:
+                    mode === policy.mode
+                      ? t('codeCommitSourceControlCard.change')
+                      : t('agentAuthenticationModeSettings.setUp'),
+                  valueNext: labelFor(mode),
+                })}
               </Button>
             ) : mode === policy.mode ? null : targetDefault ? (
               <Button
@@ -171,17 +199,22 @@ export function AgentAuthenticationModeSettings({
                 disabled={busy}
                 onClick={() => void preview({ mode, defaultConnectionId: targetDefault })}
               >
-                Review mode change
+                {t('agentAuthenticationModeSettings.reviewModeChange')}
               </Button>
             ) : (
-              <p>{labelFor(mode)} needs a ready platform connection before it can be selected.</p>
+              <p>
+                {labelFor(mode)}{' '}
+                {t('agentAuthenticationModeSettings.needsAReadyPlatformConnectionBeforeIt')}
+              </p>
             ))}
         </>
       ) : (
         <p>
-          <strong>Platform mode: {labelFor(policy.mode)}</strong>
+          <strong>
+            {t('agentAuthenticationModeSettings.platformMode')} {labelFor(policy.mode)}
+          </strong>
           {scope === 'space' &&
-            ` · ${hasOverride ? `Space ${targetUi?.noun ?? 'key'} override` : 'Inherits platform connection'}`}
+            ` · ${hasOverride ? t('agentAuthenticationModeSettings.spaceValueOverride', { value: targetUi?.noun ?? 'key' }) : t('agentAuthenticationModeSettings.inheritsPlatformConnection')}`}
         </p>
       )}
       {scope === 'space' &&
@@ -189,7 +222,10 @@ export function AgentAuthenticationModeSettings({
         (authentication.canManageConnections && spaceProjectId ? (
           <div className="flex flex-wrap gap-2">
             <Button type="button" size="sm" disabled={busy} onClick={() => setSetupOpen(true)}>
-              {`${hasOverride ? 'Change' : 'Set'} space ${targetUi.noun}`}
+              {uiI18n.t('agentAuthenticationModeSettings.valueSpaceNoun', {
+                value: hasOverride ? t('codeCommitSourceControlCard.change') : t('keys.set'),
+                noun: targetUi.noun,
+              })}
             </Button>
             {hasOverride && (
               <Button
@@ -205,16 +241,20 @@ export function AgentAuthenticationModeSettings({
                   })
                 }
               >
-                Use platform connection
+                {t('agentAuthenticationModeSettings.usePlatformConnection')}
               </Button>
             )}
           </div>
         ) : (
-          <p>Only platform administrators can configure space connections.</p>
+          <p>
+            {t(
+              'agentAuthenticationModeSettings.onlyPlatformAdministratorsCanConfigureSpaceConnections',
+            )}
+          </p>
         ))}
       {connection && (
         <p>
-          Connection: {displayProvider(connection.backend)} ·{' '}
+          {t('agentAuthenticationModeSettings.connection')} {displayProvider(connection.backend)} ·{' '}
           {connectionStateLabel(connection.state)}
         </p>
       )}
@@ -228,10 +268,10 @@ export function AgentAuthenticationModeSettings({
         </div>
       )}
       {reconnectNotice}
-      <Disclosure variant="inline" title="How this works">
+      <Disclosure variant="inline" title={t('ui.howThisWorks')}>
         <div className="space-y-1 text-xs text-muted-foreground">
-          <p>Mode changes apply to new work. Started runs keep their selected connection.</p>
-          <p>Kiro uses its separate key settings.</p>
+          <p>{t('agentAuthenticationModeSettings.modeChangesApplyToNewWorkStarted')}</p>
+          <p>{t('agentAuthenticationModeSettings.kiroUsesItsSeparateKeySettings')}</p>
         </div>
       </Disclosure>
       {error && (

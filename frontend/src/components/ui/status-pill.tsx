@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { TriangleAlert } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
@@ -9,8 +10,6 @@ import {
   type StatusTone,
 } from '@/lib/statusModel';
 import { cn } from '@/lib/utils';
-
-const STALLED_HELP = 'No progress has been recorded for over 30 minutes, so the run may be stuck.';
 
 interface StatusPillProps<K extends StatusKind> {
   kind: K;
@@ -44,13 +43,14 @@ export function StatusPill<K extends StatusKind>({
   now,
   className,
 }: StatusPillProps<K>) {
+  const { t } = useTranslation();
   const entry = getStatus(kind, status);
   const tone: StatusTone = stalled ? 'warning' : entry.tone;
   const label = statusLabel(kind, status, { since, stalled, now });
   const shortLabel = compact ? statusLabel(kind, status, { since, stalled, now, compact }) : label;
   const pulse = Boolean(entry.live) && !stalled;
   const Icon = stalled ? TriangleAlert : entry.icon;
-  const help = typeof hint === 'string' ? hint : stalled ? STALLED_HELP : entry.help;
+  const help = typeof hint === 'string' ? hint : stalled ? t('status.stalledHelp') : entry.help;
 
   const pill = (
     <span

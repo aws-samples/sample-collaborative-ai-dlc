@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useState, useEffect, useMemo } from 'react';
 import type { Intent, ComposeSession } from '@/services/intents';
 import type { Project } from '@/services/projects';
@@ -103,7 +104,7 @@ export function useIntentScope({
           setReleaseViewUnavailable(true);
           return;
         }
-        setError(e instanceof Error ? e.message : 'Failed to load scopes');
+        setError(e instanceof Error ? e.message : uiI18n.t('useIntentScope.failedToLoadScopes'));
       })
       .finally(() => {
         if (!cancelled) setCompiledLoading(false);
@@ -383,9 +384,7 @@ export function useIntentScope({
         const excluded =
           (preview.plan?.summary?.totalStages ?? 0) - (preview.plan?.summary?.executedStages ?? 0);
         setPreviewNote(
-          excluded > 0
-            ? `${excluded} stage${excluded === 1 ? ' is' : 's are'} intentionally excluded from this scope (${scope}) and their outputs won't exist.`
-            : null,
+          excluded > 0 ? uiI18n.t('quantities.excludedStages', { count: excluded, scope }) : null,
         );
       })
       .catch(() => {

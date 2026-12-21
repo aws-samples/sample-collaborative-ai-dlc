@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { AgentCapabilities, AgentCredentialSource, ModelListSources } from '@/services/agents';
 import type { AgentCli } from '@/services/projects';
 
@@ -26,21 +27,31 @@ export const AGENT_CLI_METADATA = {
   kiro: {
     label: 'Kiro',
     modelLabel: 'Kiro',
-    description: 'AWS Kiro CLI — device-flow SSO authentication',
+    get description() {
+      return uiI18n.t('agentCli.awsKiroCLIDeviceFlowSSOAuthentication');
+    },
     credentialProvider: 'kiro',
     modelHelp: {
-      label: 'Kiro model IDs',
+      get label() {
+        return uiI18n.t('agentCli.kiroModelIDs');
+      },
       url: 'https://kiro.dev/docs/',
     },
-    modelPlaceholder: 'Model ID',
+    get modelPlaceholder() {
+      return uiI18n.t('agentCli.modelID');
+    },
   },
   claude: {
     label: 'Claude Code',
     modelLabel: 'Claude',
-    description: 'Anthropic Claude Code — AWS Bedrock authentication',
+    get description() {
+      return uiI18n.t('agentCli.anthropicClaudeCodeAWSBedrockAuthentication');
+    },
     credentialProvider: 'bedrock',
     modelHelp: {
-      label: 'Bedrock model IDs',
+      get label() {
+        return uiI18n.t('agentCli.bedrockModelIDs');
+      },
       url: 'https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html',
     },
     modelPlaceholder: 'us.anthropic.claude-sonnet-4-6',
@@ -48,10 +59,14 @@ export const AGENT_CLI_METADATA = {
   opencode: {
     label: 'OpenCode',
     modelLabel: 'OpenCode',
-    description: 'OpenCode CLI — AWS Bedrock authentication',
+    get description() {
+      return uiI18n.t('agentCli.opencodeCLIAWSBedrockAuthentication');
+    },
     credentialProvider: 'bedrock',
     modelHelp: {
-      label: 'Bedrock model IDs',
+      get label() {
+        return uiI18n.t('agentCli.bedrockModelIDs');
+      },
       url: 'https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html',
     },
     modelPlaceholder: 'amazon-bedrock/us.anthropic.claude-sonnet-4-6',
@@ -59,10 +74,14 @@ export const AGENT_CLI_METADATA = {
   codex: {
     label: 'Codex',
     modelLabel: 'Codex',
-    description: 'OpenAI Codex CLI — AWS Bedrock authentication (OpenAI models)',
+    get description() {
+      return uiI18n.t('agentCli.openaiCodexCLIAWSBedrockAuthenticationOpenAI');
+    },
     credentialProvider: 'bedrock',
     modelHelp: {
-      label: 'Codex on Bedrock model IDs',
+      get label() {
+        return uiI18n.t('agentCli.codexOnBedrockModelIDs');
+      },
       url: 'https://help.openai.com/en/articles/20001252-use-codex-with-amazon-bedrock',
     },
     modelPlaceholder: 'openai.gpt-5.5',
@@ -70,9 +89,15 @@ export const AGENT_CLI_METADATA = {
 } as const satisfies Record<AgentCli, AgentCliMetadata>;
 
 export const AGENT_CREDENTIAL_SOURCE_LABELS = {
-  user: 'Personal',
-  space: 'Space',
-  platform: 'Platform',
+  get user() {
+    return uiI18n.t('agentCli.personal');
+  },
+  get space() {
+    return uiI18n.t('space.singular');
+  },
+  get platform() {
+    return uiI18n.t('toolsRegistry.platform');
+  },
 } as const satisfies Record<AgentCredentialSource, string>;
 
 /** Per-CLI list sources of a capabilities response. A backend that predates

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Admin "User Management" card — lists every Cognito user and lets a platform
 // admin grant/revoke the `platform-admin` role. The backend enforces the
 // admin gate and rejects self-demotion (SELF_DEMOTION_FORBIDDEN), so the last
@@ -40,6 +42,7 @@ const initials = (u: AdminUser) => {
 };
 
 function UserSpacesPreview({ user }: { user: AdminUser }) {
+  const { t } = useTranslation();
   const [spaces, setSpaces] = useState<AdminUserSpace[] | null>(null);
   useEffect(() => {
     let ignore = false;
@@ -60,13 +63,22 @@ function UserSpacesPreview({ user }: { user: AdminUser }) {
   if (spaces === null) return null;
   if (spaces.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">This user does not belong to any spaces.</p>
+      <p className="text-sm text-muted-foreground">
+        {t('userManagementCard.thisUserDoesNotBelongToAny')}
+      </p>
     );
   }
   return (
     <div className="space-y-2 text-sm">
-      <p className="font-medium">Spaces ({spaces.length})</p>
-      <ul aria-label="User's spaces" className="max-h-40 overflow-y-auto list-disc pl-5">
+      <p className="font-medium">
+        {t('userManagementCard.spaces')}
+        {spaces.length}
+        {t('common.closeParen')}
+      </p>
+      <ul
+        aria-label={t('userManagementCard.userSSpaces')}
+        className="max-h-40 overflow-y-auto list-disc pl-5"
+      >
         {spaces.map((space) => (
           <li key={space.id} className="break-words">
             {space.name}
@@ -78,6 +90,7 @@ function UserSpacesPreview({ user }: { user: AdminUser }) {
 }
 
 export function UserManagementCard() {
+  const { t } = useTranslation();
   const { user: currentUser } = useAuth();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(true);
@@ -101,7 +114,9 @@ export function UserManagementCard() {
       setUsers((previous) => previous.filter((u) => u.userId !== deleteTarget.userId));
       setDeleteTarget(null);
     } catch (error) {
-      setDeleteError(error instanceof Error ? error.message : 'Failed to delete user');
+      setDeleteError(
+        error instanceof Error ? error.message : t('userManagementCard.failedToDeleteUser'),
+      );
       if (error instanceof ApiError && Array.isArray(error.body?.spaces)) {
         setBlockingSpaces(error.body.spaces as Array<{ id: string; name: string }>);
       }
@@ -122,7 +137,9 @@ export function UserManagementCard() {
       setUsers(list);
     } catch (e) {
       console.error('Failed to load users:', e);
-      setLoadError(e instanceof Error ? e.message : 'Failed to load users');
+      setLoadError(
+        e instanceof Error ? e.message : uiI18n.t('userManagementCard.failedToLoadUsers'),
+      );
     } finally {
       setLoading(false);
     }
@@ -156,7 +173,10 @@ export function UserManagementCard() {
     } catch (e) {
       console.error('Failed to update platform-admin role:', e);
       const body = e instanceof ApiError ? (e.body as { error?: string } | undefined) : undefined;
-      setActionError(body?.error || (e instanceof Error ? e.message : 'Failed to update role'));
+      setActionError(
+        body?.error ||
+          (e instanceof Error ? e.message : t('userManagementCard.failedToUpdateRole')),
+      );
     } finally {
       setTogglingUsername(null);
     }
@@ -169,17 +189,17 @@ export function UserManagementCard() {
   return (
     <SettingsCard
       icon={<Users />}
-      title="User Management"
+      title={t('userManagementCard.userManagement')}
       badge={
         !loading &&
         !loadError && (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium leading-4 text-muted-foreground">
-            {users.length} user{users.length === 1 ? '' : 's'} · {adminCount} admin
-            {adminCount === 1 ? '' : 's'}
+            {users.length} {uiI18n.t('quantities.userLabel', { count: users.length })} ·{' '}
+            {adminCount} {uiI18n.t('quantities.adminLabel', { count: adminCount })}
           </span>
         )
       }
-      description="Manage user accounts, Cognito roles, and roles supplied by enterprise identity providers."
+      description={t('userManagementCard.manageUserAccountsCognitoRolesAndRoles')}
     >
       <div className="space-y-3">
         {loading ? (
@@ -195,7 +215,7 @@ export function UserManagementCard() {
             <Input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter by name, email or username…"
+              placeholder={t('userManagementCard.filterByNameEmailOrUsername')}
               className="text-sm h-9"
             />
             {actionError && (
@@ -205,7 +225,9 @@ export function UserManagementCard() {
             )}
             <div className="rounded-lg border divide-y">
               {filtered.length === 0 ? (
-                <p className="text-xs text-muted-foreground px-3 py-4">No users match.</p>
+                <p className="text-xs text-muted-foreground px-3 py-4">
+                  {t('userManagementCard.noUsersMatch')}
+                </p>
               ) : (
                 filtered.map((u) => (
                   <div key={u.username} className="flex items-center gap-3 px-3.5 py-2.5">
@@ -217,17 +239,17 @@ export function UserManagementCard() {
                         {u.displayName || u.email || u.username}
                         {isSelf(u) && (
                           <span className="text-[10px] text-muted-foreground font-normal">
-                            (you)
+                            {t('userManagementCard.you')}
                           </span>
                         )}
                         {!u.enabled && (
                           <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            disabled
+                            {t('userManagementCard.disabled')}
                           </span>
                         )}
                         {u.accessGranted === false && (
                           <span className="rounded-full bg-destructive/10 px-1.5 py-0.5 text-[10px] font-medium text-destructive">
-                            access denied
+                            {t('userManagementCard.accessDenied')}
                           </span>
                         )}
                       </p>
@@ -237,7 +259,8 @@ export function UserManagementCard() {
                           <p className="flex min-w-0 items-center gap-1">
                             <Building2 className="h-3 w-3 shrink-0" />
                             <span className="truncate">
-                              Managed by {u.identityProvider || 'enterprise SSO'}
+                              {t('userManagementCard.managedBy')}{' '}
+                              {u.identityProvider || uiI18n.t('userManagementCard.enterpriseSso')}
                             </span>
                           </p>
                         )}
@@ -245,12 +268,12 @@ export function UserManagementCard() {
                     </div>
                     {u.platformAdmin && (
                       <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-agent-success/10 px-2 py-0.5 text-[10px] font-medium text-agent-success">
-                        <ShieldCheck className="h-3 w-3" /> Admin
+                        <ShieldCheck className="h-3 w-3" /> {t('userManagementCard.admin2')}
                       </span>
                     )}
                     {u.roleManagedExternally ? (
                       <span className="shrink-0 text-[11px] text-muted-foreground">
-                        Role managed by SSO
+                        {t('userManagementCard.roleManagedBySSO')}
                       </span>
                     ) : (
                       <Button
@@ -260,7 +283,7 @@ export function UserManagementCard() {
                         disabled={togglingUsername !== null || (u.platformAdmin && isSelf(u))}
                         title={
                           u.platformAdmin && isSelf(u)
-                            ? 'You cannot remove your own platform-admin role'
+                            ? t('userManagementCard.youCannotRemoveYourOwnPlatformAdmin')
                             : undefined
                         }
                         onClick={() => toggleAdmin(u)}
@@ -272,7 +295,9 @@ export function UserManagementCard() {
                         ) : (
                           <CheckCircle2 className="h-3.5 w-3.5" />
                         )}
-                        {u.platformAdmin ? 'Revoke admin' : 'Make admin'}
+                        {u.platformAdmin
+                          ? t('userManagementCard.revokeAdmin')
+                          : t('userManagementCard.makeAdmin')}
                       </Button>
                     )}
                     <Button
@@ -280,8 +305,14 @@ export function UserManagementCard() {
                       size="icon"
                       className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
                       disabled={isSelf(u) || togglingUsername !== null || deleting}
-                      title={isSelf(u) ? 'You cannot delete your own account' : 'Delete user'}
-                      aria-label={`Delete ${u.displayName || u.email || u.username}`}
+                      title={
+                        isSelf(u)
+                          ? t('userManagementCard.youCannotDeleteYourOwnAccount')
+                          : t('userManagementCard.deleteUser')
+                      }
+                      aria-label={t('userManagementCard.deleteValue', {
+                        value: u.displayName || u.email || u.username,
+                      })}
                       onClick={() => {
                         setDeleteError(null);
                         setBlockingSpaces([]);
@@ -305,16 +336,13 @@ export function UserManagementCard() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete user?</AlertDialogTitle>
+            <AlertDialogTitle>{t('userManagementCard.deleteUser2')}</AlertDialogTitle>
             <AlertDialogDescription>
-              Delete {deleteTarget?.displayName || deleteTarget?.email || deleteTarget?.username}{' '}
-              from the platform and remove their access to every space. This cannot be undone.
+              {t('composer.delete')}{' '}
+              {deleteTarget?.displayName || deleteTarget?.email || deleteTarget?.username}{' '}
+              {t('userManagementCard.fromThePlatformAndRemoveTheirAccess')}
               {deleteTarget?.roleManagedExternally && (
-                <>
-                  {' '}
-                  Their enterprise identity is unchanged. If their identity provider still allows
-                  sign-in, they can return as a new account without any space memberships.
-                </>
+                <> {t('userManagementCard.theirEnterpriseIdentityIsUnchangedIfTheir')}</>
               )}
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -334,9 +362,9 @@ export function UserManagementCard() {
             </ul>
           )}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleting}>{t('common.cancel')}</AlertDialogCancel>
             <Button variant="destructive" disabled={deleting} onClick={deleteUser}>
-              {deleting ? 'Deleting…' : 'Delete user'}
+              {deleting ? t('space.deleting') : t('userManagementCard.deleteUser')}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

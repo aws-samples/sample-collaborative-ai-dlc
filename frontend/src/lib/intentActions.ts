@@ -1,10 +1,11 @@
+import { uiI18n } from '@/lib/i18n';
 import { ApiError } from '@/services/api';
 import type { Intent } from '@/services/intents';
 
 const RESHAPE_STATUSES: ReadonlySet<Intent['status']> = new Set(['WAITING', 'FAILED']);
 
 /** Why a Viewer's intent action is disabled: they read the run but change nothing (#777). */
-export const VIEW_ONLY_REASON = 'You have view-only access to this space.';
+export const viewOnlyReason = () => uiI18n.t('discussionPanel.youHaveViewOnlyAccessToThis');
 
 /**
  * Why "Reshape remaining stages" is unavailable, undefined when it is offered.
@@ -16,11 +17,12 @@ export function reshapeDisabledReason(
   intent: Pick<Intent, 'status' | 'constructionAutonomyMode' | 'workflowId'>,
 ): string | undefined {
   // A native intent has no workflow, so there are no stages to pick from.
-  if (!intent.workflowId) return 'Not available for an intent without a workflow';
+  if (!intent.workflowId) return uiI18n.t('intentActions.notAvailableForAnIntentWithoutA');
   if (intent.constructionAutonomyMode === 'autonomous') {
-    return 'Not available for autonomous construction';
+    return uiI18n.t('intentActions.notAvailableForAutonomousConstruction');
   }
-  if (!RESHAPE_STATUSES.has(intent.status)) return 'Only while the run is waiting or has failed';
+  if (!RESHAPE_STATUSES.has(intent.status))
+    return uiI18n.t('intentActions.onlyWhileTheRunIsWaitingOr');
   return undefined;
 }
 
@@ -51,17 +53,15 @@ export async function resumeOrExplain(
       await reload();
       return {
         kind: 'expired',
-        title: 'This run can no longer be resumed',
-        message:
-          'The durable execution expired before your answer could resume the run. The run is now failed — rewind to the stage you want to re-run; your answer is still on the record.',
+        title: uiI18n.t('intentActions.thisRunCanNoLongerBeResumed'),
+        message: uiI18n.t('intentActions.theDurableExecutionExpiredBeforeYourAnswer'),
       };
     }
     if (err instanceof ApiError && err.status === 503) {
       return {
         kind: 'retryable',
-        title: 'Resume did not go through',
-        message:
-          'The durable callback could not be reached just now. Nothing was lost — try Resume again in a moment.',
+        title: uiI18n.t('intentActions.resumeDidNotGoThrough'),
+        message: uiI18n.t('intentActions.theDurableCallbackCouldNotBeReached'),
       };
     }
     throw err;

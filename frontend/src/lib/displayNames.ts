@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Human display names for slugs and ids the backend emits (stages, sensors,
 // scopes, phases, models, providers, CLIs). Raw values stay available to
 // callers for "Technical details"; these are the primary labels.
@@ -135,7 +136,10 @@ export function displayModel(id: string): string {
   const name = vendor === 'claude' ? claudeName(rest) : vendor === 'gpt' ? gptName(rest) : null;
   if (!name) return id;
   return contextMatch
-    ? `${name} (${contextMatch[1]}${contextMatch[2].toUpperCase()} context)`
+    ? uiI18n.t('displayNames.contextSize', {
+        name,
+        size: contextMatch[1] + contextMatch[2].toUpperCase(),
+      })
     : name;
 }
 
@@ -221,4 +225,35 @@ export function stripCommonSuffix(labels: readonly string[]): string[] {
     const split = splitSuffix(label);
     return split && split[1] === suffix ? split[0] : label;
   });
+}
+
+// Legacy cards use uppercase phase codes, while summaries use title case.
+export function sprintPhaseLabel(phase: string) {
+  if (uiI18n.resolvedLanguage !== 'ja') return phase;
+  switch (phase.toUpperCase()) {
+    case 'INCEPTION':
+      return uiI18n.t('navigation.inception');
+    case 'CONSTRUCTION':
+      return uiI18n.t('navigation.construction');
+    case 'REVIEW':
+      return uiI18n.t('navigation.review');
+    case 'COMPLETED':
+      return uiI18n.t('work.completed');
+    default:
+      return phase;
+  }
+}
+
+export function workflowStatusLabel(status: string) {
+  if (uiI18n.resolvedLanguage !== 'ja') return status;
+  switch (status) {
+    case 'DRAFT':
+      return uiI18n.t('status.draft');
+    case 'PUBLISHED':
+      return uiI18n.t('environmentRegistry.published');
+    case 'ARCHIVED':
+      return uiI18n.t('discussionComposer.archived');
+    default:
+      return status;
+  }
 }

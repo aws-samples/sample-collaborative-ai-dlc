@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useParams, useNavigate } from 'react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -106,8 +107,6 @@ interface IterationItem {
   path: string;
   intentMeta: { projectId: string; intentId: string };
 }
-
-const LIVE_LABEL = 'Agent running';
 
 // One row style for My work, Pinned and Spaces: the desktop sidebar reads as
 // one list of sections, each with an icon and a label.
@@ -233,7 +232,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
 
   const toItem = (project: ProjectWithSprint['project'], intent: ProjectIntentSummary) => ({
     key: `intent-${intent.id}`,
-    title: intent.title ?? 'Intent',
+    title: intent.title ?? t('intent.singular'),
     subtitle: project.name,
     intent,
     derived: project.id === projectId && intent.id === intentId ? currentDerived : undefined,
@@ -276,7 +275,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
     const spaceName = projects.find((p) => p.project.id === projectId)?.project.name ?? '';
     return {
       key: `current-intent-${intentId}`,
-      title: intent?.title ?? 'Intent',
+      title: intent?.title ?? uiI18n.t('intent.singular'),
       subtitle: spaceName,
       intent,
       derived: currentDerived,
@@ -413,7 +412,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                 onClick={() => showMore(id)}
                 className="rounded-sm px-3 py-1.5 text-left text-2xs text-sidebar-foreground/70 hover:text-sidebar-foreground hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring"
               >
-                Show more ({Math.min(hidden, INTENTS_PAGE_SIZE)})
+                {t('sidebar.more', { total: Math.min(hidden, INTENTS_PAGE_SIZE) })}
               </button>
             )}
           </div>
@@ -514,7 +513,7 @@ export function AppSidebar({ onCreateSpace, variant = 'inline' }: AppSidebarProp
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
-                        title={`Sort: ${PROJECT_SORT_LABELS[projectSort]}`}
+                        title={t('sidebar.sort', { order: PROJECT_SORT_LABELS[projectSort] })}
                         aria-label={t('space.sortLabel')}
                         className={cn(
                           'flex h-6 w-6 shrink-0 items-center justify-center rounded text-sidebar-foreground/40 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring',
@@ -671,6 +670,7 @@ function SectionHeader({
   collapsed: boolean;
   onToggle: () => void;
 }) {
+  const { t } = useTranslation();
   const rowClass = cn(
     SECTION_ROW_CLASS,
     'flex-1 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring',
@@ -727,7 +727,9 @@ function SectionHeader({
         type="button"
         aria-expanded={!collapsed}
         aria-controls={`${id}-list`}
-        aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${label.toLowerCase()}`}
+        aria-label={t(collapsed ? 'sidebar.expand' : 'sidebar.collapse', {
+          name: label.toLowerCase(),
+        })}
         onClick={onToggle}
         className="-ml-1 flex h-7 w-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/50 hover:text-sidebar-foreground/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring"
       >
@@ -748,15 +750,16 @@ function RowsSkeleton() {
 }
 
 function FeedFailed({ onRetry }: { onRetry: () => void }) {
+  const { t } = useTranslation();
   return (
     <span className="flex items-center gap-1 px-3 py-2 text-2xs text-sidebar-foreground/70">
-      Couldn&apos;t load intents.
+      {t('sidebar.loadError')}
       <button
         type="button"
         onClick={onRetry}
         className="rounded-sm font-medium text-sidebar-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring"
       >
-        Retry
+        {t('common.retry')}
       </button>
     </span>
   );
@@ -787,15 +790,16 @@ function SpaceRow({
   summary,
   children,
 }: SpaceRowProps) {
+  const { t } = useTranslation();
   const { project } = entry;
   const isV2 = project.kind === 'v2';
   const live = isV2 && summary.running > 0;
   const lastActivity = projectLastActivityAt(entry);
-  const parts = isV2 ? spaceSignalParts(summary) : ['Legacy · read-only'];
+  const parts = isV2 ? spaceSignalParts(summary) : [t('space.readOnly')];
   const hint = [
     project.name,
-    parts.length > 0 ? parts.join(' · ') : isV2 ? 'No open work' : null,
-    lastActivity ? `Last activity ${formatRelative(lastActivity, { now })}` : null,
+    parts.length > 0 ? parts.join(' · ') : isV2 ? t('space.noOpen') : null,
+    lastActivity ? t('sidebar.last', { time: formatRelative(lastActivity, { now }) }) : null,
   ]
     .filter(Boolean)
     .join('\n');
@@ -833,7 +837,7 @@ function SpaceRow({
               {live && (
                 <span
                   role="img"
-                  aria-label={LIVE_LABEL}
+                  aria-label={t('sidebar.running')}
                   className="h-1.5 w-1.5 shrink-0 rounded-full bg-agent-running motion-safe:animate-pulse"
                 />
               )}
@@ -846,7 +850,7 @@ function SpaceRow({
         <button
           type="button"
           aria-pressed={pinned}
-          aria-label={`${pinned ? 'Unpin' : 'Pin'} ${project.name}`}
+          aria-label={t(pinned ? 'sidebar.unpin' : 'sidebar.pin', { name: project.name })}
           onClick={() => onPin(!pinned)}
           className={cn(
             'flex h-6 w-6 shrink-0 items-center justify-center rounded text-sidebar-foreground/40 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring',
@@ -863,7 +867,7 @@ function SpaceRow({
         <button
           type="button"
           aria-expanded={expanded}
-          aria-label={`${expanded ? 'Collapse' : 'Expand'} ${project.name}`}
+          aria-label={t(expanded ? 'sidebar.collapse' : 'sidebar.expand', { name: project.name })}
           onClick={onToggle}
           className="flex h-8 w-6 shrink-0 items-center justify-center rounded-md text-sidebar-foreground/40 hover:text-sidebar-foreground/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring"
         >
@@ -913,6 +917,7 @@ interface SidebarIntentRowProps {
 }
 
 function SidebarIntentRow({ item, current = false, highlighted = false }: SidebarIntentRowProps) {
+  const { t } = useTranslation();
   const { projectId } = item.intentMeta;
   const titleRef = useRef<HTMLSpanElement>(null);
   const [fullTitle, setFullTitle] = useState<string | undefined>(undefined);
@@ -942,7 +947,7 @@ function SidebarIntentRow({ item, current = false, highlighted = false }: Sideba
           <span
             role="status"
             aria-busy="true"
-            aria-label="Loading intent"
+            aria-label={t('sidebar.loading')}
             className="block h-3.5 w-32 animate-pulse rounded-sm bg-primary/10"
           />
         ) : (
@@ -996,9 +1001,27 @@ const CircleFadingCheck = createLucideIcon('CircleFadingCheck', [
 ]);
 
 const SECTION_NAV: { key: IntentSection; label: string; icon: LucideIcon }[] = [
-  { key: 'work', label: 'Workspace', icon: FolderOpen },
-  { key: 'overview', label: 'Execution', icon: CircleFadingCheck },
-  { key: 'graph', label: 'Graph', icon: Network },
+  {
+    key: 'work',
+    get label() {
+      return uiI18n.t('navigation.workspace');
+    },
+    icon: FolderOpen,
+  },
+  {
+    key: 'overview',
+    get label() {
+      return uiI18n.t('navigation.execution');
+    },
+    icon: CircleFadingCheck,
+  },
+  {
+    key: 'graph',
+    get label() {
+      return uiI18n.t('navigation.graph');
+    },
+    icon: Network,
+  },
 ];
 
 function IntentSectionTabs({
@@ -1010,8 +1033,9 @@ function IntentSectionTabs({
   intentId: string;
   currentSection: IntentSection | null;
 }) {
+  const { t } = useTranslation();
   return (
-    <nav className="flex flex-col gap-px pl-7 pr-1 py-1" aria-label="Intent sections">
+    <nav className="flex flex-col gap-px pl-7 pr-1 py-1" aria-label={t('sidebar.sections')}>
       {SECTION_NAV.map(({ key, label, icon: Icon }) => (
         <Link
           key={key}

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // GitHub OAuth and GitHub App credentials coexist at platform level. Projects
 // choose one auth type when their repositories are bound.
 
@@ -23,6 +25,7 @@ interface Props {
 }
 
 export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props) {
+  const { t } = useTranslation();
   const [config, setConfig] = useState<GitHubAdminConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -41,7 +44,11 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
       })
       .catch((error) => {
         console.error('Failed to load GitHub integration config:', error);
-        setLoadError(error instanceof Error ? error.message : 'Failed to load configuration');
+        setLoadError(
+          error instanceof Error
+            ? error.message
+            : uiI18n.t('codeCommitSourceControlCard.failedToLoadConfiguration'),
+        );
       })
       .finally(() => setLoading(false));
   }, []);
@@ -68,7 +75,10 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
       setSaveResult('error');
       const body = (error as { body?: { error?: string } })?.body;
       setErrorMessage(
-        body?.error || (error instanceof Error ? error.message : 'Failed to save configuration'),
+        body?.error ||
+          (error instanceof Error
+            ? error.message
+            : t('codeCommitSourceControlCard.failedToSaveConfiguration')),
       );
     } finally {
       setSaving(false);
@@ -86,17 +96,17 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
             ok={oauthConfigured || config.appConfigured}
             okLabel={
               oauthConfigured && config.appConfigured
-                ? 'OAuth + App ready'
+                ? uiI18n.t('gitHubSourceControlCard.oauthAppReady')
                 : oauthConfigured
-                  ? 'OAuth ready'
-                  : 'App ready'
+                  ? uiI18n.t('gitHubSourceControlCard.oauthReady')
+                  : t('gitHubSourceControlCard.appReady')
             }
-            notOkLabel="Setup needed"
+            notOkLabel={t('gitHubSourceControlCard.setupNeeded')}
             notOkTone="warning"
           />
         )
       }
-      description="Configure both integrations; each space chooses OAuth delegation or the GitHub App."
+      description={t('gitHubSourceControlCard.configureBothIntegrationsEachSpaceChoosesOAuth')}
     >
       {loading ? (
         <div className="space-y-3">
@@ -110,11 +120,11 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
           <section className="space-y-2.5">
             <div className="flex items-center gap-2">
               <Users className="h-4 w-4 text-muted-foreground" />
-              <p className="text-xs font-semibold">OAuth app</p>
+              <p className="text-xs font-semibold">{t('gitHubSourceControlCard.oauthApp')}</p>
               <ConfigStatusBadge ok={oauthConfigured} />
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Owners and admins can explicitly delegate their connected identity to a space.
+              {t('gitHubSourceControlCard.ownersAndAdminsCanExplicitlyDelegateTheir')}
             </p>
             <OAuthAppConfigForm
               providerId="github-issues"
@@ -130,12 +140,12 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
               <ConfigStatusBadge ok={Boolean(config?.appConfigured)} />
             </div>
             <p className="text-[11px] text-muted-foreground">
-              Install the App on any organization or personal account. Installation and repository
-              permissions are discovered and verified when a space is bound.
+              {t('gitHubSourceControlCard.installTheAppOnAnyOrganizationOr')}
             </p>
             {config?.appIdentity && (
               <p className="text-[11px] text-muted-foreground">
-                Authenticated as <span className="font-mono">{config.appIdentity}</span>
+                {t('gitHubSourceControlCard.authenticatedAs')}{' '}
+                <span className="font-mono">{config.appIdentity}</span>
               </p>
             )}
             {config?.appConfigurationError && (
@@ -144,13 +154,13 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
 
             <div className="space-y-1.5">
               <Label htmlFor="github-app-id" className="text-xs">
-                App ID
+                {t('gitHubSourceControlCard.appID')}
               </Label>
               <Input
                 id="github-app-id"
                 value={appId}
                 onChange={(event) => setAppId(event.target.value)}
-                placeholder="e.g. 123456"
+                placeholder={t('gitHubSourceControlCard.eG123456')}
                 className="h-9 font-mono text-sm"
                 autoComplete="off"
               />
@@ -158,8 +168,8 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
 
             <div className="space-y-1.5">
               <Label htmlFor="github-app-private-key" className="flex items-center gap-2 text-xs">
-                Private Key (PEM)
-                {config?.privateKeySet && <ConfigStatusBadge ok okLabel="Set" />}
+                {t('gitHubSourceControlCard.privateKeyPEM')}
+                {config?.privateKeySet && <ConfigStatusBadge ok okLabel={t('keys.set')} />}
               </Label>
               <textarea
                 id="github-app-private-key"
@@ -167,7 +177,7 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
                 onChange={(event) => setPrivateKey(event.target.value)}
                 placeholder={
                   config?.privateKeySet
-                    ? 'Paste a new key to rotate, or leave blank'
+                    ? t('gitHubSourceControlCard.pasteANewKeyToRotateOr')
                     : '-----BEGIN RSA PRIVATE KEY-----'
                 }
                 rows={4}
@@ -180,9 +190,9 @@ export function GitHubSourceControlCard({ oauthConfigured, onOAuthSaved }: Props
               onClick={handleSaveApp}
               disabled={!hasAppChanges}
               saving={saving}
-              label="Save GitHub App Settings"
+              label={t('gitHubSourceControlCard.saveGitHubAppSettings')}
               result={saveResult}
-              savedMessage="Saved and verified"
+              savedMessage={t('codeCommitSourceControlCard.savedAndVerified')}
               errorMessage={errorMessage}
             />
           </section>

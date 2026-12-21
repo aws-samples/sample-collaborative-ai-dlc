@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Plus } from 'lucide-react';
 
@@ -27,12 +28,13 @@ export function JiraConnectButton({
   onConnect,
   onPickProject,
 }: Props) {
+  const { t } = useTranslation();
   if (jiraConnected) {
     return (
       <div className="flex justify-end pt-2">
         <Button size="sm" variant="outline" onClick={onPickProject} disabled={togglingTracker}>
           <Plus aria-hidden="true" className="h-3 w-3" />
-          Add Jira project
+          {t('jira.add')}
         </Button>
       </div>
     );
@@ -44,13 +46,13 @@ export function JiraConnectButton({
           size="sm"
           variant="outline"
           disabled
-          title="Jira Cloud OAuth credentials are not configured for this deployment."
+          title={t('jiraConnectButton.jiraCloudOAuthCredentialsAreNotConfigured')}
         >
-          Connect Jira Cloud
+          {t('jiraConnectButton.connectJiraCloud')}
         </Button>
         <p className="text-[11px] text-muted-foreground max-w-xs text-right">
-          Jira Cloud isn’t configured for this deployment. Ask an administrator to add OAuth
-          credentials in <strong>Platform Admin → Trackers</strong>.
+          {t('jiraConnectButton.jiraCloudIsnTConfiguredForThis')}{' '}
+          <strong>{t('jiraConnectButton.platformAdminTrackers')}</strong>.
         </p>
       </div>
     );
@@ -58,7 +60,9 @@ export function JiraConnectButton({
   return (
     <div className="flex justify-end pt-2">
       <Button size="sm" variant="outline" onClick={onConnect} disabled={connectingJira}>
-        {connectingJira ? 'Connecting…' : 'Connect Jira Cloud'}
+        {connectingJira
+          ? t('jiraConnectButton.connecting')
+          : t('jiraConnectButton.connectJiraCloud')}
       </Button>
     </div>
   );

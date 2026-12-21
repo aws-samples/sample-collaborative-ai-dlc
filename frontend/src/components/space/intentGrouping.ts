@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { Intent } from '@/services/intents';
 import { intentAttention } from '@/lib/sprintStatus';
 import { deriveIntentStatus, type DerivedIntentStatus } from '@/lib/statusModel';
@@ -69,11 +70,21 @@ export const SPACE_FILTERS: readonly SpaceFilter[] = [
 ];
 
 export const SPACE_FILTER_LABELS: Record<SpaceFilter, string> = {
-  all: 'All',
-  active: 'Active',
-  'needs-attention': 'Needs your attention',
-  failed: 'Failed',
-  finished: 'Finished',
+  get all() {
+    return uiI18n.t('intent.all');
+  },
+  get active() {
+    return uiI18n.t('intent.active');
+  },
+  get 'needs-attention'() {
+    return uiI18n.t('work.attention');
+  },
+  get failed() {
+    return uiI18n.t('work.failed');
+  },
+  get finished() {
+    return uiI18n.t('intent.finished');
+  },
 };
 
 /** The space page's address keeps the filter under this search parameter. */

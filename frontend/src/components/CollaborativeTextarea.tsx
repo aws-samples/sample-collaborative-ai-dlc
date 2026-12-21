@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { defaultKeymap } from '@codemirror/commands';
@@ -138,6 +140,7 @@ export function CollaborativeTextarea({
   onFocus,
   onBlur,
 }: Props) {
+  const { t } = useTranslation();
   const { readOnly } = useSpacePermissions();
   const disabled = disabledProp || readOnly;
   const hostRef = useRef<HTMLDivElement>(null);
@@ -172,7 +175,7 @@ export function CollaborativeTextarea({
         const user = state.user ?? {};
         positions.push({
           clientId,
-          name: user.name || 'Anonymous',
+          name: user.name || uiI18n.t('collaborativeTextarea.anonymous'),
           color: user.color || '#64748b',
           index: absolute.index,
           line: view ? view.state.doc.lineAt(absolute.index).number : 1,
@@ -350,7 +353,8 @@ export function CollaborativeTextarea({
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
             {nearbyUsers.length > 0 && (
               <span className="shrink-0 font-medium text-amber-600 dark:text-amber-400">
-                {nearbyUsers.map((user) => user.name).join(', ')} on this line
+                {nearbyUsers.map((user) => user.name).join(', ')}{' '}
+                {t('collaborativeTextarea.onThisLine')}
               </span>
             )}
             {remotePositions.map((position) => (
@@ -359,7 +363,7 @@ export function CollaborativeTextarea({
                 type="button"
                 className="inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 hover:bg-muted hover:text-foreground"
                 onClick={() => revealRemoteCursor(position)}
-                title={`Show ${position.name}'s cursor`}
+                title={t('collaborativeTextarea.showNameSCursor', { name: position.name })}
               >
                 <span
                   className="h-1.5 w-1.5 rounded-full"

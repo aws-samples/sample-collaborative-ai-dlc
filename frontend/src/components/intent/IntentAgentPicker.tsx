@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useId } from 'react';
 import type { AgentCapabilities, AgentModel } from '@/services/agents';
 import type { AgentCli } from '@/services/projects';
@@ -7,7 +9,7 @@ import {
   AGENT_CREDENTIAL_SOURCE_LABELS,
   modelListSources,
 } from '@/lib/agentCli';
-import { BEDROCK_GATEWAY_UNAVAILABLE } from '@/lib/bedrockGateway';
+import { bedrockGatewayUnavailable } from '@/lib/bedrockGateway';
 import { CachedModelListNote } from '@/components/settings/CachedModelListNote';
 import { UnpricedModelNote } from '@/components/settings/UnpricedModelNote';
 import { Button } from '@/components/ui/button';
@@ -55,6 +57,7 @@ export function IntentAgentPicker({
   onSelect,
   onAddCredential,
 }: AgentPickerProps) {
+  const { t } = useTranslation();
   const groupId = useId();
   const runtimeCliStatus = new Map(
     (agentCapabilities?.runtimeClis ?? []).map((status) => [status.cli, status]),
@@ -75,9 +78,9 @@ export function IntentAgentPicker({
         <Bot className="h-4 w-4 text-muted-foreground" />
         <div className="flex items-center gap-1">
           <span id={groupId} className="text-sm font-medium">
-            Agent CLI
+            {t('intentAgentPicker.agentCLI')}
           </span>
-          <span className="text-destructive" title="Required" aria-hidden="true">
+          <span className="text-destructive" title={t('common.required')} aria-hidden="true">
             *
           </span>
         </div>
@@ -85,7 +88,7 @@ export function IntentAgentPicker({
           <Loader2
             className="h-3.5 w-3.5 animate-spin text-muted-foreground"
             role="status"
-            aria-label="Loading agent CLIs"
+            aria-label={t('intentAgentPicker.loadingAgentCLIs')}
             data-testid="agent-cli-loader"
           />
         )}
@@ -117,14 +120,14 @@ export function IntentAgentPicker({
             const disabledByAdmin =
               status?.enabled === false || (agentCapabilities?.disabledClis ?? []).includes(cli);
             const unavailableReason = disabledByAdmin
-              ? 'disabled by admin'
+              ? uiI18n.t('intentAgentPicker.disabledByAdmin')
               : status?.installed === false
-                ? 'not installed'
+                ? t('intentAgentPicker.notInstalled')
                 : status?.authed === false || !source
-                  ? 'no credential'
+                  ? uiI18n.t('intentAgentPicker.noCredential')
                   : status?.unavailableReason === 'bedrock-gateway'
-                    ? BEDROCK_GATEWAY_UNAVAILABLE
-                    : 'unavailable';
+                    ? bedrockGatewayUnavailable()
+                    : uiI18n.t('intentAgentPicker.unavailableHint');
             return (
               <label
                 key={cli}
@@ -156,12 +159,12 @@ export function IntentAgentPicker({
                 <span className="mt-2 flex flex-wrap gap-1 text-2xs text-muted-foreground">
                   {recommendedCli === cli && (
                     <span className="rounded bg-primary/10 px-1.5 py-0.5 text-primary">
-                      recommended
+                      {t('intentAgentPicker.recommended')}
                     </span>
                   )}
                   {source && (
                     <span className="rounded bg-muted px-1.5 py-0.5">
-                      {AGENT_CREDENTIAL_SOURCE_LABELS[source]} key
+                      {AGENT_CREDENTIAL_SOURCE_LABELS[source]} {t('intentAgentPicker.key')}
                     </span>
                   )}
                   {!available && <span>{unavailableReason}</span>}
@@ -176,8 +179,8 @@ export function IntentAgentPicker({
           <p className="text-xs text-muted-foreground">
             {capabilitiesError ??
               (hasEffectiveCredential
-                ? 'No configured agent CLI is currently available.'
-                : 'No agent credential is currently available. Add one before starting this draft.')}
+                ? t('intentAgentPicker.noConfiguredAgentCLIIsCurrentlyAvailable')
+                : t('intentAgentPicker.noAgentCredentialIsCurrentlyAvailableAdd'))}
           </p>
           <Button
             type="button"
@@ -187,7 +190,7 @@ export function IntentAgentPicker({
             onClick={onAddCredential}
           >
             <KeyRound className="mr-1.5 h-3.5 w-3.5" />
-            Add credential
+            {t('intentAgentPicker.addCredential')}
           </Button>
         </div>
       )}
@@ -210,19 +213,23 @@ export function IntentNativeModelPicker({
   disabled,
   onChange,
 }: NativeModelProps) {
+  const { t } = useTranslation();
   // The model of a native draft: the shared draft's own value, picked from the
   // list the runtime reports. A model the list does not hold (a custom id set
   // on the space) stays selectable, so opening the page never changes it.
   const nativeModelOptions: AgentModel[] = agentCapabilities?.models?.[NATIVE_CLI] ?? [];
   const nativeModelChoices: AgentModel[] =
     nativeModel && !nativeModelOptions.some((option) => option.id === nativeModel)
-      ? [{ id: nativeModel, name: `${nativeModel} (custom)` }, ...nativeModelOptions]
+      ? [
+          { id: nativeModel, name: t('intentAgentPicker.customModel', { nativeModel }) },
+          ...nativeModelOptions,
+        ]
       : nativeModelOptions;
 
   return (
     <div className="space-y-1.5" data-testid="native-model">
       <Label htmlFor="draft-model" className="text-sm font-medium">
-        Model
+        {t('intentAgentPicker.model')}
       </Label>
       <Select
         value={nativeModel || MODEL_DEFAULT_SENTINEL}
@@ -237,7 +244,9 @@ export function IntentNativeModelPicker({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value={MODEL_DEFAULT_SENTINEL}>Default — runtime</SelectItem>
+          <SelectItem value={MODEL_DEFAULT_SENTINEL}>
+            {t('intentAgentPicker.defaultRuntime')}
+          </SelectItem>
           {nativeModelChoices.map((model) => (
             <SelectItem key={model.id} value={model.id}>
               <span className="font-mono text-xs">{model.name}</span>
@@ -246,8 +255,8 @@ export function IntentNativeModelPicker({
         </SelectContent>
       </Select>
       <p className="text-xs text-muted-foreground">
-        The model {AGENT_CLI_METADATA[NATIVE_CLI].label} runs this intent with. It starts as the
-        model of this space.
+        {t('intentAgentPicker.theModel')} {AGENT_CLI_METADATA[NATIVE_CLI].label}{' '}
+        {t('intentAgentPicker.runsThisIntentWithItStartsAs')}
       </p>
       <UnpricedModelNote
         options={nativeModelOptions}

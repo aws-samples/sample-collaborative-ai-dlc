@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { OAuthCallbackShell } from '@/components/OAuthCallbackShell';
@@ -10,9 +12,10 @@ import {
 export const SLACK_ADMIN_PATH = '/admin?tab=notifications';
 
 export default function SlackCallback({ personal = false }: { personal?: boolean }) {
+  const { t } = useTranslation();
   const callbackPath = personal ? '/slack/account/callback' : '/slack/callback';
   const returnPath = personal ? '/account/settings' : SLACK_ADMIN_PATH;
-  const settingsLabel = personal ? 'Account settings' : 'Platform Admin';
+  const settingsLabel = personal ? t('navigation.accountSettings') : t('navigation.platformAdmin');
   const location = useLocation();
   const navigate = useNavigate();
   const [params] = useState(() => new URLSearchParams(location.search));
@@ -29,8 +32,12 @@ export default function SlackCallback({ personal = false }: { personal?: boolean
           ? Promise.reject(
               new Error(
                 params.has('error')
-                  ? `Slack authorization was not approved. Try again from ${settingsLabel}.`
-                  : `The authorization link is incomplete. Try again from ${settingsLabel}.`,
+                  ? uiI18n.t('slackCallback.slackAuthorizationWasNotApprovedTryAgain', {
+                      settingsLabel,
+                    })
+                  : uiI18n.t('slackCallback.theAuthorizationLinkIsIncompleteTryAgain', {
+                      settingsLabel,
+                    }),
               ),
             )
           : (personal ? slackAccountService : slackNotificationSettingsService)
@@ -44,7 +51,12 @@ export default function SlackCallback({ personal = false }: { personal?: boolean
       },
       (error) => {
         if (active)
-          setResult({ error: error instanceof Error ? error.message : 'Could not connect Slack.' });
+          setResult({
+            error:
+              error instanceof Error
+                ? error.message
+                : uiI18n.t('slackCallback.couldNotConnectSlack'),
+          });
       },
     );
     return () => {
@@ -60,13 +72,13 @@ export default function SlackCallback({ personal = false }: { personal?: boolean
   if (result.success) return <OAuthCallbackShell status="success" providerLabel="Slack" />;
   return (
     <OAuthCallbackShell status="custom" providerLabel="Slack">
-      <h1 className="font-semibold">Slack connection incomplete</h1>
+      <h1 className="font-semibold">{t('slackCallback.slackConnectionIncomplete')}</h1>
       <p role="alert" className="text-sm text-muted-foreground">
         {result.error}
       </p>
       <Button asChild variant="outline">
         <Link to={returnPath} replace>
-          Back to {settingsLabel}
+          {t('slackCallback.backTo')} {settingsLabel}
         </Link>
       </Button>
     </OAuthCallbackShell>

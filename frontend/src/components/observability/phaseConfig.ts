@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { StageStep } from './StepNode';
 
 export interface PhaseConfig {
@@ -22,38 +23,130 @@ export const PHASE_ORDER: PhaseKey[] = ['INCEPTION', 'CONSTRUCTION', 'REVIEW', '
 // Rangée principale (mandatory) : Workspace Detection → Requirements Analysis → Workflow Planning → Application Design → Units Generation
 // Rangée secondaire (conditional, sous la principale) : Reverse Engineering (sous WD), User Stories (sous RA)
 export const INCEPTION_MAIN: StageStep[] = [
-  { key: 'workspace_detection', label: 'Workspace Detection', mandatory: true },
-  { key: 'requirements_analysis', label: 'Requirements Analysis', mandatory: true },
-  { key: 'workflow_planning', label: 'Workflow Planning', mandatory: true },
-  { key: 'application_design', label: 'Application Design', mandatory: false },
-  { key: 'units_generation', label: 'Units Generation', mandatory: false },
+  {
+    key: 'workspace_detection',
+    get label() {
+      return uiI18n.t('phaseConfig.workspaceDetection');
+    },
+    mandatory: true,
+  },
+  {
+    key: 'requirements_analysis',
+    get label() {
+      return uiI18n.t('phaseConfig.requirementsAnalysis');
+    },
+    mandatory: true,
+  },
+  {
+    key: 'workflow_planning',
+    get label() {
+      return uiI18n.t('phaseConfig.workflowPlanning');
+    },
+    mandatory: true,
+  },
+  {
+    key: 'application_design',
+    get label() {
+      return uiI18n.t('phaseConfig.applicationDesign');
+    },
+    mandatory: false,
+  },
+  {
+    key: 'units_generation',
+    get label() {
+      return uiI18n.t('phaseConfig.unitsGeneration');
+    },
+    mandatory: false,
+  },
 ];
 
 export const INCEPTION_SUB: StageStep[] = [
-  { key: 'reverse_engineering', label: 'Reverse Engineering', mandatory: false },
-  { key: 'user_stories', label: 'User Stories', mandatory: false },
+  {
+    key: 'reverse_engineering',
+    get label() {
+      return uiI18n.t('phaseConfig.reverseEngineering');
+    },
+    mandatory: false,
+  },
+  {
+    key: 'user_stories',
+    get label() {
+      return uiI18n.t('phaseConfig.userStories');
+    },
+    mandatory: false,
+  },
 ];
 
 // Construction — une seule rangée
 export const CONSTRUCTION_STEPS: StageStep[] = [
-  { key: 'functional_design', label: 'Functional Design', mandatory: false },
-  { key: 'nfr_requirements', label: 'NFR Requirements', mandatory: false },
-  { key: 'nfr_design', label: 'NFR Design', mandatory: false },
-  { key: 'infrastructure_design', label: 'Infrastructure Design', mandatory: false },
-  { key: 'code_generation', label: 'Code Generation', mandatory: true },
-  { key: 'build_and_test', label: 'Build and Test', mandatory: true },
+  {
+    key: 'functional_design',
+    get label() {
+      return uiI18n.t('phaseConfig.functionalDesign');
+    },
+    mandatory: false,
+  },
+  {
+    key: 'nfr_requirements',
+    get label() {
+      return uiI18n.t('phaseConfig.nFRRequirements');
+    },
+    mandatory: false,
+  },
+  {
+    key: 'nfr_design',
+    get label() {
+      return uiI18n.t('phaseConfig.nFRDesign');
+    },
+    mandatory: false,
+  },
+  {
+    key: 'infrastructure_design',
+    get label() {
+      return uiI18n.t('phaseConfig.infrastructureDesign');
+    },
+    mandatory: false,
+  },
+  {
+    key: 'code_generation',
+    get label() {
+      return uiI18n.t('phaseConfig.codeGeneration');
+    },
+    mandatory: true,
+  },
+  {
+    key: 'build_and_test',
+    get label() {
+      return uiI18n.t('phaseConfig.buildandTest');
+    },
+    mandatory: true,
+  },
 ];
 
 export const REVIEW_STEPS: StageStep[] = [
-  { key: 'code_review', label: 'Code Review', mandatory: true },
-  { key: 'pr_approval', label: 'PR Approval', mandatory: true },
+  {
+    key: 'code_review',
+    get label() {
+      return uiI18n.t('phaseConfig.codeReview');
+    },
+    mandatory: true,
+  },
+  {
+    key: 'pr_approval',
+    get label() {
+      return uiI18n.t('phaseConfig.pRApproval');
+    },
+    mandatory: true,
+  },
 ];
 
 // steps = toutes les steps (pour comptage), mainSteps/subSteps pour le rendu 2D
 export const PHASE_CONFIGS: PhaseConfig[] = [
   {
     key: 'INCEPTION',
-    label: 'INCEPTION PHASE',
+    get label() {
+      return uiI18n.t('phaseConfig.inceptionPHASE');
+    },
     icon: '🔵',
     headerBg: 'bg-blue-100/80 dark:bg-blue-950/70',
     headerText: 'text-blue-900 dark:text-blue-100',
@@ -68,7 +161,9 @@ export const PHASE_CONFIGS: PhaseConfig[] = [
   },
   {
     key: 'CONSTRUCTION',
-    label: 'CONSTRUCTION PHASE',
+    get label() {
+      return uiI18n.t('phaseConfig.constructionPHASE');
+    },
     icon: '🟢',
     headerBg: 'bg-emerald-100/80 dark:bg-emerald-950/70',
     headerText: 'text-emerald-900 dark:text-emerald-100',
@@ -83,7 +178,9 @@ export const PHASE_CONFIGS: PhaseConfig[] = [
   },
   {
     key: 'REVIEW',
-    label: 'REVIEW PHASE',
+    get label() {
+      return uiI18n.t('phaseConfig.reviewPHASE');
+    },
     icon: '🟣',
     headerBg: 'bg-violet-100/80 dark:bg-violet-950/70',
     headerText: 'text-violet-900 dark:text-violet-100',
@@ -98,7 +195,9 @@ export const PHASE_CONFIGS: PhaseConfig[] = [
   },
   {
     key: 'OPERATIONS',
-    label: 'OPERATIONS PHASE',
+    get label() {
+      return uiI18n.t('phaseConfig.operationsPHASE');
+    },
     icon: '🟠',
     headerBg: 'bg-amber-100/80 dark:bg-amber-950/70',
     headerText: 'text-amber-900 dark:text-amber-100',

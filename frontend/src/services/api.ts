@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { authService } from './auth';
 import { onUserCacheEnded } from '@/lib/persistentCache';
 import {
@@ -45,7 +46,7 @@ async function fetchWithAuth(path: string, options: RequestInit = {}): Promise<R
     if (expired) {
       notifySessionExpired(epoch);
     }
-    throw new ApiError(401, 'Not authenticated');
+    throw new ApiError(401, uiI18n.t('common.unauthenticated'));
   }
 
   const response = await fetch(`${API_BASE_URL}${path}`, {
@@ -87,7 +88,7 @@ async function fetchWithAuth(path: string, options: RequestInit = {}): Promise<R
         ? parsed.message
         : parsed && typeof parsed.error === 'string' && parsed.error
           ? parsed.error
-          : rawText || 'Request failed';
+          : rawText || uiI18n.t('common.requestFailed');
     throw new ApiError(response.status, message, parsed);
   }
 
@@ -95,7 +96,7 @@ async function fetchWithAuth(path: string, options: RequestInit = {}): Promise<R
 }
 
 function abortError(): DOMException {
-  return new DOMException('The request was aborted.', 'AbortError');
+  return new DOMException(uiI18n.t('api.theRequestWasAborted'), 'AbortError');
 }
 
 export interface ApiGetOptions {

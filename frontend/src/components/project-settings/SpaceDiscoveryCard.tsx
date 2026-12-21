@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // Project Settings → General → Discovery: whether people who are not members
 // can find this space in Browse spaces. The description they see there is the
 // space's own description, edited in the General card.
@@ -18,6 +19,7 @@ interface Props {
 }
 
 export function SpaceDiscoveryCard({ project, canEdit, onProjectUpdated }: Props) {
+  const { t } = useTranslation();
   // null until the Owner flips the switch, so it always shows the space's
   // current setting, including a fresher copy that arrives after the page opened.
   const [draft, setDraft] = useState<boolean | null>(null);
@@ -40,7 +42,7 @@ export function SpaceDiscoveryCard({ project, canEdit, onProjectUpdated }: Props
       invalidateProjects();
       setResult('saved');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save');
+      setError(err instanceof Error ? err.message : t('settings.saveError'));
       setResult('error');
     } finally {
       setSaving(false);
@@ -51,20 +53,16 @@ export function SpaceDiscoveryCard({ project, canEdit, onProjectUpdated }: Props
   return (
     <SettingsCard
       icon={<Compass />}
-      title="Discovery"
-      description="Let people who are not members find this space and ask to join."
+      title={t('settings.discovery')}
+      description={t('settings.discoverHint')}
     >
       <div className="space-y-4">
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-0.5">
             <Label htmlFor="space-discoverable" className="text-xs">
-              Discoverable
+              {t('settings.discoverable')}
             </Label>
-            <p className="text-[11px] text-muted-foreground">
-              Lists this space in Browse spaces with its name, description and Owners. Its intents,
-              workflows and discussions stay members-only. Turning this off cancels pending
-              requests.
-            </p>
+            <p className="text-[11px] text-muted-foreground">{t('settings.discoverDetails')}</p>
           </div>
           <Switch
             id="space-discoverable"
@@ -78,7 +76,7 @@ export function SpaceDiscoveryCard({ project, canEdit, onProjectUpdated }: Props
             onClick={save}
             disabled={!changed}
             saving={saving}
-            label="Save Discovery"
+            label={t('settings.saveDiscovery')}
             result={result}
             errorMessage={error}
           />

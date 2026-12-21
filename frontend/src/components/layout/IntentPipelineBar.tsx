@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Circle, LoaderCircle, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -34,6 +36,7 @@ export function IntentPhaseBreadcrumb({
 }: {
   onOpenScopeDefinition?: () => void;
 }) {
+  const { t } = useTranslation();
   const {
     detail,
     compiled,
@@ -193,13 +196,15 @@ export function IntentPhaseBreadcrumb({
           const halted = terminal && !complete && failed === 0;
           const stopped = halted && (done > 0 || stoppedSteps > 0);
           const open = openPhase === group.phase;
-          const progress = `${done} of ${runs.length} ${runs.length === 1 ? 'stage' : 'stages'}`;
+          const progress = uiI18n.t('quantities.progress', { count: runs.length, done });
           const subtitle =
             failedStage && !complete
-              ? `Failed at ${displayStageName(failedStage.stageId)}`
+              ? t('intentPipelineBar.failedAtValue', {
+                  value: displayStageName(failedStage.stageId),
+                })
               : halted
-                ? `${progress} · ${stopped ? 'stopped' : 'not run'}`
-                : `${progress} done`;
+                ? `${progress} · ${stopped ? 'stopped' : uiI18n.t('intentPipelineBar.notRun')}`
+                : uiI18n.t('intentPipelineBar.progressDone', { progress });
 
           return (
             <Popover
@@ -268,11 +273,13 @@ export function IntentPhaseBreadcrumb({
                       title={
                         failedStage && !complete
                           ? subtitle
-                          : `${done} of ${runs.length} stages in scope ${done === 1 ? 'is' : 'are'} done${
-                              perUnit
-                                ? '. A stage that runs per unit counts once for each unit.'
-                                : ''
-                            }`
+                          : uiI18n.t('quantities.doneInScope', {
+                              count: done,
+                              total: runs.length,
+                              hint: perUnit
+                                ? uiI18n.t('intentPipelineBar.aStageThatRunsPerUnitCounts')
+                                : '',
+                            })
                       }
                     >
                       {subtitle}
@@ -284,10 +291,13 @@ export function IntentPhaseBreadcrumb({
                 <div className="border-b px-4 py-3">
                   <h3 className="text-sm font-semibold">{phaseNameOf(group.phase)}</h3>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {done} resolved · {runCount('running')} running
-                    {runCount('failed') > 0 && ` · ${runCount('failed')} failed`}
-                    {runCount('stopped') > 0 && ` · ${runCount('stopped')} stopped`} ·{' '}
-                    {runCount('pending')} pending
+                    {done} {t('intentPipelineBar.resolved')} {runCount('running')}{' '}
+                    {t('messageBubble.running')}
+                    {runCount('failed') > 0 &&
+                      t('intentPipelineBar.failedCount', { count: runCount('failed') })}
+                    {runCount('stopped') > 0 &&
+                      t('intentPipelineBar.stoppedCount', { count: runCount('stopped') })}{' '}
+                    · {runCount('pending')} {t('intentPipelineBar.pending')}
                   </p>
                 </div>
                 <div className="space-y-1 bg-muted/30 p-2">
@@ -310,8 +320,9 @@ export function IntentPhaseBreadcrumb({
                       </span>
                       {step.runs.length > 1 && (
                         <span className="shrink-0 tabular-nums text-muted-foreground">
-                          {step.runs.filter((run) => run === 'done').length} of {step.runs.length}{' '}
-                          units done
+                          {step.runs.filter((run) => run === 'done').length}{' '}
+                          {t('questionEditor.of')} {step.runs.length}{' '}
+                          {t('intentPipelineBar.unitsDone')}
                         </span>
                       )}
                       <span
@@ -320,7 +331,19 @@ export function IntentPhaseBreadcrumb({
                           step.state === 'failed' && 'text-agent-error-fg',
                         )}
                       >
-                        {step.state}
+                        {uiI18n.resolvedLanguage === 'ja'
+                          ? t(
+                              (
+                                {
+                                  done: 'artifactContentEditor.done',
+                                  running: 'status.running',
+                                  failed: 'work.failed',
+                                  stopped: 'intentPipelineBar.stopped',
+                                  pending: 'status.pending',
+                                } as const
+                              )[step.state],
+                            )
+                          : step.state}
                       </span>
                     </div>
                   ))}
@@ -328,8 +351,8 @@ export function IntentPhaseBreadcrumb({
                 <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-[11px] text-muted-foreground">
                   <span>
                     {group.excluded > 0
-                      ? `${group.excluded} ${group.excluded === 1 ? 'stage is' : 'stages are'} outside this selection.`
-                      : 'All workflow stages in this phase are selected.'}
+                      ? uiI18n.t('quantities.outside', { count: group.excluded })
+                      : t('intentPipelineBar.allWorkflowStagesInThisPhaseAre')}
                   </span>
                   {group.excluded > 0 && onOpenScopeDefinition && (
                     <button
@@ -340,7 +363,7 @@ export function IntentPhaseBreadcrumb({
                         onOpenScopeDefinition();
                       }}
                     >
-                      Scope definition
+                      {t('intentPipelineBar.scopeDefinition')}
                     </button>
                   )}
                 </div>

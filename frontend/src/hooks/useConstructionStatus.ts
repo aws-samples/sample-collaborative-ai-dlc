@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { agentsService } from '../services/agents';
 import type { TaskAgentStatus, AgentQuestion } from '../services/agents';
@@ -20,8 +21,7 @@ interface TaskStream {
 
 function formatAgentErrorMessage(message?: string) {
   return `\n\n### Agent failed\n\n${
-    message ||
-    'The agent failed before it could complete. Please check the agent settings and try again.'
+    message || uiI18n.t('useAgentStatus.theAgentFailedBeforeItCouldComplete')
   }\n`;
 }
 

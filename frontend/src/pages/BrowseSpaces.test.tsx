@@ -1,3 +1,5 @@
+import { I18nextProvider } from 'react-i18next';
+import { createUiI18n } from '@/lib/i18n';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -49,6 +51,24 @@ beforeEach(() => {
 });
 
 describe('BrowseSpaces', () => {
+  it('renders Japanese request actions while keeping the space name intact', async () => {
+    render(
+      <I18nextProvider i18n={createUiI18n('ja')}>
+        <MemoryRouter>
+          <BrowseSpaces />
+        </MemoryRouter>
+      </I18nextProvider>,
+    );
+    await userEvent.click(
+      await screen.findByRole('button', { name: '「Payments」へのアクセスを申請' }),
+    );
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(
+      /「Payments」のオーナーに参加を申請/,
+    );
+    expect(screen.getByRole('button', { name: '閉じる' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '申請を送信' })).toBeVisible();
+  });
+
   it('lists discoverable spaces with their description, Owners and the right action', async () => {
     renderPage();
     const list = await screen.findByRole('list', { name: 'Discoverable spaces' });

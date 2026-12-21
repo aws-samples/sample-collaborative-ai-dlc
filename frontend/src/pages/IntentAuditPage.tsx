@@ -1,3 +1,6 @@
+import { statusLabel } from '@/lib/statusModel';
+import { useTranslation } from 'react-i18next';
+import { uiI18n } from '@/lib/i18n';
 // Intent Audit — process-evidence drill-down for one intent: what the agents
 // READ from the business graph (the attention ledger), what derive-time
 // enrichment cost, sensor findings, and derived advisories. This page is how
@@ -46,6 +49,7 @@ function SummaryStat({ label, value }: { label: string; value: string }) {
 }
 
 export default function IntentAuditPage() {
+  const { t: translate } = useTranslation();
   const { projectId, intentId, detail, loading: contextLoading, error: contextError } = useIntent();
   const navigate = useNavigate();
   const { project } = useProjectCache(projectId);
@@ -77,7 +81,7 @@ export default function IntentAuditPage() {
         if (!cancelled) setAudit(a);
       })
       .catch(() => {
-        if (!cancelled) setError('Failed to load intent audit');
+        if (!cancelled) setError(uiI18n.t('intentAuditPage.failedToLoadIntentAudit'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -99,7 +103,9 @@ export default function IntentAuditPage() {
 
   if (contextError || error || !audit) {
     return (
-      <div className="text-sm text-destructive">{contextError ?? error ?? 'Audit unavailable'}</div>
+      <div className="text-sm text-destructive">
+        {contextError ?? error ?? translate('intentAuditPage.auditUnavailable')}
+      </div>
     );
   }
 
@@ -125,18 +131,18 @@ export default function IntentAuditPage() {
             <button
               onClick={() => navigate(`/space/${projectId}/intent/${intentId}/observability`)}
               className="text-muted-foreground hover:text-foreground transition-colors"
-              aria-label="Back to intent execution"
+              aria-label={translate('intentAuditPage.backToIntentExecution')}
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
             <h1 className="text-lg font-bold tracking-tight truncate">
-              {project?.name ?? 'Space'}
+              {project?.name ?? translate('space.singular')}
             </h1>
             <span className="text-xs text-muted-foreground truncate max-w-[240px]">
               {detail?.intent.title ?? intentId}
             </span>
             <Badge variant="outline" className="text-[10px] h-5 bg-muted/40">
-              Audit
+              {translate('navigation.audit')}
             </Badge>
           </div>
         </div>
@@ -145,13 +151,29 @@ export default function IntentAuditPage() {
           ['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(detail?.intent.status ?? '') && (
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Completion consistency</CardTitle>
+                <CardTitle className="text-sm">
+                  {translate('intentAuditPage.completionConsistency')}
+                </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
                 <p>
-                  {audit.completion.state === 'unknown' ? 'Unverified' : audit.completion.state}:{' '}
-                  {audit.completion.integrated} of {audit.completion.total} units verified
-                  integrated, {audit.completion.skipped} explicitly omitted.
+                  {audit.completion.state === 'unknown'
+                    ? translate('intentAuditPage.unverified')
+                    : uiI18n.resolvedLanguage === 'ja'
+                      ? translate(
+                          (
+                            {
+                              complete: 'work.completed',
+                              partial: 'intentAuditPage.partial',
+                              incomplete: 'intentAuditPage.incomplete',
+                              aborted: 'intentAuditPage.aborted',
+                            } as const
+                          )[audit.completion.state],
+                        )
+                      : audit.completion.state}
+                  : {audit.completion.integrated} {translate('questionEditor.of')}{' '}
+                  {audit.completion.total} {translate('intentAuditPage.unitsVerifiedIntegrated')}{' '}
+                  {audit.completion.skipped} {translate('intentAuditPage.explicitlyOmitted')}
                 </p>
                 {audit.completion.reason && (
                   <p className="text-muted-foreground">
@@ -160,20 +182,23 @@ export default function IntentAuditPage() {
                 )}
                 {audit.completion.unresolved.slice(0, 50).map((unit) => (
                   <p key={`${unit.sectionIndex}:${unit.slug}`}>
-                    Section {unit.sectionIndex} · {unit.slug}: {unit.state}
+                    {translate('intentAuditPage.section')} {unit.sectionIndex} · {unit.slug}:{' '}
+                    {uiI18n.resolvedLanguage === 'ja'
+                      ? statusLabel('unit', unit.state)
+                      : unit.state}
                     {unit.reason ? ` — ${unit.reason.replaceAll('_', ' ')}` : ''}
                   </p>
                 ))}
                 {audit.completion.unresolved.length > 50 && (
-                  <p>More unresolved units are available in the audit response.</p>
+                  <p>{translate('intentAuditPage.moreUnresolvedUnitsAreAvailableInThe')}</p>
                 )}
                 <Link
                   className="text-primary underline"
                   to={`/space/${projectId}/intent/${intentId}`}
                 >
                   {audit.completion.state === 'incomplete'
-                    ? 'Review integrated work and remaining scope'
-                    : 'Return to the intent and review recorded decisions'}
+                    ? translate('intentAuditPage.reviewIntegratedWorkAndRemainingScope')
+                    : translate('intentAuditPage.returnToTheIntentAndReviewRecorded')}
                 </Link>
               </CardContent>
             </Card>
@@ -184,39 +209,50 @@ export default function IntentAuditPage() {
             <CardHeader className="pb-2">
               <CardTitle className="flex items-center gap-1.5 text-sm">
                 <Boxes className="h-3.5 w-3.5" />
-                Environment
+                {translate('wizard.environment')}
               </CardTitle>
             </CardHeader>
             <CardContent className="grid gap-4 text-xs sm:grid-cols-2 lg:grid-cols-5">
               <div>
-                <div className="text-[11px] text-muted-foreground">Name</div>
+                <div className="text-[11px] text-muted-foreground">
+                  {translate('composer.name')}
+                </div>
                 <div className="mt-0.5 font-medium">{audit.environment.name}</div>
               </div>
               <div>
-                <div className="text-[11px] text-muted-foreground">Revision</div>
+                <div className="text-[11px] text-muted-foreground">
+                  {translate('environmentRevisionWorkspace.revision')}
+                </div>
                 <div className="mt-0.5 break-all font-mono">{audit.environment.revisionId}</div>
               </div>
               <div>
-                <div className="text-[11px] text-muted-foreground">Image digest</div>
+                <div className="text-[11px] text-muted-foreground">
+                  {translate('environmentTab.imageDigest')}
+                </div>
                 <div className="mt-0.5 break-all font-mono">
-                  {audit.environment.imageDigest ?? 'Unavailable'}
+                  {audit.environment.imageDigest ?? translate('aidlcReleasesTab.unavailable')}
                 </div>
               </div>
               <div>
-                <div className="text-[11px] text-muted-foreground">Endpoint</div>
+                <div className="text-[11px] text-muted-foreground">
+                  {translate('intentConfigurationDialog.endpoint')}
+                </div>
                 <div className="mt-0.5 break-all font-mono">
-                  {audit.environment.runtimeEndpoint ?? 'Default'}
+                  {audit.environment.runtimeEndpoint ??
+                    translate('intentConfigurationDialog.default')}
                 </div>
               </div>
               <div className="flex flex-wrap content-start gap-1.5">
                 <Badge variant="outline" className="font-mono text-[10px]">
-                  runtime {audit.environment.runtimeVersion ?? 'legacy'}
+                  {translate('intentAuditPage.runtime')}{' '}
+                  {audit.environment.runtimeVersion ?? uiI18n.t('intentAuditPage.legacy')}
                 </Badge>
                 <Badge variant="outline" className="font-mono text-[10px]">
-                  compatibility {audit.environment.compatibilityVersion}
+                  {translate('environmentTab.compatibility')}{' '}
+                  {audit.environment.compatibilityVersion}
                 </Badge>
                 <Badge variant="outline" className="font-mono text-[10px]">
-                  verification {environmentVerification}
+                  {translate('intentAuditPage.verification')} {environmentVerification}
                 </Badge>
               </div>
             </CardContent>
@@ -226,18 +262,42 @@ export default function IntentAuditPage() {
         {/* ── SUMMARY ────────────────────────────────────────────────── */}
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Process summary</CardTitle>
+            <CardTitle className="text-sm">{translate('intentAuditPage.processSummary')}</CardTitle>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 lg:grid-cols-8">
-              <SummaryStat label="Stages" value={formatCount(summary.stageCount)} />
-              <SummaryStat label="Events" value={formatCount(summary.eventCount)} />
-              <SummaryStat label="Human tasks" value={formatCount(summary.humanTaskCount)} />
-              <SummaryStat label="Metric samples" value={formatCount(summary.metricSamples)} />
-              <SummaryStat label="Graph reads" value={formatCount(summary.graphReadCalls)} />
-              <SummaryStat label="Read volume" value={formatBytes(summary.graphReadBytes)} />
-              <SummaryStat label="Sensor runs" value={formatCount(summary.sensorRuns)} />
-              <SummaryStat label="Findings" value={formatCount(summary.sensorFindings)} />
+              <SummaryStat
+                label={translate('composer.stages')}
+                value={formatCount(summary.stageCount)}
+              />
+              <SummaryStat
+                label={translate('timelineEvents.events')}
+                value={formatCount(summary.eventCount)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.humanTasks')}
+                value={formatCount(summary.humanTaskCount)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.metricSamples')}
+                value={formatCount(summary.metricSamples)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.graphReads')}
+                value={formatCount(summary.graphReadCalls)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.readVolume')}
+                value={formatBytes(summary.graphReadBytes)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.sensorRuns')}
+                value={formatCount(summary.sensorRuns)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.findings')}
+                value={formatCount(summary.sensorFindings)}
+              />
             </div>
           </CardContent>
         </Card>
@@ -248,7 +308,7 @@ export default function IntentAuditPage() {
             <div className="flex items-center justify-between">
               <CardTitle className="text-sm flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5" />
-                Graph enrichment
+                {translate('intentAuditPage.graphEnrichment')}
               </CardTitle>
               <Badge
                 variant="outline"
@@ -258,23 +318,28 @@ export default function IntentAuditPage() {
                     : 'text-[10px] h-5 text-muted-foreground'
                 }
               >
-                {enrichment.mode === 'llm' ? 'LLM summaries on' : 'off'}
+                {enrichment.mode === 'llm'
+                  ? translate('intentAuditPage.llmSummariesOn')
+                  : uiI18n.t('intentAuditPage.off')}
               </Badge>
             </div>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <SummaryStat label="Summary calls" value={formatCount(enrichment.calls)} />
               <SummaryStat
-                label="Enrichment tokens"
+                label={translate('intentAuditPage.summaryCalls')}
+                value={formatCount(enrichment.calls)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.enrichmentTokens')}
                 value={formatCount(enrichment.tokensInput + enrichment.tokensOutput)}
               />
               <SummaryStat
-                label="Enrichment credits"
+                label={translate('intentAuditPage.enrichmentCredits')}
                 value={enrichment.credits ? enrichment.credits.toFixed(2) : '0'}
               />
               <SummaryStat
-                label="Compact reads"
+                label={translate('intentAuditPage.compactReads')}
                 value={`${formatCount(enrichment.reads.compactCalls)} / ${formatCount(
                   enrichment.reads.compactCalls + enrichment.reads.fullCalls,
                 )}`}
@@ -283,15 +348,17 @@ export default function IntentAuditPage() {
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                 <span>
-                  Compact-read share — {formatBytes(enrichment.reads.compactBytes)} targeted vs{' '}
-                  {formatBytes(enrichment.reads.fullBytes)} full-document
+                  {translate('intentAuditPage.compactReadShare')}{' '}
+                  {formatBytes(enrichment.reads.compactBytes)}{' '}
+                  {translate('intentAuditPage.targetedVs')}{' '}
+                  {formatBytes(enrichment.reads.fullBytes)}{' '}
+                  {translate('intentAuditPage.fullDocument')}
                 </span>
                 <span className="tabular-nums">{sharePct != null ? `${sharePct}%` : '—'}</span>
               </div>
               <Progress value={sharePct ?? 0} className="h-1.5" />
               <p className="text-[11px] text-muted-foreground">
-                High share = agents orient via sections/items/summaries instead of loading whole
-                documents. Judge enrichment by this adoption against its token/credit spend above.
+                {translate('intentAuditPage.highShareAgentsOrientViaSectionsItems')}
               </p>
             </div>
           </CardContent>
@@ -300,36 +367,47 @@ export default function IntentAuditPage() {
         {/* ── DERIVATION & STRUCTURE COMPLIANCE ──────────────────────── */}
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Graph derivation & structure compliance</CardTitle>
+            <CardTitle className="text-sm">
+              {translate('intentAuditPage.graphDerivationStructureCompliance')}
+            </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              <SummaryStat label="Derive runs" value={formatCount(derivation.runs)} />
-              <SummaryStat label="Derive failures" value={formatCount(derivation.failures)} />
               <SummaryStat
-                label="Blocks checked"
+                label={translate('intentAuditPage.deriveRuns')}
+                value={formatCount(derivation.runs)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.deriveFailures')}
+                value={formatCount(derivation.failures)}
+              />
+              <SummaryStat
+                label={translate('intentAuditPage.blocksChecked')}
                 value={formatCount(derivation.structuredBlocks.checked)}
               />
               <SummaryStat
-                label="Contract compliance"
+                label={translate('intentAuditPage.contractCompliance')}
                 value={compliancePct != null ? `${compliancePct}%` : '—'}
               />
             </div>
             {derivation.structuredBlocks.checked > 0 && (
               <p className="text-[11px] text-muted-foreground">
-                Structured blocks: {derivation.structuredBlocks.present} present,{' '}
-                {derivation.structuredBlocks.absent} absent, {derivation.structuredBlocks.malformed}{' '}
-                malformed. Absent blocks mean typed graph items were not derived for those artifacts
-                — the compliance signal for the prompt-injected structure contracts.
+                {translate('intentAuditPage.structuredBlocks')}{' '}
+                {derivation.structuredBlocks.present} {translate('intentAuditPage.present')}{' '}
+                {derivation.structuredBlocks.absent} {translate('intentAuditPage.absent')}{' '}
+                {derivation.structuredBlocks.malformed}{' '}
+                {translate('intentAuditPage.malformedAbsentBlocksMeanTypedGraphItems')}
               </p>
             )}
             {promptContext.samples > 0 && (
               <p className="text-[11px] text-muted-foreground">
-                Prompt context (write side): {promptContext.samples} fresh stage prompt(s),{' '}
-                {formatBytes(promptContext.promptBytes)} total (avg{' '}
-                {formatBytes(promptContext.avgPromptBytes ?? 0)}), of which{' '}
-                {formatBytes(promptContext.compiledContextBytes)} was compiled graph context — weigh
-                this cost against the compact-read adoption above.
+                {translate('intentAuditPage.promptContextWriteSide')} {promptContext.samples}{' '}
+                {translate('intentAuditPage.freshStagePromptS')}{' '}
+                {formatBytes(promptContext.promptBytes)} {translate('intentAuditPage.totalAvg')}{' '}
+                {formatBytes(promptContext.avgPromptBytes ?? 0)}
+                {translate('intentAuditPage.ofWhich')}{' '}
+                {formatBytes(promptContext.compiledContextBytes)}{' '}
+                {translate('intentAuditPage.wasCompiledGraphContextWeighThisCost')}
               </p>
             )}
           </CardContent>
@@ -338,20 +416,32 @@ export default function IntentAuditPage() {
         {/* ── READS BY TOOL ──────────────────────────────────────────── */}
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Graph reads by tool</CardTitle>
+            <CardTitle className="text-sm">
+              {translate('intentAuditPage.graphReadsByTool')}
+            </CardTitle>
           </CardHeader>
           <CardContent>
             {graphReads.byTool.length === 0 ? (
-              <span className="text-xs text-muted-foreground">No graph reads recorded</span>
+              <span className="text-xs text-muted-foreground">
+                {translate('intentAuditPage.noGraphReadsRecorded')}
+              </span>
             ) : (
               <table className="w-full text-xs">
                 <thead>
                   <tr className="text-left text-muted-foreground border-b">
-                    <th className="py-1.5 font-medium">Tool</th>
-                    <th className="py-1.5 font-medium text-right">Calls</th>
-                    <th className="py-1.5 font-medium text-right">Bytes</th>
-                    <th className="py-1.5 font-medium text-right">Results</th>
-                    <th className="py-1.5 font-medium text-right">Avg bytes/call</th>
+                    <th className="py-1.5 font-medium">{translate('intentAuditPage.tool')}</th>
+                    <th className="py-1.5 font-medium text-right">
+                      {translate('intentAuditPage.calls')}
+                    </th>
+                    <th className="py-1.5 font-medium text-right">
+                      {translate('intentAuditPage.bytes')}
+                    </th>
+                    <th className="py-1.5 font-medium text-right">
+                      {translate('intentAuditPage.results')}
+                    </th>
+                    <th className="py-1.5 font-medium text-right">
+                      {translate('intentAuditPage.avgBytesCall')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -378,17 +468,25 @@ export default function IntentAuditPage() {
         {units.length > 0 && (
           <Card>
             <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Unit lanes</CardTitle>
+              <CardTitle className="text-sm">{translate('intentAuditPage.unitLanes')}</CardTitle>
             </CardHeader>
             <CardContent>
               <table className="w-full text-xs">
                 <thead>
                   <tr className="text-left text-muted-foreground border-b">
-                    <th className="py-1.5 font-medium">Unit</th>
-                    <th className="py-1.5 font-medium text-right">Reads</th>
-                    <th className="py-1.5 font-medium text-right">Read bytes</th>
-                    <th className="py-1.5 font-medium text-right">Tokens in</th>
-                    <th className="py-1.5 font-medium text-right">Tokens out</th>
+                    <th className="py-1.5 font-medium">{translate('graphNodePanel.unit')}</th>
+                    <th className="py-1.5 font-medium text-right">
+                      {translate('intentAuditPage.reads')}
+                    </th>
+                    <th className="py-1.5 font-medium text-right">
+                      {translate('intentAuditPage.readBytes')}
+                    </th>
+                    <th className="py-1.5 font-medium text-right">
+                      {translate('intentAuditPage.tokensIn')}
+                    </th>
+                    <th className="py-1.5 font-medium text-right">
+                      {translate('intentAuditPage.tokensOut')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -414,11 +512,15 @@ export default function IntentAuditPage() {
         {/* ── ADVISORIES + SENSOR FINDINGS ───────────────────────────── */}
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-sm">Advisories & sensor findings</CardTitle>
+            <CardTitle className="text-sm">
+              {translate('intentAuditPage.advisoriesSensorFindings')}
+            </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
             {advisories.length === 0 && sensors.findings.length === 0 ? (
-              <span className="text-xs text-muted-foreground">Nothing flagged</span>
+              <span className="text-xs text-muted-foreground">
+                {translate('intentAuditPage.nothingFlagged')}
+              </span>
             ) : (
               <>
                 {advisories.map((a, i) => (

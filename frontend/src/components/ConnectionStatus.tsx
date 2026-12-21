@@ -1,13 +1,15 @@
+import { useTranslation } from 'react-i18next';
 interface Props {
   status: string;
 }
 
 export function ConnectionStatus({ status }: Props) {
+  const { t } = useTranslation();
   const statusConfig: Record<string, { color: string; label: string }> = {
-    connected: { color: 'bg-green-500', label: 'Connected' },
-    connecting: { color: 'bg-yellow-500', label: 'Connecting...' },
-    disconnected: { color: 'bg-gray-500', label: 'Disconnected' },
-    error: { color: 'bg-red-500', label: 'Connection Error' },
+    connected: { color: 'bg-green-500', label: t('git.connected') },
+    connecting: { color: 'bg-yellow-500', label: t('git.connecting') },
+    disconnected: { color: 'bg-gray-500', label: t('connectionStatus.disconnected') },
+    error: { color: 'bg-red-500', label: t('connectionStatus.connectionError') },
   };
 
   const config = statusConfig[status] || statusConfig.disconnected;

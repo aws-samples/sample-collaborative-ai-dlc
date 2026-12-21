@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 import { useGateAttachments } from '@/hooks/useGateAttachments';
 import { GateAttachments, GateAttachmentControl, GateAttachmentFiles } from './GateAttachments';
@@ -196,15 +197,17 @@ export function GateCard({
         <CardContent className="space-y-3 py-3">
           <div>
             <p className="text-sm font-medium">
-              Review the results of {gateStageNameOf(gate.stageInstanceId ?? gate.humanTaskId)}
+              {t('gateCard.reviewTheResultsOf')}{' '}
+              {gateStageNameOf(gate.stageInstanceId ?? gate.humanTaskId)}
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              The agent finished this stage and produced {stageArtifacts.length} artifact
-              {stageArtifacts.length === 1 ? '' : 's'}. Review them and approve or request changes.
+              {t('gateCard.theAgentFinishedThisStageAndProduced')} {stageArtifacts.length}{' '}
+              {uiI18n.t('quantities.artifactLabel', { count: stageArtifacts.length })}
+              {uiI18n.t('gateCard.reviewThemAndApproveOrRequestChanges')}
             </p>
             {gate.loopBackReason && (
               <p className="mt-1 text-xs text-warning-fg">
-                The agent recommends revising the generated code: {gate.loopBackReason}
+                {t('gateCard.theAgentRecommendsRevisingTheGeneratedCode')} {gate.loopBackReason}
                 {gate.loopBackStatus !== 'offered' && gate.loopBackNote
                   ? ` ${gate.loopBackNote}`
                   : ''}
@@ -227,7 +230,7 @@ export function GateCard({
               }
             >
               <ClipboardCheck className="mr-1.5 h-4 w-4" />
-              Review stage
+              {t('gateCard.reviewStage')}
             </Button>
           </div>
         </CardContent>
@@ -316,7 +319,7 @@ export function GateCard({
           <CardContent className="space-y-3 p-3">
             {gate.unitSlug && (
               <Badge variant="outline" size="sm" className="font-normal">
-                unit {gate.unitSlug}
+                {t('gateCard.unit')} {gate.unitSlug}
               </Badge>
             )}
             <p className="whitespace-pre-line text-sm">
@@ -456,13 +459,13 @@ export function GateCard({
                     <span className="inline-flex size-5 shrink-0 items-center justify-center rounded bg-primary/10 text-primary">
                       <FilePenLine aria-hidden="true" className="size-3.5" />
                     </span>
-                    Add a note to the agent (optional)
+                    {t('gateCard.addANoteToTheAgentOptional')}
                   </span>
                 }
               >
                 <CollaborativeTextarea
                   id={`gate-note-${gate.humanTaskId}`}
-                  aria-label="Add a note to the agent (optional)"
+                  aria-label={t('gateCard.addANoteToTheAgentOptional')}
                   yText={agentNote.yText}
                   awareness={agentNote.awareness}
                   value={agentNote.value}
@@ -470,7 +473,7 @@ export function GateCard({
                   disabled={readOnly || agentNote.disabled}
                   onFocus={agentNote.onFocus}
                   onBlur={agentNote.onBlur}
-                  placeholder="Redirect the agent if it is heading the wrong way — e.g. 'Stop building the REST layer; integrate with the existing event bus instead.' Sent with your answer and overrides the agent's current plan."
+                  placeholder={t('gateCard.redirectTheAgentIfItIsHeading')}
                   rows={4}
                   className="bg-background text-sm"
                 />

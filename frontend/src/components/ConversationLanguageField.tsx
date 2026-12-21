@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 // Output-language picker (#784), used by the intent draft and the space's agent
 // settings. Members choose a language by name from a list; "Other" opens a
@@ -154,8 +155,8 @@ export function ConversationLanguageField({
       {showOther && (
         <Input
           id={otherId}
-          aria-label={`${label} tag`}
-          placeholder='BCP 47 tag, e.g. "ca" or "pt-AO"'
+          aria-label={uiI18n.t('conversationLanguageField.labelTag', { label })}
+          placeholder={t('conversationLanguageField.bcp47TagEGCaOr')}
           value={text}
           disabled={disabled}
           onChange={(e) => {
@@ -192,7 +193,10 @@ export function ConversationLanguageField({
       ) : (
         <p className="text-xs text-muted-foreground">
           {preview
-            ? `Agents write artifacts, questions and summaries in ${preview}; code and commit messages stay in English.${note ? ` ${note}` : ''}`
+            ? t('conversationLanguageField.agentsWriteArtifactsQuestionsAndSummariesIn', {
+                preview,
+                value: note ? ` ${note}` : '',
+              })
             : t('agentLanguage.defaultHint')}
         </p>
       )}

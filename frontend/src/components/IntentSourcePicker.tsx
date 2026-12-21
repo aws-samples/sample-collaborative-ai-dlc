@@ -1,3 +1,6 @@
+import { issueTypeLabel } from '@/lib/trackerSourceLabel';
+import { useTranslation } from 'react-i18next';
+import { uiI18n } from '@/lib/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -68,17 +71,21 @@ const levelLabel = (t: TrackerIssueType) =>
       : 'Standard';
 
 const STATE_LABEL: Record<IssueStateFilter, string> = {
-  open: 'open',
-  closed: 'closed',
+  get open() {
+    return uiI18n.t('intentSourcePicker.openState');
+  },
+  get closed() {
+    return uiI18n.t('intentSourcePicker.closedState');
+  },
   all: '',
 };
 
 const formatError = (err: unknown): string => {
   if (err instanceof ApiError) {
-    if (err.status === 429) return 'Rate limit reached. Try again soon.';
+    if (err.status === 429) return uiI18n.t('intentSourcePicker.rateLimitReachedTryAgainSoon');
     if (typeof err.body?.error === 'string') return err.body.error;
   }
-  return err instanceof Error ? err.message : 'Failed to load issues';
+  return err instanceof Error ? err.message : uiI18n.t('intentSourcePicker.failedToLoadIssues');
 };
 
 // Embeddable tracker-issue picker for seeding a v2 intent. Mirrors
@@ -91,6 +98,7 @@ export function IntentSourcePicker({
   currentIntentId,
   onSelect,
 }: Props) {
+  const { t: translate } = useTranslation();
   const trackers = project.trackers;
   const [bindingId, setBindingId] = useState(trackers[0]?.id ?? '');
   const binding = useMemo(
@@ -316,7 +324,11 @@ export function IntentSourcePicker({
   }, [hasNext, loadMore]);
 
   if (!binding || !chrome) {
-    return <p className="text-xs text-muted-foreground">No tracker connected for this space.</p>;
+    return (
+      <p className="text-xs text-muted-foreground">
+        {translate('intentSourcePicker.noTrackerConnectedForThisSpace')}
+      </p>
+    );
   }
 
   return (
@@ -333,12 +345,14 @@ export function IntentSourcePicker({
         >
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {pending?.intents.length === 1 ? 'Existing intent found' : 'Existing intents found'}
+              {pending?.intents.length === 1
+                ? translate('intentSourcePicker.existingIntentFound')
+                : translate('intentSourcePicker.existingIntentsFound')}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This issue already has {pending?.intents.length}{' '}
-              {pending?.intents.length === 1 ? 'intent' : 'intents'} in this space. Start a new
-              intent anyway?
+              {translate('intentSourcePicker.thisIssueAlreadyHas')} {pending?.intents.length}{' '}
+              {translate('quantities.intentLabel', { count: pending?.intents.length ?? 0 })}{' '}
+              {translate('intentSourcePicker.inThisSpaceStartANewIntent')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <ul className="max-h-60 space-y-2 overflow-y-auto text-sm">
@@ -355,24 +369,26 @@ export function IntentSourcePicker({
                     <StatusPill kind="intent" status={intent.status} />{' '}
                     <RelativeTime
                       value={intent.updatedAt ?? intent.createdAt}
-                      prefix={intent.updatedAt ? 'Updated' : 'Created'}
+                      prefix={
+                        intent.updatedAt ? translate('work.updated') : translate('space.created')
+                      }
                       focusable={false}
                     />
                   </span>{' '}
-                  <span className="sr-only"> (opens in a new tab)</span>
+                  <span className="sr-only"> {translate('intentSourcePicker.opensInANewTab')}</span>
                 </a>
               </li>
             ))}
           </ul>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{translate('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={disabled}
               onClick={() => {
                 if (pending && !disabled) onSelect(pending.issue, pending.binding);
               }}
             >
-              Start anyway
+              {translate('intentSourcePicker.startAnyway')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -380,7 +396,7 @@ export function IntentSourcePicker({
       {checking && (
         <p role="status" className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          Checking for existing intents…
+          {translate('intentSourcePicker.checkingForExistingIntents')}
         </p>
       )}
       {/* Binding tabs — only when the project has more than one tracker. */}
@@ -418,7 +434,7 @@ export function IntentSourcePicker({
             className="h-7 rounded-r-none gap-1"
             onClick={() => setState('open')}
           >
-            <CircleDot className="h-3 w-3" /> Open
+            <CircleDot className="h-3 w-3" /> {translate('common.open')}
           </Button>
           <Button
             type="button"
@@ -427,7 +443,7 @@ export function IntentSourcePicker({
             className={cn('h-7 gap-1', hierarchy ? 'rounded-none' : 'rounded-l-none')}
             onClick={() => setState('closed')}
           >
-            <CheckCircle2 className="h-3 w-3" /> Closed
+            <CheckCircle2 className="h-3 w-3" /> {translate('intentSourcePicker.closed')}
           </Button>
           {hierarchy && (
             <Button
@@ -437,7 +453,7 @@ export function IntentSourcePicker({
               className="h-7 rounded-l-none"
               onClick={() => setState('all')}
             >
-              All
+              {translate('intent.all')}
             </Button>
           )}
         </div>
@@ -448,10 +464,16 @@ export function IntentSourcePicker({
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={
               hierarchy
-                ? `Search ${chrome.resourceLabel}s or type a key…`
-                : `Search ${chrome.resourceLabel}s…`
+                ? translate('intentSourcePicker.searchResourceLabelSOrTypeAKey', {
+                    resourceLabel: chrome.resourceLabel,
+                  })
+                : translate('intentSourcePicker.searchResourceLabelS', {
+                    resourceLabel: chrome.resourceLabel,
+                  })
             }
-            aria-label={`Search ${chrome.resourceLabel}s`}
+            aria-label={translate('intentSourcePicker.searchResourceLabelS2', {
+              resourceLabel: chrome.resourceLabel,
+            })}
             className="pl-8 h-7 text-xs"
           />
         </div>
@@ -460,26 +482,35 @@ export function IntentSourcePicker({
       {hierarchy && (
         <div className="flex items-center gap-2 flex-wrap">
           <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            Type
+            {translate('intentSourcePicker.type')}
             <select
               value={issueType}
               onChange={(e) => setIssueType(e.target.value)}
               className="h-7 rounded-md border bg-background px-2 text-xs text-foreground"
-              aria-label="Issue type"
+              aria-label={translate('intentSourcePicker.issueType')}
             >
-              <option value="">All types</option>
+              <option value="">{translate('intentSourcePicker.allTypes')}</option>
               {isAzureBoards
                 ? AZURE_BOARDS_TYPES.filter(({ names }) =>
                     names.some((name) => typeByName.has(name)),
                   ).map(({ label }) => (
                     <option key={label} value={label}>
-                      {label}
+                      {issueTypeLabel(label)}
                     </option>
                   ))
                 : (['Parent level', 'Standard', 'Sub-task level'] as const).map((group) => {
                     const inGroup = issueTypes.filter((t) => levelLabel(t) === group);
                     return inGroup.length === 0 ? null : (
-                      <optgroup key={group} label={group}>
+                      <optgroup
+                        key={group}
+                        label={
+                          group === 'Standard'
+                            ? translate('wizard.standard')
+                            : group === 'Parent level'
+                              ? translate('intentSourcePicker.parentLevel')
+                              : translate('intentSourcePicker.childLevel')
+                        }
+                      >
                         {inGroup.map((t) => (
                           <option key={t.name} value={t.name}>
                             {t.name}
@@ -513,12 +544,19 @@ export function IntentSourcePicker({
             {(() => {
               const noun = [
                 STATE_LABEL[effectiveState],
-                effectiveType,
-                hierarchy === 'parent' ? 'work items' : 'issues',
+                isAzureBoards && issueType ? issueTypeLabel(issueType) : effectiveType,
+                hierarchy === 'parent'
+                  ? translate('intentSourcePicker.workItems')
+                  : translate('intentSourcePicker.issuePlural'),
               ]
                 .filter(Boolean)
                 .join(' ');
-              return debouncedQuery ? `No ${noun} match "${debouncedQuery}".` : `No ${noun}.`;
+              return debouncedQuery
+                ? translate('intentSourcePicker.noNounMatchDebouncedQuery', {
+                    noun,
+                    debouncedQuery,
+                  })
+                : translate('intentSourcePicker.noNoun', { noun });
             })()}
           </p>
         ) : (
@@ -554,7 +592,9 @@ export function IntentSourcePicker({
                   disabled={loadingMore}
                 >
                   {loadingMore && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  {loadingMore ? 'Loading…' : 'Load more'}
+                  {loadingMore
+                    ? translate('wizard.loadingOption')
+                    : translate('intentSourcePicker.loadMore')}
                 </Button>
               </div>
             )}

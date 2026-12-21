@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { AgentCredentialScopeCard } from '@/components/settings/AgentCredentialScopeCard';
 import { BrowserPushCard } from '@/components/settings/BrowserPushCard';
 import { ChangePasswordCard } from '@/components/settings/ChangePasswordCard';
@@ -15,6 +16,7 @@ function signedInAs(user: User) {
 }
 
 export default function AccountSettings() {
+  const { t } = useTranslation();
   const { user } = useAuth();
   // Federated (hybrid / sso-only) users' passwords belong to their identity
   // provider; only local Cognito accounts can change theirs here.
@@ -24,17 +26,24 @@ export default function AccountSettings() {
       <div className="space-y-6">
         <div className="space-y-2">
           <PageHeader
-            title="Account settings"
+            title={t('navigation.accountSettings')}
             subtitle={
               localAccount
-                ? 'Password, personal agent keys and notifications.'
-                : `Your organization manages your sign-in password${user?.identityProvider ? ` through ${user.identityProvider}` : ''}. Personal agent keys and notifications.`
+                ? t('account.description')
+                : t('account.federated', {
+                    provider: user?.identityProvider
+                      ? t('account.through', { name: user.identityProvider })
+                      : '',
+                  })
             }
           />
           {user ? (
             <p className="text-xs text-muted-foreground">
-              Signed in as{' '}
-              <span className="font-medium text-foreground" title={`User ID ${user.userId}`}>
+              {t('account.signedIn')}{' '}
+              <span
+                className="font-medium text-foreground"
+                title={t('account.id', { id: user.userId })}
+              >
                 {signedInAs(user)}
               </span>
             </p>

@@ -1,15 +1,17 @@
+import { useTranslation } from 'react-i18next';
 import { Skeleton } from '@/components/ui/skeleton';
 
 /** Route-transition placeholder shaped like a page: header bar plus three content rows. */
 export function RouteFallback() {
+  const { t } = useTranslation();
   return (
     <div
       role="status"
       aria-busy="true"
-      aria-label="Loading page"
+      aria-label={t('routeFallback.loadingPage')}
       className="flex min-h-0 flex-1 flex-col gap-6 p-6"
     >
-      <span className="sr-only">Loading page</span>
+      <span className="sr-only">{t('routeFallback.loadingPage')}</span>
       <div data-skeleton="header" className="flex items-center justify-between gap-4">
         <Skeleton className="h-8 w-1/3 max-w-sm" />
         <Skeleton className="h-8 w-24" />

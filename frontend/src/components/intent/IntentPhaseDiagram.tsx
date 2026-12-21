@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import {
   lazy,
   Suspense,
@@ -60,24 +62,32 @@ const DONE_STATES = new Set<StageState>(['SUCCEEDED', 'SKIPPED']);
 const DEPENDENCY_LEGEND = [
   {
     kind: 'requires',
-    label: 'Prerequisite',
-    description: 'The arrow points from a prerequisite to the stage that depends on it.',
+    get label() {
+      return uiI18n.t('intentPhaseDiagram.prerequisite');
+    },
+    get description() {
+      return uiI18n.t('intentPhaseDiagram.theArrowPointsFromAPrerequisiteTo');
+    },
   },
   {
     kind: 'data',
-    label: 'Document input',
-    description: 'The arrow points to the stage that uses a document produced by the source.',
+    get label() {
+      return uiI18n.t('intentPhaseDiagram.documentInput');
+    },
+    get description() {
+      return uiI18n.t('intentPhaseDiagram.theArrowPointsToTheStageThat');
+    },
   },
   {
     kind: 'blocks',
-    label: 'Blocking dependency',
-    description: 'The source blocks the stage the arrow points to.',
+    get label() {
+      return uiI18n.t('intentPhaseDiagram.blockingDependency');
+    },
+    get description() {
+      return uiI18n.t('intentPhaseDiagram.theSourceBlocksTheStageTheArrow');
+    },
   },
 ];
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
 
 function DependencyStageStatus({ state }: { state: StageState }) {
   const nodeStyle = STATUS_NODE_STYLE[state];
@@ -129,11 +139,12 @@ export function StageDependenciesSheet({
   children,
   open: openProp,
   onOpenChange,
-  triggerLabel = 'View stage dependencies',
+  triggerLabel = uiI18n.t('intentPhaseDiagram.viewStageDependencies'),
   className,
   unitStates,
   edgeKinds,
 }: StageDependenciesSheetProps) {
+  const { t } = useTranslation();
   const { stageRows, compiled, detail, initializationPhasePaths } = useIntent();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = openProp ?? uncontrolledOpen;
@@ -175,9 +186,22 @@ export function StageDependenciesSheet({
   }, [compiled, detail, initializationPhasePaths, stageRows]);
 
   const summary = [
-    total > 0 ? `${done} of ${plural(total, 'stage')} completed` : null,
-    skipped > 0 ? `${plural(skipped, 'stage')} skipped` : null,
-    outOfScope > 0 ? `${plural(outOfScope, 'stage')} not selected` : null,
+    total > 0
+      ? uiI18n.t('intentPhaseDiagram.doneOfValueCompleted', {
+          done,
+          value: uiI18n.t('quantities.stage', { count: total }),
+        })
+      : null,
+    skipped > 0
+      ? uiI18n.t('intentPhaseDiagram.valueSkipped', {
+          value: uiI18n.t('quantities.stage', { count: skipped }),
+        })
+      : null,
+    outOfScope > 0
+      ? uiI18n.t('intentPhaseDiagram.valueNotSelected', {
+          value: uiI18n.t('quantities.stage', { count: outOfScope }),
+        })
+      : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -195,11 +219,16 @@ export function StageDependenciesSheet({
       </SheetTrigger>
       <SheetContent side="bottom" className="flex max-h-[85vh] flex-col gap-4 overflow-hidden">
         <SheetHeader className="pr-8 text-left">
-          <SheetTitle>Stage dependencies</SheetTitle>
-          <SheetDescription>{summary || 'No stages resolved yet.'}</SheetDescription>
+          <SheetTitle>{t('intentPhaseDiagram.stageDependencies')}</SheetTitle>
+          <SheetDescription>
+            {summary || t('intentPhaseDiagram.noStagesResolvedYet')}
+          </SheetDescription>
         </SheetHeader>
         {(legendStates.length > 0 || (edgeKinds?.length ?? 0) > 0) && (
-          <ul aria-label="Legend" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
+          <ul
+            aria-label={t('graphLegend.legend')}
+            className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs"
+          >
             {legendStates.map((state) => (
               <li key={state}>
                 <DependencyStageStatus state={state} />
@@ -285,6 +314,7 @@ function scopeCompiledToRun(
 // pins its dependencies; a separate action opens its stage detail. Open state lives per
 // intent, so it never leaks from one intent to the next.
 export function IntentStageDependencies({ className }: { className?: string }) {
+  const { t } = useTranslation();
   const {
     intentId,
     compiled,
@@ -359,7 +389,7 @@ export function IntentStageDependencies({ className }: { className?: string }) {
         const count = unitsByPhase.get(p.path)?.size ?? 0;
         return {
           path: p.path,
-          name: `${phaseNameOf(p.path)}${count > 0 ? ` (${plural(count, 'unit')})` : ''}`,
+          name: `${phaseNameOf(p.path)}${count > 0 ? ` (${uiI18n.t('quantities.unit', { count })})` : ''}`,
         };
       });
   }, [workflowPhases, scoped, phaseNameOf, stageRows]);
@@ -406,14 +436,21 @@ export function IntentStageDependencies({ className }: { className?: string }) {
           role="group"
           aria-label={
             choiceRows.length > 1
-              ? `Choose a unit for ${displayStageName(choiceStageId)}`
-              : `Selected stage: ${displayStageName(choiceStageId)}`
+              ? t('intentPhaseDiagram.chooseAUnitForValue', {
+                  value: displayStageName(choiceStageId),
+                })
+              : t('intentPhaseDiagram.selectedStageValue', {
+                  value: displayStageName(choiceStageId),
+                })
           }
           className="mb-3 rounded-md border bg-muted/30 p-3"
         >
           <p className="text-sm">
             {choiceUnitCount > 0
-              ? `${displayStageName(choiceStageId)} runs once per unit (${plural(choiceUnitCount, 'unit')}). Choose a unit to view its run.`
+              ? uiI18n.t('intentPhaseDiagram.valueRunsOncePerUnitValueNextChoose', {
+                  value: displayStageName(choiceStageId),
+                  valueNext: uiI18n.t('quantities.unit', { count: choiceUnitCount }),
+                })
               : displayStageName(choiceStageId)}
           </p>
           <ul className="mt-2 flex flex-wrap gap-2">
@@ -421,10 +458,10 @@ export function IntentStageDependencies({ className }: { className?: string }) {
               <li key={stageRowKey(row)}>
                 <Button type="button" variant="outline" size="sm" onClick={() => openRow(row)}>
                   {choiceRows.length === 1
-                    ? 'Open stage detail'
+                    ? t('intentPhaseDiagram.openStageDetail')
                     : row.unitSlug
                       ? displayStageName(row.unitSlug)
-                      : `Run ${index + 1}`}
+                      : t('intentPhaseDiagram.runValue', { value: index + 1 })}
                   <DependencyStageStatus state={row.state} />
                 </Button>
               </li>
@@ -436,7 +473,7 @@ export function IntentStageDependencies({ className }: { className?: string }) {
         <Suspense
           fallback={
             <p role="status" className="text-sm text-muted-foreground">
-              Loading dependencies…
+              {t('intentPhaseDiagram.loadingDependencies')}
             </p>
           }
         >
@@ -455,7 +492,7 @@ export function IntentStageDependencies({ className }: { className?: string }) {
           />
         </Suspense>
       ) : (
-        <p className="text-sm text-muted-foreground">No graph data yet.</p>
+        <p className="text-sm text-muted-foreground">{t('intentPhaseDiagram.noGraphDataYet')}</p>
       )}
     </StageDependenciesSheet>
   );

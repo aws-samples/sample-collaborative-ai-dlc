@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
@@ -32,7 +34,13 @@ import type {
 } from '@/services/environments';
 import { environmentsService } from '@/services/environments';
 import { cn } from '@/lib/utils';
-import { ecrImageConsoleUrl, httpsHref, scanFindingsNote } from '@/lib/ecrConsole';
+import {
+  ecrImageConsoleUrl,
+  httpsHref,
+  scanFindingsNote,
+  scanSeverityLabel,
+  SEVERITIES,
+} from '@/lib/ecrConsole';
 import { isCatalogRecipe } from './model';
 import {
   ACTIVE_REVISION_STATUSES,
@@ -60,6 +68,7 @@ export const isActiveRevision = (revision: EnvironmentRevision) =>
   (revision.status === 'SECURITY_REVIEW' && Boolean(securityFindingsAcceptedAt(revision)));
 
 function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
+  const { t } = useTranslation();
   const failed = revision.status === 'FAILED';
   const buildComplete =
     Boolean(revision.imageDigest) ||
@@ -72,17 +81,17 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
     ['READY', 'PUBLISHED', 'SUPERSEDED'].includes(revision.status);
   const stages = [
     {
-      label: 'Define',
+      label: t('toolsRegistry.define'),
       complete: revision.status !== 'DRAFT',
       active: revision.status === 'DRAFT',
     },
     {
-      label: 'Build',
+      label: t('toolsRegistry.build'),
       complete: buildComplete,
       active: ['QUEUED', 'BUILDING'].includes(revision.status),
     },
     {
-      label: 'Check',
+      label: t('toolsRegistry.check'),
       complete:
         checkComplete &&
         !(
@@ -95,12 +104,12 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
         (failed && revision.failure?.reason === 'critical_vulnerability_findings'),
     },
     {
-      label: 'Verify',
+      label: t('environmentBuilder.verify'),
       complete: verificationComplete,
       active: revision.status === 'VERIFYING',
     },
     {
-      label: 'Publish',
+      label: t('toolsRegistry.publish'),
       complete: revision.status === 'PUBLISHED' || revision.status === 'SUPERSEDED',
       active: revision.status === 'READY',
     },
@@ -109,20 +118,21 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
   const ecrUrl = ecrConsoleUrl(revision.imageUri);
   const statusMessage =
     revision.status === 'DRAFT'
-      ? 'The definition is ready. Start the build when the composition looks correct.'
+      ? t('environmentRevisionWorkspace.theDefinitionIsReadyStartTheBuild')
       : ['QUEUED', 'BUILDING'].includes(revision.status)
-        ? 'CodeBuild is composing and validating the environment image.'
+        ? t('environmentRevisionWorkspace.codebuildIsComposingAndValidatingTheEnvironment')
         : revision.status === 'SCANNING'
-          ? 'The image is built. ECR is inspecting its operating-system packages.'
+          ? t('environmentRevisionWorkspace.theImageIsBuiltECRIsInspecting')
           : revision.status === 'SECURITY_REVIEW'
-            ? 'The image is built, but package findings need an administrator decision.'
+            ? t('environmentRevisionWorkspace.theImageIsBuiltButPackageFindings')
             : revision.status === 'VERIFYING'
-              ? 'AgentCore is starting the runtime and checking its behavior.'
+              ? t('environmentRevisionWorkspace.agentcoreIsStartingTheRuntimeAndChecking')
               : revision.status === 'READY'
-                ? 'All checks are complete. Publish this revision when it is ready for projects.'
+                ? t('environmentRevisionWorkspace.allChecksAreCompletePublishThisRevision')
                 : ['PUBLISHED', 'SUPERSEDED'].includes(revision.status)
-                  ? 'This immutable revision has completed the lifecycle.'
-                  : revision.failure?.detail || 'This revision needs attention before continuing.';
+                  ? t('environmentRevisionWorkspace.thisImmutableRevisionHasCompletedTheLifecycle')
+                  : revision.failure?.detail ||
+                    t('environmentRevisionWorkspace.thisRevisionNeedsAttentionBeforeContinuing');
 
   return (
     <div className="rounded-lg bg-muted/20 p-2.5">
@@ -173,14 +183,14 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
           {revision.buildLogUrl && (
             <Button size="sm" variant="outline" asChild>
               <a href={revision.buildLogUrl} target="_blank" rel="noreferrer">
-                CodeBuild logs <ExternalLink className="h-3.5 w-3.5" />
+                {t('toolsRegistry.codebuildLogs')} <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </Button>
           )}
           {ecrUrl && revision.imageDigest && (
             <Button size="sm" variant="outline" asChild>
               <a href={ecrUrl} target="_blank" rel="noreferrer">
-                Open ECR <ExternalLink className="h-3.5 w-3.5" />
+                {t('toolsRegistry.openECR')} <ExternalLink className="h-3.5 w-3.5" />
               </a>
             </Button>
           )}
@@ -193,21 +203,13 @@ function Lifecycle({ revision }: { revision: EnvironmentRevision }) {
 const revisionRole = (environment: ManagedEnvironment, revision: EnvironmentRevision): string => {
   const current = environment.currentRevisionId === revision.revisionId;
   const published = environment.publishedRevisionId === revision.revisionId;
-  if (current && published) return 'Current published revision';
-  if (current) return 'Current revision';
-  if (published) return 'Published revision';
-  return 'Previous revision';
+  if (current && published)
+    return uiI18n.t('environmentRevisionWorkspace.currentPublishedRevision');
+  if (current) return uiI18n.t('environmentRevisionWorkspace.currentRevision');
+  if (published) return uiI18n.t('environmentRevisionWorkspace.publishedRevision');
+  return uiI18n.t('environmentRevisionWorkspace.previousRevision');
 };
 
-const SEVERITIES = [
-  ['CRITICAL', 'Critical'],
-  ['HIGH', 'High'],
-  ['MEDIUM', 'Medium'],
-  ['LOW', 'Low'],
-  ['INFORMATIONAL', 'Informational'],
-  ['UNTRIAGED', 'Untriaged'],
-  ['UNDEFINED', 'Undefined'],
-] as const;
 const severityRank = (severity: string) => {
   const rank = SEVERITIES.findIndex(([key]) => key === severity);
   return rank === -1 ? SEVERITIES.length : rank;
@@ -225,6 +227,7 @@ const sortedFindings = (findings: EnvironmentScanFinding[]) =>
   );
 
 function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
+  const { t } = useTranslation();
   const findings = sortedFindings(revision.scanFindings?.findings ?? []);
   const severityCounts = revision.scanFindings?.severityCounts ?? {};
   // ECR counts each vulnerability once; the list has a row per affected package.
@@ -236,10 +239,7 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
   const severitySummary = Object.entries(severityCounts)
     .filter(([, count]) => Number(count ?? 0) > 0)
     .toSorted(([left], [right]) => severityRank(left) - severityRank(right))
-    .map(
-      ([key, count]) =>
-        `${Number(count)} ${SEVERITIES.find(([known]) => known === key)?.[1] ?? key}`,
-    )
+    .map(([key, count]) => `${Number(count)} ${scanSeverityLabel(key)}`)
     .join(' · ');
   const acceptedAt = securityFindingsAcceptedAt(revision);
   const acceptedBy = securityFindingsAcceptedBy(revision);
@@ -256,11 +256,13 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
       <div className="grid gap-3 md:grid-cols-3">
         <div className="rounded-xl border p-3">
           <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-semibold">Image</h4>
+            <h4 className="text-xs font-semibold">{t('environmentRevisionWorkspace.image')}</h4>
             {revision.imageDigest && <CircleCheck className="h-4 w-4 text-emerald-600" />}
           </div>
           <p className="mt-2 text-[11px] text-muted-foreground">
-            {revision.imageDigest ? 'Built successfully' : 'Not built yet'}
+            {revision.imageDigest
+              ? t('environmentRevisionWorkspace.builtSuccessfully')
+              : t('environmentRevisionWorkspace.notBuiltYet')}
           </p>
           {revision.imageSizeBytes ? (
             <p className="mt-1 font-mono text-[10px] text-muted-foreground">
@@ -270,7 +272,9 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
         </div>
         <div className="rounded-xl border p-3">
           <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-semibold">Image check</h4>
+            <h4 className="text-xs font-semibold">
+              {t('environmentRevisionWorkspace.imageCheck')}
+            </h4>
             {acceptedAt || incomplete ? (
               <ShieldAlert className="h-4 w-4 text-amber-600" />
             ) : revision.scanFindings && critical + high === 0 ? (
@@ -279,33 +283,44 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
           </div>
           <p className="mt-2 text-[11px] text-muted-foreground">
             {acceptedAt
-              ? 'Findings accepted'
+              ? t('environmentRevisionWorkspace.findingsAccepted')
               : incomplete
-                ? `Partial results: ${critical} Critical · ${high} High`
+                ? t('environmentRevisionWorkspace.partialResultsCriticalCriticalHighHigh', {
+                    critical,
+                    high,
+                  })
                 : critical + high > 0
-                  ? `${critical} Critical · ${high} High`
+                  ? uiI18n.t('environmentRevisionWorkspace.criticalCriticalHighHigh', {
+                      critical,
+                      high,
+                    })
                   : revision.scanFindings
-                    ? 'Scan passed'
-                    : 'Not scanned yet'}
+                    ? t('environmentRevisionWorkspace.scanPassed')
+                    : t('environmentRevisionWorkspace.notScannedYet')}
           </p>
           {acceptedAt && (
             <p className="mt-1 text-[10px] text-muted-foreground">
-              Accepted{acceptedBy ? ` by ${acceptedBy}` : ''}{' '}
+              {t('environmentRevisionWorkspace.accepted')}
+              {acceptedBy
+                ? uiI18n.t('environmentRevisionWorkspace.byAcceptedBy', { acceptedBy })
+                : ''}{' '}
               <time dateTime={acceptedAt}>{new Date(acceptedAt).toLocaleString()}</time>
             </p>
           )}
         </div>
         <div className="rounded-xl border p-3">
           <div className="flex items-center justify-between gap-2">
-            <h4 className="text-xs font-semibold">Runtime</h4>
+            <h4 className="text-xs font-semibold">{t('settings.runtime')}</h4>
             {revision.verification && <CircleCheck className="h-4 w-4 text-emerald-600" />}
           </div>
           <p className="mt-2 text-[11px] text-muted-foreground">
-            {revision.verification ? 'Validation recorded' : 'Not validated yet'}
+            {revision.verification
+              ? t('environmentRevisionWorkspace.validationRecorded')
+              : t('environmentRevisionWorkspace.notValidatedYet')}
           </p>
           {revision.runtimeVersion && (
             <p className="mt-1 font-mono text-[10px] text-muted-foreground">
-              Version {revision.runtimeVersion}
+              {t('aidlcReleasesTab.version')} {revision.runtimeVersion}
             </p>
           )}
         </div>
@@ -313,7 +328,7 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
 
       {revision.imageDigest && (
         <Disclosure
-          title="Technical image details"
+          title={t('environmentRevisionWorkspace.technicalImageDetails')}
           contentClassName="font-mono text-[10px] text-muted-foreground"
         >
           <p className="break-all">{revision.imageDigest}</p>
@@ -337,7 +352,7 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
               rel="noreferrer"
               className="mt-1.5 inline-flex items-center gap-1 text-primary hover:underline"
             >
-              View all findings in ECR <ExternalLink className="h-3 w-3" />
+              {t('toolsRegistry.viewAllFindingsInECR')} <ExternalLink className="h-3 w-3" />
             </a>
           )}
         </div>
@@ -347,13 +362,18 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
         <div className="overflow-hidden rounded-xl border">
           <div className="border-b bg-muted/20 px-3 py-2">
             <h4 className="text-xs font-semibold">
-              Security findings ({incomplete ? `at least ${findingsTotal}` : findingsTotal})
+              {t('environmentRevisionWorkspace.securityFindings')}
+              {incomplete
+                ? uiI18n.t('environmentRevisionWorkspace.atLeastFindingsTotal', { findingsTotal })
+                : findingsTotal}
+              {t('common.closeParen')}
             </h4>
             {severitySummary && (
               <p className="mt-0.5 text-[10px] text-muted-foreground">{severitySummary}</p>
             )}
             <p className="mt-0.5 text-[10px] text-muted-foreground">
-              {findingsNote ? '' : 'All findings shown. '}One row per affected package.
+              {findingsNote ? '' : t('environmentRevisionWorkspace.allFindingsShown')}
+              {t('environmentRevisionWorkspace.oneRowPerAffectedPackage')}
             </p>
           </div>
           <div className="divide-y">
@@ -366,7 +386,7 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
                   variant="outline"
                   className={cn('w-fit font-mono text-[10px]', severityClass(finding.severity))}
                 >
-                  {finding.severity}
+                  {scanSeverityLabel(finding.severity, true)}
                 </Badge>
                 {httpsHref(finding.uri) ? (
                   <a
@@ -381,7 +401,7 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
                   <span className="truncate font-mono text-[11px]">{finding.id}</span>
                 )}
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  {finding.packageName ?? 'Unknown package'}
+                  {finding.packageName ?? t('toolsRegistry.unknownPackage')}
                   {finding.packageVersion ? ` ${finding.packageVersion}` : ''}
                 </span>
               </div>
@@ -392,14 +412,16 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
 
       {revision.failure && !securityOnlyFailure && (
         <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
-          <div className="font-medium">{revision.failure.reason ?? 'Build failed'}</div>
+          <div className="font-medium">
+            {revision.failure.reason ?? t('toolsRegistry.buildFailed')}
+          </div>
           {revision.failure.detail && <div className="mt-1">{revision.failure.detail}</div>}
         </div>
       )}
 
       {revision.generatedDockerfile && (
         <Disclosure
-          title="Generated Dockerfile"
+          title={t('environmentRevisionWorkspace.generatedDockerfile')}
           icon={<FileCode2 className="h-3.5 w-3.5 text-muted-foreground" />}
           contentClassName="p-0"
         >
@@ -413,6 +435,7 @@ function EvidenceContent({ revision }: { revision: EnvironmentRevision }) {
 }
 
 function Evidence({ revision }: { revision: EnvironmentRevision }) {
+  const { t } = useTranslation();
   const needsEvidence = revision.status === 'FAILED' || revision.status === 'SECURITY_REVIEW';
   const [open, setOpen] = useState(needsEvidence);
 
@@ -426,13 +449,17 @@ function Evidence({ revision }: { revision: EnvironmentRevision }) {
         <CollapsibleTrigger asChild>
           <button
             type="button"
-            aria-label="Details and evidence"
+            aria-label={t('toolsRegistry.detailsAndEvidence')}
             className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left"
           >
             <span>
-              <span className="block text-xs font-semibold">Details and evidence</span>
+              <span className="block text-xs font-semibold">
+                {t('toolsRegistry.detailsAndEvidence')}
+              </span>
               <span className="mt-0.5 block text-[10px] text-muted-foreground">
-                Image, package checks, runtime verification, and generated Dockerfile.
+                {t(
+                  'environmentRevisionWorkspace.imagePackageChecksRuntimeVerificationAndGenerated',
+                )}
               </span>
             </span>
             <ChevronDown
@@ -472,6 +499,7 @@ export function EnvironmentRevisionWorkspace({
   onRun: (name: string, action: () => Promise<unknown>) => void;
   onRequestAccept: (revision: EnvironmentRevision, critical: number, high: number) => void;
 }) {
+  const { t } = useTranslation();
   const [refreshing, setRefreshing] = useState(false);
   const selectedRevision =
     detail.revisions.find((revision) => revision.revisionId === selectedRevisionId) ??
@@ -480,7 +508,7 @@ export function EnvironmentRevisionWorkspace({
   if (!selectedRevision) {
     return (
       <div className="rounded-xl border border-dashed px-4 py-12 text-center text-xs text-muted-foreground">
-        No revisions are available for this environment.
+        {t('environmentRevisionWorkspace.noRevisionsAreAvailableForThisEnvironment')}
       </div>
     );
   }
@@ -502,7 +530,10 @@ export function EnvironmentRevisionWorkspace({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <Select value={selectedRevision.revisionId} onValueChange={onSelectRevision}>
-                <SelectTrigger aria-label="Revision" className="h-9 w-full max-w-sm bg-background">
+                <SelectTrigger
+                  aria-label={t('environmentRevisionWorkspace.revision')}
+                  className="h-9 w-full max-w-sm bg-background"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -523,8 +554,8 @@ export function EnvironmentRevisionWorkspace({
                 size="icon"
                 variant="ghost"
                 className="h-8 w-8"
-                title="Refresh revisions"
-                aria-label="Refresh revisions"
+                title={t('environmentRevisionWorkspace.refreshRevisions')}
+                aria-label={t('environmentRevisionWorkspace.refreshRevisions')}
                 aria-busy={refreshing}
                 // Not `disabled`, which would move keyboard focus away.
                 aria-disabled={refreshing}
@@ -547,7 +578,9 @@ export function EnvironmentRevisionWorkspace({
               <span aria-hidden="true">·</span>
               <span className="font-mono">{selectedRevision.revisionId}</span>
               <span aria-hidden="true">·</span>
-              <span>Created {new Date(selectedRevision.createdAt).toLocaleString()}</span>
+              <span>
+                {t('space.created')} {new Date(selectedRevision.createdAt).toLocaleString()}
+              </span>
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -568,7 +601,7 @@ export function EnvironmentRevisionWorkspace({
                   }
                 >
                   <Hammer className="h-3.5 w-3.5" />
-                  Build
+                  {t('toolsRegistry.build')}
                 </Button>
               )}
             {selectedRevision.status === 'FAILED' &&
@@ -589,7 +622,7 @@ export function EnvironmentRevisionWorkspace({
                   }
                 >
                   <RotateCw className="h-3.5 w-3.5" />
-                  Retry
+                  {t('common.retry')}
                 </Button>
               )}
             {requiresSecurityAcceptance && (
@@ -600,7 +633,7 @@ export function EnvironmentRevisionWorkspace({
                 onClick={() => onRequestAccept(selectedRevision, critical, high)}
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
-                Review findings
+                {t('environmentRevisionWorkspace.reviewFindings')}
               </Button>
             )}
             {selectedRevision.status === 'SECURITY_REVIEW' && findingsAcceptedAt && (
@@ -609,7 +642,7 @@ export function EnvironmentRevisionWorkspace({
                 className={cn('gap-1.5 py-1.5', statusClass('SECURITY_REVIEW'))}
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                Accepted · validation pending
+                {t('environmentRevisionWorkspace.acceptedValidationPending')}
               </Badge>
             )}
             {selectedRevision.status === 'READY' &&
@@ -629,7 +662,7 @@ export function EnvironmentRevisionWorkspace({
                   }
                 >
                   <Rocket className="h-3.5 w-3.5" />
-                  Publish
+                  {t('toolsRegistry.publish')}
                 </Button>
               )}
           </div>

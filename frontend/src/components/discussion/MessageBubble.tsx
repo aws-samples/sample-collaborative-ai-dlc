@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { cn } from '@/lib/utils';
@@ -39,6 +41,7 @@ export function MessageBubble({
   onRedact,
   onAssistRetry,
 }: Props) {
+  const { t } = useTranslation();
   const isAgent = group.authorType === 'agent';
   const isSelf = group.authorId === currentUserId;
   const color = generateColor(group.authorId || group.authorName);
@@ -72,7 +75,8 @@ export function MessageBubble({
         </div>
         {isAgent && (first.requestedByName || first.command) && (
           <p className="text-2xs text-muted-foreground">
-            requested by {first.requestedByName || 'unknown'}
+            {t('messageBubble.requestedBy')}{' '}
+            {first.requestedByName || uiI18n.t('common.unknownLower')}
             {first.command ? ` · ${first.command}` : ''}
           </p>
         )}
@@ -110,7 +114,7 @@ export function MessageBubble({
                   {isAgent && m.assistStatus === 'running' && (
                     <p className="mt-1 flex items-center gap-1 text-2xs text-muted-foreground">
                       <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                      running
+                      {t('messageBubble.running')}
                     </p>
                   )}
                   {isAgent && m.assistStatus === 'failed' && m.requestId && onAssistRetry && (
@@ -120,7 +124,7 @@ export function MessageBubble({
                       onClick={() => onAssistRetry(m.id)}
                     >
                       <AlertCircle className="h-2.5 w-2.5" />
-                      failed - retry
+                      {t('messageBubble.failedRetry')}
                       <RotateCcw className="h-2.5 w-2.5" />
                     </button>
                   )}
@@ -132,7 +136,7 @@ export function MessageBubble({
                         variant="ghost"
                         size="icon"
                         className="h-5 w-5 shrink-0 opacity-0 group-hover/bubble:opacity-100"
-                        aria-label="Message actions"
+                        aria-label={t('messageBubble.messageActions')}
                       >
                         <MoreHorizontal className="h-3 w-3" />
                       </Button>
@@ -143,7 +147,7 @@ export function MessageBubble({
                         onClick={() => onRedact(m.id)}
                       >
                         <ShieldOff className="h-3 w-3 mr-1.5" />
-                        Redact message
+                        {t('messageBubble.redactMessage')}
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>

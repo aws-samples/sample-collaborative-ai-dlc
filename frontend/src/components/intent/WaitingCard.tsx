@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { useIntent } from '@/contexts/IntentContext';
 import { Button } from '@/components/ui/button';
@@ -45,6 +46,7 @@ export function WaitingCard({
   rewindIntent,
   mayControlStage,
 }: WaitingCardProps) {
+  const { t } = useTranslation();
   const [confirmRestart, setConfirmRestart] = useState(false);
   const returnFocusAfterRestart = useReturnFocus(confirmRestart);
   const [guidanceOpen, setGuidanceOpen] = useState(false);
@@ -73,7 +75,10 @@ export function WaitingCard({
         if (Array.isArray(parsed) && parsed.length > 0) {
           questionPreview = parsed[0].text ?? null;
           if (questionPreview && parsed.length > 1) {
-            questionPreview = `${questionPreview} — and ${parsed.length - 1} more`;
+            questionPreview = t('waitingCard.moreQuestions', {
+              count: parsed.length - 1,
+              questionPreview,
+            });
           }
         }
       } catch {
@@ -89,7 +94,7 @@ export function WaitingCard({
       await rewindIntent(stageId);
       setConfirmRestart(false);
     } catch (err) {
-      setRewindError(err instanceof Error ? err.message : 'Failed to restart stage');
+      setRewindError(err instanceof Error ? err.message : t('waitingCard.failedToRestartStage'));
     } finally {
       setRewinding(false);
     }
@@ -104,7 +109,7 @@ export function WaitingCard({
       setGuidanceOpen(false);
       setGuidance('');
     } catch (err) {
-      setRewindError(err instanceof Error ? err.message : 'Failed to restart stage');
+      setRewindError(err instanceof Error ? err.message : t('waitingCard.failedToRestartStage'));
     } finally {
       setRewinding(false);
     }
@@ -117,12 +122,13 @@ export function WaitingCard({
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-agent-waiting" />
             <span className="text-sm font-semibold text-agent-waiting-fg">
-              Waiting for your input
+              {t('waitingCard.waitingForYourInput')}
             </span>
           </div>
           {displayStageName && (
             <p className="text-xs text-muted-foreground">
-              Stage: <span className="font-medium text-foreground/80">{displayStageName}</span>
+              {t('waitingCard.stage')}{' '}
+              <span className="font-medium text-foreground/80">{displayStageName}</span>
             </p>
           )}
           {questionPreview && (
@@ -143,7 +149,7 @@ export function WaitingCard({
           }}
         >
           <RotateCcw className="h-3 w-3" />
-          Restart stage
+          {t('waitingCard.restartStage')}
         </Button>
         <Button
           variant="outline"
@@ -156,7 +162,7 @@ export function WaitingCard({
           }}
         >
           <RotateCcw className="h-3 w-3" />
-          Restart with guidance
+          {t('waitingCard.restartWithGuidance')}
         </Button>
       </div>
 
@@ -172,19 +178,20 @@ export function WaitingCard({
       >
         <AlertDialogContent onCloseAutoFocus={returnFocusAfterRestart}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Restart stage</AlertDialogTitle>
+            <AlertDialogTitle>{t('waitingCard.restartStage')}</AlertDialogTitle>
             <AlertDialogDescription>
-              This will rewind the run to re-execute "{displayStageName || stageId}" from scratch.
-              Any pending questions for this stage are retired.
+              {t('waitingCard.thisWillRewindTheRunToRe')}
+              {displayStageName || stageId}
+              {t('waitingCard.fromScratchAnyPendingQuestionsForThis')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {rewindError && !guidanceOpen && (
             <p className="text-xs text-destructive">{rewindError}</p>
           )}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={rewinding}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={rewinding}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction onClick={handleRestart} disabled={rewinding}>
-              {rewinding ? 'Restarting…' : 'Restart'}
+              {rewinding ? t('stageDetail.restarting') : t('stageDetail.restart')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -202,24 +209,24 @@ export function WaitingCard({
       >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Restart with guidance</DialogTitle>
+            <DialogTitle>{t('waitingCard.restartWithGuidance')}</DialogTitle>
             <DialogDescription>
-              Tell the agent what to do differently when it re-runs this stage.
+              {t('waitingCard.tellTheAgentWhatToDoDifferently')}
             </DialogDescription>
           </DialogHeader>
           <Textarea
             value={guidance}
             onChange={(e) => setGuidance(e.target.value)}
-            placeholder="e.g. 'Use the existing event bus instead of creating a new REST layer.'"
+            placeholder={t('waitingCard.eGUseTheExistingEventBus')}
             rows={3}
             className="text-sm"
-            aria-label="Guidance for the restarted stage"
+            aria-label={t('waitingCard.guidanceForTheRestartedStage')}
           />
           {rewindError && guidanceOpen && <p className="text-xs text-destructive">{rewindError}</p>}
           <DialogFooter>
             <DialogClose asChild>
               <Button variant="ghost" size="sm" disabled={rewinding}>
-                Cancel
+                {t('common.cancel')}
               </Button>
             </DialogClose>
             <Button
@@ -227,7 +234,7 @@ export function WaitingCard({
               disabled={!guidance.trim() || rewinding}
               onClick={handleRestartWithGuidance}
             >
-              {rewinding ? 'Restarting…' : 'Restart'}
+              {rewinding ? t('stageDetail.restarting') : t('stageDetail.restart')}
             </Button>
           </DialogFooter>
         </DialogContent>

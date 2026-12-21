@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -58,6 +60,7 @@ function hasGroupFailure(rows: IntentStageRow[]): boolean {
 // (waiting, else failed, else running or stalled) shows its detail, and its
 // phase is open; finished stages and phases stay folded until asked for.
 export function IntentStageList() {
+  const { t } = useTranslation();
   const {
     stageRows,
     detail,
@@ -181,7 +184,9 @@ export function IntentStageList() {
   }, [defaultOpenKeys, selectedGroupKey]);
 
   if (stageRows.length === 0) {
-    return <p className="text-sm text-muted-foreground">No stages resolved yet.</p>;
+    return (
+      <p className="text-sm text-muted-foreground">{t('intentPhaseDiagram.noStagesResolvedYet')}</p>
+    );
   }
 
   return (
@@ -203,7 +208,7 @@ export function IntentStageList() {
           const failed = hasGroupFailure(g.rows);
           const allDone = done === g.rows.length;
           const pct = g.rows.length > 0 ? Math.round((done / g.rows.length) * 100) : 0;
-          const phaseName = g.phase ? phaseNameOf(g.phase) : 'Ungrouped';
+          const phaseName = g.phase ? phaseNameOf(g.phase) : t('intentStageList.ungrouped');
 
           return (
             <AccordionItem
@@ -226,13 +231,13 @@ export function IntentStageList() {
                   )}
                   {waiting && !running && (
                     <MessageCircleQuestion
-                      aria-label="Waiting for a response"
+                      aria-label={t('intentStageList.waitingForAResponse')}
                       className="h-3.5 w-3.5 shrink-0 text-agent-waiting-fg"
                     />
                   )}
                   {failed && !active && !allDone && (
                     <XCircle
-                      aria-label="Phase has a failed stage"
+                      aria-label={t('intentStageList.phaseHasAFailedStage')}
                       className="h-3.5 w-3.5 shrink-0 text-agent-error-fg"
                     />
                   )}
@@ -242,7 +247,10 @@ export function IntentStageList() {
                   <span className="text-xs font-medium text-muted-foreground">{phaseName}</span>
                   <Progress
                     value={pct}
-                    aria-label={`${done} of ${g.rows.length} stages completed`}
+                    aria-label={uiI18n.t('intentStageList.doneOfLengthStagesCompleted', {
+                      done,
+                      length: g.rows.length,
+                    })}
                     className={cn(
                       'ml-auto w-12 h-1.5 shrink-0',
                       allDone && '[&>div]:bg-agent-success',
@@ -271,11 +279,14 @@ export function IntentStageList() {
 
       {outOfScope.length > 0 && (
         <Disclosure
-          title={`${outOfScope.length} ${outOfScope.length === 1 ? 'stage' : 'stages'} not selected`}
+          title={uiI18n.t('quantities.notSelected', { count: outOfScope.length })}
           summary={
             <span className="hidden sm:inline">
-              Left out by the{' '}
-              {detail?.intent.scope ? humanizeSlug(detail.intent.scope) : 'selected'} scope
+              {t('intentStageList.leftOutByThe')}{' '}
+              {detail?.intent.scope
+                ? humanizeSlug(detail.intent.scope)
+                : uiI18n.t('agentTab.selected')}{' '}
+              {t('intentStageList.scope')}
             </span>
           }
           variant="row"
@@ -408,10 +419,11 @@ function stageKeyFact(
 ): string | null {
   if (row.state === 'PENDING' || row.state === 'SKIPPED') return null;
   const docs = execution.currentArtifacts.length;
-  return docs > 0 ? `${docs} ${docs === 1 ? 'document' : 'documents'}` : null;
+  return docs > 0 ? uiI18n.t('quantities.document', { count: docs }) : null;
 }
 
 function StalledStagePill({ since }: { since: string }) {
+  const { t } = useTranslation();
   return (
     <span
       data-tone="warning"
@@ -422,7 +434,7 @@ function StalledStagePill({ since }: { since: string }) {
     >
       <TriangleAlert aria-hidden="true" className="h-3 w-3 shrink-0" />
       <span className="truncate">
-        Stalled since {formatAbsolute(since, { includeTime: false })}
+        {t('intentStageList.stalledSince')} {formatAbsolute(since, { includeTime: false })}
       </span>
     </span>
   );
@@ -446,6 +458,7 @@ function StageRow({
   onToggle: () => void;
   sensors: IntentSensorRun[];
 }) {
+  const { t } = useTranslation();
   const { detail, rewindIntent, mayControlStage } = useIntent();
   const { readOnly } = useSpacePermissions();
   useTick(row.state === 'RUNNING');
@@ -485,7 +498,7 @@ function StageRow({
     try {
       await rewindIntent(row.stageId);
     } catch (err) {
-      setRetryError(err instanceof Error ? err.message : 'Failed to retry stage');
+      setRetryError(err instanceof Error ? err.message : t('intentStageList.failedToRetryStage'));
     } finally {
       setRetrying(false);
     }
@@ -536,8 +549,8 @@ function StageRow({
             variant="outline"
             size="icon"
             disabled={retrying}
-            title={`Retry ${stageName} and every stage after it`}
-            aria-label={`Retry stage ${stageName}`}
+            title={t('intentStageList.retryStageNameAndEveryStageAfterIt', { stageName })}
+            aria-label={t('intentStageList.retryStageStageName', { stageName })}
             onClick={() => void handleRetry()}
             className="h-auto w-9 shrink-0"
           >
@@ -551,7 +564,7 @@ function StageRow({
       </div>
       {retryError && (
         <p role="alert" className="px-2 pt-1 text-xs text-agent-error-fg">
-          Retry failed: {retryError}
+          {t('intentStageList.retryFailed')} {retryError}
         </p>
       )}
       {selected && <StageDetail row={row} durationInHeading={!!duration} />}

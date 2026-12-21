@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Shell portfolio cache: the space list, each v2 space's full Intent list and
 // each v1 space's sprints live in the query cache (one entry per request), and
 // the ProjectWithSprint view consumers read is derived from those entries.
@@ -704,7 +705,7 @@ function revalidateProjects(mode: Mode): Promise<void> {
       else {
         if (denied(error)) discardHydrated(qk.projects());
         // Keep the last value (if any); surface the failure to subscribers.
-        portfolioError = error instanceof Error ? error.message : 'Failed to load spaces';
+        portfolioError = error instanceof Error ? error.message : uiI18n.t('browse.loadFailed');
       }
     }
     // A forced run replaced this one: its callers await the fresh data too.
@@ -726,7 +727,7 @@ export async function getProjectsWithSprints(): Promise<ProjectWithSprint[]> {
   await revalidateProjects('stale');
   const view = getView();
   if (view.hasData) return view.items;
-  throw new Error(portfolioError ?? 'Failed to load spaces');
+  throw new Error(portfolioError ?? uiI18n.t('browse.loadFailed'));
 }
 
 function isSprintsStale(projectId: string): boolean {

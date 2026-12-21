@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   getGitProviderService,
@@ -53,7 +54,7 @@ export function useGitProviderStatus(provider: GitProvider | '', instance?: stri
       }));
       const serverMsg =
         err instanceof ApiError && typeof err.body?.error === 'string' ? err.body.error : null;
-      setError(serverMsg ?? `Could not check ${label} connection status.`);
+      setError(serverMsg ?? uiI18n.t('git.checkError', { label }));
     } finally {
       if (request === sequence.current) setLoading(false);
     }

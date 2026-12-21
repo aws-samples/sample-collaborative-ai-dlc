@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Project Settings → Members: requests to join this space from Browse spaces.
 // Owners only. Shown while there are requests waiting.
 
@@ -24,6 +26,7 @@ interface Props {
 }
 
 export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) {
+  const { t } = useTranslation();
   const [requests, setRequests] = useState<AccessRequest[]>([]);
   const [roles, setRoles] = useState<Record<string, ProjectRole>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -38,7 +41,7 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
       // list: keep that copy current.
       updatePendingAccessRequests(projectId, () => next.length);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load access requests');
+      setError(err instanceof Error ? err.message : uiI18n.t('settings.requestsError'));
     }
   }, [projectId]);
 
@@ -61,7 +64,7 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
       if (decision === 'approve') onApproved();
     } catch (err) {
       await load();
-      setError(err instanceof Error ? err.message : 'Failed to update the request');
+      setError(err instanceof Error ? err.message : t('settings.updateError'));
     } finally {
       setBusy(null);
     }
@@ -72,13 +75,13 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
   return (
     <SettingsCard
       icon={<UserPlus />}
-      title="Access requests"
+      title={t('settings.requests')}
       badge={
         <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium leading-4 text-muted-foreground">
-          {requests.length} waiting
+          {t('settings.waiting', { total: requests.length })}
         </span>
       }
-      description="People who found this space in Browse spaces and asked to join."
+      description={t('settings.applicants')}
     >
       <div className="space-y-3">
         {error && (
@@ -86,7 +89,7 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
             <XCircle className="h-3.5 w-3.5 shrink-0" /> {error}
           </p>
         )}
-        <ul aria-label="Access requests" className="divide-y rounded-lg border">
+        <ul aria-label={t('settings.requests')} className="divide-y rounded-lg border">
           {requests.map((request) => {
             const who = request.email || request.userId;
             return (
@@ -100,7 +103,7 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
                     <p className="text-xs text-muted-foreground">{request.message}</p>
                   )}
                   <p className="text-[11px] text-muted-foreground/80">
-                    Asked {new Date(request.createdAt).toLocaleString()}
+                    {t('settings.asked')} {new Date(request.createdAt).toLocaleString()}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -115,15 +118,15 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
                     disabled={busy === request.userId}
                   >
                     <SelectTrigger
-                      aria-label={`Role for ${who}`}
+                      aria-label={t('settings.role', { who })}
                       className="h-8 w-28 bg-background text-xs"
                     >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="member">Member</SelectItem>
-                      <SelectItem value="viewer">Viewer</SelectItem>
-                      <SelectItem value="owner">Owner</SelectItem>
+                      <SelectItem value="member">{t('settings.member')}</SelectItem>
+                      <SelectItem value="viewer">{t('settings.viewer')}</SelectItem>
+                      <SelectItem value="owner">{t('settings.owner')}</SelectItem>
                     </SelectContent>
                   </Select>
                   <Button
@@ -131,9 +134,9 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
                     className="h-8 gap-1 text-xs"
                     disabled={busy === request.userId}
                     onClick={() => decide(request, 'approve')}
-                    aria-label={`Approve ${who}`}
+                    aria-label={t('settings.approve', { who })}
                   >
-                    <Check className="h-3.5 w-3.5" /> Approve
+                    <Check className="h-3.5 w-3.5" /> {t('gate.approve')}
                   </Button>
                   <Button
                     size="sm"
@@ -141,9 +144,9 @@ export function AccessRequestsCard({ projectId, onApproved, reloadKey }: Props) 
                     className="h-8 gap-1 text-xs"
                     disabled={busy === request.userId}
                     onClick={() => decide(request, 'decline')}
-                    aria-label={`Decline ${who}`}
+                    aria-label={t('settings.declineLabel', { who })}
                   >
-                    <X className="h-3.5 w-3.5" /> Decline
+                    <X className="h-3.5 w-3.5" /> {t('settings.decline')}
                   </Button>
                 </div>
               </li>

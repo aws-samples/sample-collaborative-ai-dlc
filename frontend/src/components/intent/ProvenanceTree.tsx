@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { artifactReference, findArtifactByReference } from '@/contexts/artifactContent';
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
@@ -75,7 +77,6 @@ interface StageNode {
 }
 
 const HIDDEN_ITEM_TYPES = new Set(['StoryMapEntry']);
-const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 const ACTIVE_STAGE_STATES = new Set(['RUNNING', 'WAITING_FOR_HUMAN']);
 
 function stageBranchKey(
@@ -92,7 +93,7 @@ function stageBranchKey(
 function documentLabel(doc: IntentArtifact, commonSuffix: string | null = null): string {
   if (doc.title) return stripDocSuffix(doc.title, commonSuffix);
   if (doc.artifactType) return humanizeSlug(doc.artifactType);
-  return 'Untitled document';
+  return uiI18n.t('provenanceTree.untitledDocument');
 }
 
 export function ProvenanceTree({
@@ -110,6 +111,7 @@ export function ProvenanceTree({
   filter = '',
   emptyState = null,
 }: ProvenanceTreeProps) {
+  const { t: translate } = useTranslation();
   const activeArtifacts = detail.artifacts.filter((a) => !a.supersededAt);
   const documents = activeArtifacts.filter(isDocumentArtifact);
 
@@ -273,7 +275,7 @@ export function ProvenanceTree({
     codeItems.length > 0 && !filtering ? (
       <TreeBranch
         icon={<GitPullRequest className="h-3.5 w-3.5 text-muted-foreground" />}
-        label="Code"
+        label={translate('graphTypes.code')}
         expanded={codeExpanded}
         onToggle={() => setCodeExpanded(!codeExpanded)}
         id="provenance-code"
@@ -289,13 +291,13 @@ export function ProvenanceTree({
   const hasMatch = visibleTree.some((phase) => phase.stages.length > 0);
 
   return (
-    <div className="space-y-1" role="tree" aria-label="Work products">
+    <div className="space-y-1" role="tree" aria-label={translate('provenanceTree.workProducts')}>
       {filtering && !hasMatch && (
         <EmptyState
           size="section"
           icon={Search}
-          title={`No documents match “${filter.trim()}”`}
-          description="Try a shorter word, or a stage name such as “design”."
+          title={translate('provenanceTree.noDocumentsMatchValue', { value: filter.trim() })}
+          description={translate('provenanceTree.tryAShorterWordOrAStage')}
         />
       )}
 
@@ -306,10 +308,9 @@ export function ProvenanceTree({
           key={phase.phasePath}
           icon={<Package className="h-3.5 w-3.5 text-muted-foreground" />}
           label={phase.phaseLabel}
-          folded={plural(
-            phase.stages.reduce((sum, stage) => sum + stage.documents.length, 0),
-            'document',
-          )}
+          folded={translate('quantities.document', {
+            count: phase.stages.reduce((sum, stage) => sum + stage.documents.length, 0),
+          })}
           expanded={!collapsedPhases.has(phase.phasePath)}
           onToggle={() => togglePhase(phase.phasePath)}
           id={`provenance-phase-${phase.phasePath}`}
@@ -340,8 +341,8 @@ export function ProvenanceTree({
       {unlinkedItems.length > 0 && !filtering && (
         <TreeBranch
           icon={<Layers className="h-3.5 w-3.5 text-muted-foreground" />}
-          label="Other items"
-          folded={plural(unlinkedItems.length, 'item')}
+          label={translate('provenanceTree.otherItems')}
+          folded={translate('quantities.item', { count: unlinkedItems.length })}
           expanded={otherItemsExpanded}
           onToggle={() => setOtherItemsExpanded(!otherItemsExpanded)}
           id="provenance-other-items"
@@ -452,6 +453,7 @@ function StageBranch({
   openArtifactPreview: (id: string) => void;
   openItemPreview: (id: string) => void;
 }) {
+  const { t: translate } = useTranslation();
   const unitBranchItem = stage.unitSlug
     ? unitBranchItems.find(
         (item) =>
@@ -476,7 +478,7 @@ function StageBranch({
     <TreeBranch
       icon={<Layers className="h-3.5 w-3.5 text-muted-foreground" />}
       label={stage.stageLabel}
-      folded={plural(stage.documents.length, 'document')}
+      folded={translate('quantities.document', { count: stage.documents.length })}
       expanded={open}
       onToggle={() => onOpenChange(!open)}
       id={`provenance-stage-${stage.key}`}
@@ -543,6 +545,7 @@ function DocumentRow({
   onToggle: () => void;
   onPreview: () => void;
 }) {
+  const { t } = useTranslation();
   const label = documentLabel(doc, commonSuffix);
   return (
     <div
@@ -555,7 +558,7 @@ function DocumentRow({
           onClick={onToggle}
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded"
           aria-expanded={expanded}
-          aria-label={`Expand items for ${label}`}
+          aria-label={t('provenanceTree.expandItemsForLabel', { label })}
         >
           {expanded ? (
             <ChevronDown className="h-3 w-3 text-muted-foreground" />
@@ -576,7 +579,7 @@ function DocumentRow({
       </button>
       {doc.staleSince && (
         <AlertTriangle
-          aria-label="Possibly stale"
+          aria-label={t('provenanceTree.possiblyStale')}
           className="h-3 w-3 shrink-0 text-agent-waiting-fg"
         />
       )}
@@ -588,11 +591,12 @@ function DocumentRow({
 }
 
 function CodeItemRow({ item }: { item: CodeItem }) {
+  const { t } = useTranslation();
   return (
     <div className="flex items-center justify-between gap-3 rounded-md px-2 py-1.5">
       <div className="min-w-0 space-y-1">
         <div className="flex items-center gap-2 text-sm font-medium">
-          <span className="truncate">{item.repo || 'Repository'}</span>
+          <span className="truncate">{item.repo || t('space.repository')}</span>
         </div>
         {item.branch && (
           <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
@@ -623,7 +627,10 @@ function CodeItemRow({ item }: { item: CodeItem }) {
           href={item.prUrl}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`PR${item.prNumber ? ` #${item.prNumber}` : ''} for ${item.repo}`}
+          aria-label={uiI18n.t('provenanceTree.prValueForRepo', {
+            value: item.prNumber ? ` #${item.prNumber}` : '',
+            repo: item.repo,
+          })}
           className="inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
         >
           <GitProviderIcon provider={item.provider} className="h-3 w-3" />
@@ -653,7 +660,9 @@ function createStageNode(
   return {
     key,
     stageId: provenance.stageId ?? '__none__',
-    stageLabel: provenance.stageId ? displayStageName(provenance.stageId) : 'General',
+    stageLabel: provenance.stageId
+      ? displayStageName(provenance.stageId)
+      : uiI18n.t('settings.general'),
     unitSlug: provenance.unitSlug,
     sectionIndex: provenance.sectionIndex,
     documents: [],
@@ -678,7 +687,7 @@ function buildPhaseTree(
   for (const doc of documents) {
     const prov = getProvenance(doc);
     const phasePath = prov.phasePath || '__other__';
-    const phaseLabel = prov.phaseLabel || 'Other';
+    const phaseLabel = prov.phaseLabel || uiI18n.t('provenanceTree.other');
 
     if (!phases.has(phasePath)) {
       phases.set(phasePath, { phasePath, phaseLabel, stages: [] });

@@ -1,5 +1,6 @@
+import { uiI18n } from '@/lib/i18n';
 import type { IntentActivityEvent } from '@/services/intents';
-import { GENERIC_FAILURE_SENTENCE, describeFailure } from '@/lib/failureReasons';
+import { genericFailureSentence, describeFailure } from '@/lib/failureReasons';
 import { displayStageName, humanizeSlug } from '@/lib/displayNames';
 import { formatAbsolute } from '@/lib/timeAgo';
 
@@ -116,32 +117,60 @@ const STAGE_INSTANCE_RE = /\bsi-[0-9a-f]{8,}\b/;
 const ENGINE_ACTORS = new Set(['agentcore', 'orchestrator', 'engine', 'system']);
 
 const GIT_FAILURE_SENTENCES: Record<string, string> = {
-  push_failed: 'The work could not be pushed to the repository.',
-  merge_failed: 'The branches could not be merged.',
+  get push_failed() {
+    return uiI18n.t('timelineEvents.theWorkCouldNotBePushedTo');
+  },
+  get merge_failed() {
+    return uiI18n.t('timelineEvents.theBranchesCouldNotBeMerged');
+  },
 };
 
 function failureSentence(code: string | undefined, summary: string, native = false): string {
   const failure = describeFailure(code, summary, { native });
-  if (failure.sentence !== GENERIC_FAILURE_SENTENCE) return failure.sentence;
+  if (failure.sentence !== genericFailureSentence()) return failure.sentence;
   return (failure.code && GIT_FAILURE_SENTENCES[failure.code]) || failure.sentence;
 }
 
 const AGENT_NOTE_TYPES: Record<string, string> = {
-  progress: 'Agent progress note',
-  discovery: 'Agent discovery',
-  deviation: 'Agent changed course',
-  analysis: 'Agent analysis',
-  'stage-complete': 'Agent reported the stage complete',
-  completion: 'Agent reported the stage complete',
-  WORKSPACE_SCANNED: 'Workspace scanned',
+  get progress() {
+    return uiI18n.t('timelineEvents.agentProgressNote');
+  },
+  get discovery() {
+    return uiI18n.t('timelineEvents.agentDiscovery');
+  },
+  get deviation() {
+    return uiI18n.t('timelineEvents.agentChangedCourse');
+  },
+  get analysis() {
+    return uiI18n.t('timelineEvents.agentAnalysis');
+  },
+  get 'stage-complete'() {
+    return uiI18n.t('timelineEvents.agentReportedTheStageComplete');
+  },
+  get completion() {
+    return uiI18n.t('timelineEvents.agentReportedTheStageComplete');
+  },
+  get WORKSPACE_SCANNED() {
+    return uiI18n.t('timelineEvents.workspaceScanned');
+  },
 };
 
 const PERSONA_LABELS: Record<string, string> = {
-  'v2.persona.contribution': 'Contribution',
-  'v2.persona.link_completed': 'Pipeline link',
-  'v2.persona.dissent': 'Maintained dissent',
-  'v2.persona.gap': 'No evidence recorded',
-  'v2.persona.question_withdrawn': 'Question withdrawn',
+  get 'v2.persona.contribution'() {
+    return uiI18n.t('timelineEvents.contribution');
+  },
+  get 'v2.persona.link_completed'() {
+    return uiI18n.t('timelineEvents.pipelineLink');
+  },
+  get 'v2.persona.dissent'() {
+    return uiI18n.t('timelineEvents.maintainedDissent');
+  },
+  get 'v2.persona.gap'() {
+    return uiI18n.t('timelineEvents.noEvidenceRecorded');
+  },
+  get 'v2.persona.question_withdrawn'() {
+    return uiI18n.t('timelineEvents.questionWithdrawn');
+  },
 };
 
 const RELEASE_EVENT_FAMILIES = [
@@ -200,7 +229,7 @@ export function displayActor(
   fallbackName?: string | null,
 ): string | null {
   const raw = actor?.trim();
-  if (raw && isPerson(ctx.currentUser, raw)) return 'you';
+  if (raw && isPerson(ctx.currentUser, raw)) return uiI18n.t('timelineEvents.you');
   const member = raw ? ctx.members?.find((m) => isPerson(m, raw)) : undefined;
   const name = member?.displayName?.trim() || member?.email?.trim() || fallbackName?.trim();
   if (name && !UUID_RE.test(name) && !STAGE_INSTANCE_RE.test(name)) {
@@ -210,7 +239,7 @@ export function displayActor(
     return null;
   const email = member?.email?.trim() || (raw.includes('@') ? raw : null);
   if (email) return nameFromEmail(email);
-  if (member) return 'A space member';
+  if (member) return uiI18n.t('timelineEvents.aSpaceMember');
   return humanizeSlug(raw.replace(/^aidlc[-_]/, ''));
 }
 
@@ -229,15 +258,24 @@ export function sentenceCaseSlug(slug: string): string {
 // Plan-warning codes emitted by v2.plan.warnings (lambda/shared/v2-execution-plan.js).
 // The event carries codes only, so the sentences name no stage.
 const PLAN_WARNING_SENTENCES: Record<string, string> = {
-  scope_absent_consume:
-    'A stage needs an input that nothing in this scope produces; it runs without it.',
-  scope_absent_unit_dag:
-    'Stages meant to run once per unit run once, because nothing in this scope splits the work into units.',
-  dangling_consume: 'A stage needs an input that no stage in this workflow produces.',
-  starved_consume: 'A stage needs an input whose producer is not selected to run.',
-  no_unit_dag_producer:
-    'Stages meant to run once per unit have no earlier stage that splits the work into units.',
-  zero_scope_placement: 'A stage is not in any scope, so it never runs.',
+  get scope_absent_consume() {
+    return uiI18n.t('timelineEvents.aStageNeedsAnInputThatNothing');
+  },
+  get scope_absent_unit_dag() {
+    return uiI18n.t('timelineEvents.stagesMeantToRunOncePerUnit');
+  },
+  get dangling_consume() {
+    return uiI18n.t('timelineEvents.aStageNeedsAnInputThatNo');
+  },
+  get starved_consume() {
+    return uiI18n.t('timelineEvents.aStageNeedsAnInputWhoseProducer');
+  },
+  get no_unit_dag_producer() {
+    return uiI18n.t('timelineEvents.stagesMeantToRunOncePerUnit2');
+  },
+  get zero_scope_placement() {
+    return uiI18n.t('timelineEvents.aStageIsNotInAnyScope');
+  },
 };
 
 function planWarningSentences(codes: string | undefined): string | null {
@@ -286,13 +324,9 @@ function repoNames(summary: string): string[] {
 function repoTarget(summary: string, fallback: string): string {
   const repos = repoNames(summary);
   if (repos.length === 1) return repos[0];
-  if (repos.length > 1) return `${repos.length} repositories`;
+  if (repos.length > 1) return uiI18n.t('quantities.repository', { count: repos.length });
   const slash = /\b[\w.-]+\/([\w.-]+)(?=[\s:(,]|$)/.exec(summary.replace(BRANCH_RE, ''));
   return slash ? slash[1] : fallback;
-}
-
-function count(n: number, singular: string, plural = `${singular}s`): string {
-  return `${n} ${n === 1 ? singular : plural}`;
 }
 
 export function pluralizeCounts(text: string): string {
@@ -306,10 +340,10 @@ function unitsAndWaves(summary: string): string | null {
   const units = /(\d+) unit\(s\)/.exec(summary)?.[1];
   const waves = /(\d+) wave\(s\)/.exec(summary)?.[1];
   const parts = [
-    units ? count(Number(units), 'unit') : null,
-    waves ? count(Number(waves), 'wave') : null,
+    units ? uiI18n.t('quantities.unit', { count: Number(units) }) : null,
+    waves ? uiI18n.t('quantities.wave', { count: Number(waves) }) : null,
   ].filter(Boolean);
-  return parts.length ? parts.join(' in ') : null;
+  return parts.length ? parts.join(uiI18n.t('timelineEvents.unitWaveSeparator')) : null;
 }
 
 function firstLine(text: string): string {
@@ -341,7 +375,7 @@ function isCleanSummary(summary: string): boolean {
 function sanitizedExcerpt(summary: string): string | null {
   const line = pluralizeCounts(firstLine(summary))
     .replace(REPO_AT_SHA_RE, '$1$2')
-    .replace(new RegExp(BRANCH_RE.source, 'g'), 'the intent branch')
+    .replace(new RegExp(BRANCH_RE.source, 'g'), uiI18n.t('timelineEvents.theIntentBranch'))
     .replace(new RegExp(UUID_RE.source, 'gi'), '')
     .replace(/\s{2,}/g, ' ')
     .trim();
@@ -354,7 +388,7 @@ function humanizeType(type: string): string {
   const familyWords = humanizeSlug(parts[0]);
   const family = familyWords.charAt(0) + familyWords.slice(1).toLowerCase();
   const outcome = humanizeSlug(parts.slice(1).join(' ')).toLowerCase();
-  if (parts[0] === 'stage') return `Stage ${outcome}`;
+  if (parts[0] === 'stage') return uiI18n.t('timelineEvents.stageOutcome', { outcome });
   return `${family}: ${outcome}`;
 }
 
@@ -412,18 +446,31 @@ export function timelineTone(event: IntentActivityEvent): TimelineTone {
 
 function technicalItems(event: IntentActivityEvent): TimelineTechnicalItem[] {
   const items: TimelineTechnicalItem[] = [
-    { label: 'Event type', value: event.type, copy: true },
-    { label: 'Event id', value: event.eventId, copy: true },
+    { label: uiI18n.t('timelineEvents.eventType'), value: event.type, copy: true },
+    { label: uiI18n.t('timelineEvents.eventId'), value: event.eventId, copy: true },
   ];
-  if (event.summary) items.push({ label: 'Summary', value: event.summary, copy: true });
-  if (event.actor) items.push({ label: 'Actor', value: event.actor });
+  if (event.summary)
+    items.push({ label: uiI18n.t('graphNodePanel.summary'), value: event.summary, copy: true });
+  if (event.actor) items.push({ label: uiI18n.t('timelineEvents.actor'), value: event.actor });
   if (event.stageInstanceId) {
-    items.push({ label: 'Stage instance', value: event.stageInstanceId, copy: true });
+    items.push({
+      label: uiI18n.t('artifactHistoryDrawer.stageInstance'),
+      value: event.stageInstanceId,
+      copy: true,
+    });
   }
-  if (event.unitSlug) items.push({ label: 'Unit', value: event.unitSlug });
-  if (event.humanTaskId) items.push({ label: 'Question id', value: event.humanTaskId, copy: true });
-  items.push({ label: 'Recorded at', value: formatAbsolute(event.timestamp) });
-  items.push({ label: 'Timestamp', value: event.timestamp, copy: true });
+  if (event.unitSlug) items.push({ label: uiI18n.t('graphNodePanel.unit'), value: event.unitSlug });
+  if (event.humanTaskId)
+    items.push({
+      label: uiI18n.t('timelineEvents.questionId'),
+      value: event.humanTaskId,
+      copy: true,
+    });
+  items.push({
+    label: uiI18n.t('timelineEvents.recordedAt'),
+    value: formatAbsolute(event.timestamp),
+  });
+  items.push({ label: uiI18n.t('timelineEvents.timestamp'), value: event.timestamp, copy: true });
   return items;
 }
 
@@ -433,8 +480,8 @@ function dissentRoundSuffix(event: IntentActivityEvent): string {
   if (typeof round !== 'number' || !Number.isFinite(round) || round < 1) return '';
   const max = event.detail?.maxRounds;
   return typeof max === 'number' && Number.isFinite(max) && max >= round
-    ? ` (round ${round}/${max})`
-    : ` (round ${round})`;
+    ? uiI18n.t('timelineEvents.roundRoundMax', { round, max })
+    : uiI18n.t('timelineEvents.roundRound', { round });
 }
 
 type TimelineContent = Pick<TimelineEventDescription, 'label' | 'category'> &
@@ -448,36 +495,47 @@ function describeStageEvent(
   const { type } = event;
   const summary = event.summary ?? '';
   const named = stageLabel(event, ctx, stageId);
-  const stage = (verb: string) => (named ? `Stage ${named} ${verb}` : `A stage ${verb}`);
+  const stage = (verb: string) =>
+    named
+      ? uiI18n.t('timelineEvents.stageNamedVerb', { named, verb })
+      : uiI18n.t('timelineEvents.aStageVerb', { verb });
   switch (type) {
     case 'v2.stage.running':
     case 'v2.stage.started':
-      return { label: stage('started'), category: 'stage' };
+      return { label: stage(uiI18n.t('timelineEvents.stageStarted')), category: 'stage' };
     case 'v2.stage.succeeded':
-      return { label: stage('completed'), category: 'stage' };
+      return { label: stage(uiI18n.t('timelineEvents.stageCompleted')), category: 'stage' };
     case 'v2.stage.validated':
-      return { label: stage('approved'), category: 'stage' };
+      return { label: stage(uiI18n.t('timelineEvents.stageApproved')), category: 'stage' };
     case 'v2.stage.parked':
       return {
-        label: stage('is waiting for your answer'),
+        label: stage(uiI18n.t('timelineEvents.isWaitingForYourAnswer')),
         category: 'question',
       };
     case 'v2.stage.skipped':
-      return { label: stage('skipped'), category: 'stage' };
+      return { label: stage(uiI18n.t('timelineEvents.stageSkipped')), category: 'stage' };
     case 'v2.stage.resumed':
-      return { label: stage('resumed'), category: 'stage', groupKey: 'resume' };
+      return {
+        label: stage(uiI18n.t('timelineEvents.stageResumed')),
+        category: 'stage',
+        groupKey: 'resume',
+      };
     case 'v2.stage.resuming':
-      return { label: 'Resuming agent session', category: 'stage', groupKey: 'resume' };
+      return {
+        label: uiI18n.t('timelineEvents.resumingAgentSession'),
+        category: 'stage',
+        groupKey: 'resume',
+      };
     case 'v2.stage.reset':
       return {
-        label: stage('reset for retry'),
+        label: stage(uiI18n.t('timelineEvents.resetForRetry')),
         category: 'run',
         groupKey: 'stage-reset',
         runLevel: true,
       };
     case 'v2.stage.failed':
       return {
-        label: stage('failed'),
+        label: stage(uiI18n.t('intentActivityPanel.failed')),
         excerpt: failureSentence(undefined, summary),
         category: 'error',
       };
@@ -493,11 +551,20 @@ function describeRecomposedRun(event: IntentActivityEvent, ctx: TimelineContext)
       summary,
     );
   const who = displayActor(event.actor, ctx);
-  const from = match?.[4] ? ` from ${displayStageName(match[4])}` : '';
+  const from = match?.[4]
+    ? uiI18n.t('timelineEvents.fromValue', { value: displayStageName(match[4]) })
+    : '';
   return {
-    label: `${who ? capitalizeFirst(who) : 'Someone'} reshaped the run${from}`,
+    label: uiI18n.t('timelineEvents.valueReshapedTheRunFrom', {
+      value: who ? capitalizeFirst(who) : uiI18n.t('timelineEvents.someone'),
+      from,
+    }),
     excerpt: match
-      ? `${match[1]} of ${match[2]} stages · ${humanizeSlug(match[3])} scope`
+      ? uiI18n.t('timelineEvents.valueOfValueNextStagesValueNextNextScope', {
+          value: match[1],
+          valueNext: match[2],
+          valueNextNext: humanizeSlug(match[3]),
+        })
       : sanitizedExcerpt(personalized(event, summary, ctx)),
     category: 'run',
     runLevel: true,
@@ -511,11 +578,13 @@ function describeRewoundRun(event: IntentActivityEvent): TimelineContent {
   const stages = /(\d+) stage instance\(s\) reset/.exec(summary)?.[1];
   const docs = /(\d+) artifact\(s\) superseded/.exec(summary)?.[1];
   const parts = [
-    stages ? `${stages} stages reset` : null,
-    docs ? `${docs} documents superseded` : null,
+    stages ? uiI18n.t('timelineEvents.stagesStagesReset', { stages }) : null,
+    docs ? uiI18n.t('timelineEvents.docsDocumentsSuperseded', { docs }) : null,
   ].filter(Boolean);
   return {
-    label: from ? `Run retried from ${displayStageName(from)}` : 'Run retried',
+    label: from
+      ? uiI18n.t('timelineEvents.runRetriedFromValue', { value: displayStageName(from) })
+      : uiI18n.t('timelineEvents.runRetried'),
     excerpt: parts.length ? parts.join(', ') : null,
     category: 'run',
     runLevel: true,
@@ -531,20 +600,24 @@ function describeRunEvent(
   switch (type) {
     case 'v2.execution.failed': {
       const failure = describeFailure(undefined, summary);
-      const where = failure.stageId ? ` in ${displayStageName(failure.stageId)}` : '';
+      const where = failure.stageId
+        ? uiI18n.t('timelineEvents.inValue', { value: displayStageName(failure.stageId) })
+        : '';
       return {
-        label: `Run failed${where}`,
+        label: uiI18n.t('timelineEvents.runFailedWhere', { where }),
         excerpt: failureSentence(undefined, summary, ctx.native),
         category: 'error',
         runLevel: true,
       };
     }
     case 'v2.execution.succeeded':
-      return { label: 'Run completed', category: 'run', runLevel: true };
+      return { label: uiI18n.t('timelineEvents.runCompleted'), category: 'run', runLevel: true };
     case 'v2.execution.cancelled': {
       const who = displayActor(event.actor, ctx);
       return {
-        label: who ? `Run cancelled by ${who}` : 'Run cancelled',
+        label: who
+          ? uiI18n.t('timelineEvents.runCancelledByWho', { who })
+          : uiI18n.t('timelineEvents.runCancelled'),
         category: 'run',
         runLevel: true,
       };
@@ -553,11 +626,15 @@ function describeRunEvent(
       return describeRecomposedRun(event, ctx);
     case 'v2.compose.completed': {
       const proposed = summary
-        .replace(/^Deterministic keyword match/, 'Keyword match')
-        .replace(/scope "([^"]+)"/, (_m, scope: string) => `the ${humanizeSlug(scope)} scope`)
-        .replace(/a custom grid \("[^"]*"\)/, 'a custom plan');
+        .replace(/^Deterministic keyword match/, uiI18n.t('timelineEvents.keywordMatch'))
+        .replace(/scope "([^"]+)"/, (_m, scope: string) =>
+          uiI18n.t('timelineEvents.theValueScope', { value: humanizeSlug(scope) }),
+        )
+        .replace(/a custom grid \("[^"]*"\)/, uiI18n.t('timelineEvents.aCustomPlan'));
       return {
-        label: isCleanSummary(proposed) ? proposed : 'Composer proposed a plan',
+        label: isCleanSummary(proposed)
+          ? proposed
+          : uiI18n.t('timelineEvents.composerProposedAPlan'),
         category: 'run',
       };
     }
@@ -576,13 +653,20 @@ function describeQuestionEvent(
   switch (type) {
     case 'v2.question.asked': {
       const n = Number(/(\d+) question/.exec(summary)?.[1] ?? 1);
-      return { label: `Agent asked ${count(n, 'question')}`, category: 'question' };
+      return {
+        label: uiI18n.t('timelineEvents.agentAskedValue', {
+          value: uiI18n.t('quantities.question', { count: n }),
+        }),
+        category: 'question',
+      };
     }
     case 'v2.question.answered': {
       const answeredBy = event.answeredBy ?? event.actor;
       const who = displayActor(answeredBy, ctx, event.answeredByName);
       return {
-        label: who ? `${capitalizeFirst(who)} answered` : 'Question answered',
+        label: who
+          ? uiI18n.t('timelineEvents.answeredByActor', { actor: capitalizeFirst(who) })
+          : uiI18n.t('timelineEvents.questionAnswered'),
         category: 'question',
       };
     }
@@ -597,12 +681,17 @@ function describeVerifiedDocument(
   const summary = event.summary ?? '';
 
   const candidate = /^.*? verified "(.+)" against the upstream edit$/.exec(summary)?.[1] ?? '';
-  const title = isCleanSummary(candidate) && !candidate.includes('@') ? candidate : 'a document';
+  const title = isCleanSummary(candidate) && !candidate.includes('@') ? candidate : null;
   const who = displayActor(event.actor, ctx);
   return {
     label: who
-      ? `${capitalizeFirst(who)} verified ${title}`
-      : `Document verified${title === 'a document' ? '' : `: ${title}`}`,
+      ? uiI18n.t('timelineEvents.valueVerifiedTitle', {
+          value: capitalizeFirst(who),
+          title: title === null ? uiI18n.t('timelineEvents.someDocument') : title,
+        })
+      : uiI18n.t('timelineEvents.documentVerifiedValue', {
+          value: title === null ? '' : `: ${title}`,
+        }),
     category: 'document',
   };
 }
@@ -618,7 +707,9 @@ function describeStampedDocument(event: IntentActivityEvent): TimelineContent {
   const title =
     isCleanSummary(candidate) && !candidate.includes('@') ? sentenceCaseSlug(candidate) : null;
   return {
-    label: title ? `Document written: ${title}` : 'Document written',
+    label: title
+      ? uiI18n.t('timelineEvents.documentWrittenTitle', { title })
+      : uiI18n.t('timelineEvents.documentWritten'),
     category: 'document',
   };
 }
@@ -635,8 +726,15 @@ function describeDocumentEdit(
   if (match && who) {
     const stale = match[2] ? Number(match[2]) : 0;
     return {
-      label: `${capitalizeFirst(who)} edited ${match[1]}`,
-      excerpt: stale ? `${count(stale, 'downstream document')} may be out of date` : null,
+      label: uiI18n.t('timelineEvents.valueEditedValueNext', {
+        value: capitalizeFirst(who),
+        valueNext: match[1],
+      }),
+      excerpt: stale
+        ? uiI18n.t('timelineEvents.valueMayBeOutOfDate', {
+            value: uiI18n.t('quantities.downstreamDocument', { count: stale }),
+          })
+        : null,
       category: 'document',
     };
   }
@@ -659,7 +757,9 @@ function describeArtifactEvent(
     case 'v2.artifact.created': {
       const title = summary.replace(/^Artifact created:\s*/i, '').trim();
       return {
-        label: title ? `Document created: ${title}` : 'Document created',
+        label: title
+          ? uiI18n.t('timelineEvents.documentCreatedTitle', { title })
+          : uiI18n.t('timelineEvents.documentCreated'),
         category: 'document',
         groupKey: 'documents-created',
       };
@@ -672,9 +772,15 @@ function describeArtifactEvent(
     case 'v2.artifact.updated':
     case 'v2.artifact.repaired': {
       const title = summary.replace(/^Artifact \w+:\s*/i, '').trim();
-      const verb = humanizeSlug(type.split('.').pop() ?? 'updated').toLowerCase();
+      const verb = {
+        'v2.artifact.edited': uiI18n.t('timelineEvents.editedVerb'),
+        'v2.artifact.updated': uiI18n.t('timelineEvents.updatedVerb'),
+        'v2.artifact.repaired': uiI18n.t('timelineEvents.repairedVerb'),
+      }[type];
       return {
-        label: title ? `Document ${verb}: ${title}` : `Document ${verb}`,
+        label: title
+          ? uiI18n.t('timelineEvents.documentVerbTitle', { verb, title })
+          : uiI18n.t('timelineEvents.documentVerb', { verb }),
         category: 'document',
         groupKey: 'documents-updated',
       };
@@ -682,9 +788,13 @@ function describeArtifactEvent(
     case 'v2.derive.completed':
     case 'v2.derive.partial':
     case 'v2.derive.enrichment_skipped':
-      return { label: 'Knowledge graph updated', category: 'other', groupKey: 'graph' };
+      return {
+        label: uiI18n.t('timelineEvents.knowledgeGraphUpdated'),
+        category: 'other',
+        groupKey: 'graph',
+      };
     case 'v2.derive.failed':
-      return { label: 'Knowledge graph update failed', category: 'error' };
+      return { label: uiI18n.t('timelineEvents.knowledgeGraphUpdateFailed'), category: 'error' };
   }
   return null;
 }
@@ -695,23 +805,26 @@ function describeSensorEvent(event: IntentActivityEvent): TimelineContent | null
   switch (type) {
     case 'v2.sensor.flagged': {
       const match = /^Sensor ([\w.-]+) \((\w+)\)/.exec(summary);
-      const name = match ? humanizeSlug(match[1]) : 'check';
+      const name = match ? humanizeSlug(match[1]) : uiI18n.t('timelineEvents.check');
       const mode = match?.[2]?.toLowerCase();
       if (mode === 'advisory') {
         return {
-          label: `Advisory check flagged: ${name}`,
+          label: uiI18n.t('timelineEvents.advisoryCheckFlaggedName', { name }),
           category: 'review',
           groupKey: 'advisory-sensor',
         };
       }
       return {
-        label: `${mode === 'blocking' ? 'Blocking' : 'Required'} check flagged: ${name}`,
+        label: uiI18n.t('timelineEvents.valueCheckFlaggedName', {
+          value: mode === 'blocking' ? uiI18n.t('status.blocking') : uiI18n.t('common.required'),
+          name,
+        }),
         category: 'review',
       };
     }
     case 'v2.sensor.gate':
       return {
-        label: 'Gate sensors',
+        label: uiI18n.t('timelineEvents.gateSensors'),
         excerpt: boundedExcerpt(summary) || null,
         category: 'review',
       };
@@ -729,8 +842,11 @@ function describeReviewEvent(
     case 'v2.review.running': {
       const who = displayActor(event.actor, ctx);
       return {
-        label:
-          who === 'you' ? 'You are reviewing' : who ? `${who} is reviewing` : 'Review in progress',
+        label: isPerson(ctx.currentUser, event.actor?.trim() ?? '')
+          ? uiI18n.t('timelineEvents.youAreReviewing')
+          : who
+            ? uiI18n.t('timelineEvents.whoIsReviewing', { who })
+            : uiI18n.t('timelineEvents.reviewInProgress'),
         category: 'review',
         groupKey: 'review-running',
       };
@@ -739,34 +855,39 @@ function describeReviewEvent(
     case 'v2.review.not_ready':
     case 'v2.review.inconclusive':
     case 'v2.review.failed': {
-      const who = displayActor(event.actor, ctx) ?? 'Reviewer';
+      const who = displayActor(event.actor, ctx) ?? uiI18n.t('stageEditor.reviewer');
       const outcome = {
-        'v2.review.ready': 'ready',
-        'v2.review.not_ready': 'changes needed',
-        'v2.review.inconclusive': 'inconclusive',
-        'v2.review.failed': 'failed',
+        'v2.review.ready': uiI18n.t('timelineEvents.reviewReady'),
+        'v2.review.not_ready': uiI18n.t('timelineEvents.changesNeeded'),
+        'v2.review.inconclusive': uiI18n.t('timelineEvents.reviewInconclusive'),
+        'v2.review.failed': uiI18n.t('intentActivityPanel.failed'),
       }[type];
       return {
-        label: `${who === 'you' ? 'Your' : who} review: ${outcome}`,
+        label: uiI18n.t('timelineEvents.reviewOutcome', {
+          actor: isPerson(ctx.currentUser, event.actor?.trim() ?? '')
+            ? uiI18n.t('timelineEvents.your')
+            : who,
+          outcome,
+        }),
         category: type === 'v2.review.failed' ? 'error' : 'review',
       };
     }
     case 'v2.review.cross_unit':
       return {
-        label: 'Findings for other units',
+        label: uiI18n.t('stageDetail.findingsForOtherUnits'),
         excerpt: boundedExcerpt(summary) || null,
         category: 'review',
       };
     case 'v2.review.advisory':
       return {
-        label: 'Advisory review',
+        label: uiI18n.t('timelineEvents.advisoryReview'),
         excerpt: boundedExcerpt(summary) || null,
         category: 'review',
       };
     case 'v2.plan.warnings': {
       const [head, codes] = summary.split(/:\s*/, 2);
       return {
-        label: pluralizeCounts(head || 'Plan resolved with warnings'),
+        label: pluralizeCounts(head || uiI18n.t('timelineEvents.planResolvedWithWarnings')),
         excerpt: planWarningSentences(codes),
         category: 'review',
       };
@@ -774,7 +895,7 @@ function describeReviewEvent(
   }
   if (type.startsWith('v2.persona.')) {
     const who = displayActor(event.actor, ctx);
-    const role = `${PERSONA_LABELS[type] ?? 'Persona session'}${dissentRoundSuffix(event)}`;
+    const role = `${PERSONA_LABELS[type] ?? uiI18n.t('timelineEvents.personaSession')}${dissentRoundSuffix(event)}`;
     return {
       label: who ? `${role} — ${who}` : role,
       excerpt: boundedExcerpt(summary) || null,
@@ -794,29 +915,37 @@ function describeConflictEvent(
     case 'v2.unit.conflict':
       return {
         label: event.unitSlug
-          ? `Unit ${unitName(ctx, event.unitSlug)} has merge conflicts`
-          : 'Unit has merge conflicts',
+          ? uiI18n.t('timelineEvents.unitValueHasMergeConflicts', {
+              value: unitName(ctx, event.unitSlug),
+            })
+          : uiI18n.t('timelineEvents.unitHasMergeConflicts'),
         category: 'delivery',
       };
     case 'v2.conflict.resolving':
       return {
         label: event.unitSlug
-          ? `Resolving conflicts for unit ${unitName(ctx, event.unitSlug)}`
-          : 'Resolving conflicts',
+          ? uiI18n.t('timelineEvents.resolvingConflictsForUnitValue', {
+              value: unitName(ctx, event.unitSlug),
+            })
+          : uiI18n.t('timelineEvents.resolvingConflicts'),
         category: 'delivery',
       };
     case 'v2.conflict.resolved':
       return {
         label: event.unitSlug
-          ? `Conflicts resolved for unit ${unitName(ctx, event.unitSlug)}`
-          : 'Conflicts resolved',
+          ? uiI18n.t('timelineEvents.conflictsResolvedForUnitValue', {
+              value: unitName(ctx, event.unitSlug),
+            })
+          : uiI18n.t('timelineEvents.conflictsResolved'),
         category: 'delivery',
       };
     case 'v2.conflict.unresolved':
       return {
         label: event.unitSlug
-          ? `Conflicts unresolved for unit ${unitName(ctx, event.unitSlug)}`
-          : 'Conflicts unresolved',
+          ? uiI18n.t('timelineEvents.conflictsUnresolvedForUnitValue', {
+              value: unitName(ctx, event.unitSlug),
+            })
+          : uiI18n.t('timelineEvents.conflictsUnresolved'),
         category: 'error',
       };
   }
@@ -832,28 +961,38 @@ function describeDeliveryEvent(
   switch (type) {
     case 'v2.git.pushed':
       return {
-        label: `Work pushed to ${repoTarget(summary, 'the repository')}`,
+        label: uiI18n.t('timelineEvents.workPushedToValue', {
+          value: repoTarget(summary, uiI18n.t('nativeExportSetupDialog.theRepository')),
+        }),
         category: 'delivery',
       };
     case 'v2.git.push_failed':
       return {
-        label: `Push to ${repoTarget(summary, 'the repository')} failed`,
+        label: uiI18n.t('timelineEvents.pushToValueFailed', {
+          value: repoTarget(summary, uiI18n.t('nativeExportSetupDialog.theRepository')),
+        }),
         excerpt: failureSentence('push_failed', summary),
         category: 'error',
       };
     case 'v2.git.merged': {
       const repos = repoNames(summary);
-      const unit = event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)}` : 'Work';
-      const suffix = repos.length ? ` (${count(repos.length, 'repository', 'repositories')})` : '';
+      const unit = event.unitSlug
+        ? uiI18n.t('timelineEvents.unitValue', { value: unitName(ctx, event.unitSlug) })
+        : uiI18n.t('timelineEvents.work');
+      const suffix = repos.length
+        ? ` (${uiI18n.t('quantities.repository', { count: repos.length })})`
+        : '';
       return {
-        label: `${unit} merged into the intent branch${suffix}`,
+        label: uiI18n.t('timelineEvents.unitMergedIntoTheIntentBranchSuffix', { unit, suffix }),
         category: 'delivery',
       };
     }
     case 'v2.git.merge_failed': {
       const repo = /failed: ([\w.-]+\/)?([\w.-]+) conflicts/.exec(summary)?.[2];
       return {
-        label: repo ? `Merge failed: conflicts in ${repo}` : 'Merge failed',
+        label: repo
+          ? uiI18n.t('timelineEvents.mergeFailedConflictsInRepo', { repo })
+          : uiI18n.t('timelineEvents.mergeFailed'),
         category: 'error',
       };
     }
@@ -881,22 +1020,26 @@ function describePullRequestEvent(event: IntentActivityEvent): TimelineContent |
       const n = /#(\d+)/.exec(summary)?.[1];
       return {
         label: n
-          ? `PR #${n} ${type === 'v2.pr.opened' ? 'opened' : 'recorded'}`
-          : 'Pull request opened',
+          ? type === 'v2.pr.opened'
+            ? uiI18n.t('timelineEvents.openedPr', { number: n })
+            : uiI18n.t('timelineEvents.recordedPr', { number: n })
+          : uiI18n.t('timelineEvents.pullRequestOpened'),
         category: 'delivery',
       };
     }
     case 'v2.pr.failed':
     case 'v2.pr.record_failed':
       return {
-        label: 'Pull request could not be opened',
+        label: uiI18n.t('timelineEvents.pullRequestCouldNotBeOpened'),
         excerpt: sanitizedExcerpt(summary),
         category: 'error',
       };
     case 'v2.pr.skipped': {
       const repo = skippedRepo(summary);
       return {
-        label: repo ? `Pull request skipped for ${repo}` : 'Pull request skipped',
+        label: repo
+          ? uiI18n.t('timelineEvents.pullRequestSkippedForRepo', { repo })
+          : uiI18n.t('timelineEvents.pullRequestSkipped'),
         excerpt: sanitizedExcerpt(capitalizeFirst(summary.replace(/^No PR for [\w./-]+:\s*/, ''))),
         category: 'delivery',
         groupKey: 'pr-skipped',
@@ -915,30 +1058,40 @@ function describeUnitLifecycleEvent(
   switch (type) {
     case 'v2.unit.started':
       return {
-        label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} started` : 'Unit started',
+        label: event.unitSlug
+          ? uiI18n.t('timelineEvents.unitValueStarted', { value: unitName(ctx, event.unitSlug) })
+          : uiI18n.t('timelineEvents.unitStarted'),
         category: 'stage',
       };
     case 'v2.unit.lane_ready':
       return {
         label: event.unitSlug
-          ? `Workspace ready for unit ${unitName(ctx, event.unitSlug)}`
-          : 'Unit workspace ready',
+          ? uiI18n.t('timelineEvents.workspaceReadyForUnitValue', {
+              value: unitName(ctx, event.unitSlug),
+            })
+          : uiI18n.t('timelineEvents.unitWorkspaceReady'),
         category: 'workspace',
       };
     case 'v2.unit.merged':
       return {
-        label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} merged` : 'Unit merged',
+        label: event.unitSlug
+          ? uiI18n.t('timelineEvents.unitValueMerged', { value: unitName(ctx, event.unitSlug) })
+          : uiI18n.t('timelineEvents.unitMerged'),
         category: 'delivery',
       };
     case 'v2.unit.failed':
       return {
-        label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} failed` : 'Unit failed',
+        label: event.unitSlug
+          ? uiI18n.t('timelineEvents.unitValueFailed', { value: unitName(ctx, event.unitSlug) })
+          : uiI18n.t('timelineEvents.unitFailed'),
         excerpt: sanitizedExcerpt(summary),
         category: 'error',
       };
     case 'v2.unit.blocked':
       return {
-        label: event.unitSlug ? `Unit ${unitName(ctx, event.unitSlug)} blocked` : 'Unit blocked',
+        label: event.unitSlug
+          ? uiI18n.t('timelineEvents.unitValueBlocked', { value: unitName(ctx, event.unitSlug) })
+          : uiI18n.t('timelineEvents.unitBlocked'),
         excerpt: sanitizedExcerpt(summary),
         category: 'delivery',
       };
@@ -956,7 +1109,9 @@ function describeUnitPlanEvent(
     case 'v2.units.fanout_approved': {
       const section = /section (\d+)/.exec(summary)?.[1];
       return {
-        label: section ? `Fan-out approved for section ${section}` : 'Fan-out approved',
+        label: section
+          ? uiI18n.t('timelineEvents.fanOutApprovedForSectionSection', { section })
+          : uiI18n.t('timelineEvents.fanOutApproved'),
         excerpt: sanitizedExcerpt(summary.replace(/^Fan-out approved for section \d+:\s*/, '')),
         category: 'stage',
       };
@@ -964,7 +1119,9 @@ function describeUnitPlanEvent(
     case 'v2.units.section_started': {
       const section = /^Section (\d+)/.exec(summary)?.[1];
       return {
-        label: section ? `Section ${section} started` : 'Section started',
+        label: section
+          ? uiI18n.t('timelineEvents.sectionSectionStarted', { section })
+          : uiI18n.t('timelineEvents.sectionStarted'),
         excerpt: unitsAndWaves(summary),
         category: 'stage',
       };
@@ -972,30 +1129,44 @@ function describeUnitPlanEvent(
     case 'v2.units.plan_ready':
     case 'v2.units.promoted':
       return {
-        label: type === 'v2.units.plan_ready' ? 'Unit plan ready' : 'Unit plan promoted',
+        label:
+          type === 'v2.units.plan_ready'
+            ? uiI18n.t('timelineEvents.unitPlanReady')
+            : uiI18n.t('timelineEvents.unitPlanPromoted'),
         excerpt: unitsAndWaves(summary),
         category: 'stage',
       };
     case 'v2.units.autonomy_set': {
       const mode = /:\s*([a-z-]+)\s*$/i.exec(summary)?.[1];
       return {
-        label: mode ? `Construction autonomy set to ${mode}` : 'Construction autonomy set',
+        label: mode
+          ? uiI18n.t('timelineEvents.constructionAutonomySetToMode', { mode })
+          : uiI18n.t('timelineEvents.constructionAutonomySet'),
         category: 'run',
       };
     }
     case 'v2.units.skeleton_approved':
       return {
         label: event.unitSlug
-          ? `Walking skeleton ${unitName(ctx, event.unitSlug)} approved`
-          : 'Walking skeleton approved',
+          ? uiI18n.t('timelineEvents.walkingSkeletonValueApproved', {
+              value: unitName(ctx, event.unitSlug),
+            })
+          : uiI18n.t('timelineEvents.walkingSkeletonApproved'),
         category: 'stage',
       };
     case 'v2.units.fan_in': {
       const section = /^Section (\d+)/.exec(summary)?.[1];
       const merged = /(\d+)\/(\d+) unit/.exec(summary);
       return {
-        label: section ? `Section ${section} complete` : 'Section complete',
-        excerpt: merged ? `${merged[1]} of ${merged[2]} units merged` : null,
+        label: section
+          ? uiI18n.t('timelineEvents.sectionSectionComplete', { section })
+          : uiI18n.t('timelineEvents.sectionComplete'),
+        excerpt: merged
+          ? uiI18n.t('timelineEvents.valueOfValueNextUnitsMerged', {
+              value: merged[1],
+              valueNext: merged[2],
+            })
+          : null,
         category: 'stage',
       };
     }
@@ -1008,13 +1179,19 @@ function describeWorkspaceEvent(event: IntentActivityEvent): TimelineContent | n
   const summary = event.summary ?? '';
   switch (type) {
     case 'v2.workspace.restoring':
-      return { label: 'Restoring workspace', category: 'stage', groupKey: 'resume' };
+      return {
+        label: uiI18n.t('timelineEvents.restoringWorkspace'),
+        category: 'stage',
+        groupKey: 'resume',
+      };
     case 'v2.workspace.initializing': {
       const repos = /(\d+) repo/.exec(summary)?.[1];
       return {
         label: repos
-          ? `Preparing workspace (${count(Number(repos), 'repository', 'repositories')})`
-          : 'Preparing workspace',
+          ? uiI18n.t('timelineEvents.preparingWorkspaceValue', {
+              value: uiI18n.t('quantities.repository', { count: Number(repos) }),
+            })
+          : uiI18n.t('timelineEvents.preparingWorkspace'),
         category: 'workspace',
         groupKey: 'workspace',
         runLevel: !event.stageInstanceId,
@@ -1022,13 +1199,17 @@ function describeWorkspaceEvent(event: IntentActivityEvent): TimelineContent | n
     }
     case 'v2.workspace.initialized':
       return {
-        label: 'Workspace ready',
+        label: uiI18n.t('timelineEvents.workspaceReady'),
         category: 'workspace',
         groupKey: 'workspace',
         runLevel: !event.stageInstanceId,
       };
     case 'v2.workspace.restored':
-      return { label: 'Workspace restored', category: 'workspace', groupKey: 'resume' };
+      return {
+        label: uiI18n.t('timelineEvents.workspaceRestored'),
+        category: 'workspace',
+        groupKey: 'resume',
+      };
   }
   return null;
 }
@@ -1041,9 +1222,19 @@ function describeNativeEvent(event: IntentActivityEvent): TimelineContent | null
   const excerpt = boundedExcerpt(event.summary) || null;
   switch (event.type) {
     case 'v2.native.installed':
-      return { label: 'Methodology installed', excerpt, category: 'workspace', runLevel: true };
+      return {
+        label: uiI18n.t('timelineEvents.methodologyInstalled'),
+        excerpt,
+        category: 'workspace',
+        runLevel: true,
+      };
     case 'v2.native.attention':
-      return { label: 'The run needs attention', excerpt, category: 'question', runLevel: true };
+      return {
+        label: uiI18n.t('timelineEvents.theRunNeedsAttention'),
+        excerpt,
+        category: 'question',
+        runLevel: true,
+      };
   }
   return null;
 }
@@ -1121,7 +1312,9 @@ interface PendingEntry {
 
 function listOf(items: string[]): string {
   const shown = items.slice(0, 3).join(', ');
-  return items.length > 3 ? `${shown} and ${items.length - 3} more` : shown;
+  return items.length > 3
+    ? uiI18n.t('timelineEvents.shownAndValueMore', { shown, value: items.length - 3 })
+    : shown;
 }
 
 function groupedLabel(
@@ -1134,40 +1327,50 @@ function groupedLabel(
   switch (groupKey) {
     case 'documents-created':
       return {
-        label: `${n} documents created`,
+        label: uiI18n.t('timelineEvents.nDocumentsCreated', { n }),
         excerpt: listOf(described.map((d) => d.label.replace(/^Document created:\s*/, ''))),
       };
     case 'documents-updated':
       return {
-        label: `${n} documents updated`,
+        label: uiI18n.t('timelineEvents.nDocumentsUpdated', { n }),
         excerpt: listOf(described.map((d) => d.label.replace(/^Document \w+:\s*/, ''))),
       };
     case 'graph':
-      return { label: `Knowledge graph updated ${n} times`, excerpt: null };
+      return {
+        label: uiI18n.t('timelineEvents.knowledgeGraphUpdatedNTimes', { n }),
+        excerpt: null,
+      };
     case 'advisory-sensor':
       return {
-        label: `${n} advisory checks flagged`,
+        label: uiI18n.t('timelineEvents.nAdvisoryChecksFlagged', { n }),
         excerpt: listOf([
           ...new Set(described.map((d) => d.label.replace(/^Advisory check flagged:\s*/, ''))),
         ]),
       };
     case 'stage-reset':
       return {
-        label: `${n} stages reset for retry`,
+        label: uiI18n.t('timelineEvents.nStagesResetForRetry', { n }),
         excerpt: listOf(
           described.map((d) => d.label.replace(/^Stage (.*) reset for retry$/, '$1')),
         ),
       };
     case 'review-running':
-      return { label: `Review in progress (${count(n, 'round')})`, excerpt: null };
+      return {
+        label: uiI18n.t('timelineEvents.reviewInProgressValue', {
+          value: uiI18n.t('quantities.round', { count: n }),
+        }),
+        excerpt: null,
+      };
     case 'pr-skipped': {
       const repos = [...new Set(events.map((e) => skippedRepo(e.summary)).filter(Boolean))];
       const noChanges = events.every((e) => /no changes/i.test(e.summary ?? ''));
       const what = repos.length
-        ? count(repos.length, 'repository', 'repositories')
-        : count(n, 'pull request');
+        ? uiI18n.t('quantities.repository', { count: repos.length })
+        : uiI18n.t('quantities.pullRequest', { count: n });
       return {
-        label: noChanges ? `${what} skipped — no changes` : `${what} skipped`,
+        label: noChanges
+          ? uiI18n.t('timelineEvents.whatSkippedNoChanges', { what })
+          : uiI18n.t('timelineEvents.skippedItem', { what }),
         excerpt: repos.length ? (repos as string[]).join(', ') : null,
       };
     }
@@ -1195,12 +1398,23 @@ function flush(pending: PendingEntry, groupKey: string | null): TimelineEntry {
   }
   const { label, excerpt } = groupedLabel(groupKey, described, events);
   const technical: TimelineTechnicalItem[] = [
-    { label: 'Events', value: String(events.length) },
-    { label: 'Event types', value: [...new Set(events.map((e) => e.type))].join(', ') },
-    { label: 'Event ids', value: events.map((e) => e.eventId).join(', '), copy: true },
-    { label: 'Summaries', value: events.map((e) => e.summary ?? '').join('\n'), copy: true },
-    { label: 'From', value: formatAbsolute(events[0].timestamp) },
-    { label: 'To', value: formatAbsolute(last.timestamp) },
+    { label: uiI18n.t('timelineEvents.events'), value: String(events.length) },
+    {
+      label: uiI18n.t('timelineEvents.eventTypes'),
+      value: [...new Set(events.map((e) => e.type))].join(', '),
+    },
+    {
+      label: uiI18n.t('timelineEvents.eventIds'),
+      value: events.map((e) => e.eventId).join(', '),
+      copy: true,
+    },
+    {
+      label: uiI18n.t('timelineEvents.summaries'),
+      value: events.map((e) => e.summary ?? '').join('\n'),
+      copy: true,
+    },
+    { label: uiI18n.t('notificationsTab.from'), value: formatAbsolute(events[0].timestamp) },
+    { label: uiI18n.t('timelineEvents.to'), value: formatAbsolute(last.timestamp) },
   ];
   return {
     key: `${events[0].eventId}+${events.length}`,
@@ -1290,12 +1504,15 @@ function bucketFor(
 }
 
 function groupTitle(bucket: Bucket, ctx: TimelineContext): string {
-  if (bucket.kind === 'run') return 'Run';
-  if (bucket.kind === 'unit') return `Unit ${unitName(ctx, bucket.unitSlug ?? '')}`;
+  if (bucket.kind === 'run') return uiI18n.t('stageEditor.run');
+  if (bucket.kind === 'unit')
+    return uiI18n.t('timelineEvents.unitValue', { value: unitName(ctx, bucket.unitSlug ?? '') });
   const id = bucket.stageInstanceId as string;
   const resolved = ctx.stageNameOf(id);
   if (resolved && resolved !== id) return displayStageName(resolved);
-  return bucket.stageIdHint ? displayStageName(bucket.stageIdHint) : 'Unnamed stage';
+  return bucket.stageIdHint
+    ? displayStageName(bucket.stageIdHint)
+    : uiI18n.t('timelineEvents.unnamedStage');
 }
 
 const RUN_RESET_TYPES = new Set(['v2.execution.rewound', 'v2.execution.recomposed']);
@@ -1358,7 +1575,11 @@ function foldRepeatedStages(
     const attempt = prev.group.attempt + 1;
     const numbered: Span = {
       ...span,
-      group: { ...group, attempt, title: `${group.name} · attempt ${attempt}` },
+      group: {
+        ...group,
+        attempt,
+        title: uiI18n.t('timelineEvents.nameAttemptAttempt', { name: group.name, attempt }),
+      },
     };
     out.push(numbered);
     lastByStage.set(stageKey, numbered);
@@ -1385,7 +1606,9 @@ function foldSkippedPullRequests(entries: TimelineEntry[]): TimelineEntry[] {
 }
 
 const skippedDescription: TimelineEventDescription = {
-  label: 'Pull request skipped',
+  get label() {
+    return uiI18n.t('timelineEvents.pullRequestSkipped');
+  },
   excerpt: null,
   tone: 'waiting',
   category: 'delivery',

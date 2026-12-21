@@ -1,9 +1,12 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { agentsService } from '@/services/agents';
 import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
 
 export function StageRoleEnforcementSwitch() {
+  const { t } = useTranslation();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -15,7 +18,8 @@ export function StageRoleEnforcementSwitch() {
         if (active) setEnabled(settings.enforceStageRoles);
       },
       () => {
-        if (active) setError('Could not load stage role enforcement.');
+        if (active)
+          setError(uiI18n.t('stageRoleEnforcementSwitch.couldNotLoadStageRoleEnforcement'));
       },
     );
     return () => {
@@ -30,7 +34,7 @@ export function StageRoleEnforcementSwitch() {
       await agentsService.updateSettings({ enforceStageRoles: checked });
       setEnabled(checked);
     } catch {
-      setError('Could not save stage role enforcement.');
+      setError(t('stageRoleEnforcementSwitch.couldNotSaveStageRoleEnforcement'));
     } finally {
       setSaving(false);
     }
@@ -44,11 +48,10 @@ export function StageRoleEnforcementSwitch() {
         <div className="flex items-start justify-between gap-4">
           <div>
             <label htmlFor="enforce-stage-roles" className="text-sm font-medium">
-              Enforce business roles
+              {t('stageRoleEnforcementSwitch.enforceBusinessRoles')}
             </label>
             <p id="enforce-stage-roles-description" className="mt-1 text-xs text-muted-foreground">
-              Set the platform default for stage edits and decisions, including on intents in
-              progress. Space Owners can override this in Space Settings → Members.
+              {t('stageRoleEnforcementSwitch.setThePlatformDefaultForStageEdits')}
             </p>
           </div>
           <Switch

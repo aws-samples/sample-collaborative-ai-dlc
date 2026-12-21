@@ -70,7 +70,7 @@ export function AppHeader({ onOpenCommand }: AppHeaderProps) {
   const intentTitle = intentDetail
     ? intentRowTitle(intentDetail.intent)
     : intentCtx?.notFound
-      ? INTENT_NOT_FOUND_CRUMB
+      ? t('intent.notFound')
       : params.projectId && params.intentId
         ? (getCachedIntentSummary(params.projectId, params.intentId)?.title ?? null)
         : null;
@@ -255,8 +255,6 @@ interface Breadcrumb {
   href?: string;
 }
 
-const INTENT_NOT_FOUND_CRUMB = 'Intent not found';
-
 function buildBreadcrumbs(
   pathname: string,
   params: Record<string, string | undefined>,
@@ -331,7 +329,7 @@ function buildBreadcrumbs(
     const intentLabel = intentTitle || t('intent.singular');
     const intentHref = `/space/${params.projectId}/intent/${params.intentId}`;
 
-    if (intentTitle === INTENT_NOT_FOUND_CRUMB) {
+    if (intentTitle === t('intent.notFound')) {
       crumbs.push({ label: t('intent.notFound') });
     } else if (pathname.endsWith('/observability')) {
       crumbs.push({ label: intentLabel, href: intentHref });

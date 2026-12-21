@@ -6,7 +6,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { authConfiguration } from '@/services/auth';
 import { PasswordResetRequiredError } from '@/services/authErrors';
 import { PasswordResetForm } from '@/components/auth/PasswordResetForm';
-import { PASSWORD_POLICY_HINT, passwordPolicyError } from '@/lib/passwordPolicy';
+import { passwordPolicyError } from '@/lib/passwordPolicy';
 import { Card, CardContent, CardHeader, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,7 +23,7 @@ export default function Login() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState('');
-  const [info, setInfo] = useState('');
+  const [passwordReset, setPasswordReset] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Forgot-password flow; `notice` is set when sign-in itself demanded a reset.
   const [reset, setReset] = useState<{ notice?: string } | null>(null);
@@ -66,16 +66,16 @@ export default function Login() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setInfo('');
+    setPasswordReset(false);
     setIsSubmitting(true);
     try {
       await login(username, password);
     } catch (err: unknown) {
       if (err instanceof PasswordResetRequiredError) {
         setPassword('');
-        setReset({ notice: `${err.message} Request a verification code to set a new one.` });
+        setReset({ notice: t('login.resetNotice', { reason: t('login.resetRequired') }) });
       } else {
-        setError(err instanceof Error ? err.message : 'Login failed');
+        setError(err instanceof Error ? err.message : t('login.failed'));
       }
     } finally {
       setIsSubmitting(false);
@@ -88,7 +88,7 @@ export default function Login() {
     try {
       await loginWithSso(providerName, from);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Enterprise sign-in failed');
+      setError(err instanceof Error ? err.message : t('login.enterpriseFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -98,10 +98,10 @@ export default function Login() {
     e.preventDefault();
     setError('');
     if (newPassword !== confirmPassword) {
-      setError('Passwords do not match');
+      setError(t('login.mismatch'));
       return;
     }
-    const policyError = passwordPolicyError(newPassword);
+    const policyError = passwordPolicyError(newPassword, t);
     if (policyError) {
       setError(policyError);
       return;
@@ -110,7 +110,7 @@ export default function Login() {
     try {
       await completeNewPassword(newPassword);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Password change failed');
+      setError(err instanceof Error ? err.message : t('login.changeFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -120,14 +120,14 @@ export default function Login() {
     e.preventDefault();
     setError('');
     if (!displayName.trim() || displayName.trim().length < 2) {
-      setError('Display name must be at least 2 characters');
+      setError(t('login.shortName'));
       return;
     }
     setIsSubmitting(true);
     try {
       await saveDisplayName(displayName.trim());
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to set display name');
+      setError(err instanceof Error ? err.message : t('login.nameFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -158,15 +158,12 @@ export default function Login() {
                 setUsername(resetUsername);
                 setPassword('');
                 setError('');
-                setInfo('Password reset. Sign in with your new password.');
+                setPasswordReset(true);
                 setReset(null);
               }}
             />
             {ssoEnabled && (
-              <p className="mt-4 text-xs text-muted-foreground">
-                This resets Cognito account passwords only. For an Enterprise SSO account, reset
-                your password with your identity provider.
-              </p>
+              <p className="mt-4 text-xs text-muted-foreground">{t('login.cognitoOnly')}</p>
             )}
           </CardContent>
         </Card>
@@ -252,7 +249,7 @@ export default function Login() {
                   className="mt-1"
                 />
                 <p id="newPwPolicyHint" className="mt-1 text-xs text-muted-foreground">
-                  {PASSWORD_POLICY_HINT}
+                  {t('login.policy')}
                 </p>
               </div>
               <div>
@@ -305,12 +302,12 @@ export default function Login() {
             <UiLanguagePicker />
           </div>
           {errorBanner}
-          {info && (
+          {passwordReset && (
             <div
               role="status"
               className="rounded-md border border-emerald-500/20 bg-emerald-500/10 p-3"
             >
-              <p className="text-sm text-emerald-700">{info}</p>
+              <p className="text-sm text-emerald-700">{t('login.resetSuccess')}</p>
             </div>
           )}
           {ssoEnabled && (
@@ -337,7 +334,7 @@ export default function Login() {
                       <LogIn className="mr-2 h-4 w-4 shrink-0" />
                     )}
                     <span className="min-w-0 break-words">
-                      Continue with {provider.displayName}
+                      {t('login.continueWith', { provider: provider.displayName })}
                     </span>
                   </Button>
                 ))}
@@ -400,7 +397,7 @@ export default function Login() {
                   disabled={isSubmitting}
                   onClick={() => {
                     setError('');
-                    setInfo('');
+                    setPasswordReset(false);
                     setReset({});
                   }}
                 >

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { type ReactNode, type RefObject } from 'react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -55,6 +56,7 @@ export function GraphToolbar({
   onSearchChange,
   searchRef,
 }: GraphToolbarProps) {
+  const { t } = useTranslation();
   return (
     <div className="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1 border-b bg-background/95 backdrop-blur-sm shrink-0 z-10 min-w-0 overflow-x-auto">
       {/* Title */}
@@ -63,7 +65,7 @@ export function GraphToolbar({
           <Network className="h-3.5 w-3.5 text-primary" />
         </div>
         <h2 className="text-xs sm:text-sm font-semibold leading-none">
-          {title || 'Knowledge graph'}
+          {title || t('graphToolbar.knowledgeGraph')}
         </h2>
       </div>
 
@@ -73,7 +75,7 @@ export function GraphToolbar({
           <TooltipTrigger asChild>
             <button
               onClick={() => onLayoutModeChange('force')}
-              aria-label="Force-directed layout"
+              aria-label={t('graphToolbar.forceDirectedLayout')}
               className={cn(
                 'flex items-center gap-1 rounded-sm px-1.5 sm:px-2 py-1 text-[10px] font-medium transition-all',
                 layoutMode === 'force'
@@ -82,16 +84,16 @@ export function GraphToolbar({
               )}
             >
               <Orbit className="h-3 w-3" />
-              <span className="hidden sm:inline">Force</span>
+              <span className="hidden sm:inline">{t('graphToolbar.force')}</span>
             </button>
           </TooltipTrigger>
-          <TooltipContent>Force-directed layout (1)</TooltipContent>
+          <TooltipContent>{t('graphToolbar.forceDirectedLayout1')}</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
             <button
               onClick={() => onLayoutModeChange('hierarchical')}
-              aria-label="Hierarchical layout"
+              aria-label={t('graphKeyboardHelp.hierarchicalLayout')}
               className={cn(
                 'flex items-center gap-1 rounded-sm px-1.5 sm:px-2 py-1 text-[10px] font-medium transition-all',
                 layoutMode === 'hierarchical'
@@ -100,10 +102,10 @@ export function GraphToolbar({
               )}
             >
               <LayoutGrid className="h-3 w-3" />
-              <span className="hidden sm:inline">Hierarchy</span>
+              <span className="hidden sm:inline">{t('graphToolbar.hierarchy')}</span>
             </button>
           </TooltipTrigger>
-          <TooltipContent>Hierarchical layout (2)</TooltipContent>
+          <TooltipContent>{t('graphToolbar.hierarchicalLayout2')}</TooltipContent>
         </Tooltip>
       </div>
 
@@ -118,10 +120,10 @@ export function GraphToolbar({
             size="sm"
             className="h-7 gap-1 text-xs shrink-0 px-2 sm:px-3"
             onClick={onToggleFilters}
-            aria-label="Toggle type filters"
+            aria-label={t('graphToolbar.toggleTypeFilters')}
           >
             <Filter className="h-3 w-3" />
-            <span className="hidden sm:inline">Filters</span>
+            <span className="hidden sm:inline">{t('graphToolbar.filters')}</span>
             {typeFilterCount > 0 && (
               <Badge variant="default" className="h-4 px-1 text-[9px] ml-0.5">
                 {typeFilterCount}
@@ -129,7 +131,7 @@ export function GraphToolbar({
             )}
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Toggle type filters</TooltipContent>
+        <TooltipContent>{t('graphToolbar.toggleTypeFilters')}</TooltipContent>
       </Tooltip>
 
       <div className="flex-1 min-w-0" />
@@ -143,12 +145,12 @@ export function GraphToolbar({
               size="icon"
               className="h-7 w-7"
               onClick={onToggleClusters}
-              aria-label="Toggle clusters"
+              aria-label={t('graphKeyboardHelp.toggleClusters')}
             >
               {showClusters ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Toggle clusters (c)</TooltipContent>
+          <TooltipContent>{t('graphToolbar.toggleClustersC')}</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -157,12 +159,12 @@ export function GraphToolbar({
               size="icon"
               className="h-7 w-7"
               onClick={onToggleMinimap}
-              aria-label="Toggle minimap"
+              aria-label={t('graphKeyboardHelp.toggleMinimap')}
             >
               <MapIcon className="h-3.5 w-3.5" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Toggle minimap (m)</TooltipContent>
+          <TooltipContent>{t('graphToolbar.toggleMinimapM')}</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -171,12 +173,12 @@ export function GraphToolbar({
               size="icon"
               className="h-7 w-7"
               onClick={onToggleStats}
-              aria-label="Graph statistics"
+              aria-label={t('graphToolbar.graphStatistics')}
             >
               <BarChart3 className="h-3.5 w-3.5" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Graph statistics (s)</TooltipContent>
+          <TooltipContent>{t('graphToolbar.graphStatisticsS')}</TooltipContent>
         </Tooltip>
       </div>
 
@@ -187,14 +189,14 @@ export function GraphToolbar({
           ref={searchRef}
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Search... (f)"
-          aria-label="Search nodes"
+          placeholder={t('graphToolbar.searchF')}
+          aria-label={t('graphKeyboardHelp.searchNodes')}
           className="h-7 w-24 sm:w-32 lg:w-48 pl-7 text-xs"
         />
         {search && (
           <button
             onClick={() => onSearchChange('')}
-            aria-label="Clear search"
+            aria-label={t('space.clearSearch')}
             className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
           >
             <X className="h-3 w-3" />

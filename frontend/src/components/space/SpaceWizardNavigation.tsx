@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -46,13 +47,12 @@ export function repositoryStepNavigation({
     hasRepositories &&
     (!requiresDelegation || delegationConfirmed);
 
-  if (authorizationRequired)
-    return { canProceed, hint: 'Review your Git Provider connection to continue' };
-  if (!hasRepositories) return { canProceed, hint: 'Select at least one repository' };
-  if (boardsLoading) return { canProceed, hint: 'Checking tracker availability…' };
+  if (authorizationRequired) return { canProceed, hint: uiI18n.t('wizard.review') };
+  if (!hasRepositories) return { canProceed, hint: uiI18n.t('wizard.needRepo') };
+  if (boardsLoading) return { canProceed, hint: uiI18n.t('wizard.checkingTrackers') };
   return {
     canProceed,
-    hint: canProceed ? null : 'Confirm repository access to continue',
+    hint: canProceed ? null : uiI18n.t('wizard.confirmAccess'),
   };
 }
 
@@ -88,9 +88,7 @@ export function currentStepNavigation({
   if (canProceedTrackers) return { canProceed: integrationsReady, hint: null };
   return {
     canProceed: false,
-    hint: jiraProjectSelected
-      ? 'Confirm Jira account access to continue'
-      : 'Select a Jira project to continue',
+    hint: jiraProjectSelected ? uiI18n.t('wizard.confirmJira') : uiI18n.t('wizard.selectJira'),
   };
 }
 

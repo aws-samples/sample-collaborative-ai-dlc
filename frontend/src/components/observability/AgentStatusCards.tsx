@@ -1,3 +1,6 @@
+import { sprintPhaseLabel } from '@/lib/displayNames';
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useMemo } from 'react';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -43,35 +46,45 @@ const STATUS_CONFIG: Record<
     icon: Loader2,
     borderClass: 'border-agent-running/25',
     bgClass: 'bg-agent-running/[0.04] shadow-[0_12px_32px_rgba(59,130,246,0.06)]',
-    label: 'Running',
+    get label() {
+      return uiI18n.t('status.running');
+    },
     color: 'text-agent-running',
   },
   waiting: {
     icon: MessageCircleQuestion,
     borderClass: 'border-agent-waiting/25',
     bgClass: 'bg-agent-waiting/[0.04]',
-    label: 'Waiting',
+    get label() {
+      return uiI18n.t('status.waiting');
+    },
     color: 'text-agent-waiting',
   },
   completed: {
     icon: CheckCircle2,
     borderClass: 'border-border',
     bgClass: 'bg-background/70',
-    label: 'Completed',
+    get label() {
+      return uiI18n.t('work.completed');
+    },
     color: 'text-agent-success',
   },
   failed: {
     icon: XCircle,
     borderClass: 'border-border',
     bgClass: 'bg-background/70',
-    label: 'Failed',
+    get label() {
+      return uiI18n.t('work.failed');
+    },
     color: 'text-agent-error',
   },
   passed: {
     icon: CheckCircle2,
     borderClass: 'border-border',
     bgClass: 'bg-background/70',
-    label: 'Passed',
+    get label() {
+      return uiI18n.t('status.passed');
+    },
     color: 'text-agent-success',
   },
 };
@@ -80,22 +93,22 @@ function formatDuration(startedAt: string | null): string {
   if (!startedAt) return '';
   const ms = Date.now() - new Date(startedAt).getTime();
   const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 60) return uiI18n.t('agentStreamPanel.sS', { s: seconds });
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 60) return uiI18n.t('duration.minutes', { minutes });
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
-  return `${hours}h ${remainingMinutes}m`;
+  return uiI18n.t('duration.hoursMinutes', { hours, minutes: remainingMinutes });
 }
 
 function formatAgo(dateStr: string | null): string {
   if (!dateStr) return '';
   const mins = Math.floor((Date.now() - new Date(dateStr).getTime()) / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1) return uiI18n.t('time.now');
+  if (mins < 60) return uiI18n.t('agentStatusCards.minsMAgo', { mins });
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
+  if (hrs < 24) return uiI18n.t('agentStatusCards.hrsHAgo', { hrs });
+  return uiI18n.t('time.days', { value: Math.floor(hrs / 24) });
 }
 
 function sortByStatus(a: ProjectAgentInfo, b: ProjectAgentInfo): number {
@@ -118,6 +131,7 @@ export function AgentStatusCards({
   velocityMap,
   onSelectSprint,
 }: AgentStatusCardsProps) {
+  const { t } = useTranslation();
   const withSprints = useMemo(
     () => projects.filter((p) => effectiveSprintStatus(p.sprint) !== 'idle').sort(sortByStatus),
     [projects],
@@ -126,11 +140,13 @@ export function AgentStatusCards({
   return (
     <div>
       <h3 className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted-foreground">
-        Active Agents
+        {t('agentStatusCards.activeAgents')}
       </h3>
       {withSprints.length === 0 ? (
         <div className="rounded-xl border border-border p-4">
-          <p className="text-sm text-muted-foreground">No recent agent activity.</p>
+          <p className="text-sm text-muted-foreground">
+            {t('agentStatusCards.noRecentAgentActivity')}
+          </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -146,9 +162,9 @@ export function AgentStatusCards({
 
             const focus =
               status === 'waiting'
-                ? 'Waiting for answer'
+                ? t('status.answer')
                 : status === 'passed'
-                  ? 'Iteration completed'
+                  ? t('agentStatusCards.iterationCompleted')
                   : buildFocusSentence(sprint.currentAgentType, sprint, progress, lastTool);
 
             const TrendIcon =
@@ -201,7 +217,7 @@ export function AgentStatusCards({
                       </div>
                       <div className="mt-1.5 flex items-center gap-2 text-[11px] text-muted-foreground">
                         {isActive
-                          ? 'Live now'
+                          ? t('agentStatusCards.liveNow')
                           : `${cfg.label} · ${formatAgo(sprint.agentCompletedAt ?? sprint.agentStartedAt)}`}
                       </div>
                     </div>
@@ -227,7 +243,8 @@ export function AgentStatusCards({
                   {questions > 0 && (
                     <div className="mt-2 flex items-center gap-1.5 text-[11px] font-bold text-agent-waiting animate-pulse">
                       <AlertTriangle className="h-3 w-3" />
-                      {questions} question{questions > 1 ? 's' : ''} blocking
+                      {questions} {uiI18n.t('quantities.questionLabel', { count: questions })}{' '}
+                      {t('stageReviewPanel.blocking')}
                     </div>
                   )}
                 </div>
@@ -248,7 +265,7 @@ export function AgentStatusCards({
 
                   <div className="flex items-center gap-2 flex-wrap">
                     <Badge variant="outline" className="text-[10px] h-5 bg-muted/40">
-                      {sprint.phase}
+                      {sprintPhaseLabel(sprint.phase)}
                     </Badge>
 
                     {sprint.agentStartedAt && isActive && (
@@ -261,15 +278,16 @@ export function AgentStatusCards({
                     {velocity && (
                       <span className={cn('flex items-center gap-1 text-[10px]', trendColor)}>
                         <TrendIcon className="h-3 w-3" />
-                        {velocity.tasksPerHour} tasks/hr
+                        {velocity.tasksPerHour} {t('agentFocusCard.tasksHr')}
                       </span>
                     )}
                   </div>
 
                   {progress && progress.taskCount > 0 && (
                     <div className="text-[10px] text-muted-foreground/60">
-                      {progress.taskDoneCount}/{progress.taskCount} tasks
-                      {progress.codeFileCount > 0 && ` · ${progress.codeFileCount} files`}
+                      {progress.taskDoneCount}/{progress.taskCount} {t('agentStatusCards.tasks')}
+                      {progress.codeFileCount > 0 &&
+                        t('agentStatusCards.fileCount', { count: progress.codeFileCount })}
                     </div>
                   )}
                 </div>

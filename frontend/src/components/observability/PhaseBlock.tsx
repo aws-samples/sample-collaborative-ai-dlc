@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Loader2, CheckCircle2 } from 'lucide-react';
 import { StepNode } from './StepNode';
@@ -37,6 +38,7 @@ export function PhaseBlock({
   taskStatuses = [],
   prUrl,
 }: Props) {
+  const { t: translate } = useTranslation();
   const runningTasks = taskStatuses.filter((t) => t.executionStatus === 'RUNNING');
 
   return (
@@ -69,7 +71,7 @@ export function PhaseBlock({
             className="ml-1 flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-green-100 dark:bg-green-900/50 text-green-700 dark:text-green-300 border border-green-400 hover:underline"
             onClick={(e) => e.stopPropagation()}
           >
-            ✓ PR Created
+            {translate('phaseBlock.prCreated')}
           </a>
         )}
         {(isCurrentPhase || isPastPhase) && config.steps.length > 0 && (
@@ -99,12 +101,16 @@ export function PhaseBlock({
                 : 'text-muted-foreground',
             )}
           >
-            {progress.taskDoneCount}/{progress.taskCount} tasks
-            {progress.codeFileCount > 0 ? ` · ${progress.codeFileCount} files` : ''}
+            {progress.taskDoneCount}/{progress.taskCount} {translate('agentStatusCards.tasks')}
+            {progress.codeFileCount > 0
+              ? translate('phaseBlock.codefilecountFiles', {
+                  codeFileCount: progress.codeFileCount,
+                })
+              : ''}
             {runningTasks.length > 0 && (
               <span className="text-agent-running font-medium">
                 {' '}
-                · {runningTasks.length} running
+                · {runningTasks.length} {translate('messageBubble.running')}
               </span>
             )}
           </span>
@@ -165,7 +171,7 @@ export function PhaseBlock({
           {config.key === 'CONSTRUCTION' && (
             <div className="flex items-center gap-1 text-[10px] text-muted-foreground/50 italic">
               <span className="border-t border-dashed border-muted-foreground/30 flex-1" />
-              <span>↺ Next Unit</span>
+              <span>{translate('phaseBlock.nextUnit')}</span>
               <span className="border-t border-dashed border-muted-foreground/30 flex-1" />
             </div>
           )}
@@ -177,7 +183,7 @@ export function PhaseBlock({
       {config.key === 'OPERATIONS' && (
         <div className="p-4 flex justify-center">
           <div className="px-6 py-2 rounded border-2 border-dashed border-muted-foreground/20 text-xs text-muted-foreground/40">
-            Operations
+            {translate('phaseBlock.operations')}
           </div>
         </div>
       )}

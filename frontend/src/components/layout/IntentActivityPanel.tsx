@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { artifactReference, findArtifactByReference } from '@/contexts/artifactContent';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Bot, Clock, Eye, Maximize2, MessageSquare, X } from 'lucide-react';
@@ -79,6 +81,7 @@ export function IntentActivityPanel({
   /** Omitted where the shell's edge handle closes the docked panel: no button then. */
   onClose?: () => void;
 }) {
+  const { t } = useTranslation();
   const { detail, loading, stageRows, agentFocus, previewSeq, activityTabRequest, projectId } =
     useIntent();
   const [activeTab, setActiveTab] = useState('timeline');
@@ -133,14 +136,15 @@ export function IntentActivityPanel({
               size="icon"
               className="h-6 w-6 shrink-0"
               onClick={onClose}
-              aria-label="Close activity panel"
+              data-panel-close
+              aria-label={t('activityPanel.closeActivityPanel')}
             >
               <X className="h-3 w-3" />
             </Button>
           )}
         </div>
         <p className="px-3 py-12 text-center text-sm text-muted-foreground">
-          Nothing to show for this intent.
+          {t('intentActivityPanel.nothingToShowForThisIntent')}
         </p>
       </div>
     );
@@ -158,7 +162,7 @@ export function IntentActivityPanel({
           <TabsList className="h-7 p-0.5 flex-nowrap">
             <TabsTrigger value="agent" className="h-6 px-2 text-xs gap-1">
               <Bot className="h-3 w-3 shrink-0" />
-              Agent
+              {t('settings.agent')}
               {running && (
                 <span className="relative flex h-1.5 w-1.5 ml-0.5">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-agent-running opacity-75" />
@@ -168,11 +172,11 @@ export function IntentActivityPanel({
             </TabsTrigger>
             <TabsTrigger value="timeline" className="h-6 px-2 text-xs gap-1">
               <Clock className="h-3 w-3 shrink-0" />
-              Timeline
+              {t('activityPanel.timeline')}
             </TabsTrigger>
             <TabsTrigger value="discussions" className="h-6 px-2 text-xs gap-1">
               <MessageSquare className="h-3 w-3 shrink-0" />
-              Discuss
+              {t('discussButton.discuss')}
               {totalUnread > 0 && (
                 <Badge size="sm" className="ml-0.5 h-4 px-1">
                   {totalUnread > 99 ? '99+' : totalUnread}
@@ -181,7 +185,7 @@ export function IntentActivityPanel({
             </TabsTrigger>
             <TabsTrigger value="preview" className="h-6 px-2 text-xs gap-1">
               <Eye className="h-3 w-3 shrink-0" />
-              Preview
+              {t('aidlcReleasesTab.preview')}
             </TabsTrigger>
           </TabsList>
         </div>
@@ -191,7 +195,8 @@ export function IntentActivityPanel({
             size="icon"
             className="h-6 w-6 shrink-0"
             onClick={onClose}
-            aria-label="Close activity panel"
+            data-panel-close
+            aria-label={t('activityPanel.closeActivityPanel')}
           >
             <X className="h-3 w-3" />
           </Button>
@@ -266,6 +271,7 @@ function AgentTab({
   selectedKey: string;
   onSelectKey: (key: string) => void;
 }) {
+  const { t } = useTranslation();
   const {
     detail,
     outputBuffers,
@@ -283,8 +289,8 @@ function AgentTab({
   const [viewMode, setViewMode] = useState<'progress' | 'raw'>('progress');
   const native = isNativeIntent(detail?.intent);
   const emptyHint = native
-    ? 'Output streams here while the agent runs'
-    : 'Stage output streams here while the run is active';
+    ? t('intentActivityPanel.outputStreamsHereWhileTheAgentRuns')
+    : t('intentActivityPanel.stageOutputStreamsHereWhileTheRun');
 
   // Pane keys ordered like the pipeline: workspace setup first, then every
   // STARTED stage instance in plan order (transcripts load lazily, so a pane
@@ -360,7 +366,7 @@ function AgentTab({
         <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted mb-3">
           <Bot className="h-5 w-5 text-muted-foreground" />
         </div>
-        <p className="text-sm text-muted-foreground">No agent output yet</p>
+        <p className="text-sm text-muted-foreground">{t('intentActivityPanel.noAgentOutputYet')}</p>
         <p className="text-xs text-muted-foreground/60 mt-1">{emptyHint}</p>
       </div>
     );
@@ -376,7 +382,8 @@ function AgentTab({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value={FOLLOW_KEY} className="text-xs">
-                Follow run{followKey ? ` — ${displayStageName(stageNameOf(followKey))}` : ''}
+                {t('intentActivityPanel.followRun')}
+                {followKey ? ` — ${displayStageName(stageNameOf(followKey))}` : ''}
               </SelectItem>
               {orderedKeys.map((key) => (
                 <SelectItem key={key} value={key} className="text-xs">
@@ -396,7 +403,7 @@ function AgentTab({
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              Progress
+              {t('intentActivityPanel.progress')}
             </button>
             <button
               type="button"
@@ -408,7 +415,7 @@ function AgentTab({
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              Raw
+              {t('intentActivityPanel.raw')}
             </button>
           </div>
         </div>
@@ -418,11 +425,13 @@ function AgentTab({
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-2 py-1.5">
             <p className="text-xs text-muted-foreground">
               {earlierPartlyLoaded
-                ? 'Part of the earlier output is still hidden to keep this page fast'
-                : 'Earlier output was trimmed to keep this page fast'}
+                ? t('intentActivityPanel.partOfTheEarlierOutputIsStill')
+                : t('intentActivityPanel.earlierOutputWasTrimmedToKeepThis')}
             </p>
             <Button size="xs" variant="outline" onClick={() => loadEarlierOutput(displayKey)}>
-              {earlierPartlyLoaded ? 'Load more earlier output' : 'Load earlier output'}
+              {earlierPartlyLoaded
+                ? t('intentActivityPanel.loadMoreEarlierOutput')
+                : t('intentActivityPanel.loadEarlierOutput')}
             </Button>
           </div>
         )}
@@ -430,7 +439,7 @@ function AgentTab({
           <ErrorState
             size="section"
             className="mb-3"
-            title="Agent output could not be loaded"
+            title={t('intentActivityPanel.agentOutputCouldNotBeLoaded')}
             onRetry={() => ensureOutputs(displayKey)}
           />
         )}
@@ -446,7 +455,9 @@ function AgentTab({
           </pre>
         ) : (
           <p className="text-xs text-muted-foreground">
-            {paneLoading ? 'Loading output…' : 'Waiting for output…'}
+            {paneLoading
+              ? t('intentActivityPanel.loadingOutput')
+              : t('intentActivityPanel.waitingForOutput')}
           </p>
         )}
       </div>
@@ -460,16 +471,42 @@ function AgentTab({
 // ---------------------------------------------------------------------------
 
 const TIMELINE_FILTERS: { value: TimelineFilter; label: string }[] = [
-  { value: 'all', label: 'All' },
-  { value: 'questions', label: 'Questions' },
-  { value: 'documents', label: 'Documents' },
-  { value: 'errors', label: 'Errors' },
+  {
+    value: 'all',
+    get label() {
+      return uiI18n.t('intent.all');
+    },
+  },
+  {
+    value: 'questions',
+    get label() {
+      return uiI18n.t('intentActivityPanel.questions');
+    },
+  },
+  {
+    value: 'documents',
+    get label() {
+      return uiI18n.t('fileAttachmentMenu.documents');
+    },
+  },
+  {
+    value: 'errors',
+    get label() {
+      return uiI18n.t('intentActivityPanel.errors');
+    },
+  },
 ];
 
 const FILTER_EMPTY_COPY: Record<Exclude<TimelineFilter, 'all'>, string> = {
-  questions: 'No questions in this run',
-  documents: 'No documents in this run',
-  errors: 'No errors in this run',
+  get questions() {
+    return uiI18n.t('intentActivityPanel.noQuestionsInThisRun');
+  },
+  get documents() {
+    return uiI18n.t('intentActivityPanel.noDocumentsInThisRun');
+  },
+  get errors() {
+    return uiI18n.t('intentActivityPanel.noErrorsInThisRun');
+  },
 };
 
 const TONE_DOT: Record<TimelineTone, string> = {
@@ -506,6 +543,7 @@ function TimelineTab({
   /** The intent detail has not answered yet: nothing is known about its events. */
   pending?: boolean;
 }) {
+  const { t } = useTranslation();
   const { detail, stageNameOf, stageRows } = useIntent();
   const native = isNativeIntent(detail?.intent);
   const { user } = useAuth();
@@ -556,7 +594,10 @@ function TimelineTab({
   if (pending && events.length === 0) {
     return (
       <div className="flex flex-1 flex-col gap-3 px-3 py-4" data-testid="timeline-loading">
-        <Skeleton label="Loading run activity" className="h-7 w-48 rounded-md" />
+        <Skeleton
+          label={t('intentActivityPanel.loadingRunActivity')}
+          className="h-7 w-48 rounded-md"
+        />
         {[0, 1, 2].map((i) => (
           <Skeleton key={i} className="h-11 rounded-md" />
         ))}
@@ -570,9 +611,9 @@ function TimelineTab({
         <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-muted">
           <Clock className="h-5 w-5 text-muted-foreground" />
         </div>
-        <p className="text-sm text-muted-foreground">No events yet</p>
+        <p className="text-sm text-muted-foreground">{t('timelinePanel.noEventsYet')}</p>
         <p className="mt-1 text-xs text-muted-foreground">
-          Run activity will appear here as it happens
+          {t('intentActivityPanel.runActivityWillAppearHereAsIt')}
         </p>
       </div>
     );
@@ -587,7 +628,7 @@ function TimelineTab({
           onValueChange={(value) => {
             if (value) setFilter(value as TimelineFilter);
           }}
-          aria-label="Filter timeline"
+          aria-label={t('intentActivityPanel.filterTimeline')}
           className="flex-wrap gap-1"
         >
           {TIMELINE_FILTERS.map(({ value, label }) => (
@@ -620,7 +661,7 @@ function TimelineTab({
               aria-live="polite"
             >
               <ArrowUp aria-hidden="true" />
-              {heldBack} new {heldBack === 1 ? 'event' : 'events'}
+              {heldBack} {uiI18n.t('quantities.eventLabel', { count: heldBack })}
             </Button>
           </div>
         )}
@@ -630,7 +671,7 @@ function TimelineTab({
             title={FILTER_EMPTY_COPY[filter]}
             action={
               <Button size="xs" variant="outline" onClick={() => setFilter('all')}>
-                Show all events
+                {t('intentActivityPanel.showAllEvents')}
               </Button>
             }
           />
@@ -649,6 +690,7 @@ function dayKey(timestamp: string): string {
 const GROUPS_PAGE = 20;
 
 function TimelineGroups({ groups, filter }: { groups: TimelineGroup[]; filter: TimelineFilter }) {
+  const { t } = useTranslation();
   const [limit, setLimit] = useState(GROUPS_PAGE);
   const firstStageKey = groups.find((g) => g.kind !== 'run')?.key ?? null;
   const shown = groups.slice(0, limit);
@@ -688,7 +730,9 @@ function TimelineGroups({ groups, filter }: { groups: TimelineGroup[]; filter: T
       {remaining > 0 && (
         <div className="flex justify-center py-3">
           <Button size="xs" variant="outline" onClick={() => setLimit((n) => n + GROUPS_PAGE * 2)}>
-            Show earlier activity ({remaining} more {remaining === 1 ? 'stage' : 'stages'})
+            {t('intentActivityPanel.showEarlierActivity')}
+            {remaining} {uiI18n.t('quantities.moreStages', { count: remaining })}
+            {t('common.closeParen')}
           </Button>
         </div>
       )}
@@ -703,6 +747,7 @@ function TimelineStageGroup({
   group: TimelineGroup;
   defaultOpen: boolean;
 }) {
+  const { t } = useTranslation();
   // The one number a folded stage carries: failures, since they ask for a look.
   // How many events or questions it holds shows on opening it.
   const status = group.counts.errors > 0 && (
@@ -711,7 +756,7 @@ function TimelineStageGroup({
       variant="outline"
       className="border-agent-error/30 bg-agent-error/10 text-agent-error-fg"
     >
-      {group.counts.errors} failed
+      {group.counts.errors} {t('intentActivityPanel.failed')}
     </Badge>
   );
   return (
@@ -720,13 +765,21 @@ function TimelineStageGroup({
       title={
         <span className="whitespace-normal break-words">
           {group.name}
-          {group.attempt > 1 && <span className="sr-only">{` · attempt ${group.attempt}`}</span>}
+          {group.attempt > 1 && (
+            <span className="sr-only">
+              {uiI18n.t('intentActivityPanel.attemptAttempt2', { attempt: group.attempt })}
+            </span>
+          )}
         </span>
       }
       description={
         [
-          group.attempt > 1 ? `Attempt ${group.attempt}` : null,
-          group.unitName ? `Unit ${group.unitName}` : null,
+          group.attempt > 1
+            ? t('intentActivityPanel.attemptAttempt', { attempt: group.attempt })
+            : null,
+          group.unitName
+            ? t('intentActivityPanel.unitUnitName', { unitName: group.unitName })
+            : null,
         ]
           .filter(Boolean)
           .join(' · ') || undefined
@@ -787,7 +840,10 @@ function answerSummary(answer: unknown, questions: AnsweredQuestion[], native = 
               .join(native ? '; ' : ', ')
           : '';
         const free = a.freeText?.trim() ?? '';
-        return [selected, free].filter(Boolean).join(' · ') || `Answer ${idx + 1}`;
+        return (
+          [selected, free].filter(Boolean).join(' · ') ||
+          uiI18n.t('intentActivityPanel.answerValue', { value: idx + 1 })
+        );
       })
       .filter(Boolean)
       .join('\n');
@@ -796,6 +852,7 @@ function answerSummary(answer: unknown, questions: AnsweredQuestion[], native = 
 }
 
 function TimelineDocuments({ events }: { events: IntentActivityEvent[] }) {
+  const { t } = useTranslation();
   const { detail, openArtifactPreview } = useIntent();
   const documents = timelineDocuments(events, detail?.artifacts ?? []);
   if (documents.length === 0) return null;
@@ -808,7 +865,9 @@ function TimelineDocuments({ events }: { events: IntentActivityEvent[] }) {
           variant="outline"
           className="h-auto min-h-7 max-w-full whitespace-normal py-1 text-left"
           onClick={() => openArtifactPreview(artifactReference(document))}
-          title={`Open ${document.title || document.id} in Preview`}
+          title={t('intentActivityPanel.openValueInPreview', {
+            value: document.title || document.id,
+          })}
         >
           {document.title || document.id}
         </Button>
@@ -824,6 +883,7 @@ function IntentTimelineItem({
   entry: TimelineEntry;
   groupTimestamp: string;
 }) {
+  const { t } = useTranslation();
   const { detail } = useIntent();
   const event = entry.events[entry.events.length - 1];
   const fullReport = crossUnitReportForEvent(event, detail?.sensorRuns ?? []);
@@ -876,7 +936,7 @@ function IntentTimelineItem({
             className="col-span-2 mt-1 text-left text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
             onClick={() => setExpanded((open) => !open)}
           >
-            {expanded ? 'Show less' : 'Show full report'}
+            {expanded ? t('work.less') : t('intentActivityPanel.showFullReport')}
           </button>
         )}
         {isAnswer && (questionTexts.length > 0 || answer) && (
@@ -892,7 +952,7 @@ function IntentTimelineItem({
         {/* Ids and raw values one action away, without a visible row under every
             event: the trigger appears on hover/focus and stays while open. */}
         <div className="col-span-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
-          <TechnicalDetails title="Details" items={entry.technical} />
+          <TechnicalDetails title={t('wizard.details')} items={entry.technical} />
         </div>
       </div>
     </div>
@@ -904,6 +964,7 @@ function IntentTimelineItem({
 // ---------------------------------------------------------------------------
 
 function PreviewTab() {
+  const { t } = useTranslation();
   const {
     detail,
     projectId,
@@ -961,7 +1022,9 @@ function PreviewTab() {
         <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted mb-3">
           <Eye className="h-5 w-5 text-muted-foreground" />
         </div>
-        <p className="text-sm text-muted-foreground">Select a document to preview</p>
+        <p className="text-sm text-muted-foreground">
+          {t('intentActivityPanel.selectADocumentToPreview')}
+        </p>
       </div>
     );
   }
@@ -993,7 +1056,7 @@ function PreviewTab() {
               {artifact.title || artifact.id}
             </DialogTitle>
             <DialogDescription className="sr-only">
-              Expanded artifact preview for {artifact.title || artifact.id}
+              {t('intentActivityPanel.expandedArtifactPreviewFor')} {artifact.title || artifact.id}
             </DialogDescription>
           </DialogHeader>
           <ScrollArea className="min-h-0">
@@ -1050,6 +1113,7 @@ function ArtifactPreviewContent({
   className?: string;
   contentClassName?: string;
 }) {
+  const { t } = useTranslation();
   const accent = artifactAccent(artifact.artifactType);
   const title = artifact.title || artifact.id;
 
@@ -1072,10 +1136,10 @@ function ArtifactPreviewContent({
             size="icon"
             className="h-7 w-7 shrink-0"
             onClick={onOpenOverlay}
-            title="Open preview overlay"
+            title={t('intentActivityPanel.openPreviewOverlay')}
           >
             <Maximize2 className="h-3 w-3" />
-            <span className="sr-only">Open preview overlay</span>
+            <span className="sr-only">{t('intentActivityPanel.openPreviewOverlay')}</span>
           </Button>
         )}
         {!editing && <ArtifactEditControls artifact={artifact} onStartEdit={onStartEdit} />}
@@ -1093,7 +1157,7 @@ function ArtifactPreviewContent({
             }
           >
             <MessageSquare className="h-3 w-3" />
-            Discuss
+            {t('discussButton.discuss')}
           </Button>
         )}
       </div>
@@ -1157,6 +1221,7 @@ function ItemPreviewContent({
   onOpenItem: (itemId: string) => void;
   discussions: ReturnType<typeof useDiscussions>;
 }) {
+  const { t } = useTranslation();
   const fields = item.itemFields ?? [];
 
   // Group relationships by direction + edge label, mirroring the popover. The
@@ -1206,7 +1271,7 @@ function ItemPreviewContent({
             }
           >
             <MessageSquare className="h-3 w-3" />
-            Discuss
+            {t('discussButton.discuss')}
           </Button>
         )}
       </div>
@@ -1252,7 +1317,7 @@ function ItemPreviewContent({
       {grouped.size > 0 && (
         <div className="space-y-3 mb-5">
           <div className="text-2xs uppercase font-semibold tracking-wider text-muted-foreground">
-            Relationships
+            {t('graphNodePanel.relationships')}
           </div>
           {Array.from(grouped.entries()).map(([key, items]) => {
             const edgeLabel = key.slice(key.indexOf(':') + 1);
@@ -1312,7 +1377,7 @@ function ItemPreviewContent({
           onClick={() => onOpenArtifact(item.artifactId as string)}
         >
           <Eye className="h-3.5 w-3.5" />
-          Open source artifact
+          {t('intentActivityPanel.openSourceArtifact')}
         </Button>
       )}
     </div>

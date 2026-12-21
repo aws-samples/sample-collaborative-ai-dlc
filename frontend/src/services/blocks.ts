@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { api } from './api';
 import type { BusinessRole } from './projects';
 import type { StagePermissions } from './workflows';
@@ -30,15 +31,78 @@ export type BlockType = (typeof BLOCK_TYPES)[number];
 
 // Human labels for each type (singular / plural) for headings and tabs.
 export const BLOCK_TYPE_LABELS: Record<BlockType, { singular: string; plural: string }> = {
-  stage: { singular: 'Stage', plural: 'Stages' },
-  agent: { singular: 'Agent', plural: 'Agents' },
-  scope: { singular: 'Scope', plural: 'Scopes' },
-  rule: { singular: 'Rule', plural: 'Rules' },
-  sensor: { singular: 'Sensor', plural: 'Sensors' },
-  artifact: { singular: 'Artifact', plural: 'Artifacts' },
-  knowledge: { singular: 'Knowledge', plural: 'Knowledge' },
-  skill: { singular: 'Skill', plural: 'Skills' },
-  template: { singular: 'Template', plural: 'Templates' },
+  stage: {
+    get singular() {
+      return uiI18n.t('stageResponsibilitiesTable.stage');
+    },
+    get plural() {
+      return uiI18n.t('composer.stages');
+    },
+  },
+  agent: {
+    get singular() {
+      return uiI18n.t('settings.agent');
+    },
+    get plural() {
+      return uiI18n.t('settings.agents');
+    },
+  },
+  scope: {
+    get singular() {
+      return uiI18n.t('intentConfigurationDialog.scope');
+    },
+    get plural() {
+      return uiI18n.t('composer.scopes');
+    },
+  },
+  rule: {
+    get singular() {
+      return uiI18n.t('workflowInsights.rule');
+    },
+    get plural() {
+      return uiI18n.t('composer.rules');
+    },
+  },
+  sensor: {
+    get singular() {
+      return uiI18n.t('blocks.sensor');
+    },
+    get plural() {
+      return uiI18n.t('blocks.sensors');
+    },
+  },
+  artifact: {
+    get singular() {
+      return uiI18n.t('toolsRegistry.artifact');
+    },
+    get plural() {
+      return uiI18n.t('stageReviewPanel.artifacts');
+    },
+  },
+  knowledge: {
+    get singular() {
+      return uiI18n.t('nodeStyles.knowledge');
+    },
+    get plural() {
+      return uiI18n.t('nodeStyles.knowledge');
+    },
+  },
+  skill: {
+    get singular() {
+      return uiI18n.t('blocks.skill');
+    },
+    get plural() {
+      return uiI18n.t('blocks.skills');
+    },
+  },
+  template: {
+    get singular() {
+      return uiI18n.t('blockFields.template');
+    },
+    get plural() {
+      return uiI18n.t('blocks.templates');
+    },
+  },
 };
 
 // The metadata returned for a block (the body is fetched separately). Block

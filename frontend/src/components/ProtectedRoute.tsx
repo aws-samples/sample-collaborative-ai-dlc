@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import React from 'react';
 import { Navigate, useLocation } from 'react-router';
 import { useAuth } from '../contexts/AuthContext';
@@ -15,6 +16,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   children,
   requirePlatformAdmin = false,
 }) => {
+  const { t: translate } = useTranslation();
   const { isAuthenticated, isLoading, isPlatformAdmin } = useAuth();
   const location = useLocation();
 
@@ -25,7 +27,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
         className="min-h-dvh flex items-center justify-center gap-2 text-sm text-muted-foreground"
       >
         <Loader2 aria-hidden="true" className="h-4 w-4 motion-safe:animate-spin" />
-        Loading workspace…
+        {translate('protectedRoute.loadingWorkspace')}
       </div>
     );
   }

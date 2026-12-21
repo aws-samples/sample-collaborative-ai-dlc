@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useRef, type MouseEvent, type PointerEvent } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -104,7 +105,8 @@ export function PanelEdgeHandle({
   // The chevron points where the panel's edge will travel.
   const pointsLeft = side === 'left' ? open : !open;
   const Chevron = pointsLeft ? ChevronLeft : ChevronRight;
-  const label = `${open ? 'Hide' : 'Show'} ${name}`;
+  const { t } = useTranslation();
+  const label = t(open ? 'shell.hide' : 'shell.show', { name });
 
   const handlePointerDown = (event: PointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;

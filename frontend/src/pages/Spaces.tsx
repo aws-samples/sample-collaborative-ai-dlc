@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 import { createElement, useState, useMemo } from 'react';
 import { Link } from 'react-router';
@@ -82,37 +83,35 @@ const hasSignals = (project: DashboardProject) =>
   hasOpenWork(project.signals) || (project.pendingAccessRequests ?? 0) > 0;
 
 function SpaceSignalPills({ project }: { project: DashboardProject }) {
+  const { t } = useTranslation();
   const { signals, pendingAccessRequests = 0 } = project;
   if (!hasSignals(project)) {
     return (
-      <span className="text-muted-foreground" aria-label="No open work">
-        —
+      <span className="text-muted-foreground" aria-label={t('space.noOpen')}>
+        &mdash;
       </span>
     );
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
       {signals.questions > 0 && (
-        <SignalPill tone="waiting" hint="Questions, reviews or resumes waiting for someone.">
+        <SignalPill tone="waiting" hint={t('space.questionsHint')}>
           {plural(signals.questions, 'question')}
         </SignalPill>
       )}
       {signals.failed > 0 && (
-        <SignalPill tone="danger" hint="Runs that stopped on an error.">
-          {plural(signals.failed, 'failed', 'failed')}
+        <SignalPill tone="danger" hint={t('space.failedHint')}>
+          {plural(signals.failed, 'failed')}
         </SignalPill>
       )}
       {signals.stalled > 0 && (
-        <SignalPill
-          tone="warning"
-          hint="Runs marked as running but with no recorded progress for over 30 minutes."
-        >
-          {plural(signals.stalled, 'stalled', 'stalled')}
+        <SignalPill tone="warning" hint={t('space.stalledHint')}>
+          {plural(signals.stalled, 'stalled')}
         </SignalPill>
       )}
       {signals.running > 0 && (
-        <SignalPill tone="running" hint="Agents currently working.">
-          {plural(signals.running, 'running', 'running')}
+        <SignalPill tone="running" hint={t('space.runningHint')}>
+          {plural(signals.running, 'running')}
         </SignalPill>
       )}
       {pendingAccessRequests > 0 && (
@@ -153,7 +152,7 @@ function openIntentsOf(
       const { status, intent } = statusOf(summary);
       return {
         id: summary.id,
-        title: summary.title || 'Untitled intent',
+        title: summary.title || uiI18n.t('work.untitled'),
         status,
         resume: intentAttention(intent) === 'resume',
         path: intentEntryPath(projectId, { ...intent, id: summary.id }),
@@ -179,6 +178,7 @@ function SpaceCard({
   isDeleting: boolean;
   onDelete: () => void;
 }) {
+  const { t } = useTranslation();
   const intents = project.openIntents;
   const layout = cn(
     spaceCardLayout,
@@ -188,7 +188,7 @@ function SpaceCard({
   const date = (
     <RelativeTime
       value={projectDate(project, sortBy)}
-      prefix={sortBy === 'created' ? 'Created' : 'Last activity'}
+      prefix={sortBy === 'created' ? t('space.created') : t('work.lastActivity')}
       now={now}
       focusable={intents.length === 0}
       className="relative z-10"
@@ -235,7 +235,7 @@ function SpaceCard({
               </div>
               {isDeleting ? (
                 <Loader2
-                  aria-label="Deleting space"
+                  aria-label={t('space.deletingSpace')}
                   className="h-4 w-4 shrink-0 animate-spin text-destructive"
                 />
               ) : (
@@ -267,7 +267,7 @@ function SpaceCard({
   return (
     <Disclosure
       variant="inline"
-      title={plural(intents.length, 'active intent')}
+      title={plural(intents.length, 'activeIntent')}
       summary={date}
       className={cn(layout, '[&>[data-slot=disclosure-content]]:self-start')}
       wrapHeader={(header) => renderCard(<div className="relative z-10">{header}</div>)}
@@ -313,7 +313,7 @@ function SpaceCard({
           to={`/space/${project.id}`}
           className="mt-1 inline-flex min-h-6 items-center text-xs text-muted-foreground underline-offset-4 hover:underline"
         >
-          {intents.length - shown.length} more in the space
+          {t('space.more', { total: intents.length - shown.length })}
         </Link>
       )}
     </Disclosure>
@@ -327,15 +327,16 @@ function SpaceActions({
   project: { id: string; name: string };
   onDelete: () => void;
 }) {
+  const { t } = useTranslation();
   return (
-    <RowActions label={`Actions for space ${project.name}`}>
+    <RowActions label={t('space.actions', { space: project.name })}>
       <DropdownMenuItem asChild>
-        <Link to={`/space/${project.id}/settings`}>Space settings</Link>
+        <Link to={`/space/${project.id}/settings`}>{t('space.settings')}</Link>
       </DropdownMenuItem>
       <DropdownMenuSeparator />
       <DropdownMenuItem className="text-destructive" onSelect={onDelete}>
         <Trash2 className="h-4 w-4" />
-        Delete space
+        {t('space.delete')}
       </DropdownMenuItem>
     </RowActions>
   );
@@ -351,6 +352,7 @@ function RoleBadge({ role }: { role: ProjectWithSprint['project']['userRole'] })
 }
 
 function LegacyBadge() {
+  const { t } = useTranslation();
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip>
@@ -361,28 +363,27 @@ function LegacyBadge() {
             tabIndex={0}
             className="cursor-default font-medium text-muted-foreground"
           >
-            Legacy
+            {t('space.legacy')}
           </Badge>
         </TooltipTrigger>
-        <TooltipContent>
-          Created with v1 — this space is view-only. New work uses v2 intents.
-        </TooltipContent>
+        <TooltipContent>{t('space.legacyHint')}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );
 }
 
 function SpacesSkeleton({ viewMode }: { viewMode: 'grid' | 'list' }) {
+  const { t } = useTranslation();
   if (viewMode === 'grid') {
     return (
       <div
         role="status"
         aria-busy="true"
-        aria-label="Loading spaces"
+        aria-label={t('space.loading')}
         data-testid="spaces-skeleton-grid"
         className="grid gap-x-4 gap-y-4 @min-[37rem]:grid-cols-2 @min-[56rem]:grid-cols-3"
       >
-        <span className="sr-only">Loading spaces</span>
+        <span className="sr-only">{t('space.loading')}</span>
         {[1, 2, 3, 4, 5, 6].map((i) => (
           <Card key={i} className="shadow-none">
             <CardContent className="flex flex-col gap-3 p-3 sm:p-4">
@@ -402,11 +403,11 @@ function SpacesSkeleton({ viewMode }: { viewMode: 'grid' | 'list' }) {
     <div
       role="status"
       aria-busy="true"
-      aria-label="Loading spaces"
+      aria-label={t('space.loading')}
       data-testid="spaces-skeleton-list"
       className="overflow-hidden rounded-lg border bg-card"
     >
-      <span className="sr-only">Loading spaces</span>
+      <span className="sr-only">{t('space.loading')}</span>
       <div className="h-9 border-b bg-muted/40" />
       {[1, 2, 3, 4, 5].map((i) => (
         <div key={i} className="flex items-center gap-4 border-b px-3 py-3 last:border-b-0">
@@ -432,11 +433,15 @@ type DashboardProject = ProjectWithSprint['project'] & {
 const projectDate = (p: DashboardProject, sortBy: ProjectSort) =>
   sortBy === 'created' ? p.createdAt : p.lastActivityAt;
 
-function spaceColumns(sortBy: ProjectSort, now: number): DataTableColumn<DashboardProject>[] {
+function spaceColumns(
+  sortBy: ProjectSort,
+  now: number,
+  t: import('i18next').TFunction,
+): DataTableColumn<DashboardProject>[] {
   return [
     {
       id: 'name',
-      header: 'Space',
+      header: t('space.singular'),
       cell: (p) => (
         <span className="flex min-w-0 items-center gap-2.5">
           <FolderGit2
@@ -447,7 +452,7 @@ function spaceColumns(sortBy: ProjectSort, now: number): DataTableColumn<Dashboa
             <span className="block break-words">{p.name}</span>
             {p.kind !== 'v2' && (
               <span className="block text-xs font-normal text-muted-foreground">
-                Legacy · read-only
+                {t('space.readOnly')}
               </span>
             )}
           </span>
@@ -456,13 +461,13 @@ function spaceColumns(sortBy: ProjectSort, now: number): DataTableColumn<Dashboa
     },
     {
       id: 'status',
-      header: 'Work status',
+      header: t('space.workStatus'),
       width: '30%',
       cell: (p) => <SpaceSignalPills project={p} />,
     },
     {
       id: 'repo',
-      header: 'Repository',
+      header: t('space.repository'),
       width: '28%',
       hideBelow: 'md',
       cell: (p) =>
@@ -474,12 +479,12 @@ function spaceColumns(sortBy: ProjectSort, now: number): DataTableColumn<Dashboa
             noLink
           />
         ) : (
-          <span className="text-muted-foreground">—</span>
+          <span className="text-muted-foreground">&mdash;</span>
         ),
     },
     {
       id: 'date',
-      header: sortBy === 'created' ? 'Created' : 'Last activity',
+      header: sortBy === 'created' ? t('space.created') : t('work.lastActivity'),
       width: '7.5rem',
       hideBelow: 'sm',
       cell: (p) => (
@@ -502,8 +507,11 @@ function SpaceRowActions({
   deleting: boolean;
   onDelete: (projectId: string) => void;
 }) {
+  const { t } = useTranslation();
   if (deleting) {
-    return <Loader2 aria-label="Deleting space" className="mx-auto h-4 w-4 animate-spin" />;
+    return (
+      <Loader2 aria-label={t('space.deletingSpace')} className="mx-auto h-4 w-4 animate-spin" />
+    );
   }
   return (
     <span className="inline-flex items-center justify-end gap-1.5">
@@ -580,9 +588,7 @@ export default function Spaces() {
       invalidate();
       setConfirmDelete(null);
     } catch (err) {
-      setDeleteError(
-        err instanceof Error ? err.message : 'The space could not be deleted. Try again.',
-      );
+      setDeleteError(err instanceof Error ? err.message : t('space.deleteError'));
     } finally {
       setDeleting(null);
     }
@@ -609,7 +615,7 @@ export default function Spaces() {
     setConfirmDelete(projectId);
   };
 
-  const columns = useMemo(() => spaceColumns(sortBy, now), [sortBy, now]);
+  const columns = useMemo(() => spaceColumns(sortBy, now, t), [sortBy, now, t]);
   const renderRowActions = (p: DashboardProject) =>
     createElement(SpaceRowActions, {
       project: p,
@@ -717,7 +723,7 @@ export default function Spaces() {
           <EmptyState
             headingLevel={2}
             size="section"
-            title={`No spaces match "${searchQuery}"`}
+            title={t('space.noMatch', { searchQuery })}
             action={
               <Button variant="outline" size="sm" onClick={() => setSearchQuery('')}>
                 {t('space.clearSearch')}
@@ -760,27 +766,20 @@ export default function Spaces() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {confirmDeleteProject ? `Delete ${confirmDeleteProject.name}?` : 'Delete space'}
+              {confirmDeleteProject
+                ? t('space.confirmDelete', { space: confirmDeleteProject.name })
+                : t('space.delete')}
             </AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete this space? This action cannot be undone. Every intent
-              — with all of its artifacts, questions, discussions, run history and usage metrics —
-              will be permanently removed.
-            </AlertDialogDescription>
+            <AlertDialogDescription>{t('space.warning')}</AlertDialogDescription>
           </AlertDialogHeader>
-          {confirmDeleteHasActiveWork && (
-            <Alert tone="warning">
-              This space has running or waiting work. Deleting it will cancel that work before
-              removing everything.
-            </Alert>
-          )}
+          {confirmDeleteHasActiveWork && <Alert tone="warning">{t('space.activeWarning')}</Alert>}
           {deleteError && (
             <p role="alert" className="text-sm text-destructive">
               {deleteError}
             </p>
           )}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={!!deleting}>Cancel</AlertDialogCancel>
+            <AlertDialogCancel disabled={!!deleting}>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={(e) => {
@@ -792,10 +791,10 @@ export default function Spaces() {
               {deleting ? (
                 <span className="flex items-center gap-1.5">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Deleting…
+                  {t('space.deleting')}
                 </span>
               ) : (
-                'Delete space'
+                t('space.delete')
               )}
             </AlertDialogAction>
           </AlertDialogFooter>

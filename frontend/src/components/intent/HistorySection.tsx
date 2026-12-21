@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { GateAttachmentHistory } from './GateAttachments';
 import { artifactReference } from '@/contexts/artifactContent';
 import { useMemo, useState } from 'react';
@@ -28,6 +30,7 @@ export function HistorySection({
   steering,
   influencedArtifactsByQuestion,
 }: HistorySectionProps) {
+  const { t } = useTranslation();
   // Exclude currently pending gates — those are shown in PendingQuestionsTabs.
   const historicalGates = useMemo(
     () => questionGates.filter((g) => g.status !== 'pending'),
@@ -43,7 +46,7 @@ export function HistorySection({
         title={
           <span className="inline-flex items-center gap-1.5">
             <FileQuestion aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-            Past questions & corrections
+            {t('historySection.pastQuestionsCorrections')}
           </span>
         }
         className="block"
@@ -66,6 +69,7 @@ function QuestionHistoryCompact({
   gates: IntentGate[];
   influencedArtifactsByQuestion: Map<string, { id: string; title: string }[]>;
 }) {
+  useTranslation();
   const { stageNameOf, stageRows } = useIntent();
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
@@ -94,7 +98,7 @@ function QuestionHistoryCompact({
           label:
             resolved && resolved !== gate.stageInstanceId
               ? humanizeStageId(resolved)
-              : 'Agent question',
+              : uiI18n.t('historySection.agentQuestion'),
           phase: position?.phase ?? '\uffff',
           order: position?.order ?? Number.MAX_SAFE_INTEGER,
           gates: [],
@@ -154,6 +158,7 @@ function CompactQuestionRow({
   onToggle: () => void;
   influencedArtifacts: { id: string; title: string }[];
 }) {
+  const { t } = useTranslation();
   const { detail, steering, reviseGate, gateAccess, projectId, intentId } = useIntent();
   const questions = parseGateQuestions(gate.questions);
   const answer = formatGateAnswer(gate.answer, questions, isNativeIntent(detail?.intent));
@@ -182,14 +187,16 @@ function CompactQuestionRow({
       setReviseOpen(false);
       setRevision('');
     } catch (err) {
-      setReviseError(err instanceof Error ? err.message : 'Failed to revise');
+      setReviseError(err instanceof Error ? err.message : t('historySection.failedToRevise'));
     } finally {
       setRevising(false);
     }
   };
 
   const preview =
-    questions[0]?.text || gate.prompt || (gate.kind === 'question' ? 'Question' : 'Decision');
+    questions[0]?.text ||
+    gate.prompt ||
+    (gate.kind === 'question' ? t('discussionPanel.question') : t('graphTypes.decision'));
 
   return (
     <div
@@ -212,7 +219,11 @@ function CompactQuestionRow({
           )}
           <span className={cn('h-1.5 w-1.5 rounded-full shrink-0', statusDotClass(gate))} />
           <span className="min-w-0 flex-1 truncate text-xs">{preview}</span>
-          {superseded && <span className="shrink-0 text-2xs text-muted-foreground">retired</span>}
+          {superseded && (
+            <span className="shrink-0 text-2xs text-muted-foreground">
+              {t('historySection.retired')}
+            </span>
+          )}
           {answered && (gate.answeredByName || gate.answeredAt) && (
             <span className="shrink-0 text-2xs text-muted-foreground">
               {[
@@ -268,11 +279,17 @@ function CompactQuestionRow({
           {answered && answer && (
             <div className="rounded border border-agent-success/20 bg-agent-success/[0.04] px-2 py-1.5">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium text-muted-foreground">Answer</p>
+                <p className="text-xs font-medium text-muted-foreground">
+                  {t('graphNodePanel.answer')}
+                </p>
                 {(gate.answeredByName || gate.answeredAt) && (
                   <span className="text-2xs text-muted-foreground">
                     {[
-                      gate.answeredByName ? `by ${gate.answeredByName}` : null,
+                      gate.answeredByName
+                        ? uiI18n.t('historySection.byAnsweredByName', {
+                            answeredByName: gate.answeredByName,
+                          })
+                        : null,
                       gate.answeredAt ? formatTimelineTimestamp(gate.answeredAt) : null,
                     ]
                       .filter(Boolean)
@@ -290,12 +307,18 @@ function CompactQuestionRow({
             intentId={intentId}
           />
 
-          {superseded && <p className="text-xs text-muted-foreground">Retired unanswered.</p>}
+          {superseded && (
+            <p className="text-xs text-muted-foreground">{t('historySection.retiredUnanswered')}</p>
+          )}
 
           {revisionSteer && (
             <div className="rounded border border-agent-waiting/30 bg-agent-waiting/[0.05] px-2 py-1.5">
               <p className="text-2xs font-medium text-muted-foreground">
-                Correction ({revisionSteer.status === 'consumed' ? 'delivered' : 'queued'})
+                {t('historySection.correction')}
+                {revisionSteer.status === 'consumed'
+                  ? uiI18n.t('historySection.delivered')
+                  : uiI18n.t('historySection.queued')}
+                {t('common.closeParen')}
               </p>
               <p className="mt-0.5 text-xs">{revisionSteer.message}</p>
             </div>
@@ -304,7 +327,7 @@ function CompactQuestionRow({
           {canRevise && !reviseOpen && (
             <Button size="xs" variant="outline" onClick={() => setReviseOpen(true)}>
               <Compass className="h-3 w-3" />
-              Revise answer
+              {t('historySection.reviseAnswer')}
             </Button>
           )}
 
@@ -313,14 +336,14 @@ function CompactQuestionRow({
               <Textarea
                 value={revision}
                 onChange={(e) => setRevision(e.target.value)}
-                placeholder="What should the agent do differently?"
+                placeholder={t('historySection.whatShouldTheAgentDoDifferently')}
                 rows={2}
                 className="text-xs"
               />
               {reviseError && <p className="text-xs text-agent-error-fg">{reviseError}</p>}
               <div className="flex items-center gap-2">
                 <Button size="xs" disabled={!revision.trim() || revising} onClick={handleRevise}>
-                  {revising ? 'Sending…' : 'Send correction'}
+                  {revising ? t('historySection.sending') : t('historySection.sendCorrection')}
                 </Button>
                 <Button
                   size="xs"
@@ -331,7 +354,7 @@ function CompactQuestionRow({
                     setReviseError(null);
                   }}
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
               </div>
             </div>
@@ -339,7 +362,9 @@ function CompactQuestionRow({
 
           {influencedArtifacts.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-muted-foreground">Influenced:</span>
+              <span className="text-xs text-muted-foreground">
+                {t('historySection.influenced')}
+              </span>
               {influencedArtifacts.map((a) => (
                 <Button
                   key={artifactReference(a)}
@@ -347,7 +372,7 @@ function CompactQuestionRow({
                   variant="outline"
                   onClick={() => focusWorkProduct({ kind: 'artifact', id: artifactReference(a) })}
                 >
-                  {a.title || 'Document'}
+                  {a.title || t('blockFields.document')}
                 </Button>
               ))}
             </div>
@@ -359,6 +384,7 @@ function CompactQuestionRow({
 }
 
 function SteeringCompact({ steering }: { steering: IntentSteering[] }) {
+  const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
 
   return (
@@ -375,7 +401,9 @@ function SteeringCompact({ steering }: { steering: IntentSteering[] }) {
           <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
         )}
         <Compass className="h-3.5 w-3.5 text-muted-foreground" />
-        <span className="text-xs font-medium text-muted-foreground">Course corrections</span>
+        <span className="text-xs font-medium text-muted-foreground">
+          {t('historySection.courseCorrections')}
+        </span>
       </button>
       {expanded && (
         <div className="ml-7 space-y-1.5">
@@ -394,10 +422,10 @@ function SteeringCompact({ steering }: { steering: IntentSteering[] }) {
                   )}
                 >
                   {s.status === 'consumed'
-                    ? 'delivered'
+                    ? uiI18n.t('historySection.delivered')
                     : s.status === 'pending'
-                      ? 'queued'
-                      : 'superseded'}
+                      ? uiI18n.t('historySection.queued')
+                      : t('artifactViewer.superseded')}
                 </Badge>
                 {s.createdByName && (
                   <span className="text-2xs text-muted-foreground">{s.createdByName}</span>

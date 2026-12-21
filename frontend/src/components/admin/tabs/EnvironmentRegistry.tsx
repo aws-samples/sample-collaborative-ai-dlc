@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Boxes, Plus, RotateCw, Search, Star, TriangleAlert } from 'lucide-react';
 import {
@@ -84,25 +86,26 @@ const filterEnvironment = (environment: ManagedEnvironment, filter: EnvironmentF
 const environmentTask = (environment: ManagedEnvironment) => {
   const toolUpdates = environment.toolUpdates?.length ?? 0;
   if (toolUpdates > 0) {
-    return `${toolUpdates} recommended tool update${toolUpdates === 1 ? '' : 's'}`;
+    return uiI18n.t('quantities.toolUpdates', { count: toolUpdates });
   }
-  if (environment.updateAvailable) return 'Rebuild on the latest base';
+  if (environment.updateAvailable) return uiI18n.t('environmentRegistry.rebuildOnTheLatestBase');
   const tasks: Record<string, string> = {
-    DRAFT: 'Build the first revision',
-    QUEUED: 'Waiting for the image build',
-    BUILDING: 'Building the environment image',
-    SCANNING: 'Scanning image packages',
-    SECURITY_REVIEW: 'Review security findings',
-    VERIFYING: 'Validating runtime behavior',
-    READY: 'Publish this revision',
-    PUBLISHED: 'Available to projects',
-    FAILED: 'Correct or retry the failed build',
-    RETIRED: 'Read-only environment',
+    DRAFT: uiI18n.t('environmentRegistry.buildTheFirstRevision'),
+    QUEUED: uiI18n.t('environmentRegistry.waitingForTheImageBuild'),
+    BUILDING: uiI18n.t('environmentRegistry.buildingTheEnvironmentImage'),
+    SCANNING: uiI18n.t('environmentRegistry.scanningImagePackages'),
+    SECURITY_REVIEW: uiI18n.t('environmentRegistry.reviewSecurityFindings'),
+    VERIFYING: uiI18n.t('environmentRegistry.validatingRuntimeBehavior'),
+    READY: uiI18n.t('environmentRegistry.publishThisRevision'),
+    PUBLISHED: uiI18n.t('environmentRegistry.availableToProjects'),
+    FAILED: uiI18n.t('environmentRegistry.correctOrRetryTheFailedBuild'),
+    RETIRED: uiI18n.t('environmentRegistry.readOnlyEnvironment'),
   };
-  return tasks[environment.status] ?? 'Review environment status';
+  return tasks[environment.status] ?? uiI18n.t('environmentRegistry.reviewEnvironmentStatus');
 };
 
 export function EnvironmentRegistry() {
+  const { t } = useTranslation();
   const [environments, setEnvironments] = useState<ManagedEnvironment[]>([]);
   const [tools, setTools] = useState<ManagedTool[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -227,7 +230,11 @@ export function EnvironmentRegistry() {
     Promise.all([loadList(), toolsService.list(true)])
       .then(([, values]) => setTools(values))
       .catch((reason) =>
-        setError(reason instanceof Error ? reason.message : 'Failed to load environments'),
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : uiI18n.t('environmentRegistry.failedToLoadEnvironments'),
+        ),
       )
       .finally(() => setLoading(false));
     // Capability probe is best-effort: on failure the EC2 option simply stays
@@ -243,7 +250,11 @@ export function EnvironmentRegistry() {
     if (!selectedId || creating) return;
     setError(null);
     void loadDetail(selectedId).catch((reason) =>
-      setError(reason instanceof Error ? reason.message : 'Failed to load environment'),
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : uiI18n.t('environmentRegistry.failedToLoadEnvironment'),
+      ),
     );
   }, [creating, loadDetail, selectedId]);
 
@@ -262,7 +273,11 @@ export function EnvironmentRegistry() {
       .catch((reason) => {
         if (active) {
           setBaseDetail(null);
-          setError(reason instanceof Error ? reason.message : 'Failed to load base environment');
+          setError(
+            reason instanceof Error
+              ? reason.message
+              : uiI18n.t('environmentRegistry.failedToLoadBaseEnvironment'),
+          );
         }
       })
       .finally(() => {
@@ -356,7 +371,9 @@ export function EnvironmentRegistry() {
       await Promise.all([loadList(preferredId ?? undefined), loadDefault()]);
       if (preferredId) await loadDetail(preferredId, { preferCurrent, preserveForm });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Environment action failed');
+      setError(
+        reason instanceof Error ? reason.message : t('environmentRegistry.environmentActionFailed'),
+      );
     } finally {
       actionPending.current = false;
       setBusy(null);
@@ -382,7 +399,9 @@ export function EnvironmentRegistry() {
       await loadDetail(result.environment.environmentId, { preferCurrent: true });
       setWorkspace('revisions');
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Environment action failed');
+      setError(
+        reason instanceof Error ? reason.message : t('environmentRegistry.environmentActionFailed'),
+      );
     } finally {
       actionPending.current = false;
       setBusy(null);
@@ -395,10 +414,9 @@ export function EnvironmentRegistry() {
       return;
     }
     setConfirmation({
-      title: 'Discard unsaved changes?',
-      description:
-        'The environment definition has changes that have not been saved as a new revision.',
-      actionLabel: 'Discard changes',
+      title: t('unsavedChangesGuard.discardUnsavedChanges'),
+      description: t('environmentRegistry.theEnvironmentDefinitionHasChangesThatHave'),
+      actionLabel: t('unsavedChangesGuard.discardChanges'),
       destructive: true,
       onConfirm: action,
     });
@@ -427,10 +445,9 @@ export function EnvironmentRegistry() {
 
   const requestSetDefault = (environment: ManagedEnvironment) =>
     setConfirmation({
-      title: `Use ${environment.name} for new spaces?`,
-      description:
-        'New spaces start in this environment. Existing spaces keep their environment, and space owners can still change it.',
-      actionLabel: 'Set as default',
+      title: t('environmentRegistry.useNameForNewSpaces', { name: environment.name }),
+      description: t('environmentRegistry.newSpacesStartInThisEnvironmentExisting'),
+      actionLabel: t('environmentRegistry.setAsDefault'),
       onConfirm: () =>
         void run(
           'set-default',
@@ -441,10 +458,9 @@ export function EnvironmentRegistry() {
 
   const requestRetire = (environment: ManagedEnvironment) =>
     setConfirmation({
-      title: `Retire ${environment.name}?`,
-      description:
-        'Retired environments cannot be changed or assigned to new spaces. Existing intent snapshots remain available.',
-      actionLabel: 'Retire environment',
+      title: t('environmentRegistry.retireName', { name: environment.name }),
+      description: t('environmentRegistry.retiredEnvironmentsCannotBeChangedOrAssigned'),
+      actionLabel: t('environmentRegistry.retireEnvironment'),
       destructive: true,
       onConfirm: () =>
         void run('retire', () => environmentsService.retire(environment.environmentId)),
@@ -457,11 +473,11 @@ export function EnvironmentRegistry() {
     high: number,
   ) =>
     setConfirmation({
-      title: 'Accept security findings?',
+      title: t('environmentRegistry.acceptSecurityFindings'),
       description: revision.scanFindings?.incomplete
-        ? `The scan has more findings than the platform reads. The part it read holds ${critical} Critical and ${high} High findings, and the unread findings may include more. Accept the findings without a complete count and continue to runtime validation? Review the complete findings in ECR first. The findings remain visible after publication.`
-        : `Accept ${critical} Critical and ${high} High security findings and continue to runtime validation? The findings remain visible after publication.`,
-      actionLabel: 'Accept and continue',
+        ? t('environmentRegistry.theScanHasMoreFindingsThanThe', { critical, high })
+        : t('environmentRegistry.acceptCriticalCriticalAndHighHighSecurity', { critical, high }),
+      actionLabel: t('environmentRegistry.acceptAndContinue'),
       onConfirm: () =>
         void run(
           'accept-findings',
@@ -497,7 +513,11 @@ export function EnvironmentRegistry() {
           return loadDetail(environment.environmentId, {
             preserveForm: () => isDirtyRef.current,
           }).catch((reason) =>
-            setError(reason instanceof Error ? reason.message : 'Failed to load environment'),
+            setError(
+              reason instanceof Error
+                ? reason.message
+                : t('environmentRegistry.failedToLoadEnvironment'),
+            ),
           );
         }}
         onRun={(name, action) => void run(name, action, environment.environmentId, false, isDirty)}
@@ -511,15 +531,15 @@ export function EnvironmentRegistry() {
     <>
       <SettingsCard
         icon={<Boxes />}
-        title="Managed Environments"
+        title={t('environmentRegistry.managedEnvironments')}
         badge={
           updates.length ? (
             <Badge variant="outline" className={statusClass('UPDATE_AVAILABLE')}>
-              {updates.length} update{updates.length === 1 ? '' : 's'}
+              {updates.length} {uiI18n.t('quantities.updateLabel', { count: updates.length })}
             </Badge>
           ) : null
         }
-        description="Define reusable toolchains, then build and publish immutable runtime revisions."
+        description={t('environmentRegistry.defineReusableToolchainsThenBuildAndPublish')}
         headerAction={
           <Button
             size="sm"
@@ -528,7 +548,7 @@ export function EnvironmentRegistry() {
             onClick={() => requestDiscard(startCreating)}
           >
             <Plus className="h-3.5 w-3.5" />
-            New environment
+            {t('environmentRegistry.newEnvironment')}
           </Button>
         }
       >
@@ -551,10 +571,10 @@ export function EnvironmentRegistry() {
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
                   <Input
-                    aria-label="Search environments"
+                    aria-label={t('environmentRegistry.searchEnvironments')}
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
-                    placeholder="Search environments"
+                    placeholder={t('environmentRegistry.searchEnvironments')}
                     className="h-9 bg-background pl-8 text-xs"
                   />
                 </div>
@@ -563,17 +583,17 @@ export function EnvironmentRegistry() {
                   onValueChange={(value) => setFilter(value as EnvironmentFilter)}
                 >
                   <SelectTrigger
-                    aria-label="Filter environments"
+                    aria-label={t('environmentRegistry.filterEnvironments')}
                     className="h-8 bg-background text-xs"
                   >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All environments</SelectItem>
-                    <SelectItem value="attention">Needs attention</SelectItem>
-                    <SelectItem value="drafts">In progress</SelectItem>
-                    <SelectItem value="published">Published</SelectItem>
-                    <SelectItem value="retired">Retired</SelectItem>
+                    <SelectItem value="all">{t('environmentRegistry.allEnvironments')}</SelectItem>
+                    <SelectItem value="attention">{t('status.attention')}</SelectItem>
+                    <SelectItem value="drafts">{t('environmentRegistry.inProgress')}</SelectItem>
+                    <SelectItem value="published">{t('environmentRegistry.published')}</SelectItem>
+                    <SelectItem value="retired">{t('environmentRegistry.retired')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -583,9 +603,13 @@ export function EnvironmentRegistry() {
                   <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
                     <div className="flex items-center gap-2">
                       <Plus className="h-3.5 w-3.5 text-primary" />
-                      <span className="text-xs font-semibold">New environment</span>
+                      <span className="text-xs font-semibold">
+                        {t('environmentRegistry.newEnvironment')}
+                      </span>
                     </div>
-                    <p className="mt-1 text-[10px] text-muted-foreground">Unsaved definition</p>
+                    <p className="mt-1 text-[10px] text-muted-foreground">
+                      {t('environmentRegistry.unsavedDefinition')}
+                    </p>
                   </div>
                 )}
                 {filteredEnvironments.map((item) => (
@@ -608,7 +632,7 @@ export function EnvironmentRegistry() {
                           {item.environmentId === defaultEnvironmentId && (
                             <Star
                               className="h-3 w-3 shrink-0 fill-amber-400 text-amber-500"
-                              aria-label="Default for new spaces"
+                              aria-label={t('environmentRegistry.defaultForNewSpaces')}
                             />
                           )}
                         </span>
@@ -640,7 +664,7 @@ export function EnvironmentRegistry() {
                 ))}
                 {filteredEnvironments.length === 0 && (
                   <div className="px-3 py-8 text-center text-xs text-muted-foreground">
-                    No environments match this view.
+                    {t('environmentRegistry.noEnvironmentsMatchThisView')}
                   </div>
                 )}
               </div>
@@ -651,10 +675,11 @@ export function EnvironmentRegistry() {
                 <div className="space-y-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <h3 className="text-base font-semibold">Create an environment</h3>
+                      <h3 className="text-base font-semibold">
+                        {t('environmentRegistry.createAnEnvironment')}
+                      </h3>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        Choose a base, add tools, and review the composition before creating a
-                        draft.
+                        {t('environmentRegistry.chooseABaseAddToolsAndReview')}
                       </p>
                     </div>
                     <Button
@@ -668,7 +693,7 @@ export function EnvironmentRegistry() {
                         })
                       }
                     >
-                      Cancel
+                      {t('common.cancel')}
                     </Button>
                   </div>
                   <EnvironmentBuilder
@@ -683,7 +708,7 @@ export function EnvironmentRegistry() {
                     disabled={Boolean(busy)}
                     showId
                     computeOptions={capabilities?.combinations ?? []}
-                    actionLabel="Create draft"
+                    actionLabel={t('environmentRegistry.createDraft')}
                     actionBusy={busy === 'create'}
                     actionDisabled={Boolean(busy) || baseLoading || !baseRevision}
                     onAction={() => void createEnvironment()}
@@ -707,7 +732,7 @@ export function EnvironmentRegistry() {
                           {isDefault && (
                             <Badge variant="outline" className="gap-1 text-[10px]">
                               <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                              Default for new spaces
+                              {t('environmentRegistry.defaultForNewSpaces')}
                             </Badge>
                           )}
                         </div>
@@ -743,7 +768,7 @@ export function EnvironmentRegistry() {
                               }
                             >
                               <RotateCw className="h-3.5 w-3.5" />
-                              Rebuild on latest base
+                              {t('environmentRegistry.rebuildOnLatestBase')}
                             </Button>
                           )}
                         {canBeDefault && (
@@ -755,7 +780,7 @@ export function EnvironmentRegistry() {
                             onClick={() => requestSetDefault(environment)}
                           >
                             <Star className="h-3.5 w-3.5" />
-                            Set as default
+                            {t('environmentRegistry.setAsDefault')}
                           </Button>
                         )}
                         {environment.environmentId !== 'standard' && (
@@ -766,13 +791,13 @@ export function EnvironmentRegistry() {
                             disabled={Boolean(busy) || isDefault}
                             title={
                               isDefault
-                                ? 'Set another default for new spaces before retiring this environment'
+                                ? t('environmentRegistry.setAnotherDefaultForNewSpacesBefore')
                                 : undefined
                             }
                             onClick={() => requestRetire(environment)}
                           >
                             <Archive className="h-3.5 w-3.5" />
-                            Retire
+                            {t('environmentRegistry.retire')}
                           </Button>
                         )}
                       </div>
@@ -782,18 +807,14 @@ export function EnvironmentRegistry() {
                       <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs text-amber-800 dark:text-amber-200">
                         <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
                         <span>
-                          Recommended tool updates are available. Review the definition and save a
-                          new revision to select them.
+                          {t('environmentRegistry.recommendedToolUpdatesAreAvailableReviewThe')}
                         </span>
                       </div>
                     )}
                     {fixedToolEnvironment && (
                       <div className="mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-2.5 text-xs text-amber-800 dark:text-amber-200">
                         <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          This fixed-tool environment is read-only. Retire it, then create a new
-                          environment from published catalog tools.
-                        </span>
+                        <span>{t('environmentRegistry.thisFixedToolEnvironmentIsReadOnly')}</span>
                       </div>
                     )}
                   </div>
@@ -805,16 +826,18 @@ export function EnvironmentRegistry() {
                     >
                       <TabsList>
                         <TabsTrigger value="definition">
-                          Definition
+                          {t('environmentRegistry.definition')}
                           {isDirty && (
                             <>
                               <span className="ml-1 h-1.5 w-1.5 rounded-full bg-amber-500" />
-                              <span className="sr-only">Unsaved changes</span>
+                              <span className="sr-only">
+                                {t('environmentRegistry.unsavedChanges')}
+                              </span>
                             </>
                           )}
                         </TabsTrigger>
                         <TabsTrigger value="revisions">
-                          Revisions
+                          {t('environmentRegistry.revisions')}
                           <Badge variant="secondary" className="ml-1.5 px-1.5 py-0 text-[9px]">
                             {detail.revisions.length}
                           </Badge>
@@ -834,7 +857,7 @@ export function EnvironmentRegistry() {
                           disabled={Boolean(busy)}
                           showId={false}
                           computeOptions={capabilities?.combinations ?? []}
-                          actionLabel="Save as new revision"
+                          actionLabel={t('environmentRegistry.saveAsNewRevision')}
                           actionBusy={busy === 'save'}
                           actionDisabled={Boolean(busy) || baseLoading || !baseRevision || !isDirty}
                           onAction={() =>
@@ -880,7 +903,7 @@ export function EnvironmentRegistry() {
             <AlertDialogDescription>{confirmation?.description}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               className={
                 confirmation?.destructive

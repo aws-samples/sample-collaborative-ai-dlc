@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Default agent models card — per-CLI default model IDs used when a project
 // doesn't set its own override, plus a collapsed per-tier override table (pin
 // a different model for a specific agent tier or the Quorum assists; unset
@@ -41,6 +43,7 @@ function canonicalCliModels(models: CliModels = {}) {
 }
 
 export function DefaultModelsCard() {
+  const { t } = useTranslation();
   const [savedModels, setSavedModels] = useState<CliModels>({});
   const [cliModels, setCliModels] = useState<CliModels>({});
   const [savedTierModels, setSavedTierModels] = useState<TierModels>({});
@@ -131,8 +134,8 @@ export function DefaultModelsCard() {
   return (
     <SettingsCard
       icon={<Cpu />}
-      title="Default Models"
-      description="Default model per CLI — every agent uses it unless a tier or space override applies."
+      title={t('defaultModelsCard.defaultModels')}
+      description={t('defaultModelsCard.defaultModelPerCLIEveryAgentUses')}
     >
       {loading ? (
         <div className="space-y-3">
@@ -150,9 +153,14 @@ export function DefaultModelsCard() {
               const optionIds = new Set(options.map((o) => o.id));
               const extraOption: AgentModel[] =
                 current && !optionIds.has(current)
-                  ? [{ id: current, name: `${current} (custom)` }]
+                  ? [
+                      {
+                        id: current,
+                        name: uiI18n.t('defaultModelsCard.currentCustom', { current }),
+                      },
+                    ]
                   : [];
-              const defaultLabel = 'No default — use CLI built-in';
+              const defaultLabel = t('defaultModelsCard.noDefaultUseCLIBuiltIn');
 
               return (
                 <div key={cli} className="space-y-1.5">
@@ -204,7 +212,7 @@ export function DefaultModelsCard() {
                           </SelectItem>
                         ))}
                         <SelectItem value={MODEL_CUSTOM_SENTINEL}>
-                          <span className="text-xs">Custom model ID…</span>
+                          <span className="text-xs">{t('defaultModelsCard.customModelID')}</span>
                         </SelectItem>
                       </SelectContent>
                     </Select>
@@ -227,7 +235,7 @@ export function DefaultModelsCard() {
                           disabled={saving}
                           className="text-[11px] text-muted-foreground hover:text-foreground"
                         >
-                          Choose from the list
+                          {t('defaultModelsCard.chooseFromTheList')}
                         </button>
                       )}
                     </>
@@ -248,7 +256,7 @@ export function DefaultModelsCard() {
                         data-testid="codex-catalog-unavailable"
                         className="text-[11px] text-muted-foreground"
                       >
-                        Could not read this region&apos;s Codex catalogue — enter a model ID.
+                        {t('defaultModelsCard.couldNotReadThisRegionSCodex')}
                       </p>
                     )}
                 </div>
@@ -266,20 +274,20 @@ export function DefaultModelsCard() {
                   <ChevronRight
                     className={`h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform ${tierOpen ? 'rotate-90' : ''}`}
                   />
-                  <span className="text-sm font-medium text-foreground">Per-tier overrides</span>
+                  <span className="text-sm font-medium text-foreground">
+                    {t('defaultModelsCard.perTierOverrides')}
+                  </span>
                   <span className="text-xs text-muted-foreground">
                     {tierOverrideCount > 0
-                      ? `${tierOverrideCount} set`
-                      : 'optional — every tier uses the defaults above'}
+                      ? uiI18n.t('defaultModelsCard.tieroverridecountSet', { tierOverrideCount })
+                      : uiI18n.t('defaultModelsCard.optionalEveryTierUsesTheDefaultsAbove')}
                   </span>
                 </button>
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <div className="space-y-2 pt-3">
                   <p className="text-xs text-muted-foreground">
-                    Pin a different model for a specific agent tier (or the Quorum discussion
-                    assists). Unset cells inherit the default model above. Spaces can override any
-                    cell.
+                    {t('defaultModelsCard.pinADifferentModelForASpecific')}
                   </p>
                   <TierModelsSection
                     value={tierModels}
@@ -299,7 +307,7 @@ export function DefaultModelsCard() {
             onClick={save}
             disabled={!hasChanges}
             saving={saving}
-            label="Save Models"
+            label={t('defaultModelsCard.saveModels')}
             result={saveResult}
             data-testid="default-models-save-button"
           />

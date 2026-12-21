@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
@@ -41,21 +43,38 @@ import { useDiscussions } from './DiscussionProvider';
 // must not clear unread state.
 
 const ENTITY_LABELS: Record<string, string> = {
-  sprint: 'Sprint',
-  inception: 'Inception',
-  question: 'Question',
+  get sprint() {
+    return uiI18n.t('discussionPanel.sprint');
+  },
+  get inception() {
+    return uiI18n.t('navigation.inception');
+  },
+  get question() {
+    return uiI18n.t('discussionPanel.question');
+  },
   requirement: 'Requirement',
   userstory: 'User Story',
   task: 'Task',
-  review: 'Review',
-  generalinfo: 'General Info',
+  get review() {
+    return uiI18n.t('navigation.review');
+  },
+  get generalinfo() {
+    return uiI18n.t('discussionPanel.generalInfo');
+  },
   // v2 intent-scoped anchors.
-  intent: 'Intent',
-  artifact: 'Artifact',
-  item: 'Item',
+  get intent() {
+    return uiI18n.t('intent.singular');
+  },
+  get artifact() {
+    return uiI18n.t('toolsRegistry.artifact');
+  },
+  get item() {
+    return uiI18n.t('discussionPanel.item');
+  },
 };
 
 export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
+  const { t } = useTranslation();
   const ctx = useDiscussions();
   const { readOnly: accessReadOnly } = useSpacePermissions();
   // The discussion scope (sprint or intent) comes from the provider, derived
@@ -72,8 +91,8 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
   // v1 sprint discussions are read-only — every write affordance is hidden.
   const readOnly = accessReadOnly || scope?.kind === 'sprint';
   const readOnlyReason = accessReadOnly
-    ? 'You have view-only access to this space.'
-    : 'Discussions in retired sprints are read-only.';
+    ? t('discussionPanel.youHaveViewOnlyAccessToThis')
+    : t('discussionPanel.discussionsInRetiredSprintsAreReadOnly');
   const canRedact = !readOnly && role === 'owner';
 
   const {
@@ -169,8 +188,8 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
       console.error('Redact failed:', err);
       setRedactError(
         err instanceof Error
-          ? `Couldn't redact the message: ${err.message}. The content was NOT removed — please try again.`
-          : "Couldn't redact the message. The content was NOT removed — please try again.",
+          ? t('discussionPanel.couldnTRedactTheMessageMessageThe', { message: err.message })
+          : t('discussionPanel.couldnTRedactTheMessageTheContent'),
       );
     }
   };
@@ -192,7 +211,7 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
   if (!ctx) return null;
   const { loading, error, fallbackTitle, close, members } = ctx;
 
-  const title = discussion?.entityTitle || fallbackTitle || 'Discussion';
+  const title = discussion?.entityTitle || fallbackTitle || t('discussionPanel.discussion');
   const resolved = discussion?.status === 'resolved';
   const closePanel = () => {
     close();
@@ -215,7 +234,12 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
             size="icon"
             className="h-6 w-6 shrink-0"
             onClick={closePanel}
-            aria-label={onClose ? 'Close discussion' : 'Back to discussions'}
+            data-panel-close={onClose ? true : undefined}
+            aria-label={
+              onClose
+                ? t('discussionPanel.closeDiscussion')
+                : t('discussionPanel.backToDiscussions')
+            }
           >
             {onClose ? <X className="h-3 w-3" /> : <ArrowLeft className="h-3 w-3" />}
           </Button>
@@ -247,7 +271,7 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
                 onClick={() => setStatus({ status: 'open' })}
               >
                 <RotateCcw className="h-3 w-3 mr-1" />
-                Reopen
+                {t('discussionPanel.reopen')}
               </Button>
             ) : (
               <Button
@@ -258,16 +282,20 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
                 onClick={() => setResolveOpen(true)}
               >
                 <CheckCircle2 className="h-3 w-3 mr-1" />
-                Resolve
+                {t('discussionPanel.resolve')}
               </Button>
             ))}
         </div>
         <p className="text-xs text-muted-foreground">
           {resolved
-            ? `Resolved${discussion?.resolvedByName ? ` by ${discussion.resolvedByName}` : ''}`
+            ? uiI18n.t('discussionPanel.resolvedValue', {
+                value: discussion?.resolvedByName
+                  ? uiI18n.t('discussionPanel.byValue', { value: discussion.resolvedByName })
+                  : '',
+              })
             : readOnly
               ? readOnlyReason
-              : 'Team discussion — messages are saved to the sprint graph.'}
+              : t('discussionPanel.teamDiscussionMessagesAreSavedToThe')}
         </p>
       </div>
 
@@ -287,7 +315,9 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
         <>
           {resolved && discussion.resolutionSummary && (
             <div className="border-b bg-muted/50 px-3 py-2">
-              <p className="text-2xs font-medium text-muted-foreground uppercase">Resolution</p>
+              <p className="text-2xs font-medium text-muted-foreground uppercase">
+                {t('discussionPanel.resolution')}
+              </p>
               <p className="text-xs">{discussion.resolutionSummary}</p>
             </div>
           )}
@@ -312,7 +342,7 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
           </ScrollArea>
           {!synced && (
             <p className="px-3 py-1 text-2xs text-muted-foreground border-t">
-              Connecting live sync…
+              {t('discussionPanel.connectingLiveSync')}
             </p>
           )}
           {redactError && (
@@ -326,7 +356,7 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
                 <button
                   onClick={() => setRedactError(null)}
                   className="shrink-0 opacity-60 hover:opacity-100"
-                  aria-label="Dismiss"
+                  aria-label={t('common.dismiss')}
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -341,20 +371,20 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
                 <TooltipProvider>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <AssistButton
-                      label="Summarize"
-                      tooltip="Summarize decisions, agreements, and open questions"
+                      label={t('discussionPanel.summarize')}
+                      tooltip={t('discussionPanel.summarizeDecisionsAgreementsAndOpenQuestions')}
                       icon={<ListChecks className="h-3.5 w-3.5" />}
                       onClick={() => requestAssist('summarize')}
                     />
                     <AssistButton
-                      label="Explain"
-                      tooltip="Explain this discussion anchor in plain language"
+                      label={t('discussionPanel.explain')}
+                      tooltip={t('discussionPanel.explainThisDiscussionAnchorInPlainLanguage')}
                       icon={<MessageCircleQuestion className="h-3.5 w-3.5" />}
                       onClick={() => requestAssist('explain')}
                     />
                     <AssistButton
-                      label="Brainstorm"
-                      tooltip="Brainstorm options, tradeoffs, and a next experiment"
+                      label={t('discussionPanel.brainstorm')}
+                      tooltip={t('discussionPanel.brainstormOptionsTradeoffsAndANextExperiment')}
                       icon={<Lightbulb className="h-3.5 w-3.5" />}
                       onClick={() => requestAssist('brainstorm')}
                     />

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { artifactReference } from '@/contexts/artifactContent';
 import { useMemo, useState } from 'react';
@@ -30,7 +32,7 @@ import {
 } from '@/components/intent/SensorChips';
 import { SensorDiagnostics } from '@/components/intent/SensorDiagnostics';
 import {
-  CROSS_UNIT_FINDINGS_NOTE,
+  crossUnitFindingsNote,
   CrossUnitFindingsReport,
   crossUnitFindingEntries,
 } from '@/components/intent/CrossUnitFindings';
@@ -52,8 +54,6 @@ import { GATE_NOUN, GATE_VERB } from '@/components/intent/IntentOutcomeCallout';
 import { ageLabel, deriveSensorStatus, getStatus } from '@/lib/statusModel';
 import { describeFailure } from '@/lib/failureReasons';
 import type { IntentArtifact, IntentGate, IntentMetric } from '@/services/intents';
-
-const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 const PRIMARY_ARTIFACT_COUNT = 6;
 
@@ -118,7 +118,7 @@ export function useStageExecution(row: IntentStageRow): StageExecution {
 
 // What a stage's open gates ask for, as one noun: "question", "review", or
 // "decision" when they differ.
-function gateNoun(gates: IntentGate[]): string {
+function gateNoun(gates: IntentGate[]): 'question' | 'review' | 'decision' {
   const nouns = new Set(gates.map((gate) => GATE_NOUN[gate.kind]));
   return nouns.size === 1 ? [...nouns][0] : 'decision';
 }
@@ -128,7 +128,10 @@ function gateNoun(gates: IntentGate[]): string {
  * gates; "… waiting for an answer" for a reader who cannot answer them.
  */
 export function openGateLine(gates: IntentGate[], canAnswer = true): string {
-  return `${plural(gates.length, gateNoun(gates))} waiting for ${canAnswer ? 'you' : 'an answer'}`;
+  return uiI18n.t('stageDetail.valueWaitingForValueNext', {
+    value: uiI18n.t(`quantities.${gateNoun(gates)}`, { count: gates.length }),
+    valueNext: canAnswer ? uiI18n.t('stageDetail.waitYou') : uiI18n.t('stageDetail.anAnswer'),
+  });
 }
 
 // Closed gates are history: a count per outcome ("2 answered · 1 withdrawn"),
@@ -157,6 +160,7 @@ function DocumentList({
   onOpen: (id: string) => void;
   superseded?: boolean;
 }) {
+  const { t } = useTranslation();
   return (
     <ul className="grid grid-cols-1 gap-1 sm:grid-cols-2">
       {artifacts.map((artifact, index) => (
@@ -175,7 +179,7 @@ function DocumentList({
             <span className="min-w-0 flex-1 truncate">{labels[index]}</span>
             {superseded && (
               <span className="shrink-0 text-2xs font-normal text-muted-foreground">
-                superseded
+                {t('artifactViewer.superseded')}
               </span>
             )}
           </button>
@@ -194,6 +198,7 @@ function RestartDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const { t } = useTranslation();
   const { rewindIntent } = useIntent();
   const [guidance, setGuidance] = useState('');
   const [busy, setBusy] = useState(false);
@@ -218,7 +223,7 @@ function RestartDialog({
       setGuidance('');
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'The restart was refused.');
+      setError(err instanceof Error ? err.message : t('stageDetail.theRestartWasRefused'));
     } finally {
       setBusy(false);
     }
@@ -228,27 +233,28 @@ function RestartDialog({
     <AlertDialog open={open} onOpenChange={close}>
       <AlertDialogContent onCloseAutoFocus={returnFocus}>
         <AlertDialogHeader>
-          <AlertDialogTitle>Restart from {stageName}?</AlertDialogTitle>
+          <AlertDialogTitle>
+            {t('intentOutcomeCallout.restartFrom')} {stageName}?
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            {stageName} and every stage after it will run again. Documents those stages produced are
-            kept as history and replaced by the new run.
+            {stageName} {t('stageDetail.andEveryStageAfterItWillRun')}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div className="space-y-1.5">
           <Label htmlFor={`restart-guidance-${row.stageId}`} className="text-xs">
-            What should change this time? (optional)
+            {t('stageDetail.whatShouldChangeThisTimeOptional')}
           </Label>
           <Textarea
             id={`restart-guidance-${row.stageId}`}
             value={guidance}
             onChange={(e) => setGuidance(e.target.value)}
-            placeholder="e.g. The design took a REST approach but we need event-driven messaging. Redo it around the existing SQS queues."
+            placeholder={t('stageDetail.eGTheDesignTookAREST')}
             rows={3}
             className="text-sm"
             disabled={busy}
           />
           <p className="text-xs text-muted-foreground">
-            Without a note, the stage simply runs again with the same inputs.
+            {t('stageDetail.withoutANoteTheStageSimplyRuns')}
           </p>
         </div>
         {error && (
@@ -257,7 +263,7 @@ function RestartDialog({
           </p>
         )}
         <AlertDialogFooter>
-          <AlertDialogCancel disabled={busy}>Keep current run</AlertDialogCancel>
+          <AlertDialogCancel disabled={busy}>{t('stageDetail.keepCurrentRun')}</AlertDialogCancel>
           <AlertDialogAction
             disabled={busy}
             onClick={(e) => {
@@ -268,10 +274,10 @@ function RestartDialog({
             {busy ? (
               <span className="flex items-center gap-1.5">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Restarting…
+                {t('stageDetail.restarting')}
               </span>
             ) : (
-              'Restart'
+              t('stageDetail.restart')
             )}
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -293,6 +299,7 @@ export function StageDetail({
   row: IntentStageRow;
   durationInHeading?: boolean;
 }) {
+  const { t } = useTranslation();
   const {
     projectId,
     intentId,
@@ -344,7 +351,7 @@ export function StageDetail({
     try {
       await rewindIntent(row.stageId);
     } catch (err) {
-      setRetryError(err instanceof Error ? err.message : 'Failed to retry');
+      setRetryError(err instanceof Error ? err.message : t('stageDetail.failedToRetry'));
     } finally {
       setRetrying(false);
     }
@@ -425,17 +432,28 @@ export function StageDetail({
   // it; the active/waiting split is under Details.
   const waitedFor = ageLabel(row.parkedAt ?? row.startedAt) || durations?.total;
   const waitingOn = nextGate
-    ? { question: 'an answer', review: 'a review', decision: 'a decision' }[gateNoun(openGates)]
+    ? {
+        question: uiI18n.t('stageDetail.anAnswer'),
+        review: uiI18n.t('stageDetail.aReview'),
+        decision: uiI18n.t('stageDetail.aDecision'),
+      }[gateNoun(openGates)]
     : null;
   const timing = !durations
     ? null
     : row.state === 'RUNNING'
-      ? `Running for ${durations.total}`
+      ? t('stageDetail.runningForTotal', { total: durations.total })
       : row.state === 'WAITING_FOR_HUMAN'
-        ? `Waiting${waitingOn ? ` for ${waitingOn}` : ''} for ${waitedFor}`
-        : `Took ${durations.total}`;
+        ? uiI18n.t('stageDetail.waitingValueForWaitedFor', {
+            value: waitingOn ? uiI18n.t('stageDetail.forValue', { value: waitingOn }) : '',
+            waitedFor,
+          })
+        : t('stageDetail.tookTotal', { total: durations.total });
   const timeSplit = durations?.waiting
-    ? `${durations.total} in total: ${durations.active} active, ${durations.waiting} waiting on answers`
+    ? uiI18n.t('stageDetail.totalInTotalActiveActiveWaitingWaiting', {
+        total: durations.total,
+        active: durations.active,
+        waiting: durations.waiting,
+      })
     : null;
   const hasPlan = groupedDeps.size > 0 || produces.length > 0;
   // Model, tokens and cost are history, not what the stage needs now.
@@ -450,13 +468,17 @@ export function StageDetail({
     supersededArtifacts.length > 0;
   // Names what is inside, without counts: the numbers are one click away.
   const detailsSummary = [
-    timeSplit ? 'Timing' : null,
-    closedGates.length > 0 ? `Earlier ${gateNoun(closedGates)}s` : null,
-    hasUsage ? 'Usage' : null,
-    row.cli ? 'Runtime' : null,
-    hasPlan ? 'Planned inputs and outputs' : null,
-    sensors.length > 0 ? 'Check history' : null,
-    supersededArtifacts.length > 0 ? 'Earlier versions' : null,
+    timeSplit ? t('stageDetail.timing') : null,
+    closedGates.length > 0
+      ? t('stageDetail.earlierValueS', {
+          value: uiI18n.t(`quantities.${gateNoun(closedGates)}Label`, { count: 1 }),
+        })
+      : null,
+    hasUsage ? t('stageDetail.usage') : null,
+    row.cli ? t('settings.runtime') : null,
+    hasPlan ? t('stageDetail.plannedInputsAndOutputs') : null,
+    sensors.length > 0 ? t('stageDetail.checkHistory') : null,
+    supersededArtifacts.length > 0 ? t('stageDetail.earlierVersions') : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -475,7 +497,7 @@ export function StageDetail({
             {/* This stage's own gate: with two lanes waiting, the bare Work
                 page would open whichever question it selects first. */}
             <Link to={`${workPath}/review/${encodeURIComponent(nextGate.humanTaskId)}`}>
-              {canAnswer ? GATE_VERB[nextGate.kind] : 'View'}
+              {canAnswer ? GATE_VERB[nextGate.kind] : t('intentOutcomeCallout.view')}
             </Link>
           </Button>
         </div>
@@ -484,8 +506,12 @@ export function StageDetail({
       {((timing && !durationInHeading) || attemptRan || !row.planned) && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {timing && !durationInHeading && <span>{timing}</span>}
-          {attemptRan && <span>Attempt {row.attempt}</span>}
-          {!row.planned && <span className="italic">not in the compiled plan</span>}
+          {attemptRan && (
+            <span>
+              {t('stageDetail.attempt')} {row.attempt}
+            </span>
+          )}
+          {!row.planned && <span className="italic">{t('stageDetail.notInTheCompiledPlan')}</span>}
         </div>
       )}
 
@@ -494,19 +520,22 @@ export function StageDetail({
           <p className="font-medium text-agent-error-fg">{failure.sentence}</p>
           <TechnicalDetails
             items={[
-              { label: 'Error', value: failure.technical, copy: true },
-              ...(failure.code ? [{ label: 'Code', value: failure.code }] : []),
+              { label: t('nativeFailureDetails.error'), value: failure.technical, copy: true },
+              ...(failure.code ? [{ label: t('graphTypes.code'), value: failure.code }] : []),
             ]}
           />
         </div>
       )}
 
       {currentArtifacts.length > 0 && (
-        <section aria-label="Recorded documents" className="space-y-1.5">
+        <section aria-label={t('stageDetail.recordedDocuments')} className="space-y-1.5">
           <p className="text-xs font-medium text-muted-foreground">
-            Recorded documents
+            {t('stageDetail.recordedDocuments')}
             {commonSuffixNote && (
-              <span className="font-normal"> · all about {commonSuffixNote}</span>
+              <span className="font-normal">
+                {' '}
+                {t('stageDetail.allAbout')} {commonSuffixNote}
+              </span>
             )}
           </p>
           <DocumentList
@@ -524,8 +553,8 @@ export function StageDetail({
               onClick={() => setExpandedArtifactInstance(artifactsExpanded ? null : instanceId)}
             >
               {artifactsExpanded
-                ? 'Show fewer documents'
-                : `Show ${hiddenArtifactCount} more ${hiddenArtifactCount === 1 ? 'document' : 'documents'}`}
+                ? t('stageDetail.showFewerDocuments')
+                : uiI18n.t('quantities.showMoreDocs', { count: hiddenArtifactCount })}
             </Button>
           )}
         </section>
@@ -533,7 +562,9 @@ export function StageDetail({
 
       {sensorFlags.length > 0 && (
         <div className="space-y-1">
-          <p className="text-xs font-medium text-muted-foreground">Checks needing attention</p>
+          <p className="text-xs font-medium text-muted-foreground">
+            {t('stageDetail.checksNeedingAttention')}
+          </p>
           <ul className="space-y-1 pt-0.5">
             {sensorFlags.map(({ run, explain }) => {
               const entry = getStatus('sensor', deriveSensorStatus(run));
@@ -561,7 +592,7 @@ export function StageDetail({
           {hasOutput && (
             <Button size="xs" variant="outline" onClick={() => focusOutput(instanceId)}>
               <ScrollText aria-hidden="true" />
-              View output
+              {t('stageDetail.viewOutput')}
             </Button>
           )}
           {canRetry && (
@@ -573,7 +604,7 @@ export function StageDetail({
               onClick={handleRetry}
             >
               {!retrying && <RotateCcw aria-hidden="true" />}
-              {retrying ? 'Retrying…' : 'Retry stage'}
+              {retrying ? t('stageDetail.retrying') : t('stageDetail.retryStage')}
             </Button>
           )}
           {canRewind && (
@@ -584,7 +615,7 @@ export function StageDetail({
               onClick={() => setRestartOpen(true)}
             >
               <RotateCcw aria-hidden="true" />
-              Restart from this stage
+              {t('intentOutcomeCallout.restartFromThisStage')}
             </Button>
           )}
         </div>
@@ -601,7 +632,7 @@ export function StageDetail({
       {hasDetails && (
         <Disclosure
           key={detailsRequestSeq}
-          title="Details"
+          title={t('wizard.details')}
           defaultOpen={detailsRequestSeq !== undefined}
           summary={<span className="hidden sm:inline">{detailsSummary}</span>}
           variant="row"
@@ -610,7 +641,7 @@ export function StageDetail({
         >
           {timeSplit && (
             <div>
-              <p className="text-xs font-medium text-muted-foreground">Timing</p>
+              <p className="text-xs font-medium text-muted-foreground">{t('stageDetail.timing')}</p>
               <p className="text-xs">{timeSplit}</p>
             </div>
           )}
@@ -618,22 +649,26 @@ export function StageDetail({
           {closedGates.length > 0 && (
             <div>
               <p className="text-xs font-medium text-muted-foreground">
-                Earlier {gateNoun(closedGates)}s
+                {t('stageDetail.earlierValueS', {
+                  value: uiI18n.t(`quantities.${gateNoun(closedGates)}Label`, { count: 1 }),
+                })}
               </p>
               <p className="text-xs">{closedGateLine(closedGates)}</p>
             </div>
           )}
 
           {hasUsage && (
-            <section aria-label="Recorded execution" className="space-y-2">
-              <p className="text-xs font-medium text-muted-foreground">Recorded execution</p>
+            <section aria-label={t('stageDetail.recordedExecution')} className="space-y-2">
+              <p className="text-xs font-medium text-muted-foreground">
+                {t('stageDetail.recordedExecution')}
+              </p>
               <StageUsage models={usedModels} metrics={stageMetrics} cost={stageCost} />
             </section>
           )}
 
           {row.cli && (
             <div>
-              <p className="text-xs font-medium text-muted-foreground">Runtime</p>
+              <p className="text-xs font-medium text-muted-foreground">{t('settings.runtime')}</p>
               <p className="break-words text-xs">{displayCli(row.cli)}</p>
             </div>
           )}
@@ -644,7 +679,7 @@ export function StageDetail({
                 <div className="space-y-1">
                   <div className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <ArrowDownRight aria-hidden="true" className="h-3 w-3" />
-                    Planned inputs
+                    {t('stageDetail.plannedInputs')}
                   </div>
                   <ul className="space-y-1.5">
                     {[...groupedDeps.entries()].map(([stageFrom, artifactNames]) => (
@@ -674,7 +709,7 @@ export function StageDetail({
                 <div className="space-y-1">
                   <div className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
-                    Planned outputs
+                    {t('stageDetail.plannedOutputs')}
                   </div>
                   <ul className="space-y-1">
                     {produces.map((artifactName) => (
@@ -691,7 +726,7 @@ export function StageDetail({
           {sensors.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-muted-foreground">
-                Check history · recorded sensor runs
+                {t('stageDetail.checkHistoryRecordedSensorRuns')}
               </p>
               <SensorChips runs={sensors} />
               {sensors.map((run) => (
@@ -707,7 +742,7 @@ export function StageDetail({
           {supersededArtifacts.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-xs font-medium text-muted-foreground">
-                Superseded document history
+                {t('stageDetail.supersededDocumentHistory')}
               </p>
               <DocumentList
                 artifacts={supersededArtifacts}
@@ -722,17 +757,17 @@ export function StageDetail({
 
       {crossUnitEntries.length > 0 && (
         <section
-          aria-label="Findings for other units"
+          aria-label={t('stageDetail.findingsForOtherUnits')}
           className="space-y-1.5 rounded-md border border-agent-waiting/30 p-2"
         >
           <div className="flex items-center gap-2">
             <TriangleAlert className="h-3.5 w-3.5 text-agent-waiting" />
-            <p className="text-xs font-medium">Findings for other units</p>
+            <p className="text-xs font-medium">{t('stageDetail.findingsForOtherUnits')}</p>
             <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
-              Advisory
+              {t('stageDetail.advisory')}
             </Badge>
           </div>
-          <p className="text-[11px] text-muted-foreground">{CROSS_UNIT_FINDINGS_NOTE}</p>
+          <p className="text-[11px] text-muted-foreground">{crossUnitFindingsNote()}</p>
           <CrossUnitFindingsReport entries={crossUnitEntries} />
         </section>
       )}

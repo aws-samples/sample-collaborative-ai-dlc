@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Boxes, Check, Loader2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -71,10 +73,11 @@ const compatibilityWarnings = (project: Project, detail: EnvironmentDetail | nul
   ];
   return requirements
     .filter(([pattern, tool]) => pattern.test(stacks) && !available.has(tool))
-    .map(([, , label]) => `${label} is detected in a repository but is not included.`);
+    .map(([, , label]) => uiI18n.t('environmentTab.labelIsDetectedInARepositoryBut', { label }));
 };
 
 export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
+  const { t } = useTranslation();
   const [environments, setEnvironments] = useState<ManagedEnvironment[]>([]);
   const [assignment, setAssignment] = useState<ProjectEnvironmentAssignment | null>(null);
   const [selectedId, setSelectedId] = useState(project.environmentId ?? 'standard');
@@ -109,7 +112,12 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
         setSelectedId(resolved.environment ? resolved.environmentId || 'standard' : '');
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Failed to load environments');
+        if (active)
+          setError(
+            err instanceof Error
+              ? err.message
+              : uiI18n.t('environmentRegistry.failedToLoadEnvironments'),
+          );
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -129,7 +137,12 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
         if (active) setDetail(value);
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Failed to load environment');
+        if (active)
+          setError(
+            err instanceof Error
+              ? err.message
+              : uiI18n.t('environmentRegistry.failedToLoadEnvironment'),
+          );
       })
       .finally(() => {
         if (active) setDetailLoading(false);
@@ -155,7 +168,7 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to assign environment');
+      setError(err instanceof Error ? err.message : t('environmentTab.failedToAssignEnvironment'));
     } finally {
       setSaving(false);
     }
@@ -164,7 +177,7 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
   return (
     <SettingsCard
       icon={<Boxes />}
-      title="Environment"
+      title={t('wizard.environment')}
       badge={
         assignment?.revision ? (
           <Badge variant="outline" className="font-mono text-[10px]">
@@ -172,7 +185,7 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
           </Badge>
         ) : null
       }
-      description="Published toolchain used by newly created intents."
+      description={t('environmentTab.publishedToolchainUsedByNewlyCreatedIntents')}
     >
       {loading ? (
         <div className="space-y-3">
@@ -184,13 +197,12 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
           {assignmentUnavailable && (
             <p className="flex items-start gap-1.5 border-l-2 border-amber-500/60 pl-3 text-xs text-amber-700 dark:text-amber-300">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              The assigned environment is no longer available — it may have been retired. New
-              intents cannot start until a published environment is assigned.
+              {t('environmentTab.theAssignedEnvironmentIsNoLongerAvailable')}
             </p>
           )}
           <Select value={selectedId} onValueChange={setSelectedId} disabled={!canEdit || saving}>
-            <SelectTrigger aria-label="Environment" className="h-9">
-              <SelectValue placeholder="Select an environment" />
+            <SelectTrigger aria-label={t('wizard.environment')} className="h-9">
+              <SelectValue placeholder={t('environmentTab.selectAnEnvironment')} />
             </SelectTrigger>
             <SelectContent>
               {environments.map((environment) => (
@@ -212,7 +224,8 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
                 <span className="text-xs font-medium">{detail.environment.name}</span>
                 <ComputeBadge compute={detail.environment.compute} />
                 <Badge variant="secondary" className="text-[10px]">
-                  compatibility {detail.publishedRevision.runtimeCompatibilityVersion}
+                  {t('environmentTab.compatibility')}{' '}
+                  {detail.publishedRevision.runtimeCompatibilityVersion}
                 </Badge>
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -224,16 +237,18 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
               </div>
               <dl className="grid gap-2 text-[11px] sm:grid-cols-2">
                 <div>
-                  <dt className="text-muted-foreground">Revision</dt>
+                  <dt className="text-muted-foreground">
+                    {t('environmentRevisionWorkspace.revision')}
+                  </dt>
                   <dd className="break-all font-mono">{detail.publishedRevision.revisionId}</dd>
                 </div>
                 <div>
-                  <dt className="text-muted-foreground">Image digest</dt>
+                  <dt className="text-muted-foreground">{t('environmentTab.imageDigest')}</dt>
                   <dd
                     className="truncate font-mono"
                     title={detail.publishedRevision.imageDigest ?? ''}
                   >
-                    {detail.publishedRevision.imageDigest ?? 'Unavailable'}
+                    {detail.publishedRevision.imageDigest ?? t('aidlcReleasesTab.unavailable')}
                   </dd>
                 </div>
               </dl>
@@ -268,7 +283,11 @@ export function EnvironmentTab({ project, canEdit, onProjectUpdated }: Props) {
               ) : saved ? (
                 <Check className="h-3.5 w-3.5" />
               ) : null}
-              {saving ? 'Saving' : saved ? 'Saved' : 'Assign Environment'}
+              {saving
+                ? t('environmentTab.saving')
+                : saved
+                  ? t('keys.saved')
+                  : t('environmentTab.assignEnvironment')}
             </Button>
           )}
         </div>

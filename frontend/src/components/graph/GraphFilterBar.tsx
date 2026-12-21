@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { getNodeCfg } from './graphTypes';
 
@@ -16,9 +17,12 @@ export function GraphFilterBar({
   onToggleTypeFilter,
   onClearAll,
 }: GraphFilterBarProps) {
+  const { t } = useTranslation();
   return (
     <div className="flex items-center gap-1.5 px-4 py-1.5 border-b bg-muted/20 shrink-0 flex-wrap">
-      <span className="text-[10px] uppercase font-medium text-muted-foreground mr-1">Type:</span>
+      <span className="text-[10px] uppercase font-medium text-muted-foreground mr-1">
+        {t('graphFilterBar.type')}
+      </span>
       {[...presentTypes].map((type) => {
         const cfg = getNodeCfg(type);
         const active = typeFilters.has(type);
@@ -49,7 +53,7 @@ export function GraphFilterBar({
           onClick={onClearAll}
           className="text-[10px] text-muted-foreground hover:text-foreground ml-2 underline underline-offset-2"
         >
-          Clear all
+          {t('graphFilterBar.clearAll')}
         </button>
       )}
     </div>

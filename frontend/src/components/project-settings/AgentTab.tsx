@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Project Settings → Agent tab: agent CLI picker + per-CLI model override.
 // Self-contained: loads CLI capabilities and global model defaults itself,
 // saves through projectsService, and syncs updates upward.
@@ -42,7 +44,7 @@ import { AgentCredentialScopeCard } from '@/components/settings/AgentCredentialS
 import type { CustomRule } from '@/services/projects';
 import { AGENT_CLIS, AGENT_CLI_METADATA, modelListSources } from '@/lib/agentCli';
 import { conversationLanguageLabel, resolveConversationLanguage } from '@/lib/conversationLanguage';
-import { BEDROCK_GATEWAY_UNAVAILABLE } from '@/lib/bedrockGateway';
+import { bedrockGatewayUnavailable } from '@/lib/bedrockGateway';
 
 // Radix Select can't hold an empty-string value, so the "use the default" choice
 // carries this sentinel; it maps back to '' (cleared override) on change.
@@ -55,6 +57,7 @@ interface Props {
 }
 
 export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
+  const { t } = useTranslation();
   // Capabilities — which CLIs are usable, per-CLI model lists, runtime status.
   const [availableCliNames, setAvailableCliNames] = useState<AgentCli[]>([]);
   const [runtimeModelOverride, setRuntimeModelOverride] = useState<Record<AgentCli, boolean>>({
@@ -216,21 +219,21 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
   const isCliDisabledByAdmin = (cli: AgentCli): boolean =>
     disabledClis.includes(cli) || runtimeClis?.find((c) => c.cli === cli)?.enabled === false;
   const cliUnavailableReason = (cli: AgentCli): string | null => {
-    if (isCliDisabledByAdmin(cli)) return 'disabled by admin';
+    if (isCliDisabledByAdmin(cli)) return uiI18n.t('intentAgentPicker.disabledByAdmin');
     const rt = runtimeClis?.find((c) => c.cli === cli);
-    if (!rt) return isCliAvailable(cli) ? null : 'not available';
+    if (!rt) return isCliAvailable(cli) ? null : uiI18n.t('agentTab.notAvailable');
     if (rt.available) return null;
-    if (!rt.installed) return 'not installed';
-    if (!rt.authed) return 'no credentials';
-    if (rt.unavailableReason === 'bedrock-gateway') return BEDROCK_GATEWAY_UNAVAILABLE;
-    return 'not available';
+    if (!rt.installed) return t('intentAgentPicker.notInstalled');
+    if (!rt.authed) return uiI18n.t('agentTab.noCredentials');
+    if (rt.unavailableReason === 'bedrock-gateway') return bedrockGatewayUnavailable();
+    return uiI18n.t('agentTab.notAvailable');
   };
   // The model that will actually run for the SELECTED CLI: the project override,
   // else the Admin global default, else the CLI's own default.
   const effectiveModelFor = (cli: AgentCli): string =>
     editCliModels[cli] ||
     globalCliModels[cli] ||
-    (cli === 'kiro' ? 'auto (Kiro default)' : 'Admin/runtime default');
+    (cli === 'kiro' ? uiI18n.t('agentTab.autoKiroDefault') : t('agentTab.adminRuntimeDefault'));
 
   // How many tier cells this project overrides — shown on the collapsed
   // disclosure so the deviation from the Admin config is visible at a glance.
@@ -249,7 +252,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
       invalidateProjects();
       setCliResult('saved');
     } catch (err) {
-      setCliError(err instanceof Error ? err.message : 'Failed to update agent CLI');
+      setCliError(err instanceof Error ? err.message : t('agentTab.failedToUpdateAgentCLI'));
       setCliResult('error');
     } finally {
       setSavingCli(false);
@@ -272,7 +275,9 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
       onProjectUpdated({ cliModels: nextModels, tierModels: nextTierModels });
       setModelsResult('saved');
     } catch (err) {
-      setModelsError(err instanceof Error ? err.message : 'Failed to update model override');
+      setModelsError(
+        err instanceof Error ? err.message : t('agentTab.failedToUpdateModelOverride'),
+      );
       setModelsResult('error');
     } finally {
       setSavingModels(false);
@@ -282,7 +287,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
 
   const saveLanguage = async () => {
     if (languageInvalid) {
-      setLanguageError('Enter a valid language tag before saving');
+      setLanguageError(t('agentTab.enterAValidLanguageTagBeforeSaving'));
       setLanguageResult('error');
       return;
     }
@@ -303,7 +308,9 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
       setEditLanguageTag(next?.tag ?? '');
       setLanguageResult('saved');
     } catch (err) {
-      setLanguageError(err instanceof Error ? err.message : 'Failed to update output language');
+      setLanguageError(
+        err instanceof Error ? err.message : t('agentTab.failedToUpdateOutputLanguage'),
+      );
       setLanguageResult('error');
     } finally {
       setSavingLanguage(false);
@@ -349,16 +356,18 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
 
       <SettingsCard
         icon={<Bot />}
-        title="Recommended CLI"
+        title={t('agentTab.recommendedCLI')}
         badge={
           <ConfigStatusBadge
             ok={isCliInstalled(project.agentCli ?? 'kiro')}
             okLabel={AGENT_CLI_METADATA[project.agentCli ?? 'kiro'].label}
-            notOkLabel={`${AGENT_CLI_METADATA[project.agentCli ?? 'kiro'].label} · not installed`}
+            notOkLabel={uiI18n.t('agentTab.labelNotInstalled', {
+              label: AGENT_CLI_METADATA[project.agentCli ?? 'kiro'].label,
+            })}
             notOkTone="warning"
           />
         }
-        description="Set the CLI shown as recommended on the intent compose page. Members still choose a CLI for each intent."
+        description={t('agentTab.setTheCLIShownAsRecommendedOn')}
       >
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
@@ -397,13 +406,13 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
                   {!isInstalled && (
                     <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-agent-warning/15 px-2 py-0.5 text-[10px] font-medium leading-4 text-amber-600 dark:text-amber-400">
                       <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                      not installed
+                      {t('intentAgentPicker.notInstalled')}
                     </span>
                   )}
                   {isInstalled && !isAvailable && (
                     <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium leading-4 text-muted-foreground">
                       <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                      {unavailableReason ?? 'no credential for you'}
+                      {unavailableReason ?? uiI18n.t('agentTab.noCredential')}
                     </span>
                   )}
                 </button>
@@ -415,7 +424,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
               onClick={saveCli}
               disabled={editAgentCli === project.agentCli}
               saving={savingCli}
-              label="Save Recommendation"
+              label={t('agentTab.saveRecommendation')}
               result={cliResult}
               errorMessage={cliError}
             />
@@ -425,8 +434,8 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
 
       <SettingsCard
         icon={<Cpu />}
-        title="Model Overrides"
-        description="Optional space-specific models for every installed CLI; intents use the model for the CLI selected at start."
+        title={t('agentTab.modelOverrides')}
+        description={t('agentTab.optionalSpaceSpecificModelsForEveryInstalled')}
       >
         <div className="space-y-4">
           <div className="space-y-3">
@@ -440,13 +449,18 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
               const optionIds = new Set(options.map((o) => o.id));
               const extraOption: AgentModel[] =
                 current && !optionIds.has(current)
-                  ? [{ id: current, name: `${current} (custom)` }]
+                  ? [
+                      {
+                        id: current,
+                        name: uiI18n.t('defaultModelsCard.currentCustom', { current }),
+                      },
+                    ]
                   : [];
               const defaultLabel = globalCliModels[cli]
-                ? `Default — global (${globalCliModels[cli]})`
+                ? t('agentTab.defaultGlobalValue', { value: globalCliModels[cli] })
                 : cli === 'kiro'
-                  ? 'Default — Kiro auto'
-                  : 'Default — runtime';
+                  ? t('agentTab.defaultKiroAuto')
+                  : t('intentAgentPicker.defaultRuntime');
               return (
                 <div key={cli} className="space-y-1.5">
                   <div className="flex items-center justify-between gap-3">
@@ -457,7 +471,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
                       {isSelected && (
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium leading-4 text-primary">
                           <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                          selected
+                          {t('agentTab.selected')}
                         </span>
                       )}
                     </div>
@@ -510,7 +524,9 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
                         }))
                       }
                       placeholder={
-                        globalCliModels[cli] ? `Default: ${globalCliModels[cli]}` : 'Default'
+                        globalCliModels[cli]
+                          ? t('agentTab.defaultValue', { value: globalCliModels[cli] })
+                          : t('intentConfigurationDialog.default')
                       }
                       className="font-mono text-sm h-9 disabled:cursor-default"
                       disabled={!isEditable || savingModels}
@@ -531,7 +547,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
           </div>
           {/* Effective readout for the space recommendation. */}
           <div className="rounded-lg bg-muted/40 px-3.5 py-2.5 text-xs">
-            <span className="text-muted-foreground">Recommended: </span>
+            <span className="text-muted-foreground">{t('agentTab.recommended')} </span>
             <span className="font-mono font-medium">
               {AGENT_CLI_METADATA[editAgentCli]?.label ?? editAgentCli}
             </span>
@@ -553,17 +569,20 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
                       tierOpen && 'rotate-90',
                     )}
                   />
-                  <span className="text-sm font-medium text-foreground">Per-tier overrides</span>
+                  <span className="text-sm font-medium text-foreground">
+                    {t('defaultModelsCard.perTierOverrides')}
+                  </span>
                   <span className="text-xs text-muted-foreground">
-                    {tierOverrideCount > 0 ? `${tierOverrideCount} set` : 'optional'}
+                    {tierOverrideCount > 0
+                      ? uiI18n.t('defaultModelsCard.tieroverridecountSet', { tierOverrideCount })
+                      : uiI18n.t('agentTab.optional')}
                   </span>
                 </button>
               </CollapsibleTrigger>
               <CollapsibleContent>
                 <div className="space-y-2 pt-3">
                   <p className="text-xs text-muted-foreground">
-                    Pin a different model for a specific agent tier in this space — unset cells
-                    inherit the Admin configuration.
+                    {t('agentTab.pinADifferentModelForASpecific')}
                   </p>
                   <TierModelsSection
                     value={editTierModels}
@@ -583,7 +602,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
             <SaveStatusButton
               onClick={saveModels}
               saving={savingModels}
-              label="Save Model"
+              label={t('agentTab.saveModel')}
               result={modelsResult}
               errorMessage={modelsError}
             />
@@ -593,8 +612,8 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
 
       <SettingsCard
         icon={<Languages />}
-        title="Output Language"
-        description="The language agents use for artifacts, questions, summaries and review findings. Code, identifiers and commit messages stay in English. Default (not set) keeps the current behaviour."
+        title={t('agentTab.outputLanguage')}
+        description={t('agentTab.theLanguageAgentsUseForArtifactsQuestions')}
       >
         {canEdit ? (
           <div className="flex items-start gap-3">
@@ -602,9 +621,9 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
               <ConversationLanguageField
                 key={project.id}
                 id="conversation-language"
-                label="Language"
+                label={t('agentTab.language')}
                 value={editLanguageTag || null}
-                note="Applies to intents created after saving."
+                note={t('agentTab.afterSave')}
                 onInvalidChange={setLanguageInvalid}
                 onChange={(tag) => {
                   setEditLanguageTag(tag ?? '');
@@ -617,7 +636,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
               <SaveStatusButton
                 onClick={saveLanguage}
                 saving={savingLanguage}
-                label="Save Language"
+                label={t('agentTab.saveLanguage')}
                 result={languageResult}
                 errorMessage={languageError}
               />
@@ -625,7 +644,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
           </div>
         ) : (
           <p className="text-sm text-muted-foreground">
-            {conversationLanguageLabel(project.conversationLanguage) ?? 'Not set'}
+            {conversationLanguageLabel(project.conversationLanguage) ?? t('keys.unset')}
           </p>
         )}
       </SettingsCard>
@@ -645,7 +664,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
             onSaveSecrets={saveProjectMcpSecrets}
             globalServerSecretRefs={globalMcpServerSecretRefs}
             gatewayOnly={mcpGatewayOnly}
-            description="Custom MCP servers injected into this space's agent sessions."
+            description={t('agentTab.customMCPServersInjectedIntoThisSpace')}
           />
 
           {customMsg && (
@@ -662,11 +681,13 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
       ) : (
         <SettingsCard
           icon={<Plug />}
-          title="MCP Servers"
-          description="Custom MCP servers injected into this space's agent sessions."
+          title={t('agentTab.mcpServers')}
+          description={t('agentTab.customMCPServersInjectedIntoThisSpace')}
         >
           {mcpServerNames.length === 0 ? (
-            <p className="text-sm text-muted-foreground text-center py-4">No MCP servers.</p>
+            <p className="text-sm text-muted-foreground text-center py-4">
+              {t('agentTab.noMCPServers')}
+            </p>
           ) : (
             <div className="divide-y divide-border border rounded-md">
               {mcpServerNames.map((name) => (
@@ -687,7 +708,7 @@ export function AgentTab({ project, canEdit, onProjectUpdated }: Props) {
         onCommit={commitCustomRules}
         onRefresh={refreshCustomRules}
         canEdit={canEdit}
-        description="Markdown documents loaded into the agent context for every stage in this space (coding standards, API references, framework guidelines, etc.)."
+        description={t('agentTab.markdownDocumentsLoadedIntoTheAgentContext')}
         onSuccess={(text) => setCustomMsg({ kind: 'success', text })}
         onError={(text) => setCustomMsg({ kind: 'error', text })}
         onClearMessages={() => setCustomMsg(null)}

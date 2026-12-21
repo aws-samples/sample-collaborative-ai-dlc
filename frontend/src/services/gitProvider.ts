@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { api, type ApiGetOptions } from './api';
 import { afterWrite } from '@/lib/afterWrite';
 import { qk } from '@/lib/queryKeys';
@@ -361,7 +362,8 @@ export interface CodeCommitStatus {
 export const codecommitStatus = () => api.get<CodeCommitStatus>('/codecommit/status');
 
 export const codecommitStatusService: GitProviderService = {
-  getAuthUrl: () => Promise.reject(new Error('CodeCommit has no OAuth connection')),
+  getAuthUrl: () =>
+    Promise.reject(new Error(uiI18n.t('gitProvider.codecommitHasNoOAuthConnection'))),
   getStatus: async () => {
     const status = await codecommitStatus();
     // "connected" here means "this deployment has a CodeCommit connection"; the
@@ -390,11 +392,41 @@ export interface GitProviderTerminology {
 }
 
 const GIT_PROVIDER_TERMINOLOGY: Record<GitProvider, GitProviderTerminology> = {
-  github: { label: 'GitHub', changeRequest: 'Pull Request', changeRequestShort: 'PR' },
-  gitlab: { label: 'GitLab', changeRequest: 'Merge Request', changeRequestShort: 'MR' },
-  'azure-devops': { label: 'Azure Repos', changeRequest: 'Pull Request', changeRequestShort: 'PR' },
-  bitbucket: { label: 'Bitbucket', changeRequest: 'Pull Request', changeRequestShort: 'PR' },
-  codecommit: { label: 'AWS CodeCommit', changeRequest: 'Pull Request', changeRequestShort: 'PR' },
+  github: {
+    label: 'GitHub',
+    get changeRequest() {
+      return uiI18n.t('graphNodePanel.pullRequest');
+    },
+    changeRequestShort: 'PR',
+  },
+  gitlab: {
+    label: 'GitLab',
+    get changeRequest() {
+      return uiI18n.t('gitProvider.mergeRequest');
+    },
+    changeRequestShort: 'MR',
+  },
+  'azure-devops': {
+    label: 'Azure Repos',
+    get changeRequest() {
+      return uiI18n.t('graphNodePanel.pullRequest');
+    },
+    changeRequestShort: 'PR',
+  },
+  bitbucket: {
+    label: 'Bitbucket',
+    get changeRequest() {
+      return uiI18n.t('graphNodePanel.pullRequest');
+    },
+    changeRequestShort: 'PR',
+  },
+  codecommit: {
+    label: 'AWS CodeCommit',
+    get changeRequest() {
+      return uiI18n.t('graphNodePanel.pullRequest');
+    },
+    changeRequestShort: 'PR',
+  },
 };
 
 export const gitProviderTerminology = (provider: GitProvider): GitProviderTerminology =>

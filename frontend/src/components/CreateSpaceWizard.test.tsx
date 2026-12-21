@@ -1,3 +1,5 @@
+import { I18nextProvider } from 'react-i18next';
+import { createUiI18n } from '@/lib/i18n';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render as renderWithQuery, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
@@ -546,6 +548,21 @@ describe('CreateSpaceWizard', () => {
     expect(screen.getByLabelText('Selected repositories')).toHaveTextContent(
       'gitlab:git.example.org/acme/widgets',
     );
+  });
+
+  it('explains missing Git configuration in Japanese', async () => {
+    configureProviders();
+    vi.mocked(githubAppService.getStatus).mockResolvedValue({ configured: false });
+    codecommitConfigured = false;
+    await renderWizard(
+      <I18nextProvider i18n={createUiI18n('ja')}>
+        <CreateSpaceWizard onClose={vi.fn()} onCreated={vi.fn()} />
+      </I18nextProvider>,
+    );
+    expect(
+      screen.getByRole('heading', { name: /ステップ 1 .*Git プロバイダー/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Git プロバイダーが設定されていません/)).toBeVisible();
   });
 
   it('explains an empty configuration instead of offering unusable providers', async () => {

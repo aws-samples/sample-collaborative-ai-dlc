@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // OAuth-app credential form for one provider (client id / client secret +
 // collapsible setup guide). Card-free so it can live inside the GitHub
 // source-control card, the GitLab card, or the Jira tracker card alike.
@@ -28,6 +29,7 @@ interface Props {
 }
 
 export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
+  const { t } = useTranslation();
   // Collapsed summary when credentials already exist; expanded form otherwise.
   const [editing, setEditing] = useState(!configured);
   const [justRotated, setJustRotated] = useState(false);
@@ -79,7 +81,9 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
       }
     } catch (err) {
       setSaveResult('error');
-      setErrorMessage(err instanceof Error ? err.message : 'Failed to save credentials');
+      setErrorMessage(
+        err instanceof Error ? err.message : t('oAuthAppConfigForm.failedToSaveCredentials'),
+      );
     } finally {
       setSaving(false);
     }
@@ -92,12 +96,14 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
           {justRotated ? (
             <>
               <CheckCircle2 className="h-3.5 w-3.5 text-agent-success" />
-              <span className="text-agent-success">Credentials updated</span>
+              <span className="text-agent-success">
+                {t('oAuthAppConfigForm.credentialsUpdated')}
+              </span>
             </>
           ) : (
             <>
               <ShieldCheck className="h-3.5 w-3.5 text-agent-success" />
-              Credentials stored securely
+              {t('oAuthAppConfigForm.credentialsStoredSecurely')}
             </>
           )}
         </p>
@@ -107,7 +113,7 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
           onClick={() => setEditing(true)}
           className="h-7 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
         >
-          <RefreshCw className="h-3 w-3" /> Rotate
+          <RefreshCw className="h-3 w-3" /> {t('keys.rotate')}
         </Button>
       </div>
     );
@@ -118,7 +124,7 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
       {needsTenant && (
         <div className="space-y-1.5">
           <Label htmlFor={`${providerId}-tenant`} className="text-xs">
-            Directory (tenant) ID
+            {t('oAuthAppConfigForm.directoryTenantID')}
           </Label>
           <Input
             id={`${providerId}-tenant`}
@@ -132,27 +138,35 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
           <Label htmlFor={`${providerId}-client-id`} className="text-xs">
-            Client ID
+            {t('oAuthAppConfigForm.clientID')}
           </Label>
           <Input
             id={`${providerId}-client-id`}
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
-            placeholder={configured ? 'New Client ID' : 'Paste from your OAuth app'}
+            placeholder={
+              configured
+                ? t('oAuthAppConfigForm.newClientID')
+                : t('oAuthAppConfigForm.pasteFromYourOAuthApp')
+            }
             className="font-mono text-sm h-9"
             autoComplete="off"
           />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor={`${providerId}-client-secret`} className="text-xs">
-            Client Secret
+            {t('oAuthAppConfigForm.clientSecret')}
           </Label>
           <Input
             id={`${providerId}-client-secret`}
             type="password"
             value={clientSecret}
             onChange={(e) => setClientSecret(e.target.value)}
-            placeholder={configured ? 'New Client Secret' : 'Paste from your OAuth app'}
+            placeholder={
+              configured
+                ? t('oAuthAppConfigForm.newClientSecret')
+                : t('oAuthAppConfigForm.pasteFromYourOAuthApp')
+            }
             className="font-mono text-sm h-9"
             autoComplete="off"
           />
@@ -163,7 +177,7 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
           onClick={handleSave}
           disabled={!canSave}
           saving={saving}
-          label="Save credentials"
+          label={t('keys.save')}
           result={saveResult}
           errorMessage={errorMessage}
         />
@@ -180,7 +194,7 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
               setSaveResult(null);
             }}
           >
-            Cancel
+            {t('common.cancel')}
           </Button>
         )}
       </div>
@@ -193,7 +207,7 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
           >
-            Open {guide.label} <ExternalLink className="h-3 w-3" />
+            {t('common.open')} {guide.label} <ExternalLink className="h-3 w-3" />
           </a>
           <ol className="list-decimal list-inside space-y-1 leading-relaxed">
             {guide.steps.map((step, i) => (
@@ -202,12 +216,14 @@ export function OAuthAppConfigForm({ providerId, configured, onSaved }: Props) {
           </ol>
           {guide.scopeNote && (
             <p className="text-[11px] text-amber-600 dark:text-amber-400">
-              Note: {guide.scopeNote}
+              {t('oAuthAppConfigForm.note')} {guide.scopeNote}
             </p>
           )}
           {callbackUrl && (
             <div className="space-y-1">
-              <p className="font-medium text-foreground">Authorization callback URL</p>
+              <p className="font-medium text-foreground">
+                {t('oAuthAppConfigForm.authorizationCallbackURL')}
+              </p>
               <code className="block break-all rounded-md border bg-background px-2 py-1.5 font-mono text-[11px]">
                 {callbackUrl}
               </code>

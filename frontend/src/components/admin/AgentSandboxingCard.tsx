@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Code, Copy, ExternalLink, Shield, ShieldCheck } from 'lucide-react';
 import { agentsService, type SandboxSettings } from '@/services/agents';
@@ -18,7 +20,9 @@ const harnessDomains = (region: string, gatewayHost: string | null) => [
     name: 'Claude Code',
     domains: [`bedrock-runtime.${region}.amazonaws.com`, `bedrock.${region}.amazonaws.com`],
   },
-  ...(gatewayHost ? [{ name: 'Claude Code with a gateway key', domains: [gatewayHost] }] : []),
+  ...(gatewayHost
+    ? [{ name: uiI18n.t('agentSandboxingCard.gatewayKey'), domains: [gatewayHost] }]
+    : []),
   {
     name: 'OpenCode',
     domains: [
@@ -43,7 +47,7 @@ const comparableJson = (config: unknown) =>
 const parse = (text: string): Record<string, unknown> => {
   const result = JSON.parse(text);
   if (!result || typeof result !== 'object' || Array.isArray(result)) {
-    throw new Error('Configuration must be a JSON object.');
+    throw new Error(uiI18n.t('agentSandboxingCard.configurationMustBeAJSONObject'));
   }
   return result;
 };
@@ -53,10 +57,13 @@ const errorText = (error: unknown) => {
       .map((issue: { path: string; message: string }) => `${issue.path}: ${issue.message}`)
       .join('\n');
   }
-  return error instanceof Error ? error.message : 'Could not save sandbox settings.';
+  return error instanceof Error
+    ? error.message
+    : uiI18n.t('agentSandboxingCard.couldNotSaveSandboxSettings');
 };
 
 export function AgentSandboxingCard() {
+  const { t } = useTranslation();
   const [settings, setSettings] = useState<SandboxSettings | null>(null);
   const [text, setText] = useState('');
   const [loading, setLoading] = useState(true);
@@ -79,7 +86,10 @@ export function AgentSandboxingCard() {
     try {
       const response = await agentsService.getSettings();
       const result = response.sandbox;
-      if (!result) throw new Error('Sandbox settings are unavailable. Deploy the updated backend.');
+      if (!result)
+        throw new Error(
+          uiI18n.t('agentSandboxingCard.sandboxSettingsAreUnavailableDeployTheUpdated'),
+        );
       if (!alive.current) return;
       current.current = result;
       setSettings(result);
@@ -127,7 +137,7 @@ export function AgentSandboxingCard() {
         if (error instanceof ApiError && error.status === 409) {
           setConflict(true);
           setRequestError(
-            'Another administrator changed these settings. Copy your edits, then reload.',
+            uiI18n.t('agentSandboxingCard.anotherAdministratorChangedTheseSettingsCopyYour'),
           );
         } else if (action !== 'toggle' && error instanceof ApiError && error.status === 400) {
           setEditorError({ text: editorText, message: errorText(error) });
@@ -197,35 +207,35 @@ export function AgentSandboxingCard() {
     try {
       await navigator.clipboard.writeText(example);
     } catch {
-      setRequestError('Copy unavailable. Select the example and copy it manually.');
+      setRequestError(t('agentSandboxingCard.copyUnavailableSelectTheExampleAndCopy'));
     }
   };
 
   return (
     <SettingsCard
       icon={settings?.enabled ? <ShieldCheck /> : <Shield />}
-      title="Agent sandboxing"
+      title={t('agentSandboxingCard.agentSandboxing')}
       badge={
         <>
           <span
             className="rounded-full bg-violet-500/10 px-2 py-0.5 text-[11px] font-medium text-violet-600 dark:text-violet-400"
-            title="SRT is a beta research preview. Behavior and configuration may change."
+            title={t('agentSandboxingCard.srtIsABetaResearchPreviewBehavior')}
           >
-            Beta
+            {t('agentSandboxingCard.beta')}
           </span>
           {settings && (
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ${settings.enabled ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-muted text-muted-foreground'}`}
             >
               <span className="h-1.5 w-1.5 rounded-full bg-current" />
-              {settings.enabled ? 'Active' : 'Inactive'}
+              {settings.enabled ? t('intent.active') : t('agentSandboxingCard.inactive')}
             </span>
           )}
         </>
       }
       description={
         <>
-          Uses{' '}
+          {t('agentSandboxingCard.uses')}{' '}
           <a
             className="underline underline-offset-2"
             href="https://github.com/anthropics/sandbox-runtime"
@@ -234,8 +244,7 @@ export function AgentSandboxingCard() {
           >
             Sandbox Runtime (SRT)
           </a>{' '}
-          to run agent harnesses and their commands in a sandbox with configurable file and network
-          restrictions.
+          {t('agentSandboxingCard.toRunAgentHarnessesAndTheirCommands')}
         </>
       }
     >
@@ -248,12 +257,12 @@ export function AgentSandboxingCard() {
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <label htmlFor="sandbox-enabled" className="text-xs font-medium">
-                    Enable sandboxing for new runs
+                    {t('agentSandboxingCard.enableSandboxingForNewRuns')}
                   </label>
                   <p className="mt-1 text-[11px] text-muted-foreground">
                     {settings.applied
-                      ? 'Uses the applied configuration. Draft edits do not change it.'
-                      : 'Uses the starter configuration until you apply changes.'}
+                      ? t('agentSandboxingCard.usesTheAppliedConfigurationDraftEditsDo')
+                      : t('agentSandboxingCard.usesTheStarterConfigurationUntilYouApply')}
                   </p>
                 </div>
                 <Switch
@@ -266,7 +275,7 @@ export function AgentSandboxingCard() {
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor="sandbox-config" className="text-xs font-medium">
-                    Sandbox configuration · JSON
+                    {t('agentSandboxingCard.sandboxConfigurationJSON')}
                   </label>
                   <a
                     href="https://github.com/anthropics/sandbox-runtime#configuration"
@@ -274,21 +283,22 @@ export function AgentSandboxingCard() {
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
                   >
-                    SRT configuration reference <ExternalLink className="h-3 w-3" />
+                    {t('agentSandboxingCard.srtConfigurationReference')}{' '}
+                    <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
                 <div className="overflow-hidden rounded-lg border">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1">
                     <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
                       <Code className="h-3.5 w-3.5" aria-hidden="true" />
-                      SRT settings
+                      {t('agentSandboxingCard.srtSettings')}
                       <Button
                         type="button"
                         variant="outline"
                         size="icon"
                         className="h-5 w-5 rounded-full text-xs"
-                        title="Network access help"
-                        aria-label="Network access help"
+                        title={t('agentSandboxingCard.networkAccessHelp')}
+                        aria-label={t('agentSandboxingCard.networkAccessHelp')}
                         aria-controls="sandbox-network-help"
                         aria-expanded={helpOpen}
                         onClick={showHelp}
@@ -303,7 +313,9 @@ export function AgentSandboxingCard() {
                         disabled={sameApplied || Boolean(pending) || conflict}
                         onClick={restore}
                       >
-                        {settings.applied ? 'Restore applied' : 'Restore starter'}
+                        {settings.applied
+                          ? t('agentSandboxingCard.restoreApplied')
+                          : t('agentSandboxingCard.restoreStarter')}
                       </Button>
                       <Button
                         variant="ghost"
@@ -311,7 +323,7 @@ export function AgentSandboxingCard() {
                         disabled={Boolean(syntaxError)}
                         onClick={() => parsed && setText(format(parsed))}
                       >
-                        Format JSON
+                        {t('agentSandboxingCard.formatJSON')}
                       </Button>
                     </div>
                   </div>
@@ -335,21 +347,21 @@ export function AgentSandboxingCard() {
                     >
                       {validationError ||
                         (sameDraft || sameApplied
-                          ? 'SRT configuration is valid'
-                          : 'JSON syntax is valid')}
+                          ? t('agentSandboxingCard.srtConfigurationIsValid')
+                          : t('agentSandboxingCard.jsonSyntaxIsValid'))}
                     </span>
                     <span role="status" className="text-muted-foreground">
                       {validationError || conflict
-                        ? 'Not saved'
+                        ? t('agentSandboxingCard.notSaved')
                         : pending === 'draft'
-                          ? 'Validating and saving…'
+                          ? t('agentSandboxingCard.validatingAndSaving')
                           : sameApplied
                             ? settings.applied
-                              ? 'Applied configuration'
-                              : 'Starter configuration'
+                              ? t('agentSandboxingCard.appliedConfiguration')
+                              : t('agentSandboxingCard.starterConfiguration')
                             : sameDraft
-                              ? 'Draft autosaved · not applied'
-                              : 'Not saved yet'}
+                              ? t('agentSandboxingCard.draftAutosavedNotApplied')
+                              : t('agentSandboxingCard.notSavedYet')}
                     </span>
                   </div>
                 </div>
@@ -360,11 +372,13 @@ export function AgentSandboxingCard() {
                 onToggle={(event) => setHelpOpen(event.currentTarget.open)}
                 className="scroll-mt-5 rounded-lg border px-3 py-2 text-xs"
               >
-                <summary className="cursor-pointer font-medium">Network access help</summary>
+                <summary className="cursor-pointer font-medium">
+                  {t('agentSandboxingCard.networkAccessHelp')}
+                </summary>
                 <div className="mt-3 space-y-3 text-muted-foreground">
                   <p>
-                    When <code>strictAllowlist</code> is enabled, use these examples to allow model
-                    access for your harnesses.
+                    {t('agentSandboxingCard.when')} <code>strictAllowlist</code>{' '}
+                    {t('agentSandboxingCard.isEnabledUseTheseExamplesToAllow')}
                   </p>
                   <div className="grid min-w-0 gap-3 md:grid-cols-2">
                     {harnessDomains(bedrockRegion ?? '<bedrock_region>', gatewayHost).map(
@@ -378,11 +392,13 @@ export function AgentSandboxingCard() {
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                aria-label={`Copy ${name} allowedDomains`}
+                                aria-label={t('agentSandboxingCard.copyNameAllowedDomains', {
+                                  name,
+                                })}
                                 onClick={() => void copyExample(example)}
                               >
                                 <Copy className="mr-1 h-3 w-3" aria-hidden="true" />
-                                Copy
+                                {t('agentSandboxingCard.copy')}
                               </Button>
                             </div>
                             <pre className="whitespace-pre-wrap break-all p-3 font-mono text-[11px] leading-5 text-foreground">
@@ -395,19 +411,23 @@ export function AgentSandboxingCard() {
                   </div>
                   {!bedrockRegion && (
                     <p>
-                      Replace <code>{'<bedrock_region>'}</code> with your inference region.
+                      {t('agentSandboxingCard.replace')} <code>{'<bedrock_region>'}</code>{' '}
+                      {t('agentSandboxingCard.withYourInferenceRegion')}
                     </p>
                   )}
                   <p>
-                    Using several harnesses? Combine their domains in one{' '}
-                    <code>allowedDomains</code> list inside <code>network</code>.
+                    {t('agentSandboxingCard.usingSeveralHarnessesCombineTheirDomainsIn')}{' '}
+                    <code>allowedDomains</code> {t('agentSandboxingCard.listInside')}{' '}
+                    <code>network</code>.
                   </p>
                   <p>
-                    Add any domains your agents need to access: package registries (e.g.{' '}
+                    {t('agentSandboxingCard.addAnyDomainsYourAgentsNeedTo')}{' '}
                     <code>registry.npmjs.org</code>, <code>pypi.org</code>,{' '}
-                    <code>repo.maven.apache.org</code>, …), documentation sites (e.g.{' '}
-                    <code>docs.aws.amazon.com</code>), APIs (e.g. <code>api.github.com</code>),
-                    remote MCP servers (e.g. <code>aws-mcp.eu-central-1.api.aws</code>), …
+                    <code>repo.maven.apache.org</code>
+                    {t('agentSandboxingCard.documentationSitesEG')} <code>docs.aws.amazon.com</code>
+                    {t('agentSandboxingCard.apisEG')} <code>api.github.com</code>
+                    {t('agentSandboxingCard.remoteMCPServersEG')}{' '}
+                    <code>aws-mcp.eu-central-1.api.aws</code>), …
                   </p>
                   <a
                     href="https://aws-samples.github.io/sample-collaborative-ai-dlc/using-the-platform/agent-sandboxing/#domains-for-each-harness"
@@ -415,20 +435,23 @@ export function AgentSandboxingCard() {
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 hover:text-foreground"
                   >
-                    Configuration guide and tested limitations <ExternalLink className="h-3 w-3" />
+                    {t('agentSandboxingCard.configurationGuideAndTestedLimitations')}{' '}
+                    <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
               </details>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-[11px] text-muted-foreground">
-                  Changes apply to new runs. Running intents keep their settings.
+                  {t('agentSandboxingCard.changesApplyToNewRunsRunningIntents')}
                 </p>
                 <Button
                   size="sm"
                   disabled={Boolean(validationError) || sameApplied || Boolean(pending) || conflict}
                   onClick={() => void save('apply', text)}
                 >
-                  {pending === 'apply' ? 'Applying…' : 'Apply configuration'}
+                  {pending === 'apply'
+                    ? t('agentSandboxingCard.applying')
+                    : t('agentSandboxingCard.applyConfiguration')}
                 </Button>
               </div>
             </>
@@ -438,7 +461,7 @@ export function AgentSandboxingCard() {
               <p>{requestError}</p>
               {(conflict || !settings) && (
                 <Button variant="outline" size="sm" onClick={() => void load()}>
-                  Reload settings
+                  {t('agentSandboxingCard.reloadSettings')}
                 </Button>
               )}
             </div>

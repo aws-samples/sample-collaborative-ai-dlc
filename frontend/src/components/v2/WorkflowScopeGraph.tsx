@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState, useMemo, useCallback, useId } from 'react';
 import type { CompiledWorkflow } from '@/services/workflows';
 import type { StageState } from '@/services/intents';
@@ -8,7 +10,7 @@ import {
   isExecuteInScope,
   paletteColorForIndex,
   PHASE_ORDER,
-  PHASE_LABELS,
+  PHASE_LABEL_KEYS,
   NODE_W,
   NODE_H,
   EDGE_ARROW_LENGTH,
@@ -76,10 +78,6 @@ function pickDefaultScope(
   return best;
 }
 
-function defaultPhaseList(): PhaseInput[] {
-  return PHASE_ORDER.map((p) => ({ path: p, name: PHASE_LABELS[p] }));
-}
-
 export function WorkflowScopeGraph({
   compiled,
   scopes: scopesProp,
@@ -98,6 +96,7 @@ export function WorkflowScopeGraph({
   stageStatus,
   onStageClick,
 }: WorkflowScopeGraphProps) {
+  const { t } = useTranslation();
   const edgeArrowId = useId();
   const graphNodeIds = useMemo(
     () => new Set(compiled.graph.nodes.map((n) => n.stageId)),
@@ -114,7 +113,10 @@ export function WorkflowScopeGraph({
   );
   const activeScope = activeScopeProp ?? internalActiveScope;
 
-  const phaseList = useMemo(() => phasesProp ?? defaultPhaseList(), [phasesProp]);
+  const phaseList = useMemo(
+    () => phasesProp ?? PHASE_ORDER.map((path) => ({ path, name: t(PHASE_LABEL_KEYS[path]) })),
+    [phasesProp, t],
+  );
 
   const layout = useMemo(
     () => computeLayout(compiled.graph.nodes, phaseList),
@@ -304,7 +306,8 @@ export function WorkflowScopeGraph({
             const displayNum = stageInfo?.number ?? '';
             const displayName = stageInfo?.name ?? node.stageId;
             const repetitionWidth = node.forEach === 'unit-of-work' ? 58 : 92;
-            const badgeRight = NODE_W - (stageStatus ? 8 : 58);
+            const switchWidth = uiI18n.resolvedLanguage === 'ja' ? 54 : 42;
+            const badgeRight = NODE_W - (stageStatus ? 8 : switchWidth + 16);
             const repetitionX = badgeRight - repetitionWidth;
             const labelX = displayNum ? 34 : 16;
             const labelRight = node.forEach ? repetitionX - 8 : badgeRight;
@@ -379,7 +382,7 @@ export function WorkflowScopeGraph({
                 </foreignObject>
                 {!stageStatus && (
                   <g
-                    transform={`translate(${NODE_W - 50}, ${NODE_H / 2 - 9})`}
+                    transform={`translate(${NODE_W - switchWidth - 8}, ${NODE_H / 2 - 9})`}
                     style={editable && activeScope ? { cursor: 'pointer' } : undefined}
                     onClick={
                       editable && activeScope
@@ -391,20 +394,20 @@ export function WorkflowScopeGraph({
                     }
                   >
                     <rect
-                      width={42}
+                      width={switchWidth}
                       height={18}
                       rx={9}
                       fill={inScope ? '#10b981' : '#94a3b8'}
                       opacity={inScope ? 0.9 : 0.7}
                     />
                     <text
-                      x={21}
+                      x={switchWidth / 2}
                       y={13}
                       textAnchor="middle"
                       fill={inScope ? '#ffffff' : '#e2e8f0'}
                       className="text-[11px] font-semibold"
                     >
-                      {inScope ? 'EXEC' : 'SKIP'}
+                      {inScope ? t('workflowScopeGraph.exec') : t('workflowScopeGraph.skip')}
                     </text>
                   </g>
                 )}
@@ -414,14 +417,14 @@ export function WorkflowScopeGraph({
                     role="img"
                     aria-label={
                       node.forEach === 'unit-of-work'
-                        ? 'Per unit — runs once per unit of work'
-                        : 'Unsupported repetition mode'
+                        ? t('workflowScopeGraph.perUnitRunsOncePerUnitOf')
+                        : t('workflowScopeGraph.unsupportedRepetitionMode')
                     }
                   >
                     <title>
                       {node.forEach === 'unit-of-work'
-                        ? 'Per unit — runs once per unit of work'
-                        : 'Unsupported repetition mode'}
+                        ? t('workflowScopeGraph.perUnitRunsOncePerUnitOf')
+                        : t('workflowScopeGraph.unsupportedRepetitionMode')}
                     </title>
                     <rect
                       width={repetitionWidth}
@@ -437,7 +440,9 @@ export function WorkflowScopeGraph({
                       fill="#ffffff"
                       className="text-[11px] font-semibold"
                     >
-                      {node.forEach === 'unit-of-work' ? 'Per unit' : 'UNSUPPORTED'}
+                      {node.forEach === 'unit-of-work'
+                        ? t('workflowScopeGraph.perUnit')
+                        : uiI18n.t('workflowScopeGraph.unsupported')}
                     </text>
                   </g>
                 )}
@@ -450,9 +455,16 @@ export function WorkflowScopeGraph({
       {edgesOnFocus && compiled.graph.edges.length > 0 && (
         <p className="text-2xs text-muted-foreground" data-testid="scope-graph-edge-hint">
           {focusStage
-            ? `Showing the ${focusEdges.length === 1 ? 'dependency' : 'dependencies'} of ${meta[focusStage]?.name ?? focusStage}${pinnedStage === focusStage ? ' · select it again to clear' : ''}`
-            : 'Hover or select a stage to see its dependencies.'}
-          {' Arrows point to dependent stages.'}
+            ? uiI18n.t('quantities.focus', {
+                count: focusEdges.length,
+                stage: meta[focusStage]?.name ?? focusStage,
+                hint:
+                  pinnedStage === focusStage
+                    ? uiI18n.t('workflowScopeGraph.selectItAgainToClear')
+                    : '',
+              })
+            : t('workflowScopeGraph.hoverOrSelectAStageToSee')}
+          {uiI18n.t('workflowScopeGraph.arrowsPointToDependentStages')}
         </p>
       )}
 
@@ -466,14 +478,16 @@ export function WorkflowScopeGraph({
             </>
           ) : null}
           {'. '}
-          {executeSet.size} of {totalStages} stages run; {liveEdges} edges live within scope.
-          {editable && ' · Toggle the EXEC/SKIP switch on a stage to include it in this scope.'}
+          {executeSet.size} {t('questionEditor.of')} {totalStages}{' '}
+          {t('workflowScopeGraph.stagesRun')} {liveEdges}{' '}
+          {t('workflowScopeGraph.edgesLiveWithinScope')}
+          {editable && uiI18n.t('workflowScopeGraph.toggleHint')}
         </p>
       )}
 
       {!hideLegend && (
         <ul
-          aria-label="Legend"
+          aria-label={t('graphLegend.legend')}
           className="flex flex-wrap items-center gap-x-4 gap-y-1 text-2xs text-muted-foreground"
         >
           {layout.phaseColumns
@@ -494,7 +508,7 @@ export function WorkflowScopeGraph({
               className="inline-block h-2.5 w-4 rounded-sm"
               style={{ background: '#cbd5e1', opacity: 0.6 }}
             />
-            Skipped in scope
+            {t('workflowScopeGraph.skippedInScope')}
           </li>
           {hasPerUnitStages && (
             <li className="flex items-center gap-1">
@@ -503,9 +517,9 @@ export function WorkflowScopeGraph({
                 className="inline-block rounded-full px-1.5 text-2xs font-semibold text-white"
                 style={{ background: '#0f766e' }}
               >
-                Per unit
+                {t('workflowScopeGraph.perUnit')}
               </span>
-              Runs once per unit of work
+              {t('workflowScopeGraph.runsOncePerUnitOfWork')}
             </li>
           )}
           <li className="flex items-center gap-1">
@@ -520,19 +534,19 @@ export function WorkflowScopeGraph({
                 strokeDasharray="4 3"
               />
             </svg>
-            Data flow
+            {t('workflowScopeGraph.dataFlow')}
           </li>
           <li className="flex items-center gap-1">
             <svg width={16} height={8} aria-hidden="true">
               <line x1={0} y1={4} x2={16} y2={4} stroke="var(--border)" strokeWidth={2} />
             </svg>
-            Requires
+            {t('environmentBuilder.requires')}
           </li>
           <li className="flex items-center gap-1">
             <svg width={16} height={8} aria-hidden="true">
               <line x1={0} y1={4} x2={16} y2={4} stroke="var(--destructive)" strokeWidth={3} />
             </svg>
-            Blocks
+            {t('workflowScopeGraph.blocks')}
           </li>
         </ul>
       )}

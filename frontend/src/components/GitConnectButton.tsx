@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { Check } from 'lucide-react';
 import {
@@ -33,6 +34,7 @@ export function GitConnectButton({
   allowReconnect = false,
   beforeConnect,
 }: GitConnectButtonProps) {
+  const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { label } = gitProviderTerminology(provider);
@@ -63,7 +65,7 @@ export function GitConnectButton({
         beforeConnect?.();
       } catch (saveError) {
         setLoading(false);
-        setError(saveError instanceof Error ? saveError.message : 'Could not save your choices.');
+        setError(saveError instanceof Error ? saveError.message : t('git.saveError'));
         return;
       }
       window.location.href = url;
@@ -71,7 +73,7 @@ export function GitConnectButton({
       setLoading(false);
       const serverMsg =
         err instanceof ApiError && typeof err.body?.error === 'string' ? err.body.error : null;
-      setError(serverMsg ?? `Could not start ${label} connection. Please try again.`);
+      setError(serverMsg ?? t('git.startError', { label }));
     }
   };
 
@@ -89,7 +91,7 @@ export function GitConnectButton({
     return (
       <div className="flex items-center gap-3">
         <span className="inline-flex items-center gap-1 text-agent-success-fg text-sm">
-          <Check className="w-4 h-4" /> {label} Connected
+          <Check className="w-4 h-4" /> {label} {t('git.connected')}
         </span>
         <button
           type="button"
@@ -97,7 +99,7 @@ export function GitConnectButton({
           disabled={loading}
           className="inline-flex items-center px-3 py-1 text-sm font-medium rounded border border-red-300 text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-700 dark:hover:bg-red-950/40"
         >
-          {loading ? 'Disconnecting...' : 'Disconnect'}
+          {loading ? t('git.disconnecting') : t('git.disconnect')}
         </button>
       </div>
     );
@@ -111,14 +113,13 @@ export function GitConnectButton({
           disabled
           variant="outline"
           size="sm"
-          title={`${label} OAuth credentials are not configured for this deployment.`}
+          title={t('git.credentials', { label })}
           className="self-start"
         >
-          Connect {label}
+          {t('git.connect', { label })}
         </Button>
         <p className="text-xs text-gray-600 max-w-md">
-          {label} isn't configured for this deployment. Ask an administrator to add OAuth
-          credentials in <strong>Platform Admin → Source Control</strong>.
+          {t('git.setup', { label })} <strong>{t('git.path')}</strong>.
         </p>
       </div>
     );
@@ -129,7 +130,7 @@ export function GitConnectButton({
       <div className="flex flex-wrap items-center gap-3">
         {connected && (
           <span className="inline-flex items-center gap-1.5 text-sm text-agent-success-fg">
-            <Check className="h-4 w-4" aria-hidden="true" /> {label} connected
+            <Check className="h-4 w-4" aria-hidden="true" /> {label} {t('git.connectedStatus')}
           </span>
         )}
         <Button
@@ -141,34 +142,34 @@ export function GitConnectButton({
         >
           {loading
             ? reauthorizationRequired
-              ? 'Reauthorizing...'
-              : 'Connecting...'
+              ? t('git.authorizing')
+              : t('git.connecting')
             : reauthorizationRequired
-              ? `Reauthorize ${label}`
+              ? t('git.authorize', { label })
               : connected
-                ? `Reconnect ${label}`
-                : `Connect ${label}`}
+                ? t('git.reconnect', { label })
+                : t('git.connect', { label })}
         </Button>
       </div>
       {provider === 'github' && instance && (
         <p className="text-xs text-muted-foreground max-w-md">
-          Before connecting, set a verified primary email in your{' '}
+          {t('git.before')}{' '}
           <a
             href={`https://${instance}/settings/emails`}
             target="_blank"
             rel="noopener noreferrer"
             className="underline"
           >
-            GitHub Enterprise email settings
+            {t('git.emailSettings')}
           </a>
-          . Collab uses it to attribute Git commits to you.
+          {t('git.emailHint')}
         </p>
       )}
       {reauthorizationRequired && (
         <p className="text-xs text-amber-700 dark:text-amber-400 max-w-md">
           {missingScopes.length > 0
-            ? `Reauthorization is required to grant ${missingScopes.join(', ')} permission.`
-            : 'Reauthorize your account to restore access.'}
+            ? t('git.scopes', { permissions: missingScopes.join(', ') })
+            : t('git.restore')}
         </p>
       )}
       {error && (

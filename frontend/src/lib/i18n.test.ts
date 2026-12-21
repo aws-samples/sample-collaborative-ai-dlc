@@ -39,6 +39,15 @@ describe('display translations', () => {
     }
   });
 
+  it('uses English plurals and Japanese counters for work and elapsed time', () => {
+    const english = createUiI18n('en');
+    const japanese = createUiI18n('ja');
+    expect(english.t('counts.question', { count: 1 })).toBe('1 question');
+    expect(english.t('counts.question', { count: 2 })).toBe('2 questions');
+    expect(japanese.t('counts.question', { count: 2 })).toBe('質問 2 件');
+    expect(japanese.t('counts.month', { count: 3 })).toBe('3か月');
+  });
+
   it('renders interpolated workflow stage names as literal text', () => {
     const english = createUiI18n('en');
     const japanese = createUiI18n('ja');

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
 import { cn } from '@/lib/utils';
@@ -57,6 +58,7 @@ export function GraphCanvas({
   emptyState,
   headerLeading,
 }: GraphCanvasProps) {
+  const { t: translate } = useTranslation();
   // Internal layout state
   const [nodes, setNodes] = useState<LayoutNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
@@ -831,10 +833,14 @@ export function GraphCanvas({
             </div>
             <div className="text-center">
               <p className="text-sm font-medium">
-                {loading ? 'Loading graph' : 'Arranging layout'}
+                {loading
+                  ? translate('graphCanvas.loadingGraph')
+                  : translate('graphCanvas.arrangingLayout')}
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {loading ? 'Fetching artifacts and relationships...' : 'Settling node positions...'}
+                {loading
+                  ? translate('graphCanvas.fetchingArtifactsAndRelationships')
+                  : translate('graphCanvas.settlingNodePositions')}
               </p>
             </div>
           </div>
@@ -847,9 +853,9 @@ export function GraphCanvas({
               <Loader2 className="absolute -bottom-1 -right-1 h-5 w-5 animate-spin text-muted-foreground" />
             </div>
             <div className="text-center">
-              <p className="text-sm font-medium">Loading graph</p>
+              <p className="text-sm font-medium">{translate('graphCanvas.loadingGraph')}</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Fetching artifacts and relationships...
+                {translate('graphCanvas.fetchingArtifactsAndRelationships')}
               </p>
             </div>
           </div>
@@ -864,9 +870,9 @@ export function GraphCanvas({
                 <Sparkles className="h-10 w-10 text-muted-foreground/40" />
               </div>
               <div className="text-center max-w-xs">
-                <p className="text-sm font-semibold">No data yet</p>
+                <p className="text-sm font-semibold">{translate('graphCanvas.noDataYet')}</p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  The knowledge graph will appear here once data is available.
+                  {translate('graphCanvas.theKnowledgeGraphWillAppearHereOnce')}
                 </p>
               </div>
             </div>

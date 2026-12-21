@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useId, useMemo, useState } from 'react';
 import { cn } from '@/lib/utils';
 import { contextGaugeTone, formatCost, formatMillis, formatTokens } from '@/lib/metricAggregation';
@@ -10,16 +12,36 @@ import { formatDuration } from '@/components/intent/stageStyle';
 import { BarChart3, ChevronDown } from 'lucide-react';
 
 const KNOWN_LABELS: Record<string, string> = {
-  artifactsCreated: 'Artifacts created',
-  questionsAsked: 'Questions asked',
-  filesModified: 'Files modified',
-  suggestionsAccepted: 'Suggestions accepted',
-  iterationsRun: 'Iterations run',
-  decisionsLogged: 'Decisions logged',
-  promptBytes: 'Assembled prompts',
-  compiledContextBytes: 'Compiled graph context',
-  tokensCacheRead: 'Cache read tokens',
-  tokensCacheWrite: 'Cache write tokens',
+  get artifactsCreated() {
+    return uiI18n.t('usageMetrics.artifactsCreated');
+  },
+  get questionsAsked() {
+    return uiI18n.t('usageMetrics.questionsAsked');
+  },
+  get filesModified() {
+    return uiI18n.t('usageMetrics.filesModified');
+  },
+  get suggestionsAccepted() {
+    return uiI18n.t('usageMetrics.suggestionsAccepted');
+  },
+  get iterationsRun() {
+    return uiI18n.t('usageMetrics.iterationsRun');
+  },
+  get decisionsLogged() {
+    return uiI18n.t('usageMetrics.decisionsLogged');
+  },
+  get promptBytes() {
+    return uiI18n.t('usageMetrics.assembledPrompts');
+  },
+  get compiledContextBytes() {
+    return uiI18n.t('usageMetrics.compiledGraphContext');
+  },
+  get tokensCacheRead() {
+    return uiI18n.t('usageMetrics.cacheReadTokens');
+  },
+  get tokensCacheWrite() {
+    return uiI18n.t('usageMetrics.cacheWriteTokens');
+  },
 };
 
 function humanizeKey(key: string): string {
@@ -96,10 +118,18 @@ function ContextGauge({ pct, label }: { pct: number; label: string }) {
 }
 
 function costStatProps(cost: UsageCost | undefined) {
-  if (!cost) return { label: 'Cost', value: 'Not recorded' };
-  if (!cost.priced) return { label: 'Cost', value: 'Unavailable' };
+  if (!cost)
+    return {
+      label: uiI18n.t('usageMetrics.cost'),
+      value: uiI18n.t('intentConfigurationDialog.notRecorded'),
+    };
+  if (!cost.priced)
+    return {
+      label: uiI18n.t('usageMetrics.cost'),
+      value: uiI18n.t('aidlcReleasesTab.unavailable'),
+    };
   return {
-    label: cost.estimated ? 'Cost (est.)' : 'Cost',
+    label: cost.estimated ? uiI18n.t('usageMetrics.costEst') : uiI18n.t('usageMetrics.cost'),
     value: `${cost.estimated ? '~' : ''}${formatCost(cost.totalCost, cost.currency)}`,
   };
 }
@@ -114,8 +144,9 @@ function hasUsageDiagnostics(metrics: Record<string, number>) {
 
 function UsageDiagnostics({
   metrics,
-  contextLabel = 'Peak context window',
+  contextLabel = uiI18n.t('usageMetrics.peakContextWindow'),
 }: Pick<UsageMetricsProps, 'metrics' | 'contextLabel'>) {
+  const { t } = useTranslation();
   const {
     tokensInput: _input,
     tokensOutput: _output,
@@ -131,9 +162,9 @@ function UsageDiagnostics({
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-6">
           {launchMs !== undefined && (
             <Stat
-              label="Peak dispatch delay"
+              label={t('usageMetrics.peakDispatchDelay')}
               value={formatMillis(launchMs)}
-              hint="Longest wait for the runtime to accept a job, before agent work starts."
+              hint={t('usageMetrics.longestWaitForTheRuntimeToAccept')}
             />
           )}
           {extras.map(([k, v]) => (
@@ -142,9 +173,9 @@ function UsageDiagnostics({
               label={humanizeKey(k)}
               hint={
                 k === 'promptBytes'
-                  ? 'Total size of prompts assembled for measured agent starts, including supplied context.'
+                  ? t('usageMetrics.totalSizeOfPromptsAssembledForMeasured')
                   : k === 'compiledContextBytes'
-                    ? 'Graph context included in those prompts.'
+                    ? t('usageMetrics.graphContextIncludedInThosePrompts')
                     : undefined
               }
               value={
@@ -184,6 +215,7 @@ export function StageUsage({
   metrics,
   cost,
 }: Pick<UsageMetricsProps, 'metrics' | 'cost'> & { models: string[] }) {
+  const { t } = useTranslation();
   const parts = tokenParts(metrics);
   const hasOutput = parts.some((p) => p.key === 'output');
   return (
@@ -192,7 +224,7 @@ export function StageUsage({
       className="flex flex-wrap gap-x-5 gap-y-2 [&>*+*]:border-l [&>*+*]:border-border [&>*+*]:pl-4"
     >
       <Stat
-        label="Model"
+        label={t('intentAgentPicker.model')}
         value={models.length ? displayModels(models) : undefined}
         state={models.length ? 'ok' : 'missing'}
         className="basis-full sm:basis-auto"
@@ -200,8 +232,12 @@ export function StageUsage({
       {parts.map((part) => (
         <Stat key={part.key} label={part.label} value={part.text} />
       ))}
-      {!hasOutput && <Stat label="Output" value={undefined} state="missing" />}
-      {cost ? <CostStat cost={cost} /> : <Stat label="Cost" value={undefined} state="missing" />}
+      {!hasOutput && <Stat label={t('usageMetrics.output')} value={undefined} state="missing" />}
+      {cost ? (
+        <CostStat cost={cost} />
+      ) : (
+        <Stat label={t('usageMetrics.cost')} value={undefined} state="missing" />
+      )}
     </div>
   );
 }
@@ -250,6 +286,7 @@ function CompactUsage({
   | 'stageTokens'
   | 'className'
 >) {
+  const { t } = useTranslation();
   const intent = useIntentOptional();
   const contextRows = intent?.stageRows;
   const activeTime = useMemo(
@@ -270,48 +307,55 @@ function CompactUsage({
 
   return (
     <div className={cn('space-y-3', className)} data-testid="usage-metrics">
-      <MetricRow aria-label="Run cost and usage">
+      <MetricRow aria-label={t('usageMetrics.runCostAndUsage')}>
         <Stat
-          label="Tokens"
+          label={t('usageMetrics.tokens')}
           value={
             total === null
-              ? 'Not recorded'
-              : `${incomplete ? 'At least ' : ''}${formatTokens(total)}`
+              ? t('intentConfigurationDialog.notRecorded')
+              : `${incomplete ? t('usageMetrics.atLeast') : ''}${formatTokens(total)}`
           }
           size="lg"
         />
         <Stat {...costStatProps(cost)} size="lg" />
         {wallTime !== undefined && (
           <Stat
-            label="Elapsed"
+            label={t('usageMetrics.elapsed')}
             value={wallTime ?? undefined}
             state={wallTime ? 'ok' : 'missing'}
             size="lg"
           />
         )}
         {wallTime !== undefined && activeTime && (
-          <Stat label="Active time" value={activeTime} size="lg" />
+          <Stat label={t('usageMetrics.activeTime')} value={activeTime} size="lg" />
         )}
         {stagesRun !== undefined && (
           <Stat
-            label="Stages run"
-            value={stagesRun ? `${stagesRun.done} of ${stagesRun.total}` : undefined}
+            label={t('usageMetrics.stagesRun')}
+            value={
+              stagesRun
+                ? uiI18n.t('usageMetrics.doneOfTotal', {
+                    done: stagesRun.done,
+                    total: stagesRun.total,
+                  })
+                : undefined
+            }
             state={stagesRun ? 'ok' : 'missing'}
             size="lg"
           />
         )}
       </MetricRow>
       {hasTokens && (
-        <Disclosure title="Details" variant="inline">
+        <Disclosure title={t('wizard.details')} variant="inline">
           <div className="flex flex-wrap gap-x-5 gap-y-2 [&>*+*]:border-l [&>*+*]:border-border [&>*+*]:pl-4">
             {breakdown.map((part) => (
               <Stat key={part.key} label={part.label} value={part.text} />
             ))}
             {residue !== null && (
               <Stat
-                label="Other"
+                label={t('provenanceTree.other')}
                 value={formatTokens(residue)}
-                hint="Not attributed to a stage: setup, questions, delivery."
+                hint={t('usageMetrics.notAttributedToAStageSetupQuestions')}
               />
             )}
           </div>
@@ -324,7 +368,7 @@ function CompactUsage({
 export function UsageMetrics({
   metrics,
   cost,
-  contextLabel = 'Context window',
+  contextLabel = uiI18n.t('usageMetrics.contextWindow'),
   className,
   collapsibleAdvanced = false,
   coreOnly = false,
@@ -336,6 +380,7 @@ export function UsageMetrics({
   stagesRun,
   stageTokens,
 }: UsageMetricsProps) {
+  const { t } = useTranslation();
   const hasInputTokens = Object.hasOwn(metrics, 'tokensInput');
   const hasOutputTokens = Object.hasOwn(metrics, 'tokensOutput');
   const hasTokens = hasInputTokens || hasOutputTokens;
@@ -367,23 +412,31 @@ export function UsageMetrics({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {(hasInputTokens || showMissingValues) && (
           <Stat
-            label="Input tokens"
-            value={hasInputTokens ? formatTokens(metrics.tokensInput) : 'Not recorded'}
+            label={t('usageMetrics.inputTokens')}
+            value={
+              hasInputTokens
+                ? formatTokens(metrics.tokensInput)
+                : t('intentConfigurationDialog.notRecorded')
+            }
           />
         )}
         {(hasOutputTokens || showMissingValues) && (
           <Stat
-            label="Output tokens"
-            value={hasOutputTokens ? formatTokens(metrics.tokensOutput) : 'Not recorded'}
+            label={t('usageMetrics.outputTokens')}
+            value={
+              hasOutputTokens
+                ? formatTokens(metrics.tokensOutput)
+                : t('intentConfigurationDialog.notRecorded')
+            }
           />
         )}
         {(hasTokens || showMissingValues) && (
           <Stat
-            label="Total tokens"
+            label={t('usageMetrics.totalTokens')}
             value={
               total === null
-                ? 'Not recorded'
-                : `${incomplete ? 'At least ' : ''}${formatTokens(total)}`
+                ? t('intentConfigurationDialog.notRecorded')
+                : `${incomplete ? t('usageMetrics.atLeast') : ''}${formatTokens(total)}`
             }
           />
         )}
@@ -410,7 +463,7 @@ export function UsageMetrics({
           data-testid="usage-more-stats"
         >
           <BarChart3 className="h-3 w-3" />
-          <span>Usage details</span>
+          <span>{t('usageMetrics.usageDetails')}</span>
           <ChevronDown
             className={cn('h-3 w-3 transition-transform', showAdvanced && 'rotate-180')}
           />

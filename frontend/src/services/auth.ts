@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { Amplify } from 'aws-amplify';
 import 'aws-amplify/auth/enable-oauth-listener';
 import { Hub } from 'aws-amplify/utils';
@@ -73,8 +74,7 @@ const clearStoredBrokerSession = () =>
 // broker's real failure and replace it with a later unauthenticated error.
 Hub.listen('auth', ({ payload }) => {
   if (payload.event === 'signInWithRedirect_failure') {
-    ssoRedirectFailure =
-      payload.data?.error || new Error('Enterprise sign-in redirect failed without an error');
+    ssoRedirectFailure = payload.data?.error || new Error(uiI18n.t('login.redirectFailed'));
   } else if (payload.event === 'signInWithRedirect') {
     ssoRedirectFailure = undefined;
   }
@@ -168,16 +168,16 @@ const isCognitoError = (error: unknown, name: string, pattern: RegExp) =>
 // InvalidPasswordException already names the unmet policy rule.
 const passwordError = (error: unknown, specific: Record<string, string> = {}): Error => {
   const messages: Record<string, string> = {
-    TooManyRequestsException: 'Too many attempts. Wait a few minutes and try again.',
+    TooManyRequestsException: uiI18n.t('login.tooMany'),
     ...specific,
   };
   // LimitExceededException also reports the account's daily email quota
   // ("Exceeded daily email limit…"), which waiting minutes does not fix.
   if (isCognitoError(error, 'LimitExceededException', /attempt limit exceeded/i)) {
-    messages.LimitExceededException = 'Too many attempts. Wait a few minutes and try again.';
+    messages.LimitExceededException = uiI18n.t('login.tooMany');
   }
   const message = messages[errorName(error)];
-  if (!message) return error instanceof Error ? error : new Error('Password request failed');
+  if (!message) return error instanceof Error ? error : new Error(uiI18n.t('login.requestFailed'));
   return new Error(message, { cause: error });
 };
 
@@ -217,18 +217,18 @@ export const authService = {
         throw new PasswordResetRequiredError();
       }
 
-      throw new Error('Sign in failed');
+      throw new Error(uiI18n.t('login.signInFailed'));
     } catch (error: any) {
       if (error instanceof PasswordResetRequiredError) throw error;
       console.error('Login error:', error);
       if (error.name === 'NotAuthorizedException') {
-        throw new Error('Incorrect username or password', { cause: error });
+        throw new Error(uiI18n.t('login.incorrect'), { cause: error });
       }
       if (error.name === 'UserNotFoundException') {
-        throw new Error('User does not exist', { cause: error });
+        throw new Error(uiI18n.t('login.noUser'), { cause: error });
       }
       if (error.name === 'UserNotConfirmedException') {
-        throw new Error('User is not confirmed', { cause: error });
+        throw new Error(uiI18n.t('login.unconfirmed'), { cause: error });
       }
       throw error;
     }
@@ -236,7 +236,7 @@ export const authService = {
 
   async loginWithSso(providerName: string, returnTo: string): Promise<void> {
     if (!authConfiguration.providers.some((provider) => provider.name === providerName)) {
-      throw new Error('Unknown enterprise identity provider');
+      throw new Error(uiI18n.t('login.unknownProvider'));
     }
     sessionStorage.setItem('aidlc-auth-return-to', returnTo);
     completedReturnTo = null;
@@ -287,11 +287,11 @@ export const authService = {
       if (result.isSignedIn) {
         return await this.getCurrentUser();
       }
-      throw new Error('Password change failed');
+      throw new Error(uiI18n.t('login.changeFailed'));
     } catch (error: any) {
       console.error('Complete new password error:', error);
       if (error.name === 'InvalidPasswordException') {
-        throw new Error('Password does not meet requirements', { cause: error });
+        throw new Error(uiI18n.t('login.requirements'), { cause: error });
       }
       throw error;
     }
@@ -304,7 +304,7 @@ export const authService = {
       await updatePassword({ oldPassword, newPassword });
     } catch (error) {
       if (isCognitoError(error, 'NotAuthorizedException', /incorrect username or password/i)) {
-        throw new Error('Current password is incorrect', { cause: error });
+        throw new Error(uiI18n.t('login.incorrectCurrent'), { cause: error });
       }
       throw passwordError(error);
     }
@@ -319,10 +319,7 @@ export const authService = {
       // Unlike an unknown address, an account without a verified email gets
       // this error rather than a simulated delivery.
       if (isCognitoError(error, 'InvalidParameterException', /verified email/i)) {
-        throw new Error(
-          'This account has no verified email address. Ask an administrator to reset your password.',
-          { cause: error },
-        );
+        throw new Error(uiI18n.t('login.unverified'), { cause: error });
       }
       throw passwordError(error);
     }
@@ -337,8 +334,8 @@ export const authService = {
       await confirmResetPassword({ username, confirmationCode, newPassword });
     } catch (error) {
       throw passwordError(error, {
-        CodeMismatchException: 'The verification code is incorrect',
-        ExpiredCodeException: 'The verification code has expired. Request a new one.',
+        CodeMismatchException: uiI18n.t('login.invalidCode'),
+        ExpiredCodeException: uiI18n.t('login.expiredCode'),
       });
     }
   },

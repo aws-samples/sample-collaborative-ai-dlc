@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { GitRepoSelect } from '@/components/GitRepoSelect';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -39,26 +40,24 @@ export function SpaceRepositoriesStep({
   onAuthorizationRequired,
   onReviewConnection,
 }: Props) {
+  const { t } = useTranslation();
   const usesGitHubApp = authType === 'github-app';
   const hasRepositories = repos.length > 0 && repos.includes(primaryRepo);
   const connectionSummary = usesGitHubApp
-    ? 'GitHub App installation'
+    ? t('wizard.app')
     : authType === 'codecommit-role'
-      ? `AWS CodeCommit (${codecommitRegion ?? 'region set by your platform admin'})`
-      : `Delegated ${gitProviderTerminology(provider).label} OAuth identity`;
+      ? `AWS CodeCommit (${codecommitRegion ?? t('wizard.region')})`
+      : t('wizard.identity', { provider: gitProviderTerminology(provider).label });
   return (
     <div className="space-y-4">
       <div className="space-y-1">
         <h3 className="text-sm font-medium">
-          Select repositories{' '}
-          <span className="text-destructive" title="Required" aria-hidden="true">
+          {t('wizard.selectRepos')}{' '}
+          <span className="text-destructive" title={t('common.required')} aria-hidden="true">
             *
           </span>
         </h3>
-        <p className="text-xs text-muted-foreground">
-          Choose one or more repositories. The primary repository drives issue integration and the
-          space name.
-        </p>
+        <p className="text-xs text-muted-foreground">{t('wizard.repoHint')}</p>
       </div>
       <GitRepoSelect
         provider={provider}
@@ -72,9 +71,9 @@ export function SpaceRepositoriesStep({
       />
       {repos.length > 1 && (
         <fieldset className="divide-y rounded-md border">
-          <legend className="sr-only">Primary repository</legend>
+          <legend className="sr-only">{t('wizard.primaryRepo')}</legend>
           <div className="bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
-            Primary repository
+            {t('wizard.primaryRepo')}
           </div>
           {repos.map((repo) => (
             <label
@@ -94,7 +93,7 @@ export function SpaceRepositoriesStep({
               </span>
               {primaryRepo === repo && (
                 <Badge variant="secondary" size="sm">
-                  Primary
+                  {t('navigation.primary')}
                 </Badge>
               )}
             </label>
@@ -106,14 +105,14 @@ export function SpaceRepositoriesStep({
         className="space-y-2 rounded-md border bg-card p-4"
       >
         <h3 id="repository-access-heading" className="text-sm font-medium">
-          Access
+          {t('wizard.access')}
         </h3>
         <p className="text-sm">
           {connectionSummary}
           {authType.endsWith('-oauth') && (
             <>
               {' '}
-              <span className="text-destructive" title="Required" aria-hidden="true">
+              <span className="text-destructive" title={t('common.required')} aria-hidden="true">
                 *
               </span>
             </>
@@ -129,12 +128,10 @@ export function SpaceRepositoriesStep({
               disabled={disabled || !hasRepositories}
               className="mt-0.5 accent-primary"
             />
-            I confirm that this space may use my connected identity for all selected repositories.
+            {t('wizard.confirm')}
           </label>
         )}
-        <p className="text-xs text-muted-foreground">
-          Repository access is verified when you create the space.
-        </p>
+        <p className="text-xs text-muted-foreground">{t('wizard.verify')}</p>
       </section>
     </div>
   );

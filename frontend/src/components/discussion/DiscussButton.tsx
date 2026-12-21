@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { MessageSquare } from 'lucide-react';
@@ -25,6 +27,7 @@ export function DiscussButton({
   questionIndex,
   className,
 }: Props) {
+  const { t } = useTranslation();
   const discussions = useDiscussions();
   if (!discussions) return null;
 
@@ -37,7 +40,11 @@ export function DiscussButton({
   if (readOnly && !thread) return null;
 
   const label =
-    unread > 0 ? `Discuss (${unread} unread)` : ongoing ? 'Discuss (ongoing)' : 'Discuss';
+    unread > 0
+      ? t('discussButton.discussUnreadUnread', { unread })
+      : ongoing
+        ? t('discussButton.discussOngoing')
+        : t('discussButton.discuss');
 
   return (
     <Tooltip>
@@ -55,7 +62,9 @@ export function DiscussButton({
             }
           }}
           aria-label={
-            questionIndex === undefined ? label : `${label} — question ${questionIndex + 1}`
+            questionIndex === undefined
+              ? label
+              : uiI18n.t('discussButton.labelQuestionValue', { label, value: questionIndex + 1 })
           }
         >
           <MessageSquare className={cn('h-3 w-3', (unread > 0 || ongoing) && 'text-primary')} />
@@ -69,7 +78,11 @@ export function DiscussButton({
         </Button>
       </TooltipTrigger>
       <TooltipContent>
-        {unread > 0 ? `Discuss — ${unread} unread` : ongoing ? 'Discuss — ongoing' : 'Discuss'}
+        {unread > 0
+          ? t('discussButton.discussUnreadUnread2', { unread })
+          : ongoing
+            ? t('discussButton.discussOngoing2')
+            : t('discussButton.discuss')}
       </TooltipContent>
     </Tooltip>
   );

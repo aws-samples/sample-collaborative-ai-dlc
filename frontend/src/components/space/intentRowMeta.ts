@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { Intent, IntentGate } from '@/services/intents';
 import { ageLabel, deriveIntentStatus, type DerivedIntentStatus } from '@/lib/statusModel';
 import { describeFailure } from '@/lib/failureReasons';
@@ -26,14 +27,15 @@ export interface IntentRowMeta {
 
 type GateLike = Pick<IntentGate, 'status' | 'kind'>;
 
-const GATE_NOUN: Record<IntentGate['kind'], string> = {
+type GateNoun = 'question' | 'approval' | 'review' | 'decision';
+const GATE_NOUN: Record<IntentGate['kind'], GateNoun> = {
   question: 'question',
   approval: 'approval',
   validation: 'approval',
   'review-verdict': 'review',
 };
 
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+const plural = (count: number, noun: GateNoun) => uiI18n.t(`counts.${noun}`, { count });
 
 /**
  * "2 questions · 1 approval" from the known gates; null while the gates are
@@ -43,13 +45,13 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
  */
 export function describePendingGates(gates: readonly GateLike[] | undefined | null): string | null {
   if (!gates) return null;
-  const counts = new Map<string, number>();
+  const counts = new Map<GateNoun, number>();
   for (const gate of gates) {
     if (gate.status !== 'pending') continue;
     const noun = GATE_NOUN[gate.kind] ?? 'decision';
     counts.set(noun, (counts.get(noun) ?? 0) + 1);
   }
-  if (counts.size === 0) return '1 decision';
+  if (counts.size === 0) return uiI18n.t('work.decision');
   return [...counts.entries()].map(([noun, count]) => plural(count, noun)).join(' · ');
 }
 
@@ -82,31 +84,37 @@ export function intentRowMeta(
   const stage = intent.currentStage ? displayStageName(intent.currentStage) : null;
   const updated = intent.updatedAt ?? intent.createdAt ?? null;
   const waiting = ageLabel(since ?? derived.since, now);
-  const waitingFor = waiting ? `waiting ${waiting}` : null;
+  const waitingFor = waiting ? uiI18n.t('work.waiting', { duration: waiting }) : null;
 
   switch (intent.status) {
     case 'FAILED': {
       const stageId = failedStageId(intent);
       const at = intent.completedAt ?? updated;
       return {
-        parts: compact([stageId ? `Failed at ${displayStageName(stageId)}` : null]),
-        time: at ? { value: at, prefix: stageId ? '' : 'Failed' } : null,
+        parts: compact([
+          stageId ? uiI18n.t('work.failedAt', { stage: displayStageName(stageId) }) : null,
+        ]),
+        time: at ? { value: at, prefix: stageId ? '' : uiI18n.t('work.failed') } : null,
       };
     }
     case 'SUCCEEDED': {
       const at = intent.completedAt ?? updated;
-      return { parts: [], time: at ? { value: at, prefix: 'Completed' } : null };
+      return { parts: [], time: at ? { value: at, prefix: uiI18n.t('work.completed') } : null };
     }
     case 'CANCELLED': {
       const at = intent.completedAt ?? updated;
-      return { parts: [], time: at ? { value: at, prefix: 'Cancelled' } : null };
+      return { parts: [], time: at ? { value: at, prefix: uiI18n.t('work.cancelled') } : null };
     }
     case 'WAITING': {
       if (attention === 'resume') {
         // The answer was recorded at the last update; that is how long it has waited.
         const resumeWait = ageLabel(since ?? updated, now);
         return {
-          parts: compact(['Resume needed', stage, resumeWait ? `waiting ${resumeWait}` : null]),
+          parts: compact([
+            uiI18n.t('work.resume'),
+            stage,
+            resumeWait ? uiI18n.t('work.waiting', { duration: resumeWait }) : null,
+          ]),
           time: null,
         };
       }
@@ -115,24 +123,29 @@ export function intentRowMeta(
       }
       return {
         parts: compact([stage, waitingFor]),
-        time: waitingFor || !updated ? null : { value: updated, prefix: 'Updated' },
+        time: waitingFor || !updated ? null : { value: updated, prefix: uiI18n.t('work.updated') },
       };
     }
     case 'RUNNING':
     case 'CREATED': {
       if (derived.stalled) {
         return {
-          parts: [stage ? `Stalled at ${stage}` : 'Stalled'],
-          time: derived.since ? { value: derived.since, prefix: 'Last activity' } : null,
+          parts: [stage ? uiI18n.t('work.stalledAt', { stage }) : uiI18n.t('work.stalled')],
+          time: derived.since
+            ? { value: derived.since, prefix: uiI18n.t('work.lastActivity') }
+            : null,
         };
       }
       return {
         parts: compact([stage]),
-        time: updated ? { value: updated, prefix: 'Updated' } : null,
+        time: updated ? { value: updated, prefix: uiI18n.t('work.updated') } : null,
       };
     }
     default:
-      return { parts: [], time: updated ? { value: updated, prefix: 'Updated' } : null };
+      return {
+        parts: [],
+        time: updated ? { value: updated, prefix: uiI18n.t('work.updated') } : null,
+      };
   }
 }
 
@@ -144,5 +157,8 @@ export function intentRowMetaText(
   const meta = intentRowMeta(intent, options);
   const age = meta.time ? ageLabel(meta.time.value, options.now) : null;
   if (!age) return meta.parts;
-  return [...meta.parts, compact([meta.time?.prefix ?? null, `${age} ago`]).join(' ')];
+  return [
+    ...meta.parts,
+    compact([meta.time?.prefix ?? null, uiI18n.t('work.ago', { age })]).join(' '),
+  ];
 }

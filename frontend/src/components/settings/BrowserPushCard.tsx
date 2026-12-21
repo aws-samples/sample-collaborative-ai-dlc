@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // The Browser push card of the account settings: turns push on and off for
 // the browser or device the person is using, and lists the devices they have
 // it on for.
@@ -28,6 +29,7 @@ type Problem = 'denied' | 'failed' | null;
 const NOTE_CLASS = 'rounded-lg border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground';
 
 export function BrowserPushCard({ userId }: { userId: string }) {
+  const { t } = useTranslation();
   const devices = useQuery({ ...notificationDevicesQuery(), enabled: querySessionOpen });
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<Problem>(
@@ -70,23 +72,23 @@ export function BrowserPushCard({ userId }: { userId: string }) {
   return (
     <SettingsCard
       icon={<BellRing />}
-      title="Browser push"
+      title={t('account.push')}
       badge={
         devices.data?.publicKey && support === 'supported' ? (
           <ConfigStatusBadge
             status={here ? 'configured' : 'none'}
-            label={here ? 'On for this device' : 'Off for this device'}
+            label={here ? t('account.on') : t('account.off')}
           />
         ) : undefined
       }
-      description="Notifications from your browser or device, also while the application is closed. Turn it on in each browser and on each device you want to be reached on."
+      description={t('account.pushHint')}
     >
       {devices.isPending ? (
-        <Skeleton className="h-16 w-full" label="Loading your devices" />
+        <Skeleton className="h-16 w-full" label={t('account.loadingDevices')} />
       ) : !devices.data ? (
         <div className="flex flex-wrap items-center gap-3">
           <p role="alert" className="text-sm text-destructive">
-            Couldn&apos;t load your devices.
+            {t('account.devicesError')}
           </p>
           <Button
             variant="outline"
@@ -94,26 +96,17 @@ export function BrowserPushCard({ userId }: { userId: string }) {
             onClick={() => void devices.refetch()}
             loading={devices.isFetching}
           >
-            Try again
+            {t('notifications.tryAgain')}
           </Button>
         </div>
       ) : !devices.data.publicKey ? (
         <p className={NOTE_CLASS} data-testid="browser-push-not-set-up">
-          Browser push is not set up on this platform yet. A platform administrator sets it up under
-          Platform Admin, Notifications.
+          {t('account.setup')}
         </p>
       ) : (
         <div className="space-y-4">
-          {support === 'unsupported' && (
-            <p className={NOTE_CLASS}>This browser has no push notifications.</p>
-          )}
-          {support === 'install' && (
-            <p className={NOTE_CLASS}>
-              On an iPhone or iPad, push notifications need the application on the Home Screen: open
-              the Share menu, choose Add to Home Screen, open the application from there and turn
-              push on.
-            </p>
-          )}
+          {support === 'unsupported' && <p className={NOTE_CLASS}>{t('account.unsupported')}</p>}
+          {support === 'install' && <p className={NOTE_CLASS}>{t('account.ios')}</p>}
           {support === 'supported' && (
             <div className="space-y-2">
               {here ? (
@@ -123,29 +116,28 @@ export function BrowserPushCard({ userId }: { userId: string }) {
                   onClick={() => void remove(here.deviceId)}
                   loading={busy}
                 >
-                  Turn off for this device
+                  {t('account.disable')}
                 </Button>
               ) : (
                 <Button size="sm" onClick={() => void turnOn()} loading={busy}>
-                  Turn on for this device
+                  {t('account.enable')}
                 </Button>
               )}
               {problem === 'denied' && (
                 <p role="alert" className="text-xs text-destructive">
-                  Notifications are blocked for this site. Allow them in the site settings of the
-                  browser, then turn push on here.
+                  {t('account.blocked')}
                 </p>
               )}
               {problem === 'failed' && (
                 <p role="alert" className="text-xs text-destructive">
-                  Couldn&apos;t change browser push. Try again.
+                  {t('account.changeError')}
                 </p>
               )}
             </div>
           )}
 
           {devices.data.devices.length > 0 && (
-            <ul className="divide-y rounded-lg border" aria-label="Your devices">
+            <ul className="divide-y rounded-lg border" aria-label={t('account.devices')}>
               {devices.data.devices.map((device) => (
                 <li
                   key={device.deviceId}
@@ -153,15 +145,18 @@ export function BrowserPushCard({ userId }: { userId: string }) {
                 >
                   <div className="min-w-0 space-y-0.5">
                     <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                      <span className="break-words">{device.label || 'Unnamed device'}</span>
+                      <span className="break-words">{device.label || t('account.unnamed')}</span>
                       {device.deviceId === here?.deviceId && (
                         <span className="rounded-full bg-primary/10 px-2 py-0.5 text-2xs font-medium text-primary">
-                          This device
+                          {t('account.thisDevice')}
                         </span>
                       )}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      <RelativeTime value={device.createdAt} prefix="Turned on" />
+                      <RelativeTime
+                        value={device.createdAt}
+                        prefix={t('browserPushCard.turnedOn')}
+                      />
                     </p>
                   </div>
                   {device.deviceId !== here?.deviceId && (
@@ -170,9 +165,11 @@ export function BrowserPushCard({ userId }: { userId: string }) {
                       size="sm"
                       onClick={() => void remove(device.deviceId)}
                       disabled={busy}
-                      aria-label={`Remove ${device.label || 'the unnamed device'}`}
+                      aria-label={t('account.removeDevice', {
+                        name: device.label || t('account.noName'),
+                      })}
                     >
-                      Remove
+                      {t('account.remove')}
                     </Button>
                   )}
                 </li>
@@ -180,10 +177,7 @@ export function BrowserPushCard({ userId }: { userId: string }) {
             </ul>
           )}
 
-          <p className="text-[11px] text-muted-foreground">
-            Which kinds of notification arrive as push is chosen under Notifications, per kind.
-            Signing out turns push off for this device.
-          </p>
+          <p className="text-[11px] text-muted-foreground">{t('account.kinds')}</p>
         </div>
       )}
     </SettingsCard>

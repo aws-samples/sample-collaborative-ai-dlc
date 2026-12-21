@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Loader2, Package, Search, Workflow as WorkflowIcon } from 'lucide-react';
@@ -33,6 +35,7 @@ export function ReleaseContentsDialog({
   onClose,
   initialType = 'agent',
 }: ReleaseContentsDialogProps) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [contents, setContents] = useState<ReleaseContents | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +55,12 @@ export function ReleaseContentsDialog({
         if (!cancelled) setContents(next);
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load the release');
+        if (!cancelled)
+          setError(
+            err instanceof Error
+              ? err.message
+              : uiI18n.t('releaseContentsDialog.failedToLoadTheRelease'),
+          );
       });
     return () => {
       cancelled = true;
@@ -89,7 +97,7 @@ export function ReleaseContentsDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Package className="h-4 w-4" />
-            Release contents: {label}
+            {t('releaseContentsDialog.releaseContents')} {label}
           </DialogTitle>
           <DialogDescription className="font-mono text-[11px] break-all">
             {releaseId}
@@ -103,7 +111,7 @@ export function ReleaseContentsDialog({
         ) : !contents ? (
           <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin" />
-            Loading release…
+            {t('releaseContentsDialog.loadingRelease')}
           </div>
         ) : (
           <div className="space-y-4">
@@ -115,8 +123,10 @@ export function ReleaseContentsDialog({
                   <span className="font-mono text-[11px] text-muted-foreground">{workflow.id}</span>
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {workflow.placements.length} stages · {workflow.phases.length} phases · scopes:{' '}
-                  {workflow.scopeRefs.map((scope) => scope.scopeId).join(', ') || 'none'}
+                  {workflow.placements.length} {t('recomposePanel.stages')} {workflow.phases.length}{' '}
+                  {t('releaseContentsDialog.phasesScopes')}{' '}
+                  {workflow.scopeRefs.map((scope) => scope.scopeId).join(', ') ||
+                    uiI18n.t('releaseContentsDialog.none')}
                 </p>
               </div>
             )}
@@ -136,8 +146,10 @@ export function ReleaseContentsDialog({
               <Input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={`Search ${BLOCK_TYPE_LABELS[activeType].plural.toLowerCase()}…`}
-                aria-label="Search release blocks"
+                placeholder={t('releaseContentsDialog.searchValue', {
+                  value: BLOCK_TYPE_LABELS[activeType].plural.toLowerCase(),
+                })}
+                aria-label={t('releaseContentsDialog.searchReleaseBlocks')}
                 className="h-9 pl-9"
               />
             </div>
@@ -145,8 +157,10 @@ export function ReleaseContentsDialog({
             {visible.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {blocks.length === 0
-                  ? `This release has no ${BLOCK_TYPE_LABELS[activeType].plural.toLowerCase()}.`
-                  : 'No blocks match.'}
+                  ? t('releaseContentsDialog.thisReleaseHasNoValue', {
+                      value: BLOCK_TYPE_LABELS[activeType].plural.toLowerCase(),
+                    })
+                  : t('releaseContentsDialog.noBlocksMatch')}
               </p>
             ) : (
               <ul className="max-h-[50vh] divide-y overflow-y-auto rounded-md border">

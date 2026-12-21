@@ -1,9 +1,10 @@
+import { uiI18n } from '@/lib/i18n';
 export function getTimeAgo(timestamp: string): string {
   const diff = Date.now() - new Date(timestamp).getTime();
-  if (!Number.isFinite(diff) || diff < 60000) return 'just now';
-  if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
-  if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
-  return `${Math.floor(diff / 86400000)}d ago`;
+  if (!Number.isFinite(diff) || diff < 60000) return uiI18n.t('time.now');
+  if (diff < 3600000) return uiI18n.t('time.minutes', { value: Math.floor(diff / 60000) });
+  if (diff < 86400000) return uiI18n.t('time.hours', { value: Math.floor(diff / 3600000) });
+  return uiI18n.t('time.days', { value: Math.floor(diff / 86400000) });
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -17,13 +18,20 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 export function formatTimelineTimestamp(timestamp: string): string {
   const date = new Date(timestamp);
   const diff = Date.now() - date.getTime();
-  if (!Number.isFinite(diff) || diff < 60000) return 'just now';
-  if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
-  if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
+  if (!Number.isFinite(diff) || diff < 60000) return uiI18n.t('time.now');
+  if (diff < 3600000) return uiI18n.t('time.minutes', { value: Math.floor(diff / 60000) });
+  if (diff < 86400000) return uiI18n.t('time.hours', { value: Math.floor(diff / 3600000) });
   const day = String(date.getDate()).padStart(2, '0');
   const month = MONTHS[date.getMonth()];
   const hours = String(date.getHours()).padStart(2, '0');
   const minutes = String(date.getMinutes()).padStart(2, '0');
+  if (uiI18n.language === 'ja')
+    return new Intl.DateTimeFormat('ja-JP', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
   return `${day} ${month} - ${hours}:${minutes}`;
 }
 
@@ -73,12 +81,19 @@ export function formatAbsolute(date: DateInput, options: FormatAbsoluteOptions =
   for (const part of datePartFormatter(options.timeZone).formatToParts(time)) {
     parts[part.type] = part.value;
   }
+  if (uiI18n.language === 'ja') {
+    const day = new Intl.DateTimeFormat('ja-JP', {
+      dateStyle: 'long',
+      timeZone: options.timeZone,
+    }).format(time);
+    return options.includeTime === false ? day : `${day} ${parts.hour}:${parts.minute}`;
+  }
   const day = `${Number(parts.day)} ${MONTHS[Number(parts.month) - 1]} ${parts.year}`;
   if (options.includeTime === false) return day;
   return `${day}, ${parts.hour}:${parts.minute}`;
 }
 
-const AGE_UNITS: [ms: number, unit: string][] = [
+const AGE_UNITS: [ms: number, unit: 'day' | 'hour' | 'minute'][] = [
   [86_400_000, 'day'],
   [3_600_000, 'hour'],
   [60_000, 'minute'],
@@ -94,9 +109,9 @@ export function formatAge(since: DateInput, now: DateInput = Date.now()): string
   if (!Number.isFinite(diff)) return '—';
   for (const [ms, unit] of AGE_UNITS) {
     const count = Math.floor(diff / ms);
-    if (count >= 1) return `${count} ${unit}${count === 1 ? '' : 's'}`;
+    if (count >= 1) return uiI18n.t(`counts.${unit}`, { count });
   }
-  return 'less than a minute';
+  return uiI18n.t('time.lessMinute');
 }
 
 export interface FormatRelativeOptions extends Omit<FormatAbsoluteOptions, 'includeTime'> {
@@ -115,10 +130,10 @@ export function formatRelative(date: DateInput, options: FormatRelativeOptions =
   const { now = Date.now(), absoluteAfterDays = 30, timeZone } = options;
   const diff = toTime(now) - toTime(date);
   if (!Number.isFinite(diff)) return '—';
-  if (diff < 60_000) return 'just now';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+  if (diff < 60_000) return uiI18n.t('time.now');
+  if (diff < 3_600_000) return uiI18n.t('time.minutes', { value: Math.floor(diff / 60_000) });
+  if (diff < 86_400_000) return uiI18n.t('time.hours', { value: Math.floor(diff / 3_600_000) });
   const days = Math.floor(diff / 86_400_000);
-  if (days < absoluteAfterDays) return `${days}d ago`;
+  if (days < absoluteAfterDays) return uiI18n.t('time.days', { value: days });
   return formatAbsolute(date, { timeZone, includeTime: false });
 }

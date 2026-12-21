@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Loader2, AlertCircle, RotateCcw } from 'lucide-react';
@@ -48,6 +50,7 @@ export function DiscussionThread({
   onAssistRetry,
   onBottomVisible,
 }: Props) {
+  const { t } = useTranslation();
   const bottomRef = useRef<HTMLDivElement>(null);
   const dividerRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -125,14 +128,14 @@ export function DiscussionThread({
             disabled={loadingOlder}
           >
             {loadingOlder && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
-            Load older messages
+            {t('discussionThread.loadOlderMessages')}
           </Button>
         </div>
       )}
 
       {messages.length === 0 && pending.length === 0 && (
         <p className="text-center text-xs text-muted-foreground py-8">
-          No messages yet — start the discussion.
+          {t('discussionThread.noMessagesYetStartTheDiscussion')}
         </p>
       )}
 
@@ -141,7 +144,9 @@ export function DiscussionThread({
       {unread.length > 0 && (
         <div ref={dividerRef} className="flex items-center gap-2 px-3 py-1.5">
           <div className="h-px flex-1 bg-destructive/40" />
-          <span className="text-2xs font-medium text-destructive/80 uppercase">New</span>
+          <span className="text-2xs font-medium text-destructive/80 uppercase">
+            {t('discussionThread.new')}
+          </span>
           <div className="h-px flex-1 bg-destructive/40" />
         </div>
       )}
@@ -164,7 +169,9 @@ export function DiscussionThread({
               {p.status === 'sending' ? (
                 <span className="text-2xs text-muted-foreground inline-flex items-center gap-1">
                   <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                  {saved ? 'asking Quorum…' : 'sending…'}
+                  {saved
+                    ? uiI18n.t('discussionThread.askingQuorum')
+                    : uiI18n.t('discussionThread.sending')}
                 </span>
               ) : (
                 <button
@@ -173,7 +180,9 @@ export function DiscussionThread({
                   onClick={() => onRetry(p.id)}
                 >
                   <AlertCircle className="h-2.5 w-2.5" />
-                  {saved ? 'Quorum request not confirmed — retry' : 'failed — retry'}
+                  {saved
+                    ? t('discussionThread.quorumRequestNotConfirmedRetry')
+                    : uiI18n.t('discussionThread.failedRetry')}
                   <RotateCcw className="h-2.5 w-2.5" />
                 </button>
               )}
@@ -184,7 +193,7 @@ export function DiscussionThread({
 
       {typingUsers.length > 0 && (
         <p className="px-3 pt-1 text-2xs text-muted-foreground italic">
-          {typingUsers.join(', ')} {typingUsers.length === 1 ? 'is' : 'are'} typing…
+          {typingUsers.join(', ')} {uiI18n.t('quantities.typing', { count: typingUsers.length })}
         </p>
       )}
 

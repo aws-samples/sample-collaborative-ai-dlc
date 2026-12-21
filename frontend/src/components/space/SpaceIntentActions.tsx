@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import { Eye } from 'lucide-react';
 import type { Intent } from '@/services/intents';
@@ -31,6 +32,7 @@ export function SpaceIntentActions({
   onDelete,
   disabled,
 }: SpaceIntentActionsProps) {
+  const { t } = useTranslation();
   const runActions = {
     intent,
     onCancel: onCancel ? () => onCancel(intent) : undefined,
@@ -39,12 +41,15 @@ export function SpaceIntentActions({
   };
   const showOverview = intent.status !== 'DRAFT';
   return (
-    <RowActions label={`Actions for intent ${intentRowTitle(intent)}`} disabled={disabled}>
+    <RowActions
+      label={t('intent.actionsLabel', { intent: intentRowTitle(intent) })}
+      disabled={disabled}
+    >
       {showOverview ? (
         <DropdownMenuItem asChild>
           <Link to={intentSectionPath(projectId, intent.id, 'overview')}>
             <Eye aria-hidden="true" />
-            View overview
+            {t('intent.overview')}
           </Link>
         </DropdownMenuItem>
       ) : null}

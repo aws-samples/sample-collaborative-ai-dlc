@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { type GraphEdge } from '@/services/sprintGraph';
 import { Card, CardContent } from '@/components/ui/card';
 import { Map as MapIcon } from 'lucide-react';
@@ -22,12 +23,15 @@ export function GraphMinimap({
   selectedNode,
   worldBox,
 }: GraphMinimapProps) {
+  const { t: translate } = useTranslation();
   return (
     <div className="absolute bottom-3 right-3 z-10">
       <Card className="bg-background/90 backdrop-blur-sm shadow-lg overflow-hidden">
         <div className="px-2 py-1 border-b flex items-center gap-1.5">
           <MapIcon className="h-2.5 w-2.5 text-muted-foreground" />
-          <span className="text-[9px] font-medium text-muted-foreground">Minimap</span>
+          <span className="text-[9px] font-medium text-muted-foreground">
+            {translate('graphMinimap.minimap')}
+          </span>
         </div>
         <CardContent className="p-1.5">
           <svg

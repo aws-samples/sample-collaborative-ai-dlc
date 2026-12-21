@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { Search } from 'lucide-react';
@@ -91,6 +92,7 @@ export function IntentList({
   resultsIncomplete = false,
   now = Date.now(),
 }: IntentListProps) {
+  const { t } = useTranslation();
   const [searchParams, setSearchParams] = useSearchParams();
   const query = searchParams.get(QUERY_PARAM) ?? '';
   const page = parsePage(searchParams.get(INTENT_PAGE_PARAM));
@@ -177,7 +179,7 @@ export function IntentList({
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full sm:w-60">
           <label htmlFor="intent-filter-query" className="sr-only">
-            Filter intents
+            {t('intent.filter')}
           </label>
           <Search
             aria-hidden="true"
@@ -188,13 +190,13 @@ export function IntentList({
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filter intents…"
+            placeholder={t('intent.search')}
             className="h-8 pl-8 text-sm"
           />
         </div>
         <ToggleGroup
           type="single"
-          aria-label="Show intents"
+          aria-label={t('intent.show')}
           value={filter}
           onValueChange={(value) => {
             if (value) onFilterChange(value as SpaceFilter);
@@ -219,8 +221,8 @@ export function IntentList({
       {matching.length === 0 && !resultsIncomplete && (
         <EmptyState
           size="section"
-          title="No intents match these filters"
-          description="Try another status or a shorter search."
+          title={t('intent.noMatch')}
+          description={t('intent.searchHint')}
           action={
             hasActiveFilter ? (
               <Button
@@ -236,7 +238,7 @@ export function IntentList({
                   })
                 }
               >
-                Clear filters
+                {t('intent.clear')}
               </Button>
             ) : undefined
           }
@@ -246,7 +248,7 @@ export function IntentList({
         <>
           <ul
             ref={listRef}
-            aria-label="Intents"
+            aria-label={t('intent.plural')}
             className="divide-y overflow-hidden rounded-lg border bg-card text-card-foreground"
           >
             {visible.map((intent) => (
@@ -262,12 +264,15 @@ export function IntentList({
           </ul>
           {pageCount > 1 ? (
             <nav
-              aria-label="Intent pages"
+              aria-label={t('intent.pages')}
               className="flex items-center justify-between gap-3 text-xs text-muted-foreground"
             >
               <span className="tabular-nums">
-                {formatCount(start + 1)}–{formatCount(start + visible.length)} of{' '}
-                {formatCount(matching.length)}
+                {t('intent.range', {
+                  from: formatCount(start + 1),
+                  to: formatCount(start + visible.length),
+                  total: formatCount(matching.length),
+                })}
               </span>
               <span className="flex items-center gap-1.5">
                 <Button
@@ -276,7 +281,7 @@ export function IntentList({
                   disabled={current === 0}
                   onClick={() => setPage(current - 1)}
                 >
-                  Previous
+                  {t('common.previous')}
                 </Button>
                 <Button
                   variant="outline"
@@ -284,7 +289,7 @@ export function IntentList({
                   disabled={current >= pageCount - 1}
                   onClick={() => setPage(current + 1)}
                 >
-                  Next
+                  {t('common.next')}
                 </Button>
               </span>
             </nav>

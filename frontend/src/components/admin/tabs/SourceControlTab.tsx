@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // "Source Control" tab — platform-wide git provider configuration.
 // GitHub OAuth and App credentials coexist; GitLab and Bitbucket are OAuth-only;
 // CodeCommit has no credential here at all (IAM role per space). Projects
@@ -26,13 +27,22 @@ const isConfigured = (providers: TrackerProviderStatus[], id: string) =>
 const oauthCards = [
   {
     id: 'gitlab-issues',
-    description: 'One OAuth app covers repo access (MRs) and the GitLab Issues tracker.',
+    get description() {
+      return uiI18n.t('sourceControlTab.oneOAuthAppCoversRepoAccessMRs');
+    },
   },
   {
     id: 'bitbucket-issues',
-    description: 'OAuth app for Bitbucket repository access (clone, branches, pull requests).',
+    get description() {
+      return uiI18n.t('sourceControlTab.oauthAppForBitbucketRepositoryAccessClone');
+    },
   },
-  { id: 'azure-devops', description: 'Microsoft Entra app for Azure DevOps repository access.' },
+  {
+    id: 'azure-devops',
+    get description() {
+      return uiI18n.t('sourceControlTab.microsoftEntraAppForAzureDevOpsRepository');
+    },
+  },
 ];
 
 export function SourceControlTab({ providers, providersLoading, onProvidersChanged }: Props) {

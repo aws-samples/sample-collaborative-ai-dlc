@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
 import { useCollaborativeArtifact } from '../hooks/useCollaborativeArtifact';
 import { CollaborativeTextarea } from './CollaborativeTextarea';
@@ -25,13 +27,27 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 const VERDICT_BUTTONS: Array<{ status: ReviewStatus; label: string; className: string }> = [
-  { status: 'PASSED', label: 'Pass', className: 'bg-green-600 text-white hover:bg-green-700' },
+  {
+    status: 'PASSED',
+    get label() {
+      return uiI18n.t('reviewEditor.pass');
+    },
+    className: 'bg-green-600 text-white hover:bg-green-700',
+  },
   {
     status: 'PARTIAL',
-    label: 'Partial',
+    get label() {
+      return uiI18n.t('reviewEditor.partial');
+    },
     className: 'bg-yellow-500 text-white hover:bg-yellow-600',
   },
-  { status: 'FAILED', label: 'Fail', className: 'bg-red-600 text-white hover:bg-red-700' },
+  {
+    status: 'FAILED',
+    get label() {
+      return uiI18n.t('reviewEditor.fail');
+    },
+    className: 'bg-red-600 text-white hover:bg-red-700',
+  },
 ];
 
 export default function ReviewEditor({
@@ -46,6 +62,7 @@ export default function ReviewEditor({
   onFocus,
   onBlur,
 }: Props) {
+  const { t } = useTranslation();
   const [sending, setSending] = useState(false);
   const [sendResult, setSendResult] = useState<'success' | 'error' | null>(null);
   const term = gitProviderTerminology(gitProvider);
@@ -93,13 +110,13 @@ export default function ReviewEditor({
   if (!review) {
     return (
       <div className="text-center py-4">
-        <p className="text-gray-500 mb-3">No review started yet</p>
+        <p className="text-gray-500 mb-3">{t('reviewEditor.noReviewStartedYet')}</p>
         <button
           onClick={onCreate}
           disabled={readOnly}
           className="px-4 py-2 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          Start Review
+          {t('reviewEditor.startReview')}
         </button>
       </div>
     );
@@ -112,7 +129,18 @@ export default function ReviewEditor({
     <div>
       <div className="flex items-center gap-3 mb-4">
         <span className={`px-3 py-1 text-sm rounded font-medium ${STATUS_COLORS[review.status]}`}>
-          {review.status}
+          {uiI18n.resolvedLanguage === 'ja'
+            ? t(
+                (
+                  {
+                    PENDING: 'status.pending',
+                    PASSED: 'status.passed',
+                    PARTIAL: 'reviewEditor.partial',
+                    FAILED: 'work.failed',
+                  } as const
+                )[review.status],
+              )
+            : review.status}
         </span>
         {remoteCount > 0 && (
           <div className="flex items-center gap-1">
@@ -125,7 +153,7 @@ export default function ReviewEditor({
                 {u.name?.charAt(0)}
               </div>
             ))}
-            <span className="text-xs text-indigo-600">collaborating</span>
+            <span className="text-xs text-indigo-600">{t('reviewEditor.collaborating')}</span>
           </div>
         )}
       </div>
@@ -133,7 +161,7 @@ export default function ReviewEditor({
         yText={getFieldText('comments')}
         awareness={awareness}
         value={values.comments || ''}
-        placeholder="Review comments..."
+        placeholder={t('reviewEditor.reviewComments')}
         className="w-full px-3 py-2 border rounded text-sm disabled:opacity-50 disabled:cursor-not-allowed"
         rows={4}
         onFocus={onFocus}
@@ -167,17 +195,22 @@ export default function ReviewEditor({
           }`}
           title={
             review.status === 'PASSED'
-              ? `Post to ${term.changeRequestShort} and mark sprint as COMPLETED`
-              : `Post the review verdict and comments to the ${term.label} ${term.changeRequestShort}`
+              ? t('reviewEditor.postToChangeRequestShortAndMarkSprintAs', {
+                  changeRequestShort: term.changeRequestShort,
+                })
+              : t('reviewEditor.postTheReviewVerdictAndCommentsTo', {
+                  label: term.label,
+                  changeRequestShort: term.changeRequestShort,
+                })
           }
         >
           {sending
-            ? 'Sending...'
+            ? t('common.sending')
             : sendResult === 'success'
-              ? 'Sent!'
+              ? t('reviewEditor.sent')
               : sendResult === 'error'
-                ? 'Failed'
-                : `Send to ${term.label}`}
+                ? t('work.failed')
+                : t('reviewEditor.sendToLabel', { label: term.label })}
         </button>
       </div>
     </div>

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useMemo, useState } from 'react';
 import type { IntentDetail, IntentGate } from '@/services/intents';
 import { useIntent } from '@/contexts/IntentContext';
@@ -23,12 +25,19 @@ export interface WorkProductsSectionProps {
 const FILTER_FROM_DOCUMENTS = 6;
 
 const NO_DOCUMENTS_COPY: Partial<Record<IntentDetail['intent']['status'], string>> = {
-  FAILED: 'No documents were produced before the run failed.',
-  CANCELLED: 'No documents were produced before the run was cancelled.',
-  SUCCEEDED: 'This run produced no documents.',
+  get FAILED() {
+    return uiI18n.t('workProductsSection.noDocumentsWereProducedBeforeTheRun');
+  },
+  get CANCELLED() {
+    return uiI18n.t('workProductsSection.noDocumentsWereProducedBeforeTheRun2');
+  },
+  get SUCCEEDED() {
+    return uiI18n.t('workProductsSection.thisRunProducedNoDocuments');
+  },
 };
 
 export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps) {
+  const { t } = useTranslation();
   const { openArtifactPreview, openItemPreview, projectId, intentId, stageRows, phaseNameOf } =
     useIntent();
   const { getNeighbors, derivedItems, itemsByArtifact } = useIntentGraph(projectId, intentId);
@@ -81,7 +90,7 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
     <Card>
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center gap-2">
-          <CardTitle className="mr-auto text-sm">Work products</CardTitle>
+          <CardTitle className="mr-auto text-sm">{t('provenanceTree.workProducts')}</CardTitle>
           {documentCount > 1 && (
             <TooltipProvider>
               <Tooltip>
@@ -92,8 +101,8 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
                     className="h-8 w-8 shrink-0 sm:order-last"
                     aria-label={
                       newestFirst
-                        ? 'Sort work products by oldest first'
-                        : 'Sort work products by newest first'
+                        ? t('workProductsSection.sortWorkProductsByOldestFirst')
+                        : t('workProductsSection.sortWorkProductsByNewestFirst')
                     }
                     onClick={() => {
                       const nextOrder = newestFirst ? 'oldest-first' : 'newest-first';
@@ -106,8 +115,8 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
                 </TooltipTrigger>
                 <TooltipContent>
                   {newestFirst
-                    ? 'Show oldest work products first'
-                    : 'Show newest work products first'}
+                    ? t('workProductsSection.showOldestWorkProductsFirst')
+                    : t('workProductsSection.showNewestWorkProductsFirst')}
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>
@@ -120,8 +129,8 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
               />
               <Input
                 type="search"
-                aria-label="Filter documents"
-                placeholder="Filter documents"
+                aria-label={t('workProductsSection.filterDocuments')}
+                placeholder={t('workProductsSection.filterDocuments')}
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
                 onKeyDown={(event) => {
@@ -137,7 +146,7 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
                   type="button"
                   variant="ghost"
                   size="icon"
-                  aria-label="Clear filter"
+                  aria-label={t('workProductsSection.clearFilter')}
                   className="absolute right-0.5 top-1/2 h-7 w-7 -translate-y-1/2"
                   onClick={() => setFilter('')}
                 >
@@ -155,8 +164,10 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
               <span className="inline-flex items-center gap-1.5 text-primary">
                 <Info aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
                 {detail.intent.scope
-                  ? `Some stages are intentionally excluded from the ${humanizeSlug(detail.intent.scope)} scope`
-                  : 'Some stages are intentionally excluded from this scope'}
+                  ? t('workProductsSection.someStagesAreIntentionallyExcludedFromThe', {
+                      value: humanizeSlug(detail.intent.scope),
+                    })
+                  : t('workProductsSection.someStagesAreIntentionallyExcludedFromThis')}
               </span>
             }
           >
@@ -187,9 +198,9 @@ export function WorkProductsSection({ detail, gates }: WorkProductsSectionProps)
           emptyState={
             <p className="py-4 text-center text-sm text-muted-foreground">
               {detail.artifacts.some(isDocumentArtifact)
-                ? 'No current documents remain for this run.'
+                ? t('workProductsSection.noCurrentDocumentsRemainForThisRun')
                 : (NO_DOCUMENTS_COPY[detail.intent.status] ??
-                  'No work products yet — documents, items and code will appear here as the run progresses.')}
+                  t('workProductsSection.noWorkProductsYetDocumentsItemsAnd'))}
             </p>
           }
         />

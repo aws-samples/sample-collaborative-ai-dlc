@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
@@ -80,20 +81,20 @@ export default function NewIntentPage() {
     try {
       selected.forEach(validateAttachmentFile);
       if (attachments.length + selected.length > MAX_ATTACHMENTS) {
-        throw new Error('Attach up to 50 files.');
+        throw new Error(t('intent.fileLimit'));
       }
       const totalBytes =
         attachments.reduce((sum, { file }) => sum + file.size, 0) +
         selected.reduce((sum, file) => sum + file.size, 0);
       if (totalBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
-        throw new Error('Attachments cannot exceed 25 MB in total.');
+        throw new Error(t('intent.sizeLimit'));
       }
       setAttachments((current) => [
         ...current,
         ...selected.map((file) => ({ id: crypto.randomUUID(), file })),
       ]);
     } catch (cause) {
-      setAttachmentError(cause instanceof Error ? cause.message : 'Could not attach files');
+      setAttachmentError(cause instanceof Error ? cause.message : t('intent.attachError'));
     }
   };
 
@@ -190,7 +191,7 @@ export default function NewIntentPage() {
         },
       });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Failed to create draft');
+      setError(cause instanceof Error ? cause.message : t('intent.draftError'));
     } finally {
       creatingRef.current = false;
       setBusy(false);
@@ -237,14 +238,14 @@ export default function NewIntentPage() {
       );
     } catch (cause) {
       if (request === requestRef.current)
-        setError(cause instanceof Error ? cause.message : 'Could not import issue');
+        setError(cause instanceof Error ? cause.message : t('intent.importError'));
     } finally {
       if (request === requestRef.current) setBusy(false);
     }
   };
 
   if (loading) return <Skeleton className="h-[400px] rounded-lg" />;
-  if (!project) return <p className="text-destructive">Space not found</p>;
+  if (!project) return <p className="text-destructive">{t('space.notFound')}</p>;
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
@@ -252,8 +253,7 @@ export default function NewIntentPage() {
       <IntentWizardProgress step={1} />
       {testReleaseMode && (
         <p role="status" className="rounded-md border bg-muted p-3 text-sm">
-          Version validation: this draft uses the selected release without publishing it to other
-          users. Platform administrator access is required.
+          {t('intent.validation')}
         </p>
       )}
       {sourceIntent && (
@@ -261,15 +261,14 @@ export default function NewIntentPage() {
           role="status"
           className="rounded-md border bg-muted/30 p-3 text-sm text-muted-foreground"
         >
-          Started from{' '}
+          {t('intent.source')}{' '}
           <span className="font-medium text-foreground">
             {sourceIntent.title || sourceIntent.id}
           </span>
           {sourceIntent.methodologyRelease?.upstreamVersion
             ? ` (AI-DLC ${sourceIntent.methodologyRelease.upstreamVersion})`
             : ''}
-          . The original intent is unchanged and stays on its version; this new intent recomputes
-          its plan on the version you choose in the next step.
+          {uiI18n.t('newIntentPage.theOriginalIntentIsUnchangedAndStays')}
         </p>
       )}
       {sourceIntentFailed && (
@@ -277,7 +276,7 @@ export default function NewIntentPage() {
           role="status"
           className="rounded-md border bg-muted/30 p-3 text-sm text-muted-foreground"
         >
-          Could not load the source intent — starting from a blank intent instead.
+          {t('intent.sourceError')}
         </p>
       )}
       {importWarning && (
@@ -370,7 +369,7 @@ export default function NewIntentPage() {
           onRemove={removeAttachment}
           getFileUrl={async (id) => {
             const attachment = attachments.find((item) => item.id === id);
-            if (!attachment) throw new Error('Attachment not found');
+            if (!attachment) throw new Error(t('intent.noAttachment'));
             let url = attachmentUrls.current.get(id);
             if (!url) {
               url = URL.createObjectURL(attachment.file);

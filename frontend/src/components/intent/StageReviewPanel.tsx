@@ -1,3 +1,5 @@
+import { getStatus } from '@/lib/statusModel';
+import { uiI18n } from '@/lib/i18n';
 import { useTranslation } from 'react-i18next';
 import { useGateAttachments } from '@/hooks/useGateAttachments';
 import { GateAttachments, GateAttachmentHistory } from './GateAttachments';
@@ -20,7 +22,7 @@ import { ArtifactViewer } from '@/components/intent/ArtifactViewer';
 import { DerivedItemRow } from '@/components/intent/DerivedItemRow';
 import { useScrollAndFlash } from '@/components/intent/workProductsFocus';
 import {
-  CROSS_UNIT_FINDINGS_NOTE,
+  crossUnitFindingsNote,
   CrossUnitFindingsReport,
   crossUnitFindingEntries,
   orderReviewerRuns,
@@ -86,12 +88,24 @@ const REVIEW_ITEM_TYPE_ORDER = [
 ];
 const REVIEW_ITEM_HIDDEN_TYPES = new Set(['StoryMapEntry']);
 const REVIEW_ITEM_GROUP_LABELS: Record<string, string> = {
-  Requirement: 'Requirements',
-  Story: 'Stories',
-  Persona: 'Personas',
-  Component: 'Components',
-  Decision: 'Decisions',
-  Contract: 'Contracts',
+  get Requirement() {
+    return uiI18n.t('stageReviewPanel.requirements');
+  },
+  get Story() {
+    return uiI18n.t('stageReviewPanel.stories');
+  },
+  get Persona() {
+    return uiI18n.t('stageReviewPanel.personas');
+  },
+  get Component() {
+    return uiI18n.t('stageReviewPanel.components');
+  },
+  get Decision() {
+    return uiI18n.t('stageReviewPanel.decisions');
+  },
+  get Contract() {
+    return uiI18n.t('stageReviewPanel.contracts');
+  },
 };
 
 function reviewItemGroupLabel(type: string): string {
@@ -314,7 +328,7 @@ export function StageReviewPanel({
   // approving stays possible but is no longer the call to action.
   const nothingToReview = artifacts.length === 0 && visibleDerivedItems.length === 0;
   const stageDisplayName = displayStageName(stage?.stageId ?? gate.humanTaskId);
-  const reviewTitle = `Review ${stageDisplayName}`;
+  const reviewTitle = t('stageReviewPanel.reviewStageDisplayName', { stageDisplayName });
   const submit = async (
     decision:
       | 'approve'
@@ -355,49 +369,55 @@ export function StageReviewPanel({
     <Card className="border-agent-waiting/30">
       <CardHeader className="space-y-3">
         <div>
-          <CardTitle className="text-base">Review: {stageDisplayName}</CardTitle>
+          <CardTitle className="text-base">
+            {t('stageReviewPanel.review')} {stageDisplayName}
+          </CardTitle>
           <StagePermissionNotice {...permission} review />
           <p className="mt-1 text-sm text-muted-foreground">
-            Review what the agent produced and approve or send it back with feedback.
+            {t('stageReviewPanel.reviewWhatTheAgentProducedAndApprove')}
           </p>
         </div>
         {nothingToReview ? (
           <EmptyState
             size="section"
             icon={Inbox}
-            title="Nothing to review"
-            description={`No documents or extracted items to review for ${stageDisplayName}.`}
+            title={t('stageReviewPanel.nothingToReview')}
+            description={t('stageReviewPanel.noDocumentsOrExtractedItemsToReview', {
+              stageDisplayName,
+            })}
           />
         ) : (
           <div className="grid gap-2 sm:grid-cols-4">
             <ReviewStat
-              label="Artifacts"
+              label={t('stageReviewPanel.artifacts')}
               value={artifacts.length}
               onClick={artifacts.length > 0 ? () => revealSection('full-artifacts') : undefined}
             />
             <ReviewStat
-              label="Identified items"
+              label={t('stageReviewPanel.identifiedItems')}
               value={visibleDerivedItems.length}
               onClick={
                 visibleDerivedItems.length > 0 ? () => revealSection('identified-items') : undefined
               }
             />
             <ReviewStat
-              label="Reviewer verdict"
-              value={latestReviewerVerdict ?? 'Not reviewed yet'}
+              label={t('stageReviewPanel.reviewerVerdict')}
+              value={latestReviewerVerdict ?? t('stageReviewPanel.notReviewedYet')}
               tone={latestReviewerNeedsAttention ? 'warn' : 'ok'}
               onClick={
                 reviewerRuns.length > 0 ? () => revealSection('reviewer-findings') : undefined
               }
             />
             <ReviewStat
-              label="Status"
+              label={t('aidlcReleasesTab.status')}
               value={
                 pending
-                  ? 'Waiting for review'
+                  ? t('intent.waitingForReview')
                   : gate.status === 'approved'
-                    ? 'Approved'
-                    : gate.status
+                    ? t('status.approved')
+                    : uiI18n.language === 'ja'
+                      ? getStatus('gate', gate.status).label
+                      : gate.status
               }
               tone={pending ? 'warn' : 'ok'}
             />
@@ -415,10 +435,10 @@ export function StageReviewPanel({
             <AccordionTrigger className="py-3 hover:no-underline">
               <div className="flex items-center gap-2">
                 <Sparkles className="h-4 w-4 text-agent-running" />
-                <span>At a glance</span>
+                <span>{t('stageReviewPanel.atAGlance')}</span>
                 {artifactSummaries.length > 0 && (
                   <Badge variant="secondary" className="h-5 px-1.5 text-2xs">
-                    Agent Summary
+                    {t('stageReviewPanel.agentSummary')}
                   </Badge>
                 )}
               </div>
@@ -459,8 +479,7 @@ export function StageReviewPanel({
                 </div>
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  No agent summary is available for this stage. Review the identified items and full
-                  artifacts below.
+                  {t('stageReviewPanel.noAgentSummaryIsAvailableForThis')}
                 </p>
               )}
             </AccordionContent>
@@ -479,7 +498,7 @@ export function StageReviewPanel({
                   ) : (
                     <SearchCheck className="h-4 w-4 text-muted-foreground" />
                   )}
-                  <span>Reviewer Agent findings</span>
+                  <span>{t('stageReviewPanel.reviewerAgentFindings')}</span>
                   <Badge
                     variant={latestReviewerNeedsAttention ? 'outline' : 'secondary'}
                     className={cn(
@@ -566,14 +585,14 @@ export function StageReviewPanel({
               <AccordionTrigger className="py-3 hover:no-underline">
                 <div className="flex items-center gap-2">
                   <TriangleAlert className="h-4 w-4 text-agent-waiting" />
-                  <span>Findings for other units</span>
+                  <span>{t('stageDetail.findingsForOtherUnits')}</span>
                   <Badge variant="outline" className="h-5 px-1.5 text-[11px]">
-                    Advisory
+                    {t('stageDetail.advisory')}
                   </Badge>
                 </div>
               </AccordionTrigger>
               <AccordionContent className="space-y-3">
-                <p className="text-xs text-muted-foreground">{CROSS_UNIT_FINDINGS_NOTE}</p>
+                <p className="text-xs text-muted-foreground">{crossUnitFindingsNote()}</p>
                 <CrossUnitFindingsReport entries={crossUnitRuns} />
               </AccordionContent>
             </AccordionItem>
@@ -588,7 +607,7 @@ export function StageReviewPanel({
               <AccordionTrigger className="py-3 hover:no-underline">
                 <div className="flex items-center gap-2">
                   <FileText className="h-4 w-4 text-muted-foreground" />
-                  <span>Artifacts</span>
+                  <span>{t('stageReviewPanel.artifacts')}</span>
                 </div>
               </AccordionTrigger>
               <AccordionContent className="space-y-3">
@@ -612,7 +631,7 @@ export function StageReviewPanel({
               <AccordionTrigger className="py-3 hover:no-underline">
                 <div className="flex items-center gap-2">
                   <Layers className="h-4 w-4 text-muted-foreground" />
-                  <span>Identified items</span>
+                  <span>{t('stageReviewPanel.identifiedItems')}</span>
                 </div>
               </AccordionTrigger>
               <AccordionContent className="space-y-3">
@@ -642,7 +661,7 @@ export function StageReviewPanel({
 
         <section className="space-y-3 rounded-lg border border-agent-waiting/30 bg-agent-waiting/5 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold">Decision</h2>
+            <h2 className="text-sm font-semibold">{t('graphTypes.decision')}</h2>
             <DiscussButton
               entityType="review"
               entityId={gate.humanTaskId}
@@ -651,7 +670,7 @@ export function StageReviewPanel({
           </div>
           {gateFindings.length > 0 && (
             <div className="space-y-2 rounded-md border border-agent-waiting/40 bg-agent-waiting/5 px-3 py-2">
-              <p className="text-xs font-medium">Findings for your decision</p>
+              <p className="text-xs font-medium">{t('stageReviewPanel.findingsForYourDecision')}</p>
               <ul className="space-y-1.5">
                 {gateFindings.map((item) => (
                   <li key={`${item.code}-${item.title}`} className="flex gap-2 text-xs">
@@ -663,7 +682,7 @@ export function StageReviewPanel({
                     <span className="min-w-0">
                       <span className="font-medium">{item.title}</span>
                       {item.remediation && (
-                        <span className="text-muted-foreground"> — {item.remediation}</span>
+                        <span className="text-muted-foreground"> &mdash; {item.remediation}</span>
                       )}
                       {item.quote && (
                         <blockquote className="mt-1 whitespace-pre-wrap border-l-2 border-muted-foreground/40 pl-2 italic text-muted-foreground">
@@ -678,7 +697,9 @@ export function StageReviewPanel({
           )}
           {pending ? (
             <div className="space-y-3">
-              <Label htmlFor="review-feedback">Feedback for approval or changes</Label>
+              <Label htmlFor="review-feedback">
+                {t('stageReviewPanel.feedbackForApprovalOrChanges')}
+              </Label>
               <CollaborativeTextarea
                 id="review-feedback"
                 yText={feedbackText}
@@ -686,7 +707,7 @@ export function StageReviewPanel({
                 value={feedback}
                 onChange={setFeedback}
                 rows={4}
-                placeholder="Guidance for the next stages, or changes needed before approval"
+                placeholder={t('stageReviewPanel.guidanceForTheNextStagesOrChanges')}
                 className="flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={documentReadOnly || cannotEdit || submitting || !synced}
               />
@@ -704,14 +725,20 @@ export function StageReviewPanel({
                       {u.name?.charAt(0)}
                     </div>
                   ))}
-                  <span className="text-xs text-primary">collaborating</span>
+                  <span className="text-xs text-primary">{t('reviewEditor.collaborating')}</span>
                 </div>
               )}
             </div>
           ) : (
             <div className="rounded-lg border bg-background p-3 text-sm text-muted-foreground">
-              Answered by {gate.answeredByName || gate.answeredBy || 'someone'}
-              {gate.answeredAt ? ` at ${new Date(gate.answeredAt).toLocaleString()}` : ''}.
+              {t('stageReviewPanel.answeredBy')}{' '}
+              {gate.answeredByName || gate.answeredBy || t('timelineEvents.someone')}
+              {gate.answeredAt
+                ? uiI18n.t('intentOutcomeCallout.atValue', {
+                    value: new Date(gate.answeredAt).toLocaleString(),
+                  })
+                : ''}
+              .
             </div>
           )}
           {!pending && (
@@ -723,22 +750,21 @@ export function StageReviewPanel({
           )}
           {pending && learningsRitual && (
             <div className="space-y-2">
-              <Label htmlFor="review-learnings">Anything to add for next time? (optional)</Label>
+              <Label htmlFor="review-learnings">
+                {t('stageReviewPanel.anythingToAddForNextTimeOptional')}
+              </Label>
               <textarea
                 id="review-learnings"
                 value={learnings}
                 onChange={(e) => setLearnings(e.target.value)}
                 maxLength={LEARNINGS_MAX_LENGTH}
                 rows={2}
-                placeholder="A convention, constraint or gotcha that should steer future work in this project."
+                placeholder={t('stageReviewPanel.aConventionConstraintOrGotchaThatShould')}
                 className="flex min-h-[44px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={readOnly || submitting}
               />
               <p className="flex justify-between gap-2 text-xs text-muted-foreground">
-                <span>
-                  Recorded as a project guardrail when you approve. Leaving it empty records that
-                  there was nothing to add.
-                </span>
+                <span>{t('stageReviewPanel.recordedAsAProjectGuardrailWhenYou')}</span>
                 <span aria-live="polite" data-testid="review-learnings-count">
                   {learnings.length}/{LEARNINGS_MAX_LENGTH}
                 </span>
@@ -748,7 +774,7 @@ export function StageReviewPanel({
           {pending && canOverride && (
             <div className="space-y-2">
               <Label htmlFor="override-reason">
-                Why are you accepting the blocking finding(s)? (required to override)
+                {t('stageReviewPanel.whyAreYouAcceptingTheBlockingFinding')}
               </Label>
               <textarea
                 id="override-reason"
@@ -756,7 +782,7 @@ export function StageReviewPanel({
                 onChange={(e) => setOverrideReason(e.target.value)}
                 maxLength={OVERRIDE_REASON_MAX_LENGTH}
                 rows={2}
-                placeholder="Recorded with your name on the approval, e.g. 'The claim is sourced in the linked ADR.'"
+                placeholder={t('stageReviewPanel.recordedWithYourNameOnTheApproval')}
                 className="flex min-h-[44px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 disabled={spaceReadOnly || submitting}
               />
@@ -768,7 +794,7 @@ export function StageReviewPanel({
           {pending && skipTargets.length > 0 && (
             <div>
               <Label htmlFor="skip-to-select" className="sr-only">
-                After approval
+                {t('stageReviewPanel.afterApproval')}
               </Label>
               <Select
                 value={skipTo || 'next'}
@@ -786,13 +812,15 @@ export function StageReviewPanel({
                   <SelectItem value="next">
                     {gate.nextStageId !== undefined
                       ? gate.nextStageId
-                        ? `Continue to ${gate.nextStageId}`
-                        : 'Complete workflow'
-                      : 'Continue to the next stage'}
+                        ? t('stageReviewPanel.continueToNextStageId', {
+                            nextStageId: gate.nextStageId,
+                          })
+                        : t('stageReviewPanel.completeWorkflow')
+                      : t('stageReviewPanel.continueToTheNextStage')}
                   </SelectItem>
                   {skipTargets.map((target) => (
                     <SelectItem key={target} value={target}>
-                      Skip ahead to {target}
+                      {t('stageReviewPanel.skipAheadTo')} {target}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -820,7 +848,7 @@ export function StageReviewPanel({
                     disabled={readOnly || submitting || !synced}
                     onClick={() => setConfirming('loop-back')}
                   >
-                    Send back to {loopBackTarget}
+                    {t('stageReviewPanel.sendBackTo')} {loopBackTarget}
                   </Button>
                 )}
                 {canGrantAutonomy && (
@@ -838,7 +866,8 @@ export function StageReviewPanel({
                     disabled={spaceReadOnly || submitting || !overrideReason.trim()}
                     onClick={() => setConfirming('override-and-approve')}
                   >
-                    Accept {blockingFindingCount} blocking finding(s) &amp; approve
+                    {t('stageReviewPanel.accept')} {blockingFindingCount}{' '}
+                    {t('stageReviewPanel.blockingFindingSApprove')}
                   </Button>
                 )}
                 {canApprove && (
@@ -864,23 +893,23 @@ export function StageReviewPanel({
           </div>
           {pending && loopBackTarget && (
             <p className="text-xs text-warning-fg">
-              The agent recommends revising the generated code
-              {loopBackReason ? `: ${loopBackReason}` : ''}. Sending this back re-runs{' '}
-              {loopBackTarget} and this stage from scratch, with your feedback, and their earlier
-              plan approvals and reviews stop counting.
+              {t('stageReviewPanel.theAgentRecommendsRevisingTheGeneratedCode')}
+              {loopBackReason ? `: ${loopBackReason}` : ''}
+              {uiI18n.t('stageReviewPanel.sendingThisBackReRuns')} {loopBackTarget}{' '}
+              {t('stageReviewPanel.andThisStageFromScratchWithYour')}
             </p>
           )}
           {pending && loopBackWithheld && (
             <p className="text-xs text-warning-fg">
-              The agent recommends revising the generated code
+              {t('stageReviewPanel.theAgentRecommendsRevisingTheGeneratedCode')}
               {loopBackReason ? `: ${loopBackReason}` : ''}.{loopBackNote ? ` ${loopBackNote}` : ''}
             </p>
           )}
           {pending && skipTo && (
             <p className="text-xs text-warning-fg">
-              Every CONDITIONAL stage between this one and {skipTo} will be marked skipped;
-              downstream stages treat their outputs as absent by design. {skipTo} itself runs in
-              full. You can re-add a skipped stage later by rewinding to it.
+              {t('stageReviewPanel.everyCONDITIONALStageBetweenThisOneAnd')} {skipTo}{' '}
+              {t('stageReviewPanel.willBeMarkedSkippedDownstreamStagesTreat')} {skipTo}{' '}
+              {t('stageReviewPanel.itselfRunsInFullYouCanRe')}
             </p>
           )}
         </section>
@@ -895,14 +924,15 @@ export function StageReviewPanel({
           {confirming === 'loop-back' && loopBackTarget && (
             <>
               <AlertDialogHeader>
-                <AlertDialogTitle>Send this work back to {loopBackTarget}?</AlertDialogTitle>
+                <AlertDialogTitle>
+                  {t('stageReviewPanel.sendThisWorkBackTo')} {loopBackTarget}?
+                </AlertDialogTitle>
                 <AlertDialogDescription>
-                  {loopBackTarget} and this stage re-run from scratch with your feedback. Their
-                  earlier plan approvals and reviews will be invalidated.
+                  {loopBackTarget} {t('stageReviewPanel.andThisStageReRunFromScratch')}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
                 <AlertDialogAction
                   variant="destructive"
                   onClick={() => {
@@ -910,7 +940,7 @@ export function StageReviewPanel({
                     void submit('loop-back');
                   }}
                 >
-                  Send back and re-run
+                  {t('stageReviewPanel.sendBackAndReRun')}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </>
@@ -919,17 +949,14 @@ export function StageReviewPanel({
             <>
               <AlertDialogHeader>
                 <AlertDialogTitle>
-                  Approve this stage and run the remaining construction stages without stopping?
+                  {t('stageReviewPanel.approveThisStageAndRunTheRemaining')}
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  Later construction stages will be approved automatically while their checks are
-                  clean. A failure, a plan approval, a blocking finding, or a reviewer that is not
-                  ready still stops and asks you. This applies for the rest of the intent, rewinds
-                  included, until the intent is cancelled.
+                  {t('stageReviewPanel.laterConstructionStagesWillBeApprovedAutomatically')}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
                 <AlertDialogAction
                   onClick={() => {
                     setConfirming(null);
@@ -945,23 +972,24 @@ export function StageReviewPanel({
             <>
               <AlertDialogHeader>
                 <AlertDialogTitle>
-                  Accept {blockingFindingCount} blocking{' '}
-                  {blockingFindingCount === 1 ? 'finding' : 'findings'} and approve?
+                  {t('stageReviewPanel.accept')} {blockingFindingCount}{' '}
+                  {t('stageReviewPanel.blocking')}{' '}
+                  {uiI18n.t('quantities.findingLabel', { count: blockingFindingCount })}{' '}
+                  {t('stageReviewPanel.andApprove')}
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  Your name and the finding codes are recorded with this approval, together with the
-                  reason you gave.
+                  {t('stageReviewPanel.yourNameAndTheFindingCodesAre')}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
                 <AlertDialogAction
                   onClick={() => {
                     setConfirming(null);
                     void submit('override-and-approve');
                   }}
                 >
-                  Accept findings and approve
+                  {t('stageReviewPanel.acceptFindingsAndApprove')}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </>

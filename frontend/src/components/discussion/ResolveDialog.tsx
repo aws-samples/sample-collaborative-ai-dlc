@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import {
   Dialog,
@@ -28,6 +29,7 @@ interface Props {
 const OUTCOME_CANDIDATES = 8;
 
 export function ResolveDialog({ open, onOpenChange, messages, onResolve }: Props) {
+  const { t } = useTranslation();
   const [summary, setSummary] = useState('');
   const [outcomeId, setOutcomeId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,7 +49,7 @@ export function ResolveDialog({ open, onOpenChange, messages, onResolve }: Props
       setOutcomeId(null);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to resolve');
+      setError(err instanceof Error ? err.message : t('resolveDialog.failedToResolve'));
     } finally {
       setBusy(false);
     }
@@ -57,20 +59,19 @@ export function ResolveDialog({ open, onOpenChange, messages, onResolve }: Props
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle className="text-sm">Resolve discussion</DialogTitle>
+          <DialogTitle className="text-sm">{t('resolveDialog.resolveDiscussion')}</DialogTitle>
           <DialogDescription className="text-xs">
-            The summary is recorded on the sprint timeline and shown to agents as the team's
-            decision.
+            {t('resolveDialog.theSummaryIsRecordedOnTheSprint')}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label className="text-xs">Resolution summary (optional)</Label>
+            <Label className="text-xs">{t('resolveDialog.resolutionSummaryOptional')}</Label>
             <Textarea
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              placeholder="What did the team decide?"
+              placeholder={t('resolveDialog.whatDidTheTeamDecide')}
               className="text-sm min-h-[70px]"
               maxLength={2000}
             />
@@ -78,7 +79,9 @@ export function ResolveDialog({ open, onOpenChange, messages, onResolve }: Props
 
           {candidates.length > 0 && (
             <div className="space-y-1.5">
-              <Label className="text-xs">Mark a message as the outcome (optional)</Label>
+              <Label className="text-xs">
+                {t('resolveDialog.markAMessageAsTheOutcomeOptional')}
+              </Label>
               <div className="max-h-40 overflow-y-auto space-y-1 rounded-md border p-1.5">
                 {candidates.map((m) => (
                   <button
@@ -105,11 +108,11 @@ export function ResolveDialog({ open, onOpenChange, messages, onResolve }: Props
 
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)} disabled={busy}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button size="sm" onClick={resolve} disabled={busy}>
             {busy && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
-            Resolve
+            {t('discussionPanel.resolve')}
           </Button>
         </DialogFooter>
       </DialogContent>

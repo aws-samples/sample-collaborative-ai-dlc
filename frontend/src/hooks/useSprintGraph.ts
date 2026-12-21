@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   sprintGraphService,
@@ -31,7 +32,7 @@ export function useSprintGraph(sprintId: string) {
       const data = await sprintGraphService.get(sprintId);
       setGraph(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load graph');
+      setError(err instanceof Error ? err.message : uiI18n.t('useSprintGraph.failedToLoadGraph'));
     } finally {
       setLoading(false);
     }

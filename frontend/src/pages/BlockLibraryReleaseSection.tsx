@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router';
 import { Package } from 'lucide-react';
 import type { Block, BlockType } from '@/services/blocks';
@@ -27,6 +29,7 @@ export function BlockLibraryReleaseSection({
   requestedRelease,
   authoringQuery,
 }: BlockLibraryReleaseSectionProps) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const query = searchQuery.toLowerCase();
   const visibleBlocks = (release?.blocks ?? []).filter(
@@ -53,9 +56,11 @@ export function BlockLibraryReleaseSection({
           <div className="mb-4 flex flex-wrap items-center gap-2">
             <Package className="h-4 w-4 text-muted-foreground" />
             <h2 id="release-blocks-heading" className="text-base font-semibold">
-              {pluralLabel} in {release.label}
-              {release.stable ? ' (stable)' : ''}
-              {release.selectedForAuthoring ? ' · selected for authoring' : ''}
+              {pluralLabel} {t('deliveryStatus.in')} {release.label}
+              {release.stable ? t('composer.stable') : ''}
+              {release.selectedForAuthoring
+                ? uiI18n.t('blockLibraryReleaseSection.selectedForAuthoring')
+                : ''}
             </h2>
             <span className="font-mono text-[11px] text-muted-foreground break-all">
               {release.releaseId}
@@ -67,7 +72,7 @@ export function BlockLibraryReleaseSection({
                 className="ml-auto h-7 text-xs"
                 onClick={() => navigate(`/blocks/${activeType}`)}
               >
-                Back to the stable release
+                {t('blockLibraryReleaseSection.backToTheStableRelease')}
               </Button>
             )}
             {release.selectedForAuthoring && activeType === 'stage' && (
@@ -77,20 +82,25 @@ export function BlockLibraryReleaseSection({
                 className="ml-auto h-7 text-xs"
                 onClick={() => navigate(`/blocks/stage/new${authoringQuery}`)}
               >
-                Create a stage with this version&apos;s blocks
+                {t('blockLibraryReleaseSection.createAStageWithThisVersionS')}
               </Button>
             )}
           </div>
           <p className="mb-4 max-w-3xl text-xs text-muted-foreground">
             {release.stable
-              ? 'New intents pin this release: they run these blocks in place of the SYSTEM baseline, and a library block with the same id replaces the release’s. Release blocks are read-only.'
-              : 'Intents pinned to this release run these blocks in place of the SYSTEM baseline. Release blocks are read-only.'}
+              ? t('blockLibraryReleaseSection.newIntentsPinThisReleaseTheyRun')
+              : t('blockLibraryReleaseSection.intentsPinnedToThisReleaseRunThese')}
           </p>
           {visibleBlocks.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {release.blocks.length === 0
-                ? `This release has no ${pluralLabel.toLowerCase()}.`
-                : `No ${pluralLabel.toLowerCase()} in this release match "${searchQuery}".`}
+                ? t('releaseContentsDialog.thisReleaseHasNoValue', {
+                    value: pluralLabel.toLowerCase(),
+                  })
+                : t('blockLibraryReleaseSection.noValueInThisReleaseMatchSearchQuery', {
+                    value: pluralLabel.toLowerCase(),
+                    searchQuery,
+                  })}
             </p>
           ) : (
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
@@ -112,7 +122,7 @@ export function BlockLibraryReleaseSection({
                       </div>
                       <Badge variant="outline" className="h-5 gap-1 text-[9px] shrink-0">
                         <Package className="h-2.5 w-2.5" />
-                        RELEASE
+                        {t('blockLibraryReleaseSection.release')}
                       </Badge>
                     </div>
                     {typeof block.description === 'string' && block.description && (
@@ -122,7 +132,7 @@ export function BlockLibraryReleaseSection({
                     )}
                     {libraryIds.has(block.id) && (
                       <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                        Replaced by the library block with this id
+                        {t('blockLibraryReleaseSection.replacedByTheLibraryBlockWithThis')}
                       </p>
                     )}
                   </CardContent>

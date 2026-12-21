@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { Component } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 import { Card, CardContent } from '@/components/ui/card';
@@ -35,10 +36,12 @@ export class ErrorBoundary extends Component<Props, State> {
       <div className="flex min-h-dvh items-center justify-center p-4">
         <Card className="w-full max-w-md">
           <CardContent className="flex flex-col items-center gap-4 p-6 text-center">
-            <h2 className="text-lg font-semibold text-foreground">Something went wrong</h2>
+            <h2 className="text-lg font-semibold text-foreground">
+              {uiI18n.t('errorBoundary.somethingWentWrong')}
+            </h2>
             <p className="text-sm text-muted-foreground">{this.state.error?.message}</p>
             <Button variant="outline" onClick={() => window.location.reload()}>
-              Reload
+              {uiI18n.t('errorBoundary.reload')}
             </Button>
           </CardContent>
         </Card>

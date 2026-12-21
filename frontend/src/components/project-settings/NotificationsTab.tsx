@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
@@ -39,6 +40,7 @@ export function NotificationsTab(props: Props) {
 }
 
 function SpaceNotifications({ projectId, canEdit }: Props) {
+  const { t } = useTranslation();
   const settings = useQuery({
     ...spaceNotificationSettingsQuery(projectId),
     enabled: querySessionOpen,
@@ -119,13 +121,18 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
   };
 
   if (settings.isPending) {
-    return <Skeleton className="h-40 w-full" label="Loading space notification settings" />;
+    return (
+      <Skeleton
+        className="h-40 w-full"
+        label={t('notificationsTab.loadingSpaceNotificationSettings')}
+      />
+    );
   }
   if (!settings.data) {
     return (
       <div className="flex flex-wrap items-center gap-3">
         <p role="alert" className="text-sm text-destructive">
-          Couldn&apos;t load space notification settings.
+          {t('notificationsTab.couldnTLoadSpaceNotificationSettings')}
         </p>
         <Button
           variant="outline"
@@ -133,7 +140,7 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
           onClick={() => void (refreshFailed ? refreshSaved(refreshFailed) : settings.refetch())}
           loading={settings.isFetching}
         >
-          Try again
+          {t('notifications.tryAgain')}
         </Button>
       </div>
     );
@@ -143,25 +150,25 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
     <div className="space-y-6">
       <SettingsCard
         icon={<Bell />}
-        title="Notifications"
+        title={t('navigation.notifications')}
         description={
           <>
-            Choose which kinds of notification are sent to this space’s delivery channels.{' '}
+            {t('notificationsTab.chooseWhichKindsOfNotificationAreSent')}{' '}
             <Link to="/account/settings" className="underline">
-              Personal notification settings
+              {t('notificationsTab.personalNotificationSettings')}
             </Link>{' '}
-            are separate.
+            {t('notificationsTab.areSeparate')}
           </>
         }
       >
         <div className="space-y-4">
           {available.length > 0 && (
-            <ul className="space-y-1.5" aria-label="Delivery channels">
+            <ul className="space-y-1.5" aria-label={t('account.channels')}>
               {available.map((channel) => {
                 return (
                   <li key={channel.id} className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-medium">{channel.label}</span>
-                    <ConfigStatusBadge status="configured" label="Available" />
+                    <ConfigStatusBadge status="configured" label={t('account.available')} />
                     <span className="text-muted-foreground">{channel.description}</span>
                   </li>
                 );
@@ -170,13 +177,12 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
           )}
           {available.length === 0 && (
             <p className="rounded-lg border bg-muted/40 px-3.5 py-2.5 text-xs text-muted-foreground">
-              A platform administrator must configure a delivery channel before these settings can
-              be changed.
+              {t('notificationsTab.aPlatformAdministratorMustConfigureADelivery')}
             </p>
           )}
           {!canEdit && (
             <p className="text-xs text-muted-foreground">
-              Only Space Owners can change notification settings.
+              {t('notificationsTab.onlySpaceOwnersCanChangeNotificationSettings')}
             </p>
           )}
           <ul className="divide-y rounded-lg border">
@@ -206,7 +212,10 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
                       className="flex flex-wrap gap-x-4 gap-y-1.5"
                       disabled={preferencesDisabled}
                     >
-                      <legend className="sr-only">{type.label}: delivery channels</legend>
+                      <legend className="sr-only">
+                        {type.label}
+                        {t('account.channelSuffix')}
+                      </legend>
                       {available.map((channel) => (
                         <label key={channel.id} className="flex items-center gap-2 text-xs">
                           <input
@@ -235,9 +244,9 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
             onClick={() => void save('types')}
             disabled={preferencesDisabled || !preferencesChanged}
             saving={saving === 'types'}
-            label="Save notifications"
+            label={t('account.save')}
             result={saveResults.types ?? null}
-            errorMessage="Couldn't save space notification settings. Try again."
+            errorMessage={t('notificationsTab.couldnTSaveSpaceNotificationSettingsTry')}
           />
         </div>
       </SettingsCard>
@@ -246,7 +255,9 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
           key={channel.id}
           icon={channel.id === 'slack' ? <SlackIcon size={24} /> : <Send />}
           title={channel.label}
-          description={`Choose where ${channel.label} notifications are sent for this space.`}
+          description={t('notificationsTab.chooseWhereLabelNotificationsAreSentFor', {
+            label: channel.label,
+          })}
         >
           <div className="space-y-4">
             <div className="space-y-2">
@@ -273,7 +284,7 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
               </p>
               {invalidDestination(channel) && (
                 <p role="alert" className="text-xs text-destructive">
-                  Enter a valid destination for {channel.label}.
+                  {t('notificationsTab.enterAValidDestinationFor')} {channel.label}.
                 </p>
               )}
             </div>
@@ -285,9 +296,11 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
                 invalidDestination(channel)
               }
               saving={saving === channelSection(channel.id)}
-              label={`Save ${channel.label} channel`}
+              label={t('notificationsTab.saveLabelChannel', { label: channel.label })}
               result={saveResults[channelSection(channel.id)] ?? null}
-              errorMessage={`Couldn't save the ${channel.label} channel. Try again.`}
+              errorMessage={t('notificationsTab.couldnTSaveTheLabelChannelTry', {
+                label: channel.label,
+              })}
             />
           </div>
         </SettingsCard>
@@ -295,8 +308,7 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
       {refreshFailed && (
         <div className="flex flex-wrap items-center gap-3">
           <p role="status" className="text-xs text-muted-foreground">
-            Your settings were saved, but couldn&apos;t be reloaded. Reload them before making more
-            changes.
+            {t('notificationsTab.yourSettingsWereSavedButCouldnT')}
           </p>
           <Button
             variant="outline"
@@ -304,7 +316,7 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
             onClick={() => void refreshSaved(refreshFailed)}
             loading={settings.isFetching}
           >
-            Reload settings
+            {t('agentSandboxingCard.reloadSettings')}
           </Button>
         </div>
       )}

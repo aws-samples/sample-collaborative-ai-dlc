@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 /**
  * L2 Aggregation Intelligence — stateful probes for stuck detection and velocity tracking.
  * Extracted from useObservability to keep the hook lean.
@@ -53,7 +54,10 @@ export class L2Intelligence {
         sprintId,
         projectName: '',
         reason: 'repeated_tool',
-        message: `Repeated "${toolName.replace(/_/g, ' ')}" ${STUCK_TOOL_REPEAT}× — possible retry loop`,
+        message: uiI18n.t('l2Intelligence.repeatedValueSTUCKTOOLREPEATPossibleRetry', {
+          value: toolName.replace(/_/g, ' '),
+          STUCK_TOOL_REPEAT,
+        }),
         durationMs: now - recent[0].timestamp,
         severity: 'high',
       };

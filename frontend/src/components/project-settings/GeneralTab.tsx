@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 // Project Settings → General tab: project name and description + v2 runtime knobs.
 // Self-contained: owns its form state and saves; the page only provides the
 // project and a callback to sync the updated fields upward.
@@ -37,6 +38,7 @@ interface Props {
 }
 
 export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
+  const { t } = useTranslation();
   // The methodology setting belongs to native execution: without the
   // platform's flag its card is not rendered. Nor is it for a backend that
   // predates the setting and reports none. The card is the one of the space's
@@ -80,7 +82,7 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
       invalidateProjects();
       setGeneralResult('saved');
     } catch (err) {
-      setGeneralError(err instanceof Error ? err.message : 'Failed to save');
+      setGeneralError(err instanceof Error ? err.message : t('settings.saveError'));
       setGeneralResult('error');
     } finally {
       setSavingGeneral(false);
@@ -139,7 +141,7 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
       });
       setRuntimeResult('saved');
     } catch (err) {
-      setRuntimeError(err instanceof Error ? err.message : 'Failed to save');
+      setRuntimeError(err instanceof Error ? err.message : t('settings.saveError'));
       setRuntimeResult('error');
     } finally {
       setSavingRuntime(false);
@@ -149,11 +151,15 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
 
   return (
     <div className="space-y-6">
-      <SettingsCard icon={<Settings2 />} title="General" description="Basic space information.">
+      <SettingsCard
+        icon={<Settings2 />}
+        title={t('settings.general')}
+        description={t('settings.basic')}
+      >
         <div className="space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor="proj-name" className="text-xs">
-              Space Name
+              {t('settings.name')}
             </Label>
             <Input
               id="proj-name"
@@ -166,7 +172,7 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="proj-description" className="text-xs">
-              Description
+              {t('common.description')}
             </Label>
             <Textarea
               id="proj-description"
@@ -174,14 +180,13 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
               onChange={(e) => setDescriptionDraft(e.target.value)}
               maxLength={MAX_DESCRIPTION_LENGTH}
               rows={3}
-              placeholder="What this space is for."
+              placeholder={t('space.descriptionPlaceholder')}
               disabled={!canEdit || savingGeneral}
               className="text-sm disabled:cursor-default"
               aria-describedby="proj-description-help"
             />
             <p id="proj-description-help" className="text-[11px] text-muted-foreground">
-              Optional. Shown with the space in Browse spaces when it is discoverable.{' '}
-              {editDescription.length}/{MAX_DESCRIPTION_LENGTH}
+              {t('settings.descriptionHint')} {editDescription.length}/{MAX_DESCRIPTION_LENGTH}
             </p>
           </div>
           {canEdit && (
@@ -189,7 +194,7 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
               onClick={saveGeneral}
               disabled={!canSaveGeneral}
               saving={savingGeneral}
-              label="Save Changes"
+              label={t('settings.save')}
               result={generalResult}
               errorMessage={generalError}
             />
@@ -201,19 +206,19 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
 
       <SettingsCard
         icon={<SlidersHorizontal />}
-        title="Runtime"
+        title={t('settings.runtime')}
         badge={
           <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] font-medium leading-4 text-muted-foreground">
             {project.workflowId ?? 'aidlc-v2'}
           </span>
         }
-        description="Execution knobs for this space — the workflow is pinned at creation; scope is chosen per-intent."
+        description={t('settings.runtimeHint')}
       >
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="park-release" className="text-xs">
-                Park release (seconds)
+                {t('settings.release')}
               </Label>
               <Input
                 id="park-release"
@@ -225,13 +230,11 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
                 className="font-mono text-sm h-9 disabled:cursor-default"
                 disabled={!canEdit || savingRuntime}
               />
-              <p className="text-[11px] text-muted-foreground">
-                How long a stage waiting for a human keeps its compute before release (0–900).
-              </p>
+              <p className="text-[11px] text-muted-foreground">{t('settings.releaseHint')}</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="max-parallel-units" className="text-xs">
-                Max parallel units
+                {t('settings.maxUnits')}
               </Label>
               <Input
                 id="max-parallel-units"
@@ -243,13 +246,11 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
                 className="font-mono text-sm h-9 disabled:cursor-default"
                 disabled={!canEdit || savingRuntime}
               />
-              <p className="text-[11px] text-muted-foreground">
-                Concurrent unit-of-work lanes during construction (0 = unbounded).
-              </p>
+              <p className="text-[11px] text-muted-foreground">{t('settings.maxHint')}</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="stage-skipping" className="text-xs">
-                Stage skipping
+                {t('settings.skipping')}
               </Label>
               <Select
                 value={stageSkipping}
@@ -260,21 +261,16 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="default">Platform default</SelectItem>
-                  <SelectItem value="enabled">Enabled</SelectItem>
-                  <SelectItem value="disabled">Disabled</SelectItem>
+                  <SelectItem value="default">{t('wizard.default')}</SelectItem>
+                  <SelectItem value="enabled">{t('settings.enabled')}</SelectItem>
+                  <SelectItem value="disabled">{t('settings.disabled')}</SelectItem>
                 </SelectContent>
               </Select>
-              <p className="text-[11px] text-muted-foreground">
-                Skip CONDITIONAL stages per intent — deselect at creation or jump ahead from
-                approval gates; required stages are never skipped this way. With it on, reshaping a
-                running intent can also drop required stages; with it off, reshaping keeps them.
-                Applies to new intents.
-              </p>
+              <p className="text-[11px] text-muted-foreground">{t('settings.skippingHint')}</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="pr-strategy" className="text-xs">
-                Pull request delivery
+                {t('settings.delivery')}
               </Label>
               <Select
                 value={prStrategy}
@@ -285,18 +281,16 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="default">Platform default</SelectItem>
-                  <SelectItem value="intent-pr">Intent PR</SelectItem>
-                  <SelectItem value="pr-per-unit">PR per unit</SelectItem>
+                  <SelectItem value="default">{t('wizard.default')}</SelectItem>
+                  <SelectItem value="intent-pr">{t('settings.intentPr')}</SelectItem>
+                  <SelectItem value="pr-per-unit">{t('settings.unitPr')}</SelectItem>
                 </SelectContent>
               </Select>
-              <p className="text-[11px] text-muted-foreground">
-                Applies to new intents. Unit PRs merge into the intent branch before its final PR.
-              </p>
+              <p className="text-[11px] text-muted-foreground">{t('settings.deliveryHint')}</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="lane-sync" className="text-xs">
-                Lane sync
+                {t('settings.sync')}
               </Label>
               <Select
                 value={laneSyncPolicy}
@@ -307,15 +301,12 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="default">Platform default</SelectItem>
-                  <SelectItem value="none">At merge-back only</SelectItem>
-                  <SelectItem value="before-stage">Before each stage</SelectItem>
+                  <SelectItem value="default">{t('wizard.default')}</SelectItem>
+                  <SelectItem value="none">{t('settings.mergeOnly')}</SelectItem>
+                  <SelectItem value="before-stage">{t('settings.eachStage')}</SelectItem>
                 </SelectContent>
               </Select>
-              <p className="text-[11px] text-muted-foreground">
-                When a unit lane takes the latest changes on the intent branch. A conflict leaves
-                the lane as it was until merge-back. Applies to new intents.
-              </p>
+              <p className="text-[11px] text-muted-foreground">{t('settings.syncHint')}</p>
             </div>
           </div>
           {canEdit && (
@@ -323,7 +314,7 @@ export function GeneralTab({ project, canEdit, onProjectUpdated }: Props) {
               onClick={saveRuntime}
               disabled={!runtimeChanged}
               saving={savingRuntime}
-              label="Save Runtime"
+              label={t('settings.saveRuntime')}
               result={runtimeResult}
               errorMessage={runtimeError}
             />

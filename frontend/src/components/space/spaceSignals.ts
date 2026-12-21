@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { intentAttention } from '@/lib/sprintStatus';
 import { deriveIntentStatus, type ResolvedIntentStatus } from '@/lib/statusModel';
 import type { ProjectIntentSummary } from '@/hooks/useProjectsCache';
@@ -42,14 +43,17 @@ export function hasOpenWork(signals: SpaceSignals): boolean {
   return signals.questions + signals.failed + signals.running + signals.stalled > 0;
 }
 
-export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const plural = (
+  count: number,
+  kind: 'question' | 'running' | 'failed' | 'stalled' | 'activeIntent' | 'accessRequest',
+) => uiI18n.t(`counts.${kind}`, { count });
 
 /** "2 questions", "1 failed", "1 stalled", "3 running" — in that order, zeros omitted. */
 export function spaceSignalParts(signals: SpaceSignals): string[] {
   const parts: string[] = [];
   if (signals.questions) parts.push(plural(signals.questions, 'question'));
-  if (signals.failed) parts.push(plural(signals.failed, 'failed', 'failed'));
-  if (signals.stalled) parts.push(plural(signals.stalled, 'stalled', 'stalled'));
-  if (signals.running) parts.push(plural(signals.running, 'running', 'running'));
+  if (signals.failed) parts.push(plural(signals.failed, 'failed'));
+  if (signals.stalled) parts.push(plural(signals.stalled, 'stalled'));
+  if (signals.running) parts.push(plural(signals.running, 'running'));
   return parts;
 }

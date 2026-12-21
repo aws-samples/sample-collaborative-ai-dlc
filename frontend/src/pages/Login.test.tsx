@@ -135,6 +135,27 @@ describe('Login authentication modes', () => {
 });
 
 describe('Login password reset', () => {
+  it('shows Japanese reset instructions and policy errors with the selected UI language', async () => {
+    const user = userEvent.setup();
+    render(
+      <I18nextProvider i18n={createUiI18n('ja')}>
+        <MemoryRouter>
+          <Login />
+        </MemoryRouter>
+      </I18nextProvider>,
+    );
+    await user.click(screen.getByRole('button', { name: 'パスワードをお忘れですか？' }));
+    await user.type(screen.getByLabelText('メールアドレス'), 'user@example.com');
+    await user.click(screen.getByRole('button', { name: '確認コードをお持ちの方' }));
+    expect(screen.getByText(/user@example.com に対応するアカウントがある場合/)).toBeVisible();
+    await user.type(screen.getByLabelText('確認コード'), '123456');
+    await user.type(screen.getByLabelText('新しいパスワード'), 'short');
+    await user.type(screen.getByLabelText('新しいパスワード（確認）'), 'short');
+    await user.click(screen.getByRole('button', { name: 'パスワードを再設定' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('パスワードは12文字以上で入力してください');
+    expect(mocks.confirmPasswordReset).not.toHaveBeenCalled();
+  });
+
   it('resets a forgotten password with an emailed code and returns to sign-in', async () => {
     mocks.requestPasswordReset.mockResolvedValue(undefined);
     mocks.confirmPasswordReset.mockResolvedValue(undefined);

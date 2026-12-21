@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Shared v2 node/edge presentation vocabulary for the LIGHT graph surfaces
 // (the graph-context popover and the derived-items list on the intent
 // workbench). The full GraphCanvas keeps its own richer NODE_TYPES config —
@@ -38,11 +39,55 @@ export const nodeTypeTextColor = (type: string): string => {
 
 // Compact display names for narrow badges.
 const SHORT_TYPES: Record<string, string> = {
-  StoryMapEntry: 'Map',
-  UnitOfWork: 'Unit',
-  UnitPullRequest: 'Unit PR',
-  TeamKnowledge: 'Knowledge',
-  LearningRule: 'Rule',
+  get Intent() {
+    return uiI18n.t('intent.singular');
+  },
+  get Artifact() {
+    return uiI18n.t('toolsRegistry.artifact');
+  },
+  get Question() {
+    return uiI18n.t('discussionPanel.question');
+  },
+  get Steering() {
+    return uiI18n.t('graphTypes.steering');
+  },
+  get Discussion() {
+    return uiI18n.t('discussionPanel.discussion');
+  },
+  get Story() {
+    return uiI18n.t('issueTypes.Story');
+  },
+  get Persona() {
+    return uiI18n.t('blockFields.persona');
+  },
+  get Requirement() {
+    return uiI18n.t('issueTypes.Requirement');
+  },
+  get Component() {
+    return uiI18n.t('graphTypes.component');
+  },
+  get Decision() {
+    return uiI18n.t('graphTypes.decision');
+  },
+  get Contract() {
+    return uiI18n.t('graphTypes.contract');
+  },
+
+  get StoryMapEntry() {
+    return uiI18n.t('graphTypes.map');
+  },
+  get UnitOfWork() {
+    return uiI18n.t('graphNodePanel.unit');
+  },
+  get UnitPullRequest() {
+    return uiI18n.t('graphTypes.unitPR');
+  },
+  get TeamKnowledge() {
+    return uiI18n.t('nodeStyles.knowledge');
+  },
+  get LearningRule() {
+    return uiI18n.t('workflowInsights.rule');
+  },
 };
 
 export const shortNodeType = (type: string): string => SHORT_TYPES[type] ?? type;
@@ -51,25 +96,63 @@ export const shortNodeType = (type: string): string => SHORT_TYPES[type] ?? type
 // the derived projection, and the item↔item traceability edges the derive
 // sweep materializes; see docs/v2-granular-graph.md).
 export const EDGE_LABELS: Record<string, string> = {
-  CONTAINS: 'contains',
-  PRODUCES: 'produces',
-  CONSUMES: 'consumes',
-  DERIVED_FROM: 'derived from',
-  RELATES_TO: 'relates to',
-  DEPENDS_ON: 'depends on',
-  INFLUENCES: 'influences',
-  DISCUSSES: 'discusses',
-  INFORMS: 'informs',
-  REVISES: 'revises',
-  CITES: 'cites',
-  HAS_SECTION: 'has section',
-  HAS_ITEM: 'has item',
-  COVERS: 'covers',
-  FOR_PERSONA: 'for persona',
-  IMPLEMENTS: 'implements',
-  EXPOSES: 'exposes',
-  CONSUMES_CONTRACT: 'consumes contract',
-  HAS_UNIT_PR: 'has unit PR',
+  get CONTAINS() {
+    return uiI18n.t('graphTypes.contains');
+  },
+  get PRODUCES() {
+    return uiI18n.t('graphTypes.produces');
+  },
+  get CONSUMES() {
+    return uiI18n.t('workflowInsights.consumes');
+  },
+  get DERIVED_FROM() {
+    return uiI18n.t('graphTypes.derivedFrom');
+  },
+  get RELATES_TO() {
+    return uiI18n.t('graphTypes.relatesTo');
+  },
+  get DEPENDS_ON() {
+    return uiI18n.t('graphTypes.dependsOn');
+  },
+  get INFLUENCES() {
+    return uiI18n.t('graphTypes.influences');
+  },
+  get DISCUSSES() {
+    return uiI18n.t('graphTypes.discusses');
+  },
+  get INFORMS() {
+    return uiI18n.t('graphTypes.informs');
+  },
+  get REVISES() {
+    return uiI18n.t('graphTypes.revises');
+  },
+  get CITES() {
+    return uiI18n.t('graphTypes.cites');
+  },
+  get HAS_SECTION() {
+    return uiI18n.t('nodeStyles.hasSection');
+  },
+  get HAS_ITEM() {
+    return uiI18n.t('graphTypes.hasItem');
+  },
+  get COVERS() {
+    return uiI18n.t('graphTypes.covers');
+  },
+  get FOR_PERSONA() {
+    return uiI18n.t('nodeStyles.forPersona');
+  },
+  get IMPLEMENTS() {
+    return uiI18n.t('graphTypes.implements');
+  },
+  get EXPOSES() {
+    return uiI18n.t('graphTypes.exposes');
+  },
+  get CONSUMES_CONTRACT() {
+    return uiI18n.t('nodeStyles.consumesContract');
+  },
+  get HAS_UNIT_PR() {
+    return uiI18n.t('nodeStyles.hasUnitPR');
+  },
 };
 
 export const humanEdgeLabel = (label: string): string =>

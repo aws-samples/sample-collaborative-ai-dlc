@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { useEffect, useState } from 'react';
 import {
   aidlcReleasesService,
@@ -68,7 +69,10 @@ export function useBlockLibraryRelease(
         if (!cancelled) {
           setState({
             release: null,
-            error: error instanceof Error ? error.message : 'Failed to load the release',
+            error:
+              error instanceof Error
+                ? error.message
+                : uiI18n.t('releaseContentsDialog.failedToLoadTheRelease'),
           });
         }
       });

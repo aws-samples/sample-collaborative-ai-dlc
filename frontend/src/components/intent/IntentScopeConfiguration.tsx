@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import type { ScopeSummary } from '@/hooks/useIntentScope';
 import type { ComponentProps } from 'react';
 import { ComposePanel } from '@/components/intent/ComposePanel';
@@ -45,14 +47,15 @@ export function IntentScopeConfiguration({
   composer,
   stageEditor,
 }: Props) {
+  const { t } = useTranslation();
   return (
     <section className="rounded-md border" aria-labelledby="scope-heading">
       <h2
         id="scope-heading"
         className="flex min-h-10 items-center gap-1 rounded-t-md bg-accent/60 px-2 py-2 text-sm font-medium"
       >
-        Scope
-        <span className="text-destructive" title="Required" aria-hidden="true">
+        {t('intentConfigurationDialog.scope')}
+        <span className="text-destructive" title={t('common.required')} aria-hidden="true">
           *
         </span>
       </h2>
@@ -63,10 +66,12 @@ export function IntentScopeConfiguration({
             <div className="flex items-center gap-2">
               <MousePointerClick className="h-4 w-4 text-muted-foreground" />
               <Label htmlFor="draft-scope" className="text-sm font-medium">
-                Predefined
+                {t('intentScopeConfiguration.predefined')}
               </Label>
             </div>
-            <p className="text-xs text-muted-foreground">Built-in stage sets for common work</p>
+            <p className="text-xs text-muted-foreground">
+              {t('intentScopeConfiguration.builtInStageSetsForCommonWork')}
+            </p>
             <Select
               required
               value={customized && scope ? '__composed__' : (scope ?? '')}
@@ -78,13 +83,19 @@ export function IntentScopeConfiguration({
             >
               <SelectTrigger id="draft-scope">
                 <SelectValue
-                  placeholder={customized ? `composed grid (${scope})` : 'Select a scope'}
+                  placeholder={
+                    customized
+                      ? uiI18n.t('intentScopeConfiguration.composedGridScope', { scope })
+                      : t('intentScopeConfiguration.selectAScope')
+                  }
                 />
               </SelectTrigger>
               <SelectContent>
                 {customized && scope && (
                   <SelectItem value="__composed__" disabled>
-                    composed grid ({scope})
+                    {t('intentScopeConfiguration.composedGrid')}
+                    {scope}
+                    {t('common.closeParen')}
                   </SelectItem>
                 )}
                 {scopeOptions.map((s) => (
@@ -106,11 +117,11 @@ export function IntentScopeConfiguration({
         {loading && stageEditor.stages.length === 0 && (
           <div className="space-y-2">
             <div className="flex items-center gap-2">
-              <Label className="text-sm font-medium">Stages</Label>
+              <Label className="text-sm font-medium">{t('composer.stages')}</Label>
               <Loader2
                 className="h-3.5 w-3.5 animate-spin text-muted-foreground"
                 role="status"
-                aria-label="Loading stages"
+                aria-label={t('intentScopeConfiguration.loadingStages')}
                 data-testid="stages-loader"
               />
             </div>
@@ -121,7 +132,7 @@ export function IntentScopeConfiguration({
         {stageEditor.stages.length > 0 && (
           <div className="space-y-2">
             <div className="flex items-center gap-2">
-              <Label className="text-sm font-medium">Stages</Label>
+              <Label className="text-sm font-medium">{t('composer.stages')}</Label>
               {customized && scope && (
                 <button
                   type="button"
@@ -135,7 +146,7 @@ export function IntentScopeConfiguration({
                     onSelectScope(back);
                   }}
                 >
-                  reset to scope
+                  {t('intentScopeConfiguration.resetToScope')}
                 </button>
               )}
             </div>
@@ -145,18 +156,26 @@ export function IntentScopeConfiguration({
               <p className="text-xs text-foreground" data-testid="scope-summary">
                 {(() => {
                   const label = customized
-                    ? 'Customized scope'
-                    : `"${scope.charAt(0).toUpperCase() + scope.slice(1)}" scope`;
+                    ? t('intentScopeConfiguration.customizedScope')
+                    : uiI18n.t('intentScopeConfiguration.valueScope', {
+                        value: scope.charAt(0).toUpperCase() + scope.slice(1),
+                      });
                   const parts = [
-                    `Runs ${summary.executedStages} of ${summary.totalStages} stages`,
-                    `${summary.approvalGates} approval gate${summary.approvalGates === 1 ? '' : 's'}`,
+                    t('composePanel.runsExecutedStagesOfTotalStagesStages', {
+                      executedStages: summary.executedStages,
+                      totalStages: summary.totalStages,
+                    }),
+                    uiI18n.t('quantities.approvalGate', { count: summary.approvalGates }),
                   ];
                   if (summary.perUnitStages > 0) {
-                    parts.push(
-                      `${summary.perUnitStages} stage${summary.perUnitStages === 1 ? '' : 's'} fan${summary.perUnitStages === 1 ? 's' : ''} out per unit of work`,
-                    );
+                    parts.push(uiI18n.t('quantities.fanOut', { count: summary.perUnitStages }));
                   }
-                  if (summary.skippedStages > 0) parts.push(`${summary.skippedStages} deselected`);
+                  if (summary.skippedStages > 0)
+                    parts.push(
+                      uiI18n.t('intentScopeConfiguration.skippedstagesDeselected', {
+                        skippedStages: summary.skippedStages,
+                      }),
+                    );
                   return `${label}: ${parts.join(' · ')}`;
                 })()}
               </p>
@@ -184,8 +203,8 @@ export function IntentScopeConfiguration({
             {/* Optional stage refinement — collapsed by default */}
             <Disclosure
               variant="row"
-              title="Customize stages"
-              summary="Optional"
+              title={t('intentScopeConfiguration.customizeStages')}
+              summary={t('intentScopeConfiguration.optional')}
               open={expanded}
               onOpenChange={onExpandedChange}
               className={`rounded-md border ${
@@ -196,9 +215,7 @@ export function IntentScopeConfiguration({
               contentClassName="space-y-2 px-3 pb-3 pt-0"
             >
               <p className="text-xs text-muted-foreground">
-                Every stage this workflow can run, grouped by phase. Checked stages execute;
-                unchecked ones are skipped, and downstream stages treat their outputs as absent by
-                design. Initialization always runs.
+                {t('intentScopeConfiguration.everyStageThisWorkflowCanRunGrouped')}
               </p>
               <StageGridEditor {...stageEditor} />
             </Disclosure>

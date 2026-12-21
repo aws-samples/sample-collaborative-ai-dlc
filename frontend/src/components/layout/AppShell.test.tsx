@@ -198,7 +198,7 @@ vi.mock('@/components/layout/ActivityPanel', () => ({
   ActivityPanel: ({ onClose }: { onClose?: () => void }) => (
     <div data-testid="activity-panel">
       {onClose && (
-        <button aria-label="Close activity panel" onClick={onClose}>
+        <button data-panel-close aria-label="Close activity panel" onClick={onClose}>
           close
         </button>
       )}
@@ -209,7 +209,12 @@ vi.mock('@/components/layout/IntentActivityPanel', () => ({
   IntentActivityPanel: ({ onClose }: { onClose?: () => void }) => (
     <div data-testid="intent-activity-panel">
       {onClose && (
-        <button data-testid="close-panel" aria-label="Close activity panel" onClick={onClose}>
+        <button
+          data-panel-close
+          data-testid="close-panel"
+          aria-label="Close activity panel"
+          onClick={onClose}
+        >
           close
         </button>
       )}
@@ -263,6 +268,7 @@ vi.mock('@/components/discussion/DiscussionPanel', async () => {
         <div data-testid="discussion-panel">
           {discussion?.loading ? 'Loading discussion' : discussion?.activeDiscussion?.entityTitle}
           <button
+            data-panel-close
             aria-label="Close discussion"
             onClick={() => {
               discussion?.close();

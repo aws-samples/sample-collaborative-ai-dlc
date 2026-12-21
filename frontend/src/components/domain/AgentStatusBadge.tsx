@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { StatusPill } from '@/components/ui/status-pill';
 import { getStatus, type StatusKeyMap } from '@/lib/statusModel';
@@ -35,15 +37,19 @@ export function AgentStatusBadge({
   compact = false,
   className,
 }: AgentStatusBadgeProps) {
+  const { t } = useTranslation();
   const key = status ?? 'idle';
   const stageKey = STAGE_KEY[key];
   const entry = getStatus('stage', stageKey);
   // Discussion assists are in-thread helpers, not pipeline phases.
   const typeLabel =
     agentType === 'discussion'
-      ? 'Discussion assist'
+      ? t('agentStatusBadge.discussionAssist')
       : agentType
-        ? `${agentType.charAt(0).toUpperCase()}${agentType.slice(1).replace(/[_-]/g, ' ')} agent`
+        ? uiI18n.t('agentStatusBadge.valueValueNextAgent', {
+            value: agentType.charAt(0).toUpperCase(),
+            valueNext: agentType.slice(1).replace(/[_-]/g, ' '),
+          })
         : null;
 
   if (compact) {

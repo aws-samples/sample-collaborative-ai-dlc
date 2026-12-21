@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // Client-side view over the intent knowledge graph (GET .../intents/{id}/graph)
 // — the v2 port of v1's useSprintGraph. One module-level SWR cache is shared
 // by every consumer (workbench popovers, the derived-items section, and the
@@ -116,7 +117,7 @@ export function useIntentGraph(projectId: string, intentId: string): IntentGraph
         if (!cancelled) setEntry(fresh);
       })
       .catch(() => {
-        if (!cancelled) setError('Failed to load knowledge graph');
+        if (!cancelled) setError(uiI18n.t('useIntentGraph.failedToLoadKnowledgeGraph'));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

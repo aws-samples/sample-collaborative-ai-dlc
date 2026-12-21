@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AlertCircle, KeyRound, Loader2, XCircle } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -11,8 +13,8 @@ import {
 } from '@/services/agents';
 import { AuthenticationImpactReview } from './AuthenticationImpactReview';
 import {
-  APPLIES_AT_NEXT_START,
-  NOT_AFFECTED_MESSAGE,
+  appliesAtNextStart,
+  notAffectedMessage,
   authChangeErrorMessage,
   credentialChangeEffect,
   isStaleReviewError,
@@ -55,28 +57,36 @@ interface Props {
 
 const COPY: Record<Scope, { title: string; description: string }> = {
   platform: {
-    title: 'Platform Agent Credentials',
-    description: 'Fallback credentials used when no personal or space credential is configured.',
+    get title() {
+      return uiI18n.t('keys.platform');
+    },
+    get description() {
+      return uiI18n.t('keys.fallback');
+    },
   },
   space: {
-    title: 'Agent credentials',
-    description: 'Used for members without a personal credential; overrides the platform fallback.',
+    get title() {
+      return uiI18n.t('keys.credentials');
+    },
+    get description() {
+      return uiI18n.t('keys.spaceHint');
+    },
   },
   personal: {
-    title: 'Your agent keys',
-    description:
-      'Optional. Agents you run use your own keys in every space. Without them, the space or platform key is used.',
+    get title() {
+      return uiI18n.t('keys.personal');
+    },
+    get description() {
+      return uiI18n.t('keys.personalHint');
+    },
   },
 };
 
 // Why a connection mode needs no Bedrock key at this scope.
 const BEDROCK_ACCESS_COPY: Record<Scope, (mode: string) => string> = {
-  personal: (mode) =>
-    `Your administrators provide Bedrock access through ${mode}, so you don't need a Bedrock key.`,
-  space: (mode) =>
-    `Agents in this space get Bedrock access through ${mode}, so a space Bedrock key is not used.`,
-  platform: (mode) =>
-    `Agents get Bedrock access through ${mode}, so a platform Bedrock key is not used.`,
+  personal: (mode) => uiI18n.t('keys.managed', { mode }),
+  space: (mode) => uiI18n.t('keys.managedSpace', { mode }),
+  platform: (mode) => uiI18n.t('keys.managedPlatform', { mode }),
 };
 
 /**
@@ -123,13 +133,13 @@ const savedNote = (scope: Scope, value: AgentCredentialUpdate, checked: boolean)
   );
   if (!changes.length) return null;
   return [
-    ...(changes.every((change) => change.clear) ? ['Removed.'] : []),
+    ...(changes.every((change) => change.clear) ? [uiI18n.t('keys.removed')] : []),
     ...changes.map((change) =>
       credentialChangeEffect(SOURCE[scope], change.field, change.clear ? 'clear' : 'rotate'),
     ),
-    APPLIES_AT_NEXT_START,
-    ...(checked ? [NOT_AFFECTED_MESSAGE] : []),
-    'You can change or remove keys here at any time.',
+    appliesAtNextStart(),
+    ...(checked ? [notAffectedMessage()] : []),
+    uiI18n.t('keys.editHint'),
   ].join(' ');
 };
 
@@ -150,7 +160,7 @@ function cachedCredentials(scope: Scope, projectId?: string): AgentCredentialSta
 }
 
 const loadErrorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : 'Failed to load agent credentials';
+  error instanceof Error ? error.message : uiI18n.t('keys.loadError');
 
 const fallbackOf = (scope: Scope, status: AgentCredentialStatus | undefined) =>
   scope === 'space' && status
@@ -163,6 +173,7 @@ export function AgentCredentialScopeCard({
   presentation = 'card',
   requiredProviders,
 }: Props) {
+  const { t } = useTranslation();
   const identity = `${scope}\0${projectId ?? ''}`;
   const activeIdentityRef = useRef<string | null>(null);
   const isCurrentIdentity = useCallback(() => activeIdentityRef.current === identity, [identity]);
@@ -329,7 +340,7 @@ export function AgentCredentialScopeCard({
     } catch (error) {
       if (!isCurrentIdentity()) return;
       console.error(`Failed to save ${scope} agent credentials:`, error);
-      setErrorMessage(authChangeErrorMessage(error, 'Failed to save agent credentials'));
+      setErrorMessage(authChangeErrorMessage(error, t('keys.saveError')));
       setSaveResult('error');
     } finally {
       if (isCurrentIdentity()) {
@@ -361,7 +372,7 @@ export function AgentCredentialScopeCard({
     } catch (error) {
       if (!isCurrentIdentity()) return;
       console.error(`Failed to clear ${scope} agent credential:`, error);
-      setErrorMessage(authChangeErrorMessage(error, 'Failed to clear agent credential'));
+      setErrorMessage(authChangeErrorMessage(error, t('keys.clearError')));
       setSaveResult('error');
     } finally {
       if (isCurrentIdentity()) {
@@ -393,9 +404,7 @@ export function AgentCredentialScopeCard({
     } catch (error) {
       if (!isCurrentIdentity()) return;
       if (isStaleReviewError(error)) setPendingReview(null);
-      setErrorMessage(
-        authChangeErrorMessage(error, 'Failed to save the change. Confirm it again to retry.'),
-      );
+      setErrorMessage(authChangeErrorMessage(error, t('keys.retry')));
       setSaveResult('error');
     } finally {
       if (isCurrentIdentity()) setSaving(false);
@@ -419,16 +428,16 @@ export function AgentCredentialScopeCard({
   const description = !connectionMode
     ? COPY[scope].description
     : scope === 'platform'
-      ? `Agents use the platform ${modeLabel} connection. Kiro keeps its separate API key.`
+      ? t('keys.connection', { modeLabel })
       : scope === 'space'
-        ? `Agents inherit the platform ${modeLabel} connection unless this space has its own. Kiro keeps its separate API key.`
-        : 'Your administrators provide Bedrock access. You can still add your own Kiro key for the agents you run.';
+        ? t('keys.inherit', { modeLabel })
+        : t('keys.access');
   const personalKeysLabel =
     configuredCount > 1
-      ? 'Using your own keys'
+      ? t('keys.own')
       : settings?.bedrockBearerTokenSet
-        ? 'Using your own Bedrock key'
-        : 'Using your own Kiro key';
+        ? t('keys.ownBedrock')
+        : t('keys.ownKiro');
   // With a Bedrock gateway the same field holds a gateway key, which only Claude Code can use.
   const gatewayHost = bedrockGatewayHost(settings?.bedrockGatewayUrl);
   const bedrockKeyField = bedrockKeyFieldCopy(gatewayHost);
@@ -438,7 +447,7 @@ export function AgentCredentialScopeCard({
       provider === 'bedrock'
         ? platformFallback?.bedrockBearerTokenSet
         : platformFallback?.kiroApiKeySet;
-    return available ? ' A platform fallback is available.' : ' No platform fallback is set.';
+    return available ? t('keys.available') : t('keys.unavailable');
   };
   const keySetAnywhere = (provider: CredentialProvider) =>
     provider === 'bedrock'
@@ -448,10 +457,10 @@ export function AgentCredentialScopeCard({
     scope === 'space' ? (requiredProviders ?? []).filter((p) => !keySetAnywhere(p)) : [];
   const missingLabel =
     missingProviders.length === 2
-      ? 'Keys missing'
+      ? t('keys.missing')
       : missingProviders[0] === 'kiro'
-        ? 'Kiro key missing'
-        : 'Bedrock key missing';
+        ? t('keys.kiroMissing')
+        : t('keys.bedrockMissing');
   const platformHasKey = Boolean(
     platformFallback?.bedrockBearerTokenSet || platformFallback?.kiroApiKeySet,
   );
@@ -464,13 +473,13 @@ export function AgentCredentialScopeCard({
         // The personal view only knows the platform default; a space may use its own.
         okLabel={
           scope === 'personal'
-            ? 'Platform default ready'
+            ? t('keys.defaultReady')
             : inheritsConnection
-              ? 'Using platform connection'
-              : `${modeLabel} configured`
+              ? t('keys.platformConnection')
+              : t('keys.configured', { modeLabel })
         }
         notOkLabel={
-          scope === 'personal' ? 'Platform default needs attention' : `${modeLabel} needs attention`
+          scope === 'personal' ? t('keys.checkDefault') : t('keys.checkMode', { modeLabel })
         }
         notOkTone="warning"
       />
@@ -478,7 +487,7 @@ export function AgentCredentialScopeCard({
       <ConfigStatusBadge
         ok={configuredCount > 0}
         okLabel={personalKeysLabel}
-        notOkLabel="Not set: shared keys are used"
+        notOkLabel={t('keys.shared')}
       />
     ) : scope === 'space' ? (
       // The rows already say which keys are set, so a space with its keys shows no status.
@@ -489,14 +498,16 @@ export function AgentCredentialScopeCard({
             missingProviders.length
               ? missingLabel
               : platformHasKey
-                ? 'Uses platform keys'
-                : 'No keys set'
+                ? t('keys.usePlatform')
+                : t('keys.noKeys')
           }
           notOkTone={missingProviders.length ? 'warning' : 'neutral'}
         />
       )
     ) : (
-      configuredCount === 0 && <ConfigStatusBadge notOkLabel="No credentials" notOkTone="warning" />
+      configuredCount === 0 && (
+        <ConfigStatusBadge notOkLabel={t('keys.noCredentials')} notOkTone="warning" />
+      )
     ));
 
   // Open only when this scope deviates from inheritance or something is missing.
@@ -522,7 +533,11 @@ export function AgentCredentialScopeCard({
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <p className="flex items-center gap-2 text-xs font-medium text-foreground">
           {input.label}
-          <ConfigStatusBadge ok={input.isSet} okLabel="Set" notOkLabel="Not set" />
+          <ConfigStatusBadge
+            ok={input.isSet}
+            okLabel={t('keys.set')}
+            notOkLabel={t('keys.unset')}
+          />
         </p>
         <p className="text-2xs text-muted-foreground">{input.helpText}</p>
       </div>
@@ -531,7 +546,9 @@ export function AgentCredentialScopeCard({
           type="button"
           size="xs"
           variant="outline"
-          aria-label={`${input.isSet ? 'Rotate' : 'Add'} ${input.shortName}`}
+          aria-label={t(input.isSet ? 'keys.rotateLabel' : 'keys.addLabel', {
+            name: input.shortName,
+          })}
           ref={(button) => {
             rowButtons.current[input.field] = button;
           }}
@@ -543,7 +560,7 @@ export function AgentCredentialScopeCard({
             setNote(null);
           }}
         >
-          {input.isSet ? 'Rotate' : 'Add'}
+          {input.isSet ? t('keys.rotate') : t('jira.addAction')}
         </Button>
         {input.isSet && (
           <Button
@@ -551,7 +568,7 @@ export function AgentCredentialScopeCard({
             size="xs"
             variant="ghost"
             className="text-muted-foreground hover:text-destructive"
-            aria-label={`Clear ${input.shortName}`}
+            aria-label={t('keys.clearLabel', { key: input.shortName })}
             disabled={busy}
             onClick={() => void clearSecret(input.field)}
           >
@@ -560,15 +577,15 @@ export function AgentCredentialScopeCard({
             ) : (
               <XCircle className="h-3 w-3" aria-hidden="true" />
             )}
-            Clear
+            {t('keys.clear')}
           </Button>
         )}
       </div>
     </div>
   );
-  const bedrockShortName = gatewayHost ? 'gateway key' : 'Bedrock key';
+  const bedrockShortName = gatewayHost ? t('keys.gateway') : t('keys.bedrock');
   const bedrockHelp = `${bedrockKeyField.helpText}${fallbackText('bedrock') ?? ''}`;
-  const kiroHelp = `Enables the Kiro CLI.${fallbackText('kiro') ?? ''}`;
+  const kiroHelp = t('keys.kiroHint', { fallback: fallbackText('kiro') ?? '' });
 
   const body = loading ? (
     <div className="space-y-3">
@@ -587,7 +604,7 @@ export function AgentCredentialScopeCard({
         {loadError}
       </p>
       <Button type="button" variant="outline" size="sm" onClick={retryLoad}>
-        Retry
+        {t('common.retry')}
       </Button>
     </div>
   ) : (
@@ -599,10 +616,12 @@ export function AgentCredentialScopeCard({
         >
           <p className="flex items-start gap-2 text-xs text-destructive">
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Couldn't refresh credentials. What is shown may be out of date. {loadError}</span>
+            <span>
+              {t('keys.refreshError')} {loadError}
+            </span>
           </p>
           <Button type="button" variant="outline" size="sm" onClick={retryLoad}>
-            Retry
+            {t('common.retry')}
           </Button>
         </div>
       )}
@@ -620,13 +639,13 @@ export function AgentCredentialScopeCard({
         // The server rejects every Bedrock key write in a connection mode,
         // clearing included, so offer neither an input nor a Clear button.
         <div className="space-y-1">
-          <p className="text-xs font-medium text-foreground">Bedrock key</p>
+          <p className="text-xs font-medium text-foreground">{t('keys.bedrock')}</p>
           <p className="text-2xs text-muted-foreground">
             {BEDROCK_ACCESS_COPY[scope](modeLabel ?? '')}
           </p>
           {settings?.bedrockBearerTokenSet && (
             <p className="text-2xs text-muted-foreground">
-              A Bedrock key is still saved here, but it is not used while {modeLabel} is active.
+              {t('keys.unused', { mode: modeLabel ?? '' })}
             </p>
           )}
         </div>
@@ -641,12 +660,8 @@ export function AgentCredentialScopeCard({
             setPendingReview(null);
             setNote(null);
           }}
-          emptyPlaceholder={
-            gatewayHost ? 'Paste your gateway key' : 'Paste your Bedrock bearer token'
-          }
-          rotatePlaceholder={
-            gatewayHost ? 'Paste the new gateway key' : 'Paste the new Bedrock bearer token'
-          }
+          emptyPlaceholder={gatewayHost ? t('keys.pasteGateway') : t('keys.pasteToken')}
+          rotatePlaceholder={gatewayHost ? t('keys.newGateway') : t('keys.newToken')}
           onClear={() => clearSecret('bedrockBearerToken')}
           clearing={clearingSecret === 'bedrockBearerToken'}
           disabled={busy}
@@ -670,7 +685,7 @@ export function AgentCredentialScopeCard({
       {editing.kiroApiKey ? (
         <SecretField
           id={`${scope}-kiro-api-key`}
-          label="Kiro API Key"
+          label={t('keys.kiroApi')}
           isSet={Boolean(settings?.kiroApiKeySet)}
           value={kiroApiKey}
           onChange={(value) => {
@@ -678,8 +693,8 @@ export function AgentCredentialScopeCard({
             setPendingReview(null);
             setNote(null);
           }}
-          emptyPlaceholder="Paste your Kiro API key"
-          rotatePlaceholder="Paste the new Kiro API key"
+          emptyPlaceholder={t('keys.pasteKiro')}
+          rotatePlaceholder={t('keys.newKiro')}
           onClear={() => clearSecret('kiroApiKey')}
           clearing={clearingSecret === 'kiroApiKey'}
           disabled={busy}
@@ -690,8 +705,8 @@ export function AgentCredentialScopeCard({
       ) : (
         keyRow({
           field: 'kiroApiKey',
-          label: 'Kiro API Key',
-          shortName: 'Kiro key',
+          label: t('keys.kiroApi'),
+          shortName: t('keys.kiro'),
           isSet: Boolean(settings?.kiroApiKeySet),
           helpText: kiroHelp,
         })
@@ -718,7 +733,7 @@ export function AgentCredentialScopeCard({
                 onClick={save}
                 disabled={!hasChanges || clearingSecret !== null}
                 saving={saving}
-                label="Save credentials"
+                label={t('keys.save')}
                 result={saveResult}
                 errorMessage={errorMessage}
               />
@@ -735,15 +750,17 @@ export function AgentCredentialScopeCard({
                   setPendingReview(null);
                 }}
               >
-                Cancel
+                {t('common.cancel')}
               </Button>
             </div>
           ) : saveResult === 'error' ? (
             <p role="alert" className="text-xs text-destructive">
-              {errorMessage || 'Failed to save'}
+              {errorMessage || t('settings.saveError')}
             </p>
           ) : (
-            saveResult === 'saved' && <p className="text-xs text-agent-success">Saved</p>
+            saveResult === 'saved' && (
+              <p className="text-xs text-agent-success">{t('keys.saved')}</p>
+            )
           )}
           {note && (
             <p role="status" className="text-xs text-muted-foreground">

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useRef, type ReactNode } from 'react';
 import { Paperclip } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -14,8 +16,8 @@ import { DiscussionAttachmentIcon } from '@/components/discussion/DiscussionAtta
 export function FileAttachmentMenu({
   onPick,
   disabled = false,
-  label = 'Add attachment',
-  inputLabel = 'Choose attachment',
+  label = uiI18n.t('fileAttachmentMenu.addAttachment'),
+  inputLabel = uiI18n.t('fileAttachmentMenu.chooseAttachment'),
   align = 'start',
   children,
 }: {
@@ -26,11 +28,12 @@ export function FileAttachmentMenu({
   align?: 'start' | 'end';
   children?: ReactNode;
 }) {
+  const { t } = useTranslation();
   const documentInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const choices = [
-    { type: 'document' as const, name: 'Documents', input: documentInput },
-    { type: 'image' as const, name: 'Images', input: imageInput },
+    { type: 'document' as const, name: t('fileAttachmentMenu.documents'), input: documentInput },
+    { type: 'image' as const, name: t('fileAttachmentMenu.images'), input: imageInput },
   ];
   return (
     <>

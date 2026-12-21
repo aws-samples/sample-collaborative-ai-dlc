@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import * as React from 'react';
 import { Link } from 'react-router';
 import {
@@ -137,19 +139,24 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? '' : 's'}`;
-
 function formatElapsed(ms: number): string {
-  if (ms < MINUTE) return 'under 1 min';
-  if (ms < HOUR) return `${Math.floor(ms / MINUTE)} min`;
+  if (ms < MINUTE) return uiI18n.t('status.underMinute');
+  if (ms < HOUR) return uiI18n.t('status.minutes', { value: Math.floor(ms / MINUTE) });
   if (ms < DAY) {
     const hours = Math.floor(ms / HOUR);
     const minutes = Math.floor((ms % HOUR) / MINUTE);
-    return minutes ? `${hours} h ${minutes} min` : `${hours} h`;
+    return minutes
+      ? uiI18n.t('intentOutcomeCallout.hoursHMinutesMin', { hours, minutes })
+      : uiI18n.t('intentOutcomeCallout.hoursH', { hours });
   }
   const days = Math.floor(ms / DAY);
   const hours = Math.floor((ms % DAY) / HOUR);
-  return hours ? `${plural(days, 'day')} ${hours} h` : plural(days, 'day');
+  return hours
+    ? uiI18n.t('intentOutcomeCallout.valueHoursH', {
+        value: uiI18n.t('quantities.day', { count: days }),
+        hours,
+      })
+    : uiI18n.t('quantities.day', { count: days });
 }
 
 const toMs = (value: string | null | undefined) => {
@@ -177,7 +184,8 @@ function pullRequestLinks(detail: IntentDetail): PullRequestLink[] {
     if (!href || seen.has(href)) return;
     seen.add(href);
     const short = repoShortName(repo);
-    const numberLabel = number != null && number !== '' ? `PR #${number}` : 'Pull request';
+    const numberLabel =
+      number != null && number !== '' ? `PR #${number}` : uiI18n.t('deliveryStatus.pullRequest');
     links.push({ key: href, href, label: short ? `${numberLabel} · ${short}` : numberLabel });
   };
   for (const pr of detail.pullRequests ?? []) push(pr.prUrl, pr.prNumber, pr.repository);
@@ -188,13 +196,21 @@ function pullRequestLinks(detail: IntentDetail): PullRequestLink[] {
 }
 
 export const GATE_VERB: Record<IntentGate['kind'], string> = {
-  question: 'Answer',
-  validation: 'Review',
-  approval: 'Decide',
-  'review-verdict': 'Decide',
+  get question() {
+    return uiI18n.t('graphNodePanel.answer');
+  },
+  get validation() {
+    return uiI18n.t('navigation.review');
+  },
+  get approval() {
+    return uiI18n.t('intentOutcomeCallout.decide');
+  },
+  get 'review-verdict'() {
+    return uiI18n.t('intentOutcomeCallout.decide');
+  },
 };
 
-export const GATE_NOUN: Record<IntentGate['kind'], string> = {
+export const GATE_NOUN: Record<IntentGate['kind'], 'question' | 'review' | 'decision'> = {
   question: 'question',
   validation: 'review',
   approval: 'decision',
@@ -253,6 +269,7 @@ function ActionButton({
   confirm?: Confirmation;
   children: React.ReactNode;
 }) {
+  const { t } = useTranslation();
   const [open, setOpen] = React.useState(false);
   const button = (
     <Button
@@ -277,7 +294,7 @@ function ActionButton({
           <AlertDialogDescription>{confirm.description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Keep run</AlertDialogCancel>
+          <AlertDialogCancel>{t('intent.keepRun')}</AlertDialogCancel>
           <AlertDialogAction
             onClick={() => {
               setOpen(false);
@@ -330,6 +347,7 @@ export function IntentOutcomeCallout({
   actions = {},
   className,
 }: IntentOutcomeCalloutProps) {
+  const { t } = useTranslation();
   const { intent, stages, gates } = detail;
   const stageName = (stageId: string) => displayStageName(stageId, stageNameOf?.(stageId));
 
@@ -351,24 +369,37 @@ export function IntentOutcomeCallout({
     intent.currentStage ?? stages.find((s) => s.state === 'RUNNING')?.stageId ?? null;
   // A native intent has no stage rows yet, so no wording may place it at one.
   const native = isNativeIntent(intent);
-  const beforeItRan = native ? 'the run started' : 'the first stage';
-  const failedEarly = native ? 'Failed' : 'Failed before the first stage';
+  const beforeItRan = native
+    ? uiI18n.t('intentOutcomeCallout.theRunStarted')
+    : uiI18n.t('intentOutcomeCallout.theFirstStage');
+  const failedEarly = native
+    ? t('work.failed')
+    : t('intentOutcomeCallout.failedBeforeTheFirstStage');
 
   // Every attempt's metrics: the intent's spend so far, not one run's.
   const spentSoFar = summarizeCost(detail.metrics);
   const costSentence =
     spentSoFar && spentSoFar.priced
-      ? ` So far this intent has cost ${spentSoFar.estimated ? 'about ' : ''}${formatCost(spentSoFar.totalCost, spentSoFar.currency)}.`
+      ? uiI18n.t('intentOutcomeCallout.soFarThisIntentHasCostValue', {
+          value: spentSoFar.estimated ? uiI18n.t('intentOutcomeCallout.about') : '',
+          valueNext: formatCost(spentSoFar.totalCost, spentSoFar.currency),
+        })
       : '';
   const restartWorkflowConfirm: Confirmation = {
-    title: 'Restart this workflow from the beginning?',
-    description: `A new run starts and agents begin working — and spending — again. The ${intent.status === 'FAILED' ? 'failed' : 'current'} run stays in history.${costSentence}`,
-    confirm: 'Restart workflow',
+    title: t('intentOutcomeCallout.restartThisWorkflowFromTheBeginning'),
+    description: uiI18n.t('intentOutcomeCallout.aNewRunStartsAndAgentsBegin', {
+      value:
+        intent.status === 'FAILED'
+          ? uiI18n.t('intentActivityPanel.failed')
+          : uiI18n.t('intentOutcomeCallout.currentRun'),
+      costSentence,
+    }),
+    confirm: t('intentOutcomeCallout.restartWorkflow'),
   };
   const restartStageConfirm = (stageId: string): Confirmation => ({
-    title: `Restart from ${stageName(stageId)}?`,
-    description: `Agents run this stage and everything after it again, so new costs apply. Completed stages are kept; the previous attempt stays in history.${costSentence}`,
-    confirm: 'Restart from this stage',
+    title: t('intentOutcomeCallout.restartFromValue', { value: stageName(stageId) }),
+    description: t('intentOutcomeCallout.agentsRunThisStageAndEverythingAfter', { costSentence }),
+    confirm: t('intentOutcomeCallout.restartFromThisStage'),
   });
   // Restart from the stage when the caller allows it, else the whole workflow.
   const restartStage = actions.restartFromStage;
@@ -380,7 +411,7 @@ export function IntentOutcomeCallout({
         icon={RotateCcw}
         confirm={restartStageConfirm(restartStage.stageId)}
       >
-        Restart from {stageName(restartStage.stageId)}
+        {t('intentOutcomeCallout.restartFrom')} {stageName(restartStage.stageId)}
       </ActionButton>
     ) : actions.startAgain ? (
       <ActionButton
@@ -389,7 +420,7 @@ export function IntentOutcomeCallout({
         icon={Play}
         confirm={restartWorkflowConfirm}
       >
-        Restart workflow
+        {t('intentOutcomeCallout.restartWorkflow')}
       </ActionButton>
     ) : null;
   const pullRequest = pullRequestLinks(detail)[0];
@@ -400,10 +431,10 @@ export function IntentOutcomeCallout({
   switch (intent.status) {
     case 'DRAFT': {
       kind = 'draft';
-      title = 'Draft — not started yet';
+      title = t('intentOutcomeCallout.draftNotStartedYet');
       action = links.compose ? (
         <LinkButton to={links.compose} variant="default">
-          Continue composing
+          {t('intentOutcomeCallout.continueComposing')}
         </LinkButton>
       ) : null;
       break;
@@ -419,7 +450,7 @@ export function IntentOutcomeCallout({
       const pending = open.filter((d) => d.kind === 'gate');
       const resumeAction = actions.resume ? (
         <ActionButton action={actions.resume} variant="default" icon={Play}>
-          Resume run
+          {t('intent.resumeRun')}
         </ActionButton>
       ) : null;
 
@@ -435,15 +466,24 @@ export function IntentOutcomeCallout({
         const asked =
           noun === 'question'
             ? mine.length === 0
-              ? 'Questions are waiting for answers'
-              : 'Questions need your answers'
+              ? t('intentOutcomeCallout.questionsAreWaitingForAnswers')
+              : t('intentOutcomeCallout.questionsNeedYourAnswers')
             : mine.length === 0
-              ? `${plural(count, noun)} waiting for an answer`
+              ? uiI18n.t('intentOutcomeCallout.valueWaitingForAnAnswer', {
+                  value: uiI18n.t(`quantities.${noun}`, { count }),
+                })
               : count === 1
-                ? `1 ${noun} needs your answer`
-                : `${count} ${noun}s need your answer`;
+                ? uiI18n.t('intentOutcomeCallout.text1NounNeedsYourAnswer', {
+                    noun: uiI18n.t(`quantities.${noun}Label`, { count: 1 }),
+                  })
+                : uiI18n.t('intentOutcomeCallout.valueNounSNeedYourAnswer', {
+                    value: count,
+                    noun: uiI18n.t(`quantities.${noun}Label`, { count: 1 }),
+                  });
         // The pill in the header carries the age; here only what is open.
-        title = resumeRequired ? `${asked} · a saved answer did not continue` : asked;
+        title = resumeRequired
+          ? uiI18n.t('intentOutcomeCallout.askedASavedAnswerDidNotContinue', { asked })
+          : asked;
         const questionAction = gateAction(shown[0], stageName, onAnswer, links, mine.length > 0);
         action =
           mine.length === 0 && resumeRequired && actions.resume && !actions.resume.disabled
@@ -451,36 +491,56 @@ export function IntentOutcomeCallout({
             : questionAction;
       } else if (resumeRequired) {
         kind = 'resume_required';
-        title = 'Your answer was saved but the run did not continue';
+        title = t('intent.resumeRequired');
         action = resumeAction;
       } else if (intent.status !== 'WAITING' && derived.stalled) {
         kind = 'stalled';
         const age = ageLabel(derived.since, now, { coarse: true });
         title =
           intent.status !== 'CREATED'
-            ? `Stalled${currentStageId ? ` at ${stageName(currentStageId)}` : ''} — no activity for ${age}`
+            ? uiI18n.t('intentOutcomeCallout.stalledValueNoActivityForAge', {
+                value: currentStageId
+                  ? uiI18n.t('intentOutcomeCallout.atValue', { value: stageName(currentStageId) })
+                  : '',
+                age,
+              })
             : intent.orchestratorStartedAt
-              ? `Stalled while preparing the workspace — no activity for ${age}`
-              : `Stalled before ${beforeItRan} — never picked up, no activity for ${age}`;
+              ? t('intentOutcomeCallout.stalledWhilePreparingTheWorkspaceNoActivity', { age })
+              : t('intentOutcomeCallout.stalledBeforeBeforeItRanNeverPickedUpNo', {
+                  beforeItRan,
+                  age,
+                });
         action = restartAction();
       } else if (intent.status === 'CREATED') {
         kind = 'created';
         const age = ageLabel(intent.createdAt ?? intent.updatedAt, now);
-        title = age ? `Starting · requested ${age} ago` : 'Starting';
+        title = age
+          ? t('intentOutcomeCallout.startingRequestedAgeAgo', { age })
+          : t('status.starting');
       } else if (intent.status === 'RUNNING') {
         kind = 'running';
         pulse = true;
         const age = ageLabel(activity, now);
-        const working = currentStageId ? `Working on ${stageName(currentStageId)}` : 'Working';
-        title = age ? `${working} · last activity ${age} ago` : working;
+        const working = currentStageId
+          ? t('intentOutcomeCallout.workingOnValue', { value: stageName(currentStageId) })
+          : t('intentOutcomeCallout.working');
+        title = age
+          ? uiI18n.t('intentOutcomeCallout.workingLastActivityAgeAgo', { working, age })
+          : working;
       } else if (open[0]?.kind === 'stage') {
         kind = 'waiting';
         const parked = open[0].stage;
-        title = `Parked at ${parked.stageId ? stageName(parked.stageId) : 'a stage'} — nothing to answer`;
-        action = links.details ? <LinkButton to={links.details}>View activity</LinkButton> : null;
+        title = t('intentOutcomeCallout.parkedAtValueNothingToAnswer', {
+          value: parked.stageId
+            ? stageName(parked.stageId)
+            : uiI18n.t('intentOutcomeCallout.aStage'),
+        });
+        action = links.details ? (
+          <LinkButton to={links.details}>{t('work.activity')}</LinkButton>
+        ) : null;
       } else {
         kind = 'waiting_engine';
-        title = 'Waiting on the engine — no action needed from you';
+        title = t('intentOutcomeCallout.waitingOnTheEngineNoActionNeeded');
       }
       break;
     }
@@ -499,10 +559,16 @@ export function IntentOutcomeCallout({
         intent.currentStage ??
         null;
       title = failedStageId
-        ? `Failed at ${stageName(failedStageId)} — ${failure.sentence}`
+        ? t('intentOutcomeCallout.failedAtValueSentence', {
+            value: stageName(failedStageId),
+            sentence: failure.sentence,
+          })
         : `${failedEarly} — ${failure.sentence}`;
       action =
-        restartAction() ?? (links.logs ? <LinkButton to={links.logs}>Open logs</LinkButton> : null);
+        restartAction() ??
+        (links.logs ? (
+          <LinkButton to={links.logs}>{t('intentOutcomeCallout.openLogs')}</LinkButton>
+        ) : null);
       break;
     }
 
@@ -527,11 +593,14 @@ export function IntentOutcomeCallout({
           );
       title =
         start !== null && end !== null && end >= start
-          ? `Completed in ${formatElapsed(end - start)}`
-          : 'Completed';
+          ? t('intentOutcomeCallout.completedInValue', { value: formatElapsed(end - start) })
+          : t('work.completed');
       const completion = detail.unitCompletion;
       if (completion && completion.state !== 'complete' && completion.total > 0) {
-        title += ` · ${completion.integrated} of ${completion.total} units integrated`;
+        title += t('intentOutcomeCallout.integrated', {
+          count: completion.total,
+          integrated: completion.integrated,
+        });
       }
       const delivery = detail.delivery;
       const missingPrs =
@@ -548,17 +617,21 @@ export function IntentOutcomeCallout({
           missingPrs.some((repo) => repo.retryable));
       const checkDelivery = actions.checkDelivery ? (
         <ActionButton action={actions.checkDelivery} variant="ghost">
-          Check delivery
+          {t('intentOutcomeCallout.checkDelivery')}
         </ActionButton>
       ) : null;
       if (needsDelivery) {
         kind = 'delivery_required';
         title +=
           missingPrs.length === 1
-            ? ` · ${repoShortName(missingPrs[0].repoId)} still needs a pull request`
+            ? uiI18n.t('intentOutcomeCallout.valueStillNeedsAPullRequest', {
+                value: repoShortName(missingPrs[0].repoId),
+              })
             : missingPrs.length > 1
-              ? ` · ${missingPrs.length} repositories still need pull requests`
-              : ' · pull requests need attention';
+              ? uiI18n.t('intentOutcomeCallout.lengthRepositoriesStillNeedPullRequests', {
+                  length: missingPrs.length,
+                })
+              : uiI18n.t('intentOutcomeCallout.pullRequestsNeedAttention');
         action = checkDelivery;
       } else {
         action = pullRequestAction ?? checkDelivery;
@@ -569,24 +642,27 @@ export function IntentOutcomeCallout({
     case 'CANCELLED': {
       kind = 'cancelled';
       const when = ageLabel(intent.completedAt ?? intent.updatedAt, now);
-      title = when ? `Cancelled ${when} ago` : 'Cancelled';
+      title = when ? t('intentOutcomeCallout.cancelledWhenAgo', { when }) : t('work.cancelled');
       const units = detail.units ?? [];
       const integrated =
         detail.unitCompletion?.integrated ?? units.filter((u) => u.state === 'MERGED').length;
       const total = detail.unitCompletion?.total ?? units.length;
       title +=
         integrated > 0
-          ? ` · ${integrated} of ${total} units integrated before the run stopped`
+          ? uiI18n.t('intentOutcomeCallout.integratedOfTotalUnitsIntegratedBeforeThe', {
+              integrated,
+              total,
+            })
           : pullRequest
-            ? ' · a pull request was opened before the run stopped'
-            : ' · nothing was delivered';
+            ? uiI18n.t('intentOutcomeCallout.aPullRequestWasOpenedBeforeThe')
+            : uiI18n.t('intentOutcomeCallout.nothingWasDelivered');
       action = pullRequestAction;
       break;
     }
 
     default: {
       kind = 'created';
-      title = 'Status unavailable';
+      title = t('status.unavailableStatus');
     }
   }
 
@@ -623,9 +699,13 @@ function gateAction(
   const { gate, stage } = decision;
   const stageLabel = stage?.stageId ? stageName(stage.stageId) : null;
   const question = gate.kind === 'question' ? gateTabLabel(gate) : gate.prompt;
-  const label = question ?? (stageLabel ? `Review of ${stageLabel}` : gateTabLabel(gate));
+  const label =
+    question ??
+    (stageLabel
+      ? uiI18n.t('intentOutcomeCallout.reviewOfStageLabel', { stageLabel })
+      : gateTabLabel(gate));
   const subject = gate.kind === 'question' ? label : (stageLabel ?? label);
-  const verb = answerable ? GATE_VERB[gate.kind] : 'View';
+  const verb = answerable ? GATE_VERB[gate.kind] : uiI18n.t('intentOutcomeCallout.view');
   const variant = answerable ? 'default' : 'outline';
   const name = `${verb}: ${subject}`;
   if (onAnswer) {

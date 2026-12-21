@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { Inbox } from 'lucide-react';
 import { Link } from 'react-router';
 import { useMemo, useState } from 'react';
@@ -149,6 +151,7 @@ function InboxPill({ item }: { item: InboxItem }) {
 }
 
 function InboxRow({ item, now, className }: { item: InboxItem; now: number; className?: string }) {
+  const { t } = useTranslation();
   const href = intentEntryPath(item.project.id, item.intent);
   const listed = useQueryData<Intent[]>(qk.projectIntents(item.project.id))?.find(
     (intent) => intent.id === item.intent.id,
@@ -174,7 +177,7 @@ function InboxRow({ item, now, className }: { item: InboxItem; now: number; clas
           to={href}
           className="line-clamp-2 text-sm font-medium after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
         >
-          {item.intent.title || 'Untitled intent'}
+          {item.intent.title || t('work.untitled')}
         </Link>
         <span data-testid="inbox-row-meta" className="block truncate text-xs text-muted-foreground">
           <NativeBadge intent={item.intent} className="mr-1.5 align-middle" />
@@ -189,7 +192,9 @@ function InboxRow({ item, now, className }: { item: InboxItem; now: number; clas
       <InboxPill item={shown} />
       {item.kind === 'stalled' && (
         <Button asChild variant="link" size="xs" className="relative z-10 shrink-0 px-0">
-          <Link to={intentSectionPath(item.project.id, item.intent.id, 'work')}>View activity</Link>
+          <Link to={intentSectionPath(item.project.id, item.intent.id, 'work')}>
+            {t('work.activity')}
+          </Link>
         </Button>
       )}
     </li>
@@ -205,6 +210,7 @@ function readInboxExpanded(): boolean {
 }
 
 function WaitingForYou({ items, now }: { items: InboxItem[]; now: number }) {
+  const { t } = useTranslation();
   const [showAll, setShowAll] = useState(readInboxExpanded);
   if (items.length === 0) return null;
   const toggle = (next: boolean) => {
@@ -227,7 +233,7 @@ function WaitingForYou({ items, now }: { items: InboxItem[]; now: number }) {
     <section aria-labelledby="waiting-for-you" className="mb-8">
       <div className="mb-2 flex items-baseline gap-2">
         <h2 id="waiting-for-you" className="text-base font-semibold">
-          Needs your attention
+          {t('work.attention')}
         </h2>
         <span className="text-sm tabular-nums text-muted-foreground">{items.length}</span>
       </div>
@@ -248,12 +254,12 @@ function WaitingForYou({ items, now }: { items: InboxItem[]; now: number }) {
           className={cn('mt-1 px-0', items.length <= cap && 'sm:hidden')}
           onClick={() => toggle(true)}
         >
-          Show all ({items.length})
+          {t('work.all', { total: items.length })}
         </Button>
       )}
       {collapsible && showAll && (
         <Button variant="link" size="sm" className="mt-1 px-0" onClick={() => toggle(false)}>
-          Show less
+          {t('work.less')}
         </Button>
       )}
     </section>
@@ -275,7 +281,7 @@ function spaceNames(projects: readonly ProjectWithSprint[]): string {
   const names = projects.map((p) => p.project.name);
   return names.length <= 3
     ? names.join(', ')
-    : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
+    : uiI18n.t('work.more', { names: names.slice(0, 3).join(', '), total: names.length - 3 });
 }
 
 function IncompleteNotice({
@@ -287,6 +293,7 @@ function IncompleteNotice({
   refreshFailed: boolean;
   onRetry: () => void;
 }) {
+  const { t } = useTranslation();
   if (unchecked.failed.length || refreshFailed)
     return (
       <Alert
@@ -294,34 +301,33 @@ function IncompleteNotice({
         className="mb-4"
         action={
           <Button variant="outline" size="sm" onClick={onRetry}>
-            Retry
+            {t('common.retry')}
           </Button>
         }
       >
-        This list may be incomplete.{' '}
+        {t('work.incomplete')}{' '}
         {unchecked.failed.length
-          ? `Couldn't load the intents of ${spaceNames(unchecked.failed)}.`
-          : "Couldn't refresh your spaces."}
+          ? t('work.loadFailed', { spaces: spaceNames(unchecked.failed) })
+          : t('work.refreshFailed')}
       </Alert>
     );
   if (unchecked.loading.length)
     return (
-      <Alert className="mb-4">
-        This list may be incomplete. Still loading the intents of {spaceNames(unchecked.loading)}.
-      </Alert>
+      <Alert className="mb-4">{t('work.pending', { spaces: spaceNames(unchecked.loading) })}</Alert>
     );
   return null;
 }
 
 function InboxSkeleton() {
+  const { t } = useTranslation();
   return (
     <div
       role="status"
       aria-busy="true"
-      aria-label="Loading your work"
+      aria-label={t('work.loading')}
       className="overflow-hidden rounded-lg border bg-card"
     >
-      <span className="sr-only">Loading your work</span>
+      <span className="sr-only">{t('work.loading')}</span>
       {[1, 2, 3].map((i) => (
         <div key={i} className="flex items-center gap-4 border-b px-4 py-3 last:border-b-0">
           <div className="flex-1 space-y-1.5">
@@ -339,6 +345,7 @@ function InboxSkeleton() {
 // themselves are on the Spaces dashboard and in the sidebar; a
 // `?reopenCreateSpace=1` link is the shell's to handle.
 export default function MyWork() {
+  const { t } = useTranslation();
   const { projects: portfolio, loading, error, refreshError, refresh } = useProjectsCache();
 
   // The portfolio re-renders on every 30 s poll, so one clock per render is
@@ -369,10 +376,10 @@ export default function MyWork() {
           className="h-10 w-10 shrink-0 sm:h-14 sm:w-14"
         />
         <div className="min-w-0">
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">My work</h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">
-            Questions, resumes, failures and stalled runs across your spaces.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+            {t('navigation.myWork')}
+          </h1>
+          <p className="mt-0.5 text-sm text-muted-foreground">{t('work.description')}</p>
         </div>
       </header>
 
@@ -381,15 +388,15 @@ export default function MyWork() {
       ) : error && portfolio.length === 0 ? (
         <ErrorState
           headingLevel={2}
-          title="Couldn't load your work"
+          title={t('work.error')}
           description={error}
           onRetry={() => refresh()}
         />
       ) : inbox.length === 0 && unchecked.failed.length ? (
         <ErrorState
           headingLevel={2}
-          title="Couldn't check every space"
-          description={`Couldn't load the intents of ${spaceNames(unchecked.failed)}, so some work may be missing here.`}
+          title={t('work.checkFailed')}
+          description={t('work.missing', { spaces: spaceNames(unchecked.failed) })}
           onRetry={() => refresh()}
         />
       ) : inbox.length === 0 && refreshError ? (
@@ -397,19 +404,19 @@ export default function MyWork() {
         // "No spaces yet"): spaces and work added since may be missing.
         <ErrorState
           headingLevel={2}
-          title="Couldn't check every space"
-          description="Couldn't refresh your spaces, so some work may be missing here."
+          title={t('work.checkFailed')}
+          description={t('work.stale')}
           onRetry={() => refresh()}
         />
       ) : portfolio.length === 0 ? (
         <EmptyState
           headingLevel={2}
           icon={Inbox}
-          title="No spaces yet"
-          description="A space connects a repository to a workflow so your team can run intents on it."
+          title={t('space.empty')}
+          description={t('space.summary')}
           action={
             <Button asChild className="gap-2">
-              <Link to="/dashboard?reopenCreateSpace=1">Create your first space</Link>
+              <Link to="/dashboard?reopenCreateSpace=1">{t('space.createFirst')}</Link>
             </Button>
           }
         />
@@ -419,11 +426,11 @@ export default function MyWork() {
         <EmptyState
           headingLevel={2}
           icon={Inbox}
-          title="Nothing needs you right now"
-          description="Intents waiting for an answer or a resume, failed runs and stalled runs show up here."
+          title={t('work.empty')}
+          description={t('work.emptyHint')}
           action={
             <Button asChild variant="outline">
-              <Link to="/dashboard">Browse spaces</Link>
+              <Link to="/dashboard">{t('navigation.browseSpaces')}</Link>
             </Button>
           }
         />

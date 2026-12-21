@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 // The ECR console page of one image, where its complete scan findings are
 // listed. Null when the image URI is not a private ECR repository URI.
 export const ecrImageConsoleUrl = (imageUri?: string | null, imageDigest?: string | null) => {
@@ -16,14 +17,13 @@ export const scanFindingsNote = (
   accepted = false,
 ) => {
   if (scanFindings?.incomplete) {
-    const partial =
-      'The scan has more findings than the platform reads, so these counts are partial and the unread findings may include Critical or High vulnerabilities.';
+    const partial = uiI18n.t('ecrConsole.theScanHasMoreFindingsThanThe');
     return accepted
-      ? `${partial} An administrator accepted them without a complete count.`
-      : `${partial} Review the complete findings in ECR before accepting them.`;
+      ? uiI18n.t('ecrConsole.partialAnAdministratorAcceptedThemWithoutA', { partial })
+      : uiI18n.t('ecrConsole.partialReviewTheCompleteFindingsInECR', { partial });
   }
   if (scanFindings?.findingsTruncated && scanFindings.findings?.length) {
-    return 'This list may not hold every finding. The complete list is in ECR.';
+    return uiI18n.t('ecrConsole.thisListMayNotHoldEveryFinding');
   }
   return null;
 };
@@ -37,3 +37,19 @@ export const httpsHref = (value?: string | null) => {
     return null;
   }
 };
+
+export const SEVERITIES = [
+  ['CRITICAL', 'environmentRevisionWorkspace.critical'],
+  ['HIGH', 'environmentRevisionWorkspace.high'],
+  ['MEDIUM', 'environmentRevisionWorkspace.medium'],
+  ['LOW', 'environmentRevisionWorkspace.low'],
+  ['INFORMATIONAL', 'environmentRevisionWorkspace.informational'],
+  ['UNTRIAGED', 'environmentRevisionWorkspace.untriaged'],
+  ['UNDEFINED', 'environmentRevisionWorkspace.undefined'],
+] as const;
+
+export function scanSeverityLabel(severity: string, rawEnglish = false) {
+  if (rawEnglish && uiI18n.resolvedLanguage !== 'ja') return severity;
+  const label = SEVERITIES.find(([known]) => known === severity)?.[1];
+  return label ? uiI18n.t(label) : severity;
+}

@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import type { TrackerBinding } from './projects';
 import { trackersService, type TrackerIssue } from './trackers';
 import { buildSprintDescription } from '@/lib/buildSprintDescription';
@@ -12,8 +13,7 @@ export async function importTrackerIssue(
   const [fullIssue, comments] = await Promise.all([
     binding.provider === 'azure-boards' || binding.provider === 'jira-cloud'
       ? trackersService.getIssue(projectId, binding.id, issue.resourceId).catch(() => {
-          warning =
-            'Could not load the full issue description. The available issue text was imported; review it or select the issue again to retry.';
+          warning = uiI18n.t('trackerIssueImport.couldNotLoadTheFullIssueDescription');
           return issue;
         })
       : Promise.resolve(issue),

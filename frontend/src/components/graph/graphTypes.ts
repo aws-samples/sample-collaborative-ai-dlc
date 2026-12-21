@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 import { type GraphNode } from '@/services/sprintGraph';
 import {
   FileText,
@@ -48,8 +49,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#ea580c',
     textColor: '#fff',
     icon: FileText,
-    label: 'Requirement',
-    shortLabel: 'Req',
+    get label() {
+      return uiI18n.t('issueTypes.Requirement');
+    },
+    get shortLabel() {
+      return uiI18n.t('discussionsTab.req');
+    },
   },
   UserStory: {
     color: '#22c55e',
@@ -58,8 +63,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#16a34a',
     textColor: '#fff',
     icon: BookOpen,
-    label: 'User Story',
-    shortLabel: 'Story',
+    get label() {
+      return uiI18n.t('issueTypes.UserStory');
+    },
+    get shortLabel() {
+      return uiI18n.t('issueTypes.Story');
+    },
   },
   Task: {
     color: '#eab308',
@@ -68,8 +77,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#ca8a04',
     textColor: '#000',
     icon: ListChecks,
-    label: 'Task',
-    shortLabel: 'Task',
+    get label() {
+      return uiI18n.t('issueTypes.Task');
+    },
+    get shortLabel() {
+      return uiI18n.t('issueTypes.Task');
+    },
   },
   CodeFile: {
     color: '#ef4444',
@@ -78,8 +91,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#dc2626',
     textColor: '#fff',
     icon: Code2,
-    label: 'Code File',
-    shortLabel: 'Code',
+    get label() {
+      return uiI18n.t('artifactCard.codeFile');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.code');
+    },
   },
   Review: {
     color: '#a855f7',
@@ -88,8 +105,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#9333ea',
     textColor: '#fff',
     icon: ShieldCheck,
-    label: 'Review',
-    shortLabel: 'Rev',
+    get label() {
+      return uiI18n.t('navigation.review');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.rev');
+    },
   },
   Question: {
     color: '#0ea5e9',
@@ -98,7 +119,9 @@ export const NODE_TYPES: Record<
     gradientTo: '#0284c7',
     textColor: '#fff',
     icon: HelpCircle,
-    label: 'Question',
+    get label() {
+      return uiI18n.t('discussionPanel.question');
+    },
     shortLabel: 'Q',
   },
   GeneralInfo: {
@@ -108,8 +131,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#2563eb',
     textColor: '#fff',
     icon: Info,
-    label: 'General Info',
-    shortLabel: 'Info',
+    get label() {
+      return uiI18n.t('discussionPanel.generalInfo');
+    },
+    get shortLabel() {
+      return uiI18n.t('discussionsTab.info');
+    },
   },
   PullRequest: {
     color: '#6366f1',
@@ -118,7 +145,9 @@ export const NODE_TYPES: Record<
     gradientTo: '#4f46e5',
     textColor: '#fff',
     icon: GitPullRequest,
-    label: 'Pull Request',
+    get label() {
+      return uiI18n.t('graphNodePanel.pullRequest');
+    },
     shortLabel: 'PR',
   },
   AgentRun: {
@@ -128,8 +157,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#475569',
     textColor: '#fff',
     icon: Bot,
-    label: 'Agent Run',
-    shortLabel: 'Run',
+    get label() {
+      return uiI18n.t('graphTypes.agentRun');
+    },
+    get shortLabel() {
+      return uiI18n.t('stageEditor.run');
+    },
   },
   Discussion: {
     color: '#14b8a6',
@@ -138,8 +171,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#0d9488',
     textColor: '#fff',
     icon: MessageSquare,
-    label: 'Discussion',
-    shortLabel: 'Disc',
+    get label() {
+      return uiI18n.t('discussionPanel.discussion');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.disc');
+    },
   },
   // -- v2 intent-graph types --
   Intent: {
@@ -149,8 +186,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#e11d48',
     textColor: '#fff',
     icon: Target,
-    label: 'Intent',
-    shortLabel: 'Int',
+    get label() {
+      return uiI18n.t('intent.singular');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.int');
+    },
   },
   Artifact: {
     color: '#06b6d4',
@@ -159,8 +200,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#0891b2',
     textColor: '#fff',
     icon: Layers,
-    label: 'Artifact',
-    shortLabel: 'Art',
+    get label() {
+      return uiI18n.t('toolsRegistry.artifact');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.art');
+    },
   },
   Steering: {
     color: '#d97706',
@@ -169,8 +214,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#b45309',
     textColor: '#fff',
     icon: Compass,
-    label: 'Steering',
-    shortLabel: 'Steer',
+    get label() {
+      return uiI18n.t('graphTypes.steering');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.steer');
+    },
   },
   TeamKnowledge: {
     color: '#65a30d',
@@ -179,7 +228,9 @@ export const NODE_TYPES: Record<
     gradientTo: '#4d7c0f',
     textColor: '#fff',
     icon: Brain,
-    label: 'Team Knowledge',
+    get label() {
+      return uiI18n.t('graphTypes.teamKnowledge');
+    },
     shortLabel: 'TK',
   },
   LearningRule: {
@@ -189,8 +240,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#db2777',
     textColor: '#fff',
     icon: Lightbulb,
-    label: 'Learning Rule',
-    shortLabel: 'Rule',
+    get label() {
+      return uiI18n.t('graphTypes.learningRule');
+    },
+    get shortLabel() {
+      return uiI18n.t('workflowInsights.rule');
+    },
   },
   // -- v2 derived layer (typed items mirrored from artifact structured blocks
   //    + the unit-of-work DAG mirror; nodes carry graphLayer='derived') --
@@ -201,8 +256,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#16a34a',
     textColor: '#fff',
     icon: BookOpen,
-    label: 'Story',
-    shortLabel: 'Story',
+    get label() {
+      return uiI18n.t('issueTypes.Story');
+    },
+    get shortLabel() {
+      return uiI18n.t('issueTypes.Story');
+    },
   },
   Persona: {
     color: '#8b5cf6',
@@ -211,8 +270,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#7c3aed',
     textColor: '#fff',
     icon: User,
-    label: 'Persona',
-    shortLabel: 'Pers',
+    get label() {
+      return uiI18n.t('blockFields.persona');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.pers');
+    },
   },
   Component: {
     color: '#0ea5e9',
@@ -221,8 +284,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#0284c7',
     textColor: '#fff',
     icon: Box,
-    label: 'Component',
-    shortLabel: 'Comp',
+    get label() {
+      return uiI18n.t('graphTypes.component');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.comp');
+    },
   },
   Decision: {
     color: '#eab308',
@@ -231,8 +298,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#ca8a04',
     textColor: '#000',
     icon: Scale,
-    label: 'Decision',
-    shortLabel: 'Dec',
+    get label() {
+      return uiI18n.t('graphTypes.decision');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.dec');
+    },
   },
   StoryMapEntry: {
     color: '#14b8a6',
@@ -241,8 +312,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#0d9488',
     textColor: '#fff',
     icon: MapIcon,
-    label: 'Story Mapping',
-    shortLabel: 'Map',
+    get label() {
+      return uiI18n.t('graphTypes.storyMapping');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.map');
+    },
   },
   Contract: {
     color: '#6366f1',
@@ -251,8 +326,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#4f46e5',
     textColor: '#fff',
     icon: FileSignature,
-    label: 'Contract',
-    shortLabel: 'Ctr',
+    get label() {
+      return uiI18n.t('graphTypes.contract');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.ctr');
+    },
   },
   UnitOfWork: {
     color: '#f59e0b',
@@ -261,8 +340,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#d97706',
     textColor: '#000',
     icon: Package,
-    label: 'Unit of Work',
-    shortLabel: 'Unit',
+    get label() {
+      return uiI18n.t('graphTypes.unitOfWork');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphNodePanel.unit');
+    },
   },
   UnitPullRequest: {
     color: '#0891b2',
@@ -271,8 +354,12 @@ export const NODE_TYPES: Record<
     gradientTo: '#0e7490',
     textColor: '#fff',
     icon: GitPullRequest,
-    label: 'Unit Pull Request',
-    shortLabel: 'Unit PR',
+    get label() {
+      return uiI18n.t('graphTypes.unitPullRequest');
+    },
+    get shortLabel() {
+      return uiI18n.t('graphTypes.unitPR');
+    },
   },
 };
 
@@ -283,7 +370,9 @@ const UNKNOWN_NODE_CFG = {
   gradientTo: '#57534e',
   textColor: '#fff',
   icon: CircleDot,
-  label: 'Unknown',
+  get label() {
+    return uiI18n.t('common.unknown');
+  },
   shortLabel: '?',
 } as const;
 
@@ -292,22 +381,54 @@ export function getNodeCfg(type: string) {
 }
 
 export const EDGE_LABELS: Record<string, string> = {
-  BREAKS_INTO: 'breaks into',
-  IMPLEMENTED_BY: 'implemented by',
-  DEPENDS_ON: 'depends on',
-  REVIEWS: 'reviews',
-  VALIDATES: 'validates',
-  INFLUENCES: 'influences',
-  RELATES_TO: 'relates to',
-  CARRIED_FROM: 'carried from',
-  DISCUSSES: 'discusses',
-  CONTAINS: 'contains',
-  PRODUCES: 'produces',
-  CONSUMES: 'consumes',
-  DERIVED_FROM: 'derived from',
-  INFORMS: 'informs',
-  HAS_ITEM: 'has item',
-  CITES: 'cites',
+  get BREAKS_INTO() {
+    return uiI18n.t('graphTypes.breaksInto');
+  },
+  get IMPLEMENTED_BY() {
+    return uiI18n.t('graphTypes.implementedBy');
+  },
+  get DEPENDS_ON() {
+    return uiI18n.t('graphTypes.dependsOn');
+  },
+  get REVIEWS() {
+    return uiI18n.t('graphTypes.reviews');
+  },
+  get VALIDATES() {
+    return uiI18n.t('graphTypes.validates');
+  },
+  get INFLUENCES() {
+    return uiI18n.t('graphTypes.influences');
+  },
+  get RELATES_TO() {
+    return uiI18n.t('graphTypes.relatesTo');
+  },
+  get CARRIED_FROM() {
+    return uiI18n.t('graphTypes.carriedFrom');
+  },
+  get DISCUSSES() {
+    return uiI18n.t('graphTypes.discusses');
+  },
+  get CONTAINS() {
+    return uiI18n.t('graphTypes.contains');
+  },
+  get PRODUCES() {
+    return uiI18n.t('graphTypes.produces');
+  },
+  get CONSUMES() {
+    return uiI18n.t('workflowInsights.consumes');
+  },
+  get DERIVED_FROM() {
+    return uiI18n.t('graphTypes.derivedFrom');
+  },
+  get INFORMS() {
+    return uiI18n.t('graphTypes.informs');
+  },
+  get HAS_ITEM() {
+    return uiI18n.t('graphTypes.hasItem');
+  },
+  get CITES() {
+    return uiI18n.t('graphTypes.cites');
+  },
 };
 
 export const NODE_W = 156;
@@ -455,18 +576,24 @@ export function deriveNodeLabel(node: GraphNode): string {
           /* fall through */
         }
       }
-      return 'Question';
+      return uiI18n.t('discussionPanel.question');
     }
     case 'Review': {
       const status = node.status;
-      if (typeof status === 'string' && status) return `Review (${status})`;
-      return 'Review';
+      if (typeof status === 'string' && status)
+        return uiI18n.t('graphTypes.reviewStatus', { status });
+      return uiI18n.t('navigation.review');
     }
     case 'UnitPullRequest':
     case 'PullRequest': {
       const num = node.pr_number;
-      if (num) return node.type === 'UnitPullRequest' ? `Unit PR #${num}` : `PR #${num}`;
-      return node.type === 'UnitPullRequest' ? 'Unit Pull Request' : 'Pull Request';
+      if (num)
+        return node.type === 'UnitPullRequest'
+          ? uiI18n.t('graphTypes.unitPRNum', { num })
+          : `PR #${num}`;
+      return node.type === 'UnitPullRequest'
+        ? uiI18n.t('graphTypes.unitPullRequest')
+        : uiI18n.t('graphNodePanel.pullRequest');
     }
     case 'GeneralInfo': {
       const title = node.title;
@@ -475,7 +602,7 @@ export function deriveNodeLabel(node: GraphNode): string {
       if (typeof content === 'string' && content) {
         return content.length > 50 ? content.slice(0, 48) + '...' : content;
       }
-      return 'General Info';
+      return uiI18n.t('discussionPanel.generalInfo');
     }
     default:
       return node.label || node.type;

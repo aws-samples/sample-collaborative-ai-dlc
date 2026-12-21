@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import * as React from 'react';
 import { cn } from '@/lib/utils';
 
@@ -13,9 +15,10 @@ export interface StatProps {
   className?: string;
 }
 
-const MISSING_LABEL = 'Not available';
+const missingLabel = () => uiI18n.t('account.unavailable');
 
 export function Stat({ label, value, hint, state = 'ok', size = 'default', className }: StatProps) {
+  const { t } = useTranslation();
   const valueClass = cn(
     'tabular-nums',
     size === 'lg' ? 'text-lg font-semibold leading-tight' : 'text-sm font-medium',
@@ -25,11 +28,11 @@ export function Stat({ label, value, hint, state = 'ok', size = 'default', class
     <div className={cn('min-w-0 break-words', className)} data-state={state}>
       <div className="text-xs text-muted-foreground">{label}</div>
       {state === 'missing' ? (
-        <div className={cn(valueClass, 'font-normal text-muted-foreground')}>{MISSING_LABEL}</div>
+        <div className={cn(valueClass, 'font-normal text-muted-foreground')}>{missingLabel()}</div>
       ) : (
         <div className={valueClass}>
           {state === 'estimated' ? (
-            <span className="mr-0.5 text-muted-foreground" title="Estimated">
+            <span className="mr-0.5 text-muted-foreground" title={t('stat.estimated')}>
               ≈
             </span>
           ) : null}

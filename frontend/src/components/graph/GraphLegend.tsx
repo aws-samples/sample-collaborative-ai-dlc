@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { getNodeCfg } from './graphTypes';
@@ -15,12 +16,13 @@ export function GraphLegend({
   typeFilters,
   onToggleTypeFilter,
 }: GraphLegendProps) {
+  const { t } = useTranslation();
   return (
     <div className="absolute bottom-3 left-3 z-10">
       <Card className="bg-background/90 backdrop-blur-sm shadow-lg">
         <div className="px-2.5 py-1.5 border-b">
           <span className="text-[9px] font-semibold text-muted-foreground uppercase tracking-wider">
-            Legend
+            {t('graphLegend.legend')}
           </span>
         </div>
         <CardContent className="p-2 space-y-1">

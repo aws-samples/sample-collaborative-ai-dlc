@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AlertTriangle, Pencil, Plus, Trash2 } from 'lucide-react';
@@ -67,21 +69,29 @@ const blockEditorPath = (block: Block): string =>
 
 // Why runs skip a ref whose block exists (compiled.rules.inapplicable).
 const INAPPLICABLE_TEXT: Record<RuleInapplicable['reason'], string> = {
-  stage_layer: 'stage-layer rule — not applied to runs yet, so runs skip it',
-  layer_unset: 'its rule block has no layer, so runs skip it',
-  phase_unset: 'phase rule without a phase, so no stage loads it',
-  layer_unsupported: 'its rule block has a layer outside the chain, so runs skip it',
+  get stage_layer() {
+    return uiI18n.t('ruleStack.stageLayerRuleNotAppliedToRuns');
+  },
+  get layer_unset() {
+    return uiI18n.t('ruleStack.itsRuleBlockHasNoLayerSo');
+  },
+  get phase_unset() {
+    return uiI18n.t('ruleStack.phaseRuleWithoutAPhaseSoNo');
+  },
+  get layer_unsupported() {
+    return uiI18n.t('ruleStack.itsRuleBlockHasALayerOutside');
+  },
 };
 
 // Why a library rule cannot be attached right now, or null when it can.
 const attachBlocker = (block: Block, attached: boolean): string | null => {
-  if (attached) return 'Already attached to this workflow.';
-  if (block.notInRelease) return 'Not in the release new intents run, so runs would skip it.';
+  if (attached) return uiI18n.t('ruleStack.alreadyAttachedToThisWorkflow');
+  if (block.notInRelease) return uiI18n.t('ruleStack.notInTheReleaseNewIntentsRun');
   const layer = blockLayer(block);
-  if (!layer) return 'No layer set — edit the rule block and set its layer first.';
-  if (layer === 'stage') return 'Stage-layer rules are not applied to runs yet.';
+  if (!layer) return uiI18n.t('ruleStack.noLayerSetEditTheRuleBlock');
+  if (layer === 'stage') return uiI18n.t('ruleStack.stageLayerRulesAreNotAppliedTo');
   if (layer === 'phase' && !block.phase) {
-    return 'Phase rule without a phase — edit the rule block and set its phase first.';
+    return uiI18n.t('ruleStack.phaseRuleWithoutAPhaseEditThe');
   }
   return null;
 };
@@ -97,6 +107,7 @@ export function RuleStack({
   onAddRule,
   onRemoveRule,
 }: RuleStackProps) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [filter, setFilter] = useState('');
 
@@ -131,16 +142,13 @@ export function RuleStack({
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <section>
-        <h3 className="text-sm font-medium">Rule stack</h3>
+        <h3 className="text-sm font-medium">{t('ruleStack.ruleStack')}</h3>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Rules attach at a layer of the resolution chain (org → team → team-learnings → project →
-          project-learnings → phase). Their bodies are concatenated in this order into each
-          stage&apos;s steering doc, by id within a layer; phase rules reach only the stages of
-          their phase, and learned rules are added after these at run time.
+          {t('ruleStack.rulesAttachAtALayerOfThe')}
         </p>
         {layersWithRefs.length === 0 && (
           <p className="mt-3 text-sm italic text-muted-foreground">
-            No rules attached. Pick one from the library on the right.
+            {t('ruleStack.noRulesAttachedPickOneFromThe')}
           </p>
         )}
         <div className="mt-3 space-y-3">
@@ -170,20 +178,21 @@ export function RuleStack({
                         <span className="truncate font-medium">{block?.name ?? ref.ruleId}</span>
                         <Badge variant="outline" className="h-4 shrink-0 px-1 text-2xs">
                           {(block ? block.tenantId : ref.ruleTenant) === 'SYSTEM'
-                            ? 'SYSTEM'
-                            : 'library'}
+                            ? uiI18n.t('blockLibrary.system')
+                            : uiI18n.t('ruleStack.library')}
                         </Badge>
                         {broken && (
                           <span className="flex shrink-0 items-center gap-1 text-xs text-rose-600">
                             <AlertTriangle className="h-3.5 w-3.5" />
                             {block?.notInRelease
-                              ? 'not in the release new intents run, so runs skip it'
-                              : 'unresolved — no rule block has this id, so runs skip it'}
+                              ? uiI18n.t('ruleStack.notInTheReleaseNewIntentsRun2')
+                              : uiI18n.t('ruleStack.unresolvedNoRuleBlockHasThisId')}
                           </span>
                         )}
                         {idle && (
                           <span className="shrink-0 text-xs text-muted-foreground">
-                            no stage is placed in the {idle.phase} phase yet, so no run loads it
+                            {t('ruleStack.noStageIsPlacedInThe')} {idle.phase}{' '}
+                            {t('ruleStack.phaseYetSoNoRunLoadsIt')}
                           </span>
                         )}
                         {ignored && (
@@ -194,7 +203,8 @@ export function RuleStack({
                         )}
                         {misfiled && (
                           <span className="shrink-0 text-xs text-warning-fg">
-                            filed under {ref.layer}; applies at its block&apos;s layer
+                            {t('ruleStack.filedUnder')} {ref.layer}
+                            {t('ruleStack.appliesAtItsBlockSLayer')}
                           </span>
                         )}
                         {!readOnly && (
@@ -202,8 +212,11 @@ export function RuleStack({
                             variant="ghost"
                             size="icon"
                             className="ml-auto h-6 w-6 shrink-0"
-                            title="Remove rule from workflow"
-                            aria-label={`Remove ${ref.ruleId} from the ${ref.layer} layer`}
+                            title={t('ruleStack.removeRuleFromWorkflow')}
+                            aria-label={t('ruleStack.removeRuleIdFromTheLayerLayer', {
+                              ruleId: ref.ruleId,
+                              layer: ref.layer,
+                            })}
                             onClick={() => onRemoveRule(ref.layer, ref.ruleId)}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -220,9 +233,9 @@ export function RuleStack({
 
       <section className="rounded-lg border bg-muted/40">
         <div className="border-b bg-muted/30 p-2.5">
-          <p className="text-xs font-medium">Library rules</p>
+          <p className="text-xs font-medium">{t('ruleStack.libraryRules')}</p>
           <Input
-            placeholder="Filter rules…"
+            placeholder={t('ruleStack.filterRules')}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             className="mt-2 h-7 text-xs"
@@ -230,7 +243,9 @@ export function RuleStack({
         </div>
         <div className="flex max-h-[32rem] flex-col gap-2 overflow-y-auto p-2">
           {filteredLib.length === 0 && (
-            <p className="py-4 text-center text-xs text-muted-foreground">No rules match.</p>
+            <p className="py-4 text-center text-xs text-muted-foreground">
+              {t('ruleStack.noRulesMatch')}
+            </p>
           )}
           {filteredLib.map((block) => {
             const layer = blockLayer(block);
@@ -245,7 +260,7 @@ export function RuleStack({
                   <span className="truncate font-medium">{block.name}</span>
                   {block.readOnly && (
                     <Badge variant="outline" className="h-4 shrink-0 px-1 text-2xs">
-                      SYSTEM
+                      {t('blockLibrary.system')}
                     </Badge>
                   )}
                   {layer && (
@@ -255,7 +270,7 @@ export function RuleStack({
                   )}
                   {attached && (
                     <Badge variant="secondary" className="h-4 shrink-0 px-1 text-2xs">
-                      attached
+                      {t('ruleStack.attached')}
                     </Badge>
                   )}
                   <span className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -263,8 +278,8 @@ export function RuleStack({
                       variant="ghost"
                       size="icon"
                       className="h-5 w-5 opacity-0 transition-opacity group-hover:opacity-100"
-                      title="Open in Block Library"
-                      aria-label={`Open ${block.name} in Block Library`}
+                      title={t('blockPalette.openInBlockLibrary')}
+                      aria-label={t('blockPalette.openNameInBlockLibrary', { name: block.name })}
                       onClick={() => navigate(blockEditorPath(block))}
                     >
                       <Pencil className="h-3 w-3" />
@@ -273,8 +288,8 @@ export function RuleStack({
                       variant="ghost"
                       size="icon"
                       className="h-5 w-5"
-                      title={blocker ?? 'Attach to workflow'}
-                      aria-label={`Attach ${block.name} to the workflow`}
+                      title={blocker ?? t('ruleStack.attachToWorkflow')}
+                      aria-label={t('ruleStack.attachNameToTheWorkflow', { name: block.name })}
                       disabled={readOnly || saving || blocker != null}
                       onClick={() => layer && onAddRule(block.id, layer, block.tenantId)}
                     >

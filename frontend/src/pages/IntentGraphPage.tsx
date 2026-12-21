@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState, useMemo } from 'react';
 import { useIntent } from '@/contexts/IntentContext';
 import { useIntentGraph } from '@/hooks/useIntentGraph';
@@ -8,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { Layers, Box } from 'lucide-react';
 
 export default function IntentGraphPage() {
+  const { t } = useTranslation();
   const { projectId, intentId, loading: contextLoading, error: contextError } = useIntent();
 
   // Shared SWR graph cache — the same fetch the workbench popovers and the
@@ -46,20 +49,20 @@ export default function IntentGraphPage() {
       <GraphCanvas
         nodes={visibleNodes}
         edges={visibleEdges}
-        title="Knowledge graph"
+        title={t('graphToolbar.knowledgeGraph')}
         loading={loading}
         error={error}
         headerLeading={
           <div
             role="group"
-            aria-label="Graph layer"
+            aria-label={t('intentGraphPage.graphLayer')}
             className="flex items-center rounded-md border bg-muted/30 p-0.5 shrink-0"
           >
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   onClick={() => setLayer('artifacts')}
-                  aria-label="Artifacts layer"
+                  aria-label={t('intentGraphPage.artifactsLayer')}
                   aria-pressed={layer === 'artifacts'}
                   className={cn(
                     'flex items-center gap-1 rounded-sm px-1.5 sm:px-2 py-1 text-[10px] font-medium transition-all',
@@ -69,17 +72,19 @@ export default function IntentGraphPage() {
                   )}
                 >
                   <Layers className="h-3 w-3" />
-                  <span className="hidden sm:inline">Artifacts</span>
+                  <span className="hidden sm:inline">{t('stageReviewPanel.artifacts')}</span>
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Artifacts only</TooltipContent>
+              <TooltipContent>{t('intentGraphPage.artifactsOnly')}</TooltipContent>
             </Tooltip>
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   onClick={() => setLayer('all')}
                   aria-label={
-                    hasCodeTraceability ? 'Items, Units and Code layer' : 'Items and Units layer'
+                    hasCodeTraceability
+                      ? t('intentGraphPage.itemsUnitsAndCodeLayer')
+                      : t('intentGraphPage.itemsAndUnitsLayer')
                   }
                   aria-pressed={layer === 'all'}
                   className={cn(
@@ -91,14 +96,16 @@ export default function IntentGraphPage() {
                 >
                   <Box className="h-3 w-3" />
                   <span className="hidden sm:inline">
-                    {hasCodeTraceability ? '+ Items, Units & Code' : '+ Items & Units'}
+                    {hasCodeTraceability
+                      ? uiI18n.t('intentGraphPage.itemsUnitsCode')
+                      : uiI18n.t('intentGraphPage.itemsUnits')}
                   </span>
                 </button>
               </TooltipTrigger>
               <TooltipContent>
                 {hasCodeTraceability
-                  ? 'Include derived items, units, and implementation files'
-                  : 'Include derived items & units'}
+                  ? t('intentGraphPage.includeDerivedItemsUnitsAndImplementationFiles')
+                  : t('intentGraphPage.includeDerivedItemsUnits')}
               </TooltipContent>
             </Tooltip>
           </div>

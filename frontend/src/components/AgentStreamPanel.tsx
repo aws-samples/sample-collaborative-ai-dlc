@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next';
+import { uiI18n } from '@/lib/i18n';
 import { useEffect, useRef, useMemo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -64,6 +66,7 @@ export function AgentStreamPanel({
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  const { t } = useTranslation();
   // Auto-scroll to bottom on new content
   useEffect(() => {
     const el = scrollRef.current;
@@ -95,7 +98,7 @@ export function AgentStreamPanel({
       {!hasContent && (
         <div className="p-4 flex items-center gap-3 text-gray-400 text-sm">
           <div className="animate-spin h-4 w-4 border-2 border-gray-500 border-t-gray-300 rounded-full flex-shrink-0" />
-          <span>Agent is starting up...</span>
+          <span>{t('agentStreamPanel.agentIsStartingUp')}</span>
         </div>
       )}
 
@@ -109,7 +112,7 @@ export function AgentStreamPanel({
           </div>
           {!compact && toolCalls.length > 10 && (
             <p className="text-gray-600 text-xs mt-1">
-              + {toolCalls.length - 10} earlier tool calls
+              + {toolCalls.length - 10} {t('agentStreamPanel.earlierToolCalls')}
             </p>
           )}
         </div>
@@ -117,7 +120,7 @@ export function AgentStreamPanel({
 
       {/* Active tool call highlight (always visible if active, even without text) */}
       {activeToolCall &&
-        !recentTools.some((t) => t.name === activeToolCall && t.status === 'pending') && (
+        !recentTools.some((tool) => tool.name === activeToolCall && tool.status === 'pending') && (
           <div className="px-4 py-2 border-b border-gray-800">
             <div className="text-yellow-400 text-xs flex items-center gap-2">
               <div className="animate-spin h-3 w-3 border border-yellow-400 border-t-transparent rounded-full flex-shrink-0" />
@@ -199,10 +202,10 @@ function ToolStatusIcon({ status }: { status: ToolCallEvent['status'] }) {
 }
 
 function formatDuration(ms: number): string {
-  if (ms < 1000) return '<1s';
+  if (ms < 1000) return uiI18n.t('agentStreamPanel.text1s');
   const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
+  if (s < 60) return uiI18n.t('agentStreamPanel.sS', { s });
   const m = Math.floor(s / 60);
   const rem = s % 60;
-  return `${m}m ${rem}s`;
+  return uiI18n.t('agentStreamPanel.mMRemS', { m, rem });
 }

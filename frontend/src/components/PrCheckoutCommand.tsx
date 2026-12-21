@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { Copy, Check, Terminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export function PrCheckoutCommand({ prNumber, branch: _branch, baseBranch, gitRepo }: Props) {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [useGh, setUseGh] = useState(true);
 
@@ -41,7 +43,7 @@ export function PrCheckoutCommand({ prNumber, branch: _branch, baseBranch, gitRe
           size="icon"
           className="h-6 w-6 shrink-0"
           onClick={handleCopy}
-          title="Copy to clipboard"
+          title={t('prCheckoutCommand.copyToClipboard')}
         >
           {copied ? (
             <Check className="h-3 w-3 text-green-600" />

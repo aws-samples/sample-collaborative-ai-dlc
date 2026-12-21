@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { GitBranch } from 'lucide-react';
 import type { UnitBranchItem } from '@/components/intent/CodeSection';
 import { GitProviderIcon } from '@/components/icons/git-providers';
@@ -14,6 +15,7 @@ export function UnitBranchEntry({
   alignWithDocuments?: boolean;
   showPullRequests?: boolean;
 }) {
+  const { t: translate } = useTranslation();
   const rowClassName = cn(
     'flex items-center gap-1.5 rounded-md px-2 py-1 text-sm transition-colors hover:bg-muted/50',
     className,
@@ -67,7 +69,10 @@ export function UnitBranchEntry({
           ) : (
             <span
               className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground"
-              title={`${target.repo} · ${item.branch} · link unavailable`}
+              title={translate('unitBranchEntry.repoBranchLinkUnavailable', {
+                repo: target.repo,
+                branch: item.branch,
+              })}
             >
               <code className="font-mono text-foreground">{item.branch}</code>
             </span>
@@ -77,7 +82,10 @@ export function UnitBranchEntry({
               href={target.prUrl}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label={`PR${target.prNumber != null ? ` #${target.prNumber}` : ''} for ${target.repo}`}
+              aria-label={translate('provenanceTree.prValueForRepo', {
+                value: target.prNumber != null ? ` #${target.prNumber}` : '',
+                repo: target.repo,
+              })}
               className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-primary hover:underline"
             >
               <GitProviderIcon provider={target.provider} className="h-3 w-3" />

@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 // Platform-admin card for the single CodeCommit connection (#531). One role in
 // the repository account, trusted by the platform principals with the
 // deployment's external ID. Space creators never touch IAM: they pick repos
@@ -36,6 +38,7 @@ const toJson = (value: Record<string, unknown> | null | undefined) =>
   value ? JSON.stringify(value, null, 2) : '';
 
 function PolicyBlock({ label, json, testId }: { label: string; json: string; testId: string }) {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -51,7 +54,7 @@ function PolicyBlock({ label, json, testId }: { label: string; json: string; tes
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] text-muted-foreground">{label}</span>
         <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={copy}>
-          {copied ? 'Copied' : 'Copy'}
+          {copied ? t('codeCommitSourceControlCard.copied') : t('agentSandboxingCard.copy')}
         </Button>
       </div>
       <pre
@@ -78,6 +81,7 @@ function SetupGuide({
   region: string;
   roleArn: string;
 }) {
+  const { t } = useTranslation();
   const trustJson = useMemo(() => toJson(config.trustPolicy), [config.trustPolicy]);
   const permissionsJson = useMemo(() => {
     let json = toJson(config.permissionsPolicy);
@@ -89,22 +93,27 @@ function SetupGuide({
   return (
     <ol className="list-decimal space-y-3.5 pl-5 text-xs text-muted-foreground">
       <li>
-        In the repository account, create an IAM role with this trust policy. The external ID{' '}
-        <code className="font-mono select-all">{config.externalId}</code> identifies this platform.
+        {t('codeCommitSourceControlCard.inTheRepositoryAccountCreateAnIAM')}{' '}
+        <code className="font-mono select-all">{config.externalId}</code>{' '}
+        {t('codeCommitSourceControlCard.identifiesThisPlatform')}
         {trustJson && (
           <div className="mt-2">
-            <PolicyBlock label="Trust policy" json={trustJson} testId="codecommit-trust-policy" />
+            <PolicyBlock
+              label={t('codeCommitSourceControlCard.trustPolicy')}
+              json={trustJson}
+              testId="codecommit-trust-policy"
+            />
           </div>
         )}
       </li>
       <li>
-        Attach this permissions policy. It opens only repositories tagged{' '}
-        <code className="font-mono">aidlc=true</code>. Or replace the tag condition with an explicit
-        list of repository ARNs — the same role, the most restrictive option.
+        {t('codeCommitSourceControlCard.attachThisPermissionsPolicyItOpensOnly')}{' '}
+        <code className="font-mono">aidlc=true</code>
+        {uiI18n.t('codeCommitSourceControlCard.orReplaceTheTagConditionWithAn')}
         {permissionsJson && (
           <div className="mt-2">
             <PolicyBlock
-              label="Permissions policy (filled in from the region and role ARN above)"
+              label={t('codeCommitSourceControlCard.permissionsPolicyFilledInFromTheRegion')}
               json={permissionsJson}
               testId="codecommit-permissions-policy"
             />
@@ -112,26 +121,28 @@ function SetupGuide({
         )}
       </li>
       <li>
-        With the tag policy, tag each repository to share with{' '}
-        <code className="font-mono">aidlc=true</code>. The value must be exactly{' '}
-        <code className="font-mono">true</code>. This tag grants access: limit who can set it, also
-        when a repository is created, with the deny in the{' '}
+        {t('codeCommitSourceControlCard.withTheTagPolicyTagEachRepository')}{' '}
+        <code className="font-mono">aidlc=true</code>
+        {uiI18n.t('codeCommitSourceControlCard.theValueMustBeExactly')}{' '}
+        <code className="font-mono">true</code>
+        {uiI18n.t('codeCommitSourceControlCard.thisTagGrantsAccessLimitWhoCan')}{' '}
         <a
           className="underline underline-offset-2"
           href="https://github.com/aws-samples/sample-collaborative-ai-dlc/blob/main/docs/getting-started/setup.md#codecommit-code-host"
           target="_blank"
           rel="noreferrer"
         >
-          setup guide
+          {t('codeCommitSourceControlCard.setupGuide')}
         </a>
         .
       </li>
-      <li>Paste the role ARN and region above, then test and save.</li>
+      <li>{t('codeCommitSourceControlCard.pasteTheRoleARNAndRegionAbove')}</li>
     </ol>
   );
 }
 
 export function CodeCommitSourceControlCard() {
+  const { t } = useTranslation();
   const [config, setConfig] = useState<CodeCommitAdminConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -160,7 +171,11 @@ export function CodeCommitSourceControlCard() {
         setEditing(next.roleArn === null);
       })
       .catch((error) => {
-        setLoadError(error instanceof Error ? error.message : 'Failed to load configuration');
+        setLoadError(
+          error instanceof Error
+            ? error.message
+            : uiI18n.t('codeCommitSourceControlCard.failedToLoadConfiguration'),
+        );
       })
       .finally(() => setLoading(false));
   }, []);
@@ -189,7 +204,10 @@ export function CodeCommitSourceControlCard() {
       const body = (error as ApiError)?.body as { error?: string; hint?: string } | undefined;
       const hint = body?.hint;
       const message =
-        body?.error || (error instanceof Error ? error.message : 'Failed to save configuration');
+        body?.error ||
+        (error instanceof Error
+          ? error.message
+          : t('codeCommitSourceControlCard.failedToSaveConfiguration'));
       setTrustError(hint ? `${message.replace(/\.?$/, '.')} ${hint}` : message);
       setSaveResult('error');
     } finally {
@@ -202,7 +220,9 @@ export function CodeCommitSourceControlCard() {
       icon={<CodeCommitIcon />}
       title="AWS CodeCommit"
       badge={<ConfigStatusBadge ok={configured} notOkTone="warning" />}
-      description="One platform connection. Space creators pick repositories and never touch IAM."
+      description={t(
+        'codeCommitSourceControlCard.onePlatformConnectionSpaceCreatorsPickRepositories',
+      )}
     >
       {loading ? (
         <div className="space-y-3">
@@ -220,29 +240,32 @@ export function CodeCommitSourceControlCard() {
           >
             <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-agent-success" aria-hidden />
             <div>
-              <p className="font-medium">Connected in {config.region}.</p>
+              <p className="font-medium">
+                {t('codeCommitSourceControlCard.connectedIn')} {config.region}.
+              </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                To share a repository, tag it <code className="font-mono">aidlc=true</code>, or add
-                its ARN to the role policy.
+                {t('codeCommitSourceControlCard.toShareARepositoryTagIt')}{' '}
+                <code className="font-mono">aidlc=true</code>
+                {t('codeCommitSourceControlCard.orAddItsARNToTheRole')}
               </p>
             </div>
           </div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
-            <dt className="text-muted-foreground">Region</dt>
+            <dt className="text-muted-foreground">{t('codeCommitSourceControlCard.region')}</dt>
             <dd>{config.region}</dd>
-            <dt className="text-muted-foreground">Role</dt>
+            <dt className="text-muted-foreground">{t('codeCommitSourceControlCard.role')}</dt>
             <dd className="font-mono text-xs break-all">{config.roleArn}</dd>
           </dl>
           <div className="flex flex-wrap items-center gap-2 border-t pt-4">
             <Button size="sm" onClick={() => setEditing(true)}>
-              Change
+              {t('codeCommitSourceControlCard.change')}
             </Button>
           </div>
           <SetupGuideToggle open={guideOpen} onOpenChange={setGuideOpen}>
             <SetupGuide config={config} region={region} roleArn={roleArn} />
           </SetupGuideToggle>
           <p className="text-xs text-muted-foreground">
-            Existing spaces keep their role until their next Rebind and verify.
+            {t('codeCommitSourceControlCard.existingSpacesKeepTheirRoleUntilTheir')}
           </p>
         </div>
       ) : (
@@ -251,7 +274,7 @@ export function CodeCommitSourceControlCard() {
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)]">
             <div className="space-y-1.5">
               <Label htmlFor="codecommit-region" className="text-xs">
-                Repository region
+                {t('codeCommitSourceControlCard.repositoryRegion')}
               </Label>
               <Select value={region} onValueChange={setRegion} disabled={saving}>
                 <SelectTrigger
@@ -259,7 +282,7 @@ export function CodeCommitSourceControlCard() {
                   className="h-9"
                   aria-describedby="codecommit-region-help"
                 >
-                  <SelectValue placeholder="Select a region" />
+                  <SelectValue placeholder={t('codeCommitSourceControlCard.selectARegion')} />
                 </SelectTrigger>
                 <SelectContent>
                   {(config?.regions ?? []).map((r) => (
@@ -270,12 +293,12 @@ export function CodeCommitSourceControlCard() {
                 </SelectContent>
               </Select>
               <p id="codecommit-region-help" className="text-[11px] text-muted-foreground">
-                The policies below use it.
+                {t('codeCommitSourceControlCard.thePoliciesBelowUseIt')}
               </p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="codecommit-role-arn" className="text-xs">
-                Role ARN
+                {t('codeCommitSourceControlCard.roleARN')}
               </Label>
               <Input
                 id="codecommit-role-arn"
@@ -295,11 +318,11 @@ export function CodeCommitSourceControlCard() {
               />
               {roleArn && !roleArnValid ? (
                 <p id="codecommit-role-arn-help" className="text-[11px] text-destructive">
-                  Enter a full IAM role ARN.
+                  {t('codeCommitSourceControlCard.enterAFullIAMRoleARN')}
                 </p>
               ) : (
                 <p id="codecommit-role-arn-help" className="text-[11px] text-muted-foreground">
-                  Role in the account that owns the repositories.
+                  {t('codeCommitSourceControlCard.roleInTheAccountThatOwnsThe')}
                 </p>
               )}
             </div>
@@ -317,7 +340,7 @@ export function CodeCommitSourceControlCard() {
             >
               <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-destructive" aria-hidden />
               <div>
-                <p className="font-semibold">Nothing was saved.</p>
+                <p className="font-semibold">{t('codeCommitSourceControlCard.nothingWasSaved')}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">{trustError}</p>
               </div>
             </div>
@@ -328,10 +351,10 @@ export function CodeCommitSourceControlCard() {
               onClick={handleSave}
               disabled={!canSave}
               saving={saving}
-              label="Test & save"
-              savingLabel="Testing…"
+              label={t('codeCommitSourceControlCard.testSave')}
+              savingLabel={t('codeCommitSourceControlCard.testing')}
               result={saveResult === 'error' ? null : saveResult}
-              savedMessage="Saved and verified"
+              savedMessage={t('codeCommitSourceControlCard.savedAndVerified')}
             />
             {configured && (
               <Button
@@ -348,12 +371,12 @@ export function CodeCommitSourceControlCard() {
                 }}
                 disabled={saving}
               >
-                Cancel
+                {t('common.cancel')}
               </Button>
             )}
             {!trustError && (
               <p className="text-[11px] text-muted-foreground">
-                Checks that the platform can use the role.
+                {t('codeCommitSourceControlCard.checksThatThePlatformCanUseThe')}
               </p>
             )}
           </div>

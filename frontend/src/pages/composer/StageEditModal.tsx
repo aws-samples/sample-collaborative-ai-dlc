@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router';
 import {
@@ -52,6 +54,7 @@ export function StageEditModal({
   onSaved,
   responsibilities,
 }: StageEditModalProps) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const [form, setForm] = useState<StageForm>({});
   const [stageName, setStageName] = useState('');
@@ -98,7 +101,9 @@ export function StageEditModal({
         setForm(rest as StageForm);
         setLoadedBlock({ name: block.name, form: rest as StageForm });
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load stage'))
+      .catch((e) =>
+        setError(e instanceof Error ? e.message : uiI18n.t('stageEditModal.failedToLoadStage')),
+      )
       .finally(() => setLoading(false));
   }, [stageId, stageReleaseId]);
 
@@ -119,8 +124,8 @@ export function StageEditModal({
         if (!libraryReleaseId) return;
         setError(
           e instanceof Error
-            ? `The selected AI-DLC version could not be loaded: ${e.message}`
-            : 'The selected AI-DLC version could not be loaded.',
+            ? uiI18n.t('stageEditModal.theSelectedAIDLCVersionCouldNot', { message: e.message })
+            : uiI18n.t('composer.versionError'),
         );
       })
       .finally(() => setReferenceOptionsLoading(false));
@@ -152,7 +157,7 @@ export function StageEditModal({
       onSaved();
       onClose();
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : 'Save failed');
+      setSaveError(e instanceof Error ? e.message : t('artifactContentEditor.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -168,17 +173,17 @@ export function StageEditModal({
       <DialogContent className="max-w-2xl h-[80vh] flex flex-col">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            {stageName || 'Stage'}
+            {stageName || t('stageResponsibilitiesTable.stage')}
             {stageReleaseId ? (
               <Badge variant="outline" className="gap-1 text-[10px]">
                 <Package className="h-2.5 w-2.5" />
-                Release
+                {t('stageEditModal.release')}
               </Badge>
             ) : (
               readOnly && (
                 <Badge variant="outline" className="gap-1 text-[10px]">
                   <Lock className="h-2.5 w-2.5" />
-                  SYSTEM
+                  {t('blockLibrary.system')}
                 </Badge>
               )
             )}
@@ -196,8 +201,8 @@ export function StageEditModal({
             <Lock className="h-3.5 w-3.5 shrink-0" />
             <span>
               {stageReleaseId
-                ? 'This stage is part of the selected AI-DLC release — read-only. To customize it, create a stage with the same id in the Block Library.'
-                : 'This is a system stage — read-only. To customize its gates, create your own stage in the Block Library.'}
+                ? t('stageEditModal.thisStageIsPartOfTheSelected')
+                : t('stageEditModal.thisIsASystemStageReadOnly')}
             </span>
             <Button
               variant="outline"
@@ -211,7 +216,7 @@ export function StageEditModal({
               }}
             >
               <Library className="h-3 w-3" />
-              Block Library
+              {t('navigation.blockLibrary')}
             </Button>
           </div>
         )}
@@ -244,7 +249,7 @@ export function StageEditModal({
         {!loading && !readOnly && (
           <DialogFooter>
             <Button variant="ghost" size="sm" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button
               size="sm"
@@ -252,7 +257,7 @@ export function StageEditModal({
               onClick={handleSave}
             >
               {saving && <Loader2 className="h-3 w-3 mr-1 animate-spin" />}
-              Save
+              {t('artifactCard.save')}
             </Button>
           </DialogFooter>
         )}

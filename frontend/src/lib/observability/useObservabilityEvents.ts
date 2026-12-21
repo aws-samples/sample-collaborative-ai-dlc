@@ -1,3 +1,4 @@
+import { uiI18n } from '@/lib/i18n';
 /**
  * WebSocket event wiring for observability — extracted to keep useObservability lean.
  */
@@ -83,7 +84,7 @@ export function useObservabilityEvents(cb: Callbacks) {
           }));
           const projectName =
             projectsRef.current?.find((p) => p.sprint?.id === d.sprintId)?.project.name ??
-            'Unknown';
+            uiI18n.t('common.unknown');
           markBlocked(d.sprintId as string, projectName);
         }
       }),
@@ -98,7 +99,7 @@ export function useObservabilityEvents(cb: Callbacks) {
             }));
             const projectName =
               projectsRef.current?.find((p) => p.sprint?.id === d.sprintId)?.project.name ??
-              'Unknown';
+              uiI18n.t('common.unknown');
             const detection = l2.current?.recordToolCall(d.sprintId as string, toolName);
             if (detection) {
               setStuckDetections((prev: StuckDetection[]) => {

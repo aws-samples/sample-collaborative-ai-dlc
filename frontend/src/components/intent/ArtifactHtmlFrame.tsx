@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Code, Eye } from 'lucide-react';
@@ -155,6 +157,7 @@ export const isStableSrcDoc = (srcDoc: string): boolean => {
 };
 
 export function ArtifactHtmlFrame({ content, title }: { content: string; title?: string | null }) {
+  const { t } = useTranslation();
   const [view, setView] = useState<'rendered' | 'source'>('rendered');
 
   // Live events re-render the panel; the srcdoc only changes with its content.
@@ -178,7 +181,7 @@ export function ArtifactHtmlFrame({ content, title }: { content: string; title?:
           onClick={() => setView('rendered')}
         >
           <Eye className="h-3 w-3" />
-          Rendered
+          {t('artifactHtmlFrame.rendered')}
         </Button>
         <Button
           size="sm"
@@ -188,13 +191,17 @@ export function ArtifactHtmlFrame({ content, title }: { content: string; title?:
           onClick={() => setView('source')}
         >
           <Code className="h-3 w-3" />
-          Source
+          {t('toolsRegistry.source')}
         </Button>
       </div>
 
       {srcDoc && view === 'rendered' ? (
         <iframe
-          title={title ? `${title} (HTML artifact)` : 'HTML artifact'}
+          title={
+            title
+              ? uiI18n.t('artifactHtmlFrame.titleHTMLArtifact', { title })
+              : t('artifactHtmlFrame.htmlArtifact')
+          }
           sandbox=""
           referrerPolicy="no-referrer"
           srcDoc={srcDoc}
@@ -204,7 +211,7 @@ export function ArtifactHtmlFrame({ content, title }: { content: string; title?:
         <div className="space-y-1">
           {!srcDoc && (
             <p className="text-xs text-muted-foreground" data-testid="artifact-html-refusal">
-              This page could not be displayed safely; showing its source.
+              {t('artifactHtmlFrame.thisPageCouldNotBeDisplayedSafely')}
             </p>
           )}
           <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap break-words rounded-md border bg-muted/40 p-3 text-xs">

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Cpu, Server } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
@@ -24,12 +25,16 @@ export function ComputeBadge({
   compute: ComputeSelection | null | undefined;
   className?: string;
 }) {
+  const { t } = useTranslation();
   const value = compute ?? DEFAULT_COMPUTE;
   return (
     <Badge
       variant="outline"
       className={cn('gap-1 px-1.5 py-0 text-[10px] font-medium', className)}
-      title={`Compute type: ${computeTypeLabel(value.type)} · Architecture: ${value.architecture}`}
+      title={t('computeSelector.computeTypeValueArchitectureArchitecture', {
+        value: computeTypeLabel(value.type),
+        architecture: value.architecture,
+      })}
     >
       <Server className="h-3 w-3" aria-hidden="true" />
       <span>{computeTypeLabel(value.type)}</span>
@@ -55,6 +60,7 @@ interface ComputeSelectorProps {
 // disabled with the reason, so the supported combinations are visible
 // instead of being folded into one list.
 export function ComputeSelector({ value, cells, disabled, onChange }: ComputeSelectorProps) {
+  const { t } = useTranslation();
   const selectedType = COMPUTE_TYPE_OPTIONS.find((option) => option.value === value.type);
   const cell = cellFor(cells, value.type, value.architecture);
   const instanceTypes = value.type === 'instances' ? (cell?.allowedInstanceTypes ?? []) : [];
@@ -63,7 +69,7 @@ export function ComputeSelector({ value, cells, disabled, onChange }: ComputeSel
     <div className="space-y-3" data-testid="compute-selector">
       <div className="space-y-1.5">
         <Label id="compute-type-label" className="text-xs">
-          Compute type
+          {t('computeSelector.computeType')}
         </Label>
         <ToggleGroup
           type="single"
@@ -97,7 +103,8 @@ export function ComputeSelector({ value, cells, disabled, onChange }: ComputeSel
           {instanceTypes.length > 0 && (
             <>
               {' '}
-              Instance types: <span className="font-mono">{instanceTypes.join(', ')}</span>.
+              {t('computeSelector.instanceTypes')}{' '}
+              <span className="font-mono">{instanceTypes.join(', ')}</span>.
             </>
           )}
         </p>
@@ -105,7 +112,7 @@ export function ComputeSelector({ value, cells, disabled, onChange }: ComputeSel
 
       <div className="space-y-1.5">
         <Label id="compute-architecture-label" className="text-xs">
-          Architecture
+          {t('toolsRegistry.architecture')}
         </Label>
         <ToggleGroup
           type="single"
@@ -150,16 +157,13 @@ export function ComputeSelector({ value, cells, disabled, onChange }: ComputeSel
             ) : null;
           })}
           {value.architecture === 'x86_64' && (
-            <li>
-              Only tools with an x86_64 build are listed, and the base must be Standard or another
-              x86_64 environment.
-            </li>
+            <li>{t('computeSelector.onlyToolsWithAnX8664Build')}</li>
           )}
         </ul>
       </div>
 
       <p className="text-[11px] text-muted-foreground">
-        Both choices are fixed when the environment is created.
+        {t('computeSelector.bothChoicesAreFixedWhenTheEnvironment')}
       </p>
     </div>
   );

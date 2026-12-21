@@ -1,3 +1,5 @@
+import { uiI18n } from '@/lib/i18n';
+import { useTranslation } from 'react-i18next';
 import { type GraphNode, type GraphEdge } from '@/services/sprintGraph';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
@@ -29,6 +31,7 @@ export function GraphNodePanel({
   selectedNode,
   onSelectNode,
 }: GraphNodePanelProps) {
+  const { t } = useTranslation();
   const cfg = getNodeCfg(selectedNodeData.type);
   const nodeEdges = edges.filter((e) => e.source === selectedNode || e.target === selectedNode);
   const outgoing = nodeEdges.filter((e) => e.source === selectedNode);
@@ -75,11 +78,15 @@ export function GraphNodePanel({
         <div className="flex items-center gap-3 mt-3">
           <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             <ArrowRight className="h-3 w-3" />
-            <span>{outgoing.length} outgoing</span>
+            <span>
+              {outgoing.length} {t('graphNodePanel.outgoing')}
+            </span>
           </div>
           <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
             <ArrowLeft className="h-3 w-3" />
-            <span>{incoming.length} incoming</span>
+            <span>
+              {incoming.length} {t('graphNodePanel.incoming')}
+            </span>
           </div>
         </div>
       </div>
@@ -91,13 +98,13 @@ export function GraphNodePanel({
           {nodeEdges.length > 0 && (
             <div>
               <span className="text-[10px] uppercase font-semibold text-muted-foreground tracking-wider">
-                Relationships
+                {t('graphNodePanel.relationships')}
               </span>
 
               {outgoing.length > 0 && (
                 <div className="mt-2">
                   <span className="text-[9px] uppercase text-muted-foreground/60 tracking-wider font-medium flex items-center gap-1 mb-1">
-                    <ArrowRight className="h-2.5 w-2.5" /> Outgoing
+                    <ArrowRight className="h-2.5 w-2.5" /> {t('graphNodePanel.outgoing2')}
                   </span>
                   <div className="space-y-0.5">
                     {outgoing.map((edge, i) => {
@@ -133,7 +140,7 @@ export function GraphNodePanel({
               {incoming.length > 0 && (
                 <div className="mt-2">
                   <span className="text-[9px] uppercase text-muted-foreground/60 tracking-wider font-medium flex items-center gap-1 mb-1">
-                    <ArrowLeft className="h-2.5 w-2.5" /> Incoming
+                    <ArrowLeft className="h-2.5 w-2.5" /> {t('graphNodePanel.incoming2')}
                   </span>
                   <div className="space-y-0.5">
                     {incoming.map((edge, i) => {
@@ -170,7 +177,9 @@ export function GraphNodePanel({
 
           {nodeEdges.length === 0 && (
             <div className="rounded-lg border border-dashed p-3 text-center">
-              <p className="text-[11px] text-muted-foreground">No relationships yet</p>
+              <p className="text-[11px] text-muted-foreground">
+                {t('graphNodePanel.noRelationshipsYet')}
+              </p>
             </div>
           )}
         </div>
@@ -241,7 +250,13 @@ function DetailField({ label, children }: { label: string; children: React.React
 }
 
 function DetailText({ value, limit = 600 }: { value: string; limit?: number }) {
-  if (!value) return <p className="text-[11px] text-muted-foreground/40 italic">Not provided</p>;
+  const { t } = useTranslation();
+  if (!value)
+    return (
+      <p className="text-[11px] text-muted-foreground/40 italic">
+        {t('graphNodePanel.notProvided')}
+      </p>
+    );
   const display = value.length > limit ? value.slice(0, limit) + '...' : value;
   return <p className="text-xs text-foreground leading-relaxed whitespace-pre-wrap">{display}</p>;
 }
@@ -251,6 +266,7 @@ function DetailText({ value, limit = 600 }: { value: string; limit?: number }) {
 // ---------------------------------------------------------------------------
 
 function NodeDetailContent({ node }: { node: GraphNode }) {
+  const { t } = useTranslation();
   const type = node.type;
 
   switch (type) {
@@ -260,12 +276,12 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       return (
         <div className="space-y-3">
           {description && (
-            <DetailField label="Description">
+            <DetailField label={t('common.description')}>
               <DetailText value={description} />
             </DetailField>
           )}
           {criteria && (
-            <DetailField label="Acceptance Criteria">
+            <DetailField label={t('graphNodePanel.acceptanceCriteria')}>
               <DetailText value={criteria} />
             </DetailField>
           )}
@@ -280,19 +296,20 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       return (
         <div className="space-y-3">
           {points && points !== '0' && (
-            <DetailField label="Story Points">
+            <DetailField label={t('graphNodePanel.storyPoints')}>
               <div className="flex items-center gap-1.5">
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
                   {points}
                 </span>
                 <span className="text-[11px] text-muted-foreground">
-                  point{points !== '1' ? 's' : ''} estimated
+                  {uiI18n.t('quantities.pointLabel', { count: Number(points) })}{' '}
+                  {t('graphNodePanel.estimated')}
                 </span>
               </div>
             </DetailField>
           )}
           {description && (
-            <DetailField label="Description">
+            <DetailField label={t('common.description')}>
               <DetailText value={description} />
             </DetailField>
           )}
@@ -310,19 +327,20 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       return (
         <div className="space-y-3">
           {status && (
-            <DetailField label="Status">
+            <DetailField label={t('aidlcReleasesTab.status')}>
               <StatusBadge status={status} />
             </DetailField>
           )}
           {description && (
-            <DetailField label="Description">
+            <DetailField label={t('common.description')}>
               <DetailText value={description} />
             </DetailField>
           )}
           {depCount > 0 && (
-            <DetailField label="Dependencies">
+            <DetailField label={t('graphNodePanel.dependencies')}>
               <span className="text-xs text-muted-foreground">
-                {depCount} task{depCount !== 1 ? 's' : ''} must complete first
+                {depCount} {uiI18n.t('quantities.taskLabel', { count: depCount })}{' '}
+                {t('graphNodePanel.mustCompleteFirst')}
               </span>
             </DetailField>
           )}
@@ -343,19 +361,19 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       return (
         <div className="space-y-3">
           {filePath && (
-            <DetailField label="File Path">
+            <DetailField label={t('graphNodePanel.filePath')}>
               <code className="text-[11px] font-mono bg-muted/40 rounded px-1.5 py-0.5 break-all">
                 {filePath}
               </code>
             </DetailField>
           )}
           {repository && (
-            <DetailField label="Repository">
+            <DetailField label={t('space.repository')}>
               <code className="text-[11px] font-mono break-all">{repository}</code>
             </DetailField>
           )}
           {summary && (
-            <DetailField label="Summary">
+            <DetailField label={t('graphNodePanel.summary')}>
               <DetailText value={summary} />
             </DetailField>
           )}
@@ -366,17 +384,17 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
             </div>
           )}
           {unitSlug && (
-            <DetailField label="Unit">
+            <DetailField label={t('graphNodePanel.unit')}>
               <span className="text-xs">{unitSlug}</span>
             </DetailField>
           )}
           {stageInstanceId && (
-            <DetailField label="Stage Instance">
+            <DetailField label={t('graphNodePanel.stageInstance')}>
               <code className="text-[10px] font-mono break-all">{stageInstanceId}</code>
             </DetailField>
           )}
           {commitRef && (
-            <DetailField label="Commit">
+            <DetailField label={t('graphNodePanel.commit')}>
               <code className="text-[10px] font-mono text-muted-foreground bg-muted/40 rounded px-1.5 py-0.5">
                 {commitRef.slice(0, 12)}
               </code>
@@ -402,22 +420,22 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       return (
         <div className="space-y-3">
           {status && (
-            <DetailField label="Review Status">
+            <DetailField label={t('graphNodePanel.reviewStatus')}>
               <StatusBadge status={status} />
             </DetailField>
           )}
           {comments && (
-            <DetailField label="Comments">
+            <DetailField label={t('graphNodePanel.comments')}>
               <DetailText value={comments} />
             </DetailField>
           )}
           {blindReview && (
-            <DetailField label="Technical Review">
+            <DetailField label={t('graphNodePanel.technicalReview')}>
               <DetailText value={blindReview} />
             </DetailField>
           )}
           {fullReview && (
-            <DetailField label="Business Review">
+            <DetailField label={t('graphNodePanel.businessReview')}>
               <DetailText value={fullReview} />
             </DetailField>
           )}
@@ -444,8 +462,10 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       return (
         <div className="space-y-3">
           {agent && (
-            <DetailField label="Asked by">
-              <span className="text-xs font-medium capitalize">{agent} agent</span>
+            <DetailField label={t('graphNodePanel.askedBy')}>
+              <span className="text-xs font-medium capitalize">
+                {agent} {t('graphNodePanel.agent')}
+              </span>
             </DetailField>
           )}
           {Array.isArray(parsedQuestions) && parsedQuestions.length > 0 && (
@@ -462,7 +482,7 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
                   <div key={i} className="rounded-lg border overflow-hidden">
                     <div className="bg-muted/30 px-3 py-2">
                       <span className="text-[9px] uppercase font-medium text-muted-foreground/60 tracking-wider">
-                        Question {parsedQuestions.length > 1 ? i + 1 : ''}
+                        {t('discussionPanel.question')} {parsedQuestions.length > 1 ? i + 1 : ''}
                       </span>
                       <p className="text-xs leading-relaxed mt-0.5 font-medium">{questionText}</p>
                     </div>
@@ -470,7 +490,7 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
                     {hasAnswer && (
                       <div className="px-3 py-2 bg-emerald-500/5">
                         <span className="text-[9px] uppercase font-medium text-emerald-600 dark:text-emerald-400 tracking-wider">
-                          Answer
+                          {t('graphNodePanel.answer')}
                         </span>
                         {selectedIdxs.length > 0 && Array.isArray(options) && (
                           <div className="mt-1 space-y-0.5">
@@ -482,7 +502,8 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
                                     &#10003;
                                   </span>
                                   <span className="text-xs">
-                                    {opt?.label || `Option ${idx + 1}`}
+                                    {opt?.label ||
+                                      t('graphNodePanel.optionValue', { value: idx + 1 })}
                                   </span>
                                 </div>
                               );
@@ -500,7 +521,7 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
                     {!hasAnswer && (
                       <div className="px-3 py-2">
                         <span className="text-[10px] text-muted-foreground/50 italic">
-                          Awaiting answer
+                          {t('graphNodePanel.awaitingAnswer')}
                         </span>
                       </div>
                     )}
@@ -520,14 +541,14 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       return (
         <div className="space-y-3">
           {infoType && infoType !== 'GeneralInfo' && (
-            <DetailField label="Category">
+            <DetailField label={t('toolsRegistry.category')}>
               <Badge variant="outline" className="text-[10px]">
                 {infoType}
               </Badge>
             </DetailField>
           )}
           {content && (
-            <DetailField label="Content">
+            <DetailField label={t('graphNodePanel.content')}>
               <DetailText value={content} />
             </DetailField>
           )}
@@ -549,25 +570,27 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
       return (
         <div className="space-y-3">
           {unitSlug && (
-            <DetailField label="Unit">
+            <DetailField label={t('graphNodePanel.unit')}>
               <span className="text-xs font-semibold">
                 {unitSlug}
-                {sectionIndex ? ` · section ${sectionIndex}` : ''}
+                {sectionIndex
+                  ? uiI18n.t('graphNodePanel.sectionSectionIndex', { sectionIndex })
+                  : ''}
               </span>
             </DetailField>
           )}
           {(provider || state) && (
-            <DetailField label="Review state">
+            <DetailField label={t('graphNodePanel.reviewState')}>
               <span className="text-xs">{[provider, state].filter(Boolean).join(' · ')}</span>
             </DetailField>
           )}
           {prNumber && (
-            <DetailField label="Pull Request">
+            <DetailField label={t('graphNodePanel.pullRequest')}>
               <span className="text-xs font-semibold">#{prNumber}</span>
             </DetailField>
           )}
           {branch && (
-            <DetailField label="Branch">
+            <DetailField label={t('graphNodePanel.branch')}>
               <div className="flex items-center gap-1.5 text-[11px]">
                 <code className="font-mono bg-muted/40 rounded px-1.5 py-0.5">{branch}</code>
                 {baseBranch && (
@@ -582,14 +605,14 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
             </DetailField>
           )}
           {prUrl && (
-            <DetailField label="Link">
+            <DetailField label={t('graphNodePanel.link')}>
               <a
                 href={prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-xs text-primary hover:underline underline-offset-2 break-all"
               >
-                Open link
+                {t('graphNodePanel.openLink')}
               </a>
             </DetailField>
           )}
@@ -630,9 +653,12 @@ function NodeDetailContent({ node }: { node: GraphNode }) {
 }
 
 function EmptyContent() {
+  const { t } = useTranslation();
   return (
     <div className="rounded-lg border border-dashed p-3 text-center">
-      <p className="text-[11px] text-muted-foreground">No details available yet</p>
+      <p className="text-[11px] text-muted-foreground">
+        {t('graphNodePanel.noDetailsAvailableYet')}
+      </p>
     </div>
   );
 }

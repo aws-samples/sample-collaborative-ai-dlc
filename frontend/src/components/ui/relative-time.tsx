@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { ageLabel } from '@/lib/statusModel';
 import { formatAbsolute, formatRelative } from '@/lib/timeAgo';
@@ -37,19 +38,22 @@ export function RelativeTime({
   focusable = true,
   className,
 }: RelativeTimeProps) {
+  const { t } = useTranslation();
   const date =
     value instanceof Date ? value : value == null || value === '' ? null : new Date(value);
   if (!date || !Number.isFinite(date.getTime())) {
     return (
-      <span className={cn('text-muted-foreground', className)} aria-label="Date not available">
-        —
+      <span className={cn('text-muted-foreground', className)} aria-label={t('time.unavailable')}>
+        &mdash;
       </span>
     );
   }
 
   const relative =
     format === 'age'
-      ? `${ageLabel(date.getTime(), now == null ? Date.now() : new Date(now).getTime())} ago`
+      ? t('work.ago', {
+          age: ageLabel(date.getTime(), now == null ? Date.now() : new Date(now).getTime()),
+        })
       : formatRelative(date, { now, absoluteAfterDays });
   const absolute = formatAbsolute(date);
 
