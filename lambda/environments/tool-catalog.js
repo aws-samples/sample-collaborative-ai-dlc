@@ -959,7 +959,11 @@ const readTextBounded = async (response, maxBytes) => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
-const { response, url } = await fetchPublic(manifest.definition.source.url);
+// fetchUrl is a presigned URL added by build-tool.sh for S3 sources; requestedUrl keeps the original.
+const fetchUrl = manifest.definition.source.fetchUrl;
+const { response, url } = await fetchPublic(fetchUrl ?? manifest.definition.source.url, {
+  allowInitialQuery: Boolean(fetchUrl),
+});
 const declared = Number(response.headers.get('content-length') || 0);
 if (declared > maxBytes) throw new Error('source archive exceeds 1024 MiB');
 let bytes = 0;
@@ -1177,6 +1181,17 @@ if test -n "$retained_sha"; then
 else
   mkdir -p source-fetch
   cp manifest.json source-fetch/manifest.json
+  # S3 sources are fetched with the build role: the sandboxed container below has no AWS
+  # credentials, so a short-lived presigned URL is handed to it instead of requiring a public bucket.
+  source_url="$(jq -r .definition.source.url manifest.json)"
+  if [[ "$source_url" =~ ^https://([a-z0-9][a-z0-9.-]*[a-z0-9])\\.s3([.-][a-z0-9-]+)?\\.amazonaws\\.com/([^?#]+)$ ]]; then
+    s3_bucket="\${BASH_REMATCH[1]}"
+    s3_key="\${BASH_REMATCH[3]}"
+    if aws s3api head-object --bucket "$s3_bucket" --key "$s3_key" >/dev/null 2>&1; then
+      fetch_url="$(aws s3 presign "s3://$s3_bucket/$s3_key" --expires-in 900)"
+      jq --arg u "$fetch_url" '.definition.source.fetchUrl = $u' manifest.json > source-fetch/manifest.json
+    fi
+  fi
   chmod 0777 source-fetch
   docker run --rm \
     --name "managed-tool-source-\${CODEBUILD_BUILD_NUMBER:-local}" \
