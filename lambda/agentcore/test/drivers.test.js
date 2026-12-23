@@ -57,6 +57,8 @@ describe('claude driver', () => {
       'us.anthropic.claude-sonnet-4-6',
       '--allowedTools',
       'mcp__aidlc__create_artifact',
+      '--disallowedTools',
+      'ScheduleWakeup',
       '--output-format',
       'stream-json',
       '--verbose',
@@ -77,6 +79,8 @@ describe('claude driver', () => {
       'bypassPermissions',
       '--model',
       'm',
+      '--disallowedTools',
+      'ScheduleWakeup',
       '--output-format',
       'stream-json',
       '--verbose',
@@ -231,6 +235,22 @@ describe('claude driver', () => {
     }
   });
 
+  // ScheduleWakeup keeps the CLI process open until the wake-up fires and then starts another turn,
+  // so a finished stage stays Running. A fresh and a resumed run both refuse the tool.
+  it('refuses ScheduleWakeup on a fresh and on a resumed run', () => {
+    const fresh = claudeDriver.buildInvocation({ prompt: 'x', mcpConfigPath: '/cfg.json' });
+    const resumed = claudeDriver.buildResumeInvocation({
+      sessionId: 'sess-uuid-1',
+      answerMessage: 'y',
+      mcpConfigPath: '/cfg.json',
+    });
+    for (const inv of [fresh, resumed]) {
+      const at = inv.args.indexOf('--disallowedTools');
+      expect(at).toBeGreaterThan(-1);
+      expect(inv.args[at + 1]).toBe('ScheduleWakeup');
+    }
+  });
+
   it('builds a resume invocation with --resume (never --session-id)', () => {
     const inv = claudeDriver.buildResumeInvocation({
       sessionId: 'sess-uuid-1',
@@ -249,6 +269,8 @@ describe('claude driver', () => {
       'bypassPermissions',
       '--model',
       'us.anthropic.claude-sonnet-4-6',
+      '--disallowedTools',
+      'ScheduleWakeup',
       '--output-format',
       'stream-json',
       '--verbose',
