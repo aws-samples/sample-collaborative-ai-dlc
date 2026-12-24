@@ -379,10 +379,10 @@ describe('dispatchPersona — redirect environment', () => {
 describe('dispatchPersona — the trusted scope of a dispatched persona', () => {
   const POLICY = { summaryConfirmation: 'required', learnings: 'off' };
 
-  const scopeFor = async (role) => {
+  const scopeFor = async (role, deps = {}) => {
     const scopes = [];
     const res = await dispatchPersona({
-      ...baseDeps({ stageId: 'user-stories', stageAttempt: 2 }),
+      ...baseDeps({ stageId: 'user-stories', stageAttempt: 2, ...deps }),
       role,
       personaScope: { agentRef: 'aidlc-design-agent', policy: POLICY, checkpointOwner: false },
       persona: 'p',
@@ -408,6 +408,12 @@ describe('dispatchPersona — the trusted scope of a dispatched persona', () => 
       stageAttempt: 2,
     });
     expect(scope.reviewerAgent).toBeUndefined();
+  });
+
+  it('carries the validation revision, and omits it on the first run', async () => {
+    expect(await scopeFor('support', { validationRound: 2 })).toMatchObject({ validationRound: 2 });
+    expect(await scopeFor('support', { validationRound: 0 })).not.toHaveProperty('validationRound');
+    expect(await scopeFor('support')).not.toHaveProperty('validationRound');
   });
 
   it('keeps the reviewer identity on the reviewer role and pins no author identity', async () => {
