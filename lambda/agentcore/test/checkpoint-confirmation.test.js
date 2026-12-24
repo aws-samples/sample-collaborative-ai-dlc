@@ -10,6 +10,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { createProcessBridge } from '../mcp/process-bridge.js';
+import { dispatchPersona } from '../persona-dispatch.js';
 import { evaluateGatePreconditions } from '../../shared/gate-preconditions.js';
 import {
   AUTHOR_TOOLS,
@@ -818,6 +819,57 @@ describe('checkpoint authority per validation revision', () => {
     expect(second.decision).toBe('approved');
     expect(second.authorizationId).not.toBe(first.authorizationId);
     expect(store.receipts.get(second.authorizationId)).toMatchObject({ ordinal: 1 });
+  });
+
+  it("stamps a dispatched persona's write with the current revision's confirmation", async () => {
+    const store = fakeStore();
+    const answer = { perQuestion: [{ answer: 'Looks correct' }] };
+    await inlineBridge(store, { answer }).confirmSummary({ summary: 's' });
+    const current = await inlineBridge(store, { scope: REVISION, answer }).confirmSummary({
+      summary: 's, revised',
+    });
+
+    let personaScope;
+    await dispatchPersona({
+      ...REVISION,
+      role: 'integrator',
+      persona: 'p',
+      knowledge: '',
+      brief: 'b',
+      personaScope: { agentRef: 'aidlc-product-agent', policy: SCOPE.policy },
+      cli: 'claude',
+      cliModels: {},
+      env: { BEDROCK_MODEL: 'us.anthropic.claude-sonnet-4-6' },
+      workspaceDir: '/ws',
+      ids: () => 'sess-1',
+      materializeMcpConfig: async ({ scope }) => {
+        personaScope = scope;
+        return '/ws/.aidlc/mcp.json';
+      },
+      spawnFn: () => ({
+        on: (event, callback) => event === 'close' && setImmediate(() => callback(0)),
+        stdin: { end() {} },
+      }),
+    });
+    await createProcessBridge({ store, scope: personaScope }).stampArtifact({
+      artifactId: 'd1',
+      artifactType: 'design',
+    });
+
+    expect(store.events.at(-1).detail.authorizationId).toBe(current.authorizationId);
+    const result = evaluateGatePreconditions({
+      stage: {
+        stageInstanceId: SCOPE.stageInstanceId,
+        outputArtifacts: [{ artifact: 'design' }],
+      },
+      policy: SCOPE.policy,
+      attempt: 0,
+      validationRound: 1,
+      receipts: [...store.receipts.values()],
+      events: store.events,
+      producedArtifacts: ['design'],
+    });
+    expect(result.findings).toEqual([]);
   });
 
   it('withdraws the held authorization when a later confirmation asks for changes', async () => {
