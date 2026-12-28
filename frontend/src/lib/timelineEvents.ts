@@ -109,7 +109,10 @@ const CLEAN_SUMMARY_LIMIT = 120;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const SHA_RE = /\b[0-9a-f]{7,40}\b/;
 const REPO_AT_SHA_RE = /\b([\w.-]+\/)?([\w.-]+)@[0-9a-f]{7,40}\b/g;
-const BRANCH_RE = /\b(?:aidlc|dlc)\/[\w./-]+/;
+// An intent branch or one of its unit branches: `<type>/aidlc-<slug>` for an
+// intent named with a Conventional Branch type, `aidlc/<slug>` or `dlc/<slug>`
+// for an older one.
+const BRANCH_RE = /\b(?:(?:feat|fix|chore|hotfix)\/aidlc-|(?:aidlc|dlc)\/)[\w./-]+/;
 const PATH_RE = /(?:^|\s)\/[\w./-]{3,}/;
 const STAGE_INSTANCE_RE = /\bsi-[0-9a-f]{8,}\b/;
 

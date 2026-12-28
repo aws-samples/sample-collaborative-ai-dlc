@@ -20,6 +20,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { LOOP_BACK_LIMIT } from './stage-loopback.js';
+import { BRANCH_NAMING_RULE, isGeneratedIntentBranch } from './branch-naming.js';
 import {
   META,
   NATIVE_ENGINE,
@@ -96,7 +97,6 @@ const DRAFT_CONFIGURATION_FIELDS = new Set([
   'methodologyRelease',
   'methodologyReleaseTest',
   'scope',
-  'branch',
   'baseBranch',
   'baseBranches',
   'sparseCheckout',
@@ -709,6 +709,23 @@ const EXECUTION_FIELDS = [
   whenGiven('planWarnings', ({ planWarnings }, expr) =>
     setField(expr, 'planWarnings', ':pwn', filledList(planWarnings)),
   ),
+  // The intent branch, with the naming rule it was built by. Written once, by
+  // the step that resolves the name of a new execution, and only while the row
+  // has none (`ifNoBranch`): a recorded name is never replaced.
+  whenGiven('branch', ({ branch, branchNaming, ifNoBranch }, expr) => {
+    if (
+      !isGeneratedIntentBranch(branch) ||
+      branchNaming !== BRANCH_NAMING_RULE ||
+      ifNoBranch !== true
+    ) {
+      throw new Error('branch is recorded once: a generated name, its naming rule, and ifNoBranch');
+    }
+    setField(expr, 'branch', ':branch', branch);
+    setField(expr, 'branchNaming', ':branchNaming', branchNaming);
+  }),
+  whenGiven('branchNaming', ({ branch }) => {
+    if (branch === undefined) throw new Error('branchNaming is recorded with its branch');
+  }),
   listOf('attachments', ':att'),
   listOf('answerAttachments', ':answerAttachments'),
   listOf('pendingGateAttachments', ':pendingGateAttachments'),
@@ -727,6 +744,7 @@ const addReadConditions = (
     ifAttachmentRevision = null,
     ifDraftRevision = null,
     ifNoPendingGrantRetirements = false,
+    ifNoBranch = false,
   },
   { conditions, values },
 ) => {
@@ -764,6 +782,15 @@ const addReadConditions = (
   // every recorded jti was retired.
   if (ifNoPendingGrantRetirements) {
     conditions.push('attribute_not_exists(pendingGrantRetirements)');
+  }
+  // Apply the write only while the execution exists and has no branch. A new
+  // row stores `branch: null`, so both forms of "none" count.
+  if (ifNoBranch) {
+    conditions.push(
+      'attribute_exists(pk)',
+      '(attribute_not_exists(branch) OR attribute_type(branch, :noBranchType))',
+    );
+    values[':noBranchType'] = 'NULL';
   }
 };
 
@@ -3507,14 +3534,13 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
   };
 
-  // Patch the intent-config fields on an existing META row (prompt/branch/etc.)
+  // Patch the intent-config fields on an existing META row (prompt/base branch/etc.)
   // while it is still a DRAFT. Independent of updateExecution (which owns the
   // lifecycle/status + GSI re-stamp). Used by the intents CRUD edit path.
   const patchExecutionConfig = async ({
     executionId,
     title,
     prompt,
-    branch,
     baseBranch,
     baseBranches,
     repos,
@@ -3531,7 +3557,6 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     };
     maybe('title', ':title', title);
     maybe('prompt', ':prompt', prompt);
-    maybe('branch', ':branch', branch);
     maybe('baseBranch', ':baseBranch', baseBranch);
     maybe('baseBranches', ':baseBranches', baseBranches);
     maybe('repos', ':repos', repos);

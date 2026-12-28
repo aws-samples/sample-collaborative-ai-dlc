@@ -2,11 +2,12 @@
 // (docs/v2-parallel.md WP5, A3 "lane start" / "lane end").
 //
 //   init-lane   — runs in the LANE session (fresh microVM + mount): clone the
-//                 intent branch, create/check out the unit branch
-//                 `<intentBranch>--s<k>-unit-<slug>` from the intent branch's
-//                 remote HEAD, and push it so every later self-heal can
-//                 re-clone it. Idempotent: an existing remote unit branch
-//                 (lane retry / relaunch / wiped mount) is checked out as-is.
+//                 intent branch, create/check out the unit branch (named
+//                 by the orchestrator, shared/branch-naming.js) from the
+//                 intent branch's remote HEAD, and push it so every later
+//                 self-heal can re-clone it. Idempotent: an existing remote
+//                 unit branch (lane retry / relaunch / wiped mount) is
+//                 checked out as-is.
 //
 //   merge-lane  — runs in the INTENT session: merge the unit branch into the
 //                 intent branch with --no-ff and push (serialized by the

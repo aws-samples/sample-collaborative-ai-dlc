@@ -16,6 +16,8 @@ const repoRoot = fileURLToPath(new URL('../../..', import.meta.url));
 // Workspace name → bundle produced by `npm run build -w <name>`.
 const bundles = [
   ['agents', 'lambda/agents/.build/index.mjs'],
+  // Bundles the Bedrock Runtime client, which no other Lambda uses.
+  ['branch-type-classifier-lambda', 'lambda/branch-type-classifier/.build/index.mjs'],
   ['code-files', 'lambda/code-files/.build/index.mjs'],
   ['general-info', 'lambda/general-info/.build/index.mjs'],
   ['requirements', 'lambda/requirements/.build/index.mjs'],

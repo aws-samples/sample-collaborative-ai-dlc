@@ -60,6 +60,12 @@ Jira and Azure Boards receive comments without changing the issue's state.
 ## Branches and reviews
 
 The platform creates working branches and saves code changes during execution.
+A new intent works on `<type>/aidlc-<title-slug>`, for example
+`feat/aidlc-add-user-authentication`; the platform chooses the type (`feat`,
+`fix`, `chore` or `hotfix`) when the intent starts. An intent that started on an
+`aidlc/<title-slug>` branch keeps it. See
+[Branches](../development/git-integration.md#branches) for the naming rules and
+for the branch rules and CI filters to update when you upgrade.
 The workflow determines how you review them:
 
 - **Intent PR** opens a final pull or merge request when the work is complete.

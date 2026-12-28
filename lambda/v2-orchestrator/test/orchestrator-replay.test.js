@@ -753,6 +753,130 @@ describe('orchestrator on the real durable runner (replay semantics)', () => {
     expect(dispatch.orchestratorRunId).toMatch(/^run-/);
   });
 
+  // A world whose execution has no branch yet: the step that names it reads
+  // and writes this row.
+  const unnamedWorld = (options) => {
+    const world = makeWorld(options);
+    const { branch: _branch, ...unnamed } = META;
+    world.row = { ...unnamed, title: 'Add login' };
+    world.classified = 0;
+    world.branchWrites = [];
+    const { updateExecution } = world.deps.store;
+    Object.assign(world.deps.store, {
+      getExecution: async () => ({ ...world.row, pendingHumanTaskId: world.pendingHumanTaskId }),
+      listProjectExecutions: async () => [],
+      updateExecution: async (input) => {
+        if (input.branch === undefined) return updateExecution(input);
+        world.branchWrites.push(input.branch);
+        world.row = { ...world.row, branch: input.branch, branchNaming: input.branchNaming };
+        return {};
+      },
+    });
+    world.deps.classifyBranchType = async () => {
+      world.classified += 1;
+      // A second answer would be another type: a replay must not ask again.
+      return { ok: true, type: world.classified === 1 ? 'fix' : 'chore', inputCut: false };
+    };
+    world.deps.sourceControlOperation = async () => null;
+    return world;
+  };
+
+  it('names the branch of a new execution once, and keeps the name over every replay', async () => {
+    const world = unnamedWorld({ stages: [{ stageId: 'a', stageInstanceId: 'si-a' }] });
+    const handler = withDurableExecution((event, ctx) => __durableHandler(event, ctx, world.deps));
+    const runner = trackedRunner({ handlerFunction: handler });
+    const completion = runner.run({
+      payload: { action: 'start', intentId: 'i1', executionId: 'i1' },
+    });
+    // The run parks on a gate and is resumed: the handler is invoked again.
+    world.pendingHumanTaskId = 'h1';
+    world.gateStatus = 'pending';
+    await completeStage(runner, 'stage-cb-a', {
+      ok: true,
+      state: 'WAITING_FOR_HUMAN',
+      humanTaskId: 'h1',
+    });
+    const gate = await runner.getOperation('await-h1').waitForData(WaitingOperationStatus.STARTED);
+    world.gateStatus = 'answered';
+    await gate.sendCallbackSuccess(JSON.stringify({ answer: 'approved' }));
+    await completeStage(runner, 'stage-cb-a-resume-h1', { ok: true, state: 'SUCCEEDED' });
+    const execution = await completion;
+    expect(execution.getResult()).toEqual({ ok: true, intentId: 'i1', stages: 1 });
+
+    const names = execution.getOperations().map((op) => op.getOperationData()?.Name);
+    expect(names.filter((name) => name === 'resolve-branch')).toHaveLength(1);
+    const order = ['init-ws-start', 'resolve-branch', 'init-ws-probe'].map((n) => names.indexOf(n));
+    expect(order).toEqual(order.toSorted((a, b) => a - b));
+    expect(world.classified).toBe(1);
+    expect(world.branchWrites).toEqual(['fix/aidlc-add-login']);
+    // Every job, before and after the replay, works on the recorded name.
+    const jobs = world.invokes.filter((p) => p.callbackId || p.command === 'run-stage-start');
+    expect(jobs.map((p) => p.command)).toEqual([
+      'init-ws-start',
+      'run-stage-start',
+      'run-stage-start',
+    ]);
+    expect(jobs.map((p) => p.branch)).toEqual([
+      'fix/aidlc-add-login',
+      'fix/aidlc-add-login',
+      'fix/aidlc-add-login',
+    ]);
+  });
+
+  it('finishes a history from before the step without it', async () => {
+    // A run in flight at deploy time: its first checkpoint has no marker, so
+    // the handler must not add an operation the history does not hold. That is
+    // so even for a checkpoint without a branch, which the marker alone tells
+    // from a new run.
+    const world = unnamedWorld({ stages: [{ stageId: 'a', stageInstanceId: 'si-a' }] });
+    let upgraded = false;
+    let suspended;
+    const suspension = new Promise((resolve) => {
+      suspended = resolve;
+    });
+    const legacy = withDurableExecution((event, ctx) => {
+      const wrapped = new Proxy(ctx, {
+        get: (target, key) =>
+          key === 'step'
+            ? (name, fn, opts) =>
+                name === 'load-meta'
+                  ? target.step(
+                      name,
+                      async () => {
+                        const { branchResolutionVersion: _absent, ...loaded } = await fn();
+                        return loaded;
+                      },
+                      opts,
+                    )
+                  : target.step(name, fn, opts)
+            : typeof target[key] === 'function'
+              ? target[key].bind(target)
+              : target[key],
+      });
+      return __durableHandler(event, wrapped, world.deps);
+    });
+    const current = withDurableExecution((event, ctx) => __durableHandler(event, ctx, world.deps));
+    const runner = trackedRunner({
+      handlerFunction: async (...input) => {
+        const result = await (upgraded ? current : legacy)(...input);
+        if (result.Status === 'PENDING') suspended();
+        return result;
+      },
+    });
+    const completion = runner.run({
+      payload: { action: 'start', intentId: 'i1', executionId: 'i1' },
+    });
+    await suspension;
+    upgraded = true;
+    await completeStage(runner, 'stage-cb-a', { ok: true, state: 'SUCCEEDED' });
+    const execution = await completion;
+    expect(execution.getResult()).toEqual({ ok: true, intentId: 'i1', stages: 1 });
+    const names = execution.getOperations().map((op) => op.getOperationData()?.Name);
+    expect(names).not.toContain('resolve-branch');
+    expect(world.classified).toBe(0);
+    expect(world.branchWrites).toEqual([]);
+  });
+
   it('fails the run with the init-ws reason delivered through the init callback', async () => {
     const world = makeWorld({ stages: [{ stageId: 'a', stageInstanceId: 'si-a' }] });
     world.deps.invokeRuntime = async (payload) => {

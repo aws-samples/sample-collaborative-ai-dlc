@@ -170,12 +170,98 @@ What CodeCommit cannot do, declared by the provider so the engine never attempts
 
 All git operations are owned by the engine — agents never run git and never hold credentials:
 
-- Each intent works on its own branch, `aidlc/<title-slug>`, derived from the intent title. The name gets a short id suffix when another intent of the space uses it or a branch with that name already exists in one of the space's repositories, so a new intent never continues a branch that an earlier intent left behind. If a repository cannot be asked or does not answer within a few seconds, the suffix is added as well.
+- Each intent works on its own branch, `<type>/aidlc-<title-slug>`, for example `feat/aidlc-add-user-authentication`. The type is one of `feat`, `fix`, `chore` and `hotfix`, and the slug is derived from the intent title. [Intent branch names](#intent-branch-names) has the rules, and [Intents from before branch types](#intents-from-before-branch-types) says what an intent that already has an `aidlc/<title-slug>` branch keeps.
 - The branch is created off the **base branch** — by default each repository's own default branch, overridable per repository at intent creation (see [Creating intents → Base branch](../using-the-platform/creating-intents.md#base-branch)). The base branch picker lists the first 1,000 branches.
-- During parallel construction, each unit of work gets a section-specific per-unit branch. Intent PR delivery merges it through the engine; PR-per-unit delivery opens draft unit-to-intent reviews and serializes readiness in dependency order.
+- During parallel construction, each unit of work gets a section-specific per-unit branch, `<intent-branch>-s<k>-unit-<unit-slug>` (see [Unit branch names](#unit-branch-names)). Intent PR delivery merges it through the engine; PR-per-unit delivery opens draft unit-to-intent reviews and serializes readiness in dependency order.
 - The engine commits and pushes after every stage, so work is durable even if a run is cancelled. Its commit messages are Conventional Commits (see [Engine-owned git](../concepts/execution.md#engine-owned-git)).
 - On success, the pull/merge request opens from the intent branch onto the base branch. Its title is a Conventional Commits header built from the agents' descriptions of the branch's commits, such as `feat(billing)!: add invoice export`, so squash-merging keeps the type and breaking marker release tooling reads (see [Engine-owned git](../concepts/execution.md#engine-owned-git)).
-- The intent branch is pushed to every repository of the space when the workspace is set up, and each unit branch to every repository when its lane starts, so a repository the intent never changes keeps branches that point only at commits already on its base branch. The engine deletes them when a run ends, whether it succeeded, failed or was cancelled. A repository keeps all of the intent's branches (`aidlc/<title-slug>` and every `aidlc/<title-slug>--…`) if any of them has a commit its base branch lacks or an open pull/merge request. A rewind or restart creates the intent branch again; while the cleanup runs, which usually takes seconds, a restart, rewind or cancel of that intent is refused with `branch_cleanup_in_progress` so a new run's branches can't be deleted. Deleting needs a credential that may delete branches; a refused deletion, for example of a protected branch, leaves the branch where it is.
+- The intent branch is pushed to every repository of the space when the workspace is set up, and each unit branch to every repository when its lane starts, so a repository the intent never changes keeps branches that point only at commits already on its base branch. The engine deletes them when a run ends, whether it succeeded, failed or was cancelled. A repository keeps all of the intent's branches (the intent branch and every unit branch of it) if any of them has a commit its base branch lacks or an open pull/merge request. A rewind or restart creates the intent branch again; while the cleanup runs, which usually takes seconds, a restart, rewind or cancel of that intent is refused with `branch_cleanup_in_progress` so a new run's branches can't be deleted. Deleting needs a credential that may delete branches; a refused deletion, for example of a protected branch, leaves the branch where it is.
+
+### Intent branch names
+
+A new intent works on `<type>/aidlc-<title-slug>`. The name follows [Conventional Branch](https://conventionalbranch.org/): a type, one slash, then lower-case letters and digits in words joined by single hyphens. The part `aidlc-` marks the branch as one the platform made.
+
+- **Type.** One of `feat`, `fix`, `chore` and `hotfix`. [How the type is chosen](#how-the-type-is-chosen) describes the choice.
+- **Slug.** The first 200 characters of the title in lower case, without accents, with every run of other characters turned into one hyphen, cut to 60 characters. "Add user authentication" gives `add-user-authentication`. A title that gives no slug, for example one written in a script without Latin letters or digits, takes the slug of the description, and when that gives none either, the first 8 characters of the intent id.
+- **Short id suffix.** The name gets the first 8 characters of the intent id as a suffix (`feat/aidlc-add-user-authentication-1a2b3c4d`) when another intent of the space has recorded the name, or a branch with that name already exists in one of the space's repositories. A new intent therefore never continues a branch that an earlier intent left behind. If a repository cannot be asked, or the repositories have not all answered within 5 seconds, the suffix is added as well.
+- **When the name is chosen.** In a step of the run, once per execution and before the first Git operation. A draft has no branch. The step records the name and its naming rule on the execution; a restart, a rewind, a delivery retry and the cleanup read that record and never derive the name again.
+- **No name from the caller.** A create request cannot set the branch. A request that carries `branch`, with any value, is refused with `400` and the code `parameter_removed`; remove the key from the request. `baseBranch` and `baseBranches` work as before.
+
+A generated intent branch is at most about 80 characters long and a unit branch at most about 160; the platform never generates a name longer than 200. The limits the Git providers set on the length of a branch name were not checked against their documentation.
+
+### How the type is chosen
+
+When an intent first starts, the platform asks a model once which type fits what the intent asks for:
+
+| Type     | Meaning                                                                                                  |
+| -------- | -------------------------------------------------------------------------------------------------------- |
+| `feat`   | New behaviour, or an extension of existing behaviour                                                     |
+| `fix`    | The correction of a defect                                                                               |
+| `hotfix` | The urgent correction of a defect in production                                                          |
+| `chore`  | Work that changes no behaviour, such as maintenance, dependencies, documentation, refactoring or tooling |
+
+The model gets the title, the description, the scope, the file names of the attachments and the content of the attachments it can read: text files, PDF files and images. A file beyond a limit (20,000 characters of a text file and 100,000 characters of text in total; 5 PDF files of 4.5 MB each; 5 images of 3.75 MB each; 12 MB of PDF files and images in total), or one that is not read within 5 seconds, is passed by its file name only. The text of the intent is data for the model, not an instruction to it, and the answer counts only when it is exactly one of the four types.
+
+Without such an answer within 20 seconds, the type comes from the scope of the intent. There is one attempt and no retry, so the choice never fails a run and never holds one up for longer than that:
+
+| Scope                           | Type     |
+| ------------------------------- | -------- |
+| `bugfix`                        | `fix`    |
+| `security-patch`                | `hotfix` |
+| `refactor`, `infra`             | `chore`  |
+| Every other scope, and no scope | `feat`   |
+
+An intent with composed stages takes the type of the scope its selection is based on, and `feat` when it is based on none.
+
+The orchestrator writes one log entry per choice, `branch type chosen`, with the execution id, the type and the way it was chosen: `classified` (the model's answer), `fallback-scope` (a scope from the table) or `fallback-default` (`feat`). A fallback names its reason: `timeout`, `denied` (no permission or no access to the model), `unavailable` (throttling, a network or service error), `rejected` (the request was not accepted, or the answer was not one of the four types) or `failed`. `inputCut` says whether a file was cut or passed by name only. The entry holds no title, no description, no file name and no file content.
+
+The choice uses the model behind the `haiku` alias, which [`bedrock_model_aliases`](../getting-started/setup.md#bedrock_model_aliases) can point at another model. It has no setting of its own and cannot be turned off.
+
+### Where intent content goes
+
+To choose the type, the platform sends content of every new intent to a model:
+
+- The title, the description, the scope, the file names and the readable attachment content of a new intent are sent to Amazon Bedrock, to the model behind the `haiku` alias.
+- The call goes through the inference profile the alias resolves to. The request is sent to the configured Bedrock region ([`bedrock_region`](../getting-started/setup.md#bedrock_region), otherwise the deployment region).
+- The request can be processed in any destination region AWS defines for that profile from that region. It is not bound to one region, and the prefix of the profile alone does not say which regions these are.
+- The destination can lie outside the geography of the source region: the `us.` profile called from `ca-central-1` routes to US regions.
+- The destination can be an opt-in region that is not enabled in the account.
+- For a `global.` profile the destination can be every commercial region.
+- An organisation policy that blocks one of the destination regions makes the call fail. The type then comes from the scope.
+- The platform always makes this call directly to Amazon Bedrock, with the IAM role of the function that chooses the type. This also holds for an installation that sends the inference of its agents through a [Bedrock gateway](../using-the-platform/bedrock-gateway.md) or with keys: the call uses neither the gateway nor a key. In such an installation it succeeds only when the AWS account itself has access to the model; otherwise the type comes from the scope.
+
+The function that makes the call has no API route; the orchestrator invokes it. Its role allows reading committed intent attachments and calling this one model, and nothing else: no table, no secret and no repository. It logs counts and error names, never text of the intent.
+
+### Unit branch names
+
+A unit of a new intent works on `<intent-branch>-s<k>-unit-<unit-slug>`, where `k` is the number of the section: `feat/aidlc-add-login-s1-unit-cart-badge`. The name has no double hyphen, so it stays a Conventional Branch name.
+
+- A unit name that is already a slug is used as it is.
+- Any other unit name is turned into a slug by the rule for titles. When another unit of the same section has the same slug, the slug gets 6 characters of a hash of the exact unit name (`cart-badge-3f9a1c`), so the two units keep branches of their own. A name that gives no slug is named by the hash alone.
+- The slug of an intent branch never contains `s<number>-unit` as words of their own: a title such as "Fix s1 unit tests" gives `fix-s1unit-tests`. An intent branch therefore never looks like the unit branch of another intent, and the cleanup of one intent never claims a branch of another.
+
+### Intents from before branch types
+
+An execution that recorded its branch before this naming rule keeps it: the intent branch `aidlc/<title-slug>` and the unit branches `aidlc/<title-slug>--s<k>-unit-<unit-name>`. Nothing is renamed and there is no migration. Which rule an execution follows is recorded on the execution; it is never guessed from the look of a name. Resume, restart, rewind, delivery retries and the cleanup of such an execution use its recorded name and the earlier rule, and its cleanup still treats every branch under `aidlc/<title-slug>--` as part of the intent.
+
+### Upgrading to Conventional Branch names
+
+- **Branch rules and CI filters.** A branch protection rule, a ruleset, a push rule or a CI trigger that matches `aidlc/**` does not match the new names. Add `feat/aidlc-*`, `fix/aidlc-*`, `chore/aidlc-*` and `hotfix/aidlc-*`, and keep `aidlc/**` for as long as earlier intents are open. The new names also fall under any rule the repository already has for `feat/**`, `fix/**`, `chore/**` or `hotfix/**`; check that such a rule lets the platform's credential create, push and delete these branches. A protected `hotfix/**` rule, for example, can refuse the first push of an intent.
+- **Start no intents until the Terraform apply has succeeded.** The apply updates several functions one after the other, and an intent that starts in between can meet two of them in different versions. A failed apply leaves this state until a later apply succeeds.
+- **What can happen otherwise, first case.** With the new intents service and the earlier orchestrator, the intent starts without a branch name.
+- **What can happen otherwise, second case.** With the new orchestrator and the earlier source-control service, the cleanup of a new intent does not see its unit branches. In a repository where the intent branch has no commit of its own and no open pull/merge request from it, the cleanup deletes the intent branch, and the provider can then close open unit pull/merge requests that target it (confirmed for GitHub from its documentation, assumed for the other providers). No branch that holds work is deleted, and a restart or rewind creates the intent branch again.
+- **API clients.** Remove `branch` from create requests; a request that still carries it is refused with `400` and `parameter_removed`.
+- **The `haiku` model id.** The built-in target of the `haiku` alias changes from `anthropic.claude-haiku-4-5-20251001` to `anthropic.claude-haiku-4-5-20251001-v1:0`, the id AWS documents, and agents send the new id. An installation with a Bedrock gateway and no `haiku` entry in `bedrock_model_aliases` must check that its gateway serves that id, or set the entry.
+- **Model access.** The type is chosen by a model only when the AWS account has access to the model behind `haiku` and the alias resolves to an inference profile that exists for the Bedrock region; see [`bedrock_model_aliases`](../getting-started/setup.md#bedrock_model_aliases). Without it nothing fails: every intent takes the type of its scope, and the log entry names the reason.
+- **Terraform.** The plan runs `node` to work out which inference profile the function may call, as the packaging of the Lambda functions already does.
+
+### Known limits of branch naming
+
+- Two intents with the same title that start at the same moment can both find the name free and record the same name.
+- The check against other intents reads at most 1,000 executions of the space.
+- The check against the repositories looks for the intent branch only, not for branches that would later collide with one of its unit branches.
+- A unit whose name is not already a slug can move to another branch when a later plan adds or removes a unit with the same slug in its section. Two different unit names can, rarely, give the same 6 characters of hash.
+- A second start of an intent while its name is being chosen can ask the model twice. One name is recorded, and both runs use it.
 
 ## Binding a tracker to a space
 

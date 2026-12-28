@@ -58,6 +58,10 @@ export const currentAnswerAttachments = (meta, { stages = [], humanTasks = [] })
 export const supportsGateAttachments = (meta) =>
   Boolean(meta?.orchestratorRunId) && meta.gateAttachmentsRunId === meta.orchestratorRunId;
 
+// The prefix every committed attachment of one intent lies under. A reader that
+// is handed keys checks them against it before it reads.
+export const attachmentCommittedPrefix = (intentId) => `intent-attachments/committed/${intentId}/`;
+
 // Builds the immutable committed object's intent-scoped key.
 export const attachmentCommittedKey = (intentId, attachmentId, extension) =>
-  `intent-attachments/committed/${intentId}/${attachmentId}${extension}`;
+  `${attachmentCommittedPrefix(intentId)}${attachmentId}${extension}`;

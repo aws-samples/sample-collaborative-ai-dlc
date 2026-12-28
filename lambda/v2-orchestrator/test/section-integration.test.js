@@ -52,7 +52,7 @@ const URLS = (remote) => ({ auth: remote, clean: 'https://github.com/o/r.git' })
 
 // Bare remote seeded with main + the intent branch (the pre-section stages
 // "pushed" it — here a seed commit stands in for their work).
-const initRemote = async () => {
+const initRemote = async (intentBranch = 'aidlc/i1') => {
   const remote = path.join(root, 'remote.git');
   await git(['init', '--bare', remote], root);
   const seed = path.join(root, 'seed');
@@ -61,7 +61,7 @@ const initRemote = async () => {
   await git(['add', '-A'], seed);
   await git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'seed'], seed);
   await git(['push', remote, 'main'], seed);
-  await git(['push', remote, 'main:refs/heads/aidlc/i1'], seed);
+  await git(['push', remote, `main:refs/heads/${intentBranch}`], seed);
   return remote;
 };
 
@@ -126,7 +126,14 @@ const PLAN = {
 // The in-memory world: process-store fake + the "container" that does REAL
 // git work per dispatch. Each AgentCore session gets its own workspace dir —
 // exactly the per-session mount model.
-const makeWorld = ({ remote, unitPlan, fileFor, beforeStage = null, conflictAgent = null }) => {
+const makeWorld = ({
+  remote,
+  unitPlan,
+  fileFor,
+  beforeStage = null,
+  conflictAgent = null,
+  meta = {},
+}) => {
   const world = {
     remote,
     invokes: [],
@@ -142,7 +149,11 @@ const makeWorld = ({ remote, unitPlan, fileFor, beforeStage = null, conflictAgen
   };
 
   const store = {
-    getExecution: async () => ({ ...META, pendingHumanTaskId: world.pendingHumanTaskId }),
+    getExecution: async () => ({
+      ...META,
+      ...meta,
+      pendingHumanTaskId: world.pendingHumanTaskId,
+    }),
     updateExecution: async (input) => {
       if (input.status) world.statusWrites.push(input.status);
       return { orchestratorRunId: input.orchestratorRunId ?? null };
@@ -330,9 +341,9 @@ const startRun = (world) => {
 };
 
 // Fresh clone of the remote's intent branch for end-state assertions.
-const verifyClone = async (remote) => {
+const verifyClone = async (remote, intentBranch = 'aidlc/i1') => {
   const dir = path.join(root, 'verify');
-  await realCheckoutRepo(remote)({ branch: 'aidlc/i1', targetDir: dir });
+  await realCheckoutRepo(remote)({ branch: intentBranch, targetDir: dir });
   return dir;
 };
 
@@ -442,6 +453,72 @@ describe('WP8 fixture 1 — 3-unit DAG: a, b ∥ → c sees merged a+b code (rea
       );
     }
     expect(world.statusWrites.filter((s) => s === 'SUCCEEDED')).toHaveLength(1);
+  });
+});
+
+describe('unit branches by the naming rule on the record of the execution (real git)', () => {
+  it('fans out and merges back on names that Git and Conventional Branch accept', async () => {
+    const intentBranch = 'feat/aidlc-add-login';
+    const remote = await initRemote(intentBranch);
+    const world = makeWorld({
+      remote,
+      meta: { branch: intentBranch, branchNaming: 2 },
+      unitPlan: {
+        units: [
+          { slug: 'a', dependsOn: [] },
+          { slug: 'b', dependsOn: ['a'] },
+        ],
+        batches: [['a'], ['b']],
+        skipMatrix: {},
+        walkingSkeleton: 'a',
+      },
+      fileFor: (slug) => ({ name: `unit-${slug}.txt`, content: `code of ${slug}\n` }),
+    });
+    const executionPromise = startRun(world);
+
+    const genOp = await world.runner
+      .getOperation('stage-cb-gen')
+      .waitForData(WaitingOperationStatus.STARTED);
+    await genOp.sendCallbackSuccess(JSON.stringify({ ok: true, state: 'SUCCEEDED' }));
+    await answerEngineGate(world, 'eg-validation-si-gen-0');
+    await answerEngineGate(world, 'eg-skeleton-s1');
+    await answerEngineGate(world, 'eg-ladder-s1', {
+      status: 'answered',
+      answer: { mode: 'autonomous' },
+    });
+
+    const execution = await executionPromise;
+    expect(execution.getResult()).toEqual({ ok: true, intentId: 'i1', stages: 3 });
+
+    // b forked from the intent branch after a merged into it.
+    expect(world.seen.get('b')).toContain('unit-a.txt');
+    const dir = await verifyClone(remote, intentBranch);
+    for (const slug of ['a', 'b']) {
+      expect(await readFile(path.join(dir, `unit-${slug}.txt`), 'utf8')).toBe(`code of ${slug}\n`);
+    }
+    const merges = await git(['log', '--merges', '--format=%s', intentBranch], dir);
+    expect(merges.stdout.trim().split('\n').toSorted()).toEqual([
+      'chore(aidlc): merge a lane',
+      'chore(aidlc): merge b lane',
+    ]);
+
+    // The remote holds the intent branch and one branch per unit, and no name
+    // with a doubled hyphen.
+    const heads = (await git(['ls-remote', '--heads', remote], root)).stdout
+      .trim()
+      .split('\n')
+      .map((line) => line.split('\t')[1].replace('refs/heads/', ''))
+      .toSorted();
+    expect(heads).toEqual([
+      'feat/aidlc-add-login',
+      'feat/aidlc-add-login-s1-unit-a',
+      'feat/aidlc-add-login-s1-unit-b',
+      'main',
+    ]);
+    for (const name of heads) {
+      const checked = await git(['check-ref-format', '--branch', name], root);
+      expect(checked.exitCode, name).toBe(0);
+    }
   });
 });
 

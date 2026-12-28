@@ -25,7 +25,7 @@ Creating an intent takes two steps.
 
 Inside your space, choose **New Intent** and fill in:
 
-- **Title** — for example, "Add user authentication". This also names the git branch (`aidlc/add-user-authentication`).
+- **Title** — for example, "Add user authentication". This also names the git branch (for example `feat/aidlc-add-user-authentication`; the platform chooses the `feat`, `fix`, `chore` or `hotfix` prefix when the intent starts).
 - **Prompt** — what you want built, in free-form text. If the space has a tracker bound, you can instead pick an issue from the **Import from tracker** panel; its title, body, and comments are imported for you.
 - **AI-DLC version** (shown when the platform offers selectable releases) — keep the default unless you need a specific release.
 - **Base branch** (optional) — defaults to each repository's default branch; expand the section to pick a different base per repository.

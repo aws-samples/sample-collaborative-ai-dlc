@@ -214,7 +214,7 @@ variable "bedrock_gateway_disable_content_type_guard" {
 }
 
 variable "bedrock_model_aliases" {
-  description = "Bedrock model IDs for the aliases opus, sonnet and haiku, for example { haiku = \"eu.anthropic.claude-haiku-5-5\" }. Overrides the built-in targets that workflow blocks naming an alias resolve to, and pins the same aliases in Claude Code for its subagents and background calls. Set every alias your account or gateway does not serve with its default target. An ID that starts with anthropic. gets the geo prefix of the inference region; any other ID, such as one with a global. prefix, is used as written."
+  description = "Bedrock model IDs for the aliases opus, sonnet and haiku, for example { haiku = \"eu.anthropic.claude-haiku-5-5\" }. Overrides the built-in targets that workflow blocks naming an alias resolve to, and pins the same aliases in Claude Code for its subagents and background calls. Set every alias your account or gateway does not serve with its default target. An ID that starts with anthropic. gets the geo prefix of the inference region; any other ID, such as one with a global. prefix, is used as written. The haiku alias also names the model that chooses the branch type of a new intent, in a direct call to Amazon Bedrock: in a Bedrock region that starts with ap- set haiku to an existing inference profile (global., au., jp. or in.), see docs/getting-started/setup.md#bedrock_model_aliases."
   type        = map(string)
   default     = {}
 

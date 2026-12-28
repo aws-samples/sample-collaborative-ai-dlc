@@ -49,4 +49,32 @@ describe('v2-orchestrator IAM role policy', () => {
       /AGENT_SETTINGS_SSM_PREFIX\s*=\s*"\/\$\{var\.project_name\}\/\$\{var\.environment\}"/,
     );
   });
+
+  it('lets the orchestrator invoke the branch type classifier, and tells it which function that is', async () => {
+    // The step that names the branch of a new intent asks the classifier for
+    // the type (resolve-branch.js). Without the grant the call is refused and
+    // without the name it is not made: every intent takes the type of its
+    // scope, and nothing else reports it.
+    const terraform = await readFile(terraformPath, 'utf8');
+    const orchestratorPolicy = terraform.match(
+      /resource "aws_iam_role_policy" "v2_orchestrator" \{([\s\S]*?)^\}/m,
+    )?.[1];
+    const invokeStatement = orchestratorPolicy
+      .split(/\n {6}\{\n/)
+      .find((statement) => statement.includes('local.branch_type_classifier_arn'));
+    expect(invokeStatement).toBeTruthy();
+    expect(invokeStatement).toMatch(/Action\s*=\s*\["lambda:InvokeFunction"\]/);
+    expect(invokeStatement).toMatch(/Resource\s*=\s*\[local\.branch_type_classifier_arn\]/);
+    // The one function of this deployment: no wildcard.
+    expect(terraform).toMatch(
+      /branch_type_classifier_arn\s*=\s*"arn:\$\{local\.partition\}:lambda:\$\{data\.aws_region\.current\.region\}:\$\{data\.aws_caller_identity\.current\.account_id\}:function:\$\{var\.project_name\}-branch-type-classifier-\$\{var\.environment\}"/,
+    );
+
+    const orchestratorLambda = terraform.match(
+      /module "v2_orchestrator_lambda" \{([\s\S]*?)^\}/m,
+    )?.[1];
+    expect(orchestratorLambda).toMatch(
+      /BRANCH_TYPE_CLASSIFIER_FUNCTION\s*=\s*module\.branch_type_classifier_lambda\.lambda_function_name/,
+    );
+  });
 });

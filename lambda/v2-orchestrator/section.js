@@ -29,7 +29,8 @@
 //                       lanes with the feedback, then re-asks), accept-as-is
 //                       after 3 cycles.
 //   lane lifecycle    — own AgentCore session (aidlc-intent-<id>-s<k>-<slug>),
-//                       own workspace, own branch (<intent>--s<k>-unit-<slug>);
+//                       own workspace, own branch (named by the naming rule
+//                       of the execution, shared/branch-naming.js);
 //                       init-lane → section stages (park/resume per lane,
 //                       release-on-park frees the LANE session) → serialized
 //                       --no-ff merge-back into the intent branch (in-process
@@ -74,6 +75,7 @@ import { assertPrStrategySupported } from '../shared/pr-strategy.js';
 import { repoProvider as sharedRepoProvider } from '../shared/repo-provider.js';
 import { parseChoice } from '../shared/gate-answer.js';
 import { laneSessionIdFor } from '../shared/runtime-session-ids.js';
+import { unitBranch as unitBranchName } from '../shared/branch-naming.js';
 import { notifyGatePending } from '../shared/notification-events.js';
 import { publishGatePendingNotice } from '../shared/gate-pending-notice.js';
 import {
@@ -200,9 +202,6 @@ export const makeMergeLock = () => {
   };
 };
 
-// The unit lane's branch (A2 rule 6: per-section, fresh branch per section).
-export const unitBranchFor = (intentBranch, sectionIndex, slug) =>
-  `${intentBranch}--s${sectionIndex}-unit-${slug}`;
 const repoIdOf = (repo) => (typeof repo === 'string' ? repo : repo?.url);
 const isIntegratedUnitPr = (row) => row?.state === 'MERGED' || row?.state === 'PARTIALLY_MERGED';
 
@@ -587,6 +586,9 @@ export const runParallelSection = async (segment, toolkit) => {
     publishCheckpoint = async () => null,
     ids,
     intentBranch,
+    // The naming rule recorded with the branch; none on an execution from
+    // before the rule, whose unit branches keep their names.
+    branchNaming = null,
     cloneBase, // { repos, baseBranch, baseBranches, gitProvider, repoProviders }
     intentSessionId,
     maxParallelUnits,
@@ -629,6 +631,15 @@ export const runParallelSection = async (segment, toolkit) => {
     );
   }
   const bySlug = new Map(unitPlan.units.map((u) => [u.slug, u]));
+  // The unit lane's branch (A2 rule 6: per-section, fresh branch per section).
+  const unitBranchFor = (slug) =>
+    unitBranchName({
+      branch: intentBranch,
+      branchNaming,
+      sectionIndex: segment.index,
+      unitName: slug,
+      sectionUnitNames: [...bySlug.keys()],
+    });
   const waves = (
     unitPlan.batches?.length ? unitPlan.batches : [unitPlan.units.map((u) => u.slug)]
   ).map((w) => w.filter((slug) => bySlug.has(slug)));
@@ -1882,7 +1893,7 @@ export const runParallelSection = async (segment, toolkit) => {
     const unit = bySlug.get(slug);
     const rTag = `${idSuffix}${round > 0 ? `-r${round}` : ''}`;
     const laneSession = laneSessionIdFor(intentId, segment.index, slug);
-    const unitBranch = unitBranchFor(intentBranch, segment.index, slug);
+    const unitBranch = unitBranchFor(slug);
     const laneCloneInputs = {
       ...cloneBase,
       branch: unitBranch,
@@ -2856,7 +2867,7 @@ export const runParallelSection = async (segment, toolkit) => {
         sectionIndex: segment.index,
         prompt: [
           `Walking skeleton "${skeleton}" completed and merged into ${intentBranch}${revision ? ` (revision ${revision})` : ''}.`,
-          `Review its design artifacts and generated code (branch ${unitBranchFor(intentBranch, segment.index, skeleton)}) as ONE increment.`,
+          `Review its design artifacts and generated code (branch ${unitBranchFor(skeleton)}) as ONE increment.`,
           'Approve to open the remaining lanes, or request-changes with feedback to revise the skeleton.',
           ...(revision === 2
             ? ['After one more revision, an accept-as-is option will become available.']

@@ -602,6 +602,7 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
     'terraform/modules/api/lambda/notification-settings.tf',
     'terraform/modules/api/lambda/notification-ingest.tf',
     'terraform/modules/api/lambda/notification-delivery.tf',
+    'terraform/modules/api/lambda/branch-type-classifier.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',

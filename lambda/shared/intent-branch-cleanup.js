@@ -4,7 +4,10 @@
 // the intent never touches is otherwise left with branches that only point at
 // commits already on its base branch. The source-control service decides per
 // repository (unused-branch-cleanup.js); a repository with any work keeps every
-// branch. Best-effort: a failure is logged and never changes the run's outcome.
+// branch. The naming rule of the execution goes with the request, so the
+// service finds the unit branches of that rule; an execution without one sends
+// none and is cleaned as before. Best-effort: a failure is logged and never
+// changes the run's outcome.
 // A rewind or restart re-creates a missing intent branch (init-ws step 1b).
 import { repoProvider } from './repo-provider.js';
 
@@ -39,6 +42,7 @@ export const deleteUnusedIntentBranches = async ({
           branch: meta.branch,
           baseBranch: meta.baseBranches?.[repoId] ?? meta.baseBranch ?? null,
           ...(until != null ? { deadline: until - LEASE_MARGIN_MS } : {}),
+          ...(meta.branchNaming != null ? { branchNaming: meta.branchNaming } : {}),
         },
       });
       results.push({

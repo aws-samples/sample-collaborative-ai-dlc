@@ -100,6 +100,9 @@ bedrock_model = "us.anthropic.claude-sonnet-4-6"
 # With or without a gateway, bedrock_model_aliases also pins the models of Claude
 # Code's background calls and subagents, except an opus, sonnet or haiku subagent in a
 # run on a model of the same family, which keeps the run's model. See docs/using-the-platform/bedrock-gateway.md#model-aliases.
+# The haiku alias also names the model that chooses the branch type of a new intent, in a
+# direct call to Amazon Bedrock. In a Bedrock region that starts with ap-, set haiku to an
+# existing inference profile (global., au., jp. or in.). See docs/getting-started/setup.md#bedrock_model_aliases.
 # bedrock_model_aliases = {
 #   opus   = "eu.anthropic.claude-opus-5-5"
 #   sonnet = "eu.anthropic.claude-sonnet-5-5"

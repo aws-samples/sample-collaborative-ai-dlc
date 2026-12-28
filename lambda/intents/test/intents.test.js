@@ -835,7 +835,8 @@ const createIntent = async (
   return res;
 };
 
-// The branch lookups a create made, as the source-control service saw them.
+// The branch lookups a request made, as the source-control service saw them.
+// A create makes none: the branch is named when the intent starts.
 const branchLookups = () =>
   lambdaMock
     .commandCalls(InvokeCommand)
@@ -1901,7 +1902,8 @@ describe('POST /projects/{id}/intents', () => {
     expect(intent.scope).toBe('feature');
     expect(intent.prompt).toBe('Build X');
     expect(intent.repos).toEqual(['owner/repo']);
-    expect(intent.branch).toBe('aidlc/i'); // slug of the title 'I'
+    // The branch is named when the intent starts, by the orchestrator.
+    expect(intent.branch).toBeNull();
     // CLI selection is deferred until Start; model config is still pinned at create.
     expect(intent.agentCli).toBeNull();
     expect(intent.credentialSource).toBeNull();
@@ -1951,8 +1953,7 @@ describe('POST /projects/{id}/intents', () => {
 
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).code).toBe('construction_autonomy_unavailable');
-    // The last check of a platform create: the branch name is resolved after
-    // it, so a refused request asks no repository.
+    // A create asks no repository, refused or not.
     expect(branchLookups()).toHaveLength(0);
   });
 
@@ -2092,19 +2093,75 @@ describe('POST /projects/{id}/intents', () => {
     },
   );
 
-  it('derives the branch from the title slug (single hyphens, no `--`)', async () => {
+  it.each([
+    ['a title', { title: 'Add User Login — OAuth & SSO!', prompt: 'Build the login flow' }],
+    ['a description alone', { prompt: 'Fix the checkout crash' }],
+    ['a title that yields no slug', { title: '🚀🚀🚀', prompt: '🔥' }],
+  ])('records no branch and no naming rule for %s', async (_label, text) => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);
-    const res = await createIntent(sub, projectId, {
-      title: 'Add User Login — OAuth & SSO!',
-      prompt: 'Build the login flow',
-      scope: 'feature',
-    });
+    await addRepo(projectId, 'owner/web');
+    const res = await createIntent(sub, projectId, { ...text, scope: 'feature' });
     expect(res.statusCode).toBe(201);
     const intent = JSON.parse(res.body);
-    // Punctuation/em-dash runs collapse to a single hyphen: the `--` separator
-    // is reserved for unit-lane branches (`<branch>--s<k>-unit-<slug>`).
-    expect(intent.branch).toBe('aidlc/add-user-login-oauth-sso');
+    expect(intent.branch).toBeNull();
+    const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+    expect(meta.branch ?? null).toBeNull();
+    expect(meta).not.toHaveProperty('branchNaming');
+    // Every read of the draft returns the same.
+    const read = await handler({
+      httpMethod: 'GET',
+      path: `/projects/${projectId}/intents/${intent.id}`,
+      pathParameters: { projectId, intentId: intent.id },
+      ...claims(sub),
+    });
+    expect(read.statusCode).toBe(200);
+    expect(JSON.parse(read.body).intent.branch).toBeNull();
+    // No repository is asked for a name, and no model for a type.
+    expect(branchLookups()).toHaveLength(0);
+  });
+
+  it('records no branch for two intents with one title', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const body = { title: 'Same Title', prompt: 'Build X', scope: 'feature' };
+    const first = JSON.parse((await createIntent(sub, projectId, body)).body);
+    const second = JSON.parse((await createIntent(sub, projectId, body)).body);
+    expect(first.branch).toBeNull();
+    expect(second.branch).toBeNull();
+    expect(branchLookups()).toHaveLength(0);
+  });
+
+  it.each([
+    ['a name of the caller', 'custom/my-branch'],
+    ['a name of the new form', 'feat/aidlc-add-login'],
+    ['a name of the form from before', 'aidlc/add-login'],
+    ['an option-shaped name', '--detach'],
+    ['an empty string', ''],
+    ['null', null],
+    ['a number', 42],
+  ])('refuses a create that has the key branch (%s) and writes nothing', async (_label, branch) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    for (const kind of [{ scope: 'feature' }, { draftOnly: true }]) {
+      const res = await createIntent(sub, projectId, {
+        title: 'Whatever',
+        prompt: 'Build X',
+        ...kind,
+        branch,
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body)).toMatchObject({
+        code: 'parameter_removed',
+        parameter: 'branch',
+        error: expect.stringMatching(/branch is no longer a parameter/),
+      });
+    }
+    const written = [...procStore.values()].filter(
+      (row) => row?.sk === 'META' && row.projectId === projectId,
+    );
+    expect(written).toHaveLength(0);
+    expect(branchLookups()).toHaveLength(0);
   });
 
   it('resolves project PR strategy precedence and snapshots it on the intent', async () => {
@@ -2222,197 +2279,7 @@ describe('POST /projects/{id}/intents', () => {
     }
   });
 
-  it('falls back to the prompt slug when there is no title', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    const res = await createIntent(sub, projectId, {
-      prompt: 'Fix the checkout crash',
-      scope: 'feature',
-    });
-    expect(res.statusCode).toBe(201);
-    expect(JSON.parse(res.body).branch).toBe('aidlc/fix-the-checkout-crash');
-  });
-
-  it('appends a short id suffix only when the slug collides within the project', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    const body = { title: 'Same Title', prompt: 'Build X', scope: 'feature' };
-    const first = JSON.parse((await createIntent(sub, projectId, body)).body);
-    const second = JSON.parse((await createIntent(sub, projectId, body)).body);
-    expect(first.branch).toBe('aidlc/same-title');
-    const shortId = second.id.replace(/-/g, '').slice(0, 8);
-    expect(second.branch).toBe(`aidlc/same-title-${shortId}`);
-  });
-
-  it('appends the short id when a repository of the space already has the branch', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    await addRepo(projectId, 'owner/web');
-    // Left behind by an intent that is no longer in the space: only the
-    // second repository still has it.
-    sourceControlOperationHandler = (request) =>
-      request.operation === 'branch-head' && request.repo === 'owner/web' ? 'old-head' : null;
-
-    const intent = JSON.parse(
-      (await createIntent(sub, projectId, { title: 'Left Behind', prompt: 'X', scope: 'feature' }))
-        .body,
-    );
-
-    const shortId = intent.id.replace(/-/g, '').slice(0, 8);
-    expect(intent.branch).toBe(`aidlc/left-behind-${shortId}`);
-    expect(
-      branchLookups()
-        .map(({ projectId: project, provider, repo, args }) => ({ project, provider, repo, args }))
-        .toSorted((a, b) => a.repo.localeCompare(b.repo)),
-    ).toEqual([
-      {
-        project: projectId,
-        provider: 'github',
-        repo: 'owner/repo',
-        args: { branch: 'aidlc/left-behind' },
-      },
-      {
-        project: projectId,
-        provider: 'github',
-        repo: 'owner/web',
-        args: { branch: 'aidlc/left-behind' },
-      },
-    ]);
-  });
-
-  it('keeps the readable name when no repository has the branch', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    sourceControlOperationHandler = () => null;
-
-    const res = await createIntent(sub, projectId, {
-      title: 'Brand New',
-      prompt: 'X',
-      scope: 'feature',
-    });
-
-    expect(JSON.parse(res.body).branch).toBe('aidlc/brand-new');
-    expect(branchLookups()).toHaveLength(1);
-  });
-
-  it('uses the unique name when a repository cannot be asked', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    sourceControlOperationHandler = (request) => {
-      if (request.operation === 'branch-head') throw new Error('provider unavailable');
-      return null;
-    };
-
-    const res = await createIntent(sub, projectId, {
-      title: 'Cannot Ask',
-      prompt: 'X',
-      scope: 'feature',
-    });
-
-    expect(res.statusCode).toBe(201);
-    const intent = JSON.parse(res.body);
-    expect(intent.branch).toBe(`aidlc/cannot-ask-${intent.id.replace(/-/g, '').slice(0, 8)}`);
-  });
-
-  it('gives up on a repository that does not answer and uses the unique name', async ({
-    onTestFinished,
-  }) => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    // As the AWS SDK does: an invocation without an answer ends only when its
-    // caller aborts it.
-    lambdaMock.on(InvokeCommand, { FunctionName: 'source-control-test' }).callsFake(() => {
-      const { abortSignal } = lambdaMock.send.lastCall.args[1] ?? {};
-      const aborted = Object.assign(new Error('Request aborted'), { name: 'AbortError' });
-      return new Promise((_resolve, reject) => {
-        abortSignal?.addEventListener('abort', () => reject(aborted), { once: true });
-      });
-    });
-    // The deadline the lookup asks for, cut short so the test need not wait.
-    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
-    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(20));
-    onTestFinished(() => timeout.mockRestore());
-
-    const res = await createIntent(sub, projectId, {
-      title: 'No Answer',
-      prompt: 'X',
-      scope: 'feature',
-    });
-
-    expect(res.statusCode).toBe(201);
-    const intent = JSON.parse(res.body);
-    expect(intent.branch).toBe(`aidlc/no-answer-${intent.id.replace(/-/g, '').slice(0, 8)}`);
-    expect(branchLookups()).toHaveLength(1);
-    // Well inside the 29 seconds API Gateway gives the request.
-    expect(timeout).toHaveBeenCalledWith(5000);
-  });
-
-  it('asks no repository for a supplied branch or a name another intent already has', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    const body = { title: 'Same Title', prompt: 'Build X', scope: 'feature' };
-    await createIntent(sub, projectId, body);
-    lambdaMock.resetHistory();
-
-    const second = JSON.parse((await createIntent(sub, projectId, body)).body);
-    const supplied = JSON.parse(
-      (await createIntent(sub, projectId, { ...body, branch: 'custom/my-branch' })).body,
-    );
-
-    expect(second.branch).toBe(`aidlc/same-title-${second.id.replace(/-/g, '').slice(0, 8)}`);
-    expect(supplied.branch).toBe('custom/my-branch');
-    expect(branchLookups()).toHaveLength(0);
-  });
-
-  it('falls back to a short id when the title yields no slug', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    const res = await createIntent(sub, projectId, {
-      title: '🚀🚀🚀',
-      prompt: '🔥',
-      scope: 'feature',
-    });
-    expect(res.statusCode).toBe(201);
-    const intent = JSON.parse(res.body);
-    expect(intent.branch).toBe(`aidlc/${intent.id.replace(/-/g, '').slice(0, 8)}`);
-  });
-
-  it('honors a caller-supplied branch verbatim', async () => {
-    const sub = `u-${randomUUID()}`;
-    const projectId = await seedV2Project(sub);
-    const res = await createIntent(sub, projectId, {
-      title: 'Whatever',
-      prompt: 'Build X',
-      scope: 'feature',
-      branch: 'custom/my-branch',
-    });
-    expect(res.statusCode).toBe(201);
-    expect(JSON.parse(res.body).branch).toBe('custom/my-branch');
-  });
-
   it.each([
-    ['an option-shaped name', { branch: '--detach' }],
-    ['a short option', { branch: '-f' }],
-    ['an option with a value', { branch: '--pathspec-from-file=/dev/./null' }],
-    ['revision syntax', { branch: 'main@{upstream}' }],
-    ['a range', { branch: 'main..dev' }],
-    ['HEAD', { branch: 'HEAD' }],
-    ['a full ref spelling', { branch: 'refs/heads/main' }],
-    ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
-    ['a trailing separator', { branch: 'feature-' }],
-    ['a trailing dot', { branch: 'feature.' }],
-    ['a hash outside the charset', { branch: 'feature/#42' }],
-    ['a plus outside the charset', { branch: 'fix+1' }],
-    ['a lock suffix', { branch: 'feature.lock' }],
-    ['a leading slash', { branch: '/feature' }],
-    ['an empty path component', { branch: 'team//feature' }],
-    ['a leading dot', { branch: '.feature' }],
-    ['a component with a leading dot', { branch: 'team/.feature' }],
-    ['a component with a lock suffix', { branch: 'team/feature.lock/x' }],
-    ['whitespace', { branch: 'my branch' }],
-    ['a non-ASCII name', { branch: 'feature/ação' }],
-    ['an over-long name', { branch: `b${'x'.repeat(200)}` }],
-    ['a non-string', { branch: 42 }],
     ['an option-shaped base', { baseBranch: '--detach' }],
     ['a non-string base', { baseBranch: ['main'] }],
     ['a blank base', { baseBranch: '   ' }],
@@ -18916,7 +18783,7 @@ describe('native engine', () => {
         primaryRepo: 'owner/repo',
         baseBranch: 'develop',
         baseBranches: null,
-        branch: 'aidlc/native',
+        branch: null,
         workflowId: null,
         workflowVersion: null,
         scope: null,
@@ -18975,7 +18842,7 @@ describe('native engine', () => {
           JSON.stringify({ docs: { type: 'http', url: 'https://docs.example/mcp' } }),
         )
         .next();
-      const body = { title: 'Same', prompt: 'Build X', branch: 'aidlc/same' };
+      const body = { title: 'Same', prompt: 'Build X' };
 
       const platform = metaOf(
         JSON.parse((await createIntent(sub, projectId, { ...body, scope: 'feature' })).body).id,
@@ -19034,16 +18901,35 @@ describe('native engine', () => {
       expect(metaOf(intent.id).prStrategy).toBe('pr-per-unit');
     });
 
-    it('gives a native intent a branch of its own when a repository already has the name', async () => {
+    it('records no branch for a native intent and asks no repository', async () => {
       const sub = `u-${randomUUID()}`;
       const projectId = await seedV2Project(sub);
-      sourceControlOperationHandler = ({ operation, args }) =>
-        operation === 'branch-head' && args.branch === 'aidlc/native' ? 'old-head' : null;
 
       const intent = JSON.parse((await createNative(sub, projectId)).body);
 
-      expect(intent.branch).toBe(`aidlc/native-${intent.id.replace(/-/g, '').slice(0, 8)}`);
+      expect(intent.branch).toBeNull();
+      expect(metaOf(intent.id).branch ?? null).toBeNull();
+      expect(metaOf(intent.id)).not.toHaveProperty('branchNaming');
+      expect(branchLookups()).toHaveLength(0);
     });
+
+    it.each(['aidlc/native', 'feat/aidlc-native', '', null])(
+      'refuses a native create that has the key branch (%j) and writes nothing',
+      async (branch) => {
+        const sub = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(sub);
+        const before = structuredClone([...procStore]);
+
+        const res = await createNative(sub, projectId, { branch });
+
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body)).toMatchObject({
+          code: 'parameter_removed',
+          parameter: 'branch',
+        });
+        expect([...procStore]).toEqual(before);
+      },
+    );
 
     it('snapshots the lane sync policy the space resolves', async () => {
       ssmMock
@@ -19092,8 +18978,7 @@ describe('native engine', () => {
       expect(JSON.parse(res.body)).toEqual(JSON.parse(platform.body));
       expect(JSON.parse(res.body).code).toBe('PR_STRATEGY_UNSUPPORTED');
       expect([...procStore]).toEqual(before);
-      // The last check of a native create: the branch name is resolved after
-      // it, so a refused request asks no repository.
+      // A create asks no repository, refused or not.
       expect(branchLookups()).toHaveLength(0);
     });
 
@@ -19296,9 +19181,6 @@ describe('native engine', () => {
       });
 
       it.each([
-        ['an option-shaped name', { branch: '--detach' }],
-        ['a unit-lane separator', { branch: 'feature--s1-unit-auth' }],
-        ['a full ref spelling', { branch: 'refs/heads/main' }],
         ['an option-shaped base', { baseBranch: '-f' }],
         ['a blank base', { baseBranch: '   ' }],
         ['a non-string base', { baseBranch: ['main'] }],

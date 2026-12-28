@@ -3,6 +3,7 @@
 // Local (fixtures/native-world.js); the runtime and the member are scripted.
 // Replay on the real durable runner is in native-loop-replay.test.js.
 
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { __durableHandler } from '../index.js';
@@ -3288,6 +3289,177 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         expect(ctx.names).toContain('native-resume-stop');
         expect(ctx.names).not.toContain('native-resume-grants');
       });
+    });
+  });
+
+  // The step itself is tested in resolve-branch.test.js. Here: where the loop
+  // takes it, and what a failure, a cancel and a resume make of it.
+  describe('the branch of a new intent', () => {
+    // A title of its own: the worlds of this file share one space, where a
+    // name that is recorded is taken.
+    const unnamed = async ({ jobs = [PREPARED, done()], classify } = {}) => {
+      const word = `w${randomUUID().slice(0, 8)}`;
+      const world = await nativeWorld(store, {
+        meta: { branch: null, title: `Health ${word}` },
+        jobs,
+      });
+      world.classified = [];
+      world.lookups = [];
+      world.deps.classifyBranchType =
+        classify ??
+        (async (request) => {
+          world.classified.push(request);
+          return { ok: true, type: 'chore', inputCut: false };
+        });
+      world.deps.sourceControlOperation = async (call) => {
+        world.lookups.push(call);
+        return null;
+      };
+      return Object.assign(world, { name: (type) => `${type}/aidlc-health-${word}` });
+    };
+
+    it('is named in a step of its own, before the workspace is prepared', async () => {
+      const seen = {};
+      const world = await unnamed({
+        jobs: [
+          async (payload, w) => {
+            seen.whilePreparing = await w.row();
+            setImmediate(() => w.deliver(payload.callbackId, JSON.stringify(PREPARED)));
+            return accepted(payload);
+          },
+          done(),
+        ],
+      });
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toEqual({ ok: true, intentId: world.executionId, turns: 1 });
+
+      expect(ctx.names.filter((name) => name === 'native-resolve-branch')).toHaveLength(1);
+      const at = ctx.names.indexOf('native-resolve-branch');
+      expect(at).toBeGreaterThan(ctx.names.indexOf('native-prepare-event'));
+      expect(at).toBeLessThan(ctx.names.indexOf('native-prepare-cb'));
+      expect(seen.whilePreparing).toMatchObject({
+        status: 'CREATED',
+        branch: world.name('chore'),
+        branchNaming: 2,
+      });
+      expect(await world.row()).toMatchObject({
+        status: 'SUCCEEDED',
+        branch: world.name('chore'),
+        branchNaming: 2,
+      });
+      // A native intent has no scope; its repositories are asked for the name.
+      expect(world.classified).toEqual([
+        expect.objectContaining({
+          action: 'classify-branch-type',
+          executionId: world.executionId,
+          scope: null,
+          attachments: [],
+        }),
+      ]);
+      expect(world.lookups.map(({ repo, operation, args }) => ({ repo, operation, args }))).toEqual(
+        [{ repo: 'owner/repo', operation: 'branch-head', args: { branch: world.name('chore') } }],
+      );
+      const branchWrites = world.writes.filter((write) => write.branch !== undefined);
+      expect(branchWrites).toEqual([
+        {
+          executionId: world.executionId,
+          branch: world.name('chore'),
+          branchNaming: 2,
+          ifNoBranch: true,
+        },
+      ]);
+    });
+
+    it('falls back to feat when the classifier does not answer', async () => {
+      const world = await unnamed({
+        classify: async () => {
+          throw new Error('no such function');
+        },
+      });
+      await expect(start(world).result).resolves.toMatchObject({ ok: true });
+      expect(await world.row()).toMatchObject({ branch: world.name('feat'), branchNaming: 2 });
+    });
+
+    it('takes no step for an intent that has a branch', async () => {
+      const world = await nativeWorld(store, { jobs: [PREPARED, done()] });
+      world.deps.classifyBranchType = async () => {
+        throw new Error('an intent that has a branch is not classified');
+      };
+      const before = await world.row();
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toMatchObject({ ok: true });
+      expect(ctx.names).not.toContain('native-resolve-branch');
+      const row = await world.row();
+      expect(row.branch).toBe(before.branch);
+      expect(row).not.toHaveProperty('branchNaming');
+    });
+
+    it('fails the intent when the step fails, and a resume names the branch', async () => {
+      const world = await unnamed();
+      const list = world.deps.store.listProjectExecutions;
+      world.deps.store.listProjectExecutions = async () => {
+        throw new Error('listing unavailable');
+      };
+      await expect(start(world).result).resolves.toMatchObject({
+        ok: false,
+        reason: 'orchestrator_error',
+      });
+      expect(await world.row()).toMatchObject({
+        status: 'FAILED',
+        branch: null,
+        failureReason: 'orchestrator_error: listing unavailable',
+      });
+      expect((await world.events()).map((event) => event.type)).toContain('v2.execution.failed');
+      // No job was sent for a branch that has no name.
+      expect(world.commands()).toEqual([]);
+
+      world.deps.store.listProjectExecutions = list;
+      await world.resume({ jobs: [PREPARED, done()] });
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toMatchObject({ ok: true });
+      expect(ctx.names).toContain('native-resolve-branch');
+      expect(await world.row()).toMatchObject({
+        status: 'SUCCEEDED',
+        branch: world.name('chore'),
+        branchNaming: 2,
+      });
+    });
+
+    it('keeps the name when a failed intent is started again', async () => {
+      const world = await unnamed({ jobs: [PREPARED, failedTurn('cli_error')] });
+      await expect(start(world).result).resolves.toMatchObject({ ok: false });
+      expect(await world.row()).toMatchObject({ status: 'FAILED', branch: world.name('chore') });
+
+      await world.resume({ jobs: [FOUND, done()] });
+      world.deps.classifyBranchType = async () => ({ ok: true, type: 'fix', inputCut: false });
+      const { ctx, result } = start(world);
+      await expect(result).resolves.toMatchObject({ ok: true });
+      expect(ctx.names).not.toContain('native-resolve-branch');
+      expect(await world.row()).toMatchObject({ branch: world.name('chore'), branchNaming: 2 });
+    });
+
+    it('records the name of an intent that is cancelled while the step runs', async () => {
+      const world = await unnamed();
+      world.deps.classifyBranchType = async () => {
+        await world.cancel();
+        return { ok: true, type: 'fix', inputCut: false };
+      };
+      await expect(start(world).result).resolves.toMatchObject({ ok: false, reason: 'retired' });
+      expect(await world.row()).toMatchObject({
+        status: 'CANCELLED',
+        branch: world.name('fix'),
+        branchNaming: 2,
+      });
+      // As for a cancel at any other point before a job: the job names the run
+      // that the cancel took from the row, and the runtime starts none for it.
+      expect(world.invokes.map(({ payload }) => payload.orchestratorRunId)).toEqual([
+        expect.stringMatching(/^run-/),
+      ]);
+      expect((await world.row()).orchestratorRunId ?? null).toBeNull();
+      expect(world.turns()).toEqual([]);
+      expect((await world.events()).map((event) => event.type)).not.toContain(
+        'v2.execution.failed',
+      );
     });
   });
 

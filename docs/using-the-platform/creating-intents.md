@@ -20,7 +20,9 @@ assistive technologies as well as showing an asterisk.
 
 ### Title
 
-A short human name, for example "Add user authentication". The title also names the intent's git branch: the platform derives a readable slug, so this intent works on `aidlc/add-user-authentication`. If another intent of the space already uses that name, or a branch with that name already exists in one of the space's repositories, a short id is appended so the intent gets a branch of its own.
+A short human name, for example "Add user authentication". The title also names the intent's git branch. When the intent starts, the platform chooses a [Conventional Branch](https://conventionalbranch.org/) type (`feat`, `fix`, `chore` or `hotfix`) from what the intent asks for and derives a readable slug from the title, so this intent works on `feat/aidlc-add-user-authentication`. If another intent of the space already uses that name, or a branch with that name already exists in one of the space's repositories, a short id is appended so the intent gets a branch of its own.
+
+A draft has no branch. The name is chosen once, when the intent first starts, and the intent keeps it through restarts, rewinds and delivery retries; a later change of the title does not rename the branch. An intent that started before branch types were introduced keeps its `aidlc/<title-slug>` branch. The branch name cannot be set through the API: a create request that carries `branch` is refused with `400` and the code `parameter_removed`. See [Branches](../development/git-integration.md#branches) for how the type is chosen.
 
 ### Description
 

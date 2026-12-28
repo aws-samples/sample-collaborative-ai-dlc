@@ -46,6 +46,7 @@ locals {
   ]
 
   source_control_function_arn      = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-source-control-${var.environment}"
+  branch_type_classifier_arn       = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-branch-type-classifier-${var.environment}"
   credential_broker_function_arn   = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-broker-${var.environment}"
   credential_metadata_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-credential-metadata-${var.environment}"
   agents_function_arn              = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-agents-${var.environment}"
@@ -4174,6 +4175,13 @@ resource "aws_iam_role_policy" "v2_orchestrator" {
         Resource = [local.source_control_function_arn]
       },
       {
+        # Ask the branch type classifier for the type of a new intent branch
+        # (branch-type-classifier.tf). The orchestrator is its only caller.
+        Effect   = "Allow"
+        Action   = ["lambda:InvokeFunction"]
+        Resource = [local.branch_type_classifier_arn]
+      },
+      {
         # Sign a fresh binding-scoped grant immediately before each AgentCore
         # invocation. The runtime can redeem it but cannot mint another.
         Effect   = "Allow"
@@ -4247,6 +4255,9 @@ module "v2_orchestrator_lambda" {
     AGENTCORE_RUNTIME_ARN               = var.agentcore_runtime_arn
     SOURCE_CONTROL_FUNCTION             = module.source_control_lambda.lambda_function_name
     AGENT_CREDENTIAL_GRANT_SECRET_PARAM = var.agent_credential_grant_secret_param_name
+    # Asked once for the type of a new intent branch, in the step that names
+    # the branch (lambda/v2-orchestrator/resolve-branch.js).
+    BRANCH_TYPE_CLASSIFIER_FUNCTION = module.branch_type_classifier_lambda.lambda_function_name
     # Where the native-execution flag lives; the loop of a native intent reads
     # it before every turn (lambda/v2-orchestrator/native.js).
     AGENT_SETTINGS_SSM_PREFIX = "/${var.project_name}/${var.environment}"

@@ -26,7 +26,16 @@ describe('resolveModelId', () => {
       'eu.anthropic.claude-sonnet-4-6',
     );
     expect(resolveModelId('haiku', { env: { AWS_REGION: 'ap-southeast-2' } })).toBe(
-      'apac.anthropic.claude-haiku-4-5-20251001',
+      'apac.anthropic.claude-haiku-4-5-20251001-v1:0',
+    );
+  });
+
+  it('resolves the haiku alias to the id form of the model card', () => {
+    expect(resolveModelId('haiku', { env: { AWS_REGION: 'us-east-1' } })).toBe(
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+    );
+    expect(resolveModelId('HAIKU', { env: { AWS_REGION: 'eu-west-3' } })).toBe(
+      'eu.anthropic.claude-haiku-4-5-20251001-v1:0',
     );
   });
 
@@ -50,7 +59,19 @@ describe('resolveModelId', () => {
 
   it('passes an unknown bare token through (CLI decides)', () => {
     expect(resolveModelId('some-future-tier', { env: {} })).toBe('some-future-tier');
+    // A name every object has is not an alias.
+    expect(resolveModelId('constructor', { env: {} })).toBe('constructor');
+    expect(resolveModelId('toString', { env: {} })).toBe('toString');
   });
+
+  it.each([['not json'], ['[]'], ['"haiku"'], ['{"haiku":42}'], ['{"haiku":""}']])(
+    'keeps the built-in target for the unusable override %s',
+    (AIDLC_MODEL_ALIASES) => {
+      const env = { AWS_REGION: 'us-east-1', AIDLC_MODEL_ALIASES };
+      expect(resolveModelId('haiku', { env })).toBe('us.anthropic.claude-haiku-4-5-20251001-v1:0');
+      expect(configuredModelAliases({ env })).toEqual({});
+    },
+  );
 
   it('honors an AIDLC_MODEL_ALIASES override', () => {
     const env = {

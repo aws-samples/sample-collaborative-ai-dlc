@@ -191,15 +191,17 @@ If it fails, see [Troubleshooting](#troubleshooting).
 
 Workflow blocks can name a model by the alias `opus`, `sonnet` or `haiku`, and Claude Code uses the same aliases for its subagents and background calls. Each alias has a built-in target that a gateway or an account may not serve:
 
-| Alias    | Built-in target in workflow blocks    |
-| -------- | ------------------------------------- |
-| `opus`   | `anthropic.claude-opus-4-6-v1`        |
-| `sonnet` | `anthropic.claude-sonnet-4-6`         |
-| `haiku`  | `anthropic.claude-haiku-4-5-20251001` |
+| Alias    | Built-in target in workflow blocks         |
+| -------- | ------------------------------------------ |
+| `opus`   | `anthropic.claude-opus-4-6-v1`             |
+| `sonnet` | `anthropic.claude-sonnet-4-6`              |
+| `haiku`  | `anthropic.claude-haiku-4-5-20251001-v1:0` |
 
 Claude Code's own targets depend on its version. On Amazon Bedrock, the [Claude Code model configuration](https://code.claude.com/docs/en/model-config) lists `opus` as Opus 5.5, `sonnet` as Sonnet 4.5 and `haiku` as Haiku 4.5. A subagent that asks for `opus`, `sonnet` or `haiku` in a run on a model of the same family, for example `sonnet` in a run on a Sonnet model, keeps the run's model. Otherwise the subagent gets Claude Code's target, so without `bedrock_model_aliases` a `sonnet` subagent in a run on an Opus or Haiku model runs on Sonnet 4.5, whatever the platform's default models are. Claude Code also calls the `haiku` target in the background even when a run uses another model.
 
-`bedrock_model_aliases` sets the target of each alias you list. Blocks that name the alias resolve to it, and Claude Code is pinned to the same model, except for an `opus`, `sonnet` or `haiku` subagent in a run on a model of the same family, which keeps the run's model. An alias you leave out keeps its built-in target. An ID that starts with `anthropic.` gets the geo prefix of the inference region (`us.`, `eu.` or `apac.`). Any other ID, for example one that starts with `eu.` or `global.`, is used as written. The variable works with and without a gateway.
+`bedrock_model_aliases` sets the target of each alias you list. Blocks that name the alias resolve to it, and Claude Code is pinned to the same model, except for an `opus`, `sonnet` or `haiku` subagent in a run on a model of the same family, which keeps the run's model. An alias you leave out keeps its built-in target. An ID that starts with `anthropic.` gets the geo prefix of the inference region (`us.`, `eu.` or `apac.`), whether or not AWS offers a profile with that prefix for the model: for Claude Haiku 4.5 there is no `apac.` profile (see [`bedrock_model_aliases`](../getting-started/setup.md#bedrock_model_aliases)). Any other ID, for example one that starts with `eu.` or `global.`, is used as written. The variable works with and without a gateway.
+
+One call to the model behind `haiku` never goes through the gateway. When an intent first starts, a platform function asks that model which [branch type](../development/git-integration.md#how-the-type-is-chosen) fits the intent. It calls Amazon Bedrock in the inference region with its own IAM role and uses no key, in Keys mode and in IAM mode, with and without a gateway. It sends the title, the description, the scope, the file names and the readable attachment content of the intent; see [Where intent content goes](../development/git-integration.md#where-intent-content-goes). When the AWS account has no access to that model in Amazon Bedrock, or `haiku` is set to an ID that only the gateway serves, the call fails and the intent takes the branch type of its scope. Nothing else changes for the intent.
 
 ## What changes for users
 

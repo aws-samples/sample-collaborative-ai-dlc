@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { getProvider } from '../git-providers.js';
+import { azureRepoId } from '../git-providers/azure-devops-repo.js';
 import { deleteUnusedBranches } from '../unused-branch-cleanup.js';
 import { cleanupSummary, deleteUnusedIntentBranches } from '../intent-branch-cleanup.js';
 
@@ -201,6 +202,233 @@ describe('deleteUnusedBranches', () => {
   });
 });
 
+// An execution named by rule 2, in a repository that also holds what the rule
+// must leave alone: other intents whose names begin alike, a name by the rule
+// from before, and a name that only looks like a unit branch.
+const NAMED = 'feat/aidlc-add-login';
+const NAMED_UNITS = [`${NAMED}-s1-unit-api`, `${NAMED}-s2-unit-web-app`];
+const NOT_FAMILY = [
+  `${NAMED}-screen`,
+  `${NAMED}-screen-s1-unit-api`,
+  `${NAMED}-s2`,
+  `${NAMED}-s2-s1-unit-api`,
+  `${NAMED}--s1-unit-api`,
+  `${NAMED}--task-1`,
+  `${NAMED}-s1-unit-API`,
+  `${NAMED}-s1-unit-`,
+  `${NAMED}-sx-unit-api`,
+  `fix/${NAMED.split('/')[1]}-s1-unit-api`,
+];
+const repositoryOf = (...names) => Object.fromEntries(names.map((name) => [name, BASE_SHA]));
+
+describe('deleteUnusedBranches with the naming rule of the execution', () => {
+  it('takes the exact unit branches as family, and no other name under the listed prefix', async () => {
+    const provider = fakeProvider({
+      branches: repositoryOf('main', NAMED, ...NAMED_UNITS, ...NOT_FAMILY),
+    });
+    const result = await deleteUnusedBranches(provider, {}, 'org/repo', {
+      branch: NAMED,
+      branchNaming: 2,
+    });
+    expect(result).toEqual({ baseBranch: 'main', deleted: [...NAMED_UNITS, NAMED], kept: [] });
+    expect(provider.listBranchesWithPrefix).toHaveBeenCalledWith({}, 'org/repo', `${NAMED}-s`);
+    expect([...provider.heads.keys()].toSorted()).toEqual(['main', ...NOT_FAMILY].toSorted());
+    // Nothing outside the family was even read.
+    const read = provider.getBranchHead.mock.calls.map(([, , name]) => name);
+    expect(new Set(read)).toEqual(new Set([...NAMED_UNITS, NAMED]));
+  });
+
+  it('deletes the family although another intent under the prefix carries work', async () => {
+    const provider = fakeProvider({
+      branches: {
+        ...repositoryOf('main', NAMED, ...NAMED_UNITS),
+        [`${NAMED}-screen`]: 'other-work',
+        [`${NAMED}-screen-s1-unit-api`]: 'other-unit-work',
+      },
+      openPrs: [`${NAMED}-screen`],
+    });
+    const result = await deleteUnusedBranches(provider, {}, 'org/repo', {
+      branch: NAMED,
+      branchNaming: 2,
+    });
+    expect(result.deleted).toEqual([...NAMED_UNITS, NAMED]);
+    expect([...provider.heads.keys()]).toEqual([
+      'main',
+      `${NAMED}-screen`,
+      `${NAMED}-screen-s1-unit-api`,
+    ]);
+  });
+
+  it('keeps the whole family when one unit branch carries work', async () => {
+    const provider = fakeProvider({
+      branches: { ...repositoryOf('main', NAMED, NAMED_UNITS[0]), [NAMED_UNITS[1]]: 'unit-work' },
+    });
+    const result = await deleteUnusedBranches(provider, {}, 'org/repo', {
+      branch: NAMED,
+      branchNaming: 2,
+    });
+    expect(result.deleted).toEqual([]);
+    expect(result.kept).toEqual([
+      { branch: NAMED_UNITS[1], reason: 'has_commits' },
+      { branch: NAMED_UNITS[0], reason: 'family_has_work' },
+      { branch: NAMED, reason: 'family_has_work' },
+    ]);
+    expect(provider.deleteBranch).not.toHaveBeenCalled();
+  });
+
+  it('keeps the whole family when a unit branch is the source of an open pull request', async () => {
+    const provider = fakeProvider({
+      branches: repositoryOf('main', NAMED, ...NAMED_UNITS),
+      openPrs: [NAMED_UNITS[0]],
+    });
+    const result = await deleteUnusedBranches(provider, {}, 'org/repo', {
+      branch: NAMED,
+      branchNaming: 2,
+    });
+    expect(result.deleted).toEqual([]);
+    expect(result.kept[0]).toEqual({ branch: NAMED_UNITS[0], reason: 'open_pull_request' });
+  });
+
+  it.each([[1], [3], ['2'], ['new'], [true], [{}]])(
+    'refuses the rule %j before it lists or reads anything',
+    async (branchNaming) => {
+      const provider = fakeProvider({ branches: repositoryOf('main', NAMED, ...NAMED_UNITS) });
+      await expect(
+        deleteUnusedBranches(provider, {}, 'org/repo', { branch: NAMED, branchNaming }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(provider.getDefaultBranch).not.toHaveBeenCalled();
+      expect(provider.listBranchesWithPrefix).not.toHaveBeenCalled();
+      expect(provider.deleteBranch).not.toHaveBeenCalled();
+      expect(provider.heads.size).toBe(4);
+    },
+  );
+
+  it.each([
+    ['no rule', {}],
+    ['a null rule', { branchNaming: null }],
+  ])(
+    'with %s, lists the doubled hyphen as before and leaves rule-2 names alone',
+    async (_n, rule) => {
+      const lookalike = `${INTENT}-s1-unit-api`;
+      const provider = fakeProvider({
+        branches: repositoryOf('main', INTENT, UNIT, TASK, lookalike),
+      });
+      const result = await deleteUnusedBranches(provider, {}, 'org/repo', {
+        branch: INTENT,
+        ...rule,
+      });
+      expect(result).toEqual({ baseBranch: 'main', deleted: [UNIT, TASK, INTENT], kept: [] });
+      expect(provider.listBranchesWithPrefix).toHaveBeenCalledWith({}, 'org/repo', `${INTENT}--`);
+      expect([...provider.heads.keys()]).toEqual(['main', lookalike]);
+    },
+  );
+});
+
+// The listing of each provider, as its adapter reads it, for a repository
+// that holds `names`. Everything else of the repository is the in-memory fake.
+const CODECOMMIT_ARN = 'arn:aws:codecommit:eu-west-3:123456789012:demo-repo';
+const LISTINGS = {
+  github: (names) => ({
+    repo: 'org/repo',
+    ctx: {
+      token: 'test',
+      fetchImpl: async () => fetchResponse(names.map((name) => ({ ref: `refs/heads/${name}` }))),
+    },
+  }),
+  gitlab: (names) => ({
+    repo: 'org/repo',
+    ctx: { token: 'test', fetchImpl: async () => fetchResponse(names.map((name) => ({ name }))) },
+  }),
+  bitbucket: (names) => ({
+    repo: 'org/repo',
+    ctx: {
+      token: 'test',
+      fetchImpl: async () => fetchResponse({ values: names.map((name) => ({ name })) }),
+    },
+  }),
+  codecommit: (names) => ({
+    repo: CODECOMMIT_ARN,
+    ctx: { client: { send: async () => ({ branches: names }) } },
+  }),
+  // Azure DevOps filters on the server: the adapter trusts the answer.
+  'azure-devops': (names) => ({
+    repo: azureRepoId('example', 'project', 'app'),
+    ctx: {
+      token: 'test',
+      fetchImpl: async (url) => {
+        const filter = new URL(url).searchParams.get('filter');
+        return Response.json({
+          value: names
+            .filter((name) => `heads/${name}`.startsWith(filter))
+            .map((name) => ({ name: `refs/heads/${name}`, objectId: BASE_SHA })),
+        });
+      },
+    },
+  }),
+};
+const PROVIDERS = Object.keys(LISTINGS);
+
+describe('the family of an intent, listed by each provider', () => {
+  const through = (name, branches) => {
+    const repository = fakeProvider({ branches });
+    const { ctx, repo } = LISTINGS[name]([...repository.heads.keys()]);
+    const prefixes = [];
+    return {
+      repository,
+      prefixes,
+      provider: {
+        ...repository,
+        listBranchesWithPrefix: (_ctx, _repo, prefix) => {
+          prefixes.push(prefix);
+          return getProvider(name).listBranchesWithPrefix(ctx, repo, prefix);
+        },
+      },
+    };
+  };
+
+  it.each(PROVIDERS)(
+    '%s: rule 2 deletes the unit branches and the intent branch only',
+    async (name) => {
+      const { repository, prefixes, provider } = through(
+        name,
+        repositoryOf('main', NAMED, ...NAMED_UNITS, ...NOT_FAMILY),
+      );
+      const result = await deleteUnusedBranches(provider, {}, 'any', {
+        branch: NAMED,
+        branchNaming: 2,
+      });
+      expect(result).toEqual({ baseBranch: 'main', deleted: [...NAMED_UNITS, NAMED], kept: [] });
+      expect(prefixes).toEqual([`${NAMED}-s`]);
+      expect([...repository.heads.keys()].toSorted()).toEqual(['main', ...NOT_FAMILY].toSorted());
+    },
+  );
+
+  it.each(PROVIDERS)('%s: without a rule, the names under the doubled hyphen', async (name) => {
+    const lookalike = `${INTENT}-s1-unit-api`;
+    const { repository, prefixes, provider } = through(
+      name,
+      repositoryOf('main', INTENT, UNIT, TASK, lookalike),
+    );
+    const result = await deleteUnusedBranches(provider, {}, 'any', { branch: INTENT });
+    expect(result).toEqual({ baseBranch: 'main', deleted: [UNIT, TASK, INTENT], kept: [] });
+    expect(prefixes).toEqual([`${INTENT}--`]);
+    expect([...repository.heads.keys()]).toEqual(['main', lookalike]);
+  });
+
+  it.each(PROVIDERS)('%s: a unit branch with work keeps the family of rule 2', async (name) => {
+    const { repository, provider } = through(name, {
+      ...repositoryOf('main', NAMED, NAMED_UNITS[0]),
+      [NAMED_UNITS[1]]: 'unit-work',
+    });
+    const result = await deleteUnusedBranches(provider, {}, 'any', {
+      branch: NAMED,
+      branchNaming: 2,
+    });
+    expect(result.deleted).toEqual([]);
+    expect(repository.deleteBranch).not.toHaveBeenCalled();
+  });
+});
+
 const fetchResponse = (data, status = 200) => ({
   ok: status < 400,
   status,
@@ -378,6 +606,30 @@ describe('deleteUnusedIntentBranches', () => {
     expect(cleanupSummary(results)).toBe(
       'Deleted the unused intent branch from 1 unchanged repository: group/api',
     );
+  });
+
+  it('sends the naming rule of the execution, and none for an execution without one', async () => {
+    const operation = vi.fn(async () => ({ deleted: [], kept: [] }));
+    await deleteUnusedIntentBranches({
+      meta: { ...meta, branch: NAMED, branchNaming: 2, repos: ['group/api'] },
+      operation,
+      until: 10 * 60_000,
+      now: () => 0,
+    });
+    expect(operation.mock.calls[0][0].args).toEqual({
+      branch: NAMED,
+      baseBranch: 'develop',
+      deadline: 9 * 60_000,
+      branchNaming: 2,
+    });
+    for (const branchNaming of [undefined, null]) {
+      operation.mockClear();
+      await deleteUnusedIntentBranches({
+        meta: { ...meta, branchNaming, repos: ['group/api'] },
+        operation,
+      });
+      expect(operation.mock.calls[0][0].args).toEqual({ branch: INTENT, baseBranch: 'develop' });
+    }
   });
 
   it('logs why each branch was kept', async () => {

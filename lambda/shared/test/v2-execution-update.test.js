@@ -518,6 +518,78 @@ describe('the update of an execution row', () => {
     expect(ddb.calls()).toHaveLength(0);
   });
 
+  const BRANCH_ONCE = 'branch is recorded once: a generated name, its naming rule, and ifNoBranch';
+
+  it('records the intent branch with its naming rule, only while the row has none', async () => {
+    await store.updateExecution({
+      executionId: 'e1',
+      branch: 'feat/aidlc-add-login',
+      branchNaming: 2,
+      ifNoBranch: true,
+    });
+
+    expect(sent()).toEqual({
+      TableName: 'v2-proc',
+      Key: { pk: 'EXEC#e1', sk: 'META' },
+      ReturnValues: 'ALL_NEW',
+      UpdateExpression: 'SET updatedAt = :ts, branch = :branch, branchNaming = :branchNaming',
+      ConditionExpression:
+        'attribute_exists(pk) AND (attribute_not_exists(branch) OR attribute_type(branch, :noBranchType))',
+      ExpressionAttributeValues: {
+        ':ts': 'T',
+        ':branch': 'feat/aidlc-add-login',
+        ':branchNaming': 2,
+        ':noBranchType': 'NULL',
+      },
+    });
+  });
+
+  it.each([
+    ['a branch without the condition', { branch: 'feat/aidlc-x', branchNaming: 2 }],
+    [
+      'a branch with the condition switched off',
+      { branch: 'feat/aidlc-x', branchNaming: 2, ifNoBranch: false },
+    ],
+    ['a branch without its naming rule', { branch: 'feat/aidlc-x', ifNoBranch: true }],
+    [
+      'a branch with another naming rule',
+      { branch: 'feat/aidlc-x', branchNaming: 1, ifNoBranch: true },
+    ],
+    ['a name of the rule from before', { branch: 'aidlc/x', branchNaming: 2, ifNoBranch: true }],
+    ['a name a caller chose', { branch: 'release/1.2', branchNaming: 2, ifNoBranch: true }],
+    [
+      'a name that reads as a unit branch',
+      { branch: 'feat/aidlc-x-s1-unit-api', branchNaming: 2, ifNoBranch: true },
+    ],
+    ['a branch of null', { branch: null, branchNaming: 2, ifNoBranch: true }],
+  ])('refuses %s and sends nothing', async (_what, input) => {
+    await expect(store.updateExecution({ executionId: 'e1', ...input })).rejects.toThrow(
+      new Error(BRANCH_ONCE),
+    );
+
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('refuses a naming rule without its branch and sends nothing', async () => {
+    await expect(
+      store.updateExecution({ executionId: 'e1', branchNaming: 2, ifNoBranch: true }),
+    ).rejects.toThrow(new Error('branchNaming is recorded with its branch'));
+
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
+  it('refuses the branch as a field of the configuration of a draft', async () => {
+    await expect(
+      store.updateExecution({
+        executionId: 'e1',
+        ...draft,
+        draftConfiguration: { branch: 'feat/aidlc-x' },
+      }),
+    ).rejects.toThrow(new Error('Not a draft configuration field: branch'));
+
+    expect(ddb.calls()).toHaveLength(0);
+  });
+
   it('names the first field the row does not take when a caller gives several', async () => {
     await expect(
       store.updateExecution({ executionId: 'e1', scope: '', title: 7, agentCli: 7 }),

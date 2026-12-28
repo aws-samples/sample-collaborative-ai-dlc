@@ -1049,7 +1049,6 @@ export interface CreateIntentInput {
   primaryRepo?: string;
   title?: string;
   prompt?: string;
-  branch?: string;
   baseBranch?: string;
   // Per-repo base-branch override ({ [repoUrl]: branchName }) — lets a caller
   // pick a different base per repo on a multi-repo project. A repo omitted

@@ -1,20 +1,81 @@
-// Bedrock model discovery — list the Anthropic Claude inference profiles the
-// deployment can actually invoke, for the project-settings model picker.
+// The Bedrock model ids of the deployment: which Claude inference profiles it
+// can invoke (model discovery, for the project-settings model picker), and
+// which model id a tier alias ('opus', 'sonnet', 'haiku') stands for.
 //
-// The runtime's model resolver (lambda/agentcore/model-resolver.js) region-
-// prefixes Claude/OpenCode ids from the deployment geo (us./eu./apac.); a profile
-// from the WRONG geo 400s at invoke time (exactly the eu-in-us-east-1 bug). So the
-// picker must only offer profiles whose geo matches the deployment — this module
-// filters ListInferenceProfiles to that set.
+// A bare Anthropic id is region-prefixed from the deployment geo (us./eu./apac.);
+// a profile from the WRONG geo 400s at invoke time (exactly the eu-in-us-east-1
+// bug). So the picker must only offer profiles whose geo matches the deployment —
+// discovery filters ListInferenceProfiles to that set, and alias resolution adds
+// the same prefix.
 //
-// Pure of the AWS SDK: the caller injects a `listInferenceProfiles` fn (returns the
-// raw summaries array) so this is unit-tested without Bedrock.
+// Pure of the AWS SDK and of imports: the caller injects a `listInferenceProfiles`
+// fn (returns the raw summaries array) so this is unit-tested without Bedrock,
+// and a Lambda, the agent runtime and a plan-time program can all import it.
 
-// Region → cross-region inference-profile geo prefix (mirrors model-resolver.js).
+// Region → cross-region inference-profile geo prefix.
 const regionPrefix = (region = '') => {
   if (region.startsWith('eu-')) return 'eu';
   if (region.startsWith('ap-')) return 'apac';
   return 'us';
+};
+
+// ── Model aliases ────────────────────────────────────────────────────────────
+// The built-in targets, in the id form of the AWS model cards. The only copy:
+// the agent runtime (agentcore/model-resolver.js), the branch type classifier
+// and the deploy (scripts/branch-type-grant.mjs) all resolve through it.
+const MODEL_ALIASES = Object.freeze({
+  opus: 'anthropic.claude-opus-4-6-v1',
+  sonnet: 'anthropic.claude-sonnet-4-6',
+  haiku: 'anthropic.claude-haiku-4-5-20251001-v1:0',
+});
+
+const aliasTargets = (value) =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(
+        Object.entries(value).filter(([, target]) => typeof target === 'string' && target),
+      )
+    : {};
+
+// The alias overrides of the deployment (Terraform bedrock_model_aliases, which
+// reaches a process as the JSON text of AIDLC_MODEL_ALIASES), or {} when unset
+// or unparseable. A target that is not a model id is dropped, so its alias
+// keeps the built-in.
+const modelAliasOverrides = (json) => {
+  if (!json) return {};
+  try {
+    return aliasTargets(JSON.parse(json));
+  } catch {
+    return {};
+  }
+};
+
+// The model id an alias stands for, or null for a name that is no alias. A
+// bare Anthropic target gets the geo of the inference region, which makes it
+// the id of a cross-region inference profile. Any other target already names
+// where it runs (eu., global., jp., an inference profile ARN) and is used as
+// written.
+const resolveModelAlias = (alias, { region = '', overrides = {} } = {}) => {
+  const name = String(alias ?? '')
+    .trim()
+    .toLowerCase();
+  const table = { ...MODEL_ALIASES, ...aliasTargets(overrides) };
+  const target = Object.hasOwn(table, name) ? table[name] : null;
+  if (!target) return null;
+  return target.startsWith('anthropic.') ? `${regionPrefix(region ?? '')}.${target}` : target;
+};
+
+// A geo prefix, a dot, and an Anthropic model id. The characters are those of
+// a model id, so the two parts can be written into a permission as they are.
+const GRANTABLE_PROFILE = /^[a-z]+(?:-[a-z]+)*\.(anthropic\.[A-Za-z0-9][A-Za-z0-9.:-]*)$/;
+
+// What a role must be allowed to call to use an alias: the inference profile
+// the alias resolves to, and the model behind it. Null when the resolved
+// target has another form (an inference profile ARN, a provider slash form, a
+// model that is not Anthropic's): the model behind it cannot be derived.
+const modelGrantFor = (alias, options) => {
+  const profileId = resolveModelAlias(alias, options);
+  const match = profileId ? GRANTABLE_PROFILE.exec(profileId) : null;
+  return match ? { profileId, modelId: match[1] } : null;
 };
 
 // Turn a raw ListInferenceProfiles summary into the compact shape the UI needs.
@@ -119,10 +180,23 @@ const listCodexModels = async ({ listModels, region, savedIds = [] }) => {
 };
 
 const __test = { isUsable, toModel, toCodexModel };
-export { listClaudeModels, listCodexModels, regionPrefix, __test };
+export {
+  listClaudeModels,
+  listCodexModels,
+  regionPrefix,
+  MODEL_ALIASES,
+  modelAliasOverrides,
+  resolveModelAlias,
+  modelGrantFor,
+  __test,
+};
 export default {
   listClaudeModels,
   listCodexModels,
   regionPrefix,
+  MODEL_ALIASES,
+  modelAliasOverrides,
+  resolveModelAlias,
+  modelGrantFor,
   __test,
 };
