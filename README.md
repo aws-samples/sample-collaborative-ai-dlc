@@ -443,7 +443,9 @@ uv run zensical build --strict
 uv run python scripts/check_docs.py   # nav, orphan pages, retired terms, links from the app
 ```
 
-Pull requests run the same strict build and checks. See [AGENTS.md](AGENTS.md) for the new-page and version-bump rules.
+Pull requests run the same strict build and checks. New pages go in `nav` in `zensical.toml`.
+
+To bump the docs toolchain, change the `zensical==` pin in `pyproject.toml` and run `uv lock --upgrade-package zensical`, and change the `version` of `astral-sh/setup-uv` in `.github/workflows/docs.yml`. The build is strict, so a new Zensical release can start reporting problems that were silent.
 
 ## Testing and code quality
 

@@ -83,3 +83,41 @@ npm run complexity:compare -- --base origin/main --pr HEAD
 
 The comparison reads committed source and writes JSON/Markdown to `reports/complexity/`.
 Local hooks do not collect coverage or post comments.
+
+## Review evidence
+
+```bash
+npm run review:evidence -- --base origin/main
+```
+
+Run it from a checkout of the PR head. It prints the data a reviewer uses under the review standard in `REVIEW.md`:
+
+| Section               | Content                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------- |
+| Risk tier             | Low, medium, or high: the highest level a rule below reaches, with the reasons                          |
+| Sensitive paths       | Changed files matched by `sensitivePathRules` in `scripts/review-evidence.mjs`; test files are left out |
+| Orchestrator steps    | Durable calls added, removed, or reordered in changed `lambda/` files, compared as source text          |
+| Complexity increases  | Functions above 15 that became more complex or are new, with their depending files                      |
+| Untested changed code | Changed lines whose innermost statement never ran, and changed conditions with a side never taken       |
+
+The tier is informational; nothing gates on it. `riskTier` in `scripts/review-evidence.mjs` holds the rules:
+
+| Level  | Rule                                                                                                                                                           |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| High   | A changed CI or repository automation file, review rule or signal script, or authorization or credential file                                                  |
+| High   | An orchestrator step added, removed, or reordered                                                                                                              |
+| High   | A material complexity change, with changed lines in that function that no test executed                                                                        |
+| Medium | A changed Terraform file, or a changed orchestrator or process-store source file                                                                               |
+| Medium | A material complexity change                                                                                                                                   |
+| Medium | Changed lines that no test executed, or a changed file that no test loads                                                                                      |
+| Medium | Test protection that was not measured: frontend source, a file edited after the reviewed commit, coverage not collected, or a failed or incomplete backend run |
+| Low    | No rule matched                                                                                                                                                |
+
+A complexity change is material when the function ends above 50 or rose by 10 or more (`materialComplexity`). Smaller changes in functions above 15 are listed for the reviewer but do not raise the tier, and neither does a changed condition with a side never taken.
+
+Coverage comes from `vitest run --changed <merge-base>`: the backend tests that import the changed files, measured at the head only.
+For a change to `lambda/shared/` that is close to the whole backend suite, and it needs Docker like any backend test run.
+`--coverage <coverage-final.json>` uses an existing Istanbul-format report from this checkout instead, and `--skip-tests` prints the static sections only.
+Frontend coverage is not collected. A file edited after the reviewed commit is reported as not measured.
+
+The command writes `evidence.md`, `evidence.json`, the Vitest log and the coverage report to a directory under the system temporary directory, or to `--output-dir`. It writes nothing in the checkout.
