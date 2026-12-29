@@ -658,3 +658,79 @@ describe('Per-release adapters: learnings default', () => {
     expect(learningsFor('v2.9.0', 'classic')).toEqual(['on']);
   });
 });
+
+// Upstream hands the scope's depth and test strategy to every stage on its
+// run-stage directive, and stage bodies such as build-and-test tell the agent to
+// consult them. The plan is where the platform resolves them for the prompt.
+describe('Per-release adapters: scope depth and test strategy', () => {
+  it('carries a test strategy that overrides the depth', () => {
+    const { plan } = planFor({
+      scopeFm: { review_cap: 'adversarial', depth: 'Standard', testStrategy: 'Minimal' },
+    });
+
+    expect(plan.stages[0].scopeLevels).toEqual({ depth: 'Standard', testStrategy: 'Minimal' });
+  });
+
+  it('writes a lowercase level canonically and defaults the test strategy to it', () => {
+    const { plan } = planFor({ scopeFm: { review_cap: 'adversarial', depth: 'standard' } });
+
+    expect(plan.stages[0].scopeLevels).toEqual({ depth: 'Standard', testStrategy: 'Standard' });
+  });
+
+  // A user SCOPE overlay is stored verbatim, so it can author depth without the
+  // testStrategy the mapper would have filled in.
+  it('defaults the test strategy to the depth on an overlay row that omits it', () => {
+    const scopeBlock = {
+      id: 'feature',
+      version: 1,
+      depth: 'Comprehensive',
+      reviewCap: 'adversarial',
+    };
+    const { plan } = buildExecutionPlan({
+      workflow: {
+        id: 'wf',
+        version: 1,
+        placements: [{ stageId: 'demo', order: 0, scopeMembership: { feature: 'EXECUTE' } }],
+        scopeRefs: [{ scopeId: 'feature' }],
+      },
+      scope: 'feature',
+      library: {
+        stagesById: { demo: { ...mapStage(STAGE_FM, 'body'), version: 1 } },
+        agentsById: { 'reviewer-agent': { id: 'reviewer-agent', version: 1 } },
+        sensorsById: {},
+        rulesById: {},
+        artifactsById: {},
+        scopesById: { feature: scopeBlock },
+      },
+      releaseMode: true,
+    });
+
+    expect(plan.stages[0].scopeLevels).toEqual({
+      depth: 'Comprehensive',
+      testStrategy: 'Comprehensive',
+    });
+  });
+
+  it('leaves an unknown level out instead of failing the plan', () => {
+    const result = planFor({ scopeFm: { review_cap: 'adversarial', depth: 'Deep' } });
+
+    expect(result.valid).toBe(true);
+    expect(result.plan.stages[0].scopeLevels).toEqual({ depth: null, testStrategy: null });
+  });
+
+  // The gateway grant pins a digest of `stage.policy`, computed by the
+  // orchestrator and again by the runtime image. A key added to the policy would
+  // make an older image's digest differ and refuse the MCP session.
+  it('keeps the levels out of the policy the gateway grant digests', () => {
+    const { plan } = planFor({ scopeFm: { review_cap: 'adversarial', testStrategy: 'Minimal' } });
+
+    expect(plan.stages[0].policy).not.toHaveProperty('depth');
+    expect(plan.stages[0].policy).not.toHaveProperty('testStrategy');
+  });
+
+  it('adds no levels to a stage that resolves no policy', () => {
+    const { plan } = planFor({ releaseMode: false });
+
+    expect(plan.stages[0]).not.toHaveProperty('scopeLevels');
+  });
+});

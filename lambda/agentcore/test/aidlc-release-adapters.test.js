@@ -322,6 +322,55 @@ describe('scope policy in the stage prompt', () => {
     );
   });
 
+  // Stage bodies such as build-and-test tell the agent to consult the "active
+  // test strategy"; without these lines the prompt never says what it is.
+  it('states the scope depth and test strategy in the stage prompt', () => {
+    const prompt = buildStagePrompt({
+      stage: {
+        ...STAGE,
+        policy: POLICY,
+        scopeLevels: { depth: 'Standard', testStrategy: 'Minimal' },
+      },
+      stageBody: 'x',
+    });
+
+    expect(prompt).toContain('## Scope policy (authoritative for these rituals)');
+    expect(prompt).toContain('**Depth: STANDARD.**');
+    expect(prompt).toContain('**Test strategy: MINIMAL.**');
+    expect(prompt).toContain('These are the active levels the stage instructions refer to');
+    expect(prompt).toContain('"Depth and tests" in the execution environment above');
+  });
+
+  // The levels' meaning lives in the annex; the pointer is only true while the
+  // prompt still carries that section under that name, and the block only wins
+  // over the annex's scope-name defaults while the annex says so.
+  it('carries the annex section the level pointer names', () => {
+    const prompt = buildStagePrompt({
+      stage: {
+        ...STAGE,
+        policy: POLICY,
+        scopeLevels: { depth: 'Minimal', testStrategy: 'Minimal' },
+      },
+      stageBody: 'x',
+    });
+
+    expect(prompt).toContain('Depth and tests (from `stage-protocol.md` §8)');
+    expect(prompt).toContain('**Depth: MINIMAL.**');
+    expect(prompt).toContain('Scope policy block of this prompt states is this run');
+  });
+
+  it('states no level the plan did not resolve', () => {
+    const rendered = renderScopePolicy(POLICY, { depth: null, testStrategy: null });
+
+    expect(rendered).not.toContain('Depth:');
+    expect(rendered).not.toContain('Test strategy:');
+    expect(rendered).not.toContain('active levels');
+  });
+
+  it('states no level on a stage that resolved no policy', () => {
+    expect(renderScopePolicy(null, { depth: 'Standard', testStrategy: 'Standard' })).toBe('');
+  });
+
   it('injects the block into the prompt when the plan resolved a policy', () => {
     const prompt = buildStagePrompt({
       stage: { ...STAGE, policy: { ...POLICY, summaryConfirmation: 'required' } },

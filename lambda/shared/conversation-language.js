@@ -128,9 +128,9 @@ const pickerLanguageLabel = (language) => {
 // "Conversation language — preserved tokens" (v2.6.18 core/memory/org.md):
 // engine-compared answers and sentinels, sensor-matched headings, register
 // tags and verdicts. Keys/ids/enums keep structured blocks parseable, and the
-// catch-all option literal keeps the question UI's English-worded catch-all
-// detection working (QuestionEditor injects its own free-text "Other"
-// otherwise). Prose headings an agent writes itself follow the language.
+// catch-all and confirmation option literals keep the question UI's
+// English-worded free-text detection working (QuestionEditor injects its own
+// free-text "Other" otherwise, and opens no text box for "Some need changing"). Prose headings an agent writes itself follow the language.
 export const renderConversationLanguageBlock = (language) => {
   const label = conversationLanguageLabel(language);
   if (!label) return '';
@@ -157,6 +157,9 @@ export const renderConversationLanguageBlock = (language) => {
     '- `[Answer]:` tags with their option letters, the catch-all answer option',
     '  `X. Other (please specify)`, and the assumption-confirmation options',
     '  `A. Accept assumptions` and `B. Convert to follow-up questions`;',
+    '- the confirmation options `All correct` and',
+    '  `Some need changing (please specify which and how)` of a question that',
+    '  confirms answers taken from documents or team knowledge;',
     '- the `None.` and `None` sentinels;',
     '- the headings `## Sources`, `## Assumptions & Open Questions`,',
     '  `## Assumption Confirmation`, `## Review` and `## Positions`, and any H2',
