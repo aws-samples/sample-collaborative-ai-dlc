@@ -342,6 +342,43 @@ describe('unit branches of naming rule 2', () => {
     expect(of('API')).toBe(of('API'));
   });
 
+  // Every order of a list, to show that the slugs depend on the set of names only.
+  const orders = (list) =>
+    list.length <= 1
+      ? [list]
+      : list.flatMap((name, i) =>
+          orders([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [name, ...rest]),
+        );
+  const slugsOf = (section) => section.map((name) => unitSlugOf(name, section));
+
+  it.each([
+    ['a hashed slug equals the name of another unit', ['API', 'api', 'api-c8e599']],
+    ['the hash of a name without a slug equals the name of another unit', ['!!!', 'e84c53']],
+    ['a hashed slug equals the plain slug of another unit', ['API', 'api', 'Api C8E599']],
+  ])('never gives two units the same slug when %s', (_case, section) => {
+    for (const order of orders(section)) {
+      const slugs = slugsOf(order);
+      expect(new Set(slugs).size, order.join(', ')).toBe(section.length);
+      // The slug of each unit is the same in every order of the section.
+      expect(Object.fromEntries(order.map((name, i) => [name, slugs[i]]))).toEqual(
+        Object.fromEntries(section.map((name, i) => [name, slugsOf(section)[i]])),
+      );
+      for (const name of order) expectConventional(of(name, 1, order));
+    }
+  });
+
+  it('keeps a unit name that is a slug, and moves only the units that would share it', () => {
+    expect(unitSlugOf('api-c8e599', ['API', 'api', 'api-c8e599'])).toBe('api-c8e599');
+    expect(unitSlugOf('api', ['API', 'api', 'api-c8e599'])).toBe('api');
+    expect(unitSlugOf('API', ['API', 'api', 'api-c8e599'])).toMatch(/^api-[0-9a-f]{6}$/);
+    expect(unitSlugOf('API', ['API', 'api', 'api-c8e599'])).not.toBe('api-c8e599');
+    expect(unitSlugOf('e84c53', ['!!!', 'e84c53'])).toBe('e84c53');
+    expect(unitSlugOf('!!!', ['!!!', 'e84c53'])).toMatch(/^[0-9a-f]{6}$/);
+    expect(unitSlugOf('!!!', ['!!!', 'e84c53'])).not.toBe('e84c53');
+    // A unit beside them keeps its slug.
+    expect(unitSlugOf('Web UI', ['API', 'api', 'api-c8e599', 'Web UI'])).toBe('web-ui');
+  });
+
   it('passes the Git and Conventional Branch rules, also at the longest', () => {
     const longest = unitBranch({
       branch: intentBranch({

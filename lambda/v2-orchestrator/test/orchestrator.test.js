@@ -2536,6 +2536,30 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
       expect(new Set(Object.values(branches)).size).toBe(2);
     });
 
+    it('give each lane a branch of its own when a hashed slug equals the name of another unit', async () => {
+      deps.store.getExecution = vi.fn(async () => ({ ...NAMED }));
+      deps.store.getUnitPlan = vi.fn(async () =>
+        UNIT_PLAN({
+          units: [
+            { slug: 'api-c8e599', dependsOn: [] },
+            { slug: 'api', dependsOn: ['api-c8e599'] },
+            { slug: 'API', dependsOn: ['api-c8e599'] },
+          ],
+          batches: [['api-c8e599'], ['api', 'API']],
+        }),
+      );
+      expect((await start()).ok).toBe(true);
+      const branches = laneBranches();
+      expect(branches['api-c8e599']).toBe('feat/aidlc-add-login-s1-unit-api-c8e599');
+      expect(branches.api).toBe('feat/aidlc-add-login-s1-unit-api');
+      expect(branches.API).toMatch(/^feat\/aidlc-add-login-s1-unit-api-[0-9a-f]{6}$/);
+      expect(new Set(Object.values(branches)).size).toBe(3);
+      // Every stage of a lane clones the branch of that lane.
+      for (const laneStage of stageStarts().filter((p) => p.unitSlug)) {
+        expect(laneStage.branch).toBe(branches[laneStage.unitSlug]);
+      }
+    });
+
     it('stay as they were for an execution from before the rule', async () => {
       expect((await start()).ok).toBe(true);
       expect(laneBranches()).toEqual({

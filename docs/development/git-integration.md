@@ -238,6 +238,7 @@ A unit of a new intent works on `<intent-branch>-s<k>-unit-<unit-slug>`, where `
 
 - A unit name that is already a slug is used as it is.
 - Any other unit name is turned into a slug by the rule for titles. When another unit of the same section has the same slug, the slug gets 6 characters of a hash of the exact unit name (`cart-badge-3f9a1c`), so the two units keep branches of their own. A name that gives no slug is named by the hash alone.
+- No two units of a section get the same slug. When the slug a unit would get is already the name of another unit of the section, or is also the slug another unit would get, it gets a further hash of its exact name instead, of the same length. A unit whose name is already a slug always keeps it. The slugs depend only on the names of the units of the section, not on their order.
 - The slug of an intent branch never contains `s<number>-unit` as words of their own: a title such as "Fix s1 unit tests" gives `fix-s1unit-tests`. An intent branch therefore never looks like the unit branch of another intent, and the cleanup of one intent never claims a branch of another.
 
 ### Intents from before branch types

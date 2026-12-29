@@ -121,14 +121,54 @@ const isNewRule = (branchNaming) => {
 const unitHash = (unitName) =>
   createHash('sha256').update(String(unitName), 'utf8').digest('hex').slice(0, UNIT_HASH_LENGTH);
 
-export const unitSlugOf = (unitName, sectionUnitNames = []) => {
-  const name = String(unitName ?? '');
-  const slug = slugOf(name);
-  if (slug && slug === name) return slug;
-  if (!slug) return unitHash(name);
-  const shared = sectionUnitNames.some((other) => other !== name && slugOf(other) === slug);
-  return shared ? `${slug}-${unitHash(name)}` : slug;
+// Never reached in practice: it takes distinct names whose hashes stay equal.
+const MAX_UNIT_SLUG_ATTEMPTS = 100;
+
+// Attempt 0 hashes the exact name; a later attempt also hashes its number.
+const hashedUnitSlug = (slug, name, attempt) => {
+  const hash = unitHash(attempt === 0 ? name : `${name}\n${attempt}`);
+  return slug ? `${slug}-${hash}` : hash;
 };
+
+// The slugs of all units of a section. A unit name that is already a slug keeps
+// it. Any other unit takes its slug, or its hashed slug when the slug is empty
+// or shared with another unit. A unit whose choice is the slug of a unit kept
+// before, or the choice of another unit too, tries the next attempt instead.
+// Each attempt depends on the set of names only, never on their order.
+const unitSlugsOf = (unitNames) => {
+  const names = [...new Set(unitNames.map((name) => String(name ?? '')))];
+  const slugs = new Map();
+  let pending = [];
+  for (const name of names) {
+    const slug = slugOf(name);
+    if (slug && slug === name) slugs.set(name, slug);
+    else pending.push({ name, slug });
+  }
+  const isShared = ({ name, slug }) =>
+    names.some((other) => other !== name && slugOf(other) === slug);
+  for (let attempt = 0; pending.length > 0; attempt++) {
+    if (attempt === MAX_UNIT_SLUG_ATTEMPTS) throw new Error('Unit slugs failed to be distinct');
+    const choices = pending.map((unit) => ({
+      ...unit,
+      choice:
+        attempt === 0 && unit.slug && !isShared(unit)
+          ? unit.slug
+          : hashedUnitSlug(unit.slug, unit.name, attempt),
+    }));
+    const taken = new Set(slugs.values());
+    const counts = new Map();
+    for (const { choice } of choices) counts.set(choice, (counts.get(choice) ?? 0) + 1);
+    pending = [];
+    for (const unit of choices) {
+      if (taken.has(unit.choice) || counts.get(unit.choice) > 1) pending.push(unit);
+      else slugs.set(unit.name, unit.choice);
+    }
+  }
+  return slugs;
+};
+
+export const unitSlugOf = (unitName, sectionUnitNames = []) =>
+  unitSlugsOf([...sectionUnitNames, unitName]).get(String(unitName ?? ''));
 
 export const unitBranch = ({
   branch,

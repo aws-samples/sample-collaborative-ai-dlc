@@ -520,6 +520,70 @@ describe('unit branches by the naming rule on the record of the execution (real 
       expect(checked.exitCode, name).toBe(0);
     }
   });
+
+  it('gives every lane a branch of its own when a hashed slug equals the name of another unit', async () => {
+    // `api.` shares the slug `api` with the unit `api`, so it is hashed, and
+    // `api-03e8d6` is exactly that hashed slug. (Names differ by more than case
+    // so that the lanes' workspaces also stay apart on a case-insensitive disk.)
+    const intentBranch = 'feat/aidlc-add-login';
+    const remote = await initRemote(intentBranch);
+    const world = makeWorld({
+      remote,
+      meta: { branch: intentBranch, branchNaming: 2 },
+      unitPlan: {
+        units: [
+          { slug: 'api-03e8d6', dependsOn: [] },
+          { slug: 'api', dependsOn: ['api-03e8d6'] },
+          { slug: 'api.', dependsOn: ['api-03e8d6'] },
+        ],
+        batches: [['api-03e8d6'], ['api', 'api.']],
+        skipMatrix: {},
+        walkingSkeleton: 'api-03e8d6',
+      },
+      fileFor: (slug) => ({ name: `unit-${slug}.txt`, content: `code of ${slug}\n` }),
+    });
+    const executionPromise = startRun(world);
+
+    const genOp = await world.runner
+      .getOperation('stage-cb-gen')
+      .waitForData(WaitingOperationStatus.STARTED);
+    await genOp.sendCallbackSuccess(JSON.stringify({ ok: true, state: 'SUCCEEDED' }));
+    await answerEngineGate(world, 'eg-validation-si-gen-0');
+    await answerEngineGate(world, 'eg-skeleton-s1');
+    await answerEngineGate(world, 'eg-ladder-s1', {
+      status: 'answered',
+      answer: { mode: 'autonomous' },
+    });
+    const execution = await executionPromise;
+    expect(execution.getResult()).toEqual({ ok: true, intentId: 'i1', stages: 3 });
+
+    const laneBranches = Object.fromEntries(
+      world.invokes
+        .filter((payload) => payload.command === 'init-lane')
+        .map((payload) => [payload.unitSlug, payload.unitBranch]),
+    );
+    expect(laneBranches['api-03e8d6']).toBe('feat/aidlc-add-login-s1-unit-api-03e8d6');
+    expect(laneBranches.api).toBe('feat/aidlc-add-login-s1-unit-api');
+    expect(laneBranches['api.']).toMatch(/^feat\/aidlc-add-login-s1-unit-api-[0-9a-f]{6}$/);
+    expect(new Set(Object.values(laneBranches)).size).toBe(3);
+
+    // One remote branch per unit, and each holds the work of its own unit only.
+    const heads = (await git(['ls-remote', '--heads', remote], root)).stdout
+      .trim()
+      .split('\n')
+      .map((line) => line.split('\t')[1].replace('refs/heads/', ''));
+    expect(heads.toSorted()).toEqual(
+      [intentBranch, ...Object.values(laneBranches), 'main'].toSorted(),
+    );
+    const dir = await verifyClone(remote, intentBranch);
+    const files = async (branch) =>
+      (await git(['ls-tree', '--name-only', `origin/${branch}`], dir)).stdout.trim().split('\n');
+    expect(await files(laneBranches['api-03e8d6'])).toEqual(['README.md', 'unit-api-03e8d6.txt']);
+    expect(await files(laneBranches['api.'])).not.toContain('unit-api.txt');
+    for (const slug of ['api-03e8d6', 'api', 'api.']) {
+      expect(await readFile(path.join(dir, `unit-${slug}.txt`), 'utf8')).toBe(`code of ${slug}\n`);
+    }
+  });
 });
 
 describe('WP8 fixture 2 — forced merge conflict → halt-and-ask SKIP (real git)', () => {
