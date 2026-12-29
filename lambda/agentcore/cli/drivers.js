@@ -79,6 +79,11 @@ const claudeModelPins = (env) => {
   );
 };
 
+// Tools a stage must not call. ScheduleWakeup keeps the CLI process alive until the
+// wake-up fires and then starts another turn, so a stage that has finished stays
+// Running (the run settles when the process closes) and the agent acts again after it.
+const DISALLOWED_TOOLS = ['ScheduleWakeup'];
+
 const claudeDriver = {
   name: 'claude',
   contextKey: 'mcpConfigPath',
@@ -106,6 +111,7 @@ const claudeDriver = {
     if (sessionId) args.push('--session-id', sessionId);
     if (model) args.push('--model', model);
     if (allowedTools.length) args.push('--allowedTools', allowedTools.join(','));
+    args.push('--disallowedTools', DISALLOWED_TOOLS.join(','));
     // AGENT.maxTurns (release catalogs only): Claude's own agentic-turn cap.
     if (Number.isInteger(maxTurns) && maxTurns > 0) args.push('--max-turns', String(maxTurns));
     // Text added to Claude Code's own system prompt. A native turn passes what
@@ -134,6 +140,7 @@ const claudeDriver = {
     if (exclusiveMcp) args.push('--strict-mcp-config');
     args.push('--permission-mode', 'bypassPermissions');
     if (model) args.push('--model', model);
+    args.push('--disallowedTools', DISALLOWED_TOOLS.join(','));
     // Claude Code keeps neither an appended system prompt nor a schema with a
     // conversation, so a resumed one is given both again.
     if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
