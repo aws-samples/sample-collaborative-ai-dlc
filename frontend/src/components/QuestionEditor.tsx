@@ -9,6 +9,7 @@ import {
 import type { YjsConnection } from '../hooks/useYjsDocument';
 import { CollaborativeTextarea } from './CollaborativeTextarea';
 import { CollaborationStatusAlert } from '@/components/collab/CollaborationStatusAlert';
+import { PresenceAvatars } from '@/components/domain/PresenceAvatars';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { Send } from 'lucide-react';
@@ -211,16 +212,7 @@ export default function QuestionEditor({
 
       {remoteCount > 0 && (
         <div className="mb-3 flex items-center gap-1">
-          {Array.from(remoteUsers.values()).map((u, i) => (
-            <span
-              key={i}
-              aria-hidden="true"
-              className="flex h-5 w-5 items-center justify-center rounded-full text-2xs font-medium text-white"
-              style={{ backgroundColor: u.color }}
-            >
-              {u.name?.charAt(0)}
-            </span>
-          ))}
+          <PresenceAvatars users={remoteUsers} />
           <span className="text-xs text-primary">
             {remoteCount === 1 ? '1 person is' : `${remoteCount} people are`} answering with you
           </span>

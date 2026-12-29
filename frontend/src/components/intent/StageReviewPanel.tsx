@@ -53,6 +53,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { PresenceAvatars } from '@/components/domain/PresenceAvatars';
 import { EmptyState } from '@/components/ui/empty-state';
 import { cn } from '@/lib/utils';
 import { displayStageName } from '@/lib/displayNames';
@@ -694,15 +695,7 @@ export function StageReviewPanel({
               )}
               {remoteUsers.size > 0 && (
                 <div className="flex items-center gap-1">
-                  {Array.from(remoteUsers.values()).map((u, i) => (
-                    <div
-                      key={i}
-                      className="flex h-5 w-5 items-center justify-center rounded-full text-2xs text-white"
-                      style={{ backgroundColor: u.color }}
-                    >
-                      {u.name?.charAt(0)}
-                    </div>
-                  ))}
+                  <PresenceAvatars users={remoteUsers} />
                   <span className="text-xs text-primary">collaborating</span>
                 </div>
               )}

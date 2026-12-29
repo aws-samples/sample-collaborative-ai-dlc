@@ -16,10 +16,10 @@ import {
   Lightbulb,
 } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { PresenceAvatars } from '@/components/domain/PresenceAvatars';
 import { useAuth } from '@/contexts/AuthContext';
 import { useDiscussion } from '@/hooks/useDiscussion';
 import { discussionsService } from '@/services/discussions';
-import { generateColor } from '@/utils/colors';
 import { firstUnreadIndex } from '@/lib/discussion';
 import { DiscussionThread } from './DiscussionThread';
 import { DiscussionComposer } from './DiscussionComposer';
@@ -29,7 +29,7 @@ import { useDiscussions } from './DiscussionProvider';
 // DiscussionPanel: NON-modal thread view hosted inside the right
 // ActivityPanel's Discuss tab — no overlay, the rest of the app stays fully
 // interactive while a discussion is open. Header with back-to-list arrow +
-// anchor badge + title + presence dots + resolve control, scrollable thread
+// anchor badge + title + presence avatars + resolve control, scrollable thread
 // opening at the first-unread divider, input footer with mention combobox.
 //
 // Sprint (v1) scope is READ-ONLY: the v1 engine is gone, so posting,
@@ -225,17 +225,8 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
             </Badge>
           )}
           <h2 className="text-sm font-semibold truncate flex-1">{title}</h2>
-          {/* Presence dots — who else has this thread open. */}
-          <div className="flex -space-x-1 shrink-0">
-            {[...remoteUsers.values()].slice(0, 5).map((u, i) => (
-              <div
-                key={`${u.name}-${i}`}
-                className="h-4 w-4 rounded-full ring-1 ring-background"
-                style={{ backgroundColor: u.color || generateColor(u.name) }}
-                title={u.name}
-              />
-            ))}
-          </div>
+          {/* Who else has this thread open. */}
+          <PresenceAvatars users={remoteUsers} />
           {discussion &&
             !readOnly &&
             (resolved ? (
