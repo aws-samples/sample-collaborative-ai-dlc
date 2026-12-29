@@ -29,8 +29,9 @@ import { useDiscussions } from './DiscussionProvider';
 // DiscussionPanel: NON-modal thread view hosted inside the right
 // ActivityPanel's Discuss tab — no overlay, the rest of the app stays fully
 // interactive while a discussion is open. Header with back-to-list arrow +
-// anchor badge + title + presence avatars + resolve control, scrollable thread
-// opening at the first-unread divider, input footer with mention combobox.
+// anchor badge + title + resolve control, status line + presence avatars,
+// scrollable thread opening at the first-unread divider, input footer with
+// mention combobox.
 //
 // Sprint (v1) scope is READ-ONLY: the v1 engine is gone, so posting,
 // resolving/reopening and redacting are hidden and a muted note replaces the
@@ -225,8 +226,6 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
             </Badge>
           )}
           <h2 className="text-sm font-semibold truncate flex-1">{title}</h2>
-          {/* Who else has this thread open. */}
-          <PresenceAvatars users={remoteUsers} />
           {discussion &&
             !readOnly &&
             (resolved ? (
@@ -253,13 +252,19 @@ export function DiscussionPanel({ onClose }: { onClose?: () => void } = {}) {
               </Button>
             ))}
         </div>
-        <p className="text-xs text-muted-foreground">
-          {resolved
-            ? `Resolved${discussion?.resolvedByName ? ` by ${discussion.resolvedByName}` : ''}`
-            : readOnly
-              ? readOnlyReason
-              : 'Team discussion — messages are saved to the sprint graph.'}
-        </p>
+        {/* Presence stays out of the row above: a full group there pushes the
+            resolve control out of the panel at its minimum width. */}
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p className="min-w-40 flex-1 text-xs text-muted-foreground">
+            {resolved
+              ? `Resolved${discussion?.resolvedByName ? ` by ${discussion.resolvedByName}` : ''}`
+              : readOnly
+                ? readOnlyReason
+                : 'Team discussion — messages are saved to the sprint graph.'}
+          </p>
+          {/* Who else has this thread open. */}
+          <PresenceAvatars users={remoteUsers} />
+        </div>
       </div>
 
       {loading && (

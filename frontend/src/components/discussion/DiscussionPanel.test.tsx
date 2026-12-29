@@ -82,6 +82,33 @@ describe('DiscussionPanel presence', () => {
       remoteUsers.clear();
     }
   });
+
+  // jsdom has no layout, so this guards the structure: a full presence group in
+  // the non-wrapping action row clips the action at the panel's minimum width.
+  it.each([
+    ['open', 'Resolve'],
+    ['resolved', 'Reopen'],
+  ])('keeps a full group out of the action row of an %s discussion', (status, action) => {
+    useDiscussions.mockReturnValue({
+      isOpen: true,
+      loading: true,
+      activeDiscussion: { id: 'd1', entityType: 'question', entityTitle: 'Providers', status },
+      members: [],
+      close: vi.fn(),
+    });
+    ['Ada', 'Alan', 'Grace', 'Edsger', 'Barbara', 'Katherine'].forEach((name, i) =>
+      remoteUsers.set(i, { name, color: '#3b82f6' }),
+    );
+    try {
+      render(<DiscussionPanel />);
+      const actionRow = screen.getByRole('button', { name: action }).parentElement;
+      expect(actionRow).toContainElement(screen.getByRole('heading', { name: 'Providers' }));
+      expect(actionRow).not.toContainElement(screen.getByRole('button', { name: 'Ada' }));
+      expect(actionRow).not.toContainElement(screen.getByText('+1'));
+    } finally {
+      remoteUsers.clear();
+    }
+  });
 });
 
 describe('DiscussionPanel close behavior', () => {
