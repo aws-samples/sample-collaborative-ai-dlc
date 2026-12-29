@@ -4674,6 +4674,7 @@ const runStageAttempt = async (
       const dispatchContext = {
         stageId,
         stageAttempt: attempt,
+        validationRound,
         cli,
         cliModels,
         tierModels,

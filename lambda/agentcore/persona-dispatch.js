@@ -179,6 +179,8 @@ export const dispatchPersona = async ({
   stageId,
   stageInstanceId,
   stageAttempt,
+  // The "Request changes" revision whose confirmation the session's writes carry.
+  validationRound = 0,
   unitSlug,
   sectionIndex,
   ids,
@@ -224,6 +226,7 @@ export const dispatchPersona = async ({
       stageId,
       stageInstanceId,
       stageAttempt,
+      ...(policy && validationRound ? { validationRound } : {}),
       unitSlug,
       sectionIndex,
       role: mcpRole,
