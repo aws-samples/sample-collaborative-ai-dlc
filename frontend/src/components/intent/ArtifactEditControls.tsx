@@ -26,8 +26,8 @@ import {
   type IntentArtifact,
 } from '@/services/intents';
 
-// Post-hoc artifact editing affordances, shared by the ArtifactViewer card and
-// the document Preview tab:
+// Post-hoc artifact editing affordances of the document Preview tab (the drift
+// badge also sits on a stage review's document list):
 //   - drift badge ("possibly stale — upstream edited") + one-click verify;
 //   - Edit → fetch impact → drift warning dialog → the caller's inline editor;
 //   - Edit with Quorum → describe-the-change dialog → durable Quorum flow

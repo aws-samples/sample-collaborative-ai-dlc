@@ -78,6 +78,7 @@ vi.mock('@/services/workflows', () => ({
 }));
 
 import IntentView from './IntentView';
+import IntentReviewPage from './IntentReviewPage';
 import { IntentProvider, clearIntentCache } from '@/contexts/IntentContext';
 
 const GATE_ID = 'eg-validation-si-bt-0-run1';
@@ -98,7 +99,7 @@ const renderAt = () =>
           path="/space/:projectId/intent/:intentId/review/:humanTaskId"
           element={
             <IntentProvider>
-              <IntentView />
+              <IntentReviewPage />
             </IntentProvider>
           }
         />
@@ -194,8 +195,9 @@ describe('the loop-back option on a stage review gate', () => {
     );
     await openReview();
 
+    // The stage is named as everywhere else on the page, not by its id.
     expect(
-      screen.getByRole('button', { name: 'Send back to code-generation' }),
+      screen.getByRole('button', { name: 'Send back to Code Generation…' }),
     ).toBeInTheDocument();
     expect(screen.getByText(/recommends revising the generated code/i)).toBeInTheDocument();
     expect(
@@ -215,7 +217,7 @@ describe('the loop-back option on a stage review gate', () => {
     );
     await openReview();
     const confirmSpy = vi.spyOn(window, 'confirm');
-    await userEvent.click(screen.getByRole('button', { name: 'Send back to code-generation' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Send back to Code Generation…' }));
     // Nothing is sent until the dialog's own action is taken.
     expect(answerGate).not.toHaveBeenCalled();
     await userEvent.click(await screen.findByRole('button', { name: 'Send back and re-run' }));
@@ -235,14 +237,14 @@ describe('the loop-back option on a stage review gate', () => {
       }),
     );
     await openReview();
-    await userEvent.click(screen.getByRole('button', { name: 'Send back to code-generation' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Send back to Code Generation…' }));
     const dialog = await screen.findByRole('alertdialog', {
-      name: 'Send this work back to code-generation?',
+      name: 'Send this work back to Code Generation?',
     });
-    expect(dialog).toHaveTextContent('code-generation and this stage re-run from scratch');
+    expect(dialog).toHaveTextContent('Code Generation and this stage re-run from scratch');
     expect(dialog).toHaveTextContent('approvals and reviews will be invalidated');
     // Declining sends nothing.
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Keep reviewing' }));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(answerGate).not.toHaveBeenCalled();
   });

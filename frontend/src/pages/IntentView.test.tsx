@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
-import { Link, MemoryRouter, Routes, Route } from 'react-router';
-import { formatTimelineTimestamp } from '@/lib/timeAgo';
+import { Link, MemoryRouter, Routes, Route, useParams } from 'react-router';
 import { invalidateIntentGraph } from '@/hooks/useIntentGraph';
 
 const yjsMock = vi.hoisted(() => ({ docs: new Map<string, unknown>() }));
@@ -125,6 +124,12 @@ import IntentView from './IntentView';
 import { ApiError } from '@/services/api';
 import { IntentProvider, clearIntentCache, useIntent } from '@/contexts/IntentContext';
 
+// Stands in for the review page: which gate the intent page sent the reader to.
+function ReviewRouteMarker() {
+  const { humanTaskId } = useParams();
+  return <div data-testid="review-page">{humanTaskId}</div>;
+}
+
 // Exposes which stage output the page last asked the activity panel to show.
 function ActivityTabProbe() {
   const { agentFocus } = useIntent();
@@ -148,13 +153,10 @@ const renderAt = (initialEntry = '/space/p1/intent/i1') =>
             </IntentProvider>
           }
         />
+        {/* A page of its own (IntentReviewPage, with its own tests). */}
         <Route
           path="/space/:projectId/intent/:intentId/review/:humanTaskId"
-          element={
-            <IntentProvider>
-              <IntentView />
-            </IntentProvider>
-          }
+          element={<ReviewRouteMarker />}
         />
         <Route path="/space/:projectId/settings" element={<div data-testid="space-settings" />} />
         <Route path="/space/:projectId" element={<div data-testid="space-page" />} />
@@ -1524,7 +1526,8 @@ describe('IntentView', () => {
     expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
-  it('opens a validation gate review page and approves the stage', async () => {
+  // What the review shows and sends is the review page's own (IntentReviewPage).
+  it('opens the review of a stage on its own page', async () => {
     get.mockResolvedValue({
       ...baseDetail({ status: 'WAITING', pendingHumanTaskId: 'eg-validation-si-a-0-run1' }),
       stages: [
@@ -1546,318 +1549,12 @@ describe('IntentView', () => {
           createdAt: null,
         },
       ],
-      sensorRuns: [
-        {
-          sensorRunId: 'sr-new',
-          stageInstanceId: 'si-a',
-          sensorId: 'reviewer:qa',
-          result: 'PASS',
-          detail: { verdict: 'READY', findings: 'Looks complete' },
-          timestamp: '2026-03-01T12:00:00Z',
-        },
-        {
-          sensorRunId: 'sr-old',
-          stageInstanceId: 'si-a',
-          sensorId: 'reviewer:qa',
-          result: 'FAIL',
-          detail: { verdict: 'NOT-READY', findings: 'Earlier finding' },
-          timestamp: '2026-02-01T12:00:00Z',
-        },
-      ],
-      artifacts: [
-        {
-          id: 'a1',
-          artifactType: 'requirements',
-          title: 'Reqs',
-          content: '# hi',
-          summaryGist: 'Captures login requirements and MFA acceptance criteria.',
-          summaryClaims: ['Users must authenticate with MFA.', 'Lockout rules are defined.'],
-          enrichmentModel: 'claude-sonnet',
-          createdByStageInstanceId: 'si-a',
-          createdByExecutionId: 'i1',
-          createdAt: null,
-        },
-      ],
     });
-    graph.mockResolvedValue({
-      nodes: [
-        {
-          id: 'req-1',
-          type: 'Requirement',
-          label: 'MFA is required for sign in',
-          graphLayer: 'derived',
-          artifactId: 'a1',
-          slug: 'REQ-1',
-        },
-      ],
-      edges: [],
-    });
-    answerGate.mockResolvedValue({});
     renderAt();
     await userEvent.click(await screen.findByRole('button', { name: 'Review stage' }));
-    expect(await screen.findByText('Review: Stage a')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Approve stage/i })).toBeInTheDocument();
-    const reviewDiscuss = screen
-      .getAllByTestId('discuss')
-      .find((b) => b.getAttribute('data-entity') === 'review');
-    expect(reviewDiscuss).toBeInTheDocument();
-    expect(reviewDiscuss).toHaveAttribute('data-entity-id', 'eg-validation-si-a-0-run1');
-    expect(reviewDiscuss).toHaveAttribute('data-entity-title', 'Review Stage a');
-    const glance = screen.getByRole('button', { name: /At a glance/i });
-    expect(glance).toHaveAttribute('aria-expanded', 'true');
-    expect(
-      screen.getByText('Captures login requirements and MFA acceptance criteria.'),
-    ).toBeInTheDocument();
-    expect(screen.getByText('Users must authenticate with MFA.')).toBeInTheDocument();
-    const identified = screen
-      .getAllByRole('button', { name: /Identified items/i })
-      .find((b) => b.hasAttribute('aria-expanded'))!;
-    expect(identified).toHaveAttribute('aria-expanded', 'false');
-    await userEvent.click(identified);
-    expect(await screen.findByText('MFA is required for sign in')).toBeInTheDocument();
-    const itemDiscuss = screen
-      .getAllByTestId('discuss')
-      .find((button) => button.getAttribute('data-entity') === 'item');
-    expect(itemDiscuss).toHaveAttribute('data-entity-id', 'req-1');
-    expect(itemDiscuss).toHaveAttribute('data-entity-title', 'MFA is required for sign in');
-    expect(screen.getByRole('button', { name: /Reviewer Agent findings/i })).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
-    expect(screen.getByRole('button', { name: /Reviewer Agent findings/i })).toHaveTextContent(
-      'READY',
-    );
-    await userEvent.click(screen.getByRole('button', { name: /Reviewer Agent findings/i }));
-    const reviewerRunTriggers = screen.getAllByTestId(/^reviewer-run-trigger-/);
-    expect(reviewerRunTriggers.map((trigger) => trigger.dataset.testid)).toEqual([
-      'reviewer-run-trigger-sr-new',
-      'reviewer-run-trigger-sr-old',
-    ]);
-    expect(reviewerRunTriggers[0]).toHaveAttribute('aria-expanded', 'true');
-    expect(reviewerRunTriggers[1]).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.getByText(formatTimelineTimestamp('2026-03-01T12:00:00Z'))).toBeInTheDocument();
-    expect(screen.getByText(formatTimelineTimestamp('2026-02-01T12:00:00Z'))).toBeInTheDocument();
-    expect(screen.getAllByText('READY')).not.toHaveLength(0);
-    expect(screen.getByText('NOT-READY')).toBeInTheDocument();
-    expect(screen.getByText('Looks complete')).toBeInTheDocument();
-    expect(screen.queryByText('Earlier finding')).not.toBeInTheDocument();
-    await userEvent.click(reviewerRunTriggers[1]);
-    expect(await screen.findByText('Earlier finding')).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Approve stage' }));
-    expect(answerGate).toHaveBeenCalledWith('p1', 'i1', 'eg-validation-si-a-0-run1', {
-      answer: { decision: 'approve' },
-      status: 'approved',
-    });
-  });
-
-  // Empty-state consistency: sections with nothing to show are hidden entirely
-  // (no "No … recorded" placeholders), and their stat cards are not clickable.
-  it('hides empty evidence sections and disables their stat cards on the review gate', async () => {
-    get.mockResolvedValue({
-      ...baseDetail({ status: 'WAITING', pendingHumanTaskId: 'eg-validation-si-a-0-run1' }),
-      stages: [
-        { stageInstanceId: 'si-a', stageId: 'stage-a', state: 'WAITING_FOR_HUMAN', phase: 'build' },
-      ],
-      gates: [
-        {
-          humanTaskId: 'eg-validation-si-a-0-run1',
-          stageInstanceId: 'si-a',
-          unitSlug: null,
-          kind: 'validation',
-          status: 'pending',
-          prompt: 'Review stage stage-a.',
-          options: ['approve', 'request-changes'],
-          questions: null,
-          answer: null,
-          answeredBy: null,
-          answeredAt: null,
-          createdAt: null,
-        },
-      ],
-      sensorRuns: [],
-      artifacts: [],
-    });
-    graph.mockResolvedValue({ nodes: [], edges: [] });
-    renderAt('/space/p1/intent/i1/review/eg-validation-si-a-0-run1');
-    expect(await screen.findByText('Review: Stage a')).toBeInTheDocument();
-
-    // Accordion triggers carry aria-expanded; the empty categories render none.
-    const expandable = (label: RegExp) =>
-      screen.queryAllByRole('button', { name: label }).find((b) => b.hasAttribute('aria-expanded'));
-    expect(expandable(/^Artifacts/)).toBeUndefined();
-    expect(expandable(/Reviewer Agent findings/i)).toBeUndefined();
-    expect(expandable(/Identified items/i)).toBeUndefined();
-    // Only "At a glance" is always present.
-    expect(expandable(/At a glance/i)).toBeDefined();
-
-    // No placeholder copy for the hidden sections.
-    expect(screen.queryByText(/No graph artifacts were produced/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/No reviewer agent findings were recorded/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/were derived\s+from this stage/i)).not.toBeInTheDocument();
-
-    // Stat cards for empty categories are plain (rendered as <div>, not <button>).
-    const statCardButton = (label: string) =>
-      screen
-        .queryAllByRole('button')
-        .find((b) => !b.hasAttribute('aria-expanded') && b.textContent?.startsWith(label));
-    expect(statCardButton('Artifacts')).toBeUndefined();
-    expect(statCardButton('Identified items')).toBeUndefined();
-    expect(statCardButton('Reviewer verdict')).toBeUndefined();
-  });
-
-  // Positive counterpart: when a category has data, its stat card is a button
-  // that expands the matching accordion section.
-  it('expands the matching section when a populated stat card is clicked', async () => {
-    get.mockResolvedValue({
-      ...baseDetail({ status: 'WAITING', pendingHumanTaskId: 'eg-validation-si-a-0-run1' }),
-      stages: [
-        { stageInstanceId: 'si-a', stageId: 'stage-a', state: 'WAITING_FOR_HUMAN', phase: 'build' },
-      ],
-      gates: [
-        {
-          humanTaskId: 'eg-validation-si-a-0-run1',
-          stageInstanceId: 'si-a',
-          unitSlug: null,
-          kind: 'validation',
-          status: 'pending',
-          prompt: 'Review stage stage-a.',
-          options: ['approve', 'request-changes'],
-          questions: null,
-          answer: null,
-          answeredBy: null,
-          answeredAt: null,
-          createdAt: null,
-        },
-      ],
-      sensorRuns: [
-        {
-          sensorRunId: 'sr-1',
-          stageInstanceId: 'si-a',
-          sensorId: 'reviewer:qa',
-          result: 'PASS',
-          detail: { verdict: 'READY', findings: 'Looks complete' },
-        },
-      ],
-      artifacts: [
-        {
-          id: 'a1',
-          artifactType: 'requirements',
-          title: 'Reqs',
-          content: '# hi',
-          summaryGist: null,
-          summaryClaims: [],
-          enrichmentModel: 'claude-sonnet',
-          createdByStageInstanceId: 'si-a',
-          createdByExecutionId: 'i1',
-          createdAt: null,
-        },
-      ],
-    });
-    graph.mockResolvedValue({ nodes: [], edges: [] });
-    renderAt('/space/p1/intent/i1/review/eg-validation-si-a-0-run1');
-    expect(await screen.findByText('Review: Stage a')).toBeInTheDocument();
-
-    const trigger = (label: RegExp) =>
-      screen.getAllByRole('button', { name: label }).find((b) => b.hasAttribute('aria-expanded'))!;
-    const statCard = (label: string) =>
-      screen
-        .getAllByRole('button')
-        .find((b) => !b.hasAttribute('aria-expanded') && b.textContent?.startsWith(label))!;
-
-    // Artifacts section starts collapsed; clicking its stat card expands it.
-    expect(trigger(/^Artifacts/)).toHaveAttribute('aria-expanded', 'false');
-    await userEvent.click(statCard('Artifacts'));
-    expect(trigger(/^Artifacts/)).toHaveAttribute('aria-expanded', 'true');
-  });
-
-  // Upstream 2.2.6: the approve action names the COMPUTED next stage verbatim
-  // ("Complete workflow" when the gate is the final stage). Legacy gates
-  // without the field keep the generic label (previous test).
-  it('names the computed next stage on the approve button when the gate carries it', async () => {
-    const validationDetail = (nextStageId: string | null) => ({
-      ...baseDetail({ status: 'WAITING', pendingHumanTaskId: 'eg-validation-si-a-0-run1' }),
-      stages: [
-        { stageInstanceId: 'si-a', stageId: 'stage-a', state: 'WAITING_FOR_HUMAN', phase: 'build' },
-      ],
-      gates: [
-        {
-          humanTaskId: 'eg-validation-si-a-0-run1',
-          stageInstanceId: 'si-a',
-          unitSlug: null,
-          kind: 'validation',
-          status: 'pending',
-          prompt: 'Review stage stage-a.',
-          options: ['approve', 'request-changes'],
-          nextStageId,
-          questions: null,
-          answer: null,
-          answeredBy: null,
-          answeredAt: null,
-          createdAt: null,
-        },
-      ],
-      sensorRuns: [],
-      artifacts: [],
-    });
-    graph.mockResolvedValue({ nodes: [], edges: [] });
-    answerGate.mockResolvedValue({});
-
-    get.mockResolvedValue(validationDetail('stage-b'));
-    const { unmount } = renderAt();
-    await userEvent.click(await screen.findByRole('button', { name: 'Review stage' }));
-    expect(
-      await screen.findByRole('button', { name: 'Approve — continue to Stage B' }),
-    ).toBeInTheDocument();
-    unmount();
-    clearIntentCache();
-
-    // Final stage: null = approving completes the workflow.
-    get.mockResolvedValue(validationDetail(null));
-    renderAt();
-    await userEvent.click(await screen.findByRole('button', { name: 'Review stage' }));
-    expect(
-      await screen.findByRole('button', { name: 'Approve — complete workflow' }),
-    ).toBeInTheDocument();
-  });
-
-  it('submits the collaborative review feedback value when requesting changes', async () => {
-    get.mockResolvedValue({
-      ...baseDetail({ status: 'WAITING', pendingHumanTaskId: 'eg-validation-si-a-0-run1' }),
-      stages: [
-        { stageInstanceId: 'si-a', stageId: 'stage-a', state: 'WAITING_FOR_HUMAN', phase: 'build' },
-      ],
-      gates: [
-        {
-          humanTaskId: 'eg-validation-si-a-0-run1',
-          stageInstanceId: 'si-a',
-          unitSlug: null,
-          kind: 'validation',
-          status: 'pending',
-          prompt: 'Review stage stage-a.',
-          options: ['approve', 'request-changes'],
-          questions: null,
-          answer: null,
-          answeredBy: null,
-          answeredAt: null,
-          createdAt: null,
-        },
-      ],
-    });
-    answerGate.mockResolvedValue({});
-    renderAt('/space/p1/intent/i1/review/eg-validation-si-a-0-run1');
-
-    const feedback = await screen.findByLabelText('Feedback for approval or changes');
-    await userEvent.type(feedback, 'Please tighten the acceptance criteria');
-    await userEvent.click(screen.getByRole('button', { name: 'Request changes' }));
-
-    expect(answerGate).toHaveBeenCalledWith('p1', 'i1', 'eg-validation-si-a-0-run1', {
-      answer: {
-        decision: 'request-changes',
-        feedback: 'Please tighten the acceptance criteria',
-      },
-      status: 'rejected',
-    });
+    expect(await screen.findByTestId('review-page')).toHaveTextContent('eg-validation-si-a-0-run1');
+    // The intent page itself offers no approval.
+    expect(answerGate).not.toHaveBeenCalled();
   });
 
   it('renders artifacts with provenance and a per-artifact DiscussButton', async () => {
@@ -2998,20 +2695,6 @@ describe('IntentView — resume after a failed gate callback', () => {
     expect(await screen.findByRole('button', { name: 'Resume run' })).toBeEnabled();
   });
 
-  it('offers it on the answered review page too', async () => {
-    resume.mockReset().mockResolvedValue(undefined);
-    get.mockResolvedValue({
-      ...baseDetail({ status: 'WAITING', pendingHumanTaskId: 'h1', resumeRequired: marker }),
-      gates: [answered()],
-    });
-    renderAt('/space/p1/intent/i1/review/h1');
-
-    expect(await screen.findByText('This review is no longer pending')).toBeInTheDocument();
-    expect(screen.getByText('Your answer was saved but the run did not continue')).toBeVisible();
-    await userEvent.click(screen.getByRole('button', { name: 'Resume run' }));
-    expect(resume).toHaveBeenCalledWith('p1', 'i1');
-  });
-
   it('lets a member without stage decision rights resume a recorded answer', async () => {
     projectCacheMock.role = 'member';
     getResponsibilities.mockResolvedValue({
@@ -3117,246 +2800,6 @@ describe('terminal completion diagnostics without terminal recovery', () => {
       expect(repair).not.toHaveBeenCalled();
     },
   );
-});
-
-// The /review/:humanTaskId deep link told the truth about the
-// gate only when it WAS a validation gate. A question gate opened an empty
-// approval form with "Approve stage" live; an empty-but-real review invited a
-// blind approval; a retired task showed a generic "not found".
-describe('IntentView — /review deep link truth', () => {
-  beforeEach(() => {
-    clearIntentCache();
-    get.mockReset();
-    getResponsibilities.mockReset().mockResolvedValue({
-      unattributedAccess: { decide: true, edit: true },
-      stages: [
-        { stageInstanceId: 'si-feas', reason: 'unmapped', access: { decide: true, edit: true } },
-      ],
-    });
-    start.mockReset();
-    answerGate.mockReset().mockResolvedValue({});
-    graph.mockReset().mockResolvedValue({ nodes: [], edges: [] });
-    compiled.mockReset().mockResolvedValue({ graph: { nodes: [], edges: [] } });
-    workflowGet.mockReset().mockResolvedValue({ phases: [] });
-    yjsMock.docs.clear();
-  });
-
-  const questionGate = (status: 'pending' | 'answered' | 'superseded' = 'pending') => ({
-    humanTaskId: 'q-e8d7011b',
-    stageInstanceId: 'si-feas',
-    unitSlug: null,
-    kind: 'question',
-    status,
-    prompt: null,
-    options: null,
-    questions:
-      '[{"text":"Which payment provider should the MVP target?","type":"single","options":[{"label":"Stripe"},{"label":"Adyen"}]}]',
-    answer: null,
-    answeredBy: status === 'answered' ? 'ada' : null,
-    answeredByName: status === 'answered' ? 'Ada' : null,
-    answeredAt: status === 'answered' ? '2026-03-01T12:00:00Z' : null,
-    createdAt: '2026-03-01T10:00:00Z',
-  });
-
-  const withGate = (gate: Record<string, unknown>, status = 'WAITING') => ({
-    ...baseDetail({
-      status,
-      pendingHumanTaskId: status === 'WAITING' ? (gate.humanTaskId as string) : null,
-    }),
-    stages: [
-      {
-        stageInstanceId: 'si-feas',
-        stageId: 'feasibility',
-        state: status === 'WAITING' ? 'WAITING_FOR_HUMAN' : 'SUCCEEDED',
-        phase: 'inception',
-      },
-    ],
-    gates: [gate],
-  });
-
-  it('renders the question experience, never an approval form, for a question gate', async () => {
-    get.mockResolvedValue(withGate(questionGate()));
-    renderAt('/space/p1/intent/i1/review/q-e8d7011b');
-
-    // The title names the stage, without a count (the card numbers its
-    // questions); the question text belongs to the card.
-    expect(
-      await screen.findByRole('heading', { name: 'Feasibility — question' }),
-    ).toBeInTheDocument();
-    expect(screen.queryByText('Which payment provider should the MVP target?')).toBeNull();
-    // The same editor the Work page mounts for pending questions.
-    expect(screen.getByTestId('question-editor')).toHaveAttribute('data-gate', 'q-e8d7011b');
-    expect(
-      screen.getByText(/The agent needs an answer before this stage can continue\./),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/nothing to approve/)).not.toBeInTheDocument();
-    // No approval affordance of any kind.
-    expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /request changes/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/^Review: /)).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Back to intent' })).toBeInTheDocument();
-  });
-
-  it.each([
-    ['approval', 'This stage needs your approval to continue.'],
-    ['review-verdict', 'A reviewer verdict is needed before this stage can continue.'],
-  ])('explains what a pending %s gate needs', async (kind, intro) => {
-    get.mockResolvedValue(
-      withGate({ ...questionGate(), humanTaskId: 'g-1', kind, questions: null, prompt: 'Go?' }),
-    );
-    renderAt('/space/p1/intent/i1/review/g-1');
-
-    expect(await screen.findByText(new RegExp(intro.replace('.', '\\.')))).toBeInTheDocument();
-    expect(screen.queryByText(/nothing to approve/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/needs an answer/)).not.toBeInTheDocument();
-  });
-
-  it('says a real review has nothing to show and demotes Approve to an outline button', async () => {
-    get.mockResolvedValue(
-      withGate({
-        humanTaskId: 'eg-validation-si-feas-0-run1',
-        stageInstanceId: 'si-feas',
-        unitSlug: null,
-        kind: 'validation',
-        status: 'pending',
-        prompt: 'Review stage feasibility.',
-        options: ['approve', 'request-changes'],
-        questions: null,
-        answer: null,
-        answeredBy: null,
-        answeredAt: null,
-        createdAt: null,
-      }),
-    );
-    renderAt('/space/p1/intent/i1/review/eg-validation-si-feas-0-run1');
-
-    expect(
-      await screen.findByText('No documents or extracted items to review for Feasibility.'),
-    ).toBeInTheDocument();
-    // The zero tiles are gone — the sentence replaces them.
-    expect(screen.queryByText('Identified items')).not.toBeInTheDocument();
-    expect(screen.queryByText('Reviewer verdict')).not.toBeInTheDocument();
-    const approve = screen.getByRole('button', { name: 'Approve stage' });
-    expect(approve).toHaveClass('border-input');
-    expect(approve).not.toHaveClass('bg-primary');
-    // Still available: the action is demoted, not removed.
-    await userEvent.click(approve);
-    expect(answerGate).toHaveBeenCalledWith('p1', 'i1', 'eg-validation-si-feas-0-run1', {
-      answer: { decision: 'approve' },
-      status: 'approved',
-    });
-  });
-
-  it('keeps Approve as the primary action when the review has content', async () => {
-    get.mockResolvedValue({
-      ...withGate({
-        humanTaskId: 'eg-validation-si-feas-0-run1',
-        stageInstanceId: 'si-feas',
-        unitSlug: null,
-        kind: 'validation',
-        status: 'pending',
-        prompt: 'Review stage feasibility.',
-        options: ['approve', 'request-changes'],
-        questions: null,
-        answer: null,
-        answeredBy: null,
-        answeredAt: null,
-        createdAt: null,
-      }),
-      artifacts: [
-        {
-          id: 'a1',
-          artifactType: 'feasibility',
-          title: 'Feasibility study',
-          content: '# Feasibility',
-          summaryGist: null,
-          summaryClaims: [],
-          enrichmentModel: null,
-          createdByStageInstanceId: 'si-feas',
-          createdByExecutionId: 'i1',
-          createdAt: null,
-        },
-      ],
-    });
-    renderAt('/space/p1/intent/i1/review/eg-validation-si-feas-0-run1');
-
-    expect(await screen.findByRole('button', { name: 'Approve stage' })).toHaveClass('bg-primary');
-    expect(screen.queryByText(/No documents or extracted items/)).not.toBeInTheDocument();
-    expect(screen.getAllByText('Artifacts').length).toBeGreaterThan(0);
-  });
-
-  it('returns to the intent after answering on the review page, not to "no longer pending"', async () => {
-    const pending = withGate({
-      ...questionGate(),
-      humanTaskId: 'g-1',
-      kind: 'approval',
-      questions: null,
-      prompt: 'Go?',
-    });
-    const done = withGate(
-      {
-        ...questionGate('answered'),
-        humanTaskId: 'g-1',
-        kind: 'approval',
-        questions: null,
-        prompt: 'Go?',
-      },
-      'RUNNING',
-    );
-    get.mockResolvedValueOnce(pending).mockResolvedValue(done);
-    getResponsibilities.mockReset().mockResolvedValue({
-      unattributedAccess: { decide: true, edit: true },
-      stages: [
-        { stageInstanceId: 'si-feas', reason: 'unmapped', access: { decide: true, edit: true } },
-      ],
-    });
-    renderAt('/space/p1/intent/i1/review/g-1');
-
-    await userEvent.click(await screen.findByRole('button', { name: 'Approve' }));
-    expect(answerGate).toHaveBeenCalledWith('p1', 'i1', 'g-1', expect.anything());
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Back to intent' })).not.toBeInTheDocument(),
-    );
-    expect(screen.queryByText('This review is no longer pending')).not.toBeInTheDocument();
-  });
-
-  it('tells the reader an answered task is no longer pending and links back', async () => {
-    get.mockResolvedValue(withGate(questionGate('answered'), 'RUNNING'));
-    renderAt('/space/p1/intent/i1/review/q-e8d7011b');
-
-    const notice = await screen.findByText('This review is no longer pending');
-    // Somebody else answering is no failure: the notice is a warning.
-    expect(notice.closest('[data-tone]')).toHaveAttribute('data-tone', 'warning');
-    expect(screen.getByText(/It was answered by Ada\./)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
-    expect(screen.queryByTestId('question-editor')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Back to intent' })).toBeInTheDocument();
-  });
-
-  it('describes a superseded review as retired without an answer', async () => {
-    get.mockResolvedValue(withGate(questionGate('superseded'), 'CANCELLED'));
-    renderAt('/space/p1/intent/i1/review/q-e8d7011b');
-
-    expect(await screen.findByText('This review is no longer pending')).toBeInTheDocument();
-    expect(
-      screen.getByText(/It was retired without an answer when the run was cancelled or rewound\./),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/It was answered/)).not.toBeInTheDocument();
-    expect(screen.queryByTestId('question-editor')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /approve|resume run/i })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Back to intent' }));
-    expect(screen.queryByText('This review is no longer pending')).not.toBeInTheDocument();
-    expect(answerGate).not.toHaveBeenCalled();
-  });
-
-  it('treats an unknown task id the same way', async () => {
-    get.mockResolvedValue(withGate(questionGate()));
-    renderAt('/space/p1/intent/i1/review/q-does-not-exist');
-
-    expect(await screen.findByText('This review is no longer pending')).toBeInTheDocument();
-    expect(screen.queryByText('Review gate not found')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Back to intent' })).toBeInTheDocument();
-  });
 });
 
 // Work: answer first (outcome callout),

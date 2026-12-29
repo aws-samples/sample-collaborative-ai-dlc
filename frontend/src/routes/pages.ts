@@ -22,6 +22,7 @@ export const BrowseSpaces = lazyWithPreload(() => import('@/pages/BrowseSpaces')
 export const Project = lazyWithPreload(() => import('@/pages/Project'));
 export const ProjectSettings = lazyWithPreload(() => import('@/pages/ProjectSettings'));
 export const IntentView = lazyWithPreload(() => import('@/pages/IntentView'));
+export const IntentReviewPage = lazyWithPreload(() => import('@/pages/IntentReviewPage'));
 export const InceptionPage = lazyWithPreload(() => import('@/pages/InceptionPage'));
 export const ConstructionPage = lazyWithPreload(() => import('@/pages/ConstructionPage'));
 export const ReviewPage = lazyWithPreload(() => import('@/pages/ReviewPage'));

@@ -1,7 +1,7 @@
 import { useSpacePermissions } from '@/contexts/SpacePermissionsContext';
 import { useEffect, useState } from 'react';
-import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router';
-import { intentsService, type IntentDetail, type IntentGate } from '@/services/intents';
+import { Navigate, useNavigate, useSearchParams } from 'react-router';
+import { intentsService, type IntentDetail } from '@/services/intents';
 import { useIntent } from '@/contexts/IntentContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { getCachedIntentSummary, useProjectCache } from '@/hooks/useProjectsCache';
@@ -17,14 +17,11 @@ import { deriveIntentStatus } from '@/lib/statusModel';
 import {
   nativeResumeAvailable,
   reshapeDisabledReason,
-  resumeOrExplain,
   VIEW_ONLY_REASON,
-  type ResumeNotice,
 } from '@/lib/intentActions';
 import {
   PendingQuestionsTabs,
   PENDING_GATES_ANCHOR_ID,
-  gateQuestionCount,
 } from '@/components/intent/PendingQuestionsTabs';
 import { IntentPhaseBreadcrumb } from '@/components/layout/IntentPipelineBar';
 import { QuorumEditPanel } from '@/components/intent/QuorumEditPanel';
@@ -36,17 +33,15 @@ import { NativeFailureDetails } from '@/components/intent/NativeFailureDetails';
 import { isNativeIntent } from '@/lib/nativeIntent';
 import { aidlcReleasesService } from '@/services/aidlcReleases';
 import { GateCard } from '@/components/intent/GateCard';
-import { StageReviewPanel } from '@/components/intent/StageReviewPanel';
+import { ResumeRunAlert } from '@/components/intent/ResumeRunAlert';
 import { WorkProductsSection } from '@/components/intent/WorkProductsSection';
 import { useWorkspaceExport } from '@/components/intent/useWorkspaceExport';
-import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ErrorState } from '@/components/ui/empty-state';
 import { IntentNotFoundState } from '@/components/intent/IntentNotFoundState';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { TechnicalDetails } from '@/components/ui/technical-details';
-import { displayStageName } from '@/lib/displayNames';
 import { useReturnFocus } from '@/components/intent/useReturnFocus';
 import { cn } from '@/lib/utils';
 import {
@@ -59,7 +54,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { KeyRound, Loader2, Play, TriangleAlert, Wrench, X, XCircle } from 'lucide-react';
+import { KeyRound, Loader2, TriangleAlert, Wrench, X } from 'lucide-react';
 
 // The v2 intent page — main-pane content only. All fetch/realtime/output state
 // lives in IntentProvider (mounted by AppShell, shared with the right-hand
@@ -70,58 +65,6 @@ const CREDENTIAL_FAILURE_CODES = new Set([
   'credential_invalid',
   'credential_quota_exhausted',
 ]);
-
-// Review-route title ("Feasibility — questions") and the one-line reason. No
-// count: the card below numbers its questions ("Q1 / 2").
-const GATE_REVIEW_INTRO: Record<string, { noun: (count: number) => string; needs: string }> = {
-  question: {
-    noun: (count) => (count === 1 ? 'question' : 'questions'),
-    needs: 'The agent needs an answer before this stage can continue.',
-  },
-  approval: { noun: () => 'approval', needs: 'This stage needs your approval to continue.' },
-  'review-verdict': {
-    noun: () => 'reviewer verdict',
-    needs: 'A reviewer verdict is needed before this stage can continue.',
-  },
-};
-
-// A gate of a native intent has no stage, and it is always a question: the
-// title is the noun alone and the reason speaks of the run.
-const NATIVE_GATE_REVIEW_INTRO = {
-  title: (count: number) => (count === 1 ? 'Question' : 'Questions'),
-  needs: 'The agent needs an answer before the run can continue.',
-};
-
-function GateReviewIntro({
-  gate,
-  native,
-  stageName,
-}: {
-  gate: IntentGate;
-  native: boolean;
-  stageName: string;
-}) {
-  const intro = GATE_REVIEW_INTRO[gate.kind] ?? GATE_REVIEW_INTRO.question;
-  const count = gateQuestionCount(gate);
-  return (
-    <div>
-      {/* The question text itself belongs to the card below, once. */}
-      <h2 className="text-base font-semibold">
-        {native ? (
-          NATIVE_GATE_REVIEW_INTRO.title(count)
-        ) : (
-          <>
-            {stageName}
-            {gate.unitSlug ? ` · ${gate.unitSlug}` : ''} — {intro.noun(count)}
-          </>
-        )}
-      </h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        {native ? NATIVE_GATE_REVIEW_INTRO.needs : intro.needs}
-      </p>
-    </div>
-  );
-}
 
 // When Work shows the card of the running agent. A platform intent gets it
 // with its first stage row. A native intent has no stage row to wait for: the
@@ -201,7 +144,6 @@ export default function IntentView() {
     cancelIntent,
     deleteIntent,
     rewindIntent,
-    resumeIntent,
     focusOutput,
     stageRows,
     mayControlStage,
@@ -210,7 +152,6 @@ export default function IntentView() {
     lastActivityAt,
   } = useIntent();
   const navigate = useNavigate();
-  const { humanTaskId: reviewGateId } = useParams<{ humanTaskId?: string }>();
   const [searchParams] = useSearchParams();
   const requestedGateId = searchParams.get('gate');
   const { user } = useAuth();
@@ -227,8 +168,6 @@ export default function IntentView() {
   const [starting, setStarting] = useState(false);
   const [confirmRepair, setConfirmRepair] = useState(false);
   const [repairing, setRepairing] = useState(false);
-  const [resuming, setResuming] = useState(false);
-  const [resumeNotice, setResumeNotice] = useState<ResumeNotice | null>(null);
   const [configurationOpen, setConfigurationOpen] = useState(false);
   const [reshapeOpen, setReshapeOpen] = useState(false);
   const returnFocusAfterRepair = useReturnFocus(confirmRepair);
@@ -296,25 +235,6 @@ export default function IntentView() {
       await intentsService.start(projectId, intentId);
       await reload();
     }, fallback);
-
-  // Resume's expired (409) and retryable (503) outcomes: resumeOrExplain.
-  const handleResume = async () => {
-    setResuming(true);
-    setActionError(null);
-    setResumeNotice(null);
-    try {
-      const notice = await resumeOrExplain(resumeIntent, reload);
-      if (notice) {
-        setDismissedError(null);
-        setResumeNotice(notice);
-      }
-    } catch (err) {
-      setDismissedError(null);
-      setActionError(err instanceof Error ? err.message : 'Failed to resume intent');
-    } finally {
-      setResuming(false);
-    }
-  };
 
   // Confirmed by IntentActionsMenu's AlertDialog; rethrow so the dialog
   // knows the action failed while this page reports the error.
@@ -419,12 +339,6 @@ export default function IntentView() {
   }
   const isActive = intent.status === 'RUNNING' || intent.status === 'WAITING';
   const isFailed = intent.status === 'FAILED';
-  // The server decides whether a recorded answer still needs its callback
-  // re-sent (`resumeAvailable`): the run is live and still parked on that gate,
-  // through META for an engine gate or through the asking stage for a question,
-  // which covers a unit lane while the intent keeps running.
-  const resumeRequired = gates.some((gate) => gate.resumeAvailable === true);
-  const canResume = !readOnly;
   const activeStages = detail.stages.filter((r) =>
     ['RUNNING', 'WAITING_FOR_HUMAN'].includes(r.state),
   );
@@ -447,7 +361,6 @@ export default function IntentView() {
   // building" view — suppress the single-stage Running card (it would just echo
   // one lane's stream). The Running card returns after fan-in.
   const fanoutActive = isFanoutActive(detail);
-  const reviewGate = reviewGateId ? gates.find((g) => g.humanTaskId === reviewGateId) : null;
   // One stall rule for every surface (statusModel): a CREATED hand-off nobody
   // picked up gets "Restart workflow", or "Resume" on a native intent; a stalled
   // RUNNING run cannot be restarted or cancelled until the engine parks or fails
@@ -466,7 +379,6 @@ export default function IntentView() {
         ? `/space/${projectId}/settings?tab=agent`
         : null
     : null;
-  const workPath = `/space/${projectId}/intent/${intentId}`;
   const recoveryActions = {
     restartFromStage: failedStage
       ? {
@@ -497,7 +409,7 @@ export default function IntentView() {
         stages={detail.stages}
         actions={
           <>
-            {!reviewGateId && pendingGates.some((gate) => gate.kind === 'validation') && (
+            {pendingGates.some((gate) => gate.kind === 'validation') && (
               <Button
                 type="button"
                 size="xs"
@@ -545,7 +457,7 @@ export default function IntentView() {
           the page. Only a run that needs restarting gets one line and its
           Restart, or its Resume on a native intent, as the failure box always
           did. */}
-      {!reviewGateId && needsRecovery && (
+      {needsRecovery && (
         <IntentOutcomeCallout
           detail={withStageFailure(detail)}
           lastActivityAt={lastActivityAt}
@@ -553,9 +465,9 @@ export default function IntentView() {
         />
       )}
 
-      {!reviewGateId && <NativeFailureDetails intent={intent} />}
+      <NativeFailureDetails intent={intent} />
 
-      {!reviewGateId && isCredentialFailure && credentialSettingsPath && (
+      {isCredentialFailure && credentialSettingsPath && (
         <Alert
           tone="neutral"
           icon={<KeyRound />}
@@ -700,177 +612,64 @@ export default function IntentView() {
         </div>
       )}
 
-      {/* A recorded answer whose callback failed: parked intent, lane question
-          of a running intent, or an answered review page alike. */}
-      {resumeRequired && (
-        <Alert
-          tone="warning"
-          title="Your answer was saved but the run did not continue"
-          action={
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              loading={resuming}
-              disabled={readOnly || !canResume}
-              onClick={() => void handleResume()}
-            >
-              <Play aria-hidden="true" />
-              Resume run
-            </Button>
-          }
-        >
-          <AlertDescription>
-            Resume re-sends the recorded answer. No decision is asked again.
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {resumeNotice && (
-        <Alert
-          tone={resumeNotice.kind === 'expired' ? 'danger' : 'warning'}
-          icon={resumeNotice.kind === 'expired' ? <XCircle /> : <TriangleAlert />}
-          title={resumeNotice.title}
-          action={
-            <Button type="button" size="sm" variant="ghost" onClick={() => setResumeNotice(null)}>
-              Dismiss
-            </Button>
-          }
-        >
-          <AlertDescription>{resumeNotice.message}</AlertDescription>
-        </Alert>
-      )}
+      <ResumeRunAlert />
 
       {/* DRAFT never renders here — it redirects to the compose page above. */}
-      {reviewGate && reviewGate.status === 'pending' && reviewGate.kind !== 'validation' ? (
-        // A question (or approval) gate reached through a /review link: the
-        // stage is parked on a question, not on an approval, so it gets the
-        // same gate card as the Work page — never the approve form.
-        <Card className="border-agent-waiting/30">
-          <CardContent className="space-y-3 py-4">
-            <GateReviewIntro
-              gate={reviewGate}
-              native={native}
-              stageName={displayStageName(
-                reviewGate.stageInstanceId
-                  ? stageNameOf(reviewGate.stageInstanceId)
-                  : reviewGate.humanTaskId,
-              )}
-            />
-            <GateCard
-              gate={reviewGate}
-              projectId={projectId}
-              intentId={intentId}
-              userName={userName}
-              // Once answered, the gate is no longer this page's: back to the
-              // intent, as StageReviewPanel does after a decision.
-              onAnswer={async (gate, input) => {
-                await answerGate(gate, input);
-                navigate(workPath);
-              }}
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate(`/space/${projectId}/intent/${intentId}`)}
-            >
-              Back to intent
-            </Button>
-          </CardContent>
-        </Card>
-      ) : reviewGate && reviewGate.status === 'pending' ? (
-        <StageReviewPanel
-          gate={reviewGate}
-          detail={detail}
-          projectId={projectId}
-          intentId={intentId}
-          userName={userName}
-          onAnswer={answerGate}
-          onBack={() => navigate(`/space/${projectId}/intent/${intentId}`)}
-        />
-      ) : reviewGateId ? (
-        // A warning, not an error: nothing failed. Somebody else answered, or
-        // the run moved on, and a notification of the gate still leads here.
-        <Alert
-          tone="warning"
-          title="This review is no longer pending"
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate(`/space/${projectId}/intent/${intentId}`)}
-            >
-              Back to intent
-            </Button>
-          }
-        >
-          <AlertDescription>
-            {reviewGate?.status === 'superseded'
-              ? 'It was retired without an answer when the run was cancelled or rewound. The intent page shows where the work stands now.'
-              : reviewGate
-                ? `It was answered${reviewGate.answeredByName || reviewGate.answeredBy ? ` by ${reviewGate.answeredByName || reviewGate.answeredBy}` : ''}. The intent page shows where the work stands now.`
-                : 'It may have been retired by a cancel or rewind, or it belongs to another intent run.'}
-          </AlertDescription>
-        </Alert>
-      ) : (
-        <>
-          {/* Pending human gates — tabs: one GateCard at a time */}
-          {pendingGates.length > 0 && (
-            <div id="pending-human-gates">
-              <PendingQuestionsTabs
-                gates={pendingGates}
-                activeGateId={focusedGateId ?? requestedGateId ?? intent.pendingHumanTaskId}
-                onSelectGate={setFocusedGateId}
-                revealValidationSignal={revealValidationSignal}
-                gateStageName={(gate) => {
-                  // stageNameOf falls back to the raw instance id when the stage
-                  // row is unknown — keep opaque ids out of the tab and tooltip.
-                  const resolved = gate.stageInstanceId ? stageNameOf(gate.stageInstanceId) : null;
-                  return resolved && resolved !== gate.stageInstanceId
-                    ? humanizeStageId(resolved)
-                    : null;
-                }}
-                renderGateCard={(gate) => (
-                  <GateCard
-                    gate={gate}
-                    projectId={projectId}
-                    intentId={intentId}
-                    userName={userName}
-                    onAnswer={answerGate}
-                  />
-                )}
+      {/* Pending human gates — tabs: one GateCard at a time */}
+      {pendingGates.length > 0 && (
+        <div id="pending-human-gates">
+          <PendingQuestionsTabs
+            gates={pendingGates}
+            activeGateId={focusedGateId ?? requestedGateId ?? intent.pendingHumanTaskId}
+            onSelectGate={setFocusedGateId}
+            revealValidationSignal={revealValidationSignal}
+            gateStageName={(gate) => {
+              // stageNameOf falls back to the raw instance id when the stage
+              // row is unknown — keep opaque ids out of the tab and tooltip.
+              const resolved = gate.stageInstanceId ? stageNameOf(gate.stageInstanceId) : null;
+              return resolved && resolved !== gate.stageInstanceId
+                ? humanizeStageId(resolved)
+                : null;
+            }}
+            renderGateCard={(gate) => (
+              <GateCard
+                gate={gate}
+                projectId={projectId}
+                intentId={intentId}
+                userName={userName}
+                onAnswer={answerGate}
               />
-            </div>
-          )}
+            )}
+          />
+        </div>
+      )}
 
-          {/* A stalled run must not look live: the header pill says it stalled,
+      {/* A stalled run must not look live: the header pill says it stalled,
               so the pulsing progress card stays out. */}
-          {pendingGates.length === 0 &&
-            showsAgentProgress(intent, !noStageRowsYet) &&
-            !fanoutActive &&
-            !derived.stalled && <AgentProgressCard />}
+      {pendingGates.length === 0 &&
+        showsAgentProgress(intent, !noStageRowsYet) &&
+        !fanoutActive &&
+        !derived.stalled && <AgentProgressCard />}
 
-          {/* Workspace setup indicator — init-ws creates no stage row, so without
+      {/* Workspace setup indicator — init-ws creates no stage row, so without
               this the screen looks idle while repos clone + the anchor is created. */}
-          {noStageRowsYet && isActive && !native && !derived.stalled && (
-            <div className="flex items-center gap-2 rounded-md border border-agent-running/30 bg-agent-running/[0.06] px-3 py-2 text-sm text-agent-running">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Setting up workspace (cloning repositories, preparing the run)…
-            </div>
-          )}
+      {noStageRowsYet && isActive && !native && !derived.stalled && (
+        <div className="flex items-center gap-2 rounded-md border border-agent-running/30 bg-agent-running/[0.06] px-3 py-2 text-sm text-agent-running">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          Setting up workspace (cloning repositories, preparing the run)…
+        </div>
+      )}
 
-          {/* Units lane board — parallel unit work after fan-out. Renders null
+      {/* Units lane board — parallel unit work after fan-out. Renders null
               until fan-out is approved; hides again after fan-in. Owns the
               "View live output" affordance while it replaces the Running card. */}
-          <UnitLaneBoard onViewLiveOutput={(stageInstanceId) => focusOutput(stageInstanceId)} />
+      <UnitLaneBoard onViewLiveOutput={(stageInstanceId) => focusOutput(stageInstanceId)} />
 
-          <QuorumEditPanel />
+      <QuorumEditPanel />
 
-          <div id="intent-work-products">
-            <WorkProductsSection detail={detail} gates={gates} />
-          </div>
-        </>
-      )}
+      <div id="intent-work-products">
+        <WorkProductsSection detail={detail} gates={gates} />
+      </div>
 
       {workspaceExport.dialogs}
 

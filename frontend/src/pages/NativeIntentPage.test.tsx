@@ -114,6 +114,7 @@ vi.mock('@/services/workflows', () => ({
 }));
 
 import IntentView from './IntentView';
+import IntentReviewPage from './IntentReviewPage';
 import IntentObservabilityPage from './IntentObservabilityPage';
 import IntentGraphPage from './IntentGraphPage';
 import { IntentActivityPanel } from '@/components/layout/IntentActivityPanel';
@@ -151,7 +152,7 @@ const renderSection = (section: Section, search = '') =>
             path="/space/:projectId/intent/:intentId/review/:humanTaskId"
             element={
               <IntentProvider>
-                <IntentView />
+                <IntentReviewPage />
               </IntentProvider>
             }
           />
@@ -497,6 +498,10 @@ describe('a native intent in every state', () => {
       const canvas = await screen.findByTestId('graph-canvas');
       await waitFor(() => expect(canvas).toHaveAttribute('data-loading', 'false'));
       expect(canvas).toHaveAttribute('data-nodes', '0');
+    } else if (section === 'Review') {
+      // The page of one question: the intent is named above the page's own title.
+      expect(await screen.findByText('Health endpoint')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Back to intent' })).toHaveAttribute('href', BASE);
     } else {
       expect(await screen.findByRole('heading', { name: 'Health endpoint' })).toBeInTheDocument();
       expect(screen.getByTestId('native-intent-badge')).toHaveTextContent('Native');

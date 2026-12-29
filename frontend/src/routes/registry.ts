@@ -194,14 +194,16 @@ export const APP_ROUTES: readonly RouteEntry[] = [
     heavy: heavyIntent,
   },
   {
+    // One decision on a page of its own. The intent page is where the reader
+    // lands once it is taken.
     path: '/space/:projectId/intent/:intentId/review/:humanTaskId',
-    page: pages.IntentView,
+    page: pages.IntentReviewPage,
     critical: intentCritical,
     dependent: intentDependent,
     heavy: heavyIntent,
     idleNext: (ctx) => {
-      const { overview, graph } = intentSections(ctx);
-      return [overview, graph];
+      const { work, overview } = intentSections(ctx);
+      return [work, overview];
     },
   },
   {

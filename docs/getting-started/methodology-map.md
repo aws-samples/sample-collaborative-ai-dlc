@@ -17,9 +17,9 @@ Use this page as a translation table: if you know AI-DLC, it tells you where eac
 | Report compose                   | **Compose from report**               | Compose page → upload button next to _Compose_                 |
 | Validate-grid / stage counts     | **Run-shape summary**                 | "Runs N of T stages · G approval gates" under the scope picker |
 | Approval gate                    | **Gate** (question / validation)      | Intent view → _Questions for you_                              |
-| "Skip to stage X"                | **Skip option on a gate**             | Validation gate → skip select                                  |
+| "Skip to stage X"                | **Skip option on a gate**             | Stage review → menu next to _Approve_                          |
 | Stage deselection                | **Stages to run** (uncheck a stage)   | Same grid — one surface for all stage selection                |
-| In-flight recompose              | **Reshape** (review gate + panel)     | Review a stage → _Reshape upcoming stages_; intent view panel  |
+| In-flight recompose              | **Reshape** (review gate + panel)     | Stage review → menu next to _Approve_; intent view panel       |
 | Rewind / "Add skipped stage"     | **Rewind**                            | Intent view → stage list                                       |
 | Unit of work / Bolt              | **Unit lane**                         | Intent view → unit lane board                                  |
 | Walking skeleton                 | **Walking skeleton lane**             | First lane of parallel construction, with its own gate         |
@@ -83,13 +83,13 @@ Validation gates also name the **computed next stage** ("approve to continue to 
 
 ### Skip to stage X
 
-An approved validation gate can jump ahead: pick a later stage from the skip select and every skippable stage in between is marked skipped. Same rules as upstream — only CONDITIONAL stages can be jumped over, and the target stage always runs in full.
+An approved validation gate can jump ahead: on the stage review, open the menu next to **Approve**, pick _Approve and skip ahead to_ a later stage, and every skippable stage in between is marked skipped. Same rules as upstream — only CONDITIONAL stages can be jumped over, and the target stage always runs in full.
 
 ### Reshape (in-flight recompose)
 
 Upstream's in-flight recompose lets you flip pending stages while a workflow runs. Here it lives in two places, matched to how big the change is:
 
-- **Right on the review gate** — while reviewing a stage's results, open **Reshape upcoming stages**, check the optional stages the results made unnecessary, and they are dropped **with your approval**: applied in place, the run keeps going, nothing relaunches.
+- **Right on the review gate** — while reviewing a stage's results, open the menu next to _Approve_, choose **Approve and reshape upcoming stages**, check the optional stages the results made unnecessary, and they are dropped **with your approval**: applied in place, the run keeps going, nothing relaunches.
 - **The Reshape remaining stages panel** on the intent view (parked or failed runs) — for bigger changes: **Ask composer** (the agent sees the live progress and proposes flips for pending stages only) or **edit the grid by hand** with everything that already ran locked. Applying **relaunches** the run at the first not-yet-done stage.
 
 When stage skipping is off for the intent (the default; see the space settings), a reshape can still drop optional (CONDITIONAL) stages, but not required ones: the panel keeps the required stages the run executes switched on, the composer is told to keep them, and the API refuses a grid that drops one. With stage skipping on, a reshape may also drop required stages, as the grid chosen at creation can; the skip-to and the stage deselection at a gate still only skip optional stages.

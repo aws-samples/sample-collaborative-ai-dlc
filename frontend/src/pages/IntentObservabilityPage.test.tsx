@@ -125,6 +125,7 @@ vi.mock('@/services/aidlcReleases', async (importOriginal) => ({
 
 import IntentObservabilityPage from './IntentObservabilityPage';
 import IntentView from './IntentView';
+import IntentReviewPage from './IntentReviewPage';
 import { ApiError } from '@/services/api';
 import { IntentProvider, clearIntentCache } from '@/contexts/IntentContext';
 
@@ -236,7 +237,7 @@ const renderPage = (withWorkbench = false, initialEntry = '/space/p1/intent/i1/o
           element={
             withWorkbench ? (
               <IntentProvider>
-                <IntentView />
+                <IntentReviewPage />
               </IntentProvider>
             ) : (
               <div data-testid="review-page" />
