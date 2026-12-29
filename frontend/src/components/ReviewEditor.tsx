@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useCollaborativeArtifact } from '../hooks/useCollaborativeArtifact';
 import { CollaborativeTextarea } from './CollaborativeTextarea';
+import { PresenceAvatars } from '@/components/domain/PresenceAvatars';
 import type { Review, ReviewStatus } from '../services/reviews';
 import { gitProviderTerminology, type GitProvider } from '../services/gitProvider';
 
@@ -116,15 +117,7 @@ export default function ReviewEditor({
         </span>
         {remoteCount > 0 && (
           <div className="flex items-center gap-1">
-            {Array.from(remoteUsers.values()).map((u, i) => (
-              <div
-                key={i}
-                className="w-5 h-5 rounded-full text-white text-xs flex items-center justify-center"
-                style={{ backgroundColor: u.color }}
-              >
-                {u.name?.charAt(0)}
-              </div>
-            ))}
+            <PresenceAvatars users={remoteUsers} />
             <span className="text-xs text-indigo-600">collaborating</span>
           </div>
         )}

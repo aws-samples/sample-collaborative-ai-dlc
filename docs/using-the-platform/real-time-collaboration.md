@@ -11,7 +11,7 @@ Two real-time fabrics work together:
 
 ## Presence
 
-Collaborative surfaces show who else is currently viewing or editing. Each user has a colored cursor and a name label.
+Collaborative surfaces show who else is currently viewing or editing. Each user has a colored cursor and a name label. Discussions, questions, and reviews show a colored avatar with each person's initial; hover over it or focus it with the keyboard to see their full name.
 
 ## Files and artifact references in discussions
 
