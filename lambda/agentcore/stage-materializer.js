@@ -40,6 +40,10 @@ import { DEFAULT_CODEX_HOME_ROOT } from './cli/codex-store.js';
 import { codexUntrustedProjectsToml, exclusiveOpenCodeConfig } from './cli/exclusive-mcp.js';
 import { gatewayOnlyMcp } from '../shared/runtime-mcp-policy.js';
 import { renderConversationLanguageBlock } from '../shared/conversation-language.js';
+import {
+  ENVIRONMENT_DESCRIPTION_LIMIT,
+  capEnvironmentDescription,
+} from '../shared/environment-snapshot.js';
 
 // The capability-registry handler ids (aidlc-capabilities.js RUNTIME_HANDLERS)
 // this module implements. Checked against the registry by a test, so a
@@ -485,7 +489,7 @@ export const renderScopePolicy = (policy) => {
 // The runtime environment the intent pinned at creation, described to the agent
 // only when its administrator shared it with agents (`agentContext` on the
 // snapshot). Otherwise nothing renders, so the prompt stays byte-identical.
-export const ENVIRONMENT_DESCRIPTION_LIMIT = 2000;
+export { ENVIRONMENT_DESCRIPTION_LIMIT };
 export const renderEnvironmentBlock = (environment) => {
   const context = environment?.agentContext;
   if (!context || typeof context !== 'object') return '';
@@ -495,14 +499,9 @@ export const renderEnvironmentBlock = (environment) => {
     `This stage runs in the **${environment.name ?? environment.environmentId ?? 'assigned'}**`,
     'environment, set by a platform administrator.',
   ];
-  const description = String(context.description ?? '').trim();
-  if (description) {
-    const capped =
-      description.length > ENVIRONMENT_DESCRIPTION_LIMIT
-        ? `${description.slice(0, ENVIRONMENT_DESCRIPTION_LIMIT)}…`
-        : description;
-    lines.push('', neutralizeTokens(capped));
-  }
+  // Snapshots taken before the cap moved into them can still be longer.
+  const description = capEnvironmentDescription(context.description);
+  if (description) lines.push('', neutralizeTokens(description));
   const tools = Array.isArray(environment.tools) ? environment.tools : [];
   if (tools.length) {
     lines.push('', 'Installed tools (on `PATH`):');

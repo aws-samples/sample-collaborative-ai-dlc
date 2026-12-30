@@ -142,6 +142,9 @@ export interface EnvironmentRevision {
   recipe: EnvironmentRecipe;
   flattenedRecipe: EnvironmentRecipe;
   runtimeCompatibilityVersion: string;
+  // What this revision tells agents: null when not shared; absent on
+  // revisions written before the field existed.
+  agentContext?: { description: string } | null;
   imageUri: string | null;
   imageDigest: string | null;
   imageSizeBytes?: number | null;

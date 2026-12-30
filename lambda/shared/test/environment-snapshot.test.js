@@ -78,6 +78,17 @@ describe('environment snapshots', () => {
     });
   });
 
+  it('stores only the description the prompt can use', async () => {
+    const snapshot = await resolveEnvironmentSnapshot({
+      ddb: ddb({ ...revision, agentContext: { description: ` ${'a'.repeat(5000)} ` } }),
+      tableName: 'registry',
+      environmentId: 'custom',
+      fallback: { compatibilityVersion: '2' },
+    });
+
+    expect(snapshot.agentContext.description).toBe(`${'a'.repeat(2000)}…`);
+  });
+
   it('ignores a description saved on META until its revision is published', async () => {
     // Saving creates a DRAFT r-2 that adds glab and patches META straight
     // away; the published r-1 has neither, so the agent must not be told.
