@@ -76,6 +76,8 @@ export const NOTIFICATION_REDACTION_REPEAT_SECONDS = 1200;
 // never completes (its grant lasts 10 minutes): the marker is cleared.
 export const NOTIFICATION_ASSIST_WAIT_SECONDS = 3600;
 export const NOTIFICATION_AUTHOR_NAME_LENGTH = 256;
+// The titles of the intent and of what the thread is about.
+export const NOTIFICATION_TITLE_LENGTH = 120;
 
 // Takeover-safety invariant: the pending window
 // MUST exceed this lambda's timeout, so an expired `pending` guard PROVES the

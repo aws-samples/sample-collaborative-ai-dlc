@@ -67,6 +67,7 @@
 import { randomUUID } from 'node:crypto';
 import { DeleteCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
+import { notificationLine, withNotificationBody } from '../shared/notification-display.js';
 import { NOTIFICATION_REPLACE_DISPLAY } from '../shared/notification-message.js';
 import { createNotificationPublisher } from '../shared/notification-publisher.js';
 import { DISCUSSION_MENTION_TYPE, DISCUSSION_REPLY_TYPE } from '../shared/notification-registry.js';
@@ -83,12 +84,14 @@ import {
   NOTIFICATION_REDACTION_REPEAT_SECONDS,
   NOTIFICATION_RETRY_BASE_SECONDS,
   NOTIFICATION_RETRY_MAX_SECONDS,
+  NOTIFICATION_TITLE_LENGTH,
   PENDING_NOTIFICATIONS_INDEX,
   PENDING_NOTIFICATION_ATTRIBUTE,
   PENDING_NOTIFICATION_DUE_ATTRIBUTE,
 } from './constants.js';
 import {
   fetchDiscussionInScope,
+  fetchIntentTitle,
   fetchMessageInDiscussion,
   fetchProjectIdForIntent,
   fetchProjectMemberIds,
@@ -143,6 +146,24 @@ const recordDisplay = (message) => {
   const excerpt = message.redacted ? '' : notificationExcerpt(message);
   if (excerpt) display.excerpt = excerpt;
   return display;
+};
+
+// What the thread of a message is about, and the start of a long message. A
+// redacted message gives no body.
+const withContext = (display, { message, discussion, intentTitle }) => {
+  const threadTitle =
+    getVal(discussion, 'entity_type') === 'intent'
+      ? ''
+      : notificationLine(getVal(discussion, 'entity_title'), NOTIFICATION_TITLE_LENGTH);
+  const title = notificationLine(intentTitle, NOTIFICATION_TITLE_LENGTH);
+  return withNotificationBody(
+    {
+      ...display,
+      ...(title ? { intentTitle: title } : {}),
+      ...(threadTitle ? { threadTitle } : {}),
+    },
+    message.redacted ? '' : message.content,
+  );
 };
 
 const mapBytes = (map) =>
@@ -245,7 +266,13 @@ const publishMessageNotifications = async (ids, { projectId, discussion } = {}) 
     projectId: spaceId,
     intentId,
     target: recordTarget(thread, discussionId, messageId),
-    display: recordDisplay(message),
+    display: redaction
+      ? recordDisplay(message)
+      : withContext(recordDisplay(message), {
+          message,
+          discussion: thread,
+          intentTitle: await query((g) => fetchIntentTitle(g, intentId)),
+        }),
   };
 
   const mention = {

@@ -159,12 +159,28 @@ Your saved choices remain, so linking again restores them. An administrator
 disconnecting Slack also makes it unavailable without erasing your link or
 choices. If the administrator changes the workspace or app, sign in again.
 
-Slack sends a short summary, an excerpt when one is available, and a link back
-to the platform. Mentions, replies, questions and gates use your saved choices.
-Questions and gates reach the people who can answer them. Opening the link still
-requires access to the space; you answer in the platform.
+A Slack message to you says what happened and where, and whether it waits for you:
 
-Space posts are separate: an Owner can select gates, questions and new members
+- A **mention** or a **reply** names the person, the intent and what the thread
+  is about, and holds the message itself.
+- A **question** says _Waiting for your answer_ and lists every question with its
+  options. A **gate** says _Waiting for your decision_ and holds its prompt.
+
+Long texts are cut; the link opens the rest. Mentions, replies, questions and
+gates use your saved choices. Questions and gates reach the people who can answer
+them. Opening the link still requires access to the space.
+
+**Reply** under a mention or a reply opens a form in Slack. Your reply is posted
+to the discussion under your name, as if you had written it in the platform, and
+the app confirms it in the thread of the message. If it could not be posted, the
+app says why and gives your text back. Viewers have no **Reply** button, and it
+appears only after a Platform Admin has
+[turned on replies](../getting-started/setup.md#let-people-reply-from-slack).
+A message you type to the app outside that form is not read. Questions and gates
+are answered in the platform.
+
+Space posts are separate, and hold a short excerpt only, because a channel can
+have readers who are not members of the space. An Owner can select gates, questions and new members
 in **Space Settings → Notifications**. A shared event posts once to the saved
 channel, even when several members receive personal notifications.
 [Add the Slack app to that channel](projects.md#notifications) first, including

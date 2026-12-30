@@ -114,6 +114,31 @@ function setup() {
 }
 
 describe('Slack platform connection', () => {
+  it('keeps the signing secret of an app until another one is saved, and never shows it', async () => {
+    const s = setup();
+    const save = (revision, fields) =>
+      s.settings.saveApp(
+        { revision, clientId: '123.456', clientSecret: 'test-client-secret', ...fields },
+        actor,
+      );
+    const stored = async () => {
+      const { app } = await s.store.read();
+      return s.store.readSecret('app', app.secretVersion);
+    };
+    expect((await save(0, {})).repliesEnabled).toBe(false);
+    const enabled = await save(1, { signingSecret: 'test-signing-secret' });
+    expect(enabled.repliesEnabled).toBe(true);
+    expect(JSON.stringify([enabled, await raw()])).not.toContain('test-signing-secret');
+    expect((await save(2, { clientSecret: 'rotated' })).repliesEnabled).toBe(true);
+    expect(await stored()).toMatchObject({
+      clientSecret: 'rotated',
+      signingSecret: 'test-signing-secret',
+    });
+    // Another app signs with another secret.
+    expect((await save(3, { clientId: '789.012' })).repliesEnabled).toBe(false);
+    expect(await stored()).not.toHaveProperty('signingSecret');
+  });
+
   it('makes Slack available to spaces after installation and restores their choices after reconnecting', async () => {
     const s = setup();
     const spaceId = randomUUID();

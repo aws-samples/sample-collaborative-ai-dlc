@@ -242,8 +242,14 @@ describe('Slack delivery through the notification pipeline', () => {
       expect(message.get('parse')).toBe('none');
       expect(message.get('mrkdwn')).toBe('false');
       expect(message.get('unfurl_links')).toBe('false');
-      expect(JSON.parse(message.get('blocks'))[0].elements[0]).toMatchObject({
-        type: 'plain_text',
+      expect(JSON.parse(message.get('blocks'))).toContainEqual({
+        type: 'rich_text',
+        elements: [
+          {
+            type: 'rich_text_section',
+            elements: [{ type: 'text', text: '<!channel> do not ping <@U123>' }],
+          },
+        ],
       });
       expect(message.get('text')).toContain('https://platform.example.com/space/');
       expect((await world.notifications.getNotification(item)).delivery.slack.status).toBe('sent');
@@ -301,6 +307,22 @@ describe('Slack delivery through the notification pipeline', () => {
         });
       await world.dispatch(item);
       expect(posted()).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    ['member', true, ['Reply', 'Open in AI-DLC']],
+    ['viewer', true, ['Open in AI-DLC']],
+    ['member', false, undefined],
+  ])(
+    'gives a %s the buttons they can use (signing secret stored: %s)',
+    async (membershipRole, hasSigningSecret, labels) => {
+      world.memberships.get.mockResolvedValue({ membershipRole });
+      const slack = { ...world.slack, app: { ...world.slack.app, hasSigningSecret } };
+      await put({ ...world.platform, channels: { slack } });
+      await world.dispatch(await world.record('discussion.reply'));
+      const buttons = JSON.parse(posted()[0].get('blocks')).find(({ type }) => type === 'actions');
+      expect(buttons?.elements.map(({ text }) => text.text)).toEqual(labels);
     },
   );
 

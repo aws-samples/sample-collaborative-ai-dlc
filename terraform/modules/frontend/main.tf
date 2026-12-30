@@ -306,7 +306,12 @@ resource "aws_cloudfront_distribution" "frontend" {
 
       forwarded_values {
         query_string = true
-        headers      = ["Authorization", "Content-Type", "Origin", "Accept"]
+        # The Slack headers carry the signature of a Slack interaction
+        # (modules/api/routes.tf, /slack/interactions).
+        headers = [
+          "Authorization", "Content-Type", "Origin", "Accept",
+          "X-Slack-Request-Timestamp", "X-Slack-Signature",
+        ]
         cookies {
           forward = "none"
         }

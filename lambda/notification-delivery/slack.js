@@ -83,11 +83,15 @@ export const createSlackSender = ({
         });
     }
   };
+  // The conversation to post to, and whether its reader may write in the space.
   const destinationOf = async (initial, { userId, spaceId, record }) => {
-    if (initial.state !== 'configured' || !initial.connection) return;
+    if (initial.state !== 'configured' || !initial.connection) return {};
     let destination;
+    let canReply = false;
     if (userId) {
-      if (!(await memberships.get(record.projectId, userId))) return;
+      const membership = await memberships.get(record.projectId, userId);
+      if (!membership) return {};
+      canReply = membership.membershipRole !== 'viewer';
       if (
         !(
           await settings.getDeliveryChannels({
@@ -96,7 +100,7 @@ export const createSlackSender = ({
           })
         ).includes('slack')
       )
-        return;
+        return {};
       const { Item } = await ddb.send(
         new GetCommand({
           TableName: settingsTableName,
@@ -112,7 +116,7 @@ export const createSlackSender = ({
       });
       destination = destinations.find(({ channel }) => channel === 'slack')?.channelId;
     }
-    return destination;
+    return { destination, canReply };
   };
   // Slack normally accepts one post per second in a conversation. Keep posts
   // from this worker in order, including the cooldown after each attempt.
@@ -121,11 +125,12 @@ export const createSlackSender = ({
   return async (notification) => {
     const { userId, record } = notification;
     const initial = await store.read();
-    const destination = await destinationOf(initial, notification);
+    const { destination } = await destinationOf(initial, notification);
     if (!destination) return;
     return inDestinationOrder(destination, async () => {
       const latest = await store.read();
-      if ((await destinationOf(latest, notification)) !== destination) return;
+      const checked = await destinationOf(latest, notification);
+      if (checked.destination !== destination) return;
       // Stop if the installation changes during this attempt. Refresh uses
       // the same guards as admin checks.
       let resolved;
@@ -151,13 +156,16 @@ export const createSlackSender = ({
         return;
       const types = userId ? notificationTypes : spaceNotificationTypeRegistry;
       // Validate the configured origin before reserving the attempt.
-      const describe = (value) => {
-        const { text, excerpt, link } = types.describe(value);
-        return slackNotificationMessage(
-          { summary: text, context: excerpt, path: link },
+      const describe = (value) =>
+        slackNotificationMessage(
+          {
+            record: value,
+            view: types.describe(value),
+            interactive: Boolean(current.app?.hasSigningSecret),
+            replyAs: checked.canReply ? userId : undefined,
+          },
           platformUrl,
         );
-      };
       describe(record);
       const delivery = {
         recipientKey: record.recipientKey,
