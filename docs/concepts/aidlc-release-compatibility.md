@@ -384,10 +384,13 @@ difference:
   sensors against an output path and splits their scripts across sibling
   modules. The runner spawns each script on the flag its input schema declares
   and writes the script's pinned import closure beside it before spawning, so
-  the traceability, type-check, claim-sources and linter sensors analyse their
-  input instead of failing at import. A closure or import the release store
-  cannot read is a release-integrity failure: no script is launched and the
-  stage is held.
+  the type-check and linter sensors analyse the code instead of failing at
+  import. A closure or import the release store cannot read is a
+  release-integrity failure: no script is launched and the stage is held.
+  The claim-sources and traceability sensors match `aidlc-docs`, `intents` and
+  `traceability.json` files in the workspace, while the platform keeps stage
+  records in the knowledge graph. They analyse only such files a repository
+  already holds, and otherwise report not applicable at the gate.
 - **Code-sensor budgets.** 2.11 authors 1,200 seconds for the code sensors. The
   runner honours an authored budget up to its 600-second ceiling and within the
   stage deadline, and records which of the two bounded the run, so a sensor cut
@@ -420,6 +423,16 @@ human plan review. Administrators can inspect these differences before approval:
 | `engine intent add-repo`     | refused     | Repository membership and credentials are fixed on the intent snapshot. Ask a human to add the repository to the space and start a new intent.                                                                                             |
 | `engine intent add-checkout` | refused     | The agent cannot add an arbitrary local checkout to the reviewed source manifest. Only repositories already bound to the intent are in scope.                                                                                              |
 | `engine plan first`          | adapted     | Use `request_plan_approval` when available, otherwise a recorded `ask_question` containing the plan and test instructions. The lead waits for the answer. This does not change the configured policy or reproduce the native one-off flag. |
+
+From 2.11.2, the required-sections sensor no longer requires two `##` headings
+in a document that has no template, and the platform follows it. The runner
+reads this from the release's own sensor, whose output schema declares
+`message` from 2.11.2 on: an intent pinned to 2.11.3 or later is not held to a
+heading count, and one pinned to 2.11.1 or earlier keeps the two-heading floor
+the platform applied before, including on JSON records, which the upstream
+sensor skips. 2.11.2 itself is not an allowlisted release. The platform has no
+heading templates, so without the floor only the unit-of-work dependency block
+and the structured blocks are checked.
 
 Two sensor behaviours change upstream in 2.11.3 and are not reproduced:
 
@@ -750,6 +763,20 @@ is recorded with a receipt and timeline event.
 separate pass after reviewer repairs, against declared deliverables and their
 final bytes. Blocking findings hold the gate when one exists; otherwise the
 stage fails with a rewind-eligible reason.
+
+The upstream-coverage sensor checks only the inputs some stage actually wrote,
+as every release does: an input whose producer was skipped, in the plan or at
+runtime, is not demanded. An input whose lookup fails is not checked, and a
+pass that leaves it out reads inconclusive. When the release's sensor takes the
+stage deliverables (2.6.18 and later), the deliverables this stage instance and
+unit wrote are judged together (a row that records no stage instance or unit
+still counts), so a citation in any of them counts, and the questions and
+timestamp markers are left out. Without a release, and on 2.3.3, each produced
+artifact of the type is judged alone, whichever stage wrote it. A citation is
+matched at word boundaries, so `nfr-requirements` also counts for
+`requirements`, where upstream requires the whole token. The platform does not yet reproduce
+the 2.11.1 rule that skips an optional input the stage does not mark as cited,
+so on a brownfield intent an optional input that exists is still demanded.
 
 ### Scope policy
 

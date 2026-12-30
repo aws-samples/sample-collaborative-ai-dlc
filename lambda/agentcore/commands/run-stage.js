@@ -1038,6 +1038,8 @@ const runSensorsWithGraph = async ({
     outputArtifacts: stage.outputArtifacts ?? [],
     inputArtifacts: stage.inputArtifacts ?? [],
     stageId: stage.stageId,
+    stageInstanceId,
+    unitSlug,
     changedFiles,
     planes,
   });
