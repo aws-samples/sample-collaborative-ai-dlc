@@ -356,6 +356,104 @@ graph LR
   PARTITION --> SYNC
 ```
 
+### Pull request review policy and records
+
+The review foundation stores configuration and review records. It does not yet
+start a reviewer, publish comments, add an orchestrator step, or expose a settings
+card. Those behaviors are separate steps of [RFC #1316](https://github.com/aws-samples/sample-collaborative-ai-dlc/issues/1316).
+
+A v2 space stores `prReview` as JSON in its `pr_review` Neptune property:
+
+```json
+{
+  "mode": "off",
+  "publish": "hold",
+  "prompt": null
+}
+```
+
+`mode` accepts `off`, `on-request`, or `automatic`; `publish` accepts `hold` or
+`auto`. Missing policies read as `off` and `hold`. Only a space owner may change
+these settings through the existing project settings API. A supplied `prReview`
+object replaces the policy; omitted fields take their defaults. Null resets the
+whole policy to off. An omitted
+`prReview` leaves the stored policy unchanged. Unknown fields or values are
+rejected before the space is changed.
+
+A null, missing, or blank space prompt inherits the platform prompt. A platform
+administrator reads or writes `prReviewPrompt` through `/agents/settings`; the
+value lives in the SSM String parameter `<agent-settings-prefix>/pr-review-prompt`.
+Its built-in default is `Review the pull request.`. Saving null or blank text
+removes the SSM override and restores that default, including later updates to
+the built-in prompt. Both prompts are limited to 4,096 UTF-8 bytes. The agents
+Lambda may read and write this parameter; the intents Lambda may read it.
+Deploy these Lambda updates together with the Terraform parameter permissions.
+No data migration is needed: missing policies keep review off.
+
+Both native and platform intents capture the resolved policy, including the full
+prompt text, in `META.prReview`. A business draft that contains only the brief
+captures it when its engine is first configured. Editing the space, the platform
+prompt, or the configured intent's methodology version does not change that
+captured policy. Old intents without it read as `off`; they never inherit a new
+space setting. A missing SSM parameter uses the built-in prompt. Other SSM read
+failures prevent configuration when review is enabled, so a chosen prompt is not
+silently replaced; with review off they do not prevent configuration.
+
+Each review has its own partition in the existing process table, separate from
+`EXEC#…`. It does not participate in the intent's execution status or maintenance
+indexes:
+
+```text
+pk = PRREVIEW#<encoded projectId>#<encoded repository>#<encoded PR number>
+sk = HEAD#<encoded headSha>
+```
+
+The repository identity must include its provider and host or instance, so the
+same path on two code hosts names different repositories. Keys encode every part
+to keep delimiters unambiguous. A number and its string form identify the same PR.
+`createPrReview` creates one record for that head; a concurrent or repeated create
+returns the first record with a consistent read, including its original prompt
+and links. `getPrReview` reads that identity and `listPrReviews` lists a PR's heads.
+
+A `PullRequestReview` record contains:
+
+- Identity: `reviewId`, `projectId`, `repository`, `number`, and `headSha`.
+- Optional links: `intentId`, `executionId`, `unitSlug`, and `sectionIndex`.
+- Input: `trigger` (`on-request` or `automatic`), `requestedBy`, `prompt`,
+  `baseSha`, and `mergeBaseSha`.
+- Progress: `state`, `revision`, `attempt`, `createdAt`, `updatedAt`, `startedAt`,
+  `completedAt`, and `supersededAt`.
+- Outcome: `result` (initially null), `failureReason`, and an append-only
+  `failures` list of `{ attempt, reason, failedAt }` entries.
+- Publication: `publicationReceipts`, initially an empty map, reserved for
+  receipts keyed by summary/finding identity with provider comment IDs, URLs,
+  status and error details. Publishing will own receipt writes in #1320.
+
+The review runtime in #1318 will validate `result`: a summary, a verdict about
+whether the change solves the problem, findings with severity, file, lines,
+problem, suggested fix and evidence, and the checks run with their outcomes and
+evidence. The store accepts the resulting object; it does not define review
+checks or invoke a model.
+
+`updatePrReview` requires the expected prior state and revision in the same
+conditional write as the update. Revisions only increase. Allowed transitions:
+
+| From         | To                                  |
+| ------------ | ----------------------------------- |
+| `REQUESTED`  | `RUNNING`, `FAILED`, `SUPERSEDED`   |
+| `RUNNING`    | `COMPLETED`, `FAILED`, `SUPERSEDED` |
+| `FAILED`     | `REQUESTED`, `SUPERSEDED`           |
+| `COMPLETED`  | `SUPERSEDED`                        |
+| `SUPERSEDED` | None                                |
+
+Retrying a failed review increments its attempt and retains its failure history.
+A late result from an earlier attempt cannot complete the retry. Completion
+requires a result; failure requires a reason. Completed results cannot be
+replaced. Superseding a completed review preserves its result; a running review
+may also finish with a result directly in `SUPERSEDED` when its head has moved.
+No state update can change the review's identity, prompt, or links. A moved head
+gets a new record.
+
 ### Record types
 
 Files uploaded while answering a gate use the existing attachment collection:

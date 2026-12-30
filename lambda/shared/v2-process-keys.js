@@ -109,6 +109,88 @@ const unitPlanKey = (executionId) => ({
   sk: 'UNITPLAN',
 });
 const encodedKeyPart = (value) => encodeURIComponent(String(value));
+// Reviews belong to a PR, independently of an intent's durable execution.
+// Repository must be its provider-qualified identity (including instance).
+export const prReviewPk = ({ projectId, repository, number }) => {
+  for (const [name, value] of Object.entries({ projectId, repository, number })) {
+    if (
+      (typeof value !== 'string' &&
+        !(name === 'number' && Number.isSafeInteger(value) && value > 0)) ||
+      !String(value).trim()
+    )
+      throw new Error(`PR review ${name} is required`);
+  }
+  const pk = `PRREVIEW#${encodedKeyPart(projectId)}#${encodedKeyPart(repository)}#${encodedKeyPart(number)}`;
+  if (Buffer.byteLength(pk) > 2048) throw new Error('PR review identity is too long');
+  return pk;
+};
+export const prReviewKey = (identity) => {
+  if (typeof identity.headSha !== 'string' || !identity.headSha.trim())
+    throw new Error('PR review headSha is required');
+  const sk = `HEAD#${encodedKeyPart(identity.headSha)}`;
+  if (Buffer.byteLength(sk) > 1024) throw new Error('PR review headSha is too long');
+  return { pk: prReviewPk(identity), sk };
+};
+
+export const PR_REVIEW_TRANSITIONS = {
+  REQUESTED: ['RUNNING', 'FAILED', 'SUPERSEDED'],
+  RUNNING: ['COMPLETED', 'FAILED', 'SUPERSEDED'],
+  COMPLETED: ['SUPERSEDED'],
+  FAILED: ['REQUESTED', 'SUPERSEDED'],
+  SUPERSEDED: [],
+};
+
+export const buildPrReviewRow = ({
+  projectId,
+  repository,
+  number,
+  headSha,
+  reviewId,
+  prompt,
+  intentId = null,
+  executionId = null,
+  unitSlug = null,
+  sectionIndex = null,
+  baseSha = null,
+  mergeBaseSha = null,
+  trigger,
+  requestedBy = null,
+  now,
+}) => {
+  if (!['on-request', 'automatic'].includes(trigger)) throw new Error('Invalid PR review trigger');
+  if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('PR review prompt is required');
+  return {
+    ...prReviewKey({ projectId, repository, number, headSha }),
+    type: 'PullRequestReview',
+    reviewId,
+    projectId,
+    repository,
+    number: String(number),
+    headSha,
+    intentId,
+    executionId,
+    unitSlug,
+    sectionIndex,
+    baseSha,
+    mergeBaseSha,
+    trigger,
+    requestedBy,
+    prompt,
+    state: 'REQUESTED',
+    revision: 1,
+    attempt: 1,
+    result: null,
+    failureReason: null,
+    failures: [],
+    publicationReceipts: {},
+    createdAt: now,
+    updatedAt: now,
+    startedAt: null,
+    completedAt: null,
+    supersededAt: null,
+  };
+};
+
 const unitLaneId = (sectionIndex, slug) =>
   sectionIndex === null || sectionIndex === undefined
     ? String(slug)
@@ -564,6 +646,7 @@ const buildConfiguredExecutionMeta = ({
   // (project override over the platform SSM setting, shared/lane-sync-policy.js);
   // the orchestrator forwards it to run-stage. null = none.
   laneSyncPolicy = null,
+  prReview = null,
   // The human's autonomy-ladder decision for construction (docs/v2-parallel.md
   // A2 rule 9): 'autonomous' (remaining lanes run without approval gates) or
   // 'gated' (one approval gate per parallel batch). null until the ladder
@@ -707,6 +790,7 @@ const buildConfiguredExecutionMeta = ({
   maxParallelUnits,
   prStrategy,
   ...(laneSyncPolicy ? { laneSyncPolicy } : {}),
+  ...(prReview ? { prReview } : {}),
   constructionAutonomyMode,
   // Only a granted intent carries the grant, so every other row keeps exactly
   // the attributes it always had.

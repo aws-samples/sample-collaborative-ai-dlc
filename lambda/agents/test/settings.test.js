@@ -299,3 +299,50 @@ describe('personal agent credentials', () => {
     });
   });
 });
+
+describe('platform pull request review prompt', () => {
+  it('reads the built-in default and an administrator override', async () => {
+    ssmMock.on(GetParametersCommand).resolves({ Parameters: [] });
+    expect(JSON.parse((await handler(event('GET'))).body).prReviewPrompt).toBe(
+      'Review the pull request.',
+    );
+    ssmMock.on(GetParametersCommand).resolves({
+      Parameters: [{ Name: '/collab/dev/pr-review-prompt', Value: 'Follow REVIEW.md.' }],
+    });
+    expect(JSON.parse((await handler(event('GET'))).body).prReviewPrompt).toBe('Follow REVIEW.md.');
+  });
+
+  it('allows only admins to save a bounded prompt and restore its default', async () => {
+    ssmMock.on(PutParameterCommand).resolves({});
+    ssmMock.on(DeleteParameterCommand).resolves({});
+    expect((await handler(event('PUT', { prReviewPrompt: 'Review.' }))).statusCode).toBe(403);
+    for (const value of [42, 'é'.repeat(2049)]) {
+      expect(
+        (await handler(event('PUT', { prReviewPrompt: value }, 'platform-admin'))).statusCode,
+      ).toBe(400);
+    }
+    expect(ssmMock.commandCalls(PutParameterCommand)).toHaveLength(0);
+    for (const value of ['Follow REVIEW.md.', null]) {
+      expect(
+        (await handler(event('PUT', { prReviewPrompt: value }, 'platform-admin'))).statusCode,
+      ).toBe(200);
+    }
+    expect(ssmMock.commandCalls(PutParameterCommand).map((call) => call.args[0].input)).toEqual([
+      {
+        Name: '/collab/dev/pr-review-prompt',
+        Value: 'Follow REVIEW.md.',
+        Type: 'String',
+        Overwrite: true,
+      },
+    ]);
+    expect(ssmMock.commandCalls(DeleteParameterCommand).map((call) => call.args[0].input)).toEqual([
+      { Name: '/collab/dev/pr-review-prompt' },
+    ]);
+    ssmMock
+      .on(DeleteParameterCommand)
+      .rejects(Object.assign(new Error('missing'), { name: 'ParameterNotFound' }));
+    expect(
+      (await handler(event('PUT', { prReviewPrompt: ' ' }, 'platform-admin'))).statusCode,
+    ).toBe(200);
+  });
+});

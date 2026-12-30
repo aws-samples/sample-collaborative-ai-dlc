@@ -1704,6 +1704,24 @@ describe('business draft wizard', () => {
       expect(after.source).toBeUndefined();
     },
   );
+  it('captures review settings at first configuration, not when saving the business draft', async () => {
+    const { sub, projectId, intent } = await draft();
+    expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).prReview).toBeUndefined();
+    const policy = { mode: 'on-request', publish: 'hold', prompt: 'Review this PR.' };
+    await g
+      .V()
+      .has('Project', 'id', projectId)
+      .property(gremlin.process.cardinality.single, 'pr_review', JSON.stringify(policy))
+      .next();
+    const configured = await request(sub, projectId, intent.id, 'PATCH', {
+      ifDraftRevision: 0,
+      configuration: { kind: 'aidlc' },
+    });
+    expect(configured.statusCode).toBe(200);
+    expect(JSON.parse(configured.body).prReview).toEqual(policy);
+    expect(procStore.get(keyOf(`EXEC#${intent.id}`, 'META')).prReview).toEqual(policy);
+  });
+
   it('configures the same draft, preserves its attachments, then accepts optional Git choices', async () => {
     const { sub, projectId, intent } = await draft();
     const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
@@ -2131,6 +2149,74 @@ describe('POST /projects/{id}/intents', () => {
         .next();
       const explicit = JSON.parse((await createIntent(sub, explicitProject)).body);
       expect(explicit.prStrategy).toBe('intent-pr');
+    } finally {
+      vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', undefined);
+    }
+  });
+
+  it('pins the review policy and inherited prompt, and treats old intents as off', async () => {
+    vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', '/collab/dev');
+    ssmMock
+      .on(GetParameterCommand, { Name: '/collab/dev/pr-review-prompt' })
+      .resolves({ Parameter: { Value: 'Follow REVIEW.md.' } });
+    try {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const setPolicy = (policy) =>
+        g
+          .V()
+          .has('Project', 'id', projectId)
+          .property(gremlin.process.cardinality.single, 'pr_review', JSON.stringify(policy))
+          .next();
+      await setPolicy({ mode: 'on-request' });
+      const created = await createIntent(sub, projectId);
+      expect(created.statusCode).toBe(201);
+      const intent = JSON.parse(created.body);
+      const expected = { mode: 'on-request', publish: 'hold', prompt: 'Follow REVIEW.md.' };
+      expect(intent.prReview).toEqual(expected);
+      const meta = procStore.get(keyOf(`EXEC#${intent.id}`, 'META'));
+      expect(meta.prReview).toEqual(expected);
+      await setPolicy({ mode: 'automatic', prompt: 'New rules.' });
+      const get = () =>
+        handler({
+          httpMethod: 'GET',
+          path: `/projects/${projectId}/intents/${intent.id}`,
+          pathParameters: { projectId, intentId: intent.id },
+          ...claims(sub),
+        });
+      expect(JSON.parse((await get()).body).intent.prReview).toEqual(expected);
+      delete meta.prReview;
+      expect(JSON.parse((await get()).body).intent.prReview).toEqual({
+        mode: 'off',
+        publish: 'hold',
+        prompt: 'Review the pull request.',
+      });
+    } finally {
+      vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', undefined);
+    }
+  });
+
+  it('keeps review-off creation working when SSM is unavailable but does not replace enabled review rules', async () => {
+    vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', '/collab/dev');
+    ssmMock
+      .on(GetParameterCommand, { Name: '/collab/dev/pr-review-prompt' })
+      .rejects(Object.assign(new Error('unavailable'), { name: 'AccessDeniedException' }));
+    try {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const off = await createIntent(sub, projectId);
+      expect(off.statusCode).toBe(201);
+      expect(JSON.parse(off.body).prReview.mode).toBe('off');
+      await g
+        .V()
+        .has('Project', 'id', projectId)
+        .property(
+          gremlin.process.cardinality.single,
+          'pr_review',
+          JSON.stringify({ mode: 'on-request' }),
+        )
+        .next();
+      expect((await createIntent(sub, projectId)).statusCode).toBe(500);
     } finally {
       vi.stubEnv('AGENT_SETTINGS_SSM_PREFIX', undefined);
     }
@@ -15036,18 +15122,28 @@ describe('AI-DLC per-intent release selection', () => {
       scope: 'feature',
       methodologyReleaseId: pinA.releaseId,
     });
-    expect(created.statusCode).toBe(201);
+    expect(created.statusCode, created.body).toBe(201);
     const intent = JSON.parse(created.body);
     const before = metaFor(intent.id);
     Object.assign(before, {
       attachments: [{ attachmentId: 'brief', filename: 'brief.md' }],
       baseBranches: { 'owner/repo': 'develop' },
       sparseCheckout: { 'owner/repo': ['src'] },
+      prReview: { mode: 'on-request', publish: 'hold', prompt: 'Keep these review rules.' },
       cliModels: { claude: 'captured-model' },
       environment: { environmentId: 'captured-environment', revisionId: 'captured-revision' },
       conversationLanguage: { tag: 'fr', label: 'French' },
     });
     const retained = structuredClone(before);
+    await g
+      .V()
+      .has('Project', 'id', projectId)
+      .property(
+        gremlin.process.cardinality.single,
+        'pr_review',
+        JSON.stringify({ mode: 'automatic', prompt: 'New rules.' }),
+      )
+      .next();
     const response = await changeDraftRelease(sub, projectId, intent, pinB.releaseId);
     expect(response.statusCode).toBe(200);
     const after = metaFor(intent.id);
@@ -15069,6 +15165,7 @@ describe('AI-DLC per-intent release selection', () => {
       'environment',
       'conversationLanguage',
       'prStrategy',
+      'prReview',
       'stageSkipping',
     ])
       expect(after[field], field).toEqual(retained[field]);
@@ -19043,6 +19140,22 @@ describe('native engine', () => {
       const intent = JSON.parse((await createNative(sub, projectId)).body);
 
       expect(intent.branch).toBe(`aidlc/native-${intent.id.replace(/-/g, '').slice(0, 8)}`);
+    });
+
+    it('captures the review policy for a native intent', async () => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      const policy = { mode: 'on-request', publish: 'auto', prompt: 'Review native output.' };
+      await g
+        .V()
+        .has('Project', 'id', projectId)
+        .property(gremlin.process.cardinality.single, 'pr_review', JSON.stringify(policy))
+        .next();
+      const created = await createNative(sub, projectId);
+      expect(created.statusCode).toBe(201);
+      const intent = JSON.parse(created.body);
+      expect(intent.prReview).toEqual(policy);
+      expect(metaOf(intent.id).prReview).toEqual(policy);
     });
 
     it('snapshots the lane sync policy the space resolves', async () => {

@@ -1,3 +1,4 @@
+import { normalizePrReview, parseStoredPrReview } from '../shared/pr-review-policy.js';
 import { parseGithubRepo } from '../shared/github-instance.js';
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { realtimePermissions } from '../shared/realtime-permissions.js';
@@ -297,6 +298,7 @@ const readV2Settings = (v) => {
       DEFAULT_PR_STRATEGY,
     stageSkipping: getVal(v, 'stage_skipping') || DEFAULT_STAGE_SKIPPING,
     laneSyncPolicy: normalizeProjectLaneSyncPolicy(getVal(v, 'lane_sync_policy')) || 'default',
+    prReview: parseStoredPrReview(getVal(v, 'pr_review')),
     environmentId: getVal(v, 'environment_id') || 'standard',
     // Conversation language for agent prose (#784). OMITTED, not nulled, when
     // unset (agents keep today's behaviour), so existing DTOs stay
@@ -1101,6 +1103,12 @@ const checkSpaceSave = async (g, projectId, data) => {
     if (!laneSyncValidation.valid) return refuse(400, { error: laneSyncValidation.error });
     normalizedLaneSyncPolicy = laneSyncValidation.value;
   }
+  let normalizedPrReview;
+  if (data.prReview !== undefined) {
+    const validation = normalizePrReview(data.prReview);
+    if (!validation.valid) return refuse(400, { error: validation.error });
+    normalizedPrReview = validation.value;
+  }
   return {
     checked: {
       nativeMethodologySet,
@@ -1116,6 +1124,7 @@ const checkSpaceSave = async (g, projectId, data) => {
       conversationLanguageSet,
       normalizedStageSkipping,
       normalizedLaneSyncPolicy,
+      normalizedPrReview,
     },
   };
 };
@@ -2047,6 +2056,8 @@ export const handler = async (event, context) => {
         if (!prValidation.valid) return response(400, { error: prValidation.error });
         const skipValidation = normalizeStageSkipping(data.stageSkipping);
         if (!skipValidation.valid) return response(400, { error: skipValidation.error });
+        const reviewValidation = normalizePrReview(data.prReview);
+        if (!reviewValidation.valid) return response(400, { error: reviewValidation.error });
         const laneSyncValidation = normalizeLaneSyncPolicy(data.laneSyncPolicy);
         if (!laneSyncValidation.valid) return response(400, { error: laneSyncValidation.error });
         // The recommended CLI is advisory (selection is enforced at intent
@@ -2073,6 +2084,7 @@ export const handler = async (event, context) => {
           prStrategy: prValidation.value,
           stageSkipping: skipValidation.value,
           laneSyncPolicy: laneSyncValidation.value,
+          prReview: reviewValidation.value,
         };
 
         if (
@@ -2136,6 +2148,7 @@ export const handler = async (event, context) => {
           .property('pr_strategy', v2Settings.prStrategy)
           .property('stage_skipping', v2Settings.stageSkipping)
           .property('lane_sync_policy', v2Settings.laneSyncPolicy)
+          .property('pr_review', JSON.stringify(v2Settings.prReview))
           .property('environment_id', environmentId);
         await createV.next();
 
@@ -2264,6 +2277,7 @@ export const handler = async (event, context) => {
           conversationLanguageSet,
           normalizedStageSkipping,
           normalizedLaneSyncPolicy,
+          normalizedPrReview,
         } = checked;
         // A repository that the setting names with a provider gets a
         // connection of the space (shared/methodology-connections.js). This
@@ -2390,6 +2404,13 @@ export const handler = async (event, context) => {
             .property(cardinality.single, 'stage_skipping', normalizedStageSkipping)
             .next();
         }
+        if (normalizedPrReview !== undefined) {
+          await g
+            .V()
+            .has('Project', 'id', projectId)
+            .property(cardinality.single, 'pr_review', JSON.stringify(normalizedPrReview))
+            .next();
+        }
         // Per-project lane sync override (shared/lane-sync-policy.js).
         if (data.laneSyncPolicy !== undefined) {
           await g
@@ -2483,6 +2504,7 @@ export const handler = async (event, context) => {
           ...(conversationLanguageSet
             ? { conversationLanguage: normalizedConversationLanguage }
             : {}),
+          ...(normalizedPrReview !== undefined ? { prReview: normalizedPrReview } : {}),
           ...(normalizedLaneSyncPolicy !== undefined
             ? { laneSyncPolicy: normalizedLaneSyncPolicy }
             : {}),

@@ -549,6 +549,14 @@ resource "aws_iam_role_policy" "agents_orchestrator" {
           [for arn in var.dynamodb_table_arns : "${arn}/index/*"],
         )
       },
+      {
+        # Restoring the built-in review prompt removes only its override.
+        Effect = "Allow"
+        Action = ["ssm:DeleteParameter"]
+        Resource = [
+          "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-review-prompt",
+        ]
+      },
       # Non-credential agent settings read/write via the Admin UI.
       {
         Effect = "Allow"
@@ -568,6 +576,8 @@ resource "aws_iam_role_policy" "agents_orchestrator" {
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/stage-skipping",
           # Platform default for project PR delivery inheritance.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-strategy",
+          # Default prompt captured by new intents for PR review.
+          "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-review-prompt",
           # Platform default for project lane sync inheritance.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/lane-sync-policy",
           # Composer LLM-bypass toggle (deterministic keyword match vs always-LLM).
@@ -3657,6 +3667,8 @@ resource "aws_iam_role_policy" "intents" {
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/native-execution",
           # Platform default for project PR delivery inheritance.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-strategy",
+          # Default prompt captured by new intents for PR review.
+          "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/pr-review-prompt",
           # Platform default for project lane sync inheritance.
           "arn:${local.partition}:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.project_name}/${var.environment}/lane-sync-policy",
           # Composer LLM-bypass toggle (deterministic keyword match vs always-LLM).

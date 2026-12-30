@@ -2,7 +2,7 @@ import type { AidlcSettingValue } from '../lib/aidlcSettings';
 import { api, type ApiGetOptions } from './api';
 import { refreshAfterWrite } from '../lib/afterWrite';
 import { qk } from '../lib/queryKeys';
-import type { AgentCli, ConversationLanguage } from './projects';
+import type { AgentCli, ConversationLanguage, PrReviewPolicy } from './projects';
 import type { AgentCredentialSource } from './agents';
 import type { DraftAnswer } from './questions';
 
@@ -162,6 +162,7 @@ export interface Intent {
   prStrategy?: 'intent-pr' | 'pr-per-unit' | null;
   // Effective lane sync policy snapshotted at create (shared/lane-sync-policy.js).
   laneSyncPolicy?: 'none' | 'before-stage' | null;
+  prReview?: Omit<PrReviewPolicy, 'prompt'> & { prompt: string };
   // Per-intent stage skipping (shared/stage-skip.js): the effective mode
   // snapshotted at create and the CONDITIONAL stages deselected at create.
   stageSkipping?: 'enabled' | 'disabled' | null;
