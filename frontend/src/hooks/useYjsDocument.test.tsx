@@ -260,6 +260,92 @@ describe('useYjsDocument', () => {
     peer.destroy();
   });
 
+  describe('people with several connections', () => {
+    const connectAs = async (userId?: string) => {
+      mocks.resolveSession.mockResolvedValue({
+        session: { idToken: 'id-token', userId },
+        expired: false,
+      });
+      const hook = renderHook(() => useYjsDocument('inception-project-1', 'Alice'), {
+        wrapper: ({ children }: { children: ReactNode }) => <StrictMode>{children}</StrictMode>,
+      });
+      await waitFor(() => expect(instances).toHaveLength(1));
+      act(() => instances[0].open());
+      return hook;
+    };
+    const join = (state: { userId?: string; user: { name: string }; typing?: boolean }) => {
+      const doc = new Y.Doc();
+      const awareness = new awarenessProtocol.Awareness(doc);
+      const publish = () =>
+        act(() =>
+          deliver(instances[0], 1, (encoder) =>
+            encoding.writeVarUint8Array(
+              encoder,
+              awarenessProtocol.encodeAwarenessUpdate(awareness, [doc.clientID]),
+            ),
+          ),
+        );
+      awareness.setLocalState(state);
+      publish();
+      return {
+        leave: () => {
+          awareness.setLocalState(null);
+          publish();
+          doc.destroy();
+        },
+      };
+    };
+
+    it('publishes the account id with the first presence message', async () => {
+      const { result, unmount } = await connectAs('sub-alice');
+      const decoder = decoding.createDecoder(instances[0].sent[1]);
+      expect(decoding.readVarUint(decoder)).toBe(1);
+      const mirror = new awarenessProtocol.Awareness(new Y.Doc());
+      awarenessProtocol.applyAwarenessUpdate(mirror, decoding.readVarUint8Array(decoder), 'test');
+      expect(mirror.getStates().get(result.current.doc.clientID)).toMatchObject({
+        userId: 'sub-alice',
+        user: { name: 'Alice' },
+      });
+      unmount();
+      mirror.doc.destroy();
+    });
+
+    it('lists a person once until their last connection closes', async () => {
+      const { result, unmount } = await connectAs('sub-alice');
+      const names = () => [...result.current.remoteUsers.values()].map((user) => user.name);
+      const first = join({ userId: 'sub-grace', user: { name: 'Grace' } });
+      const second = join({ userId: 'sub-grace', user: { name: 'Grace' }, typing: true });
+      expect(names()).toEqual(['Grace']);
+      expect([...result.current.remoteUsers.values()][0].typing).toBe(true);
+      first.leave();
+      expect(names()).toEqual(['Grace']);
+      second.leave();
+      expect(names()).toEqual([]);
+      unmount();
+    });
+
+    it('does not list your own other tabs', async () => {
+      const { result, unmount } = await connectAs('sub-alice');
+      const tab = join({ userId: 'sub-alice', user: { name: 'Alice' } });
+      expect(result.current.remoteUsers.size).toBe(0);
+      tab.leave();
+      unmount();
+    });
+
+    it('keeps different people with the same name, and clients that send no id, apart', async () => {
+      const { result, unmount } = await connectAs('sub-alice');
+      const peers = [
+        join({ userId: 'sub-sam-1', user: { name: 'Sam' } }),
+        join({ userId: 'sub-sam-2', user: { name: 'Sam' } }),
+        join({ user: { name: 'Sam' } }),
+        join({ user: { name: 'Sam' } }),
+      ];
+      expect(result.current.remoteUsers.size).toBe(4);
+      peers.forEach((peer) => peer.leave());
+      unmount();
+    });
+  });
+
   it('sends unchanged-state awareness renewals without periodic document sync', async () => {
     const { result, unmount } = renderHook(() => useYjsDocument('inception-project-1', 'Alice'));
     await waitFor(() => expect(instances).toHaveLength(1));

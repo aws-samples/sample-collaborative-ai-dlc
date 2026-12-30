@@ -72,10 +72,11 @@ describe('authService.resolveSession', () => {
   it('reports a live session', async () => {
     authMocks.fetchAuthSession.mockResolvedValue({
       tokens: { accessToken: 'access', idToken: 'id' },
+      userSub: 'sub-1',
     });
 
     await expect(sessionAuthService.resolveSession()).resolves.toEqual({
-      session: { accessToken: 'access', idToken: 'id', refreshToken: '' },
+      session: { accessToken: 'access', idToken: 'id', refreshToken: '', userId: 'sub-1' },
       expired: false,
     });
   });
