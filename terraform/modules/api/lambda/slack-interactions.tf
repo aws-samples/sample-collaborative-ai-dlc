@@ -18,7 +18,7 @@ locals {
   slack_interactions_function_arn  = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${local.slack_interactions_function_name}"
   # The names of module.discussions_lambda and module.intents_lambda.
   slack_reply_discussions_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-discussions-${var.environment}"
-  slack_gate_intents_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-intents-${var.environment}"
+  slack_gate_intents_function_arn      = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-intents-${var.environment}"
 }
 
 resource "aws_iam_role" "slack_interactions" {
