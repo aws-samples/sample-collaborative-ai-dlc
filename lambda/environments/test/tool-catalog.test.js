@@ -203,6 +203,9 @@ describe('managed tool catalog', () => {
     expect(context.files['build-tool.sh']).not.toContain('\n  node fetch-source.mjs\n');
     expect(context.files['build-tool.sh']).toContain('normalized tool output exceeds 1536 MiB');
     expect(context.files['build-tool.sh']).toContain('managed-tools/sources/${retained_sha}');
+    expect(context.files['build-tool.sh']).toContain('aws s3 presign "s3://$s3_bucket/$s3_key"');
+    expect(context.files['build-tool.sh']).not.toContain('--env AWS_SECRET_ACCESS_KEY');
+    expect(context.files['fetch-source.mjs']).toContain('allowInitialQuery: Boolean(fetchUrl)');
     expect(context.files['fetch-source.mjs']).toContain("normalized.startsWith('::ffff:')");
     expect(context.files['fetch-source.mjs']).toContain(
       'parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127',
