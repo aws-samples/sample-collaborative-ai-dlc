@@ -685,6 +685,7 @@ const buildReviewerPrompt = ({
   // the exact prompt the reviewer runs with when a language is set (#784).
   conversationLanguage = null,
   attachments = [],
+  repos = [],
 }) =>
   composePersonaPrompt({
     brief: buildReviewerBrief({ stage, plan, library, unit, reviewerAgent, round }),
@@ -692,6 +693,7 @@ const buildReviewerPrompt = ({
     knowledge,
     conversationLanguage,
     attachments,
+    repos,
     role: 'reviewer',
     stageId: stage.stageId,
     // The reviewer's MCP role carries neither checkpoint tool and no
@@ -788,6 +790,7 @@ const runReviewer = async ({
   // it like every other persona's prose.
   conversationLanguage = null,
   attachments = [],
+  repos = [],
 }) => {
   const brief = buildReviewerBrief({ stage, plan, library, unit, reviewerAgent, round });
   await store
@@ -816,6 +819,7 @@ const runReviewer = async ({
     brief,
     conversationLanguage,
     attachments,
+    repos,
     cli,
     cliModels,
     tierModels,
@@ -4049,6 +4053,7 @@ const runStageAttempt = async (
       cli,
       customRules: customRuleDocs,
       attachments: attachmentRefs,
+      repos,
       sparseCheckout,
       sparseRefusals,
       // AGENT.maxTurns is a release-catalog field; an unpinned run keeps
@@ -4687,6 +4692,7 @@ const runStageAttempt = async (
         tierModels,
         conversationLanguage,
         attachments: attachmentRefs,
+        repos,
         env,
         redirectEnv,
         workspaceDir,
@@ -5513,6 +5519,7 @@ const runStageAttempt = async (
         round,
         conversationLanguage,
         attachments: attachmentRefs,
+        repos,
         cli,
         cliModels,
         tierModels,

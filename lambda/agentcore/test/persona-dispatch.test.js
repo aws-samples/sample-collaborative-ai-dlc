@@ -612,6 +612,18 @@ describe('composePersonaPrompt — the dialect annex in a secondary session', ()
     expect(prompt).toContain('`submit_review`');
   });
 
+  it('names the repository directories only when there are several', () => {
+    const input = { brief: 'b', persona: 'p', knowledge: INSTRUCTING, role: 'reviewer' };
+    const prompt = composePersonaPrompt({ ...input, repos: ['acme/api', 'acme/web'] });
+
+    expect(prompt).toContain(INVOKE_DIALECT_ANNEX);
+    expect(prompt).toContain('- acme/api: `acme/api/`');
+    expect(prompt).toContain('- acme/web: `acme/web/`');
+    expect(composePersonaPrompt({ ...input, repos: ['acme/api'] })).toBe(
+      composePersonaPrompt(input),
+    );
+  });
+
   it('leaves a brief whose bodies instruct nothing unchanged', () => {
     for (const role of ['reviewer', 'support']) {
       const prompt = composePersonaPrompt({

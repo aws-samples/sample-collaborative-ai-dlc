@@ -345,6 +345,35 @@ describe('runStage — native ensemble sessions: the lead prompt hand-off', () =
   });
 });
 
+describe('runStage with the repositories of a multi-repository intent', () => {
+  it('reach the stage prompt, the support sessions and the reviewer', async () => {
+    const prompts = [];
+    const { deps, materialized } = harness({ mode: 'mob', ...withGraph() });
+    const { loadLibrary } = deps;
+    deps.loadLibrary = async () => {
+      const loaded = await loadLibrary();
+      Object.assign(loaded.library.stagesById['requirements-analysis'], {
+        reviewer: 'aidlc-quality-agent',
+        reviewerMaxIterations: 1,
+      });
+      loaded.library.agentsById['aidlc-quality-agent'] = { id: 'aidlc-quality-agent' };
+      return loaded;
+    };
+    deps.spawnFn = promptCapturingSpawn(prompts);
+    deps.ensureWorkspaceSource = async () => ({ restored: false, repos: [], failed: [] });
+    const repos = ['acme/api', 'acme/web'];
+    await runStage({ ...baseArgs, methodologyRelease: RELEASE_PIN, repos }, deps);
+
+    expect(materialized[0].repos).toEqual(repos);
+    const support = prompts.find((text) => text.includes('You are aidlc-architect-agent'));
+    const reviewer = prompts.find((text) => text.includes('# Clean-room review'));
+    for (const prompt of [support, reviewer]) {
+      expect(prompt).toContain('- acme/api: `acme/api/`');
+      expect(prompt).toContain('- acme/web: `acme/web/`');
+    }
+  });
+});
+
 describe('runStage — native ensemble sessions: trusted dispatch scope', () => {
   it('threads the stage id and current attempt into a support MCP scope', async () => {
     const { deps, store, mcpScopes } = harness({ mode: 'mob', openGraph: async () => ({}) });

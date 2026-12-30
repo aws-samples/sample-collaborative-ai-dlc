@@ -1108,6 +1108,62 @@ describe('renderSparseCheckout + the prompt partial-checkout block', () => {
   });
 });
 
+describe('the prompt of a multi-repository intent', () => {
+  const codeCommit = 'arn:aws:codecommit:eu-central-1:123456789012:infra';
+  const SINGLE = "directory IS the project's git repository";
+
+  it('names the directory of each repository and does not call the working directory one', async () => {
+    const workspaceDir = await mkdtemp(path.join(tmpdir(), 'aidlc-multi-repo-'));
+    const { prompt } = await materializeStage({
+      workspaceDir,
+      stage: stage(),
+      stageBody: 'Generate the code.',
+      rulesDoc: '',
+      mcpEntry: '/app/mcp/index.js',
+      scope: { executionId: 'e1', intentId: 'i1' },
+      repos: ['acme/api', { url: 'acme/web' }, codeCommit],
+    });
+    expect(prompt).not.toContain(SINGLE);
+    expect(prompt).toContain('directory is the workspace root.');
+    expect(prompt).toContain('- acme/api: `acme/api/`');
+    expect(prompt).toContain('- acme/web: `acme/web/`');
+    expect(prompt).toContain(
+      `- ${codeCommit}: \`codecommit/aws/eu-central-1/123456789012/infra/\``,
+    );
+    expect(prompt.indexOf('## Repositories')).toBeLessThan(prompt.indexOf('## Stage instructions'));
+  });
+
+  it('says so with learnings turned off as well', () => {
+    const prompt = buildStagePrompt({
+      stage: stage({ policy: { learnings: 'off' } }),
+      repos: ['acme/api', 'acme/web'],
+    });
+    expect(prompt).not.toContain(SINGLE);
+    expect(prompt).toContain('Learnings are turned off for this scope');
+  });
+
+  it('gives the directory in the partial-checkout block', () => {
+    const block = renderSparseCheckout(
+      { 'acme/api': ['services'] },
+      [{ repo: 'acme/api', paths: ['docs/usage.md'] }],
+      ['acme/api', 'acme/web'],
+    );
+    expect(block).toContain('- acme/api (in `acme/api/`): services');
+    expect(block).toContain('- acme/api (in `acme/api/`): docs/usage.md');
+  });
+
+  it('leaves the prompt for one repository or none unchanged', () => {
+    const input = { stage: stage(), sparseCheckout: { 'acme/api': ['services'] } };
+    const prompt = buildStagePrompt(input);
+    expect(prompt).toContain(MCP_EXECUTION_ANNEX);
+    expect(prompt).toContain(SINGLE);
+    expect(prompt).not.toContain('## Repositories');
+    for (const repos of [[], ['acme/api'], [{ url: 'acme/api' }]]) {
+      expect(buildStagePrompt({ ...input, repos })).toBe(prompt);
+    }
+  });
+});
+
 describe('buildMcpConfig — unit lane scope', () => {
   it('passes V2_UNIT_SLUG to the MCP child env (empty outside a lane)', () => {
     const laneCfg = buildMcpConfig({
