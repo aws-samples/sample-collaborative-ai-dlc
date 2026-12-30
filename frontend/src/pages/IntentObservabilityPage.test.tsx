@@ -263,6 +263,7 @@ beforeEach(() => {
   sharedChannels.mockResolvedValue({ pinningEnabled: false });
   // Stage roles not enforced: every member may decide (unattributedAccess).
   getResponsibilities.mockResolvedValue({
+    enforceStageRoles: false,
     stages: [],
     unattributedAccess: { edit: true, decide: true },
   });
@@ -1195,6 +1196,13 @@ describe('IntentObservabilityPage — outcome callout (answer first)', () => {
             access: { edit: false, decide: false },
           },
         ],
+        // A recovery retry needs no stage decision; undoing an abort is a rewind.
+        restartAccess: {
+          cancel: false,
+          recoveryRetry: true,
+          reshape: false,
+          rewind: { 'reverse-engineering': { restart: false, guided: false } },
+        },
       });
     });
 

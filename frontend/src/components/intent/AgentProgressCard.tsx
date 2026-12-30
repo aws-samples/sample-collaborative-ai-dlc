@@ -42,7 +42,7 @@ export function AgentProgressCard() {
     outputVersion,
     focusOutput,
     rewindIntent,
-    mayControlStage,
+    mayRewindStage,
   } = useIntent();
   const intent = detail?.intent;
   const isRunning = intent?.status === 'RUNNING';
@@ -115,7 +115,7 @@ export function AgentProgressCard() {
         gates={gates}
         stageRows={stageRows}
         stageNameOf={stageNameOf}
-        mayControlStage={mayControlStage}
+        mayRewindStage={mayRewindStage}
         rewindIntent={rewindIntent}
       />
     );

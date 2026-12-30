@@ -21,6 +21,8 @@ vi.mock('@/contexts/IntentContext', () => ({
   useIntent: () => ({
     detail: null,
     mayControlStage: () => false,
+    mayRewindStage: () => false,
+    mayRetryFailedStage: () => false,
     stageEdges: [],
     stageRows: [],
     // No validation gate for the lane.
