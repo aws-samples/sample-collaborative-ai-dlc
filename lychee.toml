@@ -35,6 +35,7 @@ exclude = [
   '^https://token\.actions\.githubusercontent\.com/?$',
   '^https://gitlab\.com/-/user_settings/',
   '^https://entra\.microsoft\.com/?$',
+  '^https://portal\.azure\.com/?$',
   # Blocks automated clients with 403.
   '^https://pixabay\.com/',
 ]
