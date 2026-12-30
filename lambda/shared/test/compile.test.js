@@ -289,6 +289,40 @@ describe('compileRules', () => {
     expect(out.perStage.c).toEqual({ universal: ['r-org', 'r-team'], phase: [] });
   });
 
+  it('deduplicates repeated refs across applied and diagnostic outputs', () => {
+    const lib = {
+      ...rulesById,
+      'r-org': { ...rule('r-org', 'org'), pairing: 'required-sections' },
+      'r-stage': rule('r-stage', 'stage'),
+    };
+    const refs = [
+      { ruleId: 'r-org', layer: 'org' },
+      { ruleId: 'r-org', layer: 'stage' },
+      { ruleId: 'r-ideation', layer: 'phase' },
+      { ruleId: 'r-ideation', layer: 'stage' },
+      { ruleId: 'r-stage', layer: 'stage' },
+      { ruleId: 'r-stage', layer: 'org' },
+      { ruleId: 'r-construction', layer: 'phase' },
+      { ruleId: 'r-construction', layer: 'project' },
+      { ruleId: 'ghost', layer: 'org' },
+      { ruleId: 'ghost', layer: 'team' },
+    ];
+    const out = compileRules([placement('a')], refs, lib, {
+      a: phaseStage('a', 'ideation'),
+    });
+
+    expect(out.universal.map((item) => item.ruleId)).toEqual(['r-org']);
+    expect(out.perStage.a).toEqual({ universal: ['r-org'], phase: ['r-ideation'] });
+    expect(out.pairings).toEqual([{ ruleId: 'r-org', sensor: 'required-sections' }]);
+    expect(out.inapplicable).toEqual([
+      { ruleId: 'r-stage', layer: 'stage', reason: 'stage_layer' },
+    ]);
+    expect(out.unplaced).toEqual([
+      { ruleId: 'r-construction', layer: 'phase', phase: 'construction' },
+    ]);
+    expect(out.unresolved).toEqual(['ghost']);
+  });
+
   it('reports a ref whose rule block is missing as unresolved', () => {
     const out = compileRules([placement('a')], [{ ruleId: 'ghost', layer: 'org' }], rulesById, {
       a: phaseStage('a', 'ideation'),
