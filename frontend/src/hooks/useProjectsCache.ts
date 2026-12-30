@@ -186,9 +186,32 @@ function intentSummary(
 // v1 sprints are not part of the shared key registry (retired execution path).
 const sprintsKey = (projectId: string) => ['project', projectId, 'sprints'] as const;
 
+// GET /projects finds a person's spaces through an eventually consistent index,
+// so it can omit a space for a moment after its creation. Reading one space is
+// strongly consistent: for a short while, created spaces the list omits are read
+// by id. The backend still decides, so a deleted space does not come back.
+const CREATED_WINDOW = 60_000;
+const createdSpaces = new Map<string, number>();
+
+async function listProjects(signal: AbortSignal): Promise<Project[]> {
+  const projects = await projectsService.list({ signal });
+  const listed = new Set(projects.map(({ id }) => id));
+  const omitted: string[] = [];
+  for (const [id, createdAt] of createdSpaces) {
+    if (Date.now() - createdAt > CREATED_WINDOW) createdSpaces.delete(id);
+    else if (!listed.has(id)) omitted.push(id);
+  }
+  if (omitted.length === 0) return projects;
+  const reads = await Promise.allSettled(omitted.map((id) => projectsService.get(id)));
+  return [
+    ...projects,
+    ...reads.flatMap((read) => (read.status === 'fulfilled' ? [read.value] : [])),
+  ];
+}
+
 const projectsQuery = queryOptions({
   queryKey: qk.projects(),
-  queryFn: ({ signal }) => projectsService.list({ signal }),
+  queryFn: ({ signal }) => listProjects(signal),
   staleTime: PROJECTS_TTL,
   gcTime: 5 * 60_000,
 });
@@ -806,6 +829,7 @@ function resetHydration(): void {
   hydratedPortfolio = null;
   portfolioHydrated = false;
   hydratedSprints.clear();
+  createdSpaces.clear();
   sprintsHydrated.clear();
   failedLists.clear();
   portfolioError = null;
@@ -828,6 +852,12 @@ onUserCacheBound(() => {
 // Module-level (stable) mutation API — safe to use in effect dep arrays.
 // Forced: supersedes in-flight reads, so callers await post-mutation data.
 export function refreshProjects() {
+  return revalidateProjects('force');
+}
+
+/** Re-reads the portfolio after a creation; the new space is in the result. */
+export function refreshCreatedProject(projectId: string) {
+  createdSpaces.set(projectId, Date.now());
   return revalidateProjects('force');
 }
 
@@ -908,6 +938,7 @@ export function useProjectsCache() {
     error: view.error,
     refreshError: view.refreshError,
     refresh: refreshProjects,
+    refreshCreated: refreshCreatedProject,
     invalidate: invalidateProjects,
   };
 }
