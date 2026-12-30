@@ -14,6 +14,7 @@ terraform.rc
 terraform/environments/*.s3.tfbackend
 # Actual tfvars contain deployment-specific values; commit the .example files instead
 terraform/environments/*.tfvars
+terraform/environments/*.tfvars.json
 !terraform/environments/*.tfvars.example
 terraform/builds
 
