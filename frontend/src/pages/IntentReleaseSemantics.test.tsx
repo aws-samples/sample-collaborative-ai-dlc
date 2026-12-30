@@ -1,5 +1,6 @@
+const permissions = vi.hoisted(() => ({ role: 'owner' as 'owner' | 'member' }));
 vi.mock('@/contexts/SpacePermissionsContext', () => ({
-  useSpacePermissions: () => ({ readOnly: false, role: 'owner' }),
+  useSpacePermissions: () => ({ readOnly: false, role: permissions.role }),
 }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@/test/query';
@@ -171,6 +172,7 @@ const stuckDetail = () => ({
 });
 
 beforeEach(() => {
+  permissions.role = 'owner';
   clearIntentCache();
   get.mockReset();
   resume.mockReset();
@@ -298,6 +300,85 @@ const openReview = async () => {
 };
 
 describe('validation gate findings and override', () => {
+  it.each(['owner', 'member'] as const)(
+    'requires an owner and reason to accept no changes at a unit retry gate (%s)',
+    async (role) => {
+      permissions.role = role;
+      const humanTaskId = 'eg-lane-retry-s1-auth-cg-a0-run1';
+      get.mockResolvedValue({
+        ...baseDetail({ status: 'RUNNING' }),
+        gates: [
+          {
+            humanTaskId,
+            stageInstanceId: null,
+            unitSlug: 'auth',
+            sectionIndex: 1,
+            kind: 'approval',
+            status: 'pending',
+            prompt: 'Unit auth changed no repository files.',
+            options: ['retry', 'request-changes', 'leave-failed', 'override-and-approve'],
+            questions: null,
+            answer: null,
+            answeredBy: null,
+            answeredAt: null,
+            createdAt: null,
+          },
+        ],
+      });
+      answerGate.mockResolvedValue({});
+      renderAt();
+      const override = await screen.findByRole('button', { name: 'Override and approve' });
+      expect(override).toBeDisabled();
+      if (role === 'member') {
+        expect(screen.getByLabelText('Override reason (required)')).toBeDisabled();
+        return;
+      }
+      await userEvent.type(
+        screen.getByLabelText('Override reason (required)'),
+        'Existing implementation is sufficient',
+      );
+      expect(override).toBeEnabled();
+      await userEvent.click(override);
+      expect(answerGate).toHaveBeenCalledWith('p1', 'i1', humanTaskId, {
+        answer: {
+          decision: 'override-and-approve',
+          reason: 'Existing implementation is sufficient',
+        },
+        status: 'approved',
+      });
+    },
+  );
+
+  it('does not carry an override reason to another unit gate', async () => {
+    get.mockResolvedValue({
+      ...baseDetail({ status: 'RUNNING' }),
+      gates: ['auth', 'billing'].map((slug) => ({
+        humanTaskId: `eg-lane-retry-s1-${slug}-cg-a0-run1`,
+        stageInstanceId: null,
+        unitSlug: slug,
+        sectionIndex: 1,
+        kind: 'approval',
+        status: 'pending',
+        prompt: `Unit ${slug} changed no repository files.`,
+        options: ['retry', 'request-changes', 'leave-failed', 'override-and-approve'],
+        questions: null,
+        answer: null,
+        answeredBy: null,
+        answeredAt: null,
+        createdAt: null,
+      })),
+    });
+    renderAt();
+    await userEvent.type(
+      await screen.findByLabelText('Override reason (required)'),
+      'Auth is already implemented',
+    );
+    expect(screen.getByRole('button', { name: 'Override and approve' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('tab', { name: /billing/ }));
+    expect(screen.getByLabelText('Override reason (required)')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Override and approve' })).toBeDisabled();
+  });
+
   it('renders nothing new for a gate without findings', async () => {
     get.mockResolvedValue(reviewDetail({}));
     await openReview();

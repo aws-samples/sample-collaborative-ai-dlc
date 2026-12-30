@@ -106,6 +106,7 @@ let stageRuns;
 let dispatches;
 let recommending;
 let recommendations;
+let stageVerdict;
 
 const makeRuntime = () => {
   return vi.fn(async (payload) => {
@@ -129,7 +130,7 @@ const makeRuntime = () => {
         state: 'RUNNING',
       });
       const resolve = ctx.stageCallbackResolvers.get(payload.stageCallbackId);
-      resolve({ ok: true, state: 'SUCCEEDED' });
+      resolve(stageVerdict(payload));
       return { ok: true, accepted: true, stageId: payload.stageId };
     }
     return { ok: true };
@@ -166,6 +167,7 @@ beforeEach(() => {
   dispatches = [];
   recommending = new Set();
   recommendations = new Map();
+  stageVerdict = () => ({ ok: true, state: 'SUCCEEDED' });
   const attempts = new Map([
     ['si-cg', 0],
     ['si-bt', 0],
@@ -347,6 +349,47 @@ describe('a recommended loop-back the human accepts', () => {
   beforeEach(() => {
     recommending.add('build-and-test');
     deps.store.getHumanTask = gateScript([{ decision: 'loop-back' }, { decision: 'approve' }]);
+  });
+
+  it('does not carry code changes from the prior attempt through a loop-back', async () => {
+    deps.loadPlan = vi.fn(async () => ({
+      valid: true,
+      plan: {
+        stages: [
+          { ...CODE_GENERATION, humanValidation: 'required', policy: POLICY },
+          BUILD_AND_TEST,
+        ],
+      },
+    }));
+    stageVerdict = ({ stageId }) => ({
+      ok: true,
+      state: 'SUCCEEDED',
+      changedFileProvenance: {
+        state: 'known',
+        files:
+          stageId === 'code-generation' && deps.store.attempts.get('si-cg') === 0
+            ? ['repo/src/main.js']
+            : [],
+      },
+    });
+    deps.store.getHumanTask = gateScript([
+      { decision: 'approve' },
+      { decision: 'loop-back' },
+      { decision: 'override-and-approve', reason: 'Only the build environment needed repair.' },
+      { decision: 'approve' },
+    ]);
+
+    const result = await run();
+
+    expect(result.ok).toBe(true);
+    const codeGates = gates().filter((gate) => gate.stageInstanceId === 'si-cg');
+    expect(codeGates).toHaveLength(2);
+    expect(codeGates[0].options).toEqual(['approve', 'request-changes']);
+    expect(codeGates[1].options).toEqual(['request-changes', 'override-and-approve']);
+    expect(codeGates[1].findings.map((finding) => finding.code)).toEqual([
+      'code_generation_no_changes',
+    ]);
+    expect(deps.store.attempts.get('si-cg')).toBe(1);
   });
 
   it('supplies the loop-back instruction’s files to the restarted target and following stage', async () => {
