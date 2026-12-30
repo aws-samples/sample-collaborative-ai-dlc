@@ -58,6 +58,7 @@ import {
   GatewayGrantRetirementExhaustedError,
   retireGrantDurably,
 } from './grant-retirement.js';
+import { needsBranchResolution, resolveBranch } from './resolve-branch.js';
 import { awaitEngineGate } from './section.js';
 
 const logger = new Logger({ persistentKeys: { component: 'v2-orchestrator', module: 'native' } });
@@ -589,6 +590,22 @@ const prepare = async (run) => {
     `Preparing the workspace (${plural(repositories, 'repository', 'repositories')})…`,
     { action: 'agent.workspace', state: 'INITIALIZING' },
   );
+  // A new execution has no branch yet: name it before the prepare job, whose
+  // first action is a Git operation on that branch.
+  if (needsBranchResolution(meta)) {
+    Object.assign(
+      meta,
+      await ctx.step('native-resolve-branch', () =>
+        resolveBranch({
+          meta,
+          store: run.store,
+          classify: run.deps.classifyBranchType,
+          sourceControlOperation: run.deps.sourceControlOperation,
+          logger,
+        }),
+      ),
+    );
+  }
   if (run.resumed && (await freshSession(run)) === RETIRED) return retired(run);
   const prepared = await runJob(run, {
     key: 'prepare',

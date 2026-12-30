@@ -415,6 +415,7 @@ const callProvider = async (provider, operation, ctx, repo, args = {}) => {
         branch: args.branch,
         baseBranch: args.baseBranch,
         deadline: args.deadline ?? null,
+        branchNaming: args.branchNaming ?? null,
       });
     default:
       throw Object.assign(new Error('Unsupported source-control operation'), {

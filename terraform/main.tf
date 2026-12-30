@@ -704,6 +704,10 @@ module "lambda" {
   agent_credential_grant_secret_param_arn  = aws_ssm_parameter.agent_credential_grant_secret.arn
   agent_credential_grant_secret_param_name = aws_ssm_parameter.agent_credential_grant_secret.name
   bedrock_gateway_url                      = var.bedrock_gateway_url
+  # The branch type classifier calls Amazon Bedrock itself, in the same region
+  # and with the same aliases as the agent runtime (branch-type-classifier.tf).
+  bedrock_region        = local.bedrock_region
+  bedrock_model_aliases = var.bedrock_model_aliases
 
   # Discussions feature
   discussion_locks_table_name      = module.dynamodb.discussion_locks_table_name

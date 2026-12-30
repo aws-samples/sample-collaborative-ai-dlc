@@ -1,5 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { currentAnswerAttachments, executionAttachments } from '../intent-attachment-keys.js';
+import {
+  attachmentCommittedKey,
+  attachmentCommittedPrefix,
+  currentAnswerAttachments,
+  executionAttachments,
+} from '../intent-attachment-keys.js';
+
+describe('committed attachment keys', () => {
+  it('builds every committed key of an intent under the prefix of that intent', () => {
+    expect(attachmentCommittedPrefix('intent-1')).toBe('intent-attachments/committed/intent-1/');
+    expect(attachmentCommittedKey('intent-1', 'file-1', '.md')).toBe(
+      'intent-attachments/committed/intent-1/file-1.md',
+    );
+    expect(
+      attachmentCommittedKey('intent-1', 'file-1', '.md').startsWith(
+        attachmentCommittedPrefix('intent-1'),
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps the key of another intent, also one whose id starts alike, outside the prefix', () => {
+    const prefix = attachmentCommittedPrefix('intent-1');
+    expect(attachmentCommittedKey('intent-2', 'file-1', '.md').startsWith(prefix)).toBe(false);
+    expect(attachmentCommittedKey('intent-10', 'file-1', '.md').startsWith(prefix)).toBe(false);
+  });
+});
 
 describe('current answer attachments', () => {
   const original = { attachmentId: 'original' };

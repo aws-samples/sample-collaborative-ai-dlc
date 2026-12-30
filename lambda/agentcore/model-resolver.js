@@ -15,68 +15,44 @@
 // CLI-dependent — resolve them to explicit, region-prefixed ids so the choice is
 // unambiguous and CLI-agnostic. A value that is already a full id (contains a '.')
 // passes through untouched. The alias table is overridable via AIDLC_MODEL_ALIASES
-// (JSON) so it isn't a hard version lock.
+// (JSON) so it isn't a hard version lock. The table, its override and the
+// region prefix are shared/bedrock-models.js; this file holds what is specific
+// to the coding CLIs.
 
-const DEFAULT_ALIASES = {
-  opus: 'anthropic.claude-opus-4-6-v1',
-  sonnet: 'anthropic.claude-sonnet-4-6',
-  haiku: 'anthropic.claude-haiku-4-5-20251001',
-};
+import { modelAliasOverrides, resolveModelAlias } from '../shared/bedrock-models.js';
 
 // A value is a "full id" (leave alone) if it already looks region/provider
 // qualified — it contains a dot (us.anthropic.…, anthropic.…) or a provider slash
 // (amazon-bedrock/…). Bare aliases ('opus') have neither.
 const isFullId = (v) => /[./]/.test(v);
 
-// Region prefix for a resolved alias. Bedrock cross-region inference profiles are
-// prefixed by geo (us./eu./apac.); derive from the inference region (the CLIs
-// call Bedrock in BEDROCK_REGION when set, else the runtime region), default us.
-const regionPrefix = (region = '') => {
-  if (region.startsWith('eu-')) return 'eu';
-  if (region.startsWith('ap-')) return 'apac';
-  return 'us';
-};
-
-// The deployment's alias overrides (Terraform bedrock_model_aliases), or {} when unset or
-// unparseable. A target that is not a model id is dropped, so its alias keeps the built-in.
-const configuredAliases = (env) => {
-  if (!env.AIDLC_MODEL_ALIASES) return {};
-  try {
-    const parsed = JSON.parse(env.AIDLC_MODEL_ALIASES);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).filter(([, target]) => typeof target === 'string' && target),
-    );
-  } catch {
-    return {};
-  }
-};
-
-const loadAliases = (env) => ({ ...DEFAULT_ALIASES, ...configuredAliases(env) });
-
 // Resolve a raw model value (may be an alias or a full id) to a concrete id.
-// Aliases get the region prefix; full ids and alias targets that already name where
-// they run pass through. Returns undefined for an empty input.
+// Aliases get the region prefix of the inference region (the CLIs call Bedrock
+// in BEDROCK_REGION when set, else the runtime region); full ids and alias
+// targets that already name where they run pass through. Returns undefined for
+// an empty input.
 export const resolveModelId = (raw, { env = process.env } = {}) => {
   if (!raw) return undefined;
   const value = String(raw).trim();
   if (!value) return undefined;
   if (isFullId(value)) return value; // already a full id
-  const aliases = loadAliases(env);
-  const target = aliases[value.toLowerCase()];
-  if (!target) return value; // unknown bare token — pass through, let the CLI decide
-  // A bare Anthropic id gets the geo of the inference region. Any other target already
-  // names where it runs (eu., global., jp., an inference profile ARN) and is used as written.
-  return target.startsWith('anthropic.')
-    ? `${regionPrefix(env.BEDROCK_REGION || env.AWS_REGION)}.${target}`
-    : target;
+  // An unknown bare token passes through: let the CLI decide.
+  return (
+    resolveModelAlias(value, {
+      region: env.BEDROCK_REGION || env.AWS_REGION,
+      overrides: modelAliasOverrides(env.AIDLC_MODEL_ALIASES),
+    }) ?? value
+  );
 };
 
 // The aliases this deployment configured, resolved to full ids. The built-in table is left
 // out on purpose: Claude Code is pinned (drivers.js) only to what an operator chose.
 export const configuredModelAliases = ({ env = process.env } = {}) =>
   Object.fromEntries(
-    Object.keys(configuredAliases(env)).map((alias) => [alias, resolveModelId(alias, { env })]),
+    Object.keys(modelAliasOverrides(env.AIDLC_MODEL_ALIASES)).map((alias) => [
+      alias,
+      resolveModelId(alias, { env }),
+    ]),
   );
 
 // CLIs whose `--model` value is a Bedrock id (inference profile / provider-

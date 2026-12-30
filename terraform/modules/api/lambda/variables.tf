@@ -352,6 +352,18 @@ variable "bedrock_gateway_url" {
   default     = ""
 }
 
+variable "bedrock_region" {
+  description = "Region the branch type classifier calls Amazon Bedrock in. Empty uses the deployment region"
+  type        = string
+  default     = ""
+}
+
+variable "bedrock_model_aliases" {
+  description = "Bedrock model ids for the opus, sonnet and haiku aliases (AIDLC_MODEL_ALIASES). The branch type classifier resolves haiku with them. Empty keeps the built-in targets"
+  type        = map(string)
+  default     = {}
+}
+
 variable "discussion_locks_table_name" {
   description = "DynamoDB table name for discussion creation guards / message guards / assist locks"
   type        = string

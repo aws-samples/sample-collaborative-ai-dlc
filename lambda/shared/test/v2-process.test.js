@@ -1826,11 +1826,13 @@ describe('createProcessStore', () => {
     await store.patchExecutionConfig({
       executionId: 'e1',
       prompt: 'do the thing',
+      // No longer a field of this patch: the branch has one writer.
       branch: 'aidlc/i1',
     });
     const input = ddb.commandCalls(UpdateCommand)[0].args[0].input;
     expect(input.ExpressionAttributeValues[':prompt']).toBe('do the thing');
-    expect(input.ExpressionAttributeValues[':branch']).toBe('aidlc/i1');
+    expect(input.ExpressionAttributeValues[':branch']).toBeUndefined();
+    expect(input.UpdateExpression).not.toContain('branch = ');
     expect(input.ExpressionAttributeValues[':baseBranch']).toBeUndefined();
     expect(input.ExpressionAttributeValues[':baseBranches']).toBeUndefined();
     expect(input.UpdateExpression).toContain('prompt = :prompt');
@@ -5298,6 +5300,116 @@ describe('createProcessStore — native workspace record', () => {
         durableExecutionName: SECOND,
         updatedAt: LATER,
       });
+    });
+  });
+
+  // The branch of a new execution is recorded once, with its naming rule, by
+  // one conditional write. Only DynamoDB evaluates the condition.
+  describe('the record of the intent branch', () => {
+    const CONDITION_FAILED = { name: 'ConditionalCheckFailedException' };
+    const record = (executionId, branch, more = {}) =>
+      store.updateExecution({ executionId, branch, branchNaming: 2, ifNoBranch: true, ...more });
+    const dropBranch = (executionId) =>
+      baseSend.call(
+        tableClient,
+        new UpdateCommand({
+          TableName: tableName,
+          Key: executionMetaKey(executionId),
+          UpdateExpression: 'REMOVE branch',
+        }),
+      );
+
+    it('records the name and the rule on a row whose branch is null', async () => {
+      await store.createExecution(execution('e-branch-null', { status: 'CREATED' }));
+      const before = await stored('e-branch-null');
+      expect(before).toHaveProperty('branch', null);
+      expect(before).not.toHaveProperty('branchNaming');
+      time = LATER;
+      const row = await record('e-branch-null', 'feat/aidlc-add-login');
+      expect(row).toEqual({
+        ...before,
+        branch: 'feat/aidlc-add-login',
+        branchNaming: 2,
+        updatedAt: LATER,
+      });
+      expect(await stored('e-branch-null')).toEqual(row);
+    });
+
+    it('records the name on a row that has no branch attribute', async () => {
+      await store.createExecution(execution('e-branch-absent', { status: 'CREATED' }));
+      await dropBranch('e-branch-absent');
+      expect(await stored('e-branch-absent')).not.toHaveProperty('branch');
+      const row = await record('e-branch-absent', 'fix/aidlc-crash');
+      expect(row).toMatchObject({ branch: 'fix/aidlc-crash', branchNaming: 2 });
+    });
+
+    it('does not depend on the status or on the run of the row', async () => {
+      await store.createExecution(
+        execution('e-branch-running', { status: 'RUNNING', orchestratorRunId: 'run-a' }),
+      );
+      const row = await record('e-branch-running', 'chore/aidlc-tidy');
+      expect(row).toMatchObject({
+        status: 'RUNNING',
+        orchestratorRunId: 'run-a',
+        branch: 'chore/aidlc-tidy',
+        branchNaming: 2,
+      });
+    });
+
+    it('refuses the second of two writes and keeps the first name', async () => {
+      await store.createExecution(execution('e-branch-twice', { status: 'CREATED' }));
+      const first = await record('e-branch-twice', 'feat/aidlc-add-login');
+      time = LATER;
+      await expect(record('e-branch-twice', 'fix/aidlc-add-login')).rejects.toMatchObject(
+        CONDITION_FAILED,
+      );
+      expect(await stored('e-branch-twice')).toEqual(first);
+    });
+
+    it('lets one of two writes at once win', async () => {
+      await store.createExecution(execution('e-branch-race', { status: 'CREATED' }));
+      const results = await Promise.allSettled([
+        record('e-branch-race', 'feat/aidlc-one'),
+        record('e-branch-race', 'feat/aidlc-two'),
+      ]);
+      const won = results.filter((result) => result.status === 'fulfilled');
+      const lost = results.filter((result) => result.status === 'rejected');
+      expect(won).toHaveLength(1);
+      expect(lost).toHaveLength(1);
+      expect(lost[0].reason).toMatchObject(CONDITION_FAILED);
+      expect(await stored('e-branch-race')).toMatchObject({
+        branch: won[0].value.branch,
+        branchNaming: 2,
+      });
+    });
+
+    it('never replaces the recorded name of an existing execution', async () => {
+      await store.createExecution(
+        execution('e-branch-old', { status: 'CREATED', branch: 'aidlc/old-name' }),
+      );
+      const before = await stored('e-branch-old');
+      time = LATER;
+      await expect(record('e-branch-old', 'feat/aidlc-old-name')).rejects.toMatchObject(
+        CONDITION_FAILED,
+      );
+      const after = await stored('e-branch-old');
+      expect(after).toEqual(before);
+      expect(after).not.toHaveProperty('branchNaming');
+    });
+
+    it('writes nothing for an execution that does not exist', async () => {
+      await expect(record('e-branch-missing', 'feat/aidlc-add-login')).rejects.toMatchObject(
+        CONDITION_FAILED,
+      );
+      expect(await stored('e-branch-missing')).toBeNull();
+    });
+
+    it('still asks for the other conditions of the write', async () => {
+      await store.createExecution(execution('e-branch-status', { status: 'RUNNING' }));
+      await expect(
+        record('e-branch-status', 'feat/aidlc-add-login', { fromStatus: 'CREATED' }),
+      ).rejects.toMatchObject(CONDITION_FAILED);
+      expect(await stored('e-branch-status')).toHaveProperty('branch', null);
     });
   });
 });

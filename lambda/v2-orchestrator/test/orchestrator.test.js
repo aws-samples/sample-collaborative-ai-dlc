@@ -4,6 +4,8 @@ import { __durableHandler } from './fixtures/completion-handler.js';
 import { promoteUnits } from '../../agentcore/commands/promote-units.js';
 import dependentSkeletonPlan from './fixtures/dependent-skeleton-plan.json';
 import { GATEWAY_GRANT_RETIREMENT_RETRY } from '../index.js';
+import { isUnitBranchOf } from '../../shared/branch-naming.js';
+import { deleteUnusedIntentBranches } from '../../shared/intent-branch-cleanup.js';
 
 // Retirement steps carry a retry strategy; this fake ctx.step honours it
 // (without the delays) the way the durable SDK does: re-run the body until it
@@ -2058,6 +2060,103 @@ describe('unused intent branch cleanup', () => {
     expect(await start()).toEqual({ ok: true, intentId: 'i1', stages: 2 });
     expect(deps.deleteUnusedBranches).toHaveBeenCalledOnce();
   });
+
+  // The request the source-control service receives, built by the sender the
+  // deployed orchestrator uses, from the record the claim returned.
+  describe('the naming rule sent with the cleanup request', () => {
+    const sender = () => {
+      const operation = vi.fn(async () => ({ deleted: [], kept: [] }));
+      deps.deleteUnusedBranches = (meta, { until } = {}) =>
+        deleteUnusedIntentBranches({ meta, operation, until });
+      return operation;
+    };
+    const cleanupRequest = () =>
+      __durableHandler(
+        {
+          action: 'cleanup-branches',
+          projectId: 'p1',
+          intentId: 'i1',
+          executionId: 'i1',
+          runId: 'run-1',
+        },
+        ctx,
+        deps,
+      );
+    const RULE_2 = { branch: 'feat/aidlc-add-login', branchNaming: 2 };
+
+    it('at the end of a run: the rule of an execution that has one', async () => {
+      Object.assign(trackMeta(), RULE_2);
+      const operation = sender();
+      expect((await start()).ok).toBe(true);
+      expect(operation).toHaveBeenCalledOnce();
+      expect(operation.mock.calls[0][0]).toMatchObject({
+        projectId: 'p1',
+        repo: 'owner/repo',
+        operation: 'delete-unused-branches',
+      });
+      expect(operation.mock.calls[0][0].args).toEqual({
+        branch: 'feat/aidlc-add-login',
+        baseBranch: 'main',
+        deadline: expect.any(Number),
+        branchNaming: 2,
+      });
+    });
+
+    it('at the end of a run: no rule for an execution from before it', async () => {
+      trackMeta();
+      const operation = sender();
+      expect((await start()).ok).toBe(true);
+      expect(operation.mock.calls[0][0].args).toEqual({
+        branch: 'aidlc/i1',
+        baseBranch: 'main',
+        deadline: expect.any(Number),
+      });
+    });
+
+    it('for a cancelled run: the rule of an execution that has one', async () => {
+      deps.store.getExecution = vi.fn(async () => ({
+        ...META,
+        ...RULE_2,
+        status: 'CANCELLED',
+        orchestratorRunId: 'run-1',
+      }));
+      const operation = sender();
+      expect(await cleanupRequest()).toEqual({ ok: true, repositories: 1 });
+      expect(operation.mock.calls[0][0].args).toEqual({
+        branch: 'feat/aidlc-add-login',
+        baseBranch: 'main',
+        deadline: expect.any(Number),
+        branchNaming: 2,
+      });
+    });
+
+    it('for a cancelled run: no rule for an execution from before it', async () => {
+      deps.store.getExecution = vi.fn(async () => ({
+        ...META,
+        status: 'CANCELLED',
+        orchestratorRunId: 'run-1',
+      }));
+      const operation = sender();
+      expect(await cleanupRequest()).toEqual({ ok: true, repositories: 1 });
+      expect(operation.mock.calls[0][0].args).toEqual({
+        branch: 'aidlc/i1',
+        baseBranch: 'main',
+        deadline: expect.any(Number),
+      });
+    });
+
+    it('sends no request for a run that ended before its branch was named', async () => {
+      deps.store.getExecution = vi.fn(async () => ({
+        ...META,
+        branch: null,
+        status: 'FAILED',
+        orchestratorRunId: 'run-1',
+      }));
+      const operation = sender();
+      expect((await cleanupRequest()).ok).toBe(true);
+      expect(operation).not.toHaveBeenCalled();
+    });
+  });
 });
 // ── WP3: unit DAG promotion (docs/v2-parallel.md) ──
 
@@ -2378,6 +2477,103 @@ describe('WP5 — parallel sections: lanes, skeleton, ladder, halt-and-ask', () 
     // completed section + bt. Approval checkpoints are captured before the
     // next construction increment starts.
     expect(checkpointInvokes).toHaveLength(6);
+  });
+
+  describe('the unit branches of an execution with the naming rule on its record', () => {
+    const NAMED = { ...META, branch: 'feat/aidlc-add-login', branchNaming: 2 };
+    const laneBranches = () =>
+      Object.fromEntries(
+        invokes
+          .filter((payload) => payload.command === 'init-lane')
+          .map((payload) => [payload.unitSlug, payload.unitBranch]),
+      );
+
+    it('are named by that rule, in the lane, its stages and its record', async () => {
+      deps.store.getExecution = vi.fn(async () => ({ ...NAMED }));
+      expect((await start()).ok).toBe(true);
+      expect(laneBranches()).toEqual({
+        auth: 'feat/aidlc-add-login-s1-unit-auth',
+        billing: 'feat/aidlc-add-login-s1-unit-billing',
+      });
+      const init = invokes.find((payload) => payload.command === 'init-lane');
+      expect(init).toMatchObject({ intentBranch: 'feat/aidlc-add-login', sectionIndex: 1 });
+      const laneStart = stageStarts().find((p) => p.stageId === 'fd' && p.unitSlug === 'auth');
+      expect(laneStart.branch).toBe('feat/aidlc-add-login-s1-unit-auth');
+      expect(laneStart.baseBranch).toBe('feat/aidlc-add-login');
+      expect(unitStates[0].fields.branch).toBe('feat/aidlc-add-login-s1-unit-auth');
+      for (const branch of Object.values(laneBranches())) {
+        expect(branch).not.toContain('--');
+        expect(isUnitBranchOf(NAMED, branch)).toBe(true);
+      }
+    });
+
+    it('keep the rule in a later run, which has no step that names a branch', async () => {
+      deps.store.getExecution = vi.fn(async () => ({ ...NAMED, status: 'RUNNING' }));
+      deps.classifyBranchType = vi.fn();
+      expect((await start()).ok).toBe(true);
+      expect(deps.classifyBranchType).not.toHaveBeenCalled();
+      expect(laneBranches()).toEqual({
+        auth: 'feat/aidlc-add-login-s1-unit-auth',
+        billing: 'feat/aidlc-add-login-s1-unit-billing',
+      });
+    });
+
+    it('tell apart two units of a section whose names give the same slug', async () => {
+      deps.store.getExecution = vi.fn(async () => ({ ...NAMED }));
+      deps.store.getUnitPlan = vi.fn(async () =>
+        UNIT_PLAN({
+          units: [
+            { slug: 'auth-api', dependsOn: [] },
+            { slug: 'Auth_API', dependsOn: ['auth-api'] },
+          ],
+          batches: [['auth-api'], ['Auth_API']],
+        }),
+      );
+      expect((await start()).ok).toBe(true);
+      const branches = laneBranches();
+      expect(branches['auth-api']).toBe('feat/aidlc-add-login-s1-unit-auth-api');
+      expect(branches.Auth_API).toMatch(/^feat\/aidlc-add-login-s1-unit-auth-api-[0-9a-f]{6}$/);
+      expect(new Set(Object.values(branches)).size).toBe(2);
+    });
+
+    it('give each lane a branch of its own when a hashed slug equals the name of another unit', async () => {
+      deps.store.getExecution = vi.fn(async () => ({ ...NAMED }));
+      deps.store.getUnitPlan = vi.fn(async () =>
+        UNIT_PLAN({
+          units: [
+            { slug: 'api-c8e599', dependsOn: [] },
+            { slug: 'api', dependsOn: ['api-c8e599'] },
+            { slug: 'API', dependsOn: ['api-c8e599'] },
+          ],
+          batches: [['api-c8e599'], ['api', 'API']],
+        }),
+      );
+      expect((await start()).ok).toBe(true);
+      const branches = laneBranches();
+      expect(branches['api-c8e599']).toBe('feat/aidlc-add-login-s1-unit-api-c8e599');
+      expect(branches.api).toBe('feat/aidlc-add-login-s1-unit-api');
+      expect(branches.API).toMatch(/^feat\/aidlc-add-login-s1-unit-api-[0-9a-f]{6}$/);
+      expect(new Set(Object.values(branches)).size).toBe(3);
+      // Every stage of a lane clones the branch of that lane.
+      for (const laneStage of stageStarts().filter((p) => p.unitSlug)) {
+        expect(laneStage.branch).toBe(branches[laneStage.unitSlug]);
+      }
+    });
+
+    it('stay as they were for an execution from before the rule', async () => {
+      expect((await start()).ok).toBe(true);
+      expect(laneBranches()).toEqual({
+        auth: 'aidlc/i1--s1-unit-auth',
+        billing: 'aidlc/i1--s1-unit-billing',
+      });
+    });
+
+    it('are not guessed for a naming rule this version does not know: no lane starts', async () => {
+      deps.store.getExecution = vi.fn(async () => ({ ...NAMED, branchNaming: 3 }));
+      const res = await start();
+      expect(res.ok).toBe(false);
+      expect(invokes.some((payload) => payload.command === 'init-lane')).toBe(false);
+    });
   });
 
   it('resumes after repair from persisted merged units without replaying the skeleton or its gate', async () => {
@@ -5600,5 +5796,143 @@ describe('gateway grant retirement by jti', () => {
     ).toBe(false);
     expect(deps.retireGatewayGrant).not.toHaveBeenCalled();
     expect(deps.awaitGrantIssuance).not.toHaveBeenCalled();
+  });
+});
+
+// The step itself is tested on the production store (resolve-branch.test.js).
+// Here: where the run takes the step, and what the run does with its result.
+describe('the branch of a new execution', () => {
+  const { branch: _branch, ...UNNAMED } = { ...META, title: 'Add login' };
+  const START = { action: 'start', intentId: 'i1', executionId: 'i1' };
+  const refusedWrite = () =>
+    Object.assign(new Error('The conditional request failed'), {
+      name: 'ConditionalCheckFailedException',
+    });
+  let row;
+  let steps;
+  beforeEach(() => {
+    row = { ...UNNAMED };
+    steps = [];
+    const step = ctx.step;
+    ctx.step = async (name, fn, options) => {
+      steps.push(name);
+      return step(name, fn, options);
+    };
+    deps.store.getExecution = vi.fn(async () => ({ ...row }));
+    deps.store.listProjectExecutions = vi.fn(async () => []);
+    // The one write of the step is conditional, as the store makes it.
+    deps.store.updateExecution = vi.fn(async (input) => {
+      if (input.branch === undefined) return {};
+      if (row.branch) throw refusedWrite();
+      row = { ...row, branch: input.branch, branchNaming: input.branchNaming };
+      return {};
+    });
+    deps.classifyBranchType = vi.fn(async () => ({ ok: true, type: 'fix', inputCut: false }));
+    deps.sourceControlOperation = vi.fn(async () => null);
+  });
+  const branchWrites = () =>
+    deps.store.updateExecution.mock.calls.map(([input]) => input).filter((input) => input.branch);
+
+  it('is named in a step of its own, before the first call to the runtime', async () => {
+    deps.classifyBranchType.mockImplementation(async () => {
+      expect(deps.invokeRuntime).not.toHaveBeenCalled();
+      return { ok: true, type: 'fix', inputCut: false };
+    });
+    const res = await __durableHandler(START, ctx, deps);
+    expect(res).toEqual({ ok: true, intentId: 'i1', stages: 2 });
+    expect(steps.filter((name) => name === 'resolve-branch')).toHaveLength(1);
+    expect(steps.indexOf('resolve-branch')).toBeGreaterThan(steps.indexOf('init-ws-start'));
+    expect(steps.indexOf('resolve-branch')).toBeLessThan(steps.indexOf('init-ws-probe'));
+    expect(branchWrites()).toEqual([
+      { executionId: 'i1', branch: 'fix/aidlc-add-login', branchNaming: 2, ifNoBranch: true },
+    ]);
+    expect(deps.classifyBranchType).toHaveBeenCalledTimes(1);
+    expect(deps.sourceControlOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: 'p1',
+        provider: 'github',
+        repo: 'owner/repo',
+        operation: 'branch-head',
+        args: { branch: 'fix/aidlc-add-login' },
+      }),
+    );
+    // The workspace and every stage get the recorded name.
+    expect(invokes.map((payload) => payload.command)).toEqual([
+      'init-ws-start',
+      'run-stage-start',
+      'run-stage-start',
+    ]);
+    for (const payload of invokes) expect(payload.branch).toBe('fix/aidlc-add-login');
+  });
+
+  it('falls back to the type of the scope when no classifier is deployed', async () => {
+    delete deps.classifyBranchType;
+    row = { ...row, scope: 'bugfix' };
+    expect((await __durableHandler(START, ctx, deps)).ok).toBe(true);
+    expect(invokes[0].branch).toBe('fix/aidlc-add-login');
+  });
+
+  it.each([
+    ['an execution that has a branch', () => ({ ...META })],
+    [
+      'an execution with a new name on the record',
+      () => ({ ...row, branch: 'feat/aidlc-x', branchNaming: 2 }),
+    ],
+    ['a run that is not a new start', () => ({ ...row, branch: 'aidlc/i1', status: 'RUNNING' })],
+  ])('is not named again for %s', async (_name, recorded) => {
+    row = recorded();
+    expect((await __durableHandler(START, ctx, deps)).ok).toBe(true);
+    expect(steps).not.toContain('resolve-branch');
+    expect(deps.classifyBranchType).not.toHaveBeenCalled();
+    expect(deps.store.listProjectExecutions).not.toHaveBeenCalled();
+    expect(branchWrites()).toEqual([]);
+    expect(invokes[0].branch).toBe(row.branch);
+  });
+
+  it('takes no step in a history from before the step', async () => {
+    // The first checkpoint of such a history has no marker.
+    const step = ctx.step;
+    ctx.step = async (name, fn, options) => {
+      const result = await step(name, fn, options);
+      if (name !== 'load-meta') return result;
+      const { branchResolutionVersion: _marker, ...legacy } = result;
+      return { ...legacy, branch: 'aidlc/i1' };
+    };
+    expect((await __durableHandler(START, ctx, deps)).ok).toBe(true);
+    expect(steps).not.toContain('resolve-branch');
+    expect(deps.classifyBranchType).not.toHaveBeenCalled();
+    expect(invokes[0].branch).toBe('aidlc/i1');
+  });
+
+  it('uses the name another run of the execution recorded first', async () => {
+    deps.classifyBranchType.mockImplementation(async () => {
+      row = { ...row, branch: 'chore/aidlc-add-login', branchNaming: 2 };
+      return { ok: true, type: 'fix', inputCut: false };
+    });
+    expect((await __durableHandler(START, ctx, deps)).ok).toBe(true);
+    expect(row.branch).toBe('chore/aidlc-add-login');
+    for (const payload of invokes) expect(payload.branch).toBe('chore/aidlc-add-login');
+  });
+
+  it('fails the run when the step fails, and a new start names the branch', async () => {
+    deps.store.listProjectExecutions.mockRejectedValueOnce(new Error('listing unavailable'));
+    const res = await __durableHandler(START, ctx, deps);
+    expect(res).toMatchObject({ ok: false, reason: 'orchestrator_error' });
+    expect(invokes).toEqual([]);
+    expect(branchWrites()).toEqual([]);
+    const failed = deps.store.updateExecution.mock.calls.find(
+      ([input]) => input.status === 'FAILED',
+    )[0];
+    expect(failed.failureReason).toBe('orchestrator_error: listing unavailable');
+    expect(deps.store.appendEvent.mock.calls.map(([event]) => event.type)).toContain(
+      'v2.execution.failed',
+    );
+
+    // Start again: the intent is CREATED again and still has no branch.
+    ctx = makeCtx();
+    deps.invokeRuntime = makeRuntime(ctx, okScript);
+    expect((await __durableHandler(START, ctx, deps)).ok).toBe(true);
+    expect(row).toMatchObject({ branch: 'fix/aidlc-add-login', branchNaming: 2 });
+    expect(invokes[0].branch).toBe('fix/aidlc-add-login');
   });
 });

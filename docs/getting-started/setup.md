@@ -1679,6 +1679,24 @@ bedrock_model_aliases = {
 
 Set every alias whose default target is unavailable in your account or gateway.
 
+The `haiku` alias also names the model that chooses the [branch type](../development/git-integration.md#how-the-type-is-chosen) of a new intent. A platform function calls it in Amazon Bedrock directly, in [bedrock_region](#bedrock_region), also when agents use a gateway or keys. The deployment gives that function permission for exactly what the alias resolves to: the inference profile, and the model behind it when called through that profile. [Where intent content goes](../development/git-integration.md#where-intent-content-goes) says what is sent and where it can be processed.
+
+The built-in `haiku` target is `anthropic.claude-haiku-4-5-20251001-v1:0` with the prefix the platform adds for the Bedrock Region. Whether a profile with that prefix exists was checked against the [AWS model card of Claude Haiku 4.5](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-haiku-4-5.html) on 2026-12-28. The card lists the profiles `us.`, `eu.`, `au.`, `jp.`, `in.` and `global.`:
+
+| Prefix the platform adds | Bedrock Regions                                 | Result with the built-in target                                                                                                                                                                                                                                                             |
+| ------------------------ | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `us.`                    | Regions that start with neither `eu-` nor `ap-` | The `us.` profile exists. AWS lists `us-east-1`, `us-east-2`, `us-west-1`, `us-west-2` and `ca-central-1` as the Regions it can be called from. In another such Region, for example `sa-east-1` or `ca-west-1`, set `haiku` to the `global.` ID. The AWS GovCloud Regions were not checked. |
+| `eu.`                    | Regions that start with `eu-`                   | The `eu.` profile exists and can be called from `eu-central-1`, `eu-central-2`, `eu-north-1`, `eu-south-1`, `eu-south-2`, `eu-west-1`, `eu-west-2` and `eu-west-3`.                                                                                                                         |
+| `apac.`                  | Regions that start with `ap-`                   | No `apac.` profile exists for this model. Set `haiku` to a profile that exists for the Region: `au.` (`ap-southeast-2`, `ap-southeast-4`, `ap-southeast-6`), `jp.` (`ap-northeast-1`, `ap-northeast-3`), `in.` (`ap-south-1`, `ap-south-2`) or `global.`.                                   |
+
+```hcl
+bedrock_model_aliases = {
+  haiku = "global.anthropic.claude-haiku-4-5-20251001-v1:0"
+}
+```
+
+When the alias names no profile that exists for the Region, or the account has no access to the model, nothing fails: every new intent takes the branch type of its scope. The same holds for a `haiku` value in a form the deployment cannot derive the model from, such as an inference profile ARN, a provider form with a slash, or an ID that is not Anthropic's. The function then gets no model permission, and the orchestrator log names the reason `denied`. The value still applies to the agents.
+
 #### `codex_model`
 
 **Type:** string. **Default:** `"openai.gpt-5.5"`.

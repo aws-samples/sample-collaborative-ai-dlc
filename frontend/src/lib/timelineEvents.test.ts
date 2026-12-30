@@ -705,6 +705,44 @@ describe('buildTimeline', () => {
     expect(run.entries[0].excerpt).toBe('retail-store-ui, retail-store-infra');
   });
 
+  it.each([
+    ['feat/aidlc-add-login'],
+    ['fix/aidlc-cart-total-a1b2c3'],
+    ['chore/aidlc-update-dependencies'],
+    ['hotfix/aidlc-checkout-outage'],
+    ['feat/aidlc-add-login-s1-unit-cart-badge-template'],
+    ['aidlc/add-login'],
+    ['aidlc/add-login--s1-unit-cart-badge-template'],
+    ['dlc/add-login'],
+  ])('reads %s as a branch of the intent, not as a repository', (branch) => {
+    const skipped = describeTimelineEvent(
+      ev('v2.pr.skipped', `No PR for acme/retail-store-ui: no changes between ${branch} and main`),
+      ctx,
+    );
+    expect(skipped.excerpt).toBe('No changes between the intent branch and main');
+
+    // No repository is named: the branch must not be taken for one.
+    const pushFailed = describeTimelineEvent(
+      ev('v2.git.push_failed', `Engine push failed for code-generation: ${branch} was rejected`),
+      ctx,
+    );
+    expect(pushFailed.label).toBe('Push to the repository failed');
+
+    const note = describeTimelineEvent(ev('v2.custom.event', `Checked ${branch}`), ctx);
+    expect(note.label).not.toContain(branch);
+    expect(note.excerpt).toBe('Checked the intent branch');
+  });
+
+  it('leaves a path that only resembles an intent branch alone', () => {
+    for (const text of ['feature/aidlc-add-login', 'docs/aidlc-guide', 'feat/add-login']) {
+      const skipped = describeTimelineEvent(
+        ev('v2.pr.skipped', `No PR for acme/retail-store-ui: no changes between ${text} and main`),
+        ctx,
+      );
+      expect(skipped.excerpt).toBe(`No changes between ${text} and main`);
+    }
+  });
+
   it('folds identical "pull request skipped" events into one line with the repositories', () => {
     const skip = (repo: string) =>
       ev(

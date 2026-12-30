@@ -70,6 +70,11 @@ import { intentMethodologyOptions, planProjectionOptions } from '../shared/inten
 import { isNativeExecution, readNativeExecution } from '../shared/native-execution.js';
 import { runNativeExecution } from './native.js';
 import {
+  BRANCH_RESOLUTION_VERSION,
+  needsBranchResolution,
+  resolveBranch,
+} from './resolve-branch.js';
+import {
   planSegments,
   stageInstanceId as planStageInstanceId,
 } from '../shared/v2-execution-plan.js';
@@ -192,6 +197,7 @@ const RUNTIME_ARN = () => process.env.AGENTCORE_RUNTIME_ARN;
 const BLOCKS_TABLE = () => process.env.BLOCKS_TABLE;
 const ARTIFACTS_BUCKET = () => process.env.ARTIFACTS_BUCKET || '';
 const SOURCE_CONTROL_FN = () => process.env.SOURCE_CONTROL_FUNCTION;
+const BRANCH_TYPE_CLASSIFIER_FN = () => process.env.BRANCH_TYPE_CLASSIFIER_FUNCTION;
 const APPLICATION_URL = () => process.env.APPLICATION_URL;
 // Add the intent's Jira issue key to intent pull request titles: at the end of a
 // Conventional Commits title, otherwise at the start (intent-pr.js).
@@ -261,12 +267,14 @@ const streamToString = async (body) => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
+// `signal` ends the wait for the answer; the invoked function is not stopped.
 const defaultSourceControlOperation = async ({
   projectId,
   provider,
   repo,
   operation,
   args = {},
+  signal,
 }) => {
   if (!SOURCE_CONTROL_FN()) throw new Error('SOURCE_CONTROL_FUNCTION is not configured');
   const response = await lambda.send(
@@ -284,6 +292,7 @@ const defaultSourceControlOperation = async ({
         }),
       ),
     }),
+    { abortSignal: signal },
   );
   if (response.FunctionError) throw new Error('Source-control service invocation failed');
   const body = parseLambdaPayload(response.Payload);
@@ -293,6 +302,29 @@ const defaultSourceControlOperation = async ({
     });
   }
   return body.result;
+};
+
+// Asks the classifier for the branch type of a new intent (resolve-branch.js).
+// An error carries the fallback reason where it is known; one without a reason
+// means the classifier could not be invoked.
+const defaultClassifyBranchType = async (request, { signal } = {}) => {
+  if (!BRANCH_TYPE_CLASSIFIER_FN()) {
+    throw Object.assign(new Error('The branch type classifier is not configured'), {
+      reason: 'unavailable',
+    });
+  }
+  const response = await lambda.send(
+    new InvokeCommand({
+      FunctionName: BRANCH_TYPE_CLASSIFIER_FN(),
+      InvocationType: 'RequestResponse',
+      Payload: Buffer.from(JSON.stringify(request)),
+    }),
+    { abortSignal: signal },
+  );
+  if (response.FunctionError) {
+    throw Object.assign(new Error('The branch type classifier failed'), { reason: 'failed' });
+  }
+  return parseLambdaPayload(response.Payload);
 };
 
 // Map a timeline event type to the live broadcast payload the UI routes on
@@ -339,6 +371,9 @@ const defaultDeps = () => ({
   loadPlan: (args) => loadExecutionPlan({ ddb, tableName: BLOCKS_TABLE(), ...args }),
   deleteUnusedBranches: (meta, { until } = {}) =>
     deleteUnusedIntentBranches({ meta, operation: defaultSourceControlOperation, logger, until }),
+  // The two collaborators of the step that names the branch of a new execution.
+  classifyBranchType: defaultClassifyBranchType,
+  sourceControlOperation: defaultSourceControlOperation,
   invokeRuntime: defaultInvokeRuntime,
   // The flag of native execution, read before every turn of a native intent.
   // A read that fails counts as disabled, and says why in the log.
@@ -678,6 +713,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // histories have none and replay without it.
     // laneFailurePolicy 'ask': a failed lane stage asks at once whether to retry
     // it; older histories have none and keep halting (section.js runLaneBody).
+    // branchResolutionVersion 1: a run whose execution has no branch names it in
+    // a step of its own (resolve-branch.js); older histories have none.
     return loaded
       ? {
           ...loaded,
@@ -687,6 +724,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
           deliveryPolicyVersion: 1,
           ...(typeof deleteUnusedBranches === 'function' ? { unusedBranchCleanup: true } : {}),
           laneFailurePolicy: 'ask',
+          branchResolutionVersion: BRANCH_RESOLUTION_VERSION,
         }
       : null;
   });
@@ -1023,6 +1061,22 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       'v2.workspace.initializing',
       `Initializing workspace (${(meta.repos ?? []).length} repo(s))…`,
     );
+    // A new execution has no branch yet: name it before the first Git
+    // operation. The result is the checkpoint, so a replay keeps the name.
+    if (needsBranchResolution(meta)) {
+      Object.assign(
+        meta,
+        await ctx.step('resolve-branch', () =>
+          resolveBranch({
+            meta,
+            store,
+            classify: deps.classifyBranchType,
+            sourceControlOperation: deps.sourceControlOperation,
+            logger,
+          }),
+        ),
+      );
+    }
     const initResult = await initWorkspace(ctx, invokeIntentRuntime, {
       mode: claim.initWsMode ?? null,
       runtimeStep,
@@ -1638,6 +1692,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       laneWaitPolicyVersion: meta.laneWaitPolicyVersion ?? 0,
       laneFailurePolicy: meta.laneFailurePolicy === 'ask' ? 'ask' : 'halt',
       intentBranch: meta.branch,
+      branchNaming: meta.branchNaming ?? null,
       cloneBase: {
         repos: meta.repos ?? [],
         baseBranch: meta.baseBranch,

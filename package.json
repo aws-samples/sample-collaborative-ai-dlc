@@ -5,6 +5,7 @@
   "workspaces": [
     "lambda/agentcore",
     "lambda/agents",
+    "lambda/branch-type-classifier",
     "lambda/building-blocks",
     "lambda/code-files",
     "lambda/credential-broker",

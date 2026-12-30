@@ -4,7 +4,6 @@ import {
   makeMergeLock,
   parseChoice,
   validateFanoutOverrides,
-  unitBranchFor,
   laneSessionIdFor,
   feedbackChangedFileReport,
   laneFailureReason,
@@ -148,11 +147,6 @@ describe('validateFanoutOverrides', () => {
 });
 
 describe('lane naming (A2 rules 3 + 6)', () => {
-  it('unit branches are per-section off the intent branch', () => {
-    expect(unitBranchFor('aidlc/i1', 1, 'auth')).toBe('aidlc/i1--s1-unit-auth');
-    expect(unitBranchFor('aidlc/i1', 2, 'auth')).toBe('aidlc/i1--s2-unit-auth');
-  });
-
   it('lane sessions are per (intent, section, unit) and satisfy the 33-char minimum', () => {
     const id = laneSessionIdFor('i1', 1, 'auth');
     expect(id.startsWith('aidlc-intent-i1-s1-auth')).toBe(true);

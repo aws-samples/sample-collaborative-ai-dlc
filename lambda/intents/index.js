@@ -7,7 +7,7 @@ import { readSpaceStageRoleEnforcement } from '../shared/stage-role-enforcement.
 import { spacePermissions, VIEWER_DENIED } from '../shared/space-permissions.js';
 import { reconcileYjsDeletion } from '../shared/yjs-revocation.js';
 import { validateSparseCheckout } from '../shared/sparse-checkout.js';
-import { GIT_REF_PATTERN } from '../shared/repo-validation.js';
+import { effectiveScope, isGitBranchName } from '../shared/branch-naming.js';
 import { mergedUnitPrDelivered } from '../shared/unit-pr-delivery.js';
 import gremlin from 'gremlin';
 import { PartitionStrategy } from 'gremlin/lib/process/traversal-strategy.js';
@@ -556,14 +556,7 @@ const trackerAttachmentImporter = createTrackerAttachmentImporter({
 // the compose dispatch below for the field incident this avoids.
 const runtimeSessionIdFor = intentSessionIdFor;
 
-// The stock scope a compose should be grounded in: the recorded base of a
-// composed grid, or the scope of a selection that names one directly. A
-// customization with NO recorded base has none — its `scope` is a display label
-// that names no SCOPE block, so grounding the composer in it would describe a
-// scope that does not exist and invite a proposal the draft write then refuses.
-const composePolicyScope = (meta) => meta.policyScope ?? (meta.composedGrid ? null : meta.scope);
-// `signal` ends the wait for the answer; the invoked function is not stopped.
-const invokeSourceControl = async (input, { signal } = {}) => {
+const invokeSourceControl = async (input) => {
   if (!SOURCE_CONTROL_FN()) {
     throw Object.assign(new Error('Source-control service is not configured'), {
       code: 'SOURCE_CONTROL_NOT_CONFIGURED',
@@ -575,7 +568,6 @@ const invokeSourceControl = async (input, { signal } = {}) => {
       InvocationType: 'RequestResponse',
       Payload: Buffer.from(JSON.stringify(input)),
     }),
-    { abortSignal: signal },
   );
   if (result.FunctionError) {
     throw Object.assign(new Error('Source-control service invocation failed'), {
@@ -585,18 +577,15 @@ const invokeSourceControl = async (input, { signal } = {}) => {
   return parseLambdaPayload(result.Payload);
 };
 
-const sourceControlOperation = async ({
-  projectId,
-  provider,
-  repo,
-  operation,
-  args = {},
-  signal,
-}) => {
-  const response = await invokeSourceControl(
-    { action: 'operate', projectId, provider, repo, operation, args },
-    { signal },
-  );
+const sourceControlOperation = async ({ projectId, provider, repo, operation, args = {} }) => {
+  const response = await invokeSourceControl({
+    action: 'operate',
+    projectId,
+    provider,
+    repo,
+    operation,
+    args,
+  });
   if (!response?.ok) {
     throw Object.assign(new Error('Source-control operation failed'), {
       code: response?.code || 'SOURCE_CONTROL_OPERATION_FAILED',
@@ -697,32 +686,6 @@ const stopRuntimeSessions = async (
 // what the project-settings UI advertises. Empty prefix disables the merge.
 const AGENT_SETTINGS_SSM_PREFIX = () => process.env.AGENT_SETTINGS_SSM_PREFIX || '';
 const DEFAULT_WORKFLOW_ID = 'aidlc-v2';
-// Branch a started intent runs on: aidlc/<title-slug> — derived from the human
-// title (falling back to the prompt) so the branch is recognizable in git and
-// PR UIs instead of an opaque UUID. Only single hyphens are emitted: `--` is
-// reserved as the unit-lane separator (v2-orchestrator/section.js appends
-// `--s<k>-unit-<slug>`, and the git providers list `<branch>--task-*` refs).
-const slugForBranch = (text) =>
-  String(text || '')
-    .slice(0, 200) // slug is cut to 60 anyway; don't regex a whole prompt
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '') // strip diacritics: "café" -> "cafe"
-    .replace(/[^a-z0-9]+/g, '-') // any other run becomes a single hyphen
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
-    .replace(/-+$/, '');
-
-// `taken` = branch names already claimed by the project's other intents. On a
-// slug collision a short id suffix keeps the branch unique; a title that
-// yields no slug (e.g. all emoji) falls back to the short id alone.
-const branchForIntent = ({ title, prompt, intentId, taken = new Set() }) => {
-  const shortId = String(intentId).replace(/-/g, '').slice(0, 8);
-  const slug = slugForBranch(title) || slugForBranch(prompt) || shortId;
-  const candidate = `aidlc/${slug}`;
-  return taken.has(candidate) ? `${candidate}-${shortId}` : candidate;
-};
-
 // The single base branch and the per-repository map go through the same
 // normalization: surrounding whitespace is not part of a branch name.
 const normalizeBaseBranch = (value) => (typeof value === 'string' ? value.trim() : value);
@@ -758,51 +721,27 @@ const validateBaseBranches = (input, repos) => {
   return { value: Object.keys(out).length ? out : null };
 };
 
-// A name `git check-ref-format --branch` accepts, capped at 200 characters.
-// Base branches come from the code host's branch list, so any name git allows
-// must pass (`feature/#42`, `release+1.2`, non-ASCII); what git refuses is
-// also what would reach it as an option or revision: a leading `-`, `..`,
-// `@{`, whitespace, control characters and `~^:?*[\`, plus the path rules
-// (no empty component, no component that starts with `.` or ends with
-// `.lock`, no trailing `.`). Stricter than git only for `@` alone (read as
-// HEAD) and non-ASCII whitespace.
-const isGitBranchName = (value) =>
-  typeof value === 'string' &&
-  value.length > 0 &&
-  value.length <= 200 &&
-  value !== '@' &&
-  value !== 'HEAD' &&
-  !value.startsWith('-') &&
-  !value.includes('..') &&
-  !value.includes('@{') &&
-  !/[\p{Cc}\s~^:?*[\\]/u.test(value) &&
-  !value.endsWith('.') &&
-  value.split('/').every((part) => part !== '' && !part.startsWith('.') && !part.endsWith('.lock'));
+// The 400 body for a create request that names the working branch, or null.
+// AI-DLC names the branch when the intent starts (v2-orchestrator/
+// resolve-branch.js); the key is refused whatever its value, so no caller
+// believes a name was taken over.
+const removedBranchParameterError = (data) =>
+  data != null && Object.hasOwn(data, 'branch')
+    ? {
+        error:
+          'branch is no longer a parameter: AI-DLC names the branch when the intent starts. Remove it from the request.',
+        code: 'parameter_removed',
+        parameter: 'branch',
+      }
+    : null;
 
-// A caller-chosen working branch is also pushed and used as the prefix of the
-// unit-lane branches `<branch>--s<k>-unit-<slug>`, so it is held to a plain
-// charset (`[A-Za-z0-9._/-]`), no `refs/` spelling, and no `--` or trailing
-// `-`, which would collide with those lane branches.
-const isSafeIntentBranch = (value) =>
-  isGitBranchName(value) &&
-  GIT_REF_PATTERN.test(value) &&
-  !value.startsWith('refs/') &&
-  !value.includes('--') &&
-  !value.endsWith('-');
-
-// The 400 body for a create request whose working branch or single base
-// branch is not usable, or null. Both create paths (platform and native) call
-// it before anything is written; per-repository bases are checked by
-// validateBaseBranches.
-const newIntentBranchError = (data) => {
-  if (data.baseBranch && !isGitBranchName(normalizeBaseBranch(data.baseBranch))) {
-    return { error: 'baseBranch is not a valid branch name' };
-  }
-  if (data.branch && !isSafeIntentBranch(data.branch)) {
-    return { error: 'branch is not a valid branch name' };
-  }
-  return null;
-};
+// The 400 body for a create request whose single base branch is not usable,
+// or null. Both create paths (platform and native) call it before anything is
+// written; per-repository bases are checked by validateBaseBranches.
+const newIntentBaseBranchError = (data) =>
+  data.baseBranch && !isGitBranchName(normalizeBaseBranch(data.baseBranch))
+    ? { error: 'baseBranch is not a valid branch name' }
+    : null;
 
 const getConnection = async () => {
   const host = process.env.NEPTUNE_ENDPOINT;
@@ -5704,7 +5643,7 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
             // the EFFECTIVE values rather than the subset a member changed,
             // which is what lets the annex forbid it reading them off disk.
             ...(meta.aidlcSettings ? { aidlcSettings: meta.aidlcSettings } : {}),
-            ...(composePolicyScope(meta) ? { policyScope: composePolicyScope(meta) } : {}),
+            ...(effectiveScope(meta) ? { policyScope: effectiveScope(meta) } : {}),
             ...(meta.methodologyRelease && meta.methodologyPins
               ? { methodologyPins: meta.methodologyPins }
               : {}),
@@ -8371,77 +8310,6 @@ const resolveIntentRelease = async ({ requestedReleaseId, forAdminTest }) => {
   }
 };
 
-// How long a new intent waits for its repositories to answer the branch lookup.
-// API Gateway ends the create request after 29 seconds; a lookup that outlasts
-// it leaves the client with a timeout and an intent that is saved afterwards.
-const BRANCH_LOOKUP_TIMEOUT_MS = 5000;
-
-// True when `branch` exists in one of the repositories. Workspace init checks
-// out an existing remote branch as it is, which is right for a rewind of the
-// same intent but would start a new intent on the old base, or on the commits,
-// of a branch that an intent no longer in the space left behind. A lookup that
-// fails, or has no answer when the deadline passes, counts as a match: the
-// suffixed name is always safe to use.
-const branchExistsOnRemote = async ({ projectId, repos, repoProviders, gitProvider, branch }) => {
-  // One deadline for all repositories.
-  const signal = AbortSignal.timeout(BRANCH_LOOKUP_TIMEOUT_MS);
-  const matches = await Promise.all(
-    (repos ?? []).map(async (repo) => {
-      try {
-        const head = await sourceControlOperation({
-          projectId,
-          provider: repoProviders?.[repo] || gitProvider || 'github',
-          repo,
-          operation: 'branch-head',
-          args: { branch },
-          signal,
-        });
-        return Boolean(head);
-      } catch (error) {
-        logger.warn('Intent branch lookup failed; using a unique branch name', {
-          code: error?.code ?? null,
-          timedOut: signal.aborted,
-        });
-        return true;
-      }
-    }),
-  );
-  return matches.some(Boolean);
-};
-
-// Branch of a new intent: the caller's override wins; otherwise a readable
-// slug from the title/prompt, de-duplicated against the project's existing
-// intents (best-effort — the listing is capped, and a stale duplicate only
-// means two intents share a branch name candidate, not data corruption) and
-// against the branches already in the intent's repositories.
-const resolveNewIntentBranch = async ({
-  data,
-  projectId,
-  intentId,
-  repos,
-  repoProviders,
-  gitProvider,
-}) => {
-  if (data.branch) return data.branch;
-  const existing = await store.listProjectExecutions({ projectId, limit: 1000 });
-  const taken = new Set(existing.map((m) => m.branch).filter(Boolean));
-  const name = { title: data.title, prompt: data.prompt, intentId };
-  const candidate = branchForIntent(name);
-  if (
-    !taken.has(candidate) &&
-    (await branchExistsOnRemote({
-      projectId,
-      repos,
-      repoProviders,
-      gitProvider,
-      branch: candidate,
-    }))
-  ) {
-    taken.add(candidate);
-  }
-  return branchForIntent({ ...name, taken });
-};
-
 // The environment snapshot a new intent keeps for its whole lifetime. Returns
 // `{ environment }`, or `{ error }` (a 409 body) when the space's environment
 // cannot be resolved.
@@ -8678,7 +8546,6 @@ const handleConfigureIntent = async ({
                 ? configuration.constructionGateAutonomy
                 : meta.constructionGateAutonomy,
           }),
-      branch: meta.branch ?? undefined,
       baseBranch: meta.baseBranch ?? undefined,
       baseBranches: meta.baseBranches ?? undefined,
       ...(!isNativeExecution(meta) && configuration.engine !== 'native'
@@ -8763,8 +8630,8 @@ const handleCreateNativeIntent = async ({
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
   }
-  const branchError = newIntentBranchError(data);
-  if (branchError) return response(400, branchError);
+  const baseBranchError = newIntentBaseBranchError(data);
+  if (baseBranchError) return response(400, baseBranchError);
   const source = normalizeSource(data.source, cfg.trackers);
   const newIntentId = intentIdOverride ?? randomUUID();
   const resolvedEnvironment = await resolveNewIntentEnvironment(cfg);
@@ -8773,15 +8640,6 @@ const handleCreateNativeIntent = async ({
   // it is refused here on the same terms.
   const resolvedPrStrategy = await resolveNewIntentPrStrategy(cfg);
   if (resolvedPrStrategy.error) return response(409, resolvedPrStrategy.error);
-  // Resolved last: it may ask the repositories, which a refused request must not.
-  const branch = await resolveNewIntentBranch({
-    data,
-    projectId,
-    intentId: newIntentId,
-    repos: repositories.repos,
-    repoProviders: cfg.repoProviders,
-    gitProvider: cfg.gitProvider,
-  });
   const meta = await save({
     executionId: newIntentId,
     projectId,
@@ -8793,7 +8651,6 @@ const handleCreateNativeIntent = async ({
     startedBy: sub,
     title: data.title || null,
     prompt: data.prompt || null,
-    branch,
     baseBranch: normalizeBaseBranch(data.baseBranch) || cfg.baseBranch,
     baseBranches,
     repos: repositories.repos,
@@ -8833,6 +8690,9 @@ const handleCreateIntent = async ({
 }) => {
   // Create a DRAFT intent (no Neptune anchor yet — init-ws makes it at Start).
   const data = body ? JSON.parse(body) : {};
+  // Before anything is read or written, for every kind of create.
+  const removedParameter = removedBranchParameterError(data);
+  if (removedParameter) return response(400, removedParameter);
   if (data.draftOnly === true) {
     return handleCreateBusinessDraft({ data, projectId, sub, g, response });
   }
@@ -9420,8 +9280,8 @@ const handleCreateIntent = async ({
   if (baseBranchesError) {
     return response(400, { error: baseBranchesError });
   }
-  const branchError = newIntentBranchError(data);
-  if (branchError) return response(400, branchError);
+  const baseBranchError = newIntentBaseBranchError(data);
+  if (baseBranchError) return response(400, baseBranchError);
   const { value: sparseCheckout, error: sparseCheckoutError } = validateSparseCheckout(
     data.sparseCheckout,
     cfg.repos,
@@ -9469,15 +9329,6 @@ const handleCreateIntent = async ({
       code: 'construction_autonomy_unavailable',
     });
   }
-  // Resolved last: it may ask the repositories, which a refused request must not.
-  const branch = await resolveNewIntentBranch({
-    data,
-    projectId,
-    intentId: newIntentId,
-    repos: cfg.repos,
-    repoProviders: cfg.repoProviders,
-    gitProvider: cfg.gitProvider,
-  });
   const meta = await save({
     executionId: newIntentId,
     projectId,
@@ -9493,7 +9344,6 @@ const handleCreateIntent = async ({
     startedBy: sub,
     title: data.title || null,
     prompt: data.prompt || null,
-    branch,
     baseBranch: normalizeBaseBranch(data.baseBranch) || cfg.baseBranch,
     baseBranches,
     sparseCheckout,

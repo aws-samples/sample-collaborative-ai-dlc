@@ -19,6 +19,7 @@
 // itself looks again at every mark, so such a completion would be taken five
 // minutes late and not be lost.
 
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import {
@@ -163,6 +164,39 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)(
       for (const once of ['native-claim', 'native-mark-running', 'native-finish']) {
         expect(names.filter((name) => name === once)).toHaveLength(1);
       }
+    }, 60_000);
+
+    it('names the branch of a new intent once across suspensions', async () => {
+      const word = `w${randomUUID().slice(0, 8)}`;
+      const world = await nativeWorld(store, {
+        meta: { branch: null, title: `Replay ${word}` },
+        jobs: [PREPARED, waiting('Which plan should this run?'), done()],
+        answers: [freeText('the small plan')],
+      });
+      let classified = 0;
+      world.deps.classifyBranchType = async () => {
+        classified += 1;
+        // A second answer would be another type: a replay must not ask again.
+        return { ok: true, type: classified === 1 ? 'fix' : 'chore', inputCut: false };
+      };
+      world.deps.sourceControlOperation = async () => null;
+      const { execution } = startOnRunner(world);
+      const finished = await execution;
+
+      expect(finished.getResult()).toEqual({ ok: true, intentId: world.executionId, turns: 2 });
+      expect(finished.getInvocations().length).toBeGreaterThan(1);
+      const names = operationNames(finished);
+      expect(names.filter((name) => name === 'native-resolve-branch')).toHaveLength(1);
+      expect(names.indexOf('native-resolve-branch')).toBeLessThan(
+        names.indexOf('native-prepare-cb'),
+      );
+      expect(classified).toBe(1);
+      expect(world.writes.filter((write) => write.branch !== undefined)).toHaveLength(1);
+      expect(await world.row()).toMatchObject({
+        status: 'SUCCEEDED',
+        branch: `fix/aidlc-replay-${word}`,
+        branchNaming: 2,
+      });
     }, 60_000);
 
     it('asks the questions a turn reported once across suspensions, and gives the picks to one turn', async () => {
