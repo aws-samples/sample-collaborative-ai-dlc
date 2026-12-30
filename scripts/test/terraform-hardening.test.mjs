@@ -486,6 +486,13 @@ test('new Neptune clusters are encrypted without replacing an existing cluster',
   );
 });
 
+test('applies leave the WebSocket stage route settings alone, so they cannot write zero limits', () => {
+  const websocket = read('terraform/modules/realtime/websocket.tf');
+  const stage = websocket.match(/resource "aws_apigatewayv2_stage" "main" \{[\s\S]*?\n\}/)[0];
+  assert.match(stage, /lifecycle \{\s*ignore_changes = \[default_route_settings\]\s*\}/);
+  assert.doesNotMatch(stage, /default_route_settings\s*\{|dynamic "default_route_settings"/);
+});
+
 test('the Neptune instance class is configurable without changing existing instances', () => {
   const variables = read('terraform/variables.tf');
   assert.match(
