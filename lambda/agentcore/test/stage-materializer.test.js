@@ -1124,7 +1124,7 @@ describe('the prompt of a multi-repository intent', () => {
       repos: ['acme/api', { url: 'acme/web' }, codeCommit],
     });
     expect(prompt).not.toContain(SINGLE);
-    expect(prompt).toContain('directory is NOT a git repository');
+    expect(prompt).toContain('directory is the workspace root.');
     expect(prompt).toContain('- acme/api: `acme/api/`');
     expect(prompt).toContain('- acme/web: `acme/web/`');
     expect(prompt).toContain(

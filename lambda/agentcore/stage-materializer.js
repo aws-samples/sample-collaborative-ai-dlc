@@ -85,7 +85,7 @@ const annexFor = (policy, repos) => {
     relativeRepoDirs(repos).length > 0
       ? MCP_EXECUTION_ANNEX.replace(
           SINGLE_REPO_SENTENCE,
-          'Your working\n  directory is NOT a git repository: each of the project\'s repositories is\n  already cloned for you into its own directory below it, listed under\n  "Repositories".',
+          'Your working\n  directory is the workspace root. Each project repository is already cloned\n  into its own directory, listed under "Repositories". Read and edit source\n  files inside the relevant repository directory so the engine can commit your\n  changes.',
         )
       : MCP_EXECUTION_ANNEX;
   return policy?.learnings === 'off'
@@ -358,16 +358,16 @@ export const renderRepositories = (repos) => {
   return [
     '## Repositories',
     '',
-    'This project has several git repositories. Your working directory is the plain',
-    'folder above them and NOT a git repository itself. Each repository is checked',
-    'out in its own directory, relative to your working directory:',
+    'This project has several git repositories. Your working directory is the',
+    'workspace root, and each repository is checked out in its own directory,',
+    'relative to it:',
     '',
     ...entries.map(({ url, dir }) => `- ${url}: \`${dir}/\``),
     '',
-    'Where these instructions say "working tree", they mean these directories. A',
-    'source file outside them belongs to no repository and is not committed. Where',
-    'you are told to read something from git, do it from inside the directory of',
-    'that repository.',
+    'In these instructions, "working tree" means the checkout directory of the',
+    'relevant repository. Read and edit source files there so the engine can commit',
+    'them. Where you are told to read something from git, do it from inside that',
+    'directory.',
   ].join('\n');
 };
 
