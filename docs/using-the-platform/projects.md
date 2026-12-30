@@ -86,7 +86,7 @@ The first platform admin is bootstrapped via the CLI during [setup](../getting-s
 
 ### General
 
-- **Space Name** and **Description** — rename the space and say what it is for (up to 500 characters). Spaces created before descriptions existed start with none.
+- **Space Name** and **Description** — rename the space and say what it is for (up to 500 characters). The description appears under the space name on the space page. Spaces created before descriptions existed start with none.
 - **Discovery** — **Discoverable** lists the space, with its description, in [Browse spaces](#browse-spaces-and-access-requests). Off by default. Turning it off cancels any pending access requests.
 - **Runtime** — the space's execution profile. A badge shows the pinned workflow (default `aidlc-v2`). Settings:
   - **Park release (seconds)** — how long an agent session stays warm after parking on a human question before it is stopped (0–900, default 300). Lower values save compute; higher values make near-instant answers resume faster.
