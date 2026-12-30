@@ -40,6 +40,10 @@ import { DEFAULT_CODEX_HOME_ROOT } from './cli/codex-store.js';
 import { codexUntrustedProjectsToml, exclusiveOpenCodeConfig } from './cli/exclusive-mcp.js';
 import { gatewayOnlyMcp } from '../shared/runtime-mcp-policy.js';
 import { renderConversationLanguageBlock } from '../shared/conversation-language.js';
+import {
+  ENVIRONMENT_DESCRIPTION_LIMIT,
+  capEnvironmentDescription,
+} from '../shared/environment-snapshot.js';
 
 // The capability-registry handler ids (aidlc-capabilities.js RUNTIME_HANDLERS)
 // this module implements. Checked against the registry by a test, so a
@@ -491,6 +495,34 @@ export const renderScopePolicy = (policy) => {
   return ['## Scope policy (authoritative for these rituals)', '', ...lines].join('\n');
 };
 
+// The runtime environment the intent pinned at creation, described to the agent
+// only when its administrator shared it with agents (`agentContext` on the
+// snapshot). Otherwise nothing renders, so the prompt stays byte-identical.
+export { ENVIRONMENT_DESCRIPTION_LIMIT };
+export const renderEnvironmentBlock = (environment) => {
+  const context = environment?.agentContext;
+  if (!context || typeof context !== 'object') return '';
+  const lines = [
+    '## Runtime environment',
+    '',
+    `This stage runs in the **${environment.name ?? environment.environmentId ?? 'assigned'}**`,
+    'environment, set by a platform administrator.',
+  ];
+  // Snapshots taken before the cap moved into them can still be longer.
+  const description = capEnvironmentDescription(context.description);
+  if (description) lines.push('', neutralizeTokens(description));
+  const tools = Array.isArray(environment.tools) ? environment.tools : [];
+  if (tools.length) {
+    lines.push('', 'Installed tools (on `PATH`):');
+    for (const tool of tools) {
+      const commands = (tool.executables ?? []).map((executable) => `\`${executable.name}\``);
+      const label = [tool.name ?? tool.toolId, tool.version].filter(Boolean).join(' ');
+      lines.push(`- ${label}${commands.length ? ` (${commands.join(', ')})` : ''}`);
+    }
+  }
+  return lines.join('\n');
+};
+
 // Assemble the full stage prompt. PURE. `ctx`:
 //   stage           — the resolved plan stage (stageId, phase, agentRef, in/out,
 //                      rules refs, humanValidation)
@@ -504,6 +536,8 @@ export const buildStagePrompt = ({
   // { tag, englishName, nativeName } from the intent META (#784); null renders
   // nothing so prompts without the setting stay byte-identical.
   conversationLanguage = null,
+  // The intent's environment snapshot; renders only when shared with agents.
+  environment = null,
   stageBody = '',
   agentPersona = '',
   knowledge = '',
@@ -535,6 +569,8 @@ export const buildStagePrompt = ({
   // the agent reads it before any stage prose it will be answering in it.
   const languageBlock = renderConversationLanguageBlock(conversationLanguage);
   if (languageBlock) sections.push('', languageBlock);
+  const environmentBlock = renderEnvironmentBlock(environment);
+  if (environmentBlock) sections.push('', environmentBlock);
   // The conductor persona (upstream execution-quality doctrine) — loaded from the
   // pinned runtime snapshot so the quality guidance can't drift from upstream.
   // The annex already declared it authoritative for WORK QUALITY (not mechanics);
@@ -1523,6 +1559,7 @@ export const materializeStage = async ({
   unit = null,
   intent = null,
   conversationLanguage = null,
+  environment = null,
   stageBody,
   agentPersona,
   knowledge,
@@ -1572,6 +1609,7 @@ export const materializeStage = async ({
     unit,
     intent,
     conversationLanguage,
+    environment,
     stageBody,
     agentPersona,
     knowledge,

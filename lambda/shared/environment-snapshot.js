@@ -1,6 +1,16 @@
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import { supportsCompatibilityVersion } from './runtime-compatibility.js';
 
+// The stage prompt shows at most this much of a shared description; the
+// snapshot stores no more, so a long one is not copied into every intent.
+export const ENVIRONMENT_DESCRIPTION_LIMIT = 2000;
+export const capEnvironmentDescription = (value) => {
+  const description = String(value ?? '').trim();
+  return description.length > ENVIRONMENT_DESCRIPTION_LIMIT
+    ? `${description.slice(0, ENVIRONMENT_DESCRIPTION_LIMIT)}…`
+    : description;
+};
+
 const environmentKey = (environmentId) => ({ pk: `ENV#${environmentId}`, sk: 'META' });
 const revisionKey = (environmentId, revisionId) => ({
   pk: `ENV#${environmentId}`,
@@ -116,6 +126,15 @@ export const resolvePublishedEnvironment = async ({
     compatibilityVersion,
     verification: revision.verification ?? null,
     tools: revision.flattenedRecipe?.resolvedTools ?? [],
+    // Opt-in per environment, versioned with the image: the description
+    // reaches the stage prompt only when the published revision shares it.
+    ...(revision.agentContext
+      ? {
+          agentContext: {
+            description: capEnvironmentDescription(revision.agentContext.description),
+          },
+        }
+      : {}),
     ...(revision.verification?.sandboxEnforcement === true ? { sandboxEnforcement: true } : {}),
     ...(revision.verification?.agentAuthProtocol
       ? {

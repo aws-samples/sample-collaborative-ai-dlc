@@ -117,6 +117,7 @@ export interface ManagedEnvironment {
   environmentId: string;
   name: string;
   description: string;
+  shareWithAgents?: boolean;
   system: boolean;
   status: EnvironmentStatus;
   baseEnvironmentId: string | null;
@@ -141,6 +142,9 @@ export interface EnvironmentRevision {
   recipe: EnvironmentRecipe;
   flattenedRecipe: EnvironmentRecipe;
   runtimeCompatibilityVersion: string;
+  // What this revision tells agents: null when not shared; absent on
+  // revisions written before the field existed.
+  agentContext?: { description: string } | null;
   imageUri: string | null;
   imageDigest: string | null;
   imageSizeBytes?: number | null;
@@ -353,6 +357,7 @@ export const environmentsService = {
     environmentId?: string;
     name: string;
     description?: string;
+    shareWithAgents?: boolean;
     baseEnvironmentId: string;
     compute?: ComputeSelection;
     recipe: EnvironmentRecipeInput;
@@ -362,6 +367,7 @@ export const environmentsService = {
     input: {
       name?: string;
       description?: string;
+      shareWithAgents?: boolean;
       baseEnvironmentId: string;
       recipe: EnvironmentRecipeInput;
     },

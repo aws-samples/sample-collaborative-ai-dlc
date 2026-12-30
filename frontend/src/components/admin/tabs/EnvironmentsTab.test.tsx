@@ -646,6 +646,68 @@ describe('EnvironmentsTab', () => {
     );
   });
 
+  it('saves whether the environment is shared with agents', async () => {
+    const user = userEvent.setup();
+    render(<EnvironmentsTab />);
+    await screen.findByLabelText('Name');
+
+    const share = screen.getByRole('switch', { name: 'Share with agents' });
+    expect(share).not.toBeChecked();
+    await user.click(share);
+    await user.click(screen.getByRole('button', { name: 'Save as new revision' }));
+
+    expect(update).toHaveBeenCalledWith(
+      'custom',
+      expect.objectContaining({ shareWithAgents: true }),
+    );
+  });
+
+  it('shows the sharing a latest-base rebuild inherited, so it can be turned off', async () => {
+    // r1 published with sharing on, r2 saved with sharing off (META follows
+    // r2), then a latest-base rebuild r3 cloned r1 and was published.
+    const user = userEvent.setup();
+    const rebuilt = {
+      ...custom,
+      status: 'PUBLISHED',
+      shareWithAgents: false,
+      description: 'Draft note',
+      currentRevisionId: 'r-3',
+      publishedRevisionId: 'r-3',
+    };
+    const r1 = {
+      ...revision,
+      status: 'SUPERSEDED',
+      agentContext: { description: 'Use glab.' },
+    };
+    const r2 = { ...revision, revisionId: 'r-2', status: 'DRAFT', agentContext: null };
+    const r3 = {
+      ...revision,
+      revisionId: 'r-3',
+      status: 'PUBLISHED',
+      reason: 'latest-base',
+      agentContext: { description: 'Use glab.' },
+    };
+    list.mockResolvedValue([rebuilt, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : { environment: rebuilt, revisions: [r3, r2, r1], publishedRevision: r3 },
+    );
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('tab', { name: /Definition/ }));
+
+    const share = await screen.findByRole('switch', { name: 'Share with agents' });
+    expect(share).toBeChecked();
+    expect(screen.getByLabelText('Description')).toHaveValue('Use glab.');
+    await user.click(share);
+    await user.click(screen.getByRole('button', { name: 'Save as new revision' }));
+
+    expect(update).toHaveBeenCalledWith(
+      'custom',
+      expect.objectContaining({ shareWithAgents: false }),
+    );
+  });
+
   it('shows a successful image build and lets an admin accept security findings', async () => {
     const user = userEvent.setup();
     const securityEnvironment = {

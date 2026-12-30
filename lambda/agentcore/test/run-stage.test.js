@@ -8506,6 +8506,28 @@ describe('runStage — intent delivery', () => {
     expect(res.ok).toBe(true);
     expect(seen).toEqual({ scope: 'feature' });
   });
+
+  it('passes the environment pinned on META into the materializer', async () => {
+    const environment = {
+      environmentId: 'team-tools',
+      name: 'Team tools',
+      revisionId: 'r-1',
+      agentContext: { description: 'Use glab.' },
+      tools: [{ toolId: 'glab', name: 'GitLab CLI', version: '1.133.0' }],
+    };
+    let seen = 'unset';
+    const deps = baseDeps({
+      spawnFn: okSpawn,
+      store: spyStore({ execution: { executionId: 'e1', environment } }),
+      materializeStage: async ({ environment: pinned }) => {
+        seen = pinned;
+        return { prompt: 'P', mcpConfigPath: '/ws/.aidlc/mcp.json' };
+      },
+    });
+    const res = await runStage(baseArgs, deps);
+    expect(res.ok).toBe(true);
+    expect(seen).toEqual(environment);
+  });
 });
 
 // Release-mode runStage behavior.

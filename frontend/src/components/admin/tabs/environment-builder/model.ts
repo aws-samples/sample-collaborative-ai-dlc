@@ -119,6 +119,7 @@ export interface EnvironmentForm {
   environmentId: string;
   name: string;
   description: string;
+  shareWithAgents: boolean;
   baseEnvironmentId: string;
   compute: ComputeSelection;
   toolVersionIds: string[];
@@ -159,6 +160,7 @@ export const emptyEnvironmentForm = (): EnvironmentForm => ({
   environmentId: '',
   name: '',
   description: '',
+  shareWithAgents: false,
   baseEnvironmentId: 'standard',
   compute: DEFAULT_COMPUTE,
   toolVersionIds: [],
@@ -194,10 +196,16 @@ export const formFromRevision = (
   revision: EnvironmentRevision | null,
 ): EnvironmentForm => {
   const recipe = revision?.recipe;
+  // Sharing is versioned with the revision (a latest-base rebuild inherits
+  // it from its source), so the revision wins over environment metadata.
+  // Older revisions without the field fall back to the metadata.
+  const agentContext = revision?.agentContext;
   return {
     environmentId: environment.environmentId,
     name: environment.name,
-    description: environment.description ?? '',
+    description: agentContext?.description ?? environment.description ?? '',
+    shareWithAgents:
+      agentContext === undefined ? environment.shareWithAgents === true : agentContext !== null,
     baseEnvironmentId:
       environment.environmentId === 'standard'
         ? ''
