@@ -12,6 +12,7 @@ const publish = vi.fn();
 const acceptFindings = vi.fn();
 const recommend = vi.fn();
 const capabilities = vi.fn();
+const update = vi.fn();
 
 vi.mock('@/services/environments', () => ({
   environmentsService: {
@@ -27,6 +28,7 @@ vi.mock('@/services/environments', () => ({
     acceptFindings: (...args: unknown[]) => acceptFindings(...args),
     publish: (...args: unknown[]) => publish(...args),
     recommend: (...args: unknown[]) => recommend(...args),
+    update: (...args: unknown[]) => update(...args),
   },
 }));
 
@@ -126,6 +128,46 @@ describe('ToolsRegistry', () => {
       tool: { toolId: 'go' },
       version: { ...publishedVersion, status: 'FAILED' },
     });
+  });
+
+  // Release feeds are a runtime setting on each family, not a deployment
+  // option, so the panel does not wait for a capability.
+  it('offers a release feed on a family without asking the deployment', async () => {
+    list.mockResolvedValue([goTool]);
+
+    render(<ToolsRegistry />);
+
+    expect(await screen.findByRole('region', { name: 'Release feed' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Set up feed' })).toBeInTheDocument();
+  });
+
+  it("never saves one family's open feed draft to the family selected next", async () => {
+    const user = userEvent.setup();
+    const javaFeed = {
+      enabled: true,
+      source: { type: 'github-tags', repository: 'adoptium/temurin21-binaries' },
+      tagPattern: String.raw`^jdk-(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)$`,
+      track: 'patch',
+      versionTemplate: '{major}.{minor}.{patch}',
+      urlTemplate: 'https://example.com/{tag}/jdk-{arch}.tar.gz',
+      checksum: { algorithm: 'sha256', urlTemplate: '{url}.sha256' },
+      architectures: {},
+      autoPublish: false,
+      autoRecommend: false,
+    };
+    const javaTool = { ...goTool, toolId: 'java', name: 'Java JDK', releaseFeed: javaFeed };
+    list.mockResolvedValue([javaTool, goTool]);
+    update.mockResolvedValue(goTool);
+
+    render(<ToolsRegistry />);
+
+    await user.click(await screen.findByRole('button', { name: 'Edit feed' }));
+    await user.click(screen.getByRole('button', { name: /Go SDK/ }));
+
+    const panel = await screen.findByRole('region', { name: 'Release feed' });
+    expect(within(panel).queryByRole('button', { name: 'Save feed' })).not.toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Set up feed' })).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
   });
 
   it('creates and builds a .NET SDK version from the verification preset', async () => {

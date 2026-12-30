@@ -58,6 +58,7 @@ import {
   type ToolVersionDefinition,
 } from '@/services/environments';
 import { rustInstallerScript } from './tool-presets';
+import { ToolReleaseFeedPanel } from './ToolReleaseFeed';
 import { ApiError } from '@/services/api';
 import { cn } from '@/lib/utils';
 import { ecrImageConsoleUrl, httpsHref, scanFindingsNote } from '@/lib/ecrConsole';
@@ -2108,6 +2109,15 @@ export function ToolsRegistry() {
                       Add distribution or version
                     </Button>
                   </div>
+
+                  {/* Keyed by family, so a draft open on one family is dropped,
+                      never saved, when another family is selected. */}
+                  <ToolReleaseFeedPanel
+                    key={selectedTool.toolId}
+                    tool={selectedTool}
+                    disabled={Boolean(busy)}
+                    onChanged={() => load(selectedTool.toolId)}
+                  />
 
                   {selectedTool.versions.length ? (
                     <>
