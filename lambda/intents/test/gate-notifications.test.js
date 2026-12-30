@@ -7,6 +7,7 @@ import {
   GATE_PENDING_DETAIL_TYPE,
   GATE_PENDING_NOTICE_VERSION,
 } from '../../shared/gate-pending-notice.js';
+import { gateSourceEventId } from '../../shared/gate-source-event.js';
 import { buildNotificationMessages } from '../../shared/notification-message.js';
 import {
   NOTIFICATION_REQUEST_SOURCE,
@@ -17,7 +18,6 @@ import {
   GATE_EXCERPT_LENGTH,
   GATE_INTENT_TITLE_LENGTH,
   createGateNotifications,
-  gateSourceEventId,
 } from '../gate-notifications.js';
 
 const IDS = { projectId: 'p1', intentId: 'i1', executionId: 'i1', humanTaskId: 'q-1' };

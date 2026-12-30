@@ -673,8 +673,11 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement :
       { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) }
       if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && can(statement.Condition["ForAllValues:StringLike"])
-    ] == [{ actions = "dynamodb:Query,dynamodb:DeleteItem", partitions = "user#*" }]
-    error_message = "Browser push lists the devices of a recipient and removes one that is gone, in the partition of a person only: the item of the platform stays out of reach."
+      ] == [
+      { actions = "dynamodb:PutItem,dynamodb:Query", partitions = "slack-message#*" },
+      { actions = "dynamodb:Query,dynamodb:DeleteItem", partitions = "user#*" },
+    ]
+    error_message = "Browser push lists and removes devices in the partition of a person only, and Slack keeps an index of posted messages in partitions of its own: settings and the item of the platform stay out of reach of both."
   }
   assert {
     condition = [

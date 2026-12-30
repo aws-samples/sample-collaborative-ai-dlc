@@ -120,6 +120,7 @@ import { stageInstanceId as planStageInstanceId } from '../shared/v2-execution-p
 import { isSectionGate } from '../shared/stage-responsibilities.js';
 import { mayActOnStages } from '../shared/intent-stage-permissions.js';
 import { isGatePendingNotice } from '../shared/gate-pending-notice.js';
+import { publishGateSettledNotice } from '../shared/gate-settled-notice.js';
 import { createNotificationPublisher } from '../shared/notification-publisher.js';
 import { createGateAccess } from './gate-access.js';
 import { createGateNotifications } from './gate-notifications.js';
@@ -3826,6 +3827,15 @@ const handleGateAnswer = async ({
     if (currentGate?.status === 'pending') return answerConflict();
     return response(409, { error: 'Gate already answered or not pending' });
   }
+  await publishGateSettledNotice(
+    {
+      executionId: intentId,
+      humanTaskId,
+      outcome: answerStatus,
+      by: responder.displayName,
+    },
+    { client: eventBridge },
+  );
   // Optional course correction riding on the answer (docs/v2-steering.md):
   // its STEER row and HUMAN decision were committed atomically above, so an
   // early orchestrator recovery cannot observe one without the other.
@@ -10668,6 +10678,7 @@ const retireParkedRun = async (executionId, reason, { ofRun = null } = {}) => {
     (h) => h.status === 'pending' && (!ofRun || h.orchestratorRunId === ofRun),
   );
   let unretired = 0;
+  const notices = [];
   for (const gate of pending) {
     const superseded = await store
       .supersedeHumanTask({
@@ -10680,6 +10691,14 @@ const retireParkedRun = async (executionId, reason, { ofRun = null } = {}) => {
         unretired += 1;
         return null;
       });
+    if (superseded) {
+      notices.push(
+        publishGateSettledNotice(
+          { executionId, humanTaskId: gate.humanTaskId, outcome: 'superseded' },
+          { client: eventBridge },
+        ),
+      );
+    }
     if (superseded && gate.callbackId) {
       await lambdaClient
         .send(
@@ -10691,6 +10710,7 @@ const retireParkedRun = async (executionId, reason, { ofRun = null } = {}) => {
         .catch((err) => logger.error('Cancel callback send failed', err));
     }
   }
+  await Promise.all(notices);
   for (const wait of (records.units ?? []).filter((unit) => unit.prWaitCallbackId)) {
     await wakeUnitPrWait(wait, {
       reason: 'retired',

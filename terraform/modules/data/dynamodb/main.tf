@@ -143,7 +143,8 @@ resource "aws_dynamodb_table" "notification_store" {
 
 # Notification settings: one item for the platform and one per person. The
 # key names are the ones that lambda/shared/notification-settings.js exports.
-# Only Slack OAuth attempt items carry expiresAt; permanent settings do not.
+# Slack OAuth attempts and the index of posted Slack messages carry expiresAt;
+# permanent settings do not.
 resource "aws_dynamodb_table" "notification_settings" {
   name                        = "${var.project_name}-notification-settings-${var.environment}"
   billing_mode                = local.billing_mode

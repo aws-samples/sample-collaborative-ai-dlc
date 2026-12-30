@@ -38,6 +38,7 @@
 // No log line of this module holds a question, a prompt or a title.
 import { Logger } from '@aws-lambda-powertools/logger';
 import { gateOfPendingNotice } from '../shared/gate-pending-notice.js';
+import { gateSourceEventId } from '../shared/gate-source-event.js';
 import { notificationLine, withNotificationBody } from '../shared/notification-display.js';
 import {
   gateDetailText,
@@ -59,9 +60,6 @@ const logger = new Logger({ persistentKeys: { component: 'intents' } });
 // The lengths of the two texts a record shows, in UTF-16 units.
 export const GATE_EXCERPT_LENGTH = 140;
 export const GATE_INTENT_TITLE_LENGTH = 80;
-
-// One source event per gate. Gate IDs are unique within an execution only.
-export const gateSourceEventId = (executionId, humanTaskId) => `gate:${executionId}:${humanTaskId}`;
 
 // What a record shows: the title of the intent and the start of the prompt
 // of the gate, or of its first question when it has no prompt. A gate that

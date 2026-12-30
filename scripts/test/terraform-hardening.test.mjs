@@ -13,6 +13,7 @@ import {
   PENDING_NOTIFICATIONS_INDEX,
 } from '../../lambda/discussions/constants.js';
 import { GATE_PENDING_DETAIL_TYPE } from '../../lambda/shared/gate-pending-notice.js';
+import { GATE_SETTLED_DETAIL_TYPE } from '../../lambda/shared/gate-settled-notice.js';
 import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
 import {
   NOTIFICATION_PUBLISH_TIMEOUT_MS,
@@ -293,6 +294,16 @@ test('the rule of the notification writer matches the event the publisher sends,
     NOTIFICATION_MESSAGE_FRESH_SECONDS + MESSAGE_GUARD_PENDING_SECONDS <=
       NOTIFICATION_REDACTION_REPEAT_SECONDS,
   );
+});
+
+test('the rule of the settled gates matches the event the intents service sends', () => {
+  const delivery = read('terraform/modules/api/lambda/notification-delivery.tf');
+  assert.equal(
+    delivery.match(/^  gate_settled_detail_type\s*=\s*(.+)$/m)?.[1],
+    `"${GATE_SETTLED_DETAIL_TYPE}"`,
+  );
+  assert.notEqual(GATE_SETTLED_DETAIL_TYPE, GATE_PENDING_DETAIL_TYPE);
+  assert.notEqual(GATE_SETTLED_DETAIL_TYPE, NOTIFICATION_REQUEST_DETAIL_TYPE);
 });
 
 test('the rule of the gate notices matches the event the orchestrator sends and hands it to the intents function', () => {

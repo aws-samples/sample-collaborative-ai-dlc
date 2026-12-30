@@ -14,7 +14,10 @@ import {
 } from '../../shared/notification-store-record.js';
 import { createSlackStore } from '../../shared/slack/store.js';
 import { createSlackClient, changed } from '../../shared/slack/client.js';
+import { createSlackMessages } from '../../shared/slack/messages.js';
+import { gateSourceEventId } from '../../shared/gate-source-event.js';
 import { createSlackSender } from '../slack.js';
+import { createSlackSettler } from '../slack-settled.js';
 import { createNotificationDeliveryHandler } from '../index.js';
 import {
   cleanup,
@@ -113,19 +116,25 @@ beforeEach(async () => {
   );
   const logger = { warn: vi.fn(), error: vi.fn() };
   const pause = vi.fn(async () => {});
-  const sender = createSlackSender({
-    ddb,
-    settingsTableName,
-    settings,
-    memberships,
+  const messages = createSlackMessages({ ddb, tableName: settingsTableName, clock });
+  const slackDeps = {
     store,
     client: createSlackClient({ fetchImpl }),
     notifications,
+    messages,
     platformUrl: 'https://platform.example.com',
     logger,
     clock,
     pause,
+  };
+  const sender = createSlackSender({
+    ...slackDeps,
+    ddb,
+    settingsTableName,
+    settings,
+    memberships,
   });
+  const settle = createSlackSettler(slackDeps);
   const deliver = createNotificationDeliveryHandler({
     channelsOf: settings.getDeliveryChannels,
     spaceChannelsOf: async (input) =>
@@ -199,6 +208,8 @@ beforeEach(async () => {
     fetchImpl,
     logger,
     sender,
+    messages,
+    settle,
     record,
     dispatch,
     pause,
@@ -628,5 +639,142 @@ describe('Slack delivery through the notification pipeline', () => {
       }),
     ).not.toBeNull();
     expect(second).toBeTruthy();
+  });
+});
+
+// Answers as Slack does: every message has a time of its own, and a message in
+// a thread names it.
+const answerLikeSlack = () => {
+  let time = 0;
+  world.fetchImpl.mockImplementation(async (_url, { body }) => {
+    const fields = new URLSearchParams(body);
+    time += 1;
+    const threadTs = fields.get('thread_ts');
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        channel: 'D1',
+        ts: `${time}.1`,
+        message: threadTs ? { thread_ts: threadTs } : {},
+      }),
+    );
+  });
+};
+const calls = (method) =>
+  world.fetchImpl.mock.calls
+    .filter(([url]) => url.endsWith(method))
+    .map(([, { body }]) => new URLSearchParams(body));
+
+describe('the Slack thread of a discussion', () => {
+  beforeEach(answerLikeSlack);
+
+  it('groups what one person gets about a discussion below the first message', async () => {
+    for (const type of ['discussion.mention', 'discussion.reply', 'discussion.mention'])
+      await world.dispatch(await world.record(type));
+    expect(posted().map((message) => [message.get('channel'), message.get('thread_ts')])).toEqual([
+      ['U456', null],
+      ['D1', '1.1'],
+      ['D1', '1.1'],
+    ]);
+  });
+
+  it('starts again for another Slack account, and when the first message is gone', async () => {
+    await world.dispatch(await world.record());
+    await put({ ...world.user, slackAccount: { ...world.user.slackAccount, userId: 'U789' } });
+    await world.dispatch(await world.record());
+    expect(posted()[1].get('thread_ts')).toBeNull();
+    // Slack posts a reply to a message that is gone as a new message.
+    world.fetchImpl.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true, channel: 'D1', ts: '9.1', message: {} })),
+    );
+    await world.dispatch(await world.record());
+    await world.dispatch(await world.record());
+    expect(posted()[3].get('thread_ts')).toBe('9.1');
+  });
+
+  it('does not count a sent message as failed when its thread cannot be stored', async () => {
+    vi.spyOn(world.messages, 'saveThread').mockRejectedValue(new Error('private'));
+    const item = await world.record();
+    expect(await world.dispatch(item)).toEqual({ batchItemFailures: [] });
+    expect((await world.notifications.getNotification(item)).delivery.slack.status).toBe('sent');
+    expect(world.logger.warn).toHaveBeenCalledWith(
+      'Slack message not remembered',
+      expect.objectContaining({ event: 'NotificationSlackNotRemembered' }),
+    );
+  });
+});
+
+describe('a gate that ended', () => {
+  const settled = (executionId, fields = {}) => ({
+    executionId,
+    humanTaskId: 'gate1',
+    outcome: 'answered',
+    by: 'Grace <!here>',
+    ...fields,
+  });
+  const gateRecord = (executionId, type = 'gate.question', shared = false) =>
+    world.record(type, shared, gateSourceEventId(executionId, 'gate1'));
+  beforeEach(answerLikeSlack);
+
+  it('changes the personal and the shared message, and leaves nothing to act on', async () => {
+    const executionId = randomUUID();
+    await world.dispatch(await gateRecord(executionId));
+    await world.dispatch(await gateRecord(executionId, 'question.pending', true));
+    await world.settle(settled(executionId));
+    const updates = calls('chat.update');
+    expect(updates.map((update) => update.get('ts')).toSorted()).toEqual(['1.1', '2.1']);
+    for (const update of updates) {
+      expect(update.get('blocks')).toContain('Answered by Grace <!here>');
+      expect(update.get('blocks')).toContain('Open in AI-DLC');
+      expect(update.get('blocks')).not.toContain('Waiting for');
+    }
+  });
+
+  it('sends nothing for a gate that ended before its message was sent', async () => {
+    const executionId = randomUUID();
+    const item = await gateRecord(executionId);
+    await world.settle(settled(executionId));
+    await world.dispatch(item);
+    expect(posted()).toHaveLength(0);
+  });
+
+  it('changes a message that was on its way when the gate ended', async () => {
+    const executionId = randomUUID();
+    const item = await gateRecord(executionId);
+    const save = world.messages.saveGateMessage;
+    vi.spyOn(world.messages, 'saveGateMessage').mockImplementationOnce(async (...args) => {
+      await world.settle(settled(executionId, { outcome: 'superseded' }));
+      return save(...args);
+    });
+    await world.dispatch(item);
+    const [update, ...others] = calls('chat.update');
+    expect(others).toEqual([]);
+    expect(update.get('blocks')).toContain('No longer needed');
+  });
+
+  it('keeps the text of a removed member out, and other installations alone', async () => {
+    const executionId = randomUUID();
+    const item = await gateRecord(executionId);
+    await world.dispatch(item);
+    vi.spyOn(world.notifications, 'getNotification').mockResolvedValue(null);
+    await world.settle(settled(executionId));
+    expect(calls('chat.update')[0].get('blocks')).not.toContain('do not ping');
+
+    const connection = { ...world.slack.connection, appId: 'A999' };
+    await put({ ...world.platform, channels: { slack: { ...world.slack, connection } } });
+    await world.settle(settled(executionId));
+    expect(calls('chat.update')).toHaveLength(1);
+  });
+
+  it('changes the other messages when Slack refuses one, and logs no text', async () => {
+    const executionId = randomUUID();
+    await world.dispatch(await gateRecord(executionId));
+    await world.dispatch(await gateRecord(executionId, 'question.pending', true));
+    world.fetchImpl.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: false, error: 'message_not_found' })),
+    );
+    await world.settle(settled(executionId));
+    expect(calls('chat.update')).toHaveLength(2);
+    expect(JSON.stringify(world.logger.warn.mock.calls)).not.toMatch(/Grace|do not ping/);
   });
 });

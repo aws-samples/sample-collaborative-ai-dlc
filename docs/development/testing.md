@@ -119,15 +119,19 @@ To test delivery in the deployed environment:
    the form of a gate, answer it in the platform as somebody else, then submit the
    form: the app must say it is settled. A review with findings must have no
    **Decide** button.
-7. Unlink a personal account and produce another event. It must get no Slack
+7. Mention a member twice in one discussion. The second message must be in the
+   Slack thread of the first, and still notify the member. Answer a question in
+   the platform, and cancel a run that waits: the personal messages and the
+   channel post must change to say how the gate ended.
+8. Unlink a personal account and produce another event. It must get no Slack
    message. Disconnect the platform and confirm both personal and shared Slack
    delivery stop. Reconnect and verify the saved choices resume.
-8. Remove the app from the destination channel, then produce an event. Verify
+9. Remove the app from the destination channel, then produce an event. Verify
    a `NotificationSlackFailed` log with `not_in_channel` or `channel_not_found`,
    with no token or message content. Other channels must continue working.
-9. With token rotation enabled, produce a notification after the bot token
-   expires. Delivery must refresh it without an administrator clicking
-   **Check connection**. Test links from the resulting messages while signed out.
+10. With token rotation enabled, produce a notification after the bot token
+    expires. Delivery must refresh it without an administrator clicking
+    **Check connection**. Test links from the resulting messages while signed out.
 
 Automated delivery tests use DynamoDB Local for settings, notification records
 and conditional attempt writes, and injected Slack HTTP responses. They cover
