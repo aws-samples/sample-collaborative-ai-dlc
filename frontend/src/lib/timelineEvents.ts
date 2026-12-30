@@ -505,6 +505,24 @@ function describeRecomposedRun(event: IntentActivityEvent, ctx: TimelineContext)
   };
 }
 
+// A reshape the parked run takes over: nothing was relaunched.
+function describeReshapedRun(event: IntentActivityEvent, ctx: TimelineContext): TimelineContent {
+  const summary = event.summary ?? '';
+  const match = /reshaped the run \((\d+) of (\d+) stages?\)(?: — applies after ([\w.-]+))?/.exec(
+    summary,
+  );
+  const who = displayActor(event.actor, ctx);
+  const after = match?.[3] ? ` · applies after ${displayStageName(match[3])}` : '';
+  return {
+    label: `${who ? capitalizeFirst(who) : 'Someone'} changed the remaining stages`,
+    excerpt: match
+      ? `${match[1]} of ${match[2]} stages${after}`
+      : sanitizedExcerpt(personalized(event, summary, ctx)),
+    category: 'run',
+    runLevel: true,
+  };
+}
+
 function describeRewoundRun(event: IntentActivityEvent): TimelineContent {
   const summary = event.summary ?? '';
 
@@ -552,6 +570,8 @@ function describeRunEvent(
     }
     case 'v2.execution.recomposed':
       return describeRecomposedRun(event, ctx);
+    case 'v2.execution.reshaped':
+      return describeReshapedRun(event, ctx);
     case 'v2.compose.completed': {
       const proposed = summary
         .replace(/^Deterministic keyword match/, 'Keyword match')

@@ -258,7 +258,9 @@ Skip, Abort, approvals and other decisions keep their stage permissions.
 With enforcement on, rewinding or reshaping a run needs decide on every stage
 it resets or reshapes. All three of rewind, reshape and cancel also need decide
 on the stage the run is parked on and on every pending question, because the
-run's open questions are withdrawn. A **Retry** of a
+run's open questions are withdrawn. A reshape that a waiting run takes over
+without a relaunch withdraws nothing, so it needs decide only on the stages it
+adds or removes. A **Retry** of a
 failed run without guidance still needs decide on every pending question. An
 Owner is not affected.
 

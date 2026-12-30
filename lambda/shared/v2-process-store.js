@@ -606,6 +606,10 @@ const EXECUTION_FIELDS = [
   }),
   asGiven('orchestratorRunId', ':orid'),
   asGiven('gateAttachmentsRunId', ':garid'),
+  // In-place reshape (shared/in-place-reshape.js): the run that takes one over,
+  // and the latest one applied.
+  asGiven('reshapeRunId', ':rsrid'),
+  asGiven('reshapeId', ':rsid'),
   asGiven('durableExecutionName', ':den'),
   asGiven('durableExecutionArn', ':dea'),
   asGiven('orchestratorStartedAt', ':osa'),
@@ -726,6 +730,7 @@ const addReadConditions = (
     ifPendingHumanTaskId,
     ifAttachmentRevision = null,
     ifDraftRevision = null,
+    ifReshapeId,
     ifNoPendingGrantRetirements = false,
   },
   { conditions, values },
@@ -758,6 +763,13 @@ const addReadConditions = (
         : 'draftRevision = :ifDraftRevision',
     );
     values[':ifDraftRevision'] = ifDraftRevision;
+  }
+  // Apply a reshape only over the stage selection it was checked against.
+  if (ifReshapeId === null) {
+    conditions.push('attribute_not_exists(reshapeId)');
+  } else if (ifReshapeId !== undefined) {
+    conditions.push('reshapeId = :ifReshapeId');
+    values[':ifReshapeId'] = ifReshapeId;
   }
   // A relaunch requires META to owe no Gateway grant retirement: the jti set
   // is removed once emptied (DynamoDB drops an empty set), so absence means

@@ -282,6 +282,7 @@ describe('timeline events with incomplete historical metadata', () => {
     ['v2.execution.cancelled', 'Run cancelled', 'run'],
     ['v2.execution.rewound', 'Run retried', 'run'],
     ['v2.execution.recomposed', 'Someone reshaped the run', 'run'],
+    ['v2.execution.reshaped', 'Someone changed the remaining stages', 'run'],
     ['v2.compose.completed', 'Composer proposed a plan', 'run'],
     ['v2.question.asked', 'Agent asked 1 question', 'question'],
     ['v2.unit.started', 'Unit started', 'stage'],
@@ -340,6 +341,22 @@ describe('timeline events with incomplete historical metadata', () => {
       label: 'You reshaped the run',
       excerpt: 'You adjusted the scope',
       runLevel: true,
+    });
+  });
+
+  it('says after which stage a reshape of a parked run applies', () => {
+    expect(
+      describeTimelineEvent(
+        event(
+          'v2.execution.reshaped',
+          'ada@example.com reshaped the run (21 of 32 stages) — applies after feasibility',
+          { actor: 'ada@example.com' },
+        ),
+        ctx,
+      ),
+    ).toMatchObject({
+      label: 'You changed the remaining stages',
+      excerpt: '21 of 32 stages · applies after Feasibility',
     });
   });
 

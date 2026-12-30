@@ -5574,6 +5574,183 @@ describe('POST /recompose — in-flight reshape', () => {
     });
   });
 
+  describe('in place (inPlace: true)', () => {
+    const dropBuild = { analyze: 'EXECUTE', optional: 'EXECUTE', build: 'SKIP' };
+    const parkOnOptional = async (sub, projectId, { metaOver = {}, gate = {} } = {}) => {
+      const stageInstanceId = planStageInstanceId('aidlc-v2@4', 'optional');
+      const intent = await seedRun(sub, projectId, {
+        rows: [
+          { stageInstanceId: 'si-analyze', stageId: 'analyze', state: 'SUCCEEDED' },
+          {
+            stageInstanceId,
+            stageId: 'optional',
+            state: 'WAITING_FOR_HUMAN',
+          },
+        ],
+        metaOver: {
+          currentStage: 'optional',
+          pendingHumanTaskId: 'h1',
+          orchestratorRunId: 'run-1',
+          reshapeRunId: 'run-1',
+          ...metaOver,
+        },
+      });
+      seedGate(intent.id, 'h1', { callbackId: 'cb-h1', stageInstanceId });
+      const gateKey = keyOf(`EXEC#${intent.id}`, 'HUMAN#h1');
+      procStore.set(gateKey, { ...procStore.get(gateKey), ...gate });
+      return { intent, metaKey: keyOf(`EXEC#${intent.id}`, 'META'), gateKey };
+    };
+    const setup = async (options) => {
+      const sub = `u-${randomUUID()}`;
+      const projectId = await seedV2Project(sub);
+      seedRecomposeFixtures();
+      return { sub, projectId, ...(await parkOnOptional(sub, projectId, options)) };
+    };
+    const expectUntouchedRun = (before, metaKey, gateKey, gateBefore) => {
+      expect(procStore.get(metaKey)).toEqual(before);
+      expect(procStore.get(gateKey)).toEqual(gateBefore);
+      expect(orchestratorInvokes()).toHaveLength(0);
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+    };
+
+    it('changes the selection and leaves the open question and its stage alone', async () => {
+      const { sub, projectId, intent, metaKey, gateKey } = await setup();
+      const gateBefore = structuredClone(procStore.get(gateKey));
+      const scope = procStore.get(metaKey).scope;
+      const res = await recomposeReq(sub, projectId, intent.id, {
+        composedGrid: dropBuild,
+        inPlace: true,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toMatchObject({
+        status: 'WAITING',
+        reshapeInPlace: true,
+        composedGrid: dropBuild,
+      });
+      const meta = procStore.get(metaKey);
+      expect(meta).toMatchObject({ orchestratorRunId: 'run-1', pendingHumanTaskId: 'h1', scope });
+      expect(meta.reshapeId).toEqual(expect.any(String));
+      expect(procStore.get(gateKey)).toEqual(gateBefore);
+      const optional = [...procStore.values()].find(
+        (row) =>
+          row.type === 'Stage' && row.stageId === 'optional' && row.executionId === intent.id,
+      );
+      expect(optional).toMatchObject({ state: 'WAITING_FOR_HUMAN', attempt: 0 });
+      expect(orchestratorInvokes()).toHaveLength(0);
+      expect(archiveArtifactsSpy).not.toHaveBeenCalled();
+      const events = [...procStore.values()].filter((i) => (i.sk || '').startsWith('EVENT#'));
+      expect(events.map((e) => e.eventType)).toContain('v2.execution.reshaped');
+      expect(events.map((e) => e.eventType)).not.toContain('v2.execution.recomposed');
+    });
+
+    it('updates what an open review says about the stages after it', async () => {
+      const { sub, projectId, intent, gateKey } = await setup({
+        gate: { kind: 'validation', nextStageId: 'build' },
+      });
+      const res = await recomposeReq(sub, projectId, intent.id, {
+        composedGrid: dropBuild,
+        inPlace: true,
+      });
+      expect(res.statusCode).toBe(200);
+      expect(procStore.get(gateKey)).toMatchObject({ status: 'pending', nextStageId: null });
+    });
+
+    it.each([
+      ['a run of an earlier version', { reshapeRunId: undefined }],
+      ['a failed run', { status: 'FAILED', pendingHumanTaskId: null }],
+    ])('refuses %s instead of relaunching it', async (_label, metaOver) => {
+      const { sub, projectId, intent, metaKey, gateKey } = await setup({ metaOver });
+      const before = structuredClone(procStore.get(metaKey));
+      const gateBefore = structuredClone(procStore.get(gateKey));
+      const res = await recomposeReq(sub, projectId, intent.id, {
+        composedGrid: dropBuild,
+        inPlace: true,
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('reshape_in_place_unavailable');
+      expectUntouchedRun(before, metaKey, gateKey, gateBefore);
+    });
+
+    it('refuses to drop the stage the run is parked on', async () => {
+      const { sub, projectId, intent, metaKey, gateKey } = await setup();
+      const before = structuredClone(procStore.get(metaKey));
+      const gateBefore = structuredClone(procStore.get(gateKey));
+      const res = await recomposeReq(sub, projectId, intent.id, {
+        composedGrid: { analyze: 'EXECUTE', optional: 'SKIP', build: 'EXECUTE' },
+        inPlace: true,
+      });
+      expect(res.statusCode).toBe(409);
+      expectUntouchedRun(before, metaKey, gateKey, gateBefore);
+    });
+
+    it('keeps required stages when stage skipping is off', async () => {
+      const { sub, projectId, intent, metaKey, gateKey } = await setup({
+        metaOver: { stageSkipping: 'disabled' },
+      });
+      const before = structuredClone(procStore.get(metaKey));
+      const gateBefore = structuredClone(procStore.get(gateKey));
+      const res = await recomposeReq(sub, projectId, intent.id, {
+        composedGrid: dropBuild,
+        inPlace: true,
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).code).toBe('stage_skipping_disabled');
+      expectUntouchedRun(before, metaKey, gateKey, gateBefore);
+    });
+
+    it('answers 409 when the run moved on during the request', async () => {
+      const { sub, projectId, intent, metaKey } = await setup();
+      beforeMetaUpdate = () => {
+        beforeMetaUpdate = null;
+        procStore.set(metaKey, { ...procStore.get(metaKey), status: 'RUNNING' });
+      };
+      const res = await recomposeReq(sub, projectId, intent.id, {
+        composedGrid: dropBuild,
+        inPlace: true,
+      });
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body).code).toBe('execution_changed');
+      expect(procStore.get(metaKey).composedGrid ?? null).toBeNull();
+    });
+
+    it('needs a decision on the changed stages only', async () => {
+      const owner = randomUUID();
+      const member = randomUUID();
+      const projectId = await seedV2Project(owner);
+      seedRecomposeFixtures();
+      await seedMembership(projectId, member, 'member');
+      await membershipStore.changeLocalRoles({
+        spaceId: projectId,
+        userId: member,
+        actorId: owner,
+        localRoles: ['business-analyst'],
+      });
+      const policies = (buildRole, optionalRole) =>
+        seedStagePolicies([
+          {
+            stageId: 'optional',
+            permissions: { decisionMakerRoles: [optionalRole], contributorRoles: [] },
+          },
+          {
+            stageId: 'build',
+            permissions: { decisionMakerRoles: [buildRole], contributorRoles: [] },
+          },
+        ]);
+      // The member decides the parked stage, not the dropped one.
+      policies('product-owner', 'business-analyst');
+      const { intent, metaKey } = await parkOnOptional(member, projectId);
+      const before = structuredClone(procStore.get(metaKey));
+      const body = { composedGrid: dropBuild, inPlace: true };
+      expectStageDenied(await recomposeReq(member, projectId, intent.id, body));
+      expect(procStore.get(metaKey)).toEqual(before);
+      // And the other way round: nothing of the parked stage is withdrawn.
+      policies('business-analyst', 'product-owner');
+      const other = await parkOnOptional(member, projectId);
+      const res = await recomposeReq(member, projectId, other.intent.id, body);
+      expect(res.statusCode).toBe(200);
+    });
+  });
+
   it('replaces the projection, relaunches at the first not-yet-done stage, pins the grid', async () => {
     const sub = `u-${randomUUID()}`;
     const projectId = await seedV2Project(sub);

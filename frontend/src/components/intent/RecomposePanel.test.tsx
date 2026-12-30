@@ -56,7 +56,7 @@ const renderPanel = (over: Partial<Parameters<typeof RecomposePanel>[0]> = {}) =
       intent={intent()}
       stageRows={[stageRow('analyze', 'SUCCEEDED'), stageRow('optional', 'WAITING_FOR_HUMAN')]}
       workflowVersion={4}
-      onRelaunched={vi.fn()}
+      onApplied={vi.fn()}
       {...over}
     />,
   );
@@ -167,7 +167,7 @@ describe('RecomposePanel', () => {
         intent={intent()}
         stageRows={[stageRow('analyze', 'SUCCEEDED'), stageRow('optional', 'WAITING_FOR_HUMAN')]}
         workflowVersion={4}
-        onRelaunched={vi.fn()}
+        onApplied={vi.fn()}
       />,
     );
     await waitFor(() => expect(compiled).toHaveBeenCalled());
@@ -259,6 +259,69 @@ describe('RecomposePanel', () => {
       }),
     );
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('applies to a parked run without a relaunch and says so', async () => {
+    const user = userEvent.setup();
+    const onApplied = vi.fn();
+    renderPanel({ intent: intent({ reshapeInPlace: true }), onApplied });
+    await screen.findByTestId('stage-grid-editor');
+    const build = () => screen.getByTestId('grid-stage-build').querySelector('input')!;
+    await user.click(build());
+    expect(screen.getByTestId('recompose-effect')).toHaveTextContent(
+      'Applies after the current stage, without a restart. Open questions and answers stay as they are.',
+    );
+    const apply = screen.getByTestId('recompose-apply-manual');
+    expect(apply).toHaveTextContent(/^Apply changes$/);
+    // Flipped back: nothing to apply.
+    await user.click(build());
+    expect(apply).toBeDisabled();
+    await user.click(build());
+    await user.click(apply);
+    await waitFor(() => expect(onApplied).toHaveBeenCalled());
+    expect(recompose).toHaveBeenCalledWith('p1', 'i1', {
+      composedGrid: expect.objectContaining({ optional: 'EXECUTE', build: 'SKIP' }),
+      inPlace: true,
+    });
+    // The run keeps waiting, so the panel starts from its new selection again.
+    await waitFor(() =>
+      expect(screen.queryByTestId('recompose-apply-manual')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('asks for a decision on the changed stages when it applies in place', async () => {
+    const user = userEvent.setup();
+    renderPanel({
+      intent: intent({ reshapeInPlace: true }),
+      mayControlStage: (id) => id !== 'build',
+    });
+    await screen.findByTestId('stage-grid-editor');
+    await user.click(screen.getByTestId('grid-stage-build').querySelector('input')!);
+    expect(screen.getByTestId('recompose-apply-manual')).toBeDisabled();
+  });
+
+  it.each([
+    [
+      'WAITING' as const,
+      'This restarts the run at Optional. Open questions are withdrawn, and answers you have not submitted are not used.',
+    ],
+    ['FAILED' as const, 'This restarts the run at Optional.'],
+  ])('warns what a relaunch of a %s run does', async (status, text) => {
+    const user = userEvent.setup();
+    renderPanel({
+      intent: intent({ status }),
+      stageRows: [
+        stageRow('init', 'SUCCEEDED'),
+        stageRow('analyze', 'SUCCEEDED'),
+        stageRow('optional', status === 'FAILED' ? 'FAILED' : 'WAITING_FOR_HUMAN'),
+      ],
+    });
+    await screen.findByTestId('stage-grid-editor');
+    await user.click(screen.getByTestId('grid-stage-build').querySelector('input')!);
+    expect(screen.getByTestId('recompose-effect').textContent).toBe(text);
+    expect(screen.getByTestId('recompose-apply-manual')).toHaveTextContent(
+      'Apply changes & relaunch',
+    );
   });
 
   it('locks earlier phases while preserving their skipped values', async () => {

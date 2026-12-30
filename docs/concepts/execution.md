@@ -133,6 +133,7 @@ You are never locked out of a running intent:
 - **Revise a past answer** — correct an earlier decision; the revision is delivered at the next safe injection point.
 - **Rewind** — restart from any executed stage, optionally with guidance ("restart functional design, but use DynamoDB instead"). Downstream stages are reset, their artifacts are superseded (kept for lineage, dimmed in the UI), and the run relaunches from the target stage.
 - **Retry** — a rewind without guidance; one click on a failed stage.
+- **Reshape** — add or drop stages that have not run yet. A waiting run keeps its open gate: the API validates the new selection and stores it on `META` under a new `reshapeId`, and the orchestrator re-reads it in a durable step after the current stage, validation gate or parallel section. Everything up to that point must be the same in both plans, and the stages of a section are fixed once its units are planned. A failed run, and a run whose orchestrator does not support this (`reshapeRunId` is not its run id), is relaunched at the first unfinished stage instead.
 - **Cancel** — stop a waiting run; pushed work is preserved on the intent branch.
 
 Steering is immutable and fully audited: corrections are appended, never edited, and every one appears in the timeline and the graph.
