@@ -375,4 +375,57 @@ describe('runQuorumEdit', () => {
     const res = await run;
     expect(res).toMatchObject({ ok: true, editId: 'qe-1' });
   });
+
+  // The intents API refuses a Quorum edit for a native intent, so no session
+  // row exists for one. An event that reaches the orchestrator all the same
+  // ends after the read every edit begins with.
+  it('refuses a native execution after its first read: nothing is dispatched or written', async () => {
+    deps.store.getExecution.mockResolvedValue({ ...META, engine: 'native', status: 'WAITING' });
+    const steps = [];
+    ctx.step = async (name, fn) => {
+      steps.push(name);
+      return fn();
+    };
+
+    const res = await __durableHandler(EVENT, ctx, deps);
+
+    expect(res).toEqual({ ok: false, reason: 'not_supported_for_native' });
+    // The one operation is the first of every edit, so a history from before
+    // this refusal replays as it ran.
+    expect(steps).toEqual(['qe-load-meta']);
+    expect(deps.store.getQuorumEdit).not.toHaveBeenCalled();
+    expect(deps.store.updateQuorumEdit).not.toHaveBeenCalled();
+    expect(deps.store.appendEvent).not.toHaveBeenCalled();
+    expect(deps.store.createSteering).not.toHaveBeenCalled();
+    expect(deps.invokeRuntime).not.toHaveBeenCalled();
+    expect(deps.stopSession).not.toHaveBeenCalled();
+    expect(deps.broadcast).not.toHaveBeenCalled();
+    expect(ctx.resolvers.size).toBe(0);
+  });
+
+  it('ends for an execution that is not there, as before', async () => {
+    deps.store.getExecution.mockResolvedValue(null);
+
+    const res = await __durableHandler(EVENT, ctx, deps);
+
+    expect(res).toEqual({ ok: false, reason: 'execution_not_found' });
+    expect(deps.store.getQuorumEdit).not.toHaveBeenCalled();
+    expect(deps.invokeRuntime).not.toHaveBeenCalled();
+  });
+
+  it('keeps the operations of an edit of a platform intent in their order', async () => {
+    const steps = [];
+    ctx.step = async (name, fn) => {
+      steps.push(name);
+      return fn();
+    };
+    const run = __durableHandler(EVENT, ctx, deps);
+    await vi.waitFor(() => {
+      if (!ctx.resolvers.has('cb-qe-decision-cb-qe-1')) throw new Error('not parked yet');
+    });
+
+    expect(steps.slice(0, 2)).toEqual(['qe-load-meta', 'qe-load-edit']);
+    approve();
+    await run;
+  });
 });

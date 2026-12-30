@@ -18646,6 +18646,64 @@ describe('unused intent branch cleanup (opt-in)', () => {
     expect(JSON.parse(after.body).code).not.toBe('branch_cleanup_in_progress');
   });
 
+  // The two leases of an execution. A delivery holds every route that changes
+  // or deletes the run, and lets a start through; the cleanup of the branches
+  // of a run that ended holds a start as well.
+  it.each([
+    ['its delivery is in progress', 'deliveryLeaseUntil', 'delivery_in_progress', []],
+    [
+      'the branches of its run are cleaned up',
+      'branchCleanupLeaseUntil',
+      'branch_cleanup_in_progress',
+      [['POST', '/start']],
+    ],
+  ])('refuses what changes or deletes a run while %s', async (_, lease, code, alsoHeld) => {
+    const { sub, projectId, intent, metaKey } = await waitingIntent();
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      status: 'SUCCEEDED',
+      [lease]: new Date(Date.now() + 60_000).toISOString(),
+    });
+    const before = structuredClone([...procStore]);
+    const send = (method, suffix, through = projectId) =>
+      handler({
+        httpMethod: method,
+        path: `/projects/${through}/intents/${intent.id}${suffix}`,
+        pathParameters: { projectId: through, intentId: intent.id },
+        body: JSON.stringify({}),
+        ...claims(sub),
+      });
+
+    for (const [method, suffix] of [
+      ['POST', '/rewind'],
+      ['POST', '/recompose'],
+      ['POST', '/cancel'],
+      ['POST', '/repair'],
+      ['DELETE', ''],
+      ...alsoHeld,
+    ]) {
+      const res = await send(method, suffix);
+      expect(res.statusCode, suffix).toBe(409);
+      expect(JSON.parse(res.body).code, suffix).toBe(code);
+    }
+    expect([...procStore]).toEqual(before);
+
+    // A start is not held by a delivery, and no lease holds a request that
+    // asks for the intent through another space: both reach their route.
+    if (alsoHeld.length === 0) {
+      expect(JSON.parse((await send('POST', '/start')).body).code).not.toBe(code);
+    }
+    const otherProject = await seedV2Project(sub);
+    expect((await send('POST', '/cancel', otherProject)).statusCode).toBe(404);
+
+    // Once the lease lapses the request reaches its own checks again.
+    procStore.set(metaKey, {
+      ...procStore.get(metaKey),
+      [lease]: new Date(Date.now() - 1000).toISOString(),
+    });
+    expect(JSON.parse((await send('POST', '/rewind')).body).code).not.toBe(code);
+  });
+
   it('requests a cleanup when an expired durable run is repaired to FAILED', async () => {
     const { sub, projectId, intent, metaKey } = await waitingIntent();
     const expired = new Error('callback timed out');
@@ -26337,6 +26395,597 @@ describe('native engine', () => {
         expect(stranger.statusCode).toBe(403);
         const there = await filesOf(owner, otherProjectId, id, { download: 'notes' });
         expect(there.statusCode).toBe(404);
+      });
+    });
+
+    // What only a platform intent has: the stage actions, the correction of an
+    // answer, the edits of an artifact, the composer, the export of a workflow
+    // and its delivery. A native intent has no stage plan they could act on,
+    // and nothing would carry what they record into a turn, so each is refused
+    // before its route is entered (PR 14 of the plan).
+    describe('the routes of the stage engine', () => {
+      const ANSWERED = 'native-question-answered';
+      const UNIT = { sectionIndex: '0', unitSlug: 'checkout' };
+      // Each route with a request that it takes, and the words its refusal
+      // starts with.
+      const ROUTES = [
+        [
+          'rewind',
+          'POST',
+          '/rewind',
+          {},
+          { fromStageId: 'requirements-analysis' },
+          'Restarting from a stage',
+        ],
+        ['repair', 'POST', '/repair', {}, {}, 'Repairing an execution'],
+        [
+          'recompose',
+          'POST',
+          '/recompose',
+          {},
+          { composedGrid: { 'requirements-analysis': 'EXECUTE' } },
+          'Reshaping the remaining stages',
+        ],
+        ['compose', 'POST', '/compose', {}, {}, 'Composing a workflow'],
+        ['compose-report-upload', 'POST', '/compose-report-upload', {}, {}, 'Composing a workflow'],
+        [
+          'revise',
+          'POST',
+          `/gates/${ANSWERED}/revise`,
+          { humanTaskId: ANSWERED },
+          { message: 'Take the other plan.' },
+          'Revising an answer',
+        ],
+        [
+          'content',
+          'PUT',
+          '/artifacts/a1/content',
+          { artifactId: 'a1' },
+          { content: '# New', ifEditRevision: null, collaborationEpoch: 0 },
+          'Editing an artifact',
+        ],
+        [
+          'verify',
+          'POST',
+          '/artifacts/a1/verify',
+          { artifactId: 'a1' },
+          {},
+          'Verifying an artifact',
+        ],
+        [
+          'quorum-edit',
+          'POST',
+          '/artifacts/a1/quorum-edit',
+          { artifactId: 'a1' },
+          { changeDescription: 'Make it shorter.' },
+          'A Quorum edit',
+        ],
+        [
+          'decision',
+          'POST',
+          '/quorum-edits/qe-1/decision',
+          { editId: 'qe-1' },
+          { decision: 'approve' },
+          'A Quorum edit',
+        ],
+        ['feedback, read', 'GET', '/units/0/checkout/feedback', UNIT, null, 'Unit review feedback'],
+        [
+          'feedback',
+          'POST',
+          '/units/0/checkout/feedback',
+          UNIT,
+          { commentIds: ['c1'] },
+          'Unit review feedback',
+        ],
+        ['export', 'POST', '/export', {}, {}, 'Exporting the workspace'],
+        ['derive', 'POST', '/derive', {}, null, 'Deriving the knowledge graph'],
+        ['delivery', 'POST', '/delivery', {}, { preview: true }, 'Checking the delivery'],
+      ];
+      const STATUSES = [
+        'DRAFT',
+        'CREATED',
+        'RUNNING',
+        'WAITING',
+        'FAILED',
+        'SUCCEEDED',
+        'CANCELLED',
+      ];
+      // An Owner of the space who is a platform admin as well: nobody may more.
+      const admin = (sub) => ({
+        requestContext: {
+          authorizer: { claims: { sub, email: `${sub}@x`, 'cognito:groups': 'platform-admin' } },
+        },
+      });
+      const send = (who, projectId, intentId, [, method, suffix, params, body], over = {}) =>
+        handler({
+          httpMethod: method,
+          path: `/projects/${projectId}/intents/${intentId}${suffix}`,
+          pathParameters: { projectId, intentId, ...params },
+          queryStringParameters: null,
+          ...(body === null ? {} : { body: JSON.stringify(body) }),
+          ...who,
+          ...over,
+        });
+      // An intent in a status, with a question that was answered and, while it
+      // waits, the question it waits at: what the routes would act on.
+      const seeded = async (status, create = createNative) => {
+        const owner = `u-${randomUUID()}`;
+        const projectId = await seedV2Project(owner);
+        const { id } = JSON.parse((await create(owner, projectId)).body);
+        if (status !== 'DRAFT') {
+          setStatus(id, {
+            status,
+            orchestratorRunId: 'run-7',
+            ...(status === 'WAITING' ? { pendingHumanTaskId: GATE } : {}),
+            ...(status === 'FAILED'
+              ? { failure: { code: 'cli_error', message: 'It ended.' } }
+              : {}),
+          });
+          seedGate(id, ANSWERED, { status: 'answered', stageInstanceId: null });
+          if (status === 'WAITING')
+            seedGate(id, GATE, { stageInstanceId: null, callbackId: 'cb-native' });
+        }
+        return { owner, projectId, id };
+      };
+      // Everything a route could reach: the table, the orchestrator and the
+      // other Lambdas, the runtime, the bucket and the flag.
+      const reached = () => ({
+        rows: structuredClone([...procStore]),
+        table: ddbMock.calls().length,
+        lambdas: lambdaMock.calls().length,
+        runtime: agentcoreMock.calls().length,
+        bucket: s3Mock.calls().length,
+        flag: flagReads().length,
+      });
+      const refusal = (words) => ({
+        error: `${words} is not supported for a native intent`,
+        code: 'not_supported_for_native',
+      });
+
+      it.each(ROUTES)(
+        'refuses %s for a native intent in every status, and reaches nothing but its row',
+        async (...route) => {
+          for (const status of STATUSES) {
+            const { owner, projectId, id } = await seeded(status);
+            const before = reached();
+
+            const res = await send(admin(owner), projectId, id, route);
+
+            expect(res.statusCode, status).toBe(409);
+            expect(JSON.parse(res.body), status).toEqual(refusal(route[5]));
+            // One read of the row, a consistent one, and nothing else.
+            const after = reached();
+            expect(after, status).toEqual({ ...before, table: before.table + 1 });
+            const read = ddbMock.calls().at(-1).args[0];
+            expect(read, status).toBeInstanceOf(GetCommand);
+            expect(read.input, status).toMatchObject({
+              Key: { pk: `EXEC#${id}`, sk: 'META' },
+              ConsistentRead: true,
+            });
+          }
+        },
+      );
+
+      it.each(ROUTES)('lets %s of a platform intent through to its route', async (...route) => {
+        for (const status of STATUSES) {
+          const { owner, projectId, id } = await seeded(status, createIntent);
+
+          const res = await send(admin(owner), projectId, id, route).catch((error) => ({
+            statusCode: 500,
+            body: JSON.stringify({ error: String(error?.message ?? error) }),
+          }));
+
+          expect(JSON.parse(res.body).code, status).not.toBe('not_supported_for_native');
+        }
+      });
+
+      // Three of the routes did something for a native intent before they were
+      // refused. The same requests still do it for a platform intent.
+      it('still records a correction, hands out an upload address and derives for a platform intent', async () => {
+        process.env.AGENTCORE_RUNTIME_ARN = 'arn:aws:bedrock-agentcore:eu-west-1:123:runtime/x';
+        try {
+          const byName = (name) => ROUTES.find(([route]) => route === name);
+          const waitingIntent = await seeded('WAITING', createIntent);
+          const revised = await send(
+            admin(waitingIntent.owner),
+            waitingIntent.projectId,
+            waitingIntent.id,
+            byName('revise'),
+          );
+          expect(revised.statusCode).toBe(201);
+          expect(
+            procStore.get(keyOf(`EXEC#${waitingIntent.id}`, `HUMAN#${ANSWERED}`)).revisionSteerId,
+          ).toEqual(expect.any(String));
+
+          const draft = await seeded('DRAFT', createIntent);
+          const rowReads = () =>
+            ddbMock
+              .commandCalls(GetCommand)
+              .map((call) => call.args[0].input.Key)
+              .filter((key) => key?.pk === `EXEC#${draft.id}` && key?.sk === 'META').length;
+          const readsBefore = rowReads();
+          const upload = await send(
+            admin(draft.owner),
+            draft.projectId,
+            draft.id,
+            byName('compose-report-upload'),
+          );
+          expect(upload.statusCode).toBe(200);
+          // What the list costs a platform intent: one read of its row before
+          // the read of the route.
+          expect(rowReads()).toBe(readsBefore + 2);
+          expect(JSON.parse(upload.body).key).toContain(draft.id);
+
+          const runtimeCalls = agentcoreMock.commandCalls(InvokeAgentRuntimeCommand).length;
+          await send(
+            admin(waitingIntent.owner),
+            waitingIntent.projectId,
+            waitingIntent.id,
+            byName('derive'),
+          );
+          expect(agentcoreMock.commandCalls(InvokeAgentRuntimeCommand)).toHaveLength(
+            runtimeCalls + 1,
+          );
+        } finally {
+          delete process.env.AGENTCORE_RUNTIME_ARN;
+        }
+      });
+
+      it.each([
+        ['switched off', () => setNativeFlag('disabled')],
+        [
+          'never set',
+          () =>
+            ssmMock
+              .on(GetParameterCommand, { Name: FLAG })
+              .rejects(Object.assign(new Error('none'), { name: 'ParameterNotFound' })),
+        ],
+      ])(
+        'refuses them while native execution is %s, without a read of the flag',
+        async (_, flag) => {
+          // The intent was created while the flag was on.
+          const { owner, projectId, id } = await seeded('WAITING');
+          flag();
+          const before = reached();
+
+          for (const route of ROUTES) {
+            const res = await send(admin(owner), projectId, id, route);
+            expect(res.statusCode, route[0]).toBe(409);
+            expect(JSON.parse(res.body), route[0]).toEqual(refusal(route[5]));
+          }
+
+          expect(reached()).toEqual({ ...before, table: before.table + ROUTES.length });
+        },
+      );
+
+      // The route is not entered, so it reads nothing of the request: a body
+      // that no route could read gets the answer of a body that one takes.
+      it('refuses a request that its route could not read in the same way', async () => {
+        const { owner, projectId, id } = await seeded('FAILED');
+        const before = structuredClone([...procStore]);
+
+        for (const route of ROUTES) {
+          for (const body of ['{"fromStageId":', '', '[]', 'null']) {
+            const res = await send(admin(owner), projectId, id, route, { body });
+            expect(res.statusCode, `${route[0]} ${body}`).toBe(409);
+            expect(JSON.parse(res.body), `${route[0]} ${body}`).toEqual(refusal(route[5]));
+          }
+        }
+
+        expect([...procStore]).toEqual(before);
+      });
+
+      // Who may act on the space is decided first, as for every route.
+      it('answers a viewer, a stranger and a request without a member before it answers for the intent', async () => {
+        const { projectId, id } = await seeded('WAITING');
+        const viewer = `viewer-${randomUUID()}`;
+        await seedMembership(projectId, viewer, 'viewer');
+        const before = reached();
+
+        for (const route of ROUTES) {
+          const asViewer = await send(claims(viewer), projectId, id, route);
+          if (route[1] === 'GET') {
+            // A viewer reads, so the read is answered for the intent.
+            expect(asViewer.statusCode, route[0]).toBe(409);
+            expect(JSON.parse(asViewer.body), route[0]).toEqual(refusal(route[5]));
+          } else {
+            expect(asViewer.statusCode, route[0]).toBe(403);
+            expect(JSON.parse(asViewer.body).code, route[0]).toBe('SPACE_WRITE_FORBIDDEN');
+          }
+          const asStranger = await send(claims(`stranger-${randomUUID()}`), projectId, id, route);
+          expect(asStranger.statusCode, route[0]).toBe(403);
+          expect(JSON.parse(asStranger.body), route[0]).toEqual({ error: 'Not a project member' });
+          const asNobody = await send({ requestContext: {} }, projectId, id, route);
+          expect(asNobody.statusCode, route[0]).toBe(401);
+        }
+
+        // The one read of the viewer is the row of the intent.
+        expect(reached()).toEqual({ ...before, table: before.table + 1 });
+      });
+
+      // `derive` is for platform admins. A member who is none is told so by
+      // the route, as for a platform intent, and not what the intent is.
+      it('leaves a member who is no platform admin to the answer of derive', async () => {
+        const { owner, projectId, id } = await seeded('WAITING');
+        const derive = ROUTES.find(([name]) => name === 'derive');
+        const before = reached();
+
+        const res = await send(claims(owner), projectId, id, derive);
+
+        expect(res.statusCode).toBe(403);
+        expect(JSON.parse(res.body).code).toBe('PLATFORM_ADMIN_REQUIRED');
+        expect(reached()).toEqual(before);
+        // Every other route is answered for the intent, admin or not.
+        for (const route of ROUTES.filter((entry) => entry !== derive)) {
+          const answered = await send(claims(owner), projectId, id, route);
+          expect(answered.statusCode, route[0]).toBe(409);
+          expect(JSON.parse(answered.body), route[0]).toEqual(refusal(route[5]));
+        }
+      });
+
+      // Every route that the API has below an intent is decided for a native
+      // intent: it is refused, or it is named here as kept. The routes are read
+      // from the Terraform that makes them, so a route that is added without
+      // such a decision fails this test: refuse it in PLATFORM_ONLY_ROUTES of
+      // the intents Lambda, or keep it here, and say so in the list of the plan
+      // (docs/development/native-execution-plan.md, PR 14).
+      describe('every route of an intent in the API', () => {
+        const KEPT = [
+          'GET ',
+          'PATCH ',
+          'DELETE ',
+          'GET /graph',
+          'GET /audit',
+          'GET /outputs',
+          'POST /start',
+          'POST /cancel',
+          'POST /resume',
+          'GET /composes',
+          'GET /attachments',
+          'POST /attachments/upload',
+          'GET /attachments/import',
+          'POST /attachments/import',
+          'DELETE /attachments/{attachmentId}',
+          'POST /realtime-token',
+          'POST /gates/{humanTaskId}/answer',
+          'PUT /gates/{humanTaskId}/draft',
+          'GET /artifacts',
+          'GET /artifacts/{artifactId}/impact',
+          'GET /artifacts/{artifactId}/versions',
+          'GET /artifacts/{artifactId}/versions/{versionId}',
+        ];
+        const REFUSED = [
+          'POST /rewind',
+          'POST /repair',
+          'POST /recompose',
+          'POST /compose',
+          'POST /compose-report-upload',
+          'POST /gates/{humanTaskId}/revise',
+          'PUT /artifacts/{artifactId}/content',
+          'POST /artifacts/{artifactId}/verify',
+          'POST /artifacts/{artifactId}/quorum-edit',
+          'POST /quorum-edits/{editId}/decision',
+          'GET /units/{sectionIndex}/{unitSlug}/feedback',
+          'POST /units/{sectionIndex}/{unitSlug}/feedback',
+          'POST /export',
+          'POST /derive',
+          'POST /delivery',
+        ];
+        // The method and the path below the intent of every route that the
+        // intents Lambda serves, as API Gateway is given them.
+        const apiRoutes = () => {
+          const terraform = readFileSync(
+            new URL('../../../terraform/modules/api/routes.tf', import.meta.url),
+            'utf8',
+          );
+          const resources = new Map(
+            [
+              ...terraform.matchAll(
+                /resource "aws_api_gateway_resource" "(\w+)" \{\s*rest_api_id\s*=\s*\S+\s*parent_id\s*=\s*aws_api_gateway_resource\.(\w+)\.id\s*path_part\s*=\s*"([^"]+)"/g,
+              ),
+            ].map(([, name, parent, part]) => [name, { parent, part }]),
+          );
+          // The path of a resource below the intent, or null where it is none.
+          const below = (name) => {
+            const parts = [];
+            for (let at = name; at !== 'intent'; at = resources.get(at).parent) {
+              if (!resources.has(at)) return null;
+              parts.unshift(resources.get(at).part);
+            }
+            return parts.map((part) => `/${part}`).join('');
+          };
+          const table = terraform.slice(terraform.indexOf('intent_routes = {'));
+          return [
+            ...table
+              .slice(0, table.indexOf('\n  }\n'))
+              .matchAll(/resource = aws_api_gateway_resource\.(\w+)\.id, method = "(\w+)"/g),
+          ]
+            .map(([, resource, method]) => ({ method, path: below(resource) }))
+            .filter((route) => route.path !== null)
+            .map((route) => `${route.method} ${route.path}`);
+        };
+
+        it('is refused for a native intent or kept, and none is left undecided', async () => {
+          const routes = apiRoutes();
+          // The API has the routes this test knows, and no other.
+          expect(routes.toSorted()).toEqual([...KEPT, ...REFUSED].toSorted());
+
+          const refused = [];
+          for (const route of routes) {
+            const [method, path] = route.split(' ');
+            const { owner, projectId, id } = await seeded('WAITING');
+            const res = await handler({
+              httpMethod: method,
+              path: `/projects/${projectId}/intents/${id}${path.replaceAll(/\{\w+\}/g, 'x1')}`,
+              pathParameters: {
+                projectId,
+                intentId: id,
+                ...Object.fromEntries(
+                  [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) => [name, 'x1']),
+                ),
+              },
+              queryStringParameters: null,
+              ...(method === 'GET' ? {} : { body: '{}' }),
+              ...admin(owner),
+            });
+            if (JSON.parse(res.body)?.code === 'not_supported_for_native') refused.push(route);
+          }
+          expect(refused.toSorted()).toEqual(REFUSED.toSorted());
+        });
+
+        it('is one of the routes that the tests above send', () => {
+          // Each refused route of the API has its row in ROUTES, and each row
+          // is a route of the API.
+          const sent = ROUTES.map(
+            ([, method, suffix, params]) =>
+              `${method} ${Object.entries(params).reduce(
+                (path, [name, value]) => path.replace(`/${value}`, `/{${name}}`),
+                suffix,
+              )}`,
+          );
+          expect(sent.toSorted()).toEqual(REFUSED.toSorted());
+        });
+      });
+
+      // A lease holds an execution while it is delivered or while the branches of
+      // its run are cleaned up, and a route that changes the run answers with
+      // the lease. For a native intent a route of this list changes nothing: it
+      // is refused first, with the answer of every other moment.
+      it('refuses them for a native intent whose execution a lease holds', async () => {
+        const { owner, projectId, id } = await seeded('FAILED');
+        const soon = new Date(Date.now() + 60_000).toISOString();
+        setStatus(id, { deliveryLeaseUntil: soon, branchCleanupLeaseUntil: soon });
+        const before = structuredClone([...procStore]);
+
+        for (const route of ROUTES) {
+          const res = await send(admin(owner), projectId, id, route);
+          expect(res.statusCode, route[0]).toBe(409);
+          expect(JSON.parse(res.body), route[0]).toEqual(refusal(route[5]));
+        }
+
+        expect([...procStore]).toEqual(before);
+        // What a native intent keeps is held by the lease, as for every intent.
+        const cancelled = await request(owner, projectId, id, 'POST', '/cancel');
+        expect(cancelled.statusCode).toBe(409);
+        expect(JSON.parse(cancelled.body).code).toBe('delivery_in_progress');
+      });
+
+      // The refusal says that the intent is native. A member of another space
+      // is told what the route told them before: that there is no such intent.
+      it('says nothing of a native intent to a member of another space', async () => {
+        const { id } = await seeded('WAITING');
+        const other = `u-${randomUUID()}`;
+        const otherProject = await seedV2Project(other);
+        const before = structuredClone([...procStore]);
+
+        for (const route of ROUTES) {
+          const res = await send(admin(other), otherProject, id, route);
+          expect(res.statusCode, route[0]).toBe(404);
+          expect(JSON.parse(res.body).code, route[0]).toBeUndefined();
+        }
+        const missing = await send(admin(other), otherProject, randomUUID(), ROUTES[0]);
+        expect(missing.statusCode).toBe(404);
+
+        expect([...procStore]).toEqual(before);
+      });
+
+      // What a native intent keeps: its start, the answer to its question, its
+      // cancel and its resume have tests of their own above. These are the
+      // reads, and the answer that is sent again.
+      it.each([
+        ['the intent', ''],
+        ['its composes', '/composes'],
+        ['its graph', '/graph'],
+        ['its audit', '/audit'],
+        ['its outputs', '/outputs'],
+        ['its artifacts', '/artifacts'],
+        ['its attachments', '/attachments'],
+      ])('still reads %s of a native intent', async (_, suffix) => {
+        const { owner, projectId, id } = await seeded('WAITING');
+
+        const res = await request(owner, projectId, id, 'GET', suffix, {
+          queryStringParameters: null,
+        });
+
+        expect(res.statusCode).toBe(200);
+      });
+
+      it.each([
+        ['the versions', '/artifacts/a1/versions'],
+        ['the impact', '/artifacts/a1/impact'],
+      ])('still looks for %s of an artifact of a native intent', async (_, suffix) => {
+        const { owner, projectId, id } = await seeded('WAITING');
+
+        const res = await request(owner, projectId, id, 'GET', suffix, {
+          pathParameters: { projectId, intentId: id, artifactId: 'a1' },
+        });
+
+        // It has no artifact yet: the route says so, and not that it is native.
+        expect(res.statusCode).toBe(404);
+        expect(JSON.parse(res.body)).toEqual({ error: 'Artifact not found' });
+      });
+
+      // A route is refused by its method and the end of its path. Another
+      // method on such a path is not such a route: the handler answers it as
+      // it answers every read of an intent.
+      it('leaves another method on the path of such a route to the handler', async () => {
+        const { owner, projectId, id } = await seeded('WAITING');
+
+        for (const suffix of ['/export', '/rewind', '/delivery']) {
+          const res = await request(owner, projectId, id, 'GET', suffix, {
+            queryStringParameters: null,
+          });
+          expect(res.statusCode, suffix).toBe(200);
+          expect(JSON.parse(res.body).intent, suffix).toMatchObject({ id, engine: 'native' });
+        }
+      });
+
+      // A route is refused by its whole path below the intent. A kept route
+      // whose last part reads like the end of a refused one is not such a
+      // route: the version of an artifact that is named "feedback".
+      it('leaves a kept route whose path ends like a refused one to its handler', async () => {
+        const { owner, projectId, id } = await seeded('WAITING');
+
+        const res = await request(owner, projectId, id, 'GET', '/artifacts/a1/versions/feedback', {
+          pathParameters: { projectId, intentId: id, artifactId: 'a1', versionId: 'feedback' },
+        });
+
+        expect(res.statusCode).toBe(404);
+        expect(JSON.parse(res.body)).toEqual({ error: 'Artifact version not found' });
+      });
+
+      // A preflight names nobody. The handler answers it before it asks who
+      // may act, so the list is not asked either: the browser may send the
+      // request, and the request is what is refused.
+      it('answers the preflight of such a route as before, and reaches nothing', async () => {
+        const { projectId, id } = await seeded('WAITING');
+        const before = reached();
+
+        for (const route of ROUTES) {
+          const res = await send({}, projectId, id, route, { httpMethod: 'OPTIONS', body: null });
+          expect(res.statusCode, route[0]).toBe(200);
+          expect(JSON.parse(res.body), route[0]).toEqual({});
+        }
+
+        expect(reached()).toEqual(before);
+      });
+
+      it('still sends the recorded answer of a native intent again', async () => {
+        const { owner, projectId, id, gateKey } = await waiting();
+        // The answer was recorded and its callback never arrived.
+        procStore.set(gateKey, { ...procStore.get(gateKey), status: 'answered', answer: REPLY });
+
+        const res = await request(owner, projectId, id, 'POST', '/resume');
+
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body)).toMatchObject({
+          resumed: true,
+          intent: { id, engine: 'native' },
+        });
+        const sent = callbacks();
+        expect(sent).toHaveLength(1);
+        expect(sent[0].CallbackId).toBe('cb-native');
+        expect(JSON.parse(Buffer.from(sent[0].Result).toString())).toEqual({ answer: REPLY });
       });
     });
 

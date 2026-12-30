@@ -168,7 +168,9 @@ function CompactQuestionRow({
     ? (steering.find((s) => s.steerId === gate.revisionSteerId) ?? null)
     : null;
   const intentStatus = detail?.intent.status ?? '';
+  // A native intent has no stage engine to deliver a correction of an answer.
   const canRevise =
+    !isNativeIntent(detail?.intent) &&
     gateAccess(gate).access?.decide &&
     answered &&
     !['SUCCEEDED', 'CANCELLED'].includes(intentStatus);

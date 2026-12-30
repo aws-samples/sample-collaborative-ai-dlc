@@ -17,6 +17,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { displayStageName, humanizeSlug } from '@/lib/displayNames';
+import { isNativeIntent } from '@/lib/nativeIntent';
 import { useIntent } from '@/contexts/IntentContext';
 import {
   intentsService,
@@ -70,11 +71,13 @@ export function ArtifactStaleBadge({
   artifact: IntentArtifact;
   className?: string;
 }) {
-  const { projectId, intentId, reload, stageAccess } = useIntent();
+  const { projectId, intentId, detail, reload, stageAccess } = useIntent();
   const { readOnly: spaceReadOnly } = useSpacePermissions();
   const readOnly = spaceReadOnly || !stageAccess(artifact.createdByStageInstanceId)?.decide;
   const [verifying, setVerifying] = useState(false);
   if (!artifact.staleSince) return null;
+  // A native intent has no stage engine to record a verification with: the badge stands alone.
+  const native = isNativeIntent(detail?.intent);
 
   const verify = async () => {
     setVerifying(true);
@@ -110,27 +113,29 @@ export function ArtifactStaleBadge({
             Review it, then mark it verified — or update it (a new edit clears the marker too).
           </TooltipContent>
         </Tooltip>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="xs"
-              className="text-muted-foreground"
-              loading={verifying}
-              disabled={readOnly || verifying}
-              onClick={(e) => {
-                e.stopPropagation();
-                verify();
-              }}
-            >
-              {!verifying && <ShieldCheck aria-hidden="true" />}
-              Mark verified
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent className="text-xs">
-            Reviewed — still valid despite the upstream edit
-          </TooltipContent>
-        </Tooltip>
+        {!native && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="xs"
+                className="text-muted-foreground"
+                loading={verifying}
+                disabled={readOnly || verifying}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  verify();
+                }}
+              >
+                {!verifying && <ShieldCheck aria-hidden="true" />}
+                Mark verified
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent className="text-xs">
+              Reviewed — still valid despite the upstream edit
+            </TooltipContent>
+          </Tooltip>
+        )}
       </span>
     </TooltipProvider>
   );
@@ -146,7 +151,7 @@ export function ArtifactEditControls({
   onStartEdit: () => void;
   className?: string;
 }) {
-  const { projectId, intentId, reload } = useIntent();
+  const { projectId, intentId, detail, reload } = useIntent();
   const blocked = useArtifactEditability(artifact);
 
   const [impact, setImpact] = useState<ArtifactImpact | null>(null);
@@ -207,6 +212,9 @@ export function ArtifactEditControls({
       setSubmitting(false);
     }
   };
+
+  // A native intent has no stage engine to carry an edit of a document into its run.
+  if (isNativeIntent(detail?.intent)) return null;
 
   const consumedBy = impact?.consumingStages ?? [];
   const downstream = impact?.downstream ?? [];

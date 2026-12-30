@@ -135,6 +135,7 @@ import {
   isNativeExecution,
   nativeUnsupportedInputError,
   normalizeEngine,
+  notSupportedForNative,
   readNativeExecution,
 } from '../shared/native-execution.js';
 import { nativeGateAnswerIssue, storedNativeGateAnswer } from '../shared/native-gate.js';
@@ -2361,6 +2362,86 @@ const mapQuorumEdit = (q) => ({
   completedAt: q.completedAt ?? null,
 });
 
+// ── Routes of the stage engine ──
+// What only a platform intent has: the stage actions, the correction of an
+// answer, the edits of an artifact, the composer, the export of a workflow and
+// its delivery. Each entry is a route of the handler below, by its method and
+// its path below the intent as the API names it, with the words its refusal
+// starts with, and whether the route is for platform admins alone. A route that
+// a later change builds for a native intent leaves this list
+// (docs/development/native-execution-plan.md).
+const platformOnly = (method, path, action, { adminOnly = false } = {}) => ({
+  method,
+  path: new RegExp(`/intents/[^/]+${path.replaceAll(/\{\w+\}/g, '[^/]+')}$`),
+  action,
+  adminOnly,
+});
+const PLATFORM_ONLY_ROUTES = [
+  platformOnly('POST', '/rewind', 'Restarting from a stage'),
+  platformOnly('POST', '/repair', 'Repairing an execution'),
+  platformOnly('POST', '/recompose', 'Reshaping the remaining stages'),
+  platformOnly('POST', '/compose', 'Composing a workflow'),
+  platformOnly('POST', '/compose-report-upload', 'Composing a workflow'),
+  platformOnly('POST', '/gates/{humanTaskId}/revise', 'Revising an answer'),
+  platformOnly('PUT', '/artifacts/{artifactId}/content', 'Editing an artifact'),
+  platformOnly('POST', '/artifacts/{artifactId}/verify', 'Verifying an artifact'),
+  platformOnly('POST', '/artifacts/{artifactId}/quorum-edit', 'A Quorum edit'),
+  platformOnly('POST', '/quorum-edits/{editId}/decision', 'A Quorum edit'),
+  platformOnly('GET', '/units/{sectionIndex}/{unitSlug}/feedback', 'Unit review feedback'),
+  platformOnly('POST', '/units/{sectionIndex}/{unitSlug}/feedback', 'Unit review feedback'),
+  platformOnly('POST', '/export', 'Exporting the workspace'),
+  platformOnly('POST', '/derive', 'Deriving the knowledge graph', { adminOnly: true }),
+  platformOnly('POST', '/delivery', 'Checking the delivery'),
+];
+
+// A native intent has no stage plan these routes could act on, and nothing
+// would carry what they record into a turn of the coding CLI. It is refused
+// before the route is entered, so the request is not read, nothing is written
+// and neither a model nor the runtime is called for it, whatever the flag says.
+// A platform intent passes, and so does an intent that is not there or belongs
+// to another space: its route answers as it did.
+const refusedForNative = async ({ event, projectId, intentId, response }) => {
+  const route = PLATFORM_ONLY_ROUTES.find(
+    ({ method, path }) => method === event.httpMethod && path.test(event.path ?? ''),
+  );
+  if (!route) return null;
+  // A route for platform admins answers everybody else itself, as it did.
+  if (route.adminOnly && requirePlatformAdmin(event)) return null;
+  const meta = await store.getExecution(intentId, { consistentRead: true });
+  if (meta?.projectId !== projectId || !isNativeExecution(meta)) return null;
+  return response(409, notSupportedForNative(route.action));
+};
+
+// A route that starts, ends or deletes a run is refused while a lease holds the
+// execution: a delivery in progress, or the cleanup of the branches of a run
+// that ended.
+const heldByLease = async ({ event, projectId, intentId, response }) => {
+  const { httpMethod, path } = event;
+  if (
+    intentId &&
+    (httpMethod === 'DELETE' ||
+      (httpMethod === 'POST' && /\/(start|rewind|recompose|cancel|repair)$/.test(path ?? '')))
+  ) {
+    const current = await store.getExecution(intentId, { consistentRead: true });
+    const held = (until) => current?.projectId === projectId && Date.parse(until) > Date.now();
+    if (!path?.endsWith('/start') && held(current?.deliveryLeaseUntil)) {
+      return response(409, {
+        error: 'Delivery is in progress. Wait for it to finish before changing this execution.',
+        code: 'delivery_in_progress',
+      });
+    }
+    // The ended run's unused-branch cleanup holds it (store claimBranchCleanup):
+    // a relaunch now could have a branch it re-created deleted.
+    if (held(current?.branchCleanupLeaseUntil)) {
+      return response(409, {
+        error: "The run's unused branches are being cleaned up. Try again in a moment.",
+        code: 'branch_cleanup_in_progress',
+      });
+    }
+  }
+  return null;
+};
+
 // ── Authorization ──
 const authorize = async (g, projectId, sub, response) => {
   if (!sub) return { res: response(401, { error: 'Unauthorized' }) };
@@ -3563,12 +3644,7 @@ const nativeGateAnswer = async ({
   if (!isNativeExecution(meta)) return { answer };
   if (!(await nativeExecutionEnabled())) return { refusal: nativeExecutionDisabled(response) };
   if (steeringMessage) {
-    return {
-      refusal: response(409, {
-        error: 'A note to the agent is not supported for a native intent',
-        code: 'not_supported_for_native',
-      }),
-    };
+    return { refusal: response(409, notSupportedForNative('A note to the agent')) };
   }
   if (answerStatus !== 'answered') {
     return {
@@ -5540,16 +5616,6 @@ const handleComposeIntent = async ({ event, body, projectId, intentId, sub, resp
     return response(409, {
       error: 'Choose the AI-DLC configuration before composing',
       code: 'intent_configuration_required',
-    });
-  }
-  // A native intent has no stage plan, and a proposal could not be applied to
-  // it: `scope` and `composedGrid` are refused on a native draft. Refused here,
-  // whatever the flag says, so that no mode of this route reaches the composer
-  // and spends a model call (docs/development/native-execution-plan.md).
-  if (isNativeExecution(meta)) {
-    return response(409, {
-      error: 'Composing a workflow is not supported for a native intent',
-      code: 'not_supported_for_native',
     });
   }
   const data = body ? JSON.parse(body) : {};
@@ -9794,28 +9860,10 @@ export const handler = async (event, context) => {
     ) {
       return response(403, VIEWER_DENIED);
     }
-    if (
-      intentId &&
-      (httpMethod === 'DELETE' ||
-        (httpMethod === 'POST' && /\/(start|rewind|recompose|cancel|repair)$/.test(path ?? '')))
-    ) {
-      const current = await store.getExecution(intentId, { consistentRead: true });
-      const held = (until) => current?.projectId === projectId && Date.parse(until) > Date.now();
-      if (!path?.endsWith('/start') && held(current?.deliveryLeaseUntil)) {
-        return response(409, {
-          error: 'Delivery is in progress. Wait for it to finish before changing this execution.',
-          code: 'delivery_in_progress',
-        });
-      }
-      // The ended run's unused-branch cleanup holds it (store claimBranchCleanup):
-      // a relaunch now could have a branch it re-created deleted.
-      if (held(current?.branchCleanupLeaseUntil)) {
-        return response(409, {
-          error: "The run's unused branches are being cleaned up. Try again in a moment.",
-          code: 'branch_cleanup_in_progress',
-        });
-      }
-    }
+    const refused =
+      (await refusedForNative({ event, projectId, intentId, response })) ??
+      (await heldByLease({ event, projectId, intentId, response }));
+    if (refused) return refused;
 
     // Await each route so failures reach catch and finally closes the graph
     // connection only after the route has finished using it.

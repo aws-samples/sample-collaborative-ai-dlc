@@ -351,6 +351,43 @@ describe('StageDetail', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('retry denied');
   });
 
+  // A native intent has no stage engine, and the API refuses a rewind of it:
+  // its stage offers neither action, also when the row counts as planned.
+  describe('retry and restart on a native intent', () => {
+    // The statuses of an intent in which a platform intent may be rewound.
+    const STATUSES = ['FAILED', 'WAITING', 'SUCCEEDED', 'CANCELLED'] as const;
+    const retry = () => screen.queryByRole('button', { name: 'Retry stage' });
+    const restart = () => screen.queryByRole('button', { name: 'Restart from this stage' });
+
+    it.each(STATUSES)(
+      'offers a failed stage of a %s platform intent both, and a finished one its restart',
+      (status) => {
+        g.intentDetail = { intent: { status }, metrics: [] };
+        const failed = render(<StageDetail row={row} />);
+        expect(retry()).toBeInTheDocument();
+        expect(restart()).toBeInTheDocument();
+        failed.unmount();
+
+        render(<StageDetail row={{ ...row, state: 'SUCCEEDED' }} />);
+        expect(retry()).toBeNull();
+        expect(restart()).toBeInTheDocument();
+      },
+    );
+
+    it.each(STATUSES)('offers the same stages of a %s native intent neither', (status) => {
+      g.intentDetail = { intent: { status, engine: 'native' }, metrics: [] };
+      const failed = render(<StageDetail row={row} />);
+      expect(retry()).toBeNull();
+      expect(restart()).toBeNull();
+      failed.unmount();
+
+      render(<StageDetail row={{ ...row, state: 'SUCCEEDED' }} />);
+      expect(retry()).toBeNull();
+      expect(restart()).toBeNull();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+  });
+
   // Gates read as a status, away from the action row.
   // A stage with four gates used to show four pills ("Question · Answered"
   // twice, "Question · Withdrawn", "Question · Waiting for answer") beside a

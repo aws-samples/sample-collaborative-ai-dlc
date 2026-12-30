@@ -50,6 +50,17 @@ export const normalizeEngine = (value) => {
   };
 };
 
+// The answer to an action that only the stage engine of a platform intent
+// serves: a restart from a stage, a correction of an answer, an edit of an
+// artifact, the composer and the like. A native intent has no stage plan they
+// could act on, and nothing would carry their effect into a turn of the coding
+// CLI, so each is refused by name (docs/development/native-execution-plan.md).
+export const NOT_SUPPORTED_FOR_NATIVE = 'not_supported_for_native';
+export const notSupportedForNative = (action) => ({
+  error: `${action} is not supported for a native intent`,
+  code: NOT_SUPPORTED_FOR_NATIVE,
+});
+
 // Inputs that select or shape the platform's stage plan. A native intent has
 // no workflow, scope, release or stage plan of its own, so the intents API
 // refuses them by name instead of storing a value nothing reads.

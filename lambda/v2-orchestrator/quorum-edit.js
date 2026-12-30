@@ -29,6 +29,7 @@ import { credentialProviderForCli } from '../shared/agent-credentials.js';
 import { commandDefinition } from '../shared/agent-command-registry.js';
 import { gatewayScopeForCommand } from '../shared/gateway-grant.js';
 import { quorumEditSessionIdFor } from '../shared/runtime-session-ids.js';
+import { NOT_SUPPORTED_FOR_NATIVE, isNativeExecution } from '../shared/native-execution.js';
 import { GATEWAY_GRANT_RETIREMENT_FAILURE, retireGrantDurably } from './grant-retirement.js';
 
 const nowIso = () => new Date().toISOString();
@@ -58,13 +59,24 @@ const decodeCallback = (raw) => {
   }
 };
 
+// Why no edit runs for this execution, or null. A native intent has no stage
+// plan, and the intents API refuses a Quorum edit for it before a session row
+// exists. An event that arrives all the same ends after the read that every
+// edit begins with: no operation is added, and nothing is dispatched or
+// written (docs/development/native-execution-plan.md).
+const editRefusal = (meta) => {
+  if (!meta) return 'execution_not_found';
+  return isNativeExecution(meta) ? NOT_SUPPORTED_FOR_NATIVE : null;
+};
+
 export const runQuorumEdit = async (event, ctx, deps) => {
   const { store, invokeRuntime: rawInvokeRuntime, stopSession, broadcast } = deps;
   const { intentId, executionId, editId } = event;
   if (!intentId || !executionId || !editId) return { ok: false, reason: 'missing_identity' };
 
   const meta = await ctx.step('qe-load-meta', () => store.getExecution(executionId));
-  if (!meta) return { ok: false, reason: 'execution_not_found' };
+  const refusal = editRefusal(meta);
+  if (refusal) return { ok: false, reason: refusal };
   const edit = await ctx.step('qe-load-edit', () => store.getQuorumEdit(executionId, editId));
   if (!edit) return { ok: false, reason: 'quorum_edit_not_found' };
   const { projectId } = meta;
