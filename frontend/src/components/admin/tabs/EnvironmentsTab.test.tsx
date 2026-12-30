@@ -31,6 +31,8 @@ vi.mock('@/services/environments', () => ({
     rebuild: (...args: unknown[]) => rebuild(...args),
     rebuildAll: vi.fn(),
     retire: (...args: unknown[]) => retire(...args),
+    // The Scheduled Refresh card has its own tests; it stays loading here.
+    getRefresh: () => new Promise(() => {}),
   },
   toolsService: {
     list: (...args: unknown[]) => listTools(...args),
@@ -642,6 +644,48 @@ describe('EnvironmentsTab', () => {
         description: custom.description,
         baseEnvironmentId: javaBase.environmentId,
         recipe: expect.objectContaining({ toolVersionIds: [] }),
+      }),
+    );
+  });
+
+  it('keeps Apply OS updates when saving a new revision', async () => {
+    const user = userEvent.setup();
+    const patchedRecipe = { ...recipe, osUpdates: true };
+    const patched = {
+      ...custom,
+      status: 'PUBLISHED',
+      publishedRevisionId: 'r-1',
+    };
+    const patchedRevision = {
+      ...revision,
+      status: 'PUBLISHED',
+      recipe: patchedRecipe,
+      flattenedRecipe: patchedRecipe,
+    };
+    list.mockResolvedValue([patched, standard]);
+    get.mockImplementation(async (environmentId: string) =>
+      environmentId === 'standard'
+        ? standardDetail
+        : {
+            environment: patched,
+            revisions: [patchedRevision],
+            publishedRevision: patchedRevision,
+          },
+    );
+    update.mockResolvedValue({});
+
+    render(<EnvironmentsTab />);
+    await user.click(await screen.findByRole('tab', { name: /Definition/ }));
+    const name = await screen.findByLabelText('Name');
+    expect(screen.getByRole('switch', { name: 'Apply OS updates' })).toBeChecked();
+    await user.clear(name);
+    await user.type(name, 'Custom patched');
+    await user.click(screen.getByRole('button', { name: 'Save as new revision' }));
+
+    expect(update).toHaveBeenCalledWith(
+      'custom',
+      expect.objectContaining({
+        recipe: expect.objectContaining({ osUpdates: true }),
       }),
     );
   });

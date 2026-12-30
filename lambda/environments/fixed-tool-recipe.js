@@ -5,6 +5,7 @@ import {
   SECRET_COMMAND,
   SECRET_NAME,
   SECRET_VALUE,
+  OS_UPDATE_LINE,
   protectedManifestStageLines,
   protectedRuntimeEpilogueLines,
   verificationEpilogue,
@@ -53,6 +54,7 @@ const RECIPE_KEYS = new Set([
   'aptPackages',
   'environmentVariables',
   'buildCommands',
+  'osUpdates',
 ]);
 const TOOL_KEYS = new Set(['version', 'source', 'url', 'checksum', 'stripComponents']);
 const CHECKSUM_ALGORITHMS = new Set(['sha256', 'sha512']);
@@ -172,6 +174,9 @@ export const validateRecipe = (recipe) => {
     issues.push(
       issue('schemaVersion', `schemaVersion must be ${FIXED_TOOL_RECIPE_SCHEMA_VERSION}`),
     );
+  }
+  if (recipe.osUpdates !== undefined && typeof recipe.osUpdates !== 'boolean') {
+    issues.push(issue('osUpdates', 'osUpdates must be true or false'));
   }
   if (recipe.base !== null && recipe.base !== undefined) {
     const base = recipe.base;
@@ -299,6 +304,7 @@ export const flattenRecipe = (recipe, parent = null) => ({
     ...recipe.environmentVariables,
   },
   buildCommands: [...(parent?.buildCommands ?? []), ...(recipe.buildCommands ?? [])],
+  ...(recipe.osUpdates ? { osUpdates: true } : {}),
 });
 
 const quote = (value) => `'${String(value).replaceAll("'", "'\"'\"'")}'`;
@@ -360,6 +366,7 @@ export const generateDockerfile = (inputRecipe) => {
     'COPY manifest.json checksums.json sbom.spdx.json verification.sh /opt/managed/',
     'RUN chmod 0555 /opt/managed/installers/*.sh /opt/managed/verification.sh',
   ];
+  if (recipe.osUpdates) lines.push(OS_UPDATE_LINE);
   if (recipe.aptPackages.length) {
     const packages = recipe.aptPackages.map((pkg) => `${pkg.name}=${pkg.version}`).join(' ');
     lines.push(

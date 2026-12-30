@@ -125,6 +125,7 @@ export interface EnvironmentForm {
   aptPackages: KeyValueEntry[];
   environmentVariables: KeyValueEntry[];
   buildCommands: string[];
+  osUpdates: boolean;
 }
 
 export const formArchitecture = (form: Pick<EnvironmentForm, 'compute'>): ToolArchitecture =>
@@ -165,6 +166,8 @@ export const emptyEnvironmentForm = (): EnvironmentForm => ({
   aptPackages: [],
   environmentVariables: [],
   buildCommands: [],
+  // Off until an administrator turns it on; existing ones keep their recipe.
+  osUpdates: false,
 });
 
 export const isCatalogRecipe = (
@@ -212,6 +215,7 @@ export const formFromRevision = (
       ([name, value]) => ({ name, value }),
     ),
     buildCommands: [...(recipe?.buildCommands ?? [])],
+    osUpdates: recipe?.osUpdates === true,
   };
 };
 
@@ -227,6 +231,7 @@ export const recipeFromForm = (form: EnvironmentForm): EnvironmentRecipeInput =>
       .map((entry) => [entry.name.trim(), entry.value]),
   ),
   buildCommands: form.buildCommands.map((command) => command.trim()).filter(Boolean),
+  ...(form.osUpdates ? { osUpdates: true } : {}),
 });
 
 const PACKAGE_PATTERN = /^[a-z0-9][a-z0-9+.-]*$/;
@@ -300,3 +305,34 @@ export const environmentIdPreview = (value: string) => {
 };
 
 export const formFingerprint = (form: EnvironmentForm) => JSON.stringify(form);
+
+const GATED_SEVERITIES = new Set(['CRITICAL', 'HIGH']);
+
+type ScannedRevision = Pick<EnvironmentRevision, 'scanFindings'>;
+
+const completeFindings = (revision: ScannedRevision | null) => {
+  const scan = revision?.scanFindings;
+  return scan?.findings && !scan.findingsTruncated && !scan.incomplete ? scan.findings : null;
+};
+
+const findingKey = (finding: { id: string; packageName?: string | null }) =>
+  `${finding.id}|${finding.packageName ?? ''}`;
+
+// Critical and High findings the published revision has and a prepared
+// revision does not, matched by finding and package: what publishing it would
+// fix. Null when either scan is missing or partial, so a partial scan never
+// reads as a fix.
+export const findingsFixedSincePublished = (
+  prepared: ScannedRevision,
+  published: ScannedRevision | null,
+): number | null => {
+  const preparedFindings = completeFindings(prepared);
+  const publishedFindings = completeFindings(published);
+  if (!preparedFindings || !publishedFindings) return null;
+  const remaining = new Set(preparedFindings.map(findingKey));
+  return publishedFindings.filter(
+    (finding) =>
+      GATED_SEVERITIES.has(String(finding.severity).toUpperCase()) &&
+      !remaining.has(findingKey(finding)),
+  ).length;
+};

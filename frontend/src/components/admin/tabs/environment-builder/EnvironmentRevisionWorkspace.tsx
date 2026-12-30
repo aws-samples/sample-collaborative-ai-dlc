@@ -33,7 +33,7 @@ import type {
 import { environmentsService } from '@/services/environments';
 import { cn } from '@/lib/utils';
 import { ecrImageConsoleUrl, httpsHref, scanFindingsNote } from '@/lib/ecrConsole';
-import { isCatalogRecipe } from './model';
+import { findingsFixedSincePublished, isCatalogRecipe } from './model';
 import {
   ACTIVE_REVISION_STATUSES,
   Disclosure,
@@ -494,6 +494,13 @@ export function EnvironmentRevisionWorkspace({
     !findingsAcceptedAt && (selectedRevision.status === 'SECURITY_REVIEW' || legacySecurityFailure);
   const critical = Number(selectedRevision.scanFindings?.severityCounts?.CRITICAL ?? 0);
   const high = Number(selectedRevision.scanFindings?.severityCounts?.HIGH ?? 0);
+  // A prepared replacement that fixes findings the serving revision has, so a
+  // patched image does not sit unnoticed until someone compares the scans.
+  const fixedFindings =
+    ['READY', 'SECURITY_REVIEW'].includes(selectedRevision.status) &&
+    selectedRevision.revisionId !== environment.publishedRevisionId
+      ? findingsFixedSincePublished(selectedRevision, detail.publishedRevision)
+      : null;
 
   return (
     <div className="min-w-0 space-y-3">
@@ -637,6 +644,13 @@ export function EnvironmentRevisionWorkspace({
         <div className="mt-3 border-t pt-3">
           <Lifecycle revision={selectedRevision} />
         </div>
+        {fixedFindings !== null && fixedFindings > 0 && (
+          <p className="mt-3 flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Fixes {fixedFindings} Critical or High finding{fixedFindings === 1 ? '' : 's'} the
+            published revision still has.
+          </p>
+        )}
       </div>
 
       <Evidence key={selectedRevision.revisionId} revision={selectedRevision} />

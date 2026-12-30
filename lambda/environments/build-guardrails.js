@@ -61,6 +61,17 @@ export const protectedManifestStageLines = (baseRef) => [
 ];
 
 /**
+ * The platform's OS update step, emitted when a recipe sets `osUpdates`. It
+ * applies the Debian updates published since the base image was built, the
+ * same step the core image Dockerfile runs. Fixed text, never administrator
+ * input, so it is not subject to FORBIDDEN_COMMAND; it runs before the recipe's
+ * packages so pinned packages install against the updated index. apt never
+ * writes the protected trees, which the manifest check still verifies.
+ */
+export const OS_UPDATE_LINE =
+  'RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*';
+
+/**
  * Trailing Dockerfile lines, emitted after the administrator build commands:
  * bring in the manifest the build could not touch, verify the protected trees
  * against it, then drop back to the non-root runtime user and restore the image
