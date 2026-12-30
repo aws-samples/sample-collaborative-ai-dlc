@@ -527,10 +527,10 @@ describe('managed tool control API', () => {
     });
   });
 
-  it('marks environments when a published version becomes recommended', async () => {
+  it('tells environments which version a new recommendation replaces', async () => {
     const tool = {
       toolId: 'java',
-      recommendedVersionId: null,
+      recommendedVersionId: 'tv-java-17',
     };
     const store = {
       ...baseStore(),
@@ -573,11 +573,12 @@ describe('managed tool control API', () => {
       actor: 'admin@example.com',
       architecture: 'arm64',
     });
-    expect(environmentStore.markToolUpdatesAvailable).toHaveBeenCalledWith(
-      'java',
-      'tv-java-21',
-      'arm64',
-    );
+    expect(environmentStore.markToolUpdatesAvailable).toHaveBeenCalledWith({
+      toolId: 'java',
+      replacedVersionId: 'tv-java-17',
+      recommendedVersionId: 'tv-java-21',
+      architecture: 'arm64',
+    });
   });
 
   it('rejects missing and cyclic recommended dependencies', async () => {

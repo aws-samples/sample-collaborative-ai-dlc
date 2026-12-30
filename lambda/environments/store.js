@@ -422,6 +422,15 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       environment.environmentId === 'standard'
         ? null
         : (revision.recipe?.base?.environmentId ?? environment.baseEnvironmentId);
+    // A tool-update notice is closed by a revision that moves off the version
+    // it is about. A revision that keeps that version leaves the environment
+    // behind, and the open notice is what the next recommendation finds.
+    const selectedVersionIds = new Map(
+      (revision.flattenedRecipe?.resolvedTools ?? []).map((tool) => [tool.toolId, tool.versionId]),
+    );
+    const toolUpdates = (environment.toolUpdates ?? []).filter(
+      (update) => selectedVersionIds.get(update.toolId) === update.currentVersionId,
+    );
     const environmentCondition = environment.publishedRevisionId
       ? {
           expression: 'publishedRevisionId = :previousPublished AND #status <> :retired',
@@ -457,14 +466,14 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
           Key: environmentKey(environment.environmentId),
           ConditionExpression: environmentCondition.expression,
           UpdateExpression:
-            'SET publishedRevisionId = :revision, currentRevisionId = :revision, baseEnvironmentId = :base, #status = :published, updateAvailable = :no, toolUpdates = :emptyUpdates, updatedAt = :at',
+            'SET publishedRevisionId = :revision, currentRevisionId = :revision, baseEnvironmentId = :base, #status = :published, updateAvailable = :no, toolUpdates = :toolUpdates, updatedAt = :at',
           ExpressionAttributeNames: { '#status': 'status' },
           ExpressionAttributeValues: {
             ':revision': revision.revisionId,
             ':base': baseEnvironmentId,
             ':published': 'PUBLISHED',
             ':no': false,
-            ':emptyUpdates': [],
+            ':toolUpdates': toolUpdates,
             ':at': publishedAt,
             ':retired': 'RETIRED',
             ...environmentCondition.values,
@@ -553,7 +562,17 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     return changed;
   };
 
-  const markToolUpdatesAvailable = async (toolId, recommendedVersionId, architecture = 'arm64') => {
+  // A recommendation replaces the family's previous one. The environments on
+  // the replaced version are told to move, and a notice that is still open for
+  // the tool follows the recommendation. An environment that selected another
+  // published version, such as a second major line, is not behind and gets no
+  // notice.
+  const markToolUpdatesAvailable = async ({
+    toolId,
+    replacedVersionId = null,
+    recommendedVersionId,
+    architecture = 'arm64',
+  }) => {
     const environments = await listEnvironments();
     const changed = [];
     for (const environment of environments) {
@@ -568,6 +587,8 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       // A recommendation only applies to environments of the same
       // architecture; the other architecture has its own slot.
       if ((selected.architecture === 'x86_64' ? 'x86_64' : 'arm64') !== architecture) continue;
+      const noticeOpen = (environment.toolUpdates ?? []).some((update) => update.toolId === toolId);
+      if (selected.versionId !== replacedVersionId && !noticeOpen) continue;
       const toolUpdates = [
         ...(environment.toolUpdates ?? []).filter((update) => update.toolId !== toolId),
         {

@@ -116,6 +116,40 @@ describe('catalog-backed environment recipes', () => {
     expect(resolved.flattenedRecipe.resolvedTools).toHaveLength(2);
   });
 
+  it('keeps the dependency version the environment selects over the recommended one', async () => {
+    const java21 = version({ toolId: 'java', versionId: 'tv-java-21', number: '21.0.8' });
+    const java25 = version({ toolId: 'java', versionId: 'tv-java-25', number: '25.0.1' });
+    const maven = version({
+      toolId: 'maven',
+      versionId: 'tv-maven-3',
+      number: '3.9.11',
+      dependencies: ['java'],
+      executables: [{ name: 'mvn', path: 'bin/mvn' }],
+    });
+    const resolved = await resolveCatalogEnvironmentRecipe({
+      input: {
+        schemaVersion: 2,
+        toolVersionIds: [maven.versionId, java25.versionId],
+        aptPackages: [],
+        environmentVariables: {},
+        buildCommands: [],
+      },
+      baseEnvironmentId: 'standard',
+      baseRevision,
+      toolStore: createToolStore(
+        [tool('java', java21.versionId), tool('maven', maven.versionId)],
+        [java21, java25, maven],
+      ),
+    });
+
+    expect(
+      resolved.flattenedRecipe.resolvedTools.map((selected) => [selected.toolId, selected.version]),
+    ).toEqual([
+      ['java', '25.0.1'],
+      ['maven', '3.9.11'],
+    ]);
+  });
+
   it('rejects executable, package, and variable conflicts', async () => {
     const first = version({
       toolId: 'first',

@@ -609,11 +609,16 @@ export const createHandler = ({
       baseEnvironmentId,
       environment.compute,
     );
+    // The recipe was just resolved against the base's published revision, so
+    // this revision is not pinned to an outdated base and can be built, as a
+    // rebuild on the latest base can. A tool-update notice sets the same marker
+    // and asks for exactly this revision.
     const revision = await store.createRevision({
       environment,
       recipe: prepared.recipe,
       flattenedRecipe: prepared.flattenedRecipe,
       createdBy: actor,
+      clearUpdateAvailable: true,
     });
     const updated = await store.updateEnvironment(environmentId, {
       ...(data.name?.trim() ? { name: data.name.trim() } : {}),

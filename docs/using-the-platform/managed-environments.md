@@ -312,8 +312,12 @@ Under **Executables, dependencies, and custom verification**:
 - Add non-secret variables as `NAME=value`.
 - Use `${TOOL_ROOT}` when a variable should point at the normalized tool root.
 
-A dependency resolves to that family's published recommended version for the
-same architecture. A dependent version cannot build until every dependency has
+When a tool version is built, a dependency resolves to that family's published
+recommended version for the same architecture. In an environment, the
+dependency is the version selected there, and the recommended version only when
+the environment selects none (see
+[Two Java versions, each with Maven](#two-java-versions-each-with-maven)). A
+dependent version cannot build until every dependency has
 a published recommended version of that architecture
 (`TOOL_RECOMMENDED_DEPENDENCY_MISSING`), and a dependency of the other
 architecture is rejected (`TOOL_ARCHITECTURE_MISMATCH`). The platform rejects missing families, self-dependencies,
@@ -486,10 +490,13 @@ new version:
 
 - Changes the version selected when an administrator first enables that tool
   in an environment editor.
-- Changes the dependency version automatically selected for tools such as
-  Maven or Gradle.
-- Marks affected environments of the same architecture with a tool-update
-  warning. An x86_64 recommendation never flags arm64 environments.
+- Changes the dependency version added for tools such as Maven or Gradle when
+  the environment does not select a version of that dependency itself.
+- Marks the environments of the same architecture that use the version it
+  replaces with a tool-update warning, and updates a warning that is still
+  open for the tool. An environment that selected another published version
+  of the family, such as a second major line, is not flagged, and an x86_64
+  recommendation never flags arm64 environments.
 - Does not change an existing environment revision.
 - Does not change an active or completed intent.
 
@@ -530,10 +537,18 @@ To correct an unpublished version, use **Edit** while its status is `DRAFT` or
 
 ### Clone a version as a new tool family
 
-A family has one recommended version per architecture, and recommending a
-version flags every environment using the family to move to it. To keep two
-major lines up to date side by side, for example the current and previous Java
-major, give each line its own family.
+A family has one recommended version per architecture, so only one line of a
+family is the default for new selections and gets a tool-update warning when a
+newer version is recommended. To give a second line its own recommendation,
+for example Go 1.26 next to Go 1.27, give that line its own family.
+
+Do not clone a family that other tools depend on. Maven and Gradle depend on
+the `java` family by its ID, and a cloned Java family does not satisfy that
+dependency: an environment with the clone and Maven is rejected, because Maven
+still adds `java` and both families provide the `java` executable. Keep every
+Java line as a version of the `java` family and select the version per
+environment instead; see
+[Two Java versions, each with Maven](#two-java-versions-each-with-maven).
 
 1. Select a version in the tool family to copy.
 2. Choose **Clone as new tool**. The **New tool family** form opens with the
@@ -546,10 +561,8 @@ major, give each line its own family.
 4. Choose **Create and start build**, then review, publish, and recommend the
    version as usual.
 
-The original family is unchanged. A cloned family has its own tool ID, so it
-does not satisfy another tool's dependency on the original family, such as
-Maven's on Java, and one environment cannot select two families that provide
-the same executable.
+The original family is unchanged. A cloned family has its own tool ID, and one
+environment cannot select two families that provide the same executable.
 
 ### x86_64 tool versions
 
@@ -615,6 +628,34 @@ again before the revision is saved. A selector appears when:
 
 The recommended version is preselected when a tool is enabled. It is a default,
 not a restriction. Any published version shown by the selector can be chosen.
+This also holds for a tool that is added automatically as a dependency.
+
+#### Two Java versions, each with Maven
+
+Maven and Gradle depend on the `java` family, not on one Java version. To offer
+Java 21 with Maven and Java 25 with Maven:
+
+1. In **Tools**, open **Java JDK**, choose **Add distribution or version**, add
+   the Java 25 archive, and publish it. It does not need to be recommended;
+   Java 21 stays the recommended version.
+2. Create the Java 21 environment and add **Apache Maven**. Java is added
+   automatically at its recommended version, 21.
+3. Create the Java 25 environment and add **Apache Maven**, then choose the
+   Java 25 version in the version selector of the **Java JDK** row. The
+   selector appears once the family has more than one published version.
+4. Build, review, and publish both environments, and assign each to the spaces
+   that need it.
+
+One published Maven version serves both environments. Each environment build
+runs Maven's functional check against the Java version selected there.
+
+Recommending a newer Java 21 version later flags the Java 21 environment and
+leaves the Java 25 environment alone. The Java 25 line has no recommendation
+of its own: to move that environment to a newer Java 25 version, publish the
+version and select it in the environment.
+
+One environment holds one version of a tool family, so Java 21 and Java 25
+cannot be combined in a single environment.
 
 ### Create an environment
 
@@ -956,15 +997,18 @@ revision.
 #### Use a newer tool version
 
 1. Publish the new tool version.
-2. Recommend it when it should become the default. Affected environments show
-   a recommended-tool update warning.
+2. Recommend it when it should become the default. Environments that use the
+   version it replaces show a recommended-tool update warning.
 3. Open the environment.
 4. Open **Definition** and select the desired exact version in the tool list.
 5. Review the composition summary and choose **Save as new revision**.
 6. Open **Revisions**, then build, review, and publish the new revision.
 
 The warning is informational. No revision changes until the administrator
-selects versions and saves a new revision.
+selects versions and saves a new revision. The warning for a tool closes when a
+published revision selects another version of that tool. Publishing a revision
+that keeps the version keeps the warning, so the next recommendation for the
+tool reaches the environment again.
 
 #### Use a newer base revision
 
@@ -975,8 +1019,10 @@ change only its pinned base revision.
 The rebuilt revision still requires image validation, security review when
 applicable, runtime validation, and manual publication.
 
-When both base and tool updates are available, edit the environment and use
-**Save as New Revision** so the exact tool selections are explicit.
+When both base and tool updates are available, **Rebuild on Latest Base** keeps
+the selected tool versions, so the tool warning stays. To select the
+recommended tool versions as well, edit the environment and use **Save as New
+Revision**; the saved revision uses the latest base.
 
 #### Retry a failed revision
 
