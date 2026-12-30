@@ -149,6 +149,78 @@ describe('environment registry store', () => {
     });
   });
 
+  it('stages a core update when the same digest moves to another repository', async () => {
+    const digest = `sha256:${'a'.repeat(64)}`;
+    const oldUri = '123456789012.dkr.ecr.us-east-1.amazonaws.com/aidlc-agentcore-dev';
+    const newUri = '210987654321.dkr.ecr.us-east-1.amazonaws.com/shared/agentcore';
+    const publishedId = `core-1-${'a'.repeat(12)}`;
+    const items = new Map([
+      [
+        'ENV#standard|META',
+        {
+          pk: 'ENV#standard',
+          sk: 'META',
+          environmentId: 'standard',
+          currentRevisionId: publishedId,
+          publishedRevisionId: publishedId,
+          status: 'PUBLISHED',
+        },
+      ],
+      [
+        `ENV#standard|REV#${publishedId}`,
+        {
+          pk: 'ENV#standard',
+          sk: `REV#${publishedId}`,
+          environmentId: 'standard',
+          revisionId: publishedId,
+          status: 'PUBLISHED',
+          recipe: {
+            schemaVersion: 1,
+            base: {
+              environmentId: 'core',
+              imageUri: oldUri,
+              imageDigest: digest,
+            },
+            tools: {},
+          },
+          imageUri: oldUri,
+          imageDigest: digest,
+        },
+      ],
+    ]);
+    const store = createEnvironmentStore({
+      ddb: createDdb(items),
+      tableName: 'registry',
+      clock: () => '2026-12-14T00:00:00.000Z',
+    });
+    const stage = () =>
+      store.stageCoreRevision({
+        coreImageUri: newUri,
+        coreImageDigest: digest,
+        coreRuntimeArn: 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/core',
+        coreRuntimeVersion: '1',
+      });
+
+    const staged = await stage();
+
+    expect(staged).toMatchObject({
+      status: 'READY',
+      imageUri: newUri,
+      imageDigest: digest,
+      recipe: { base: { imageUri: newUri, imageDigest: digest } },
+    });
+    expect(staged.revisionId).not.toBe(publishedId);
+    expect(items.get('ENV#standard|META')).toMatchObject({
+      publishedRevisionId: publishedId,
+      currentRevisionId: staged.revisionId,
+      status: 'UPDATE_AVAILABLE',
+    });
+    // The published revision keeps naming the repository it was built from.
+    expect(items.get(`ENV#standard|REV#${publishedId}`).imageUri).toBe(oldUri);
+    // Seeding again finds the same staged update instead of adding another.
+    expect((await stage()).revisionId).toBe(staged.revisionId);
+  });
+
   it('records the core image scan on Standard revisions and follows rescans', async () => {
     const digest = `sha256:${'a'.repeat(64)}`;
     const newDigest = `sha256:${'b'.repeat(64)}`;

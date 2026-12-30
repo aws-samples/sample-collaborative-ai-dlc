@@ -121,6 +121,12 @@ const repositoryNameFromImageUri = (imageUri) => {
   return path.split('@')[0].split(':')[0] || null;
 };
 
+// The core image may be in another account's registry
+// (agentcore_image_repository_url), so its scan is read from the registry the
+// image URI names rather than this account's default registry.
+const registryIdFromImageUri = (imageUri) =>
+  /^(\d{12})\.dkr\.ecr\./.exec(String(imageUri ?? ''))?.[1] ?? null;
+
 // The client for readImageScanFindings during seeding, which every request of
 // a cold start waits for: an ECR answer that does not start within
 // requestTimeout must fail (twice at most) instead of holding the request
@@ -146,6 +152,7 @@ export const readImageScanFindings = async ({
   budgetMs = SEEDING_SCAN_BUDGET_MS,
 }) => {
   const repositoryName = repositoryNameFromImageUri(imageUri);
+  const registryId = registryIdFromImageUri(imageUri);
   if (!repositoryName || !imageDigest) return null;
   // One deadline for every page and retry: when it expires, the ECR call in
   // flight is cancelled and the pages already read are kept as incomplete.
@@ -153,6 +160,7 @@ export const readImageScanFindings = async ({
   const read = (nextToken) =>
     ecrClient.send(
       new DescribeImageScanFindingsCommand({
+        ...(registryId ? { registryId } : {}),
         repositoryName,
         imageId: { imageDigest },
         ...(nextToken ? { nextToken } : {}),
