@@ -628,6 +628,15 @@ Creating a request is fenced on the `USER#<sub>` / `DELETION` marker, so
 deletion's scan, which starts after the marker is written, sees every request
 it must remove.
 
+The item `SETTINGS#SPACE_DELETION` / `CURRENT` in the access table holds the
+platform setting that archives a space when its Owner deletes it
+(`lambda/shared/space-archive.js`). An archived space has `archived_at` and
+`archived_by` on its Project vertex and keeps everything else, memberships
+included. `fetchMembershipRole` gives nobody a role in it, so API access and new
+realtime connections are refused. Archiving is refused while an intent is
+`CREATED` or `RUNNING`. Archiving, restoring and permanently deleting a space are
+recorded in its audit history.
+
 No count of pending requests is stored. The space list (`GET /projects`)
 counts the `REQUEST#` items of a space on each read and reports the number as
 `pendingAccessRequests`, only to an Owner and only for a discoverable space.

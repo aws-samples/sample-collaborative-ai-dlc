@@ -64,10 +64,11 @@ export const handleAccessRequests = async ({
 
   if (!targetUserId && httpMethod === 'POST') {
     if (actorRole) return response(409, { error: 'You are already a member of this space' });
-    // A private space answers as if it did not exist.
+    // A private or archived space answers as if it did not exist.
     const space = await g
       .V()
       .has('Project', 'id', projectId)
+      .hasNot('archived_at')
       .valueMap('name', 'discoverable')
       .next();
     if (space.done || getVal(space.value, 'discoverable') !== 'true')
@@ -92,7 +93,7 @@ export const handleAccessRequests = async ({
     let after;
     try {
       const [discoverable, membership] = await Promise.all([
-        g.V().has('Project', 'id', projectId).values('discoverable').next(),
+        g.V().has('Project', 'id', projectId).hasNot('archived_at').values('discoverable').next(),
         membershipStore.get(projectId, actorId),
       ]);
       after = { visible: discoverable.value === 'true', member: Boolean(membership) };

@@ -288,6 +288,13 @@ export interface DiscoverableSpace {
   access: 'member' | 'pending' | 'none';
 }
 
+export interface ArchivedSpace {
+  id: string;
+  name: string;
+  archivedAt: string;
+  archivedBy: string;
+}
+
 export interface AccessRequest {
   userId: string;
   email: string;
@@ -377,7 +384,20 @@ export const projectsService = {
   get: (id: string) => api.get<Project>(`/projects/${id}`),
   create: (input: CreateProjectInput) => api.post<Project>('/projects', input),
   update: (id: string, input: UpdateProjectInput) => api.put<Project>(`/projects/${id}`, input),
-  delete: (id: string) => api.delete(`/projects/${id}`),
+  // `archive` says the person confirmed an archive: the backend then refuses
+  // instead of deleting permanently if the platform setting changed meanwhile.
+  delete: (id: string, archive = false) =>
+    api.delete(`/projects/${id}${archive ? '?archive=1' : ''}`),
+  // Whether deleting this space archives it (a platform setting).
+  getDeletionMode: (id: string) =>
+    api.get<{ archive: boolean }>(`/projects/${id}?section=deletion`),
+  // Archived spaces. Platform admins only.
+  listArchived: () => api.get<ArchivedSpace[]>('/projects?archived=1'),
+  restore: (id: string) =>
+    api.put<{ id: string; archived: boolean }>(`/projects/${id}?section=archive`, {
+      archived: false,
+    }),
+  deletePermanently: (id: string) => api.delete(`/projects/${id}?permanent=1`),
   getEnvironment: (id: string) =>
     api.get<ProjectEnvironmentAssignment>(`/projects/${id}/environment`),
   // The environment decides which runtime answers the space's capability

@@ -1,6 +1,6 @@
 // Platform Admin — tabbed replacement for the old single-scroll Admin page.
 // Tabs grouped by concern, among them:
-//   Users          → platform-admin role management
+//   Users          → platform-admin role management, business roles, space deletion
 //   Agents         → agent credentials + default models
 //   Source Control → GitHub (auth mode + OAuth/App config) and GitLab OAuth
 //   Trackers       → Jira OAuth, git-backed tracker status, data migration
@@ -21,6 +21,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useTrackerProviders } from '@/hooks/useTrackerProviders';
 import { DeploymentInfoCard } from '@/components/admin/DeploymentInfoCard';
 import { UserManagementCard } from '@/components/admin/UserManagementCard';
+import { SpaceDeletionCard } from '@/components/admin/SpaceDeletionCard';
 import { BusinessRolesCard } from '@/components/admin/BusinessRolesCard';
 import { AgentCredentialsCard } from '@/components/admin/AgentCredentialsCard';
 import { AgentClisCard } from '@/components/admin/AgentClisCard';
@@ -111,6 +112,7 @@ export default function PlatformAdmin() {
           <TabsContent value="users" className="mt-5 space-y-6">
             <UserManagementCard />
             <BusinessRolesCard />
+            <SpaceDeletionCard />
           </TabsContent>
 
           <TabsContent value="agents" className="mt-5">

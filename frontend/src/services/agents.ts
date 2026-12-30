@@ -333,6 +333,8 @@ export interface AgentSettingsUpdate {
   prStrategy?: 'intent-pr' | 'pr-per-unit';
   /** Platform default lane sync policy. Omit to leave unchanged. */
   laneSyncPolicy?: 'none' | 'before-stage';
+  /** Archive a space when its Owner deletes it. Saved on its own. */
+  archiveDeletedSpaces?: boolean;
   /** Agent CLIs disabled for selection; at least one must stay enabled. Omit
    *  to leave unchanged. */
   disabledClis?: AgentCli[];
@@ -410,6 +412,8 @@ export const agentsService = {
   // (SSM-backed)
   getStageRoleEnforcement: () =>
     api.get<{ enforceStageRoles: boolean }>('/agents/settings?section=stageRoles'),
+  getArchiveDeletedSpaces: () =>
+    api.get<{ archiveDeletedSpaces: boolean }>('/agents/settings?section=spaceDeletion'),
 
   async getSettings(): Promise<AgentSettings> {
     return queryClient.fetchQuery({

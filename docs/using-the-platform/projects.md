@@ -323,4 +323,12 @@ in flight.
 ## Deleting
 
 - **Intents** can be deleted by space owners when they are not running. Deletion cascades through the whole footprint: graph artifacts, process state, and collaboration threads.
-- **Spaces** support deep delete — the space and all of its intents and their data are removed. This cannot be undone.
+- **Spaces** support deep delete — the space and all of its intents and their data are removed. This cannot be undone, unless your platform archives deleted spaces.
+
+### Archived spaces
+
+A platform admin can choose to [archive spaces instead of deleting them](platform-settings.md#space-deletion). The delete dialog then says that the space will be archived:
+
+- The space disappears for everyone, its Owners included. Its intents, history, settings and members are kept.
+- A space with a run in progress cannot be archived. Wait until the run finishes or needs input. Waiting work stays paused.
+- To get the space back, ask a platform admin to restore it. Everyone who was a member has the same access as before.

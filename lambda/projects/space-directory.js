@@ -59,6 +59,7 @@ export const listDiscoverableSpaces = async ({ g, store, userId, onError = () =>
     .V()
     .hasLabel('Project')
     .has('discoverable', 'true')
+    .hasNot('archived_at')
     .project('id', 'name', 'description')
     .by(__.values('id'))
     .by(__.coalesce(__.values('name'), __.constant('')))

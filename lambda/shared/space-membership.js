@@ -945,12 +945,35 @@ export const createMembershipStore = ({
       nextToken = page.nextToken;
     } while (nextToken);
   };
+  // Archiving, restoring and permanently deleting a space change no membership
+  // of their own, so they are recorded in the space's history separately.
+  const recordSpaceEvent = async ({ spaceId, actorId, action }) => {
+    const timestamp = now();
+    const changeId = randomUUID();
+    await ddb.send(
+      new PutCommand({
+        TableName: auditTable,
+        Item: {
+          pk: `SPACE#${spaceId}`,
+          sk: `AUDIT#${timestamp}#${changeId}`,
+          spaceId,
+          actorId,
+          action,
+          timestamp,
+          changeId,
+        },
+        ConditionExpression: 'attribute_not_exists(pk)',
+      }),
+    );
+  };
   // Keep the deleting owner until every other page has drained. A failed batch
   // leaves that owner's permission intact so the existing delete can be retried.
+  // `asAdmin`: a platform admin, checked at the API boundary, deletes an
+  // archived space and needs no membership of it.
   const deleteSpaceMembers = async (
     spaceId,
     actorId,
-    { keepActor = false, beforeRemove = async () => {}, finalWrites = [] } = {},
+    { keepActor = false, asAdmin = false, beforeRemove = async () => {}, finalWrites = [] } = {},
   ) => {
     await deleteSpaceRequests(spaceId);
     let nextToken;
@@ -959,14 +982,17 @@ export const createMembershipStore = ({
       for (const member of page.items) {
         if (member.userId === actorId) continue;
         await beforeRemove(member.userId);
-        await change({
-          spaceId,
-          userId: member.userId,
-          actorId,
-          role: null,
-          before: member,
-          action: 'space-deleted',
-        });
+        await change(
+          {
+            spaceId,
+            userId: member.userId,
+            actorId,
+            role: null,
+            before: member,
+            action: 'space-deleted',
+          },
+          asAdmin,
+        );
       }
       nextToken = page.nextToken;
     } while (nextToken);
@@ -985,9 +1011,11 @@ export const createMembershipStore = ({
             before,
             action: 'space-deleted',
           },
-          false,
+          asAdmin,
           finalWrites,
         );
+      } else if (asAdmin && finalWrites.length) {
+        await ddb.send(new TransactWriteCommand({ TransactItems: finalWrites }));
       }
     }
   };
@@ -1018,6 +1046,7 @@ export const createMembershipStore = ({
     recordSsoClaims,
     backfillSsoClaims,
     getSsoClaims,
+    recordSpaceEvent,
     deleteSpaceMembers,
     getRequest,
     listRequests,
@@ -1033,8 +1062,10 @@ export const membershipStore = createMembershipStore();
 
 // The graph still owns resource lifecycle. A dangling access record never makes
 // a missing Project accessible, and a database error never falls back to graph edges.
+// An archived space (space-archive.js) gives nobody a role until it is restored.
 export const fetchMembershipRole = async (g, spaceId, userId, store = membershipStore) => {
-  if (!userId || !(await g.V().has('Project', 'id', spaceId).hasNext())) return null;
+  if (!userId || !(await g.V().has('Project', 'id', spaceId).hasNot('archived_at').hasNext()))
+    return null;
   return (await store.get(spaceId, userId))?.membershipRole || null;
 };
 
