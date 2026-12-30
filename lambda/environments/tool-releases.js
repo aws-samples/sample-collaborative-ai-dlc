@@ -334,7 +334,8 @@ const readBounded = async (response, where) => {
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  // TextDecoder drops a leading UTF-8 byte-order mark, as response.text() does.
+  return new TextDecoder().decode(Buffer.concat(chunks));
 };
 
 export const createPublicFetch = ({ fetchImpl = fetch, lookup = dns.lookup } = {}) => {

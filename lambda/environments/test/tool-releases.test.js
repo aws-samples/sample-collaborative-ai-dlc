@@ -251,6 +251,18 @@ describe('release feeds', () => {
     expect(cancelled).toBe(true);
   });
 
+  // response.text() dropped a UTF-8 byte-order mark; the bounded reader must too,
+  // or JSON.parse rejects a feed some text tools write with one.
+  it('drops a UTF-8 byte-order mark from the body', async () => {
+    const bytes = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('["1.2.3"]')]);
+    const fetchText = createPublicFetch({
+      fetchImpl: vi.fn().mockResolvedValue(new Response(bytes, { status: 200 })),
+      lookup: vi.fn(async () => [{ address: '93.184.216.34' }]),
+    });
+    const body = await fetchText('https://example.com/feed.json');
+    expect(JSON.parse(body)).toEqual(['1.2.3']);
+  });
+
   it('reads a body without Content-Length up to the limit', async () => {
     const fetchText = createPublicFetch({
       fetchImpl: vi.fn().mockResolvedValue(new Response('v1.2.3\nv1.2.4', { status: 200 })),
