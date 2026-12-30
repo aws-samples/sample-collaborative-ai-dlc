@@ -1,21 +1,25 @@
 # Repository guidance
 
-This file is the shared implementation and review standard for contributors and coding agents across the repository. Follow any additional guidance in the directory being changed.
+This file is the shared implementation standard for contributors and coding agents across the repository.
 
 The goal is a PR that preserves working behavior and is well designed, understandable, and easy to maintain. Focus on correctness, regressions, established contracts, and KISS. Formatting preferences and minor code choices belong to the automated tools, not review findings.
 
-## Understand the change
+## Understand the project
 
-Read the relevant documentation, surrounding implementation, callers, and tests before editing or reviewing. Documentation describes intended behavior; code, package scripts, and CI show what is implemented and checked. Investigate discrepancies instead of assuming either side is correct.
+Read the relevant documentation, surrounding implementation, callers, and tests before editing. Documentation describes intended behavior; code, package scripts, and CI show what is implemented and checked. Investigate discrepancies instead of assuming either side is correct.
 
-| Start here                                                                         | Purpose                                                        |
-| ---------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md)                         | Product overview, setup, contribution process                  |
-| [Architecture](docs/concepts/architecture.md)                                      | Request path, agent runtime, authentication, infrastructure    |
-| [Execution](docs/concepts/execution.md), [data model](docs/concepts/data-model.md) | Lifecycle, ownership of state, scheduling, artifacts, delivery |
-| [Workflows and blocks](docs/concepts/workflows-and-blocks.md)                      | Versioning, scope selection, sensors, reviewers, human gates   |
-| [Testing](docs/development/testing.md)                                             | Deterministic tests and manual integration/E2E procedures      |
-| [User guides](docs/using-the-platform/)                                            | Expected user behavior for the feature being changed           |
+| Start here                                                                                                        | Purpose                                                                          |
+| ----------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md)                                                        | Product overview, setup, contribution process                                    |
+| [Architecture](docs/concepts/architecture.md)                                                                     | Request path, agent runtime, authentication, infrastructure                      |
+| [Execution](docs/concepts/execution.md), [data model](docs/concepts/data-model.md)                                | Lifecycle, ownership of state, scheduling, artifacts, delivery                   |
+| [Workflows and blocks](docs/concepts/workflows-and-blocks.md)                                                     | Versioning, scope selection, sensors, reviewers, human gates                     |
+| [Frontend data layer](docs/concepts/frontend-data-layer.md), [UI conventions](docs/development/ui-conventions.md) | How the browser loads and refreshes data; rules for every `frontend/src/` change |
+| [Testing](docs/development/testing.md)                                                                            | Deterministic tests and manual integration/E2E procedures                        |
+| [User guides](docs/using-the-platform/)                                                                           | Expected user behavior for the feature being changed                             |
+| [Review standard](REVIEW.md)                                                                                      | What a pull request review checks and reports; follow it when asked to review    |
+
+The data model and testing guides are long. Search them for the section you need instead of reading them whole.
 
 ## Project map
 
@@ -49,9 +53,9 @@ Apply the following checks where the change touches the relevant area.
 
 **State and history.** DynamoDB execution state is authoritative for orchestration, recovery, and lane scheduling. Neptune holds knowledge and traceability; authored artifact Markdown is canonical and derived items/edges are rebuildable projections. Preserve identifiers, provenance, immutable history, and supersession on rewind. Do not drive scheduling from the graph projection.
 
-**Pinned configuration.** Running intents use pinned workflow versions and captured runtime/environment settings. Later workflow, project, or environment edits must not silently retarget an existing execution. Use the shared runtime-target and snapshot helpers.
+**Pinned configuration.** Running intents use pinned workflow versions and captured runtime/environment settings. Later workflow, project, or environment edits must not silently retarget an existing execution. Use the shared helpers, such as `runtime-target.js` and `environment-snapshot.js` in `lambda/shared/`.
 
-**Durable execution and recovery.** Orchestrator side effects belong inside durable `ctx.step(...)` boundaries. Operation names and order are part of replay compatibility for executions already in progress. Worker state changes must enforce run and stage-attempt ownership atomically with the write; a prior read alone does not guard against rewind. Preserve the `orchestratorRunId` / `stageCallbackId` contract, duplicate-delivery behavior, and supported legacy records described in the recovery guide.
+**Durable execution and recovery.** Orchestrator side effects belong inside durable `ctx.step(...)` boundaries. Operation names and order are part of replay compatibility for executions already in progress. Worker state changes must enforce run and stage-attempt ownership atomically with the write; a prior read alone does not guard against rewind. Preserve the `orchestratorRunId` / `stageCallbackId` contract, duplicate-delivery behavior, and supported legacy records described in [Recovery ownership](docs/development/recovery-ownership.md).
 
 **Human gates and delivery.** Preserve park/resume, recorded answers, conversation recovery, and the independence of parallel lane questions. Required human gates and blocking sensors must still gate progress. In the agent runtime, Git and repository credentials belong to the engine; work must survive park/failure, and partial multi-repository integration must not unblock dependent units.
 
@@ -63,66 +67,40 @@ Apply the following checks where the change touches the relevant area.
 
 ## Validation
 
-Run commands from the repository root unless noted. Use a Node version supported by CI (22 or 24); the frontend requires at least Node 22.22. Install backend dependencies with `npm ci` and the separate frontend dependency tree with `npm --prefix frontend ci`.
+- Run commands from the repository root unless noted.
+- Use a Node version supported by CI (22 or 24); the frontend requires at least Node 22.22.
+- Install backend dependencies with `npm ci` and the separate frontend dependency tree with `npm --prefix frontend ci`.
+- Start with focused checks, then broaden when shared contracts or dependencies change. The package scripts and [CI workflows](.github/workflows/) are authoritative for commands and enforced checks.
 
-Start with focused checks, then broaden when shared contracts or dependencies change. The package scripts and [CI workflows](.github/workflows/) are authoritative for commands and enforced checks.
+| Change                                | Checks                                                                                                                                                                                                                                                                     |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| JS/TS code                            | `npm run lint`, `npm run format:check`, `npm run secretlint`                                                                                                                                                                                                               |
+| Backend behavior                      | `npx vitest run --project=<name>` (for example `--project=intents`); add a path relative to that workspace to run one file, for example `npx vitest run --project=agentcore test/lane.test.js`; use `npm test` for the full backend suite when the impact spans workspaces |
+| Backend module boundaries             | `npm run dep:check`                                                                                                                                                                                                                                                        |
+| AWS SDK dependencies                  | `npm run sdk:check`                                                                                                                                                                                                                                                        |
+| Frontend behavior                     | `npm --prefix frontend test` and `npm --prefix frontend run build` (includes TypeScript checking)                                                                                                                                                                          |
+| Installer, release, or script tooling | `npm run test:release`, plus syntax checks for changed shell scripts                                                                                                                                                                                                       |
+| Terraform                             | `terraform -chdir=terraform fmt -check -recursive`; follow the temporary local-backend override and init/validate procedure in [Terraform CI](.github/workflows/terraform.yml). Do not commit the override                                                                 |
+| Markdown only                         | `npm run format:check -- <changed-files>` and verify links; application tests are unnecessary unless behavior also changes                                                                                                                                                 |
+| Published docs or navigation          | `uv sync --group docs --locked`, `uv run zensical build --strict`, `uv run python scripts/check_docs.py`; new pages go in `nav` (Python 3.12+)                                                                                                                             |
 
-| Change                                | Checks                                                                                                                                                                                                     |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| JS/TS code                            | `npm run lint`, `npm run format:check`, `npm run secretlint`                                                                                                                                               |
-| Backend behavior                      | `npx vitest run --project=<name>` (for example `--project=intents` or `--project=agentcore`); use `npm test` for the full backend suite when the impact spans workspaces                                   |
-| Backend module boundaries             | `npm run dep:check`                                                                                                                                                                                        |
-| AWS SDK dependencies                  | `npm run sdk:check`                                                                                                                                                                                        |
-| Frontend behavior                     | `npm --prefix frontend test` and `npm --prefix frontend run build` (includes TypeScript checking)                                                                                                          |
-| Installer, release, or script tooling | `npm run test:release`, plus syntax checks for changed shell scripts                                                                                                                                       |
-| Terraform                             | `terraform -chdir=terraform fmt -check -recursive`; follow the temporary local-backend override and init/validate procedure in [Terraform CI](.github/workflows/terraform.yml). Do not commit the override |
-| Markdown only                         | `npm run format:check -- <changed-files>` and verify links; application tests are unnecessary unless behavior also changes                                                                                 |
-| Published docs or navigation          | `uv sync --group docs --locked`, `uv run zensical build --strict`, `uv run python scripts/check_docs.py`; new pages go in `nav` (Python 3.12+)                                                             |
+What these checks do not cover:
 
-The root Vitest configuration starts Gremlin and DynamoDB Local through Testcontainers, even for a selected backend project; it needs a working Docker daemon. Root `npm test` does not run the frontend suite or `scripts/test/*.test.mjs`. Frontend tests use jsdom without those containers. The docs checks have Python tests that `npm test` does not run: `uv run python -m unittest discover -s scripts/test -p 'test_*.py'`. To bump the docs toolchain, change the `zensical==` pin in `pyproject.toml` and run `uv lock --upgrade-package zensical`, and change the `version` of `astral-sh/setup-uv` in `.github/workflows/docs.yml`; the build is strict, so a new Zensical release can start reporting problems that were silent.
+- The root Vitest configuration starts Gremlin and DynamoDB Local through Testcontainers, even for a selected backend project; it needs a working Docker daemon. Frontend tests use jsdom without those containers.
+- Root `npm test` does not run the frontend suite, `scripts/test/*.test.mjs`, or the Python tests of the docs checks (`uv run python -m unittest discover -s scripts/test -p 'test_*.py'`).
+- Local hooks may skip checks when optional tools are missing, so a successful hook is not evidence that every check ran.
+- The credentialed agent E2E and deployed-stack procedures in the testing guide make real model calls or touch AWS resources. Use them when the task includes that validation; they are not routine unit checks.
 
 For behavior changes, add or adjust tests that exercise the contract and the actual failure/regression scenario. Include relevant error, retry, concurrency, or compatibility paths; avoid tests that merely mirror implementation details. Prefer the existing test harnesses and injectable clients/clocks over new parallel infrastructure.
 
-The credentialed agent E2E and deployed-stack procedures in the testing guide make real model calls or touch AWS resources. Use them when the task includes that validation; they are not routine unit checks. Local hooks may skip checks when optional tools are missing, so a successful hook is not evidence that every check ran.
+When fixing a bug, first write a test that fails because of the bug, then make it pass. Say in the PR that the test failed before the fix. If the bug cannot be reproduced in a test, say so and describe how the fix was verified.
 
 Record what ran, what passed or failed, and what could not be checked. Distinguish a missing prerequisite or pre-existing failure from a regression introduced by the change. Do not claim a test passed without running it or seeing its result.
 
-## Creating pull requests
+## Pull requests and issues
 
-Follow the [PR template](.github/pull_request_template.md).
-
-## Creating issues
-
-Set the native GitHub issue type (`Bug`, `Feature`, or `Task`) and apply existing labels. Use `gh label list --limit 100` for current names/descriptions and `gh issue create --label` to supply labels when creating issues through the CLI.
-
-- **`area/*` — primary technical area:** `frontend` (React UI), `backend` (APIs/shared/orchestration), `agents` (AgentCore runtime), `infra` (Terraform/install/deploy), `ci` (CI/testing/tooling), or `docs` (documentation).
-- **`topic/*` — optional primary functional topic:** `spaces`, `workflows`, `intents`, `review`, `delivery`, `integrations`, `collaboration`, `knowledge`, `observability`, or `admin`. Workflows covers definitions; intents covers execution. Delivery covers work sent to Git; integrations covers provider connections. Review covers gates/questions; collaboration covers discussions.
-- **`nfr/*` — relevant non-functional concerns:** `security`, `reliability`, `performance`, `cost`, `operations`, or `maintainability`. Use `topic/observability` for user-facing metrics and `nfr/operations` for infrastructure logs, metrics, and alarms.
-- **Other labels, when applicable:** `status/needs-triage`, `status/needs-info`, `status/blocked`, `rfc` (design proposal), `dependencies`, `good first issue`, and `help wanted`.
-
-Verify the resulting type and labels: issue-form automation can supply the area, but CLI-created issues need explicit labels; topic and NFR selection remains manual.
-
-## PR review standard
-
-When asked to review, provide findings without editing the PR unless fixes are requested. Review the proposed diff against its intended base, then follow changed behavior into callers, consumers, tests, docs, and deployment wiring. Use a merge-base comparison when reviewing a branch; do not include unrelated work from the target branch. If the base or requirements are uncertain, state the assumption.
-
-Answer these questions:
-
-1. **What does it do?** Explain the problem, the resulting user/system behavior, and the main design choices. Give a before/after example when useful.
-2. **Is it correct?** Check the real execution path, failure handling, authorization, state transitions, and side effects. Passing tests support the review but do not replace tracing the implementation.
-3. **Can it regress existing behavior?** Check affected callers, persisted data, retries/replay, concurrent work, existing configurations, and relevant providers/CLIs. Follow the contracts above and identify concrete gaps in regression coverage.
-4. **Does it respect established patterns?** Cite the relevant implementation or documented contract and explain the practical cost of a deviation. Do not treat an unfamiliar approach as a defect by itself.
-5. **Is it maintainable and simple?** Look for unclear ownership, duplicated business rules, unnecessary coupling, abstractions without a current need, and complexity that makes the affected behavior harder to change safely.
-
-Report an issue only when it is introduced or made materially worse by the PR and has a concrete correctness, regression, security, operational, or maintenance impact. Verify the relevant code path before asserting a bug. If evidence is incomplete, label the uncertainty or ask a focused question. Keep pre-existing issues separate.
-
-Each finding should contain:
-
-- **Severity and a specific title:** P0 for an immediate critical failure, P1 for a high-impact issue, P2 for a material but bounded issue. Explain impact instead of relying on the label alone.
-- **Location:** the smallest useful changed file/line reference.
-- **Evidence:** the triggering input, state, or sequence; what happens; and what should happen under the existing contract. Cite a caller, test, or document when it establishes the expectation.
-- **Consequence and direction:** who or what breaks, and a concise correction or regression-test suggestion. Do not prescribe a broad rewrite when a local fix suffices.
-
-Order findings by severity and combine duplicates with the same root cause. Exclude formatting, naming preferences, minor code rearrangements, and speculative future requirements unless they cause a demonstrated problem. A maintainability finding must explain the concrete ongoing cost.
-
-Return a short behavior/design summary, actionable findings, validation performed and remaining gaps, and an overall assessment of whether changes are needed. If no material issues are found, say so explicitly; include any limits on that conclusion. Keep optional suggestions clearly separate from required fixes.
+- Follow the [PR template](.github/pull_request_template.md). Link the issue with `Fixes #123` when one exists; the review checks the change against it.
+- PR titles follow Conventional Commits, as in `git log` (for example `fix(agentcore): ...`). A title starting with `fix:` or `fix(scope):` gets the `fix` label automatically.
+- When asked to review a pull request, follow [REVIEW.md](REVIEW.md) to perform the review.
+- For an issue, set the native GitHub issue type (`Bug`, `Feature`, or `Task`) and apply existing labels: an `area/*` label for the primary technical area, a `topic/*` label when one functional topic fits, each relevant `nfr/*` label, and others such as `rfc` or `status/*` when applicable. `gh label list --limit 100` gives the current names and descriptions; pass labels with `gh issue create --label`.
+- Verify the resulting type and labels: issue-form automation can supply the area, but CLI-created issues need explicit labels; topic and NFR selection remains manual.

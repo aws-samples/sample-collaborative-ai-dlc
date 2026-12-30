@@ -62,6 +62,7 @@
     "lint": "oxlint",
     "complexity": "eslint --no-config-lookup --config eslint.complexity.config.mjs --no-inline-config lambda frontend/src",
     "complexity:compare": "node scripts/compare-complexity.mjs",
+    "review:evidence": "node scripts/review-evidence.mjs",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "secretlint": "secretlint --secretlintignore .gitignore '**/*'",
