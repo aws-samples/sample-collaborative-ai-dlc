@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor, within } from '@/test/query';
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/query';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router';
 import { Array as YArray, type Doc as YDoc } from 'yjs';
@@ -94,6 +94,11 @@ const graph = vi.fn();
 const start = vi.fn();
 const answerGate = vi.fn();
 const cancel = vi.fn();
+// The files of an answer: what the card of a gate reads, stores and takes away.
+const gateAttachments = vi.fn();
+const attachmentUploadUrls = vi.fn();
+const deleteAttachment = vi.fn();
+const attachmentDownload = vi.fn();
 vi.mock('@/services/intents', () => ({
   intentsService: {
     get: (...a: unknown[]) => get(...a),
@@ -102,7 +107,16 @@ vi.mock('@/services/intents', () => ({
     start: (...a: unknown[]) => start(...a),
     answerGate: (...a: unknown[]) => answerGate(...a),
     cancel: (...a: unknown[]) => cancel(...a),
+    gateAttachments: (...a: unknown[]) => gateAttachments(...a),
+    attachmentUploadUrls: (...a: unknown[]) => attachmentUploadUrls(...a),
+    deleteAttachment: (...a: unknown[]) => deleteAttachment(...a),
+    attachmentDownload: (...a: unknown[]) => attachmentDownload(...a),
   },
+}));
+// The transfer of a file to its store, which no test makes.
+const uploadAttachment = vi.fn();
+vi.mock('@/services/attachment-upload', () => ({
+  uploadAttachment: (...a: unknown[]) => uploadAttachment(...a),
 }));
 const compiled = vi.fn();
 const workflowGet = vi.fn();
@@ -466,6 +480,11 @@ beforeEach(() => {
   start.mockReset();
   answerGate.mockReset().mockResolvedValue({});
   cancel.mockReset().mockResolvedValue({});
+  gateAttachments.mockReset().mockResolvedValue({ attachments: [], attachmentRevision: 0 });
+  attachmentUploadUrls.mockReset();
+  deleteAttachment.mockReset().mockResolvedValue({});
+  attachmentDownload.mockReset().mockResolvedValue({ url: 'https://files.example.test/file' });
+  uploadAttachment.mockReset().mockResolvedValue(undefined);
   // A workflow that never answers: nothing on the page of a native intent may wait for it.
   compiled.mockReset().mockReturnValue(new Promise(() => {}));
   workflowGet.mockReset().mockReturnValue(new Promise(() => {}));
@@ -929,12 +948,20 @@ describe('the questions of a native turn, apart from its message', () => {
     expect(choicesOf(questionBlocks()[0])).toEqual(['Approve', 'Request Changes']);
     expect(screen.getByText(/Continue to Code Generation/)).toBeInTheDocument();
     expect(screen.getByText(/Provide revision feedback/)).toBeInTheDocument();
-    // The choice that takes a text is the agent's: the editor adds none.
+    // The choice that takes a text is the agent's: the editor adds none. The
+    // one field before a choice is picked is that of a comment (D185).
     expect(screen.queryByText('Other (free text)')).toBeNull();
-    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    expect(screen.getByRole('textbox')).toHaveAttribute(
+      'placeholder',
+      'Add a comment (optional)...',
+    );
 
     await userEvent.click(screen.getByText('Request Changes'));
-    const field = await screen.findByRole('textbox');
+    const field = await screen.findByRole('textbox', {
+      name: 'Answer for: Do you approve the requirements?',
+    });
+    expect(screen.getAllByRole('textbox')).toEqual([field]);
     expect(field).toHaveAttribute('placeholder', 'Describe what needs to change...');
     // Under the choice it belongs to, inside the question.
     expect(questionBlocks()[0]).toContainElement(field);
@@ -1354,6 +1381,745 @@ describe('the questions of a native turn, apart from its message', () => {
       expect(within(entry).getByText(/and a kite$/).textContent).toBe(`${first}\n${second}`);
     },
   );
+});
+
+// A member may answer with files: for one question, through the paperclip in
+// its field, or for the whole answer, in a block below the questions. A run
+// records whether it takes them. What the page reads and stores goes through
+// the real card, editor and hook; only the calls to the backend are scripted.
+describe('files and a comment with the answer of a native intent', () => {
+  const NOTE = 'Add a note to the agent (optional)';
+  // What the detail of a run says about files: `true` once its image takes them.
+  const withSupport = <T extends { intent: Record<string, unknown> }>(
+    detail: T,
+    supported: { is: boolean | undefined } = { is: true },
+  ): T => ({
+    ...detail,
+    intent: { ...detail.intent, gateAttachmentsSupported: supported.is },
+  });
+  // A stored file of an answer, as the list of a gate and an answered gate hold it.
+  const answerFile = (
+    attachmentId: string,
+    filename: string,
+    over: Record<string, unknown> = {},
+  ) => ({
+    attachmentId,
+    humanTaskId: 'native-question',
+    filename,
+    mimeType: 'text/markdown',
+    size: 2048,
+    s3Key: `attachments/i1/${attachmentId}`,
+    s3VersionId: 'v1',
+    uploadedBy: 'u1',
+    uploadedByName: 'Alex',
+    uploadedAt: ago(3 * MINUTE),
+    ...over,
+  });
+  const listOf = (...attachments: ReturnType<typeof answerFile>[]) => ({
+    attachments,
+    attachmentRevision: attachments.length,
+  });
+  const APPROVAL: GateQuestion = {
+    text: 'Do you approve the requirements?',
+    type: 'single',
+    options: [
+      { label: 'Approve', description: 'Continue to Code Generation' },
+      { label: 'Request Changes', description: 'Provide revision feedback' },
+    ],
+  };
+  const COMMENT = 'Comment for: Do you approve the requirements?';
+  const stored = (name: string) => screen.queryByRole('listitem', { name: `Attachment ${name}` });
+  const paperclips = () =>
+    screen.queryAllByRole('button', { name: /^Add attachment for question/ });
+  const submit = () => screen.getByRole('button', { name: /^Submit (answer|all answers)$/ });
+  const sent = async (calls = 1) => {
+    await waitFor(() => expect(answerGate).toHaveBeenCalledTimes(calls));
+    return answerGate.mock.calls[calls - 1];
+  };
+  // A promise a test settles when it wants the backend to have answered.
+  const pending = <T,>() => {
+    let settle!: (value: T) => void;
+    const promise = new Promise<T>((resolve) => {
+      settle = resolve;
+    });
+    return { promise, settle };
+  };
+  const pickFile = (input: HTMLElement, name: string) => {
+    const file = new File(['# Notes\n'], name, { type: 'text/markdown' });
+    fireEvent.change(input, { target: { files: [file] } });
+    return file;
+  };
+
+  it('lists the files of the gate where they belong, and sends them with an answer for each question', async () => {
+    get.mockResolvedValue(withSupport(waitingAt(structuredGate(THREE_QUESTIONS, AGENT_MESSAGE))));
+    gateAttachments.mockResolvedValue(
+      listOf(
+        answerFile('whole', 'review-notes.md'),
+        answerFile('first', 'team-conventions.md', { questionIndex: 0 }),
+      ),
+    );
+
+    renderSection('Work');
+
+    const whole = await screen.findByRole('listitem', { name: 'Attachment review-notes.md' });
+    expect(gateAttachments).toHaveBeenCalledWith('p1', 'i1', 'native-question');
+    const blocks = questionBlocks();
+    const card = blocks[0].closest<HTMLElement>('[data-slot="question-editor"]')!;
+    // The block for the whole answer: below the last question, above the bar
+    // that submits, open, and without a note to the agent.
+    const heading = within(card).getByText('Attachments (optional)');
+    const attach = within(card).getByRole('button', { name: 'Attach files' });
+    expect(attach).toBeEnabled();
+    expect(isAbove(blocks[2], heading)).toBe(true);
+    expect(isAbove(attach, card.querySelector('[data-slot="question-editor-submit-bar"]')!)).toBe(
+      true,
+    );
+    expect(blocks.some((block) => block.contains(attach) || block.contains(whole))).toBe(false);
+    expect(whole).toHaveTextContent('Uploaded by Alex');
+    expect(screen.queryByText(NOTE)).toBeNull();
+
+    // The file of the first question stands below that question, and nowhere else.
+    const first = within(blocks[0]).getByRole('listitem', {
+      name: 'Attachment team-conventions.md',
+    });
+    expect(within(blocks[0]).getByLabelText('Attachments for question 1')).toContainElement(first);
+    expect(screen.getAllByRole('listitem', { name: /^Attachment / })).toEqual([first, whole]);
+    // A paperclip in the field of each question that shows one.
+    expect(
+      within(blocks[0]).getByRole('button', { name: 'Add attachment for question 1' }),
+    ).toBeEnabled();
+    expect(
+      within(blocks[2]).getByRole('button', { name: 'Add attachment for question 3' }),
+    ).toBeEnabled();
+
+    // Its file answers the first question. The file of the whole answer
+    // answers none of the others.
+    expect(screen.getByText('1 of 3 answered')).toBeInTheDocument();
+    expect(submit()).toBeDisabled();
+    await userEvent.click(within(blocks[1]).getByText('Database'));
+    expect(await screen.findByText('2 of 3 answered')).toBeInTheDocument();
+    expect(submit()).toBeDisabled();
+    await userEvent.click(submit());
+    expect(answerGate).not.toHaveBeenCalled();
+    await userEvent.click(within(blocks[2]).getByText('Signed-in users'));
+    expect(await screen.findByText('3 of 3 answered')).toBeInTheDocument();
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+
+    // The whole of what is sent: the answers and the files, and no `steering`.
+    expect(await sent()).toEqual([
+      'p1',
+      'i1',
+      'native-question',
+      {
+        answer: {
+          answers: [{ selectedOptions: [] }, { selectedOptions: [0] }, { selectedOptions: [1] }],
+        },
+        attachmentIds: ['whole', 'first'],
+      },
+    ]);
+  });
+
+  it.each([
+    ['for the whole answer', {}],
+    ['of the question', { questionIndex: 0 }],
+  ])('takes a file %s alone as the answer to one question', async (_name, scope) => {
+    get.mockResolvedValue(withSupport(waitingAt(structuredGate([THREE_QUESTIONS[2]]))));
+    const list = pending<ReturnType<typeof listOf>>();
+    gateAttachments.mockReturnValue(list.promise);
+
+    renderSection('Work');
+
+    // Until the files of the gate are read, nothing is known to answer it.
+    await screen.findByText('Who may call it?');
+    expect(submit()).toBeDisabled();
+    await act(async () => list.settle(listOf(answerFile('only', 'review-notes.md', scope))));
+    await waitFor(() => expect(submit()).toBeEnabled());
+    expect(stored('review-notes.md')).toBeInTheDocument();
+    const question = within(questionBlocks()[0]);
+    expect(question.getAllByRole('radio')).toHaveLength(3);
+    for (const choice of question.getAllByRole('radio')) expect(choice).not.toBeChecked();
+    expect(question.getByRole('textbox')).toHaveValue('');
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: { answers: [{ selectedOptions: [] }] },
+      attachmentIds: ['only'],
+    });
+  });
+
+  it('leaves Submit off for one question that has neither a choice, a text nor a file', async () => {
+    get.mockResolvedValue(withSupport(waitingAt(structuredGate([THREE_QUESTIONS[2]]))));
+
+    renderSection('Work');
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toBeEnabled());
+    expect(gateAttachments).toHaveBeenCalledWith('p1', 'i1', 'native-question');
+    expect(screen.queryByRole('listitem', { name: /^Attachment / })).toBeNull();
+    expect(submit()).toBeDisabled();
+    await userEvent.click(submit());
+    expect(answerGate).not.toHaveBeenCalled();
+  });
+
+  it('takes the answer back when the file that was the answer is removed', async () => {
+    get.mockResolvedValue(withSupport(waitingAt(structuredGate([THREE_QUESTIONS[2]]))));
+    gateAttachments.mockResolvedValue({
+      attachments: [answerFile('only', 'review-notes.md')],
+      attachmentRevision: 4,
+    });
+    renderSection('Work');
+    await screen.findByRole('listitem', { name: 'Attachment review-notes.md' });
+    await waitFor(() => expect(submit()).toBeEnabled());
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove review-notes.md' }));
+
+    await waitFor(() => expect(stored('review-notes.md')).toBeNull());
+    // With the revision of the list it was read from, and for its gate.
+    expect(deleteAttachment).toHaveBeenCalledExactlyOnceWith(
+      'p1',
+      'i1',
+      'only',
+      4,
+      'native-question',
+    );
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toBeEnabled());
+    expect(submit()).toBeDisabled();
+    await userEvent.click(submit());
+    expect(answerGate).not.toHaveBeenCalled();
+  });
+
+  it('shows a viewer the files of the gate, and lets them attach or remove none', async () => {
+    space.role = 'viewer';
+    get.mockResolvedValue(withSupport(waitingAt(structuredGate([THREE_QUESTIONS[2]]))));
+    gateAttachments.mockResolvedValue(
+      listOf(
+        answerFile('whole', 'review-notes.md'),
+        answerFile('first', 'team-conventions.md', { questionIndex: 0 }),
+      ),
+    );
+    renderSection('Work');
+
+    await screen.findByRole('listitem', { name: 'Attachment review-notes.md' });
+    expect(stored('team-conventions.md')).toBeInTheDocument();
+    expect(screen.getByText('You have read-only access to this stage.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
+    expect(screen.getByLabelText('Choose attachment files')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Add attachment for question 1' })).toBeDisabled();
+    expect(screen.getByLabelText('Choose question 1 documents')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove review-notes.md' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove team-conventions.md' })).toBeDisabled();
+    // A file can still be opened by a member who only reads.
+    expect(screen.getByRole('button', { name: 'Download review-notes.md' })).toBeEnabled();
+    // The files do not make an answer the viewer could send.
+    expect(submit()).toBeDisabled();
+    await userEvent.click(submit());
+    expect(answerGate).not.toHaveBeenCalled();
+    expect(attachmentUploadUrls).not.toHaveBeenCalled();
+    expect(deleteAttachment).not.toHaveBeenCalled();
+  });
+
+  it('holds Submit while a file for the whole answer is stored, then sends it with the choice', async () => {
+    get.mockResolvedValue(withSupport(waitingAt(structuredGate([THREE_QUESTIONS[2]]))));
+    attachmentUploadUrls.mockResolvedValue({
+      uploads: [{ attachmentId: 'up1', url: 'https://store.example.test/up1', fields: {} }],
+    });
+    const transfer = pending<void>();
+    uploadAttachment.mockReturnValue(transfer.promise);
+
+    renderSection('Work');
+
+    const attach = await screen.findByRole('button', { name: 'Attach files' });
+    await waitFor(() => expect(attach).toBeEnabled());
+    const file = pickFile(screen.getByLabelText('Choose attachment files'), 'review-notes.md');
+    await waitFor(() => expect(uploadAttachment).toHaveBeenCalledTimes(1));
+    expect(attachmentUploadUrls).toHaveBeenCalledWith(
+      'p1',
+      'i1',
+      [{ filename: 'review-notes.md', mimeType: 'text/markdown', size: file.size }],
+      'native-question',
+      null,
+    );
+    expect(screen.getByRole('progressbar', { name: 'Attachment upload progress' })).toBeVisible();
+    expect(attach).toBeDisabled();
+    // The choice can be made meanwhile. The answer waits for the file.
+    await userEvent.click(screen.getByText('Everyone'));
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Everyone/ })).toBeChecked());
+    expect(submit()).toBeDisabled();
+    await userEvent.click(submit());
+    expect(answerGate).not.toHaveBeenCalled();
+
+    gateAttachments.mockResolvedValue(listOf(answerFile('up1', 'review-notes.md')));
+    await act(async () => transfer.settle());
+    await waitFor(() => expect(submit()).toBeEnabled());
+    expect(stored('review-notes.md')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: { answers: [{ selectedOptions: [0] }] },
+      attachmentIds: ['up1'],
+    });
+  });
+
+  it.each([
+    ['records none', false],
+    ['says nothing about it', undefined],
+  ] as const)(
+    'offers no file for a run that %s, reads none, and sends the answer without one',
+    async (_name, supported) => {
+      get.mockResolvedValue(
+        withSupport(waitingAt(structuredGate([THREE_QUESTIONS[2]], AGENT_MESSAGE)), {
+          is: supported,
+        }),
+      );
+      // What a list would hold, were it asked for.
+      gateAttachments.mockResolvedValue(listOf(answerFile('stray', 'review-notes.md')));
+
+      renderSection('Work');
+
+      await screen.findByText('Who may call it?');
+      // The field of the answer in own words is there, without a paperclip.
+      expect(screen.getAllByRole('textbox')).toHaveLength(1);
+      expect(paperclips()).toHaveLength(0);
+      expect(screen.queryByRole('button', { name: 'Attach files' })).toBeNull();
+      expect(screen.queryByText('Attachments (optional)')).toBeNull();
+      expect(screen.queryByText(NOTE)).toBeNull();
+      expect(submit()).toBeDisabled();
+
+      await userEvent.click(screen.getByText('Signed-in users'));
+      // The field of the comment is there, without a paperclip either.
+      expect(
+        await screen.findByRole('textbox', { name: 'Comment for: Who may call it?' }),
+      ).toBeInTheDocument();
+      expect(paperclips()).toHaveLength(0);
+      await waitFor(() => expect(submit()).toBeEnabled());
+      await userEvent.click(submit());
+
+      expect((await sent())[3]).toEqual({ answer: { answers: [{ selectedOptions: [1] }] } });
+      expect(stored('review-notes.md')).toBeNull();
+      expect(gateAttachments).not.toHaveBeenCalled();
+    },
+  );
+
+  it('takes a comment with "Approve" of an approval, and sends the choice with it', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([APPROVAL], AGENT_MESSAGE)));
+
+    renderSection('Work');
+
+    expect(await screen.findByText('Do you approve the requirements?')).toBeInTheDocument();
+    // Before a choice is picked the field stands below both choices: a member
+    // looks for the place of a remark before picking "Approve".
+    const ahead = screen.getByRole('textbox', { name: COMMENT });
+    expect(ahead).toHaveAttribute('placeholder', 'Add a comment (optional)...');
+    expect(questionBlocks()[0]).toContainElement(ahead);
+    expect(isAbove(screen.getByRole('radio', { name: /^Request Changes/ }), ahead)).toBe(true);
+    expect(screen.getAllByRole('textbox')).toEqual([ahead]);
+    await userEvent.click(screen.getByText('Approve'));
+
+    const field = await screen.findByRole('textbox', { name: COMMENT });
+    expect(field).toHaveAttribute('placeholder', 'Add a comment (optional)...');
+    expect(field).toHaveAttribute('rows', '2');
+    // Below the choice it comments, inside the question, and the only field.
+    expect(questionBlocks()[0]).toContainElement(field);
+    expect(isAbove(screen.getByRole('radio', { name: /^Approve/ }), field)).toBe(true);
+    expect(isAbove(field, screen.getByRole('radio', { name: /^Request Changes/ }))).toBe(true);
+    expect(screen.getAllByRole('textbox')).toEqual([field]);
+    expect(choicesOf(questionBlocks()[0])).toEqual(['Approve', 'Request Changes']);
+    // The comment is optional: the choice alone can be sent.
+    await waitFor(() => expect(submit()).toBeEnabled());
+    writeIntoAnswerDraft('Good to go. Keep the route short.');
+    await waitFor(() => expect(field).toHaveValue('Good to go. Keep the route short.'));
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: {
+        answers: [{ selectedOptions: [0], freeText: 'Good to go. Keep the route short.' }],
+      },
+    });
+  });
+
+  it('keeps a comment that is written before "Approve" is picked, and sends both', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([APPROVAL], AGENT_MESSAGE)));
+    renderSection('Work');
+    const ahead = await screen.findByRole('textbox', { name: COMMENT });
+    writeIntoAnswerDraft('Go on, and mind the attached note.');
+    await waitFor(() => expect(ahead).toHaveValue('Go on, and mind the attached note.'));
+
+    await userEvent.click(screen.getByText('Approve'));
+
+    const field = await screen.findByRole('textbox', { name: COMMENT });
+    expect(isAbove(field, screen.getByRole('radio', { name: /^Request Changes/ }))).toBe(true);
+    expect(field).toHaveValue('Go on, and mind the attached note.');
+    expect(screen.getAllByRole('textbox')).toEqual([field]);
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: {
+        answers: [{ selectedOptions: [0], freeText: 'Go on, and mind the attached note.' }],
+      },
+    });
+  });
+
+  it("sends what is written before a choice is picked as the member's own words when none is picked", async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([APPROVAL], AGENT_MESSAGE)));
+    renderSection('Work');
+    const ahead = await screen.findByRole('textbox', { name: COMMENT });
+    expect(submit()).toBeDisabled();
+    writeIntoAnswerDraft('Wait for the review of the security team');
+    await waitFor(() => expect(ahead).toHaveValue('Wait for the review of the security team'));
+
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: {
+        answers: [{ selectedOptions: [], freeText: 'Wait for the review of the security team' }],
+      },
+    });
+  });
+
+  it('gives the words of a comment to "Request Changes" when that is picked instead, in its own field', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([APPROVAL], AGENT_MESSAGE)));
+    renderSection('Work');
+    await userEvent.click(await screen.findByText('Approve'));
+    await screen.findByRole('textbox', { name: COMMENT });
+    writeIntoAnswerDraft('The route should be /healthz');
+
+    await userEvent.click(screen.getByText('Request Changes'));
+
+    const field = await screen.findByRole('textbox', {
+      name: 'Answer for: Do you approve the requirements?',
+    });
+    expect(field).toHaveAttribute('placeholder', 'Describe what needs to change...');
+    expect(field).toHaveAttribute('rows', '4');
+    expect(field).toHaveValue('The route should be /healthz');
+    expect(isAbove(screen.getByRole('radio', { name: /^Request Changes/ }), field)).toBe(true);
+    expect(screen.getAllByRole('textbox')).toEqual([field]);
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: { answers: [{ selectedOptions: [1], freeText: 'The route should be /healthz' }] },
+    });
+  });
+
+  it('sends "Approve" without the words of a change request that was written first', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([APPROVAL], AGENT_MESSAGE)));
+    renderSection('Work');
+    await userEvent.click(await screen.findByText('Request Changes'));
+    await screen.findByRole('textbox', { name: 'Answer for: Do you approve the requirements?' });
+    writeIntoAnswerDraft('Store the items in the home directory');
+
+    await userEvent.click(screen.getByText('Approve'));
+
+    // The field of the comment opens empty: the change request went with its choice.
+    expect(await screen.findByRole('textbox', { name: COMMENT })).toHaveValue('');
+    await userEvent.click(submit());
+    expect((await sent())[3]).toEqual({ answer: { answers: [{ selectedOptions: [0] }] } });
+  });
+
+  it('keeps the comment when another choice is picked, and drops a text that stood in the place of a choice', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([THREE_QUESTIONS[0]], AGENT_MESSAGE)));
+    renderSection('Work');
+    const other = await screen.findByRole('radio', { name: 'Other (free text)' });
+    const otherRow = other.closest('label')!.parentElement!;
+    const picked = (name: RegExp) => screen.getByRole('radio', { name });
+    const comment = () =>
+      screen.getByRole('textbox', { name: 'Comment for: Which path should the endpoint have?' });
+
+    // An answer in own words, with nothing picked.
+    writeIntoAnswerDraft('Under /status');
+    await waitFor(() => expect(other).toBeChecked());
+    expect(within(otherRow).getByRole('textbox')).toHaveValue('Under /status');
+
+    // A choice instead: the text does not become a comment on it.
+    await userEvent.click(screen.getByText('/health'));
+    await waitFor(() => expect(picked(/^\/health\b.*short form/)).toBeChecked());
+    expect(comment()).toHaveValue('');
+    expect(other).not.toBeChecked();
+
+    // A comment on the choice stays when the member picks another one.
+    writeIntoAnswerDraft('The probes of the cluster expect it');
+    await waitFor(() => expect(comment()).toHaveValue('The probes of the cluster expect it'));
+    expect(isAbove(comment(), picked(/^\/healthz/))).toBe(true);
+    await userEvent.click(screen.getByText('/healthz'));
+    await waitFor(() => expect(picked(/^\/healthz/)).toBeChecked());
+    expect(comment()).toHaveValue('The probes of the cluster expect it');
+    expect(isAbove(picked(/^\/healthz/), comment())).toBe(true);
+    expect(isAbove(comment(), picked(/^\/status/))).toBe(true);
+    // "Other (free text)" is not an answer beside the choice: not marked, no field.
+    expect(other).not.toBeChecked();
+    expect(otherRow).not.toHaveClass('border-primary');
+    expect(within(otherRow).queryByRole('textbox')).toBeNull();
+    expect(screen.getAllByRole('textbox')).toHaveLength(1);
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: {
+        answers: [{ selectedOptions: [1], freeText: 'The probes of the cluster expect it' }],
+      },
+    });
+  });
+
+  it('opens no field for a comment on a question that takes several choices', async () => {
+    get.mockResolvedValue(waitingAt(structuredGate([THREE_QUESTIONS[1]], AGENT_MESSAGE)));
+    renderSection('Work');
+
+    await userEvent.click(await screen.findByText('Database'));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Database' })).toBeChecked());
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('opens no field for a comment on the card of a platform intent', async () => {
+    get.mockResolvedValue(
+      platformDetail('WAITING', {
+        gates: [
+          {
+            ...nativeGate(),
+            humanTaskId: 'platform-question',
+            questions: JSON.stringify([
+              { ...APPROVAL, options: [{ label: 'Approve' }, { label: 'Revise' }] },
+            ]),
+          },
+        ],
+      }),
+    );
+    renderSection('Work');
+
+    await userEvent.click(await screen.findByText('Approve'));
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Approve' })).toBeChecked());
+
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByRole('button', { name: NOTE })).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+    await waitFor(() => expect(answerGate).toHaveBeenCalledTimes(1));
+    expect(answerGate.mock.calls[0].slice(2)).toEqual([
+      'platform-question',
+      { answer: { answers: [{ selectedOptions: [0] }] } },
+    ]);
+  });
+
+  it('stores a file through the paperclip in the field of the comment with its question, and sends choice, comment and file', async () => {
+    get.mockResolvedValue(withSupport(waitingAt(structuredGate([APPROVAL], AGENT_MESSAGE))));
+    attachmentUploadUrls.mockResolvedValue({
+      uploads: [{ attachmentId: 'up1', url: 'https://store.example.test/up1', fields: {} }],
+    });
+    renderSection('Work');
+
+    // An approval has no row for an own answer. The field of the comment
+    // below its choices holds the paperclip before a choice is picked.
+    await screen.findByText('Do you approve the requirements?');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Attach files' })).toBeEnabled());
+    const [ahead, ...none] = paperclips();
+    expect(none).toHaveLength(0);
+    expect(ahead).toHaveAccessibleName('Add attachment for question 1');
+    expect(ahead.parentElement?.parentElement).toContainElement(
+      screen.getByRole('textbox', { name: COMMENT }),
+    );
+    await userEvent.click(screen.getByText('Approve'));
+    const field = await screen.findByRole('textbox', { name: COMMENT });
+    const [control, ...noOther] = paperclips();
+    expect(noOther).toHaveLength(0);
+    expect(control).toHaveAccessibleName('Add attachment for question 1');
+    expect(control).toBeEnabled();
+    expect(control.parentElement?.parentElement).toContainElement(field);
+
+    gateAttachments.mockResolvedValue(
+      listOf(answerFile('up1', 'team-conventions.md', { questionIndex: 0 })),
+    );
+    const file = pickFile(
+      screen.getByLabelText('Choose question 1 documents'),
+      'team-conventions.md',
+    );
+    const ofQuestion = within(questionBlocks()[0]).getByLabelText('Attachments for question 1');
+    expect(
+      await within(ofQuestion).findByRole('listitem', { name: 'Attachment team-conventions.md' }),
+    ).toBeInTheDocument();
+    expect(attachmentUploadUrls).toHaveBeenCalledWith(
+      'p1',
+      'i1',
+      [{ filename: 'team-conventions.md', mimeType: 'text/markdown', size: file.size }],
+      'native-question',
+      0,
+    );
+    writeIntoAnswerDraft('Approved with the conventions of the team');
+    await waitFor(() => expect(field).toHaveValue('Approved with the conventions of the team'));
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+
+    expect((await sent())[3]).toEqual({
+      answer: {
+        answers: [{ selectedOptions: [0], freeText: 'Approved with the conventions of the team' }],
+      },
+      attachmentIds: ['up1'],
+    });
+  });
+
+  // An answered gate comes back with the files of its answer.
+  const answered = (
+    questions: GateQuestion[],
+    answer: unknown,
+    attachments: ReturnType<typeof answerFile>[],
+  ) =>
+    withSupport(
+      nativeDetail('RUNNING', {
+        gates: [
+          {
+            ...structuredGate(questions, AGENT_MESSAGE),
+            status: 'answered',
+            answer,
+            attachments,
+            answeredBy: 'u1',
+            answeredByName: 'Alex',
+            answeredAt: ago(2 * MINUTE),
+          },
+        ],
+      }),
+    );
+  const openPastQuestion = async (title: RegExp) => {
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Past questions & corrections/ }),
+    );
+    const row = within(await screen.findByTestId('history-row-native-question'));
+    await userEvent.click(row.getByRole('button', { name: title }));
+    return row;
+  };
+  // A download is a link that is followed, which the test DOM does not do.
+  const followedLinks = () => {
+    const followed: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      followed.push(this.href);
+    });
+    return { followed, restore: () => click.mockRestore() };
+  };
+
+  it('lists the files of an answer under the past questions, each for download', async () => {
+    get.mockResolvedValue(
+      answered(
+        THREE_QUESTIONS,
+        {
+          answers: [{ selectedOptions: [1] }, { selectedOptions: [] }, { selectedOptions: [0] }],
+        },
+        [
+          answerFile('whole', 'review-notes.md'),
+          answerFile('second', 'team-conventions.md', { questionIndex: 1 }),
+        ],
+      ),
+    );
+    renderSection('Work');
+
+    const row = await openPastQuestion(/Which path should the endpoint have\?/);
+
+    const whole = row.getByRole('button', { name: 'review-notes.md — Alex' });
+    const second = row.getByRole('button', { name: 'Q2: team-conventions.md — Alex' });
+    // Below the answer they belong to.
+    expect(isAbove(row.getByText(/^Q1: /), whole)).toBe(true);
+    expect(isAbove(whole, second)).toBe(true);
+    // The files of a past answer are read with the gate, not asked for again.
+    expect(gateAttachments).not.toHaveBeenCalled();
+
+    attachmentDownload.mockResolvedValue({ url: 'https://files.example.test/second' });
+    const links = followedLinks();
+    try {
+      await userEvent.click(second);
+      await waitFor(() => expect(links.followed).toEqual(['https://files.example.test/second']));
+    } finally {
+      links.restore();
+    }
+    expect(attachmentDownload).toHaveBeenCalledExactlyOnceWith('p1', 'i1', 'second');
+  });
+
+  it.each([
+    ['for the whole answer', {}, 'review-notes.md — Alex'],
+    ['of the question', { questionIndex: 0 }, 'Q1: review-notes.md — Alex'],
+  ])('lists the file of an answer that was a file %s alone', async (_name, scope, button) => {
+    // What is stored for an answer without a choice and without a text.
+    get.mockResolvedValue(
+      answered([THREE_QUESTIONS[2]], { answers: [{ selectedOptions: [] }] }, [
+        answerFile('only', 'review-notes.md', scope),
+      ]),
+    );
+    renderSection('Work');
+
+    const row = await openPastQuestion(/Who may call it\?/);
+
+    expect(row.getByRole('button', { name: button })).toBeEnabled();
+    // No answer in words stands above it.
+    expect(row.queryByText('Answer')).toBeNull();
+    attachmentDownload.mockResolvedValue({ url: 'https://files.example.test/only' });
+    const links = followedLinks();
+    try {
+      await userEvent.click(row.getByRole('button', { name: button }));
+      await waitFor(() => expect(links.followed).toEqual(['https://files.example.test/only']));
+    } finally {
+      links.restore();
+    }
+    expect(attachmentDownload).toHaveBeenCalledExactlyOnceWith('p1', 'i1', 'only');
+  });
+
+  it('never shows the files of one gate on the card of another', async () => {
+    const SECOND = 'What should the answer of the endpoint say?';
+    const secondGate = {
+      ...structuredGate([{ text: SECOND, type: 'single', options: [] }]),
+      humanTaskId: 'native-question-2',
+    };
+    get.mockResolvedValue(
+      withSupport(
+        nativeDetail(
+          'WAITING',
+          { gates: [structuredGate([THREE_QUESTIONS[2]]), secondGate] },
+          'native-question',
+        ),
+      ),
+    );
+    const secondList = pending<ReturnType<typeof listOf>>();
+    gateAttachments.mockImplementation((_project: string, _intent: string, gate: string) =>
+      gate === 'native-question'
+        ? Promise.resolve(listOf(answerFile('a1', 'team-conventions.md')))
+        : secondList.promise,
+    );
+
+    renderSection('Work');
+
+    // The card of the first gate, with its file.
+    const region = within(await screen.findByRole('region', { name: 'Pending questions' }));
+    expect(
+      await region.findByRole('listitem', { name: 'Attachment team-conventions.md' }),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(submit()).toBeEnabled());
+
+    // The card of the second gate, before the list of its files is read: the
+    // file of the first is gone at once, and answers nothing here.
+    await userEvent.click(region.getByRole('tab', { name: SECOND }));
+    expect(await region.findByText(SECOND, { selector: 'p' })).toBeInTheDocument();
+    expect(region.queryByText('Who may call it?', { selector: 'p' })).toBeNull();
+    expect(region.queryByRole('listitem', { name: /^Attachment / })).toBeNull();
+    expect(region.queryByText('team-conventions.md')).toBeNull();
+    expect(submit()).toBeDisabled();
+    expect(gateAttachments).toHaveBeenLastCalledWith('p1', 'i1', 'native-question-2');
+
+    // Its own file arrives.
+    await act(async () =>
+      secondList.settle(
+        listOf(answerFile('b1', 'review-notes.md', { humanTaskId: 'native-question-2' })),
+      ),
+    );
+    expect(
+      await region.findByRole('listitem', { name: 'Attachment review-notes.md' }),
+    ).toBeInTheDocument();
+    expect(region.queryByText('team-conventions.md')).toBeNull();
+    await waitFor(() => expect(submit()).toBeEnabled());
+    await userEvent.click(submit());
+    expect(await sent()).toEqual([
+      'p1',
+      'i1',
+      'native-question-2',
+      { answer: { answers: [{ selectedOptions: [] }] }, attachmentIds: ['b1'] },
+    ]);
+  });
 });
 
 describe('the output of a native intent in the activity panel', () => {

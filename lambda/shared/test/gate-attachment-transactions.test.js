@@ -296,3 +296,90 @@ describe('gate attachment acceptance', () => {
     },
   );
 });
+
+// The gate of a native intent has no stage (shared/native-gate.js): the answer
+// that brings files is held to the run of the gate alone.
+describe('gate attachment acceptance for a gate without a stage', () => {
+  const nativeFile = { attachmentId: 'native', s3VersionId: 'v1', humanTaskId: 'n1' };
+  const nativeInput = () => ({
+    executionId: 'i1',
+    humanTaskId: 'n1',
+    status: 'answered',
+    answer: { answers: [{ selectedOptions: [] }] },
+    ifOrchestratorRunId: 'run1',
+    ifStageCallbackId: null,
+    ifStageAttempt: undefined,
+    stageInstanceId: null,
+    attachments: [nativeFile],
+    attachmentUpdate: {
+      ifAttachmentRevision: 0,
+      answerAttachments: [nativeFile],
+      pendingGateAttachments: [file],
+    },
+  });
+  const setMeta = (field, value) =>
+    ddb.send(
+      new UpdateCommand({
+        TableName: tableName,
+        Key: { pk: 'EXEC#i1', sk: 'META' },
+        UpdateExpression: 'SET #field = :value',
+        ExpressionAttributeNames: { '#field': field },
+        ExpressionAttributeValues: { ':value': value },
+      }),
+    );
+  beforeEach(async () => {
+    await setMeta('engine', 'native');
+    await setMeta('pendingGateAttachments', [file, nativeFile]);
+    await ddb.send(
+      new PutCommand({
+        TableName: tableName,
+        Item: {
+          pk: 'EXEC#i1',
+          sk: 'HUMAN#n1',
+          humanTaskId: 'n1',
+          kind: 'question',
+          stageInstanceId: null,
+          orchestratorRunId: 'run1',
+          createdAt: '2026-12-01T10:30:00Z',
+          status: 'pending',
+          callbackId: 'durable-native',
+        },
+      }),
+    );
+  });
+
+  it('records the files and the answer in one write, under the run of the gate', async () => {
+    const answered = await store.answerHumanTask(nativeInput());
+    expect(answered).toMatchObject({
+      status: 'answered',
+      attachments: [nativeFile],
+      callbackId: 'durable-native',
+    });
+    expect(await store.getExecution('i1')).toMatchObject({
+      answerAttachments: [nativeFile],
+      pendingGateAttachments: [file],
+      attachmentRevision: 1,
+    });
+    // The second of two answers finds the gate answered and adds nothing.
+    expect(await store.answerHumanTask(nativeInput())).toBeNull();
+    expect((await store.getExecution('i1')).answerAttachments).toEqual([nativeFile]);
+  });
+
+  it.each([
+    // A resume claimed the intent under a new run while the answer was on its way.
+    { changed: 'run', field: 'orchestratorRunId', value: 'run2' },
+    { changed: 'revision', field: 'attachmentRevision', value: 1 },
+    ...['CREATED', 'CANCELLED', 'FAILED', 'SUCCEEDED'].map((status) => ({
+      changed: `status ${status}`,
+      field: 'status',
+      value: status,
+    })),
+  ])('refuses a stale $changed without accepting files or answer', async ({ field, value }) => {
+    await setMeta(field, value);
+    expect(await store.answerHumanTask(nativeInput())).toBeNull();
+    expect((await store.getHumanTask('i1', 'n1')).status).toBe('pending');
+    const row = await store.getExecution('i1');
+    expect(row.pendingGateAttachments).toEqual([file, nativeFile]);
+    expect(row.answerAttachments).toBeUndefined();
+  });
+});

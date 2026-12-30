@@ -7,10 +7,13 @@ import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { __durableHandler } from '../index.js';
 import { NATIVE_CONTINUE_LIMIT } from '../native.js';
+import { supportsGateAttachments } from '../../shared/intent-attachment-keys.js';
 import { stopSession as stopRuntimeSession } from '../../shared/runtime-session.js';
 import {
   FOUND,
+  FOUND_FOR_FILES,
   PREPARED,
+  PREPARED_FOR_FILES,
   RESUMER,
   carryOn,
   chooseContinue,
@@ -22,7 +25,9 @@ import {
   freeText,
   nativeWorld,
   needsAttention,
+  noWords,
   waiting,
+  withFiles,
 } from './fixtures/native-world.js';
 
 // One invocation of the handler, with the event Start sends for the launch the
@@ -123,6 +128,39 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       });
     };
   };
+
+  // The operations of a first start whose first turn asks and whose second
+  // turn ends the intent, in order: `gateId` is the gate of the question.
+  const firstStartOperations = (gateId) => [
+    'load-meta',
+    'native-claim',
+    'native-prepare-event',
+    'native-prepare-cb',
+    'native-prepare-dispatch',
+    'native-prepare-timer-0',
+    'native-prepare-wait-0',
+    'native-mark-running',
+    'native-prepared-event',
+    'native-installed-event',
+    'native-begin-0',
+    'native-turn-0-cb',
+    'native-turn-0-dispatch',
+    'native-turn-0-timer-0',
+    'native-turn-0-wait-0',
+    `gate-pre-native-gate-0`,
+    `gate-open-native-gate-0`,
+    `await-${gateId}`,
+    `bind-callback-${gateId}`,
+    `gate-after-native-gate-0`,
+    `gate-unpark-native-gate-0`,
+    'native-begin-1',
+    'native-turn-1-cb',
+    'native-turn-1-dispatch',
+    'native-turn-1-timer-0',
+    'native-turn-1-wait-0',
+    'native-finish',
+    'native-finish-event',
+  ];
 
   describe('start, answer, finish', () => {
     it('prepares the workspace, asks what the first turn asked, and gives the answer to exactly one turn', async () => {
@@ -273,36 +311,7 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       expect(new Set(ctx.names).size).toBe(ctx.names.length);
       expect(ctx.names[0]).toBe('load-meta');
       expect(ctx.names.slice(1).every((name) => name.includes('native-'))).toBe(true);
-      expect(ctx.names).toEqual([
-        'load-meta',
-        'native-claim',
-        'native-prepare-event',
-        'native-prepare-cb',
-        'native-prepare-dispatch',
-        'native-prepare-timer-0',
-        'native-prepare-wait-0',
-        'native-mark-running',
-        'native-prepared-event',
-        'native-installed-event',
-        'native-begin-0',
-        'native-turn-0-cb',
-        'native-turn-0-dispatch',
-        'native-turn-0-timer-0',
-        'native-turn-0-wait-0',
-        `gate-pre-native-gate-0`,
-        `gate-open-native-gate-0`,
-        `await-${gateId}`,
-        `bind-callback-${gateId}`,
-        `gate-after-native-gate-0`,
-        `gate-unpark-native-gate-0`,
-        'native-begin-1',
-        'native-turn-1-cb',
-        'native-turn-1-dispatch',
-        'native-turn-1-timer-0',
-        'native-turn-1-wait-0',
-        'native-finish',
-        'native-finish-event',
-      ]);
+      expect(ctx.names).toEqual(firstStartOperations(gateId));
     });
 
     it('gives a job the time of its kind, and expects its heartbeat', async () => {
@@ -1405,6 +1414,28 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       expect(await world.row()).toMatchObject({ status: 'SUCCEEDED' });
     });
 
+    it.each([
+      ['that it takes files with an answer', PREPARED_FOR_FILES, true],
+      ['that it takes none', PREPARED, false],
+    ])('has recorded %s when the running mark runs twice', async (_name, prepared, takesFiles) => {
+      const world = await nativeWorld(store, { jobs: [prepared, done()] });
+      const { result } = start(world, runningTwice(world, 'native-mark-running'));
+      await expect(result).resolves.toEqual({ ok: true, intentId: world.executionId, turns: 1 });
+      const row = await world.row();
+      const said = takesFiles ? row.orchestratorRunId : null;
+      // Both attempts asked for the same mark, and the first one landed.
+      const marks = world.writes.filter((write) => write.status === 'RUNNING');
+      expect(marks).toHaveLength(2);
+      expect(marks[1]).toStrictEqual(marks[0]);
+      expect(marks[0]).toMatchObject({
+        fromStatus: 'CREATED',
+        ifOrchestratorRunId: row.orchestratorRunId,
+        gateAttachmentsRunId: said,
+      });
+      expect(row.gateAttachmentsRunId).toBe(said);
+      expect(supportsGateAttachments(row)).toBe(takesFiles);
+    });
+
     it('takes the end it wrote before as its own, and says it on the timeline once', async () => {
       const world = await nativeWorld(store, { jobs: [PREPARED, done()] });
       const { result } = start(world, runningTwice(world, 'native-finish'));
@@ -1489,7 +1520,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
       expect(questionsOf(gate)[0]).toMatchObject({
         text:
           'Native execution is switched off for this platform, so the agent was not started again.\n\n' +
-          'Choose Continue once an administrator has switched it on.',
+          'Choose Continue once an administrator has switched it on.\n\n' +
+          'A reply or a file that is sent here is not passed on to the agent.',
         options: [expect.objectContaining({ label: 'Continue' })],
       });
       expect(await world.events()).toContainEqual({
@@ -2899,7 +2931,8 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         expect(questionsOf(await world.gate(world.gates[0]))[0]).toMatchObject({
           text:
             'Native execution is switched off for this platform, so the agent was not started again.\n\n' +
-            'Choose Continue once an administrator has switched it on.',
+            'Choose Continue once an administrator has switched it on.\n\n' +
+            'A reply or a file that is sent here is not passed on to the agent.',
           options: [expect.objectContaining({ label: 'Continue' })],
         });
         expect(await world.newEvents()).toContainEqual({
@@ -3287,6 +3320,760 @@ describe.skipIf(!process.env.DYNAMODB_LOCAL_ENDPOINT)('the loop of a native inte
         expect(waited).toEqual([]);
         expect(ctx.names).toContain('native-resume-stop');
         expect(ctx.names).not.toContain('native-resume-grants');
+      });
+    });
+  });
+
+  // Files can come with the answer of a member (shared/intent-attachment-keys.js):
+  // the row says for which run they are offered and taken, the gate keeps the
+  // ones of its answer, and the turn of that answer is told which gate it was.
+  describe('files with an answer', () => {
+    // A job of the runtime that reads the row before it reports.
+    const seeing = (seen, key, result) => async (payload, w) => {
+      seen[key] = await w.row();
+      setImmediate(() => w.deliver(payload.callbackId, JSON.stringify(result)));
+      return accepted(payload);
+    };
+    // What the loop asked the store to write of the run that takes files, and
+    // the one write that says it: the running mark, under the run.
+    const supportWrites = (world) =>
+      world.writes.filter((write) => 'gateAttachmentsRunId' in write);
+    const runningMark = (row, gateAttachmentsRunId) => ({
+      executionId: row.executionId,
+      projectId: 'p1',
+      status: 'RUNNING',
+      fromStatus: 'CREATED',
+      ifOrchestratorRunId: row.orchestratorRunId,
+      startedAt: row.startedAt,
+      gateAttachmentsRunId,
+    });
+    // The runs an intent can have had before it is resumed.
+    const RUNS_BEFORE = [
+      ['took files', PREPARED_FOR_FILES],
+      ['took none', PREPARED],
+    ];
+    // What a runtime can say of the files beside saying that it places them.
+    const NOT_SAID = [
+      ['nothing of it', {}],
+      ['that it places none', { gateAttachments: false }],
+      ['it as a word', { gateAttachments: 'true' }],
+      ['it as a number', { gateAttachments: 1 }],
+      ['it as nothing', { gateAttachments: null }],
+      ['it as an object', { gateAttachments: { gateAttachments: true } }],
+    ];
+
+    const SCENE = {
+      text: 'Q1. [Product] What should the scene look like?',
+      type: 'single',
+      options: [
+        { label: 'A', description: 'Daytime skyline' },
+        { label: 'B', description: 'Night skyline' },
+      ],
+    };
+    const EXTRAS = {
+      text: 'Q2. [Product] Which extras does it get?\n\nPick every one that applies.',
+      type: 'multi',
+      options: [{ label: 'Best score' }, { label: 'Pause' }, { label: 'Start screen' }],
+    };
+    const NAME = { text: 'Q3. [Developer] What is the game called?', type: 'single', options: [] };
+    const asks = (questions) =>
+      waiting('I wrote the questions for the requirements.', {
+        wait: { kind: 'question', questions, message: 'These decide the design.' },
+      });
+    // What a gate and the row keep of the files of an answer.
+    const kept = (files) =>
+      files.map(({ filename, questionIndex, humanTaskId }) => ({
+        filename,
+        questionIndex,
+        humanTaskId,
+      }));
+
+    describe('the run that takes them', () => {
+      it('records with the running mark that its run takes them, once prepare has said that the runtime places them', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            seeing(seen, 'whilePreparing', PREPARED_FOR_FILES),
+            seeing(seen, 'atFirstTurn', done()),
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+        // The run is claimed, and nothing is said yet: no file is offered
+        // while the workspace is prepared.
+        const runId = seen.whilePreparing.orchestratorRunId;
+        expect(runId).toMatch(/^run-/);
+        expect(seen.whilePreparing).toMatchObject({ status: 'CREATED' });
+        expect(seen.whilePreparing).not.toHaveProperty('gateAttachmentsRunId');
+        expect(supportsGateAttachments(seen.whilePreparing)).toBe(false);
+        // Running, the row names exactly its run as the one that takes files.
+        expect(seen.atFirstTurn).toMatchObject({
+          status: 'RUNNING',
+          orchestratorRunId: runId,
+          gateAttachmentsRunId: runId,
+        });
+        expect(supportsGateAttachments(seen.atFirstTurn)).toBe(true);
+        // One write says both, on the condition that the run is still its own.
+        expect(supportWrites(world)).toStrictEqual([runningMark(seen.atFirstTurn, runId)]);
+        const row = await world.row();
+        expect(row).toMatchObject({ status: 'SUCCEEDED', gateAttachmentsRunId: runId });
+        expect(supportsGateAttachments(row)).toBe(true);
+      });
+
+      it.each(NOT_SAID)(
+        'records that its run takes none when prepare reports %s',
+        async (_name, reported) => {
+          const seen = {};
+          const world = await nativeWorld(store, {
+            jobs: [{ ...PREPARED, ...reported }, seeing(seen, 'atFirstTurn', done())],
+          });
+          await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+          expect(seen.atFirstTurn).toMatchObject({ status: 'RUNNING', gateAttachmentsRunId: null });
+          expect(supportsGateAttachments(seen.atFirstTurn)).toBe(false);
+          expect(supportWrites(world)).toStrictEqual([runningMark(seen.atFirstTurn, null)]);
+          const row = await world.row();
+          expect(row.gateAttachmentsRunId).toBeNull();
+          expect(supportsGateAttachments(row)).toBe(false);
+        },
+      );
+
+      it('records nothing on a row that was cancelled while its workspace was prepared', async () => {
+        const seen = {};
+        const world = await nativeWorld(store, {
+          jobs: [
+            async (payload, w) => {
+              seen.claimed = await w.row();
+              seen.cancelled = await w.cancel();
+              setImmediate(() => w.deliver(payload.callbackId, JSON.stringify(PREPARED_FOR_FILES)));
+              return accepted(payload);
+            },
+          ],
+        });
+        await expect(start(world).result).resolves.toEqual(retiredFrom(world));
+        const row = await world.row();
+        expect(row).toEqual(seen.cancelled);
+        expect(row).not.toHaveProperty('gateAttachmentsRunId');
+        expect(supportsGateAttachments(row)).toBe(false);
+        // The mark was asked for under the run, and the store refused all of it.
+        expect(supportWrites(world)).toStrictEqual([
+          runningMark(seen.claimed, seen.claimed.orchestratorRunId),
+        ]);
+      });
+
+      describe.each(RUNS_BEFORE)('resumed after a run that %s', (_name, before) => {
+        it('takes them from its own running mark on, and not before', async () => {
+          const world = await failedIntent({ jobs: [before, failedTurn('cli_error')] });
+          const failed = await world.row();
+          const seen = {};
+          await world.resume({
+            jobs: [
+              seeing(seen, 'whilePreparing', FOUND_FOR_FILES),
+              seeing(seen, 'atFirstTurn', done()),
+            ],
+          });
+          await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+          // The run of the resume has claimed the row. What the run before
+          // recorded is still there, and says nothing for this one.
+          const runId = seen.whilePreparing.orchestratorRunId;
+          expect(runId).toMatch(/^run-/);
+          expect(runId).not.toBe(failed.orchestratorRunId);
+          expect(seen.whilePreparing).toMatchObject({
+            status: 'CREATED',
+            gateAttachmentsRunId: failed.gateAttachmentsRunId,
+          });
+          expect(supportsGateAttachments(seen.whilePreparing)).toBe(false);
+          // Its own mark names it.
+          expect(seen.atFirstTurn).toMatchObject({
+            status: 'RUNNING',
+            orchestratorRunId: runId,
+            gateAttachmentsRunId: runId,
+          });
+          expect(supportsGateAttachments(seen.atFirstTurn)).toBe(true);
+          expect(supportWrites(world)).toStrictEqual([runningMark(seen.atFirstTurn, runId)]);
+          expect(supportsGateAttachments(await world.row())).toBe(true);
+        });
+
+        it('ends without them when its runtime says nothing', async () => {
+          const world = await failedIntent({ jobs: [before, failedTurn('cli_error')] });
+          const seen = {};
+          await world.resume({ jobs: [FOUND, seeing(seen, 'atFirstTurn', done())] });
+          await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+
+          expect(seen.atFirstTurn).toMatchObject({ status: 'RUNNING', gateAttachmentsRunId: null });
+          expect(supportsGateAttachments(seen.atFirstTurn)).toBe(false);
+          expect(supportWrites(world)).toStrictEqual([runningMark(seen.atFirstTurn, null)]);
+          const row = await world.row();
+          expect(row).toMatchObject({ status: 'SUCCEEDED' });
+          expect(row.gateAttachmentsRunId).toBeNull();
+          expect(supportsGateAttachments(row)).toBe(false);
+        });
+      });
+    });
+
+    describe('an answer that brings them', () => {
+      it('names the gate of the answer to the turn, and each file below the words of the member', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, waiting('Which plan should this run?'), done()],
+          answers: [
+            withFiles(freeText('the small plan'), [
+              { filename: 'plan.md', questionIndex: 0 },
+              { filename: 'budget 2026.xlsx', questionIndex: 0 },
+            ]),
+          ],
+        });
+        await expect(start(world).result).resolves.toEqual({
+          ok: true,
+          intentId: world.executionId,
+          turns: 2,
+        });
+
+        const row = await world.row();
+        const [gateId] = world.gates;
+        expect(gateId).toBe(`eg-native-gate-0-${row.orchestratorRunId}`);
+        // The job of the answer: what a turn is always sent, and in the turn
+        // the gate beside the reply.
+        expect(world.commands()).toEqual([
+          'native-prepare-start',
+          'native-turn-start',
+          'native-turn-start',
+        ]);
+        expect(world.invokes[2].payload).toEqual({
+          command: 'native-turn-start',
+          projectId: 'p1',
+          intentId: world.executionId,
+          executionId: world.executionId,
+          orchestratorRunId: row.orchestratorRunId,
+          turn: {
+            kind: 'answer',
+            reply: 'the small plan\nAttached file: plan.md\nAttached file: budget 2026.xlsx',
+            gate: gateId,
+          },
+          callbackId: 'cb-native-turn-1-cb',
+        });
+        expect(world.turns()).toStrictEqual([
+          { kind: 'start' },
+          {
+            kind: 'answer',
+            reply: 'the small plan\nAttached file: plan.md\nAttached file: budget 2026.xlsx',
+            gate: gateId,
+          },
+        ]);
+        // What the runtime finds under that gate: the files the gate keeps
+        // are on the row, among the files of the answers.
+        const gate = await world.gate(gateId);
+        expect(gate).toMatchObject({ status: 'answered', answer: freeText('the small plan') });
+        expect(kept(gate.attachments)).toEqual([
+          { filename: 'plan.md', questionIndex: 0, humanTaskId: gateId },
+          { filename: 'budget 2026.xlsx', questionIndex: 0, humanTaskId: gateId },
+        ]);
+        expect(row.answerAttachments).toEqual(gate.attachments);
+        expect(row.pendingGateAttachments).toEqual([]);
+      });
+
+      // The row of a gate holds more than the loop reads: the message of the
+      // turn, the draft of an answer, and where each file is stored. The
+      // result of a durable step is bounded, so the step holds what is read.
+      it('keeps of the answered gate what it reads, in the step that reads it back', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, asks([SCENE, EXTRAS, NAME]), done()],
+          answers: [
+            withFiles(
+              {
+                answers: [
+                  { selectedOptions: [1] },
+                  { selectedOptions: [0] },
+                  { selectedOptions: [], freeText: 'Skyline Flap' },
+                ],
+              },
+              [{ filename: 'extras.md', questionIndex: 1 }, { filename: 'brief.md' }],
+            ),
+          ],
+        });
+        const run = start(world);
+        await expect(run.result).resolves.toMatchObject({ ok: true, turns: 2 });
+        const row = await world.gate(world.gates[0]);
+        // The row keeps the file with where it is stored, and the message.
+        expect(row.attachments[0]).toMatchObject({
+          filename: 'extras.md',
+          s3Key: expect.any(String),
+        });
+        expect(row.message).toEqual(expect.any(String));
+        expect(run.ctx.results.get('gate-after-native-gate-0')).toStrictEqual({
+          status: 'answered',
+          humanTaskId: world.gates[0],
+          questions: row.questions,
+          answer: row.answer,
+          attachments: [
+            { filename: 'extras.md', questionIndex: 1 },
+            { filename: 'brief.md', questionIndex: null },
+          ],
+        });
+      });
+
+      it('keeps no list of files of an answered gate that holds none', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, asks([NAME]), done()],
+          answers: [{ answers: [{ selectedOptions: [], freeText: 'Skyline Flap' }] }],
+        });
+        const run = start(world);
+        await expect(run.result).resolves.toMatchObject({ ok: true, turns: 2 });
+        const row = await world.gate(world.gates[0]);
+        expect(run.ctx.results.get('gate-after-native-gate-0')).toStrictEqual({
+          status: 'answered',
+          humanTaskId: world.gates[0],
+          questions: row.questions,
+          answer: row.answer,
+        });
+      });
+
+      it('names a file below the answer to the question it came for, among several questions', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, asks([SCENE, EXTRAS, NAME]), done()],
+          answers: [
+            withFiles(
+              {
+                answers: [
+                  { selectedOptions: [1] },
+                  { selectedOptions: [0, 2], freeText: 'and a mute key' },
+                  { selectedOptions: [], freeText: 'Skyline Flap' },
+                ],
+              },
+              [{ filename: 'extras.md', questionIndex: 1 }],
+            ),
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(world.turns()[1]).toStrictEqual({
+          kind: 'answer',
+          reply: [
+            'Q1. [Product] What should the scene look like?\nB — Night skyline',
+            'Q2. [Product] Which extras does it get?\nBest score\nStart screen\nand a mute key\nAttached file: extras.md',
+            'Q3. [Developer] What is the game called?\nSkyline Flap',
+          ].join('\n\n'),
+          gate: world.gates[0],
+        });
+      });
+
+      it('takes a file alone as the answer to one of several questions', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, asks([SCENE, NAME]), done()],
+          answers: [
+            withFiles({ answers: [{ selectedOptions: [0] }, { selectedOptions: [] }] }, [
+              { filename: 'name.txt', questionIndex: 1 },
+            ]),
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        // One gate: the answer was read at once.
+        expect(world.gates).toHaveLength(1);
+        expect(world.turns()[1]).toStrictEqual({
+          kind: 'answer',
+          reply:
+            'Q1. [Product] What should the scene look like?\nA — Daytime skyline\n\n' +
+            'Q3. [Developer] What is the game called?\nAttached file: name.txt',
+          gate: world.gates[0],
+        });
+      });
+
+      it('takes a file alone as the answer to the one question of a gate', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, waiting('What should the scene look like?'), done()],
+          answers: [withFiles(noWords, [{ filename: 'sketch.png', questionIndex: 0 }])],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(world.gates).toHaveLength(1);
+        expect(world.turns()[1]).toStrictEqual({
+          kind: 'answer',
+          reply: 'Attached file: sketch.png',
+          gate: world.gates[0],
+        });
+      });
+
+      it('says that files are attached where they came for the answer as a whole and nothing else was said', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, waiting('What should the scene look like?'), done()],
+          answers: [withFiles(noWords, [{ filename: 'sketch.png' }, { filename: 'notes.md' }])],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(world.gates).toHaveLength(1);
+        expect(kept(await world.gate(world.gates[0]).then((gate) => gate.attachments))).toEqual([
+          { filename: 'sketch.png', questionIndex: null, humanTaskId: world.gates[0] },
+          { filename: 'notes.md', questionIndex: null, humanTaskId: world.gates[0] },
+        ]);
+        expect(world.turns()[1]).toStrictEqual({
+          kind: 'answer',
+          reply: '(see the attached files)',
+          gate: world.gates[0],
+        });
+      });
+
+      it.each([
+        [
+          'the one question of a gate',
+          waiting('What should the scene look like?'),
+          freeText('Take the sketch.'),
+          'Take the sketch.',
+        ],
+        [
+          'several questions',
+          asks([SCENE, NAME]),
+          {
+            answers: [{ selectedOptions: [1] }, { selectedOptions: [], freeText: 'Skyline Flap' }],
+          },
+          'Q1. [Product] What should the scene look like?\nB — Night skyline\n\n' +
+            'Q3. [Developer] What is the game called?\nSkyline Flap',
+        ],
+      ])(
+        'leaves the words to %s as they are when the files came for the answer as a whole, and names the gate',
+        async (_name, asked, answer, reply) => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED_FOR_FILES, asked, done()],
+            answers: [withFiles(answer, [{ filename: 'sketch.png' }])],
+          });
+          await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+          expect(world.turns()[1]).toStrictEqual({ kind: 'answer', reply, gate: world.gates[0] });
+        },
+      );
+
+      it('names the gate whose answer it read, when the answer before it could not be read', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, asks([SCENE, NAME]), done()],
+          answers: [
+            // One entry for two questions: the answer route refuses it, a row
+            // written another way can still hold it, and its file with it.
+            withFiles({ answers: [{ selectedOptions: [0] }] }, [
+              { filename: 'first.md', questionIndex: 0 },
+            ]),
+            withFiles({ answers: [{ selectedOptions: [0] }, { selectedOptions: [] }] }, [
+              { filename: 'name.txt', questionIndex: 1 },
+            ]),
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(world.gates).toHaveLength(2);
+        expect(world.turns()).toStrictEqual([
+          { kind: 'start' },
+          {
+            kind: 'answer',
+            reply:
+              'Q1. [Product] What should the scene look like?\nA — Daytime skyline\n\n' +
+              'Q3. [Developer] What is the game called?\nAttached file: name.txt',
+            gate: world.gates[1],
+          },
+        ]);
+      });
+
+      it('names the gate of the resumed run for an answer with files after a resume', async () => {
+        const world = await failedIntent({
+          jobs: [PREPARED_FOR_FILES, waiting('Which plan?'), failedTurn('cli_error')],
+          answers: [
+            withFiles(freeText('the small plan'), [{ filename: 'plan.md', questionIndex: 0 }]),
+          ],
+        });
+        const [left] = world.gates;
+        expect(world.turns()[1]).toStrictEqual({
+          kind: 'answer',
+          reply: 'the small plan\nAttached file: plan.md',
+          gate: left,
+        });
+
+        await world.resume({
+          jobs: [FOUND_FOR_FILES, waiting('Which plan?'), done()],
+          answers: [withFiles(noWords, [{ filename: 'plan-2.md', questionIndex: 0 }])],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        const row = await world.row();
+        expect(world.gates).toEqual([`eg-native-gate-0-${row.orchestratorRunId}`]);
+        expect(world.gates[0]).not.toBe(left);
+        expect(world.turns()).toStrictEqual([
+          { kind: 'start' },
+          { kind: 'answer', reply: 'Attached file: plan-2.md', gate: world.gates[0] },
+        ]);
+      });
+    });
+
+    describe('an answer that brings none', () => {
+      it.each([
+        ['takes files', PREPARED_FOR_FILES],
+        ['takes none', PREPARED],
+      ])(
+        'is given to the turn as before, with no gate named, by a run that %s',
+        async (_name, prepared) => {
+          const world = await nativeWorld(store, {
+            jobs: [prepared, waiting('Which plan should this run?'), carryOn(), done()],
+            answers: [freeText('the small plan')],
+          });
+          await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 3 });
+          const row = await world.row();
+          expect(world.invokes[2].payload).toEqual({
+            command: 'native-turn-start',
+            projectId: 'p1',
+            intentId: world.executionId,
+            executionId: world.executionId,
+            orchestratorRunId: row.orchestratorRunId,
+            turn: { kind: 'answer', reply: 'the small plan' },
+            callbackId: 'cb-native-turn-1-cb',
+          });
+          // No key for a gate, not even an empty one.
+          expect(world.turns()).toStrictEqual([
+            { kind: 'start' },
+            { kind: 'answer', reply: 'the small plan' },
+            { kind: 'continue' },
+          ]);
+          expect(await world.gate(world.gates[0])).not.toHaveProperty('attachments');
+        },
+      );
+
+      // A row that was written another way: the answer route keeps a list on
+      // the gate only when the answer brought a file.
+      it.each([
+        ['an empty list of files', []],
+        ['files that are no list', 'plan.md'],
+      ])('names no gate for an answered gate that holds %s', async (_name, attachments) => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, waiting('Which plan should this run?'), done()],
+          answers: [freeText('the small plan')],
+        });
+        const read = world.deps.store.getHumanTask;
+        world.deps.store.getHumanTask = async (...args) => {
+          const gate = await read(...args);
+          return gate?.status === 'answered' ? { ...gate, attachments } : gate;
+        };
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(world.turns()).toStrictEqual([
+          { kind: 'start' },
+          { kind: 'answer', reply: 'the small plan' },
+        ]);
+      });
+
+      it('names no gate for the answer that follows one with files', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, waiting('Which plan?'), waiting('Which database?'), done()],
+          answers: [
+            withFiles(freeText('the small plan'), [{ filename: 'plan.md', questionIndex: 0 }]),
+            freeText('Postgres'),
+          ],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 3 });
+        expect(world.turns()).toStrictEqual([
+          { kind: 'start' },
+          { kind: 'answer', reply: 'the small plan\nAttached file: plan.md', gate: world.gates[0] },
+          { kind: 'answer', reply: 'Postgres' },
+        ]);
+      });
+    });
+
+    // Needs-attention, or the limit of turns in a row: one question with
+    // Continue beside a reply. Continue is the platform's word, and never part
+    // of what a turn is given.
+    describe('at the gate where the loop stopped by itself', () => {
+      const found = 'no workflow is in work and nothing was asked';
+      const FOR_THE_QUESTION = [{ filename: 'trace.log', questionIndex: 0 }];
+      const FOR_THE_ANSWER = [{ filename: 'trace.log' }];
+      const continueWith = (text) => ({ answers: [{ selectedOptions: [0], freeText: text }] });
+
+      it.each([
+        ['a file and no word', noWords, FOR_THE_QUESTION, 'Attached file: trace.log'],
+        ['a file beside Continue', chooseContinue, FOR_THE_QUESTION, 'Attached file: trace.log'],
+        [
+          'a file for the whole answer and no word',
+          noWords,
+          FOR_THE_ANSWER,
+          '(see the attached files)',
+        ],
+        [
+          'a file for the whole answer beside Continue',
+          chooseContinue,
+          FOR_THE_ANSWER,
+          '(see the attached files)',
+        ],
+        [
+          'words and a file',
+          freeText('Read the trace.'),
+          FOR_THE_QUESTION,
+          'Read the trace.\nAttached file: trace.log',
+        ],
+        [
+          'words and a file beside Continue',
+          continueWith('Read the trace.'),
+          FOR_THE_QUESTION,
+          'Read the trace.\nAttached file: trace.log',
+        ],
+        [
+          'words and a file for the whole answer',
+          freeText('Read the trace.'),
+          FOR_THE_ANSWER,
+          'Read the trace.',
+        ],
+      ])(
+        'gives an answer of %s to the next turn, with its gate',
+        async (_name, answer, files, reply) => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED_FOR_FILES, needsAttention(found), done()],
+            answers: [withFiles(answer, files)],
+          });
+          await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+          expect(world.gates).toHaveLength(1);
+          expect(world.turns()).toStrictEqual([
+            { kind: 'start' },
+            { kind: 'answer', reply, gate: world.gates[0] },
+          ]);
+        },
+      );
+
+      it('gives files that came without a word at the limit of turns in a row to the next turn, and counts from zero again', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [
+            PREPARED_FOR_FILES,
+            ...Array.from({ length: 6 }, () => carryOn()),
+            ...Array.from({ length: 5 }, () => carryOn()),
+            done(),
+          ],
+          answers: [withFiles(chooseContinue, FOR_THE_QUESTION)],
+        });
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 12 });
+        // One gate: the five turns after the answer did not reach the limit.
+        expect(world.gates).toHaveLength(1);
+        expect(world.turns()).toStrictEqual([
+          { kind: 'start' },
+          ...Array.from({ length: 5 }, () => ({ kind: 'continue' })),
+          { kind: 'answer', reply: 'Attached file: trace.log', gate: world.gates[0] },
+          ...Array.from({ length: 5 }, () => ({ kind: 'continue' })),
+        ]);
+      });
+
+      it.each([
+        ['Continue alone', chooseContinue, { kind: 'continue' }],
+        [
+          'words alone',
+          freeText('Run the build stage next.'),
+          { kind: 'answer', reply: 'Run the build stage next.' },
+        ],
+        [
+          'words beside Continue',
+          continueWith('Skip the tests.'),
+          { kind: 'answer', reply: 'Skip the tests.' },
+        ],
+      ])(
+        'answers %s without files as before, on a run that takes files',
+        async (_name, answer, turn) => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED_FOR_FILES, needsAttention(found), done()],
+            answers: [answer],
+          });
+          await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+          expect(world.turns()).toStrictEqual([{ kind: 'start' }, turn]);
+        },
+      );
+    });
+
+    // Whatever the answer says, the turn that was due is the one that runs.
+    describe('at the gate of the switched-off flag', () => {
+      const FILES = [{ filename: 'plan.md', questionIndex: 0 }, { filename: 'notes.md' }];
+
+      it.each([
+        ['Continue', chooseContinue],
+        ['no word', noWords],
+        ['words', freeText('Here is the plan.')],
+      ])('runs the turn that was due unchanged when files came with %s', async (_name, answer) => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, done()],
+          answers: [
+            async (gate, w) => {
+              w.flag = 'enabled';
+              await w.answer(gate.humanTaskId, answer, { files: FILES });
+            },
+          ],
+        });
+        world.flag = 'disabled';
+        await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 1 });
+        expect(world.gates).toHaveLength(1);
+        expect(world.turns()).toStrictEqual([{ kind: 'start' }]);
+        // The answer was taken with its files; no turn was told of them.
+        expect(kept((await world.gate(world.gates[0])).attachments)).toEqual([
+          { filename: 'plan.md', questionIndex: 0, humanTaskId: world.gates[0] },
+          { filename: 'notes.md', questionIndex: null, humanTaskId: world.gates[0] },
+        ]);
+      });
+
+      it.each([
+        [
+          'an answer with files, under the gate of that answer',
+          [{ filename: 'schema.sql', questionIndex: 0 }],
+          (gates) => ({
+            kind: 'answer',
+            reply: 'Postgres\nAttached file: schema.sql',
+            gate: gates[0],
+          }),
+        ],
+        [
+          'an answer without files, with no gate named',
+          [],
+          () => ({ kind: 'answer', reply: 'Postgres' }),
+        ],
+      ])(
+        'keeps %s, when the turn it was due for waited behind the flag',
+        async (_name, files, due) => {
+          const world = await nativeWorld(store, {
+            jobs: [PREPARED_FOR_FILES, waiting('Which database?'), done()],
+            answers: [
+              async (gate, w) => {
+                // Switched off between the answer and the turn it starts.
+                w.flag = 'disabled';
+                await w.answer(gate.humanTaskId, freeText('Postgres'), { files });
+              },
+              async (gate, w) => {
+                w.flag = 'enabled';
+                await w.answer(gate.humanTaskId, freeText('use this one instead'), {
+                  files: FILES,
+                });
+              },
+            ],
+          });
+          await expect(start(world).result).resolves.toMatchObject({ ok: true, turns: 2 });
+          expect(world.gates).toHaveLength(2);
+          expect(world.turns()).toStrictEqual([{ kind: 'start' }, due(world.gates)]);
+        },
+      );
+    });
+
+    describe('the operations of the loop', () => {
+      const answers = [
+        withFiles(freeText('the small plan'), [{ filename: 'plan.md', questionIndex: 0 }]),
+      ];
+
+      it('are those of a first start as before, in the same order', async () => {
+        const world = await nativeWorld(store, {
+          jobs: [PREPARED_FOR_FILES, waiting('Which plan should this run?'), done()],
+          answers,
+        });
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(world.turns()[1]).toHaveProperty('gate', world.gates[0]);
+        expect(ctx.names).toEqual(firstStartOperations(world.gates[0]));
+        for (const name of RESUME_OPERATIONS) expect(ctx.names).not.toContain(name);
+      });
+
+      it('are those of a resume as before: the ones of a first start, and its own', async () => {
+        const world = await failedIntent({
+          jobs: [PREPARED_FOR_FILES, failedTurn('cli_error')],
+        });
+        await world.resume({
+          jobs: [FOUND_FOR_FILES, waiting('Which plan should this run?'), done()],
+          answers,
+        });
+        const { ctx, result } = start(world);
+        await expect(result).resolves.toMatchObject({ ok: true, turns: 2 });
+        expect(world.turns()[1]).toHaveProperty('gate', world.gates[0]);
+        expect(ctx.names.filter((name) => RESUME_OPERATIONS.includes(name))).toEqual([
+          'native-resumed-event',
+          'native-resume-stop',
+        ]);
+        expect(ctx.names.filter((name) => !RESUME_OPERATIONS.includes(name))).toEqual(
+          firstStartOperations(world.gates[0]),
+        );
       });
     });
   });
