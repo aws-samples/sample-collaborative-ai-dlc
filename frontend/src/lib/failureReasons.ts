@@ -40,6 +40,7 @@ export const FAILURE_SENTENCES: Record<string, string> = {
   dispatch_failed: 'The stage could not be sent to the agent runtime.',
   checkpoint_failed: 'The work could not be saved at the end of the stage.',
   plan_invalid: 'The workflow plan for this intent is not valid.',
+  reshape_invalid: 'The changed stage selection could not be applied to this run.',
   rewind_stage_not_found: 'The stage chosen to restart from is not in this workflow.',
   rewind_upstream_incomplete:
     'The run cannot restart there because earlier stages are not complete.',

@@ -130,6 +130,12 @@ import {
   stageSkipBlockReason,
 } from '../shared/stage-skip.js';
 import {
+  gateOutlook,
+  inPlaceReshapeViolations,
+  reshapeCursor,
+  supportsInPlaceReshape,
+} from '../shared/in-place-reshape.js';
+import {
   NATIVE_AGENT_CLIS,
   NATIVE_ENGINE,
   isNativeExecution,
@@ -1746,6 +1752,8 @@ const mapIntent = (meta) => ({
   attachments: executionAttachments(meta),
   attachmentRevision: Number(meta.attachmentRevision ?? 0),
   gateAttachmentsSupported: supportsGateAttachments(meta),
+  // The parked run takes a changed stage selection over without a relaunch.
+  ...(supportsInPlaceReshape(meta) ? { reshapeInPlace: true } : {}),
   createdAt: meta.startedAt ?? null,
   updatedAt: meta.updatedAt ?? null,
   completedAt: meta.completedAt ?? null,
@@ -7472,11 +7480,137 @@ const handleRewindIntent = async ({ event, body, projectId, intentId, g, respons
   });
 };
 
+// The required stages a new projection drops although the run's snapshotted
+// policy forbids it, as a 400; null when the change is allowed.
+const droppedRequiredStages = (meta, currentStages, newPlanIds, response) => {
+  if (meta.stageSkipping === 'enabled') return null;
+  const dropped = currentStages.filter(
+    (stage) => !newPlanIds.has(stage.stageId) && stageSkipBlockReason(stage) !== null,
+  );
+  if (dropped.length === 0) return null;
+  return response(400, {
+    error: `Stage skipping is disabled for this intent — required stages cannot be skipped: ${dropped.map((stage) => stage.stageId).join(', ')}`,
+    code: 'stage_skipping_disabled',
+  });
+};
+
+// Reshape a parked run without touching what it is parked on: the validated
+// grid goes to META, and the run takes it over once the current stage is done
+// (shared/in-place-reshape.js). The write is fenced on the gate and the
+// selection that were checked, so a run that moved on is never changed.
+const reshapeInPlace = async ({
+  meta,
+  intentId,
+  projectId,
+  responder,
+  currentStages,
+  newPlan,
+  newGrid,
+  skipStageIds,
+  planWarnings,
+  skippedStageIds,
+  unitsPromoted,
+  response,
+}) => {
+  const gate = await store.getHumanTask(intentId, meta.pendingHumanTaskId, {
+    consistentRead: true,
+  });
+  const cursorStageId = reshapeCursor(currentStages, gate);
+  if (!cursorStageId) return inPlaceUnavailable(response);
+  const violations = inPlaceReshapeViolations({
+    currentStages,
+    newStages: newPlan.stages,
+    cursorStageId,
+    skippedStageIds,
+    unitsPromoted,
+  });
+  if (violations.length > 0) {
+    return response(409, {
+      error: `The run cannot take this selection over: ${violations.join('; ')}`,
+      violations,
+    });
+  }
+  const gateWrites = [];
+  if (gate.kind === 'validation' && gate.status === 'pending' && 'nextStageId' in gate) {
+    const outlook = gateOutlook({
+      stages: newPlan.stages,
+      stageId: cursorStageId,
+      stageSkipping: meta.stageSkipping,
+    });
+    gateWrites.push({
+      Update: {
+        TableName: process.env.V2_PROCESS_TABLE,
+        Key: humanTaskKey(intentId, gate.humanTaskId),
+        UpdateExpression:
+          'SET nextStageId = :next, skipTargets = :skipTargets, recomposeTargets = :recomposeTargets',
+        ConditionExpression: '#status = :pending',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: {
+          ':pending': 'pending',
+          ':next': outlook.nextStageId,
+          ':skipTargets': outlook.skipTargets,
+          ':recomposeTargets': outlook.recomposeTargets,
+        },
+      },
+    });
+  }
+  let updated;
+  try {
+    // `scope` stays: with a grid it only names the base, and the stage policies
+    // of the run resolve from it.
+    updated = await store.updateExecution({
+      executionId: intentId,
+      fromStatus: 'WAITING',
+      ifOrchestratorRunId: meta.orchestratorRunId,
+      ifPendingHumanTaskId: meta.pendingHumanTaskId,
+      ifReshapeId: meta.reshapeId ?? null,
+      reshapeId: randomUUID(),
+      composedGrid: newGrid,
+      skipStageIds: skipStageIds.length ? skipStageIds : null,
+      planWarnings: planWarnings?.length ? planWarnings : null,
+      ...(gateWrites.length ? { additionalWrites: gateWrites } : {}),
+    });
+  } catch (error) {
+    if (error?.name !== 'ConditionalCheckFailedException') throw error;
+    return response(409, {
+      error: 'The run moved on while the stages were being changed. Refresh and review them again.',
+      code: 'execution_changed',
+    });
+  }
+  const summary = `${responder.displayName || 'Someone'} reshaped the run (${newPlan.summary.executedStages} of ${newPlan.summary.totalStages} stages) — applies after ${cursorStageId}`;
+  await store
+    .appendEvent({
+      executionId: intentId,
+      type: 'v2.execution.reshaped',
+      actor: responder.displayName || responder.sub,
+      summary,
+    })
+    .catch((err) => logger.error('Reshape event append failed', err));
+  await broadcastToIntentChannel(intentId, {
+    action: 'agent.note',
+    intentId,
+    projectId,
+    noteType: 'v2.execution.reshaped',
+    summary,
+  }).catch((err) => logger.error('Reshape broadcast failed', err));
+  return response(200, mapIntent(updated));
+};
+
+const inPlaceUnavailable = (response) =>
+  response(409, {
+    error:
+      'This run can no longer take the change over without a relaunch. Refresh and review the stages again.',
+    code: 'reshape_in_place_unavailable',
+  });
+
 // POST /projects/{projectId}/intents/{intentId}/recompose
 // In-flight reshape (Adaptive Workflows): replace the run's projection
 // with a new composed EXECUTE/SKIP grid and relaunch at the first
 // not-yet-done stage — the retire-and-relaunch path (rewind mechanics)
 // that handles BOTH directions (skip and un-skip of pending stages).
+// With `inPlace: true` a parked run keeps its gate and takes the grid over
+// after the current stage (reshapeInPlace); it is refused, never relaunched,
+// when the run cannot.
 // Guardrails, mirroring upstream:
 //   - only a parked (WAITING) or FAILED run — never mid-turn;
 //   - never while construction runs autonomously (finish the swarm or
@@ -7500,6 +7634,8 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       error: `Intent is ${meta.status}, cannot recompose — wait for the run to park or fail`,
     });
   }
+  const inPlace = data.inPlace === true;
+  if (inPlace && !supportsInPlaceReshape(meta)) return inPlaceUnavailable(response);
   const recomposeBlocked = await restartEditBlocked(intentId, meta, response);
   if (recomposeBlocked) return recomposeBlocked;
   if (meta.constructionAutonomyMode === 'autonomous') {
@@ -7537,27 +7673,44 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // new plan resolves.
   const stageRolesEnforced = role !== 'owner' && (await enforceStageRoles(projectId));
   const currentPlanResult = await intentMethodology.loadPlan(meta);
+  const records = await store.getExecutionRecords(intentId, {
+    includeOutputs: false,
+    consistentRead: inPlace,
+  });
+  const currentIds = new Set(
+    (currentPlanResult.valid ? (currentPlanResult.plan?.stages ?? []) : []).map(
+      (stage) => stage.stageId,
+    ),
+  );
+  const changedIds = [
+    ...[...currentIds].filter((id) => !newStageIds.has(id)),
+    ...[...newStageIds].filter((id) => !currentIds.has(id)),
+  ];
+  // A stage the run skipped at a gate is still in the pinned plan and leaves it
+  // with the new grid; nothing about it changes.
+  const skippedStageIds = new Set(
+    (records.stages ?? []).filter((row) => row.state === 'SKIPPED').map((row) => row.stageId),
+  );
+  for (const row of records.stages ?? [])
+    if (row.state !== 'SKIPPED') skippedStageIds.delete(row.stageId);
+  const reshapedIds = changedIds.filter((id) => newStageIds.has(id) || !skippedStageIds.has(id));
   // A grid that changes no stage leaves nothing to check here (and an empty
-  // list would deny); the check below covers the relaunch stage.
+  // list would deny); the check below covers the relaunch stage. In place,
+  // nothing the run is parked on is withdrawn, so the changed stages are all
+  // that is decided.
   if (stageRolesEnforced) {
-    const currentIds = new Set(
-      (currentPlanResult.valid ? (currentPlanResult.plan?.stages ?? []) : []).map(
-        (stage) => stage.stageId,
-      ),
-    );
-    const changedIds = [
-      ...[...currentIds].filter((id) => !newStageIds.has(id)),
-      ...[...newStageIds].filter((id) => !currentIds.has(id)),
-    ];
-    if (changedIds.length > 0)
+    if (inPlace) {
+      if (reshapedIds.length > 0) await requireStageIds(event, meta, reshapedIds);
+    } else if (changedIds.length > 0)
       await requireRestartStageDecisions({ event, meta, intentId, role, stageIds: changedIds });
   }
+  if (inPlace && currentPlanResult.valid && reshapedIds.length === 0)
+    return response(200, mapIntent(meta));
 
   // Frozen-past enforcement, from the run's own stage rows: a stage that
   // ran (or is running/parked) must stay EXECUTE; a stage the run already
   // SKIPPED must stay out of the projection. Per-unit rows collapse onto
   // their stageId — any unit having run the stage freezes it.
-  const records = await store.getExecutionRecords(intentId, { includeOutputs: false });
   const rowsByStageId = new Map();
   for (const row of records.stages ?? []) {
     if (!row.stageId) continue;
@@ -7577,7 +7730,11 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   }
   // Unit lanes: once the unit plan is promoted the per-unit stages are
   // scheduled state — their membership can only change via rewind.
-  const unitPlan = await store.getUnitPlan(intentId).catch(() => null);
+  const unitPlan = await store.getUnitPlan(intentId, { consistentRead: inPlace }).catch((error) => {
+    // In place, a promoted plan that could not be read must not pass as none.
+    if (inPlace) throw error;
+    return null;
+  });
   if (unitPlan) {
     const prunedPlanResult = await intentMethodology.loadPlan(meta, {
       skipStageIds: priorSkipIds,
@@ -7606,7 +7763,7 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // hard errors mid-run — a stage must never park waiting for an input
   // nothing will write).
   const planResult = await intentMethodology.loadPlan(meta, {
-    scope: newScope,
+    scope: inPlace ? meta.scope : newScope,
     composedGrid: newGrid,
     skipStageIds: priorSkipIds,
     strict: true,
@@ -7618,6 +7775,33 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
     });
   }
   const newPlan = planResult.plan;
+  const newPlanIds = new Set(newPlan.stages.map((stage) => stage.stageId));
+
+  if (inPlace) {
+    if (!currentPlanResult.valid || !currentPlanResult.plan) {
+      return response(409, {
+        error: 'Execution plan cannot be resolved',
+        errors: currentPlanResult.errors,
+      });
+    }
+    const currentStages = currentPlanResult.plan.stages;
+    const requiredDropped = droppedRequiredStages(meta, currentStages, newPlanIds, response);
+    if (requiredDropped) return requiredDropped;
+    return reshapeInPlace({
+      meta,
+      intentId,
+      projectId,
+      responder: getResponder(event),
+      currentStages,
+      newPlan,
+      newGrid,
+      skipStageIds: priorSkipIds,
+      planWarnings: planResult.warnings,
+      skippedStageIds,
+      unitsPromoted: Boolean(unitPlan),
+      response,
+    });
+  }
 
   // Relaunch point: the first stage of the NEW plan that has neither
   // succeeded nor been skipped. Nothing pending = nothing to relaunch.
@@ -7639,7 +7823,6 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
       errors: currentPlanResult.errors,
     });
   }
-  const newPlanIds = new Set(newPlan.stages.map((stage) => stage.stageId));
   const currentPlanIds = new Set(currentPlanResult.plan.stages.map((stage) => stage.stageId));
   const reshapedStageIds = [
     ...[...currentPlanIds].filter((id) => !newPlanIds.has(id)),
@@ -7661,17 +7844,13 @@ const handleRecomposeIntent = async ({ event, body, projectId, intentId, g, resp
   // initialization); the gate-time skips stay CONDITIONAL-only either way.
   // Checked after the stage decisions, so a member who may not decide the
   // reshaped stages gets the 403 rather than the policy 400.
-  if (meta.stageSkipping !== 'enabled') {
-    const dropped = currentPlanResult.plan.stages.filter(
-      (stage) => !newPlanIds.has(stage.stageId) && stageSkipBlockReason(stage) !== null,
-    );
-    if (dropped.length > 0) {
-      return response(400, {
-        error: `Stage skipping is disabled for this intent — required stages cannot be skipped: ${dropped.map((stage) => stage.stageId).join(', ')}`,
-        code: 'stage_skipping_disabled',
-      });
-    }
-  }
+  const requiredDropped = droppedRequiredStages(
+    meta,
+    currentPlanResult.plan.stages,
+    newPlanIds,
+    response,
+  );
+  if (requiredDropped) return requiredDropped;
   const responder = getResponder(event);
   const sourceControlBlocked = await sourceControlLaunchGuard(meta, response);
   if (sourceControlBlocked) return sourceControlBlocked;

@@ -196,6 +196,9 @@ export interface Intent {
   attachments?: IntentAttachment[];
   attachmentRevision?: number;
   gateAttachmentsSupported?: boolean;
+  // Set while the parked run can take a changed stage selection over without a
+  // relaunch. Absent for a failed run and for one started by an older version.
+  reshapeInPlace?: boolean;
   createdAt: string | null;
   updatedAt: string | null;
   completedAt: string | null;
@@ -1524,11 +1527,17 @@ export const intentsService = {
     ),
   // In-flight reshape: replace the run's projection with a new composed grid
   // and relaunch at the first not-yet-done stage. Accepted only while the run
-  // is parked (WAITING) or FAILED; the past is frozen server-side.
+  // is parked (WAITING) or FAILED; the past is frozen server-side. With
+  // `inPlace` the parked run keeps its open gate and takes the grid over after
+  // the current stage; the server refuses rather than relaunches when it cannot.
   recompose: (
     projectId: string,
     intentId: string,
-    input: { composedGrid: Record<string, 'EXECUTE' | 'SKIP'>; scope?: string },
+    input: {
+      composedGrid: Record<string, 'EXECUTE' | 'SKIP'>;
+      scope?: string;
+      inPlace?: boolean;
+    },
   ) => api.post<Intent>(`/projects/${projectId}/intents/${intentId}/recompose`, input),
   start: (
     projectId: string,

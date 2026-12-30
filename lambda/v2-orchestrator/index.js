@@ -80,6 +80,7 @@ import {
   overridableFindings,
 } from '../shared/gate-preconditions.js';
 import { resolveSkipTo, skipTargetsFrom, resolveRecomposeSkips } from '../shared/stage-skip.js';
+import { walkPosition } from '../shared/in-place-reshape.js';
 import {
   LOOP_BACK_LIMIT,
   LOOP_BACK_OPTION,
@@ -678,6 +679,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // histories have none and replay without it.
     // laneFailurePolicy 'ask': a failed lane stage asks at once whether to retry
     // it; older histories have none and keep halting (section.js runLaneBody).
+    // inPlaceReshapeVersion 1: the stage selection is read again after each
+    // stage, validation gate and section (adoptReshape).
     return loaded
       ? {
           ...loaded,
@@ -687,6 +690,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
           deliveryPolicyVersion: 1,
           ...(typeof deleteUnusedBranches === 'function' ? { unusedBranchCleanup: true } : {}),
           laneFailurePolicy: 'ask',
+          inPlaceReshapeVersion: 1,
         }
       : null;
   });
@@ -1068,6 +1072,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         startedAt: meta.startedAt,
         ifOrchestratorRunId: runId,
         gateAttachmentsRunId: initResult?.gateAttachments === true ? runId : null,
+        ...(meta.inPlaceReshapeVersion >= 1 ? { reshapeRunId: runId } : {}),
       }),
     );
     // Flip the live status badge to RUNNING (the stage-level broadcasts come from
@@ -1090,7 +1095,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // The per-intent skip overlay snapshotted at create rides along — every
     // recompute of this intent's plan (create check, this walk, rewinds, the
     // container's stage resolution) applies the same overlay or plans drift.
-    const intentSkipIds = Array.isArray(meta.skipStageIds) ? meta.skipStageIds : [];
+    let intentSkipIds = Array.isArray(meta.skipStageIds) ? meta.skipStageIds : [];
     // A construction autonomy grant is written at create, so it is already on this
     // snapshot, or by a `grant-autonomy` answer earlier in this run, which sets
     // this flag. A gate reads the grant only when one of the two happened.
@@ -1098,8 +1103,11 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // Per-intent composed EXECUTE/SKIP grid (Adaptive Workflows): pinned on
     // META at create/start and threaded into every plan recompute exactly like
     // the skip overlay — the grid, not the scope name, is the projection.
-    const composedGrid =
+    let composedGrid =
       meta.composedGrid && typeof meta.composedGrid === 'object' ? meta.composedGrid : null;
+    // META as the plan projection reads it; an in-place reshape replaces its
+    // stage selection.
+    let projectionMeta = meta;
     // Gate-time skips ("skip to stage X", stage-skip.js) accumulate here as
     // the walk progresses (and are re-seeded from prior-run SKIPPED rows on a
     // rewind); together with the intent-level overlay they ride every
@@ -1107,7 +1115,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // prompts mark the skipped producers' artifacts expectedAbsent). Replay-
     // deterministic: the list is rebuilt from the same memoized gate answers.
     const dynamicSkipIds = [];
-    const planResult = await ctx.step('load-plan', () =>
+    let planResult = await ctx.step('load-plan', () =>
       loadPlan({
         workflowId,
         workflowVersion,
@@ -1141,7 +1149,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       );
     }
 
-    const stages = planResult.plan.stages;
+    let stages = planResult.plan.stages;
     // Instance-id namespace: exposed by the plan so per-unit instance ids here
     // match the ones run-stage computes (defensive fallback for stubbed plans).
     const namespace = planResult.plan.namespace ?? `${workflowId}@${workflowVersion}`;
@@ -1346,7 +1354,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         // intents API use (shared/intent-methodology.js), not from a parallel
         // argument list. That list is how the base scope of a customized run,
         // and the settings before it, reached the walk and missed the stage.
-        ...planProjectionOptions(meta, {
+        ...planProjectionOptions(projectionMeta, {
           scope,
           ...(allSkipIds.length ? { skipStageIds: allSkipIds } : {}),
           ...(composedGrid ? { composedGrid } : {}),
@@ -1664,12 +1672,84 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
 
     // ── The plan walk: alternating once-per-workflow segments and parallel
     // sections (docs/v2-parallel.md A2; detection is structural via forEach).
-    const segments = planSegments(runStages);
+    let segments = planSegments(runStages);
+
+    // Take over a stage selection that was changed while the run was parked
+    // (shared/in-place-reshape.js). Called where a gate may just have closed:
+    // the API writes a selection only while the run is parked, so nothing can
+    // change it between two calls. Returns the walk's position in the new plan,
+    // null when nothing changed, or the run's terminal value.
+    let reshapeId = meta.reshapeId ?? null;
+    const adoptReshape = async (stepName, stageId) => {
+      if (!(meta.inPlaceReshapeVersion >= 1)) return null;
+      const reshaped = await ctx.step(stepName, async () => {
+        const current = await store.getExecution(executionId, { consistentRead: true });
+        // A run that no longer owns the execution is retired where it next
+        // checks its ownership.
+        if (
+          !current ||
+          (current.reshapeId ?? null) === reshapeId ||
+          current.orchestratorRunId !== runId
+        ) {
+          return null;
+        }
+        const selection = {
+          skipStageIds: current.skipStageIds ?? null,
+          composedGrid: current.composedGrid ?? null,
+        };
+        return {
+          reshapeId: current.reshapeId,
+          selection,
+          planResult: await loadPlan({
+            workflowId,
+            workflowVersion,
+            ...planProjectionOptions({ ...meta, ...selection }, { scope }),
+            ...intentMethodologyOptions(meta, { s3, bucket: ARTIFACTS_BUCKET }),
+          }),
+        };
+      });
+      if (!reshaped) return null;
+      const position =
+        reshaped.planResult.valid && reshaped.planResult.plan
+          ? walkPosition({
+              stages: reshaped.planResult.plan.stages,
+              firstStageId: runStages[0].stageId,
+              stageId,
+            })
+          : null;
+      if (!position) {
+        return {
+          terminal: await fail(
+            'reshape_invalid',
+            JSON.stringify(reshaped.planResult.errors ?? [`"${stageId}" is not in the plan`]),
+          ),
+        };
+      }
+      reshapeId = reshaped.reshapeId;
+      planResult = reshaped.planResult;
+      stages = planResult.plan.stages;
+      projectionMeta = { ...meta, ...reshaped.selection };
+      composedGrid = reshaped.selection.composedGrid;
+      intentSkipIds = reshaped.selection.skipStageIds ?? [];
+      ({ runStages, segments } = position);
+      // The plan resolver refuses a skip of a stage that is not in the grid.
+      const planned = new Set(stages.map((s) => s.stageId));
+      const stillPlanned = dynamicSkipIds.filter((id) => planned.has(id));
+      dynamicSkipIds.splice(0, dynamicSkipIds.length, ...stillPlanned);
+      return position;
+    };
+
     for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
-      const segment = segments[segIdx];
+      let segment = segments[segIdx];
       if (segment.kind === 'section') {
         const sectionOut = await runParallelSection(segment, sectionToolkit);
         if (sectionOut) return sectionOut;
+        const reshaped = await adoptReshape(
+          `reshape-section-${segment.index}`,
+          segment.stages.at(-1).stageId,
+        );
+        if (reshaped?.terminal) return reshaped.terminal;
+        if (reshaped) ({ segIdx, segment } = reshaped);
         await publishCheckpoint(`checkpoint-section-${segment.index}`);
         continue;
       }
@@ -1677,7 +1757,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       // its validation gate doubles as the FAN-OUT approval (A2 rules 2/7/8) —
       // one gate approves the artifact AND the fan-out decisions, instead of a
       // second engine gate at section start.
-      const nextSection = segments.slice(segIdx + 1).find((s) => s.kind === 'section') ?? null;
+      let nextSection = segments.slice(segIdx + 1).find((s) => s.kind === 'section') ?? null;
       // How many Build-and-Test loop-backs this segment has taken.
       // A backward jump RE-VISITS stages, and every durable step name in this walk
       // is memoized by name — so without this token the second pass of a revisited
@@ -1720,7 +1800,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
         // section consumes the DAG, the gate is REQUIRED regardless of the
         // stage's humanValidation flag (A2 rule 2: fan-out needs a human gate).
         const producesUnitDag = outputArtifactTypes.includes('unit-of-work-dependency');
-        const fanoutSection = producesUnitDag ? nextSection : null;
+        let fanoutSection = producesUnitDag ? nextSection : null;
         let validationRound = 0;
         let resumeFromValidation = loopBackResumeFrom;
         // Set only by a "Request changes", so a loop-back's re-entry (round 0)
@@ -1754,6 +1834,18 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
               message: outcome.detail || `${stage.stageId}: ${outcome.reason || 'stage failed'}`,
             });
             return { ...out, stageId: stage.stageId };
+          }
+
+          // Before the post-hooks: unit promotion and the gate below read the
+          // stages that follow.
+          const reshaped = await adoptReshape(
+            `reshape-stage-${stage.stageId}${suffix}`,
+            stage.stageId,
+          );
+          if (reshaped?.terminal) return reshaped.terminal;
+          if (reshaped) {
+            ({ segIdx, segment, stageIdx, nextSection } = reshaped);
+            fanoutSection = producesUnitDag ? nextSection : null;
           }
 
           if (outputArtifactTypes.length > 0) {
@@ -2463,6 +2555,15 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
             loopBackPass += 1;
             break;
           }
+          // Reshaped at this gate: the skips riding the answer below are judged
+          // against the plan the reviewer saw. A loop-back takes the reshape
+          // over after the stage it goes back to.
+          const reshapedAtGate = await adoptReshape(
+            `reshape-gate-${stage.stageId}-${round}`,
+            stage.stageId,
+          );
+          if (reshapedAtGate?.terminal) return reshapedAtGate.terminal;
+          if (reshapedAtGate) ({ segIdx, segment, stageIdx, nextSection } = reshapedAtGate);
           // Overriding IS approving, with the blocking findings and the human who
           // accepted them on the record. Recorded before the stage is marked
           // validated so the audit row exists even if a later step re-drives.

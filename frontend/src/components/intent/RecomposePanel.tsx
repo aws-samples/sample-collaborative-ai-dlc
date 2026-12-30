@@ -2,9 +2,12 @@
 // Two producers of the same validated change: the composer agent (in-flight
 // mode, frozen progress enforced server-side) and a manual grid edit. Either
 // way, applying goes through POST .../recompose — the engine re-validates the
-// grid strictly, freezes the past, retires the parked run and relaunches at
-// the first not-yet-done stage. Hidden while construction runs autonomously
-// (the endpoint rejects it too — this just avoids a guaranteed 409).
+// grid strictly and freezes the past. A parked run that supports it
+// (intent.reshapeInPlace) keeps its open gate and takes the grid over after the
+// current stage; any other run is retired and relaunched at the first
+// not-yet-done stage, which the panel says before it is applied. Hidden while
+// construction runs autonomously (the endpoint rejects it too — this just
+// avoids a guaranteed 409).
 
 import { useEffect, useMemo, useState } from 'react';
 import {
@@ -24,6 +27,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { displayStageName } from '@/lib/displayNames';
 import { AlertCircle, Loader2, Sparkles } from 'lucide-react';
 
 interface Props {
@@ -35,8 +39,8 @@ interface Props {
   stageRows: IntentStage[];
   mayControlStage: (id?: string) => boolean;
   workflowVersion?: number;
-  /** Reload the intent detail after a successful relaunch. */
-  onRelaunched: () => Promise<void> | void;
+  /** Reload the intent detail after the change was applied. */
+  onApplied: () => Promise<void> | void;
 }
 
 const POLL_MS = 2500;
@@ -51,7 +55,7 @@ export function RecomposePanel({
   stageRows,
   mayControlStage,
   workflowVersion,
-  onRelaunched,
+  onApplied,
 }: Props) {
   const [compiled, setCompiled] = useState<CompiledWorkflow | null>(null);
   const [phases, setPhases] = useState<PhaseNode[]>([]);
@@ -274,18 +278,40 @@ export function RecomposePanel({
     }
   };
 
-  const canRelaunch = (candidate: Record<string, 'EXECUTE' | 'SKIP'>) => {
+  const inPlace = intent.reshapeInPlace === true;
+  const relaunchStageId = (candidate: Record<string, 'EXECUTE' | 'SKIP'>) => {
     const selected = preserveLockedStages(candidate);
-    const next = orderedNodes.find(({ stageId }) => {
+    return orderedNodes.find(({ stageId }) => {
       if (selected[stageId] !== 'EXECUTE') return false;
       const rows = stageRows.filter((row) => row.stageId === stageId);
       return (
         !rows.length || rows.some((row) => row.state !== 'SUCCEEDED' && row.state !== 'SKIPPED')
       );
-    });
-    return !!next && mayControlStage(next.stageId);
+    })?.stageId;
   };
-  const applyAndRelaunch = async (
+  const canApply = (candidate: Record<string, 'EXECUTE' | 'SKIP'>) => {
+    if (inPlace) {
+      const selected = preserveLockedStages(candidate);
+      const changed = orderedNodes.filter(
+        ({ stageId }) => (selected[stageId] === 'EXECUTE') !== (baseline[stageId] === 'EXECUTE'),
+      );
+      return changed.length > 0 && changed.every(({ stageId }) => mayControlStage(stageId));
+    }
+    const next = relaunchStageId(candidate);
+    return !!next && mayControlStage(next);
+  };
+  // What applying does to the run, shown next to the button that does it.
+  const applyEffect = (candidate: Record<string, 'EXECUTE' | 'SKIP'>) => {
+    if (inPlace) {
+      return 'Applies after the current stage, without a restart. Open questions and answers stay as they are.';
+    }
+    const next = relaunchStageId(candidate);
+    if (!next) return null;
+    return intent.status === 'WAITING'
+      ? `This restarts the run at ${displayStageName(next)}. Open questions are withdrawn, and answers you have not submitted are not used.`
+      : `This restarts the run at ${displayStageName(next)}.`;
+  };
+  const applyChanges = async (
     applyGrid: Record<string, 'EXECUTE' | 'SKIP'>,
     scopeLabel: string,
   ) => {
@@ -294,9 +320,12 @@ export function RecomposePanel({
     try {
       await intentsService.recompose(projectId, intentId, {
         composedGrid: preserveLockedStages(applyGrid),
-        scope: scopeLabel,
+        ...(inPlace ? { inPlace: true } : { scope: scopeLabel }),
       });
-      await onRelaunched();
+      await onApplied();
+      // The panel stays mounted for a run that keeps waiting.
+      setGrid(null);
+      setGridScope(null);
       onOpenChange(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Recompose failed');
@@ -388,11 +417,11 @@ export function RecomposePanel({
                 type="button"
                 size="sm"
                 onClick={() =>
-                  applyAndRelaunch(latestInflight.proposal!.grid!, latestInflight.proposal!.scope)
+                  applyChanges(latestInflight.proposal!.grid!, latestInflight.proposal!.scope)
                 }
                 disabled={
                   applying ||
-                  !canRelaunch(latestInflight.proposal.grid!) ||
+                  !canApply(latestInflight.proposal.grid) ||
                   droppedRequired(latestInflight.proposal.grid!).length > 0
                 }
                 aria-describedby={
@@ -403,8 +432,11 @@ export function RecomposePanel({
                 data-testid="recompose-apply-proposal"
               >
                 {applying && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                Apply &amp; relaunch
+                {inPlace ? 'Apply' : 'Apply & relaunch'}
               </Button>
+              <p className="text-xs text-muted-foreground">
+                {applyEffect(latestInflight.proposal.grid)}
+              </p>
               {droppedRequired(latestInflight.proposal.grid).length > 0 && (
                 <p
                   id="recompose-proposal-required"
@@ -432,16 +464,21 @@ export function RecomposePanel({
                 onToggle={toggleStage}
               />
               {dirty && (
+                <p className="text-xs text-muted-foreground" data-testid="recompose-effect">
+                  {applyEffect(effectiveGrid)}
+                </p>
+              )}
+              {dirty && (
                 <div className="flex items-center gap-2">
                   <Button
                     type="button"
                     size="sm"
-                    onClick={() => applyAndRelaunch(grid!, gridScope ?? intent.scope ?? 'composed')}
-                    disabled={applying || !canRelaunch(effectiveGrid)}
+                    onClick={() => applyChanges(grid!, gridScope ?? intent.scope ?? 'composed')}
+                    disabled={applying || !canApply(effectiveGrid)}
                     data-testid="recompose-apply-manual"
                   >
                     {applying && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
-                    Apply changes &amp; relaunch
+                    {inPlace ? 'Apply changes' : 'Apply changes & relaunch'}
                   </Button>
                   <Button
                     type="button"

@@ -425,3 +425,119 @@ describe('rewind over SKIPPED rows', () => {
     expect(res.reason).toBe('rewind_upstream_incomplete');
   });
 });
+
+describe('in-place reshape of a parked run (META.reshapeId)', () => {
+  const d = {
+    stageId: 'd',
+    stageInstanceId: 'si-d',
+    phase: 'inception',
+    execution: 'CONDITIONAL',
+    humanValidation: 'none',
+    outputArtifacts: [],
+  };
+  const composedGrid = { a: 'EXECUTE', b: 'SKIP', c: 'EXECUTE', d: 'EXECUTE' };
+  let meta;
+  let steps;
+  // META as the store keeps it, so the run sees its own id and a reshape.
+  beforeEach(() => {
+    meta = { ...META };
+    steps = [];
+    deps.store.getExecution = vi.fn(async () => ({ ...meta }));
+    deps.store.updateExecution = vi.fn(async ({ executionId: _id, ...input }) => {
+      for (const field of ['orchestratorRunId', 'reshapeRunId', 'status'])
+        if (input[field] !== undefined) meta[field] = input[field];
+      return { ...meta };
+    });
+    deps.loadPlan = vi.fn(async (options) => ({
+      valid: true,
+      plan: {
+        stages: options.composedGrid
+          ? [...linearStages(), d].filter((s) => options.composedGrid[s.stageId] === 'EXECUTE')
+          : linearStages(),
+      },
+    }));
+    const step = ctx.step;
+    ctx.step = async (name, fn) => {
+      steps.push(name);
+      return step(name, fn);
+    };
+  });
+  const reshape = () => Object.assign(meta, { reshapeId: 'r1', composedGrid });
+  const reshapeWhile = (stageId) => {
+    deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+      if (payload.command === 'run-stage-start' && payload.stageId === stageId) reshape();
+      return okScript(payload);
+    });
+  };
+
+  it('records that this run takes a reshape over', async () => {
+    await start();
+    expect(meta.reshapeRunId).toBe(meta.orchestratorRunId);
+  });
+
+  it('continues on the new plan after the stage, without running it again', async () => {
+    reshapeWhile('a');
+    answerValidationGate({ decision: 'approve' });
+    const res = await start();
+    expect(res.ok).toBe(true);
+    // b was dropped and d added; a keeps its one attempt.
+    expect(stageStarts().map((s) => s.stageId)).toEqual(['a', 'c', 'd']);
+    expect(stageStarts()[1].composedGrid).toEqual(composedGrid);
+    // The gate of a, opened after the reshape, names the new next stage.
+    expect(deps.store.createHumanTask).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'validation', stageInstanceId: 'si-a', nextStageId: 'c' }),
+    );
+  });
+
+  it('takes over a reshape made while the validation gate was open', async () => {
+    deps.store.createHumanTask = vi.fn(async (args) => {
+      reshape();
+      return { ...args, status: 'pending' };
+    });
+    answerValidationGate({ decision: 'approve' });
+    const res = await start();
+    expect(res.ok).toBe(true);
+    expect(stageStarts().map((s) => s.stageId)).toEqual(['a', 'c', 'd']);
+  });
+
+  it('extends a run that was parked on its last stage', async () => {
+    reshapeWhile('c');
+    composedGrid.b = 'EXECUTE';
+    try {
+      expect((await start()).ok).toBe(true);
+    } finally {
+      composedGrid.b = 'SKIP';
+    }
+    expect(stageStarts().map((s) => s.stageId)).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('loads the plan once when nothing was reshaped', async () => {
+    await start();
+    expect(deps.loadPlan).toHaveBeenCalledTimes(1);
+    expect(stageStarts().map((s) => s.stageId)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('fails the run when the stored selection does not resolve', async () => {
+    const loadPlan = deps.loadPlan;
+    deps.loadPlan = vi.fn(async (options) =>
+      options.composedGrid ? { valid: false, errors: [{ code: 'x' }] } : loadPlan(options),
+    );
+    reshapeWhile('a');
+    expect(await start()).toMatchObject({ ok: false, reason: 'reshape_invalid' });
+  });
+
+  it('keeps the operations of a history recorded before in-place reshape', async () => {
+    const step = ctx.step;
+    ctx.step = async (name, fn) => {
+      const result = await step(name, fn);
+      if (name !== 'load-meta') return result;
+      const { inPlaceReshapeVersion: _marker, ...before } = result;
+      return before;
+    };
+    reshapeWhile('a');
+    expect((await start()).ok).toBe(true);
+    expect(steps.filter((name) => name.startsWith('reshape-'))).toEqual([]);
+    expect(meta.reshapeRunId).toBeUndefined();
+    expect(stageStarts().map((s) => s.stageId)).toEqual(['a', 'b', 'c']);
+  });
+});

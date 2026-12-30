@@ -918,7 +918,7 @@ export default function IntentView() {
           intent={intent}
           stageRows={detail.stages}
           workflowVersion={intent.workflowVersion ?? undefined}
-          onRelaunched={reload}
+          onApplied={reload}
         />
       )}
     </div>
