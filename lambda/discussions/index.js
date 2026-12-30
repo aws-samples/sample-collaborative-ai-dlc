@@ -42,6 +42,7 @@ import { resolveScope } from './scope.js';
 //   services.js     — authorization, WebSocket fan-out, secret resolution
 //   handlers.js     — one HTTP handler per route
 //   notifications.js — notification requests, their markers and the recovery pass
+//   slack-reply.js  — a reply a member wrote in Slack, as their post request
 // This file is just the dispatcher.
 
 import { Logger } from '@aws-lambda-powertools/logger';
@@ -68,6 +69,7 @@ import {
   searchDiscussions,
 } from './handlers.js';
 import { recoverPendingNotifications } from './notifications.js';
+import { SLACK_REPLY_SOURCE, requestOfSlackReply } from './slack-reply.js';
 
 // Exported for test teardown only — production reuses the connection.
 export { close };
@@ -76,6 +78,9 @@ const logger = new Logger({ persistentKeys: { component: 'discussions' } });
 
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
+  if (event.source === SLACK_REPLY_SOURCE) {
+    return handler(await requestOfSlackReply(event), context);
+  }
   const res = buildResponse(event);
   if (event.httpMethod === 'OPTIONS') return res(200, {});
 

@@ -5,6 +5,7 @@ import { SlackIcon } from '@/components/icons/slack';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert } from '@/components/ui/alert';
 import {
@@ -32,6 +33,8 @@ export function SlackNotificationsCard() {
   const [guideOpen, setGuideOpen] = useState(false);
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
+  const [signingSecret, setSigningSecret] = useState('');
+  const [wantsTypedReplies, setWantsTypedReplies] = useState<boolean | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [result, setResult] = useState<SaveResult>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -121,6 +124,29 @@ export function SlackNotificationsCard() {
                     }
                   />
                 </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor="slack-signing-secret" className="text-xs">
+                    Signing Secret (optional)
+                  </Label>
+                  <Input
+                    id="slack-signing-secret"
+                    type="password"
+                    autoComplete="off"
+                    aria-describedby="slack-signing-secret-hint"
+                    className="font-mono text-sm h-9"
+                    value={signingSecret}
+                    onChange={(event) => setSigningSecret(event.target.value)}
+                    placeholder={
+                      data.repliesEnabled
+                        ? 'Leave empty to keep the current one'
+                        : 'Paste from Basic Information'
+                    }
+                  />
+                  <p id="slack-signing-secret-hint" className="text-xs text-muted-foreground">
+                    Lets people reply to discussions from Slack. Turn on Interactivity in the Slack
+                    app first, as the setup guide describes.
+                  </p>
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <SaveStatusButton
@@ -137,9 +163,14 @@ export function SlackNotificationsCard() {
                   errorMessage={error ?? undefined}
                   onClick={() =>
                     void run('save', async () => {
-                      await service.saveApp(data.revision, clientId.trim(), clientSecret.trim());
+                      await service.saveApp(data.revision, {
+                        clientId: clientId.trim(),
+                        clientSecret: clientSecret.trim(),
+                        ...(signingSecret.trim() ? { signingSecret: signingSecret.trim() } : {}),
+                      });
                       setClientId('');
                       setClientSecret('');
+                      setSigningSecret('');
                       setEditing(false);
                       setResult('saved');
                       setMessage('Credentials updated');
@@ -155,6 +186,7 @@ export function SlackNotificationsCard() {
                       setEditing(false);
                       setClientId('');
                       setClientSecret('');
+                      setSigningSecret('');
                       setResult(null);
                       setError(null);
                     }}
@@ -194,6 +226,13 @@ export function SlackNotificationsCard() {
               Workspace: <span className="font-medium">{data.workspace.name}</span>
             </p>
           )}
+          {data.appConfigured && !editing && (
+            <p className="text-xs text-muted-foreground">
+              {data.repliesEnabled
+                ? 'Replies from Slack are on.'
+                : 'Replies from Slack are off. To turn them on, select Rotate and add the Signing Secret.'}
+            </p>
+          )}
           {data.issue && (
             <p role="alert" className="text-xs text-destructive">
               {data.issue.message}
@@ -222,6 +261,27 @@ export function SlackNotificationsCard() {
               {message}
             </Alert>
           )}
+          {data.repliesEnabled && !editing && (
+            <div className="flex items-start justify-between gap-3">
+              <div className="space-y-1">
+                <Label htmlFor="slack-typed-replies" className="text-xs">
+                  Typed replies
+                </Label>
+                <p id="slack-typed-replies-hint" className="text-xs text-muted-foreground">
+                  Lets the app read what people write to it, so they can type a reply in a Slack
+                  thread. Takes effect when you select{' '}
+                  {data.workspace ? 'Reconnect' : 'Add to Slack'}.
+                </p>
+              </div>
+              <Switch
+                id="slack-typed-replies"
+                aria-describedby="slack-typed-replies-hint"
+                checked={wantsTypedReplies ?? data.typedReplies}
+                onCheckedChange={setWantsTypedReplies}
+                disabled={!!busy}
+              />
+            </div>
+          )}
           {data.appConfigured && !editing && (
             <div className="flex flex-wrap gap-2">
               <Button
@@ -230,7 +290,10 @@ export function SlackNotificationsCard() {
                 disabled={!!busy || query.isFetching || query.isError}
                 onClick={() =>
                   void run('authorize', async () => {
-                    const { url } = await service.authorize(data.revision);
+                    const { url } = await service.authorize(
+                      data.revision,
+                      data.repliesEnabled && (wantsTypedReplies ?? data.typedReplies),
+                    );
                     window.location.assign(url);
                   })
                 }
@@ -315,6 +378,16 @@ export function SlackNotificationsCard() {
                 Copy the Client ID and Client Secret from Basic Information, then save them above.
               </li>
               <li>Click Add to Slack and approve access to your workspace.</li>
+              <li>
+                To let people reply from Slack, turn on Interactivity &amp; Shortcuts with the
+                Request URL below, then save the Signing Secret from Basic Information with the
+                credentials above.
+              </li>
+              <li>
+                For typed replies, turn on Event Subscriptions with the same Request URL, subscribe
+                to the bot event <code>message.im</code>, and allow messages under App Home. Then
+                turn on Typed replies here and reconnect.
+              </li>
             </ol>
             <div className="space-y-1">
               <p className="font-medium text-foreground">Authorization callback URL</p>
@@ -324,6 +397,10 @@ export function SlackNotificationsCard() {
               <p className="font-medium text-foreground">Account linking callback URL</p>
               <code className="block break-all rounded-md border bg-background px-2 py-1.5 font-mono text-[11px]">
                 {data.redirectUri.replace('/slack/callback', '/slack/account/callback')}
+              </code>
+              <p className="font-medium text-foreground">Interactivity Request URL</p>
+              <code className="block break-all rounded-md border bg-background px-2 py-1.5 font-mono text-[11px]">
+                {data.redirectUri.replace('/slack/callback', '/api/slack/interactions')}
               </code>
             </div>
           </SetupGuideToggle>

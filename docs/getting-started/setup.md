@@ -473,8 +473,8 @@ settings. Space Owners can also select shared events and a Slack channel in
 **Space Settings → Notifications**. [Add the app to each destination channel](../using-the-platform/projects.md#notifications)
 through Slack's **Channel information → Agents and applications → Add**.
 Connecting the workspace does not add the app to individual channels.
-The existing `chat:write` bot scope covers both kinds of message; no extra
-scope or new installation is required for delivery.
+The existing `chat:write` bot scope covers both kinds of message and replies
+from Slack; no extra scope or new installation is required.
 
 1. Open [Slack app management](https://api.slack.com/apps), select **Create New App**,
    then **Pick features** under **From scratch**. Name it **AI-DLC** and select
@@ -521,6 +521,42 @@ Disconnect keeps the app credentials and notification choices; it does not
 uninstall the Slack app. Disconnect before changing the app or workspace.
 Only workspace installations are supported; organization-wide installations
 are rejected.
+
+### Let people reply from Slack
+
+Optional. Members can reply to a discussion, answer a question and decide on a
+plain review from the Slack message once Slack may call the platform. Without these steps messages are the same, with a
+link instead of buttons.
+
+1. In [Slack app management](https://api.slack.com/apps), open the connected app
+   and select **Interactivity & Shortcuts**. Turn on **Interactivity** and enter
+   `https://<your-platform-host>/api/slack/interactions` as the **Request URL**.
+   The Setup guide of the Slack card shows the exact URL. Save the changes.
+2. Copy the **Signing Secret** from **Basic Information → App Credentials**.
+3. In **Platform Admin → Notifications → Slack**, select **Rotate**, enter the
+   Client ID, the Client Secret and the **Signing Secret**, and select
+   **Save credentials**. The card then shows **Replies from Slack are on**.
+
+To let people type a reply in a Slack thread as well, which gives the app the bot
+scope `im:history` (it can read its own direct messages, and no channel):
+
+1. In the Slack app, open **App Home** and allow people to send messages from the
+   **Messages Tab**.
+2. Open **Event Subscriptions**, turn events on, and enter the same **Request URL**.
+   Slack checks it at once, so save the signing secret in the platform first.
+   Subscribe to the bot event `message.im` and save.
+3. In the Slack card of the platform, turn on **Typed replies** and select
+   **Reconnect**, then approve the new permission.
+
+New messages have the buttons; earlier ones do not change. A later **Rotate**
+without a signing secret keeps the stored one. If you regenerate the signing
+secret in Slack, save the new one here: until then Slack's requests are refused.
+
+With [`waf_allowed_ipv4_cidrs`](#waf_allowed_ipv4_cidrs) set, CloudFront blocks
+Slack's requests, because Slack does not call from your network, and replies do
+not work. Leave the signing secret out in that case. With `enable_waf = true`,
+the managed rules also inspect replies: one that contains HTML can be refused,
+and Slack then shows an error in the form.
 
 For a separate free workspace and a repeatable test procedure, see
 [Slack connection testing](../development/testing.md#slack-connection).

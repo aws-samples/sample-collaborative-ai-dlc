@@ -105,15 +105,37 @@ To test delivery in the deployed environment:
 3. Add a member directly, then approve another person's request to join. Each
    action must post once. Changing an existing member's role must not post a
    new-member notification.
-4. Unlink a personal account and produce another event. It must get no Slack
+4. Send a long message with a heading, a list and a code block, and run an
+   intent until it asks several questions with options. The personal messages
+   must show the formatting and all questions; the channel post only an excerpt.
+5. [Turn on replies](../getting-started/setup.md#let-people-reply-from-slack) and
+   mention a member again. Reply from the Slack message. The reply must appear
+   once in the open discussion under that member's name, notify the others, and
+   be confirmed in the Slack thread. Make the member a Viewer and reply from the
+   same message: it must be refused, with the text given back. Unlink the
+   account: the button must say so.
+6. Answer a question with several options from Slack, and approve a stage review.
+   The run must continue, and the platform must show your name on the answer. Open
+   the form of a gate, answer it in the platform as somebody else, then submit the
+   form: the app must say it is settled. A review with findings must have no
+   **Decide** button.
+7. Mention a member twice in one discussion. The second message must be in the
+   Slack thread of the first, and still notify the member. Answer a question in
+   the platform, and cancel a run that waits: the personal messages and the
+   channel post must change to say how the gate ended.
+8. Turn on [typed replies](../getting-started/setup.md#let-people-reply-from-slack)
+   and reconnect. Write in the Slack thread of a discussion: the text must appear
+   once in the discussion. Write outside a thread: the app must say that it was
+   not posted.
+9. Unlink a personal account and produce another event. It must get no Slack
    message. Disconnect the platform and confirm both personal and shared Slack
    delivery stop. Reconnect and verify the saved choices resume.
-5. Remove the app from the destination channel, then produce an event. Verify
-   a `NotificationSlackFailed` log with `not_in_channel` or `channel_not_found`,
-   with no token or message content. Other channels must continue working.
-6. With token rotation enabled, produce a notification after the bot token
-   expires. Delivery must refresh it without an administrator clicking
-   **Check connection**. Test links from the resulting messages while signed out.
+10. Remove the app from the destination channel, then produce an event. Verify
+    a `NotificationSlackFailed` log with `not_in_channel` or `channel_not_found`,
+    with no token or message content. Other channels must continue working.
+11. With token rotation enabled, produce a notification after the bot token
+    expires. Delivery must refresh it without an administrator clicking
+    **Check connection**. Test links from the resulting messages while signed out.
 
 Automated delivery tests use DynamoDB Local for settings, notification records
 and conditional attempt writes, and injected Slack HTTP responses. They cover

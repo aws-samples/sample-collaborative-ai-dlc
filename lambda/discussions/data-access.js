@@ -76,6 +76,11 @@ export const fetchProjectIdForIntent = async (g, intentId) => {
   return r.done ? null : r.value;
 };
 
+export const fetchIntentTitle = async (g, intentId) => {
+  const { value } = await g.V().has('Intent', 'id', intentId).values('title').next();
+  return value ?? '';
+};
+
 // ─── Discussion / anchor graph reads ───
 
 // Append the per-type anchor-positioning steps to a traversal already at a

@@ -114,6 +114,31 @@ function setup() {
 }
 
 describe('Slack platform connection', () => {
+  it('keeps the signing secret of an app until another one is saved, and never shows it', async () => {
+    const s = setup();
+    const save = (revision, fields) =>
+      s.settings.saveApp(
+        { revision, clientId: '123.456', clientSecret: 'test-client-secret', ...fields },
+        actor,
+      );
+    const stored = async () => {
+      const { app } = await s.store.read();
+      return s.store.readSecret('app', app.secretVersion);
+    };
+    expect((await save(0, {})).repliesEnabled).toBe(false);
+    const enabled = await save(1, { signingSecret: 'test-signing-secret' });
+    expect(enabled.repliesEnabled).toBe(true);
+    expect(JSON.stringify([enabled, await raw()])).not.toContain('test-signing-secret');
+    expect((await save(2, { clientSecret: 'rotated' })).repliesEnabled).toBe(true);
+    expect(await stored()).toMatchObject({
+      clientSecret: 'rotated',
+      signingSecret: 'test-signing-secret',
+    });
+    // Another app signs with another secret.
+    expect((await save(3, { clientId: '789.012' })).repliesEnabled).toBe(false);
+    expect(await stored()).not.toHaveProperty('signingSecret');
+  });
+
   it('makes Slack available to spaces after installation and restores their choices after reconnecting', async () => {
     const s = setup();
     const spaceId = randomUUID();
@@ -266,6 +291,9 @@ describe('Slack platform connection', () => {
     const parsed = new URL(url);
     expect(parsed.origin + parsed.pathname).toBe('https://slack.com/oauth/v2/authorize');
     expect(parsed.searchParams.get('scope')).toBe('chat:write');
+    const { revision } = await s.settings.get();
+    const typed = await s.settings.authorize({ revision, typedReplies: true }, actor);
+    expect(new URL(typed.url).searchParams.get('scope')).toBe('chat:write,im:history');
     expect(parsed.searchParams.get('redirect_uri')).toBe(REDIRECT);
     expect(parsed.searchParams.has('user_scope')).toBe(false);
     expect(parsed.searchParams.get('state')).toHaveLength(64);

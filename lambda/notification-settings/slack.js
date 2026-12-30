@@ -66,6 +66,8 @@ export const createSlackSettings = ({ store, client, redirectUri, clock = Date.n
     state: state.state,
     appConfigured: Boolean(state.app),
     clientId: state.app?.clientId ?? null,
+    repliesEnabled: Boolean(state.app?.hasSigningSecret),
+    typedReplies: Boolean(state.connection?.canReadMessages),
     workspace: state.connection?.workspace ?? null,
     checkedAt: state.checkedAt ?? null,
     issue: state.issue ?? null,
@@ -85,7 +87,7 @@ export const createSlackSettings = ({ store, client, redirectUri, clock = Date.n
   return {
     get: async () => view(await store.read()),
     async saveApp(input, actorId) {
-      fields(input, ['revision', 'clientId', 'clientSecret']);
+      fields(input, ['revision', 'clientId', 'clientSecret', 'signingSecret']);
       const clientId = text(input.clientId, 128);
       const clientSecret = text(input.clientSecret, 1024);
       if (!/^\d+\.\d+$/.test(clientId)) throw invalid('Enter the Client ID from the Slack app.');
@@ -93,13 +95,25 @@ export const createSlackSettings = ({ store, client, redirectUri, clock = Date.n
       if (previous.connection && previous.app.clientId !== clientId) {
         throw invalid('Disconnect the current workspace before changing the Slack app.');
       }
-      const secretVersion = await store.writeSecret('app', { clientId, clientSecret });
-      return view(
-        await store.save(previous, { ...previous, app: { clientId, secretVersion } }, actorId),
-      );
+      // Slack signs the clicks and replies it sends with this secret. A save
+      // without one keeps the secret of the same app.
+      const isSameApp = previous.app?.clientId === clientId;
+      const signingSecret = input.signingSecret
+        ? text(input.signingSecret, 256)
+        : isSameApp && previous.app.hasSigningSecret
+          ? (await credentials(previous)).signingSecret
+          : undefined;
+      const secretVersion = await store.writeSecret('app', {
+        clientId,
+        clientSecret,
+        ...(signingSecret ? { signingSecret } : {}),
+      });
+      const app = { clientId, secretVersion, ...(signingSecret ? { hasSigningSecret: true } : {}) };
+      return view(await store.save(previous, { ...previous, app }, actorId));
     },
+    // `typedReplies` asks for the permission to read what people write to the app.
     async authorize(input, actorId) {
-      fields(input, ['revision']);
+      fields(input, ['revision', 'typedReplies']);
       const previous = await recoverRefresh(await current(input), actorId);
       if (!previous.app) throw invalid('Save the Slack app credentials first.');
       const redirect = callbackUrl();
@@ -113,7 +127,7 @@ export const createSlackSettings = ({ store, client, redirectUri, clock = Date.n
       const url = new URL('https://slack.com/oauth/v2/authorize');
       url.search = new URLSearchParams({
         client_id: previous.app.clientId,
-        scope: 'chat:write',
+        scope: input.typedReplies === true ? 'chat:write,im:history' : 'chat:write',
         state,
         redirect_uri: redirect,
         ...(previous.connection ? { team: previous.connection.workspace.id } : {}),
@@ -150,6 +164,7 @@ export const createSlackSettings = ({ store, client, redirectUri, clock = Date.n
         appId: installed.appId,
         botUserId: installed.botUserId,
         workspace: installed.workspace,
+        ...(installed.canReadMessages ? { canReadMessages: true } : {}),
       };
       return view(
         await store.save(

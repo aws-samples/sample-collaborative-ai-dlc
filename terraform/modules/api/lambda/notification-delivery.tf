@@ -99,6 +99,14 @@ resource "aws_iam_role_policy" "notification_delivery" {
         Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["platform"] } }
       },
       {
+        # Which Slack message was posted for what: to answer below it, and to
+        # change it once its gate ended.
+        Effect    = "Allow"
+        Action    = ["dynamodb:PutItem", "dynamodb:Query"]
+        Resource  = var.notification_settings_table_arn
+        Condition = { "ForAllValues:StringLike" = { "dynamodb:LeadingKeys" = ["slack-message#*"] } }
+      },
+      {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
         Resource = [aws_secretsmanager_secret.slack_app.arn, aws_secretsmanager_secret.slack_tokens.arn]
@@ -304,4 +312,42 @@ resource "aws_sqs_queue" "notification_delivery_dlq" {
   name                      = "${var.project_name}-notification-delivery-dlq-${var.environment}"
   message_retention_seconds = 345600
   sqs_managed_sse_enabled   = true
+}
+
+# The notice that a gate ended, from the intents function
+# (lambda/shared/gate-settled-notice.js, GATE_SETTLED_DETAIL_TYPE): the Slack
+# messages about the gate are changed to say so. Best effort: a notice that is
+# given up leaves a message that still asks, and its link shows how it ended.
+locals {
+  gate_settled_detail_type = "notification.gate-settled"
+}
+
+resource "aws_cloudwatch_event_rule" "gate_settled" {
+  name           = "${var.project_name}-gate-settled-${var.environment}"
+  description    = "Hand the notice of a gate that ended to notification delivery, which changes the Slack messages about it"
+  event_bus_name = aws_cloudwatch_event_bus.notifications.name
+  event_pattern = jsonencode({
+    source        = [local.notification_request_source]
+    "detail-type" = [local.gate_settled_detail_type]
+  })
+}
+
+resource "aws_cloudwatch_event_target" "gate_settled" {
+  rule           = aws_cloudwatch_event_rule.gate_settled.name
+  event_bus_name = aws_cloudwatch_event_bus.notifications.name
+  target_id      = "notification-delivery-gate-settled"
+  arn            = module.notification_delivery_lambda.lambda_function_arn
+
+  retry_policy {
+    maximum_event_age_in_seconds = 3600
+    maximum_retry_attempts       = 10
+  }
+}
+
+resource "aws_lambda_permission" "gate_settled" {
+  statement_id  = "AllowExecutionFromGateSettledNotices"
+  action        = "lambda:InvokeFunction"
+  function_name = module.notification_delivery_lambda.lambda_function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.gate_settled.arn
 }
