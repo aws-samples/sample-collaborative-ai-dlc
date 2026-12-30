@@ -9,7 +9,8 @@
 // Persona views stay separate because dispatchPersona never reaches into
 // stage/library internals to build a prompt. The caller owns `brief`
 // completely; the other inputs that can reach the rendered prompt are the
-// shared attachment manifest, `persona` and `knowledge`, composed by
+// shared attachment manifest, the repository directories of a multi-repository
+// intent, `persona` and `knowledge`, composed by
 // `composePersonaPrompt`. The same composer renders the reviewer's prompt.
 //
 // MCP role: 'reviewer' gets the read-only reviewer role plus the trusted
@@ -31,6 +32,7 @@ import {
   invokeDialectAnnex,
   invokesCheckpointLog,
   neutralizeTokens,
+  renderRepositories,
 } from './stage-materializer.js';
 import { CHECKPOINT_TOOLS, toolsForRole } from './mcp/server.js';
 
@@ -110,6 +112,8 @@ export const composePersonaPrompt = ({
   // nothing, keeping every prompt without the setting byte-identical.
   conversationLanguage = null,
   attachments = [],
+  // Rendered only for several repositories (renderRepositories).
+  repos = [],
 }) => {
   const mcpRole = mcpRoleFor(role);
   const facts = roleToolFacts(mcpRole, stageId, policy, checkpointOwner, canAsk);
@@ -117,10 +121,12 @@ export const composePersonaPrompt = ({
   const attachmentManifest = attachmentPromptManifest(attachments, {
     description: 'The following files are available in this workspace.',
   });
+  const repositories = renderRepositories(repos);
   return [
     brief,
     ...(languageBlock ? ['', languageBlock] : []),
     ...(attachmentManifest ? ['', attachmentManifest] : []),
+    ...(repositories ? ['', repositories] : []),
     '',
     `## ${roleLabel(role)} role`,
     neutralizeTokens(persona) || `(no ${role} persona supplied)`,
@@ -203,6 +209,7 @@ export const dispatchPersona = async ({
   conversationLanguage = null,
   // Already materialized, workspace-relative references shared with the lead.
   attachments = [],
+  repos = [],
 }) => {
   const mcpRole = mcpRoleFor(role);
   const {
@@ -260,6 +267,7 @@ export const dispatchPersona = async ({
       canAsk,
       conversationLanguage,
       attachments,
+      repos,
     });
     const mcpKwargs =
       cli === 'kiro'

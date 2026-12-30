@@ -36,6 +36,7 @@ import { CREDENTIAL_ADAPTER_ENV_NAMES } from './credential-material-registry.js'
 import { currentCredentialSession } from './credential-session.js';
 import { createRuntimeMcpBridge } from './mcp/runtime-bridge.js';
 import { currentGatewayGrant } from './mcp/gateway-context.js';
+import { relativeRepoDirs } from './repo-paths.js';
 import { DEFAULT_CODEX_HOME_ROOT } from './cli/codex-store.js';
 import { codexUntrustedProjectsToml, exclusiveOpenCodeConfig } from './cli/exclusive-mcp.js';
 import { gatewayOnlyMcp } from '../shared/runtime-mcp-policy.js';
@@ -75,13 +76,25 @@ export const ARTIFACT_CONTENT_RULES = readFileSync(
 // the annex row that tells the agent to call them is swapped for one that says
 // learnings are off. Every other policy (and no policy) keeps the annex verbatim.
 const LEARNINGS_ANNEX_ROW = /^\| The learnings ritual .*\|$/m;
-const annexFor = (policy) =>
-  policy?.learnings === 'off'
-    ? MCP_EXECUTION_ANNEX.replace(
+// With several repositories the working directory is the folder above them, so
+// the sentence that calls it the repository is swapped too.
+const SINGLE_REPO_SENTENCE =
+  "Your working\n  directory IS the project's git repository, already cloned for you.";
+const annexFor = (policy, repos) => {
+  const annex =
+    relativeRepoDirs(repos).length > 0
+      ? MCP_EXECUTION_ANNEX.replace(
+          SINGLE_REPO_SENTENCE,
+          'Your working\n  directory is NOT a git repository: each of the project\'s repositories is\n  already cloned for you into its own directory below it, listed under\n  "Repositories".',
+        )
+      : MCP_EXECUTION_ANNEX;
+  return policy?.learnings === 'off'
+    ? annex.replace(
         LEARNINGS_ANNEX_ROW,
         '| The learnings ritual / "capture a learning" / a reusable convention, decision, constraint, or gotcha that should steer FUTURE intents in this project | **IGNORE.** Learnings are turned off for this scope: there is no tool to record them. Put anything worth keeping in your stage output instead. |',
       )
-    : MCP_EXECUTION_ANNEX;
+    : annex;
+};
 
 // The {{INVOKE}} dialect annex — appended ONLY when a prompt part actually
 // carries the token (releases ≥2.8.2 expand it to the upstream engine CLI, which
@@ -336,14 +349,38 @@ export const renderIntentBlock = ({ title, prompt, scope } = {}) => {
   ].join('\n');
 };
 
+// Where the repositories of a multi-repository intent are. The session starts in
+// the workspace root, which is then no repository itself. '' for one repository
+// or none, so those prompts stay byte-identical.
+export const renderRepositories = (repos) => {
+  const entries = relativeRepoDirs(repos);
+  if (entries.length === 0) return '';
+  return [
+    '## Repositories',
+    '',
+    'This project has several git repositories. Your working directory is the plain',
+    'folder above them and NOT a git repository itself. Each repository is checked',
+    'out in its own directory, relative to your working directory:',
+    '',
+    ...entries.map(({ url, dir }) => `- ${url}: \`${dir}/\``),
+    '',
+    'Where these instructions say "working tree", they mean these directories. A',
+    'source file outside them belongs to no repository and is not committed. Where',
+    'you are told to read something from git, do it from inside the directory of',
+    'that repository.',
+  ].join('\n');
+};
+
 // The intent's sparse selection ({ repoUrl: directories[] }, validated at
 // create). Without it an agent sees missing paths and may recreate a tracked
 // file from scratch; the engine refuses to commit that (checkSparseSelection),
 // so the agent must know where it may write. `refusals` ([{ repo, paths }])
 // names changes a previous attempt left behind that the engine refused.
-export const renderSparseCheckout = (sparseCheckout, refusals = []) => {
+export const renderSparseCheckout = (sparseCheckout, refusals = [], repos = []) => {
   const entries = Object.entries(sparseCheckout ?? {}).filter(([, dirs]) => dirs?.length);
   if (entries.length === 0) return '';
+  const dirs = new Map(relativeRepoDirs(repos).map(({ url, dir }) => [url, dir]));
+  const label = (repo) => (dirs.has(repo) ? `${repo} (in \`${dirs.get(repo)}/\`)` : repo);
   const lines = [
     '## Partial checkout (sparse)',
     '',
@@ -351,7 +388,7 @@ export const renderSparseCheckout = (sparseCheckout, refusals = []) => {
     'its selected directories, its root files, and the files directly inside the',
     'parent directories of a selection (paths relative to that repository):',
     '',
-    ...entries.map(([repo, dirs]) => `- ${repo}: ${dirs.join(', ')}`),
+    ...entries.map(([repo, selected]) => `- ${label(repo)}: ${selected.join(', ')}`),
     '',
     'Every other tracked file still exists in the repository; its absence from',
     'disk is not a deletion. Do NOT create, overwrite, delete, or rename a',
@@ -369,7 +406,7 @@ export const renderSparseCheckout = (sparseCheckout, refusals = []) => {
       '**A previous attempt changed tracked files outside the selection, and the',
       'engine refused to commit them.** Those changes are still in the workspace:',
       '',
-      ...pending.map((r) => `- ${r.repo}: ${r.paths.join(', ')}`),
+      ...pending.map((r) => `- ${label(r.repo)}: ${r.paths.join(', ')}`),
       '',
       'Before your other work, move any content you need into new files or into',
       'the selection, then restore each listed path to its committed version (for',
@@ -514,6 +551,8 @@ export const buildStagePrompt = ({
   describeChanges = false,
   sparseCheckout = null,
   sparseRefusals = [],
+  // The project's repositories, as urls or { url } entries.
+  repos = [],
 }) => {
   const sections = [
     `# Stage: ${stage.stageId ?? 'unknown'} (phase: ${stage.phase ?? 'unphased'})`,
@@ -524,7 +563,7 @@ export const buildStagePrompt = ({
   ];
   // The harness binding goes FIRST — it must be read before the filesystem-laden
   // stage prose so the agent translates rather than obeys it literally.
-  sections.push('', annexFor(stage.policy), '', ARTIFACT_CONTENT_RULES);
+  sections.push('', annexFor(stage.policy, repos), '', ARTIFACT_CONTENT_RULES);
   // The intent — what the human actually asked for. Right after the harness
   // binding so every stage knows the run's north star without interviewing the
   // human for it.
@@ -549,7 +588,9 @@ export const buildStagePrompt = ({
   // worded once-per-workflow) so the agent reads its lane boundary first.
   const unitScope = renderUnitScope(unit);
   if (unitScope) sections.push('', unitScope);
-  const sparseScope = renderSparseCheckout(sparseCheckout, sparseRefusals);
+  const repositories = renderRepositories(repos);
+  if (repositories) sections.push('', repositories);
+  const sparseScope = renderSparseCheckout(sparseCheckout, sparseRefusals, repos);
   if (sparseScope) sections.push('', sparseScope);
   const workspaceDetectionContract = renderWorkspaceDetectionContract(stage.stageId, stage.policy);
   if (workspaceDetectionContract) sections.push('', workspaceDetectionContract);
@@ -1541,6 +1582,7 @@ export const materializeStage = async ({
   disallowedTools = null,
   sparseCheckout = null,
   sparseRefusals = [],
+  repos = [],
 }) => {
   const aidlcDir = path.join(workspaceDir, '.aidlc');
   await mkdir(aidlcDir, { recursive: true });
@@ -1581,6 +1623,7 @@ export const materializeStage = async ({
     describeChanges: scope?.describeChanges === true && scope?.checkpointOwner !== false,
     sparseCheckout,
     sparseRefusals,
+    repos,
   });
   return { prompt, ...cliContext, rulesPath: rulesDoc ? rulesPath : null };
 };

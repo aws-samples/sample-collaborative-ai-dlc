@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, rm, writeFile, readFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, readFile, readdir, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { initLane, mergeLane, reconcileLane, refreshIntentWorkspace } from '../commands/lane.js';
 import { runGit, fetchOrigin } from '../git-engine.js';
+import { runGitCommand } from '../git-runner.js';
+import { checkoutRepo, ensureWorkspaceSource } from '../workspace.js';
 
 // WP5 lane commands against REAL git (local bare remotes via the urls seam) —
 // proving the lane lifecycle end to end: clone → unit branch off intent HEAD →
@@ -16,10 +18,10 @@ let root;
 const git = (args, cwd) => runGit(args, { cwd });
 
 // Bare remote seeded with main + an intent branch carrying work.
-const initRemote = async () => {
-  const remote = path.join(root, 'remote.git');
+const initRemote = async (name = 'remote') => {
+  const remote = path.join(root, `${name}.git`);
   await git(['init', '--bare', '-b', 'main', remote], root);
-  const seed = path.join(root, 'seed');
+  const seed = path.join(root, `${name}-seed`);
   await git(['init', '-b', 'main', seed], root);
   await writeFile(path.join(seed, 'README.md'), 'seed\n');
   await git(['add', '-A'], seed);
@@ -212,6 +214,96 @@ describe('init-lane', () => {
       checkoutRepo: async () => ({ cloned: false }),
     });
     expect(res).toMatchObject({ ok: false, reason: 'lane_clone_failed' });
+  });
+});
+
+describe('a lane with two repositories', () => {
+  const repos = ['acme/api', 'acme/web'];
+  const cleanUrl = (repo) => `https://github.com/${repo}.git`;
+  const headOf = async (dir) =>
+    (await git(['rev-parse', '--abbrev-ref', 'HEAD'], dir)).stdout.trim();
+
+  // Both real checkouts, with only the clone address swapped for a local remote.
+  const prepare = async () => {
+    const remotes = {
+      'acme/api': await initRemote('api'),
+      'acme/web': await initRemote('web'),
+    };
+    await commitOnRemote(remotes['acme/api'], 'aidlc/i1', 'name.txt', 'api\n');
+    await commitOnRemote(remotes['acme/web'], 'aidlc/i1', 'name.txt', 'web\n');
+    const local = Object.fromEntries(repos.map((repo) => [cleanUrl(repo), remotes[repo]]));
+    const checkout = {
+      runner: (command, args, options) =>
+        runGitCommand(
+          command,
+          args.includes('clone') ? args.map((arg) => local[arg] ?? arg) : args,
+          options,
+        ),
+      withGitCredential: async (_context, operation) => operation({ env: {} }),
+    };
+    const ws = path.join(root, 'lane-ws');
+    const store = spyStore();
+    const res = await initLane(basePayload(ws, { repos }), {
+      store,
+      checkoutRepo: (args) => checkoutRepo({ ...args, ...checkout }),
+      urlsFor: (repo) => ({ auth: remotes[repo], clean: cleanUrl(repo) }),
+    });
+    const restore = () =>
+      ensureWorkspaceSource({
+        repos,
+        branch: 'aidlc/i1--s1-unit-auth',
+        baseBranch: 'aidlc/i1',
+        workspaceDir: ws,
+        ...checkout,
+      });
+    return { remotes, ws, store, res, restore };
+  };
+
+  const expectBothCheckouts = async (ws) => {
+    for (const [repo, name] of [
+      ['acme/api', 'api\n'],
+      ['acme/web', 'web\n'],
+    ]) {
+      expect(await headOf(path.join(ws, repo))).toBe('aidlc/i1--s1-unit-auth');
+      expect(await readFile(path.join(ws, repo, 'name.txt'), 'utf8')).toBe(name);
+    }
+  };
+
+  it('init-lane puts each one on the unit branch in its own directory', async () => {
+    const { remotes, ws, store, res } = await prepare();
+    expect(res).toMatchObject({
+      ok: true,
+      repos: repos.map((repo) => ({ repo, created: true })),
+    });
+    await expectBothCheckouts(ws);
+    // The workspace root is only the folder above them.
+    expect(await readdir(ws)).toEqual(['acme']);
+    for (const repo of repos) {
+      const ls = await git(['ls-remote', remotes[repo], 'aidlc/i1--s1-unit-auth'], root);
+      expect(ls.stdout.trim()).not.toBe('');
+    }
+    expect(store.events).toEqual([
+      expect.objectContaining({
+        type: 'v2.unit.lane_ready',
+        summary: expect.stringContaining('2 repo(s)'),
+      }),
+    ]);
+  });
+
+  it('the checkout repair restores a wiped workspace', async () => {
+    const { ws, restore } = await prepare();
+    await rm(ws, { recursive: true, force: true });
+    expect(await restore()).toEqual({ restored: true, repos, failed: [] });
+    await expectBothCheckouts(ws);
+  });
+
+  it('the checkout repair restores a single lost repository and keeps the other', async () => {
+    const { ws, restore } = await prepare();
+    await writeFile(path.join(ws, 'acme/api/draft.txt'), 'uncommitted\n');
+    await rm(path.join(ws, 'acme/web'), { recursive: true, force: true });
+    expect(await restore()).toEqual({ restored: true, repos: ['acme/web'], failed: [] });
+    await expectBothCheckouts(ws);
+    expect(await readFile(path.join(ws, 'acme/api/draft.txt'), 'utf8')).toBe('uncommitted\n');
   });
 });
 

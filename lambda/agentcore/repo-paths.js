@@ -32,6 +32,17 @@ export const repoTargetDirs = ({ repos, workspaceDir, nested = repos.length > 1 
   }));
 };
 
+// Where each repository lies relative to the workspace root, for the prompts of
+// the agent sessions that start there. Empty unless there are several: one
+// repository is the workspace root itself.
+export const relativeRepoDirs = (repos) => {
+  if (!(repos?.length > 1)) return [];
+  return repos.map((repo) => {
+    const url = typeof repo === 'string' ? repo : repo?.url;
+    return { url, dir: repoCheckoutPath(url) };
+  });
+};
+
 // Git reports changed paths RELATIVE TO THE REPO it ran in, but the sensor
 // runner globs paths relative to the WORKSPACE root. In multi-repo mode those
 // two spaces differ by the repo directory, so a `fire_on: write` sensor matching
