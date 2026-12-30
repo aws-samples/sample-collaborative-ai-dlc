@@ -185,6 +185,8 @@ run "discussion_notification_requests_and_recovery" {
       aws_lambda_permission.discussion_notification_recovery,
       aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed,
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed,
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind,
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind,
     ]
   }
   assert {
@@ -223,10 +225,31 @@ run "discussion_notification_requests_and_recovery" {
       aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.pattern == "{ $.event = \"DiscussionNotificationRecoveryCompleted\" }" &&
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.namespace == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.metric_transformation[0].namespace &&
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.metric_name == "Completed" &&
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.metric_transformation[0].value == "1" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.statistic == "Sum" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.period * aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.evaluation_periods == 900 &&
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.comparison_operator == "LessThanThreshold" &&
       aws_cloudwatch_metric_alarm.discussion_notification_recovery_missed.treat_missing_data == "breaching"
     )
     error_message = "A recovery pass that stops completing must raise an alarm, also when nothing is logged at all."
+  }
+  assert {
+    condition = (
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.log_group_name == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.log_group_name &&
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.pattern == "{ $.event = \"DiscussionNotificationRecoveryCompleted\" && $.behind IS TRUE }" &&
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.name != aws_cloudwatch_log_metric_filter.discussion_notification_recovery_completed.name &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.namespace == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.metric_transformation[0].namespace &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.metric_name == aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.metric_transformation[0].name &&
+      aws_cloudwatch_log_metric_filter.discussion_notification_recovery_behind.metric_transformation[0].value == "1" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.statistic == "Sum" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.period == 300 &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.comparison_operator == "GreaterThanOrEqualToThreshold" &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.threshold == 1 &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.evaluation_periods == 3 &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.datapoints_to_alarm == null &&
+      aws_cloudwatch_metric_alarm.discussion_notification_recovery_behind.treat_missing_data == "notBreaching"
+    )
+    error_message = "A recovery pass that runs out of time with markers left in each of 3 periods of 5 minutes must raise an alarm; a pass that catches up within a few minutes must not."
   }
 }
 

@@ -482,11 +482,12 @@ const settleMarker = async (marker) => {
 // Settles the markers that are due: publishes the notifications of each
 // message and clears its marker, or makes the marker due again later. Stops
 // when the time budget is used; the markers that are left are due at the next
-// pass. Resolves to the counts of the pass. A failure of the locks table
-// rejects.
+// pass. Resolves to the counts of the pass, and to `behind`: whether the pass
+// stopped with a due marker left, so that markers wait longer than their
+// delay. A failure of the locks table rejects.
 export const recoverPendingNotifications = async ({ timeBudgetMs }) => {
   const deadline = Date.now() + timeBudgetMs;
-  const summary = { due: 0, cleared: 0, rearmed: 0 };
+  const summary = { due: 0, cleared: 0, rearmed: 0, behind: false };
   if (!notificationRequestBus()) {
     throw new Error('NOTIFICATION_REQUEST_BUS is not configured');
   }
@@ -507,7 +508,7 @@ export const recoverPendingNotifications = async ({ timeBudgetMs }) => {
       }),
     );
     for (const marker of page.Items ?? []) {
-      if (Date.now() >= deadline) return summary;
+      if (Date.now() >= deadline) return { ...summary, behind: true };
       summary.due += 1;
       const outcome = await settleMarker(marker);
       summary[outcome] += 1;
