@@ -62,6 +62,14 @@ const annexPath = path.join(
 );
 export const MCP_EXECUTION_ANNEX = readFileSync(annexPath, 'utf8').trimEnd();
 
+// The release's stage-protocol rules for artifact content. No prompt carries the
+// protocol file, so every session that writes artifacts (the stage session and
+// the author persona sessions) gets this block.
+export const ARTIFACT_CONTENT_RULES = readFileSync(
+  path.join(path.dirname(annexPath), 'artifact-content-rules.md'),
+  'utf8',
+).trimEnd();
+
 // `learnings: off` withdraws the two learning writers from the MCP session, so
 // the annex row that tells the agent to call them is swapped for one that says
 // learnings are off. Every other policy (and no policy) keeps the annex verbatim.
@@ -515,7 +523,7 @@ export const buildStagePrompt = ({
   ];
   // The harness binding goes FIRST — it must be read before the filesystem-laden
   // stage prose so the agent translates rather than obeys it literally.
-  sections.push('', annexFor(stage.policy));
+  sections.push('', annexFor(stage.policy), '', ARTIFACT_CONTENT_RULES);
   // The intent — what the human actually asked for. Right after the harness
   // binding so every stage knows the run's north star without interviewing the
   // human for it.
