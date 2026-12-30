@@ -2,7 +2,8 @@
 // notification: a member replies to a discussion, or answers a gate.
 //
 //   POST /slack/interactions
-//     The Interactivity Request URL of the Slack app. Slack has no session on
+//     The Interactivity Request URL of the Slack app, and its Event Subscriptions
+//     Request URL for messages typed to the app (typed-replies.js). Slack has no session on
 //     the platform, so the route has no authorizer: the function accepts a
 //     request only with a valid signature of the app's signing secret, for the
 //     connected app and workspace.
@@ -22,6 +23,7 @@ import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { Logger } from '@aws-lambda-powertools/logger';
 import { createSlackClient } from '../shared/slack/client.js';
+import { createSlackMessages } from '../shared/slack/messages.js';
 import { createSlackStore } from '../shared/slack/store.js';
 import { createSlackInteractions } from './interactions.js';
 
@@ -57,6 +59,7 @@ const interactions = createSlackInteractions({
     tokenSecretId: process.env.SLACK_TOKEN_SECRET_ARN,
   }),
   client: createSlackClient(),
+  messages: createSlackMessages({ ddb, tableName: process.env.NOTIFICATION_SETTINGS_TABLE }),
   runLater: (work) =>
     invoke(process.env.AWS_LAMBDA_FUNCTION_NAME, 'Event', { source: SLACK_WORK, work }),
   postMessage: (request) => call(process.env.DISCUSSIONS_FUNCTION, request),

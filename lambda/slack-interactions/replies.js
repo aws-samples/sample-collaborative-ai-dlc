@@ -13,6 +13,7 @@ export const SLACK_REPLY_SOURCE = 'slack-reply';
 const POST_ATTEMPTS = 4;
 const POST_RETRY_MS = 1500;
 const FAILURES = {
+  400: 'It is empty or too long for a discussion.',
   403: 'You can no longer write in this space.',
   404: 'This discussion no longer exists.',
 };
@@ -64,11 +65,15 @@ export const createReplies = ({ slack, postMessage, runLater, logger, pause }) =
   // The text comes back with a failure, so that it is not lost.
   const deliver = async (work) => {
     const { userId, displayName, projectId, intentId, discussionId, messageId, content } = work;
+    // A typed reply is in the Slack thread already.
+    const isTyped = Boolean(work.typed);
     const ids = { projectId, intentId, discussionId, messageId };
     let failure;
     try {
       const { statusCode } =
         (await post({ source: SLACK_REPLY_SOURCE, userId, displayName, ...ids, content })) ?? {};
+      // Slack sent the message again, and it was posted and confirmed before.
+      if (isTyped && statusCode === 200) return;
       if (statusCode !== 200 && statusCode !== 201) {
         failure = FAILURES[statusCode] ?? FAILED;
         logger.warn('Slack reply not posted', { event: 'SlackReplyRefused', ...ids, statusCode });
@@ -84,7 +89,7 @@ export const createReplies = ({ slack, postMessage, runLater, logger, pause }) =
     const summary = failure
       ? `⚠️ Your reply was not posted. ${failure}`
       : '✅ Your reply is in the discussion.';
-    await slack.report(work, [summary, content]);
+    await slack.report(work, isTyped ? [summary] : [summary, content]);
   };
 
   return {

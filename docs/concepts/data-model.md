@@ -1893,6 +1893,14 @@ stores its message first and then looks for the end. Whichever comes last sees t
 other. Changing a message is best effort (`NotificationSlackNotSettled` in the
 log), and so is the notice: a gate the orchestrator itself retires has none.
 
+**Typed replies.** With the bot scope `im:history`, which an administrator grants
+by reconnecting with **Typed replies** on (`connection.canReadMessages`), Slack
+sends `message.im` events to the same route, with the same signature check. The
+item `slack-message#thread#<channel>` / `<time>` names the discussion and the
+person of a Slack thread for 30 days. The sender must be the linked account of that
+person. The message ID is derived from the channel and time of the Slack message,
+so an event Slack sends again posts nothing.
+
 Admin checks and delivery share token refresh through
 `lambda/shared/slack/connection.js`, using the existing revision and secret-version
 guards. Permanent token failures mark the platform connection as needing attention.

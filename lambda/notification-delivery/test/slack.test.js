@@ -676,6 +676,15 @@ describe('the Slack thread of a discussion', () => {
       ['D1', '1.1'],
       ['D1', '1.1'],
     ]);
+    // A typed reply finds the discussion by the thread.
+    expect(
+      await world.messages.discussionOfThread({ channelId: 'D1', messageTs: '1.1' }),
+    ).toMatchObject({
+      userId: world.userId,
+      projectId: world.projectId,
+      intentId: 'intent1',
+      discussionId: 'thread1',
+    });
   });
 
   it('starts again for another Slack account, and when the first message is gone', async () => {

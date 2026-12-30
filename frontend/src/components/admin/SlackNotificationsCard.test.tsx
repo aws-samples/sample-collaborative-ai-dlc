@@ -19,6 +19,7 @@ beforeEach(() => {
     appConfigured: false,
     clientId: null,
     repliesEnabled: false,
+    typedReplies: false,
     workspace: null,
     checkedAt: null,
     issue: null,
@@ -110,6 +111,25 @@ describe('Slack admin card', () => {
     expect(await screen.findByText(/Replies from Slack are off/)).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Setup guide' }));
     expect(screen.getByText('https://canonical.example.com/api/slack/interactions')).toBeVisible();
+  });
+  it('asks for the permission to read messages only when typed replies are turned on', async () => {
+    configured(true);
+    stored.repliesEnabled = true;
+    api.post.mockRejectedValue(new Error('stop before leaving the page'));
+    const user = userEvent.setup();
+    render(<SlackNotificationsCard />);
+    const reconnect = await screen.findByRole('button', { name: 'Reconnect' });
+    await user.click(reconnect);
+    expect(api.post).toHaveBeenLastCalledWith(`${PATH}/authorize`, {
+      revision: 1,
+      typedReplies: false,
+    });
+    await user.click(screen.getByRole('switch', { name: 'Typed replies' }));
+    await user.click(reconnect);
+    expect(api.post).toHaveBeenLastCalledWith(`${PATH}/authorize`, {
+      revision: 1,
+      typedReplies: true,
+    });
   });
   it('opens empty replacement fields on Rotate and clears them on Cancel', async () => {
     configured();

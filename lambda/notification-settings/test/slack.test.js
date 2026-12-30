@@ -291,6 +291,9 @@ describe('Slack platform connection', () => {
     const parsed = new URL(url);
     expect(parsed.origin + parsed.pathname).toBe('https://slack.com/oauth/v2/authorize');
     expect(parsed.searchParams.get('scope')).toBe('chat:write');
+    const { revision } = await s.settings.get();
+    const typed = await s.settings.authorize({ revision, typedReplies: true }, actor);
+    expect(new URL(typed.url).searchParams.get('scope')).toBe('chat:write,im:history');
     expect(parsed.searchParams.get('redirect_uri')).toBe(REDIRECT);
     expect(parsed.searchParams.has('user_scope')).toBe(false);
     expect(parsed.searchParams.get('state')).toHaveLength(64);

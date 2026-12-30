@@ -123,13 +123,17 @@ To test delivery in the deployed environment:
    Slack thread of the first, and still notify the member. Answer a question in
    the platform, and cancel a run that waits: the personal messages and the
    channel post must change to say how the gate ended.
-8. Unlink a personal account and produce another event. It must get no Slack
+8. Turn on [typed replies](../getting-started/setup.md#let-people-reply-from-slack)
+   and reconnect. Write in the Slack thread of a discussion: the text must appear
+   once in the discussion. Write outside a thread: the app must say that it was
+   not posted.
+9. Unlink a personal account and produce another event. It must get no Slack
    message. Disconnect the platform and confirm both personal and shared Slack
    delivery stop. Reconnect and verify the saved choices resume.
-9. Remove the app from the destination channel, then produce an event. Verify
-   a `NotificationSlackFailed` log with `not_in_channel` or `channel_not_found`,
-   with no token or message content. Other channels must continue working.
-10. With token rotation enabled, produce a notification after the bot token
+10. Remove the app from the destination channel, then produce an event. Verify
+    a `NotificationSlackFailed` log with `not_in_channel` or `channel_not_found`,
+    with no token or message content. Other channels must continue working.
+11. With token rotation enabled, produce a notification after the bot token
     expires. Delivery must refresh it without an administrator clicking
     **Check connection**. Test links from the resulting messages while signed out.
 

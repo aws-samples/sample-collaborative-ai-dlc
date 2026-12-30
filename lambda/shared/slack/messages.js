@@ -6,6 +6,7 @@
 //   slack-message#<source event>  settled                how that gate ended
 //   slack-message#<recipient>     <discussion>           the first message about a
 //                                                        discussion: its Slack thread
+//   slack-message#thread#<conversation>  <time>          the discussion of that thread
 import { GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import {
   NOTIFICATION_SETTINGS_PARTITION_KEY as PK,
@@ -18,6 +19,8 @@ const DAY_SECONDS = 86_400;
 // A discussion that goes on longer gets a new message in the conversation, so
 // that it does not stay hidden below an old one.
 export const SLACK_THREAD_DAYS = 7;
+// How long a reply can be typed in the thread.
+const TYPED_REPLY_DAYS = 30;
 // Longer than a notification of the gate can still be on its way.
 const SETTLED_DAYS = 2;
 
@@ -76,11 +79,18 @@ export const createSlackMessages = ({ ddb, tableName, clock = Date.now }) => {
       } while (ExclusiveStartKey);
       return messages;
     },
-    saveThread: (recipientKey, discussionId, thread) =>
-      put(recipientKey, discussionId, {
+    // `target` is the discussion and the person the thread belongs to.
+    async saveThread(recipientKey, target, thread) {
+      await put(recipientKey, target.discussionId, {
         ...thread,
         expiresAt: nowSeconds() + SLACK_THREAD_DAYS * DAY_SECONDS,
-      }),
+      });
+      await put(`thread#${thread.channelId}`, thread.messageTs, {
+        ...target,
+        expiresAt: nowSeconds() + TYPED_REPLY_DAYS * DAY_SECONDS,
+      });
+    },
+    discussionOfThread: ({ channelId, messageTs }) => get(`thread#${channelId}`, messageTs),
     thread: get,
   };
 };

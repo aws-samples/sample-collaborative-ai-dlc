@@ -6,15 +6,17 @@ import {
 import { createSlackConnection } from '../shared/slack/connection.js';
 import { createGates } from './gates.js';
 import { createReplies } from './replies.js';
+import { createTypedReplies } from './typed-replies.js';
 import { acknowledged, refused } from './responses.js';
 import { isSignedWith, signedRequestOf } from './signature.js';
 
 const ACTOR = 'slack-interactions';
 const SECTION_LENGTH = 3000;
 
+// Buttons and forms arrive as a form field, events as JSON.
 const parsePayload = (body) => {
   try {
-    return JSON.parse(new URLSearchParams(body).get('payload'));
+    return JSON.parse(body.startsWith('{') ? body : new URLSearchParams(body).get('payload'));
   } catch {
     return undefined;
   }
@@ -28,6 +30,7 @@ export const createSlackInteractions = ({
   settingsTableName,
   store,
   client,
+  messages,
   runLater,
   postMessage,
   callIntents,
@@ -66,9 +69,9 @@ export const createSlackInteractions = ({
   };
 
   const deps = { slack, runLater, logger, pause };
-  const features = [createReplies({ ...deps, postMessage }), createGates({ ...deps, callIntents })];
+  const replies = createReplies({ ...deps, postMessage });
+  const features = [replies, createGates({ ...deps, callIntents })];
   const featureOf = (action) => features.find((feature) => feature.action === action);
-  const works = Object.assign({}, ...features.map(({ work }) => work));
 
   // Slack signs who acted. That person must be the one the message was sent
   // to: the Slack account they verified is still linked to their account.
@@ -83,6 +86,16 @@ export const createSlackInteractions = ({
     const account = linkedSlackAccount(Item, platform);
     return account?.userId === slackUserId ? account : undefined;
   };
+
+  const typedReplies = createTypedReplies({
+    slack,
+    runLater,
+    messages,
+    deliverReply: replies.work.reply,
+    linkedAccount: async (userId, slackUserId) =>
+      linkedAccount(userId, slackUserId, await store.read()),
+  });
+  const works = Object.assign({}, typedReplies.work, ...features.map(({ work }) => work));
 
   const handleClick = async (payload, platform) => {
     const [action] = payload.actions ?? [];
@@ -122,11 +135,15 @@ export const createSlackInteractions = ({
     const { signingSecret } = await credentials(platform);
     if (!signingSecret || !isSignedWith(signingSecret, request)) return refused;
     const payload = parsePayload(request.body);
+    // Slack checks the URL once when it is entered. It names no app then.
+    if (payload?.type === 'url_verification')
+      return { statusCode: 200, body: String(payload.challenge) };
     if (
       payload?.api_app_id !== platform.connection.appId ||
-      payload.team?.id !== platform.connection.workspace.id
+      (payload.team?.id ?? payload.team_id) !== platform.connection.workspace.id
     )
       return refused;
+    if (payload.type === 'event_callback') return typedReplies.receive(payload.event ?? {});
     if (payload.type === 'view_submission') return handleSubmission(payload, platform);
     return payload.type === 'block_actions' ? handleClick(payload, platform) : acknowledged;
   };

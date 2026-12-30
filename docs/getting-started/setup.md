@@ -537,6 +537,17 @@ link instead of buttons.
    Client ID, the Client Secret and the **Signing Secret**, and select
    **Save credentials**. The card then shows **Replies from Slack are on**.
 
+To let people type a reply in a Slack thread as well, which gives the app the bot
+scope `im:history` (it can read its own direct messages, and no channel):
+
+1. In the Slack app, open **App Home** and allow people to send messages from the
+   **Messages Tab**.
+2. Open **Event Subscriptions**, turn events on, and enter the same **Request URL**.
+   Slack checks it at once, so save the signing secret in the platform first.
+   Subscribe to the bot event `message.im` and save.
+3. In the Slack card of the platform, turn on **Typed replies** and select
+   **Reconnect**, then approve the new permission.
+
 New messages have the buttons; earlier ones do not change. A later **Rotate**
 without a signing secret keeps the stored one. If you regenerate the signing
 secret in Slack, save the new one here: until then Slack's requests are refused.

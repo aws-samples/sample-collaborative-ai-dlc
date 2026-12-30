@@ -91,6 +91,8 @@ export interface SlackNotificationSettings {
   clientId: string | null;
   /** A signing secret is stored, so people can reply from Slack. */
   repliesEnabled: boolean;
+  /** The app may read what people write to it, so they can type a reply. */
+  typedReplies: boolean;
   workspace: { id: string; name: string } | null;
   checkedAt: number | null;
   issue: { code: string; message: string } | null;
@@ -128,8 +130,8 @@ export const slackNotificationSettingsService = {
     refreshSlack(
       api.put<SlackNotificationSettings>(`${slackPath}/app`, { revision, ...credentials }),
     ),
-  authorize: (revision: number) =>
-    api.post<{ url: string }>(`${slackPath}/authorize`, { revision }),
+  authorize: (revision: number, typedReplies: boolean) =>
+    api.post<{ url: string }>(`${slackPath}/authorize`, { revision, typedReplies }),
   callback: (code: string, state: string) =>
     refreshSlack(api.post<SlackNotificationSettings>(`${slackPath}/callback`, { code, state })),
   check: (revision: number) =>

@@ -268,6 +268,7 @@ export const createSlackClient = ({
       }
       return {
         ...tokensOf(data),
+        canReadMessages: data.scope.split(',').includes('im:history'),
         appId: data.app_id,
         botUserId: data.bot_user_id,
         workspace: {

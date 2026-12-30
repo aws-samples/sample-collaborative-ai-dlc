@@ -13,6 +13,7 @@ import {
   notificationTypes,
   spaceNotificationTypeRegistry,
 } from '../shared/notification-registry.js';
+import { userIdOfPersonalKey } from '../shared/notification-store-record.js';
 import { createSlackConnection } from '../shared/slack/connection.js';
 import { SlackSettingsError } from '../shared/slack/client.js';
 import { createDestinationQueue } from './destination-queue.js';
@@ -167,7 +168,11 @@ export const createSlackSender = ({
         if (settled) await settle(saved, settled);
       } else if (discussionOf(record) && !threadTs) {
         const thread = { destination, channelId, messageTs, appId };
-        await messages.saveThread(recipientKey, discussionOf(record), thread);
+        const { projectId, intentId } = record;
+        const discussionId = discussionOf(record);
+        const userId = userIdOfPersonalKey(recipientKey);
+        const about = { userId, projectId, intentId, discussionId };
+        await messages.saveThread(recipientKey, about, thread);
       }
     } catch (error) {
       logger.warn('Slack message not remembered', {

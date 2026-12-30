@@ -184,7 +184,11 @@ the app confirms it in the thread of the message. If it could not be posted, the
 app says why and gives your text back. Viewers have no **Reply** button, and it
 appears only after a Platform Admin has
 [turned on replies](../getting-started/setup.md#let-people-reply-from-slack).
-A message you type to the app outside that form is not read.
+
+If a Platform Admin turned on typed replies, you can also write in the Slack
+thread of a discussion: what you type there is posted as your reply. Anything else
+you write to the app is not posted, and the app says so. Editing or deleting your
+Slack message does not change the discussion, and files cannot be sent this way.
 
 **Answer** under a question, and **Decide** under a gate, open a form as well. The
 answer is recorded under your name and the run continues, exactly as when you
