@@ -1812,6 +1812,22 @@ docker_build_args = {
 
 Only arguments understood by Docker or the Dockerfiles have an effect; these do not configure runtime networking. An argument a Dockerfile declares with `ARG`, such as `KIRO_CLI_VERSION`, is part of the image tag, so changing it rebuilds and pushes the image; other arguments, such as proxy settings, do not give the image a new tag. Deployment scripts detect standard proxy environment variables; see [proxy settings](#proxy-settings) for the installer and environment-variable examples.
 
+The AgentCore image can also install MCP servers at build time, so a custom stdio MCP server starts from an installed command instead of downloading its package at the start of every session (which can outlast the 25-second MCP connection check). Both arguments default to empty, which leaves the image unchanged, and every spec must pin a version or the build fails:
+
+| Build argument     | Value                                                                         | Installs                                                                                                            |
+| ------------------ | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `MCP_NPM_PACKAGES` | Space-separated npm specs, each with a version: `@scope/server@1.2.3`         | Globally with `npm`, so the server's own binary is on the `PATH`                                                    |
+| `MCP_UV_TOOLS`     | Space-separated Python specs, each pinned with `==`: `some-mcp-server==1.2.3` | With `uv tool install` into its own environment under `/opt/uv-tools`, with its console scripts in `/usr/local/bin` |
+
+```hcl
+docker_build_args = {
+  MCP_NPM_PACKAGES = "@scope/server@1.2.3"
+  MCP_UV_TOOLS     = "some-mcp-server==1.2.3"
+}
+```
+
+Changing either value rebuilds the image, because build arguments the Dockerfile declares are part of its tag.
+
 To supply your own container build settings, set `TF_VAR_docker_build_args` to a JSON object. This replaces the automatically detected settings. A `.tfvars` value wins over that environment value. Terraform hides these values in terminal output but saves them in plan and state files. Restrict access to those files and keep state storage encrypted.
 
 #### `os_packages_epoch`

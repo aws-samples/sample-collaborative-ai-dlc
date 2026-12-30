@@ -50,6 +50,19 @@ ARG CLAUDE_CODE_VERSION=2.1.296
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && claude --version | grep -F "${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
+# Optional: npm-distributed MCP servers installed globally at build time (MCP_NPM_PACKAGES, space-separated
+# specs that each pin a version, e.g. "@scope/server@1.2.3"; empty by default). A custom MCP server can then run
+# its own binary instead of `npx -y <package>`, which installs the package and its dependencies at the start of
+# every session and can outlast the MCP connection check.
+ARG MCP_NPM_PACKAGES=""
+RUN if [ -n "${MCP_NPM_PACKAGES}" ]; then \
+      for spec in ${MCP_NPM_PACKAGES}; do \
+        case "${spec#@}" in *@?*) ;; *) echo "MCP_NPM_PACKAGES: pin a version: ${spec}" >&2; exit 1 ;; esac; \
+      done \
+      && npm install -g --no-fund --no-audit ${MCP_NPM_PACKAGES} \
+      && npm ls -g --depth=0 \
+      && npm cache clean --force; \
+    fi
 ARG OPENCODE_VERSION=1.19.0
 ARG OPENCODE_SHA256_ARM64=e9841d43d3e1a8f36ed2691592d3b8b4fb097e606c8b559a277a1b845840e26b
 ARG OPENCODE_SHA256_AMD64=7bb9e61ad6feacf2e89c10a6a2c1840e3de4220bb50ba1fc7110f31806076aec
@@ -121,6 +134,25 @@ ARG MARKITDOWN_VERSION=0.1.8
 RUN uv venv --python /usr/bin/python3 /opt/markitdown \
     && uv pip install --python /opt/markitdown/bin/python --no-cache "markitdown[pdf,docx,xlsx]==${MARKITDOWN_VERSION}" "soupsieve>=4.0" \
     && ln -s /opt/markitdown/bin/markitdown /usr/local/bin/markitdown
+
+# Optional: Python MCP servers installed at build time (MCP_UV_TOOLS, space-separated
+# specs that each pin a version with ==, e.g. "some-mcp-server==1.2.3"; empty by
+# default). Each gets its own venv on the system Python under /opt/uv-tools, and its
+# console scripts are linked into /usr/local/bin. A custom MCP server can then run
+# that binary instead of `uvx <package>`, which downloads the package and its
+# dependencies at the start of every session and can outlast the MCP connection
+# check. The npm equivalent is MCP_NPM_PACKAGES above.
+ARG MCP_UV_TOOLS=""
+RUN if [ -n "${MCP_UV_TOOLS}" ]; then \
+      for spec in ${MCP_UV_TOOLS}; do \
+        case "${spec}" in *==?*) ;; *) echo "MCP_UV_TOOLS: pin a version with ==: ${spec}" >&2; exit 1 ;; esac; \
+      done \
+      && for spec in ${MCP_UV_TOOLS}; do \
+        UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_DOWNLOADS=never \
+          uv tool install --no-cache --compile-bytecode --python /usr/bin/python3 "${spec}" || exit 1; \
+      done \
+      && UV_TOOL_DIR=/opt/uv-tools uv tool list --show-paths; \
+    fi
 
 # Pre-create the application directories before COPY --chmod writes into them.
 # Otherwise BuildKit may apply a file's 0644 mode to an auto-created parent,
