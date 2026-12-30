@@ -13,6 +13,7 @@ import {
   PENDING_NOTIFICATIONS_INDEX,
 } from '../../lambda/discussions/constants.js';
 import { GATE_PENDING_DETAIL_TYPE } from '../../lambda/shared/gate-pending-notice.js';
+import { GATE_SETTLED_DETAIL_TYPE } from '../../lambda/shared/gate-settled-notice.js';
 import { NOTIFICATION_MESSAGE_FRESH_SECONDS } from '../../lambda/shared/notification-ingest.js';
 import {
   NOTIFICATION_PUBLISH_TIMEOUT_MS,
@@ -295,6 +296,16 @@ test('the rule of the notification writer matches the event the publisher sends,
   );
 });
 
+test('the rule of the settled gates matches the event the intents service sends', () => {
+  const delivery = read('terraform/modules/api/lambda/notification-delivery.tf');
+  assert.equal(
+    delivery.match(/^  gate_settled_detail_type\s*=\s*(.+)$/m)?.[1],
+    `"${GATE_SETTLED_DETAIL_TYPE}"`,
+  );
+  assert.notEqual(GATE_SETTLED_DETAIL_TYPE, GATE_PENDING_DETAIL_TYPE);
+  assert.notEqual(GATE_SETTLED_DETAIL_TYPE, NOTIFICATION_REQUEST_DETAIL_TYPE);
+});
+
 test('the rule of the gate notices matches the event the orchestrator sends and hands it to the intents function', () => {
   const gates = read('terraform/modules/api/lambda/gate-notifications.tf');
   const main = read('terraform/modules/api/lambda/main.tf');
@@ -452,6 +463,14 @@ test('the redaction alarm stays raised while the recovery pass keeps failing', (
   );
 });
 
+test('CloudFront forwards the signature of a Slack interaction to the API', () => {
+  const frontend = read('terraform/modules/frontend/main.tf');
+  const api = frontend.slice(frontend.indexOf('path_pattern           = "/api/*"'));
+  const [, headers] = api.match(/headers\s*=\s*\[([^\]]*)\]/);
+  assert.match(headers, /"X-Slack-Signature"/);
+  assert.match(headers, /"X-Slack-Request-Timestamp"/);
+});
+
 test('Neptune and production S3 resources resist accidental deletion', () => {
   const neptune = read('terraform/modules/data/neptune/main.tf');
   assert.match(neptune, /deletion_protection\s+= var\.deletion_protection/);
@@ -602,6 +621,7 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
     'terraform/modules/api/lambda/notification-settings.tf',
     'terraform/modules/api/lambda/notification-ingest.tf',
     'terraform/modules/api/lambda/notification-delivery.tf',
+    'terraform/modules/api/lambda/slack-interactions.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',
@@ -868,6 +888,7 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
               'notification-settings.tf',
               'notification-ingest.tf',
               'notification-delivery.tf',
+              'slack-interactions.tf',
               'user-access-cleanup.tf',
             ]
               .map((file) => read(`terraform/modules/api/lambda/${file}`))

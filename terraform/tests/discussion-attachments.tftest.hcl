@@ -673,8 +673,11 @@ run "notification_delivery_reads_the_stream_and_sends_on_configured_channels" {
       for statement in jsondecode(aws_iam_role_policy.notification_delivery.policy).Statement :
       { actions = join(",", statement.Action), partitions = join(",", statement.Condition["ForAllValues:StringLike"]["dynamodb:LeadingKeys"]) }
       if contains(flatten([statement.Resource]), var.notification_settings_table_arn) && can(statement.Condition["ForAllValues:StringLike"])
-    ] == [{ actions = "dynamodb:Query,dynamodb:DeleteItem", partitions = "user#*" }]
-    error_message = "Browser push lists the devices of a recipient and removes one that is gone, in the partition of a person only: the item of the platform stays out of reach."
+      ] == [
+      { actions = "dynamodb:PutItem,dynamodb:Query", partitions = "slack-message#*" },
+      { actions = "dynamodb:Query,dynamodb:DeleteItem", partitions = "user#*" },
+    ]
+    error_message = "Browser push lists and removes devices in the partition of a person only, and Slack keeps an index of posted messages in partitions of its own: settings and the item of the platform stay out of reach of both."
   }
   assert {
     condition = [
@@ -1185,5 +1188,47 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
   assert {
     condition     = local.notification_settings_environment.ACCESS_TABLE == var.access_table_name
     error_message = "The settings service needs the membership table for space authorization."
+  }
+}
+
+run "slack_interactions_reach_the_connection_linked_accounts_and_two_functions_only" {
+  command = plan
+  module { source = "./modules/api/lambda" }
+  override_resource {
+    target          = aws_secretsmanager_secret.slack_app
+    override_during = plan
+    values          = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-app-test" }
+  }
+  override_resource {
+    target          = aws_secretsmanager_secret.slack_tokens
+    override_during = plan
+    values          = { arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:slack-tokens-test" }
+  }
+  plan_options {
+    target = [aws_iam_role_policy.slack_interactions]
+  }
+  assert {
+    condition = jsonencode({
+      for statement in jsondecode(aws_iam_role_policy.slack_interactions.policy).Statement :
+      join(",", statement.Action) => sort(flatten([statement.Resource]))
+      }) == jsonencode({
+      "dynamodb:GetItem"              = [var.notification_settings_table_arn]
+      "dynamodb:UpdateItem"           = [var.notification_settings_table_arn]
+      "secretsmanager:GetSecretValue" = sort([aws_secretsmanager_secret.slack_app.arn, aws_secretsmanager_secret.slack_tokens.arn])
+      "secretsmanager:PutSecretValue" = [aws_secretsmanager_secret.slack_tokens.arn]
+      "lambda:InvokeFunction" = [
+        "arn:aws:lambda:us-east-1:123456789012:function:test-discussions-test",
+        "arn:aws:lambda:us-east-1:123456789012:function:test-slack-interactions-test",
+      ]
+    })
+    error_message = "The function behind the public Slack route reads the connection and linked accounts, rotates the bot token, and invokes itself and the discussions function. It must reach nothing else."
+  }
+  assert {
+    condition = jsonencode([
+      for statement in jsondecode(aws_iam_role_policy.slack_interactions.policy).Statement :
+      statement.Condition["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
+      if contains(statement.Action, "dynamodb:UpdateItem")
+    ]) == jsonencode([["platform"]])
+    error_message = "Refreshing the Slack token may update the platform item only."
   }
 }

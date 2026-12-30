@@ -793,6 +793,8 @@ module "api" {
   notifications_lambda_name                = module.lambda.notifications_lambda_name
   notification_settings_lambda_invoke_arn  = module.lambda.notification_settings_lambda_invoke_arn
   notification_settings_lambda_name        = module.lambda.notification_settings_lambda_name
+  slack_interactions_lambda_invoke_arn     = module.lambda.slack_interactions_lambda_invoke_arn
+  slack_interactions_lambda_name           = module.lambda.slack_interactions_lambda_name
   agent_questions_table_name               = module.dynamodb.agent_questions_table_name
   agent_outputs_table_name                 = module.dynamodb.agent_outputs_table_name
   agents_lambda_role_arn                   = module.lambda.agents_orchestrator_role_arn

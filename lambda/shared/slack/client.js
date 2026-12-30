@@ -138,7 +138,7 @@ export const createSlackClient = ({
     };
   };
   return {
-    async postMessage(token, { channel, text, blocks }) {
+    async postMessage(token, { channel, text, blocks, threadTs }) {
       if (!/^[CGDUW][A-Z0-9]{1,127}$/.test(channel) || typeof text !== 'string' || !text)
         throw invalid('A Slack destination and message are required.');
       const { data } = await request('chat.postMessage', {
@@ -152,6 +152,7 @@ export const createSlackClient = ({
           link_names: 'false',
           unfurl_links: 'false',
           unfurl_media: 'false',
+          ...(threadTs ? { thread_ts: threadTs } : {}),
         },
       });
       // An incomplete success cannot safely be retried: Slack may have posted it.
@@ -162,7 +163,31 @@ export const createSlackClient = ({
           'Slack did not confirm the message.',
           { uncertain: true },
         );
-      return { channelId: data.channel, messageTs: data.ts };
+      return {
+        channelId: data.channel,
+        messageTs: data.ts,
+        // Slack posts a reply to a message that is gone as a new message.
+        ...(data.message?.thread_ts ? { threadTs: data.message.thread_ts } : {}),
+      };
+    },
+    async updateMessage(token, { channel, ts, text, blocks }) {
+      await request('chat.update', {
+        token,
+        fields: {
+          channel,
+          ts,
+          text,
+          blocks: JSON.stringify(blocks),
+          parse: 'none',
+          link_names: 'false',
+        },
+      });
+    },
+    async openView(token, { triggerId, view }) {
+      await request('views.open', {
+        token,
+        fields: { trigger_id: triggerId, view: JSON.stringify(view) },
+      });
     },
     async identity(credentials, code, attempt) {
       const { data } = await request('openid.connect.token', {

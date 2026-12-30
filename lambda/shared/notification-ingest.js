@@ -82,9 +82,10 @@ export class NotificationIngestError extends Error {
   }
 }
 
-// The content of a message without the text that quotes its source.
+// The content of a message without the text that quotes its source: the
+// excerpt, and the longer body.
 const withoutExcerpt = ({ display, ...content }) => {
-  const { excerpt: _, ...kept } = display ?? {};
+  const { excerpt: _excerpt, body: _body, ...kept } = display ?? {};
   return Object.keys(kept).length > 0 ? { ...content, display: kept } : content;
 };
 
