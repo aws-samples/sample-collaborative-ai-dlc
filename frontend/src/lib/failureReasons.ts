@@ -84,7 +84,8 @@ export const NATIVE_FAILURE_SENTENCES: Record<string, string> = {
     'A repository could not be checked out; it may be unreachable, or the space has no working connection to it.',
   branch_setup_failed:
     'The intent branch could not be created in a repository; its base branch may not exist.',
-  native_checkout_missing: 'A repository checkout is missing from the workspace of this intent.',
+  native_checkout_missing:
+    'A repository checkout is missing from the workspace of this intent, so the run cannot be resumed.',
   native_record_failed: 'The starting point of the repositories could not be recorded.',
   attachment_materialization_failed:
     'The files attached to the intent could not be copied into the workspace.',
@@ -97,6 +98,8 @@ export const NATIVE_FAILURE_SENTENCES: Record<string, string> = {
   native_methodology_install_failed: 'The methodology could not be installed into the workspace.',
   native_methodology_record_failed: 'The installed methodology could not be recorded for this run.',
   native_workspace_busy: 'The workspace was still in use by another step of this run.',
+  native_workspace_not_emptied:
+    'The workspace of this intent could not be emptied before it is set up again.',
   native_prepare_already_running: 'An earlier request was already preparing the workspace.',
   native_prepare_callback_heartbeat_failed:
     'The agent runtime could not reach the platform while it prepared the workspace.',

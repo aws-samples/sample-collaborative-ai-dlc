@@ -5,8 +5,20 @@
 // AgentCore attaches the mount with the invocation, not at container start, so
 // whether it is there is asked per call and never cached at boot.
 
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, open, readdir, statfs } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  rmdir,
+  statfs,
+  unlink,
+} from 'node:fs/promises';
 import { isAbsolute, join, normalize, relative, sep } from 'node:path';
 import { repoTargetDirs } from './repo-paths.js';
 
@@ -128,6 +140,126 @@ export const ensureNativeWorkspace = async ({
       code: 'native_workspace_invalid',
     }),
   );
+
+// ── Emptying a workspace ──
+//
+// A workspace is set up from nothing whenever its checkouts are not recorded
+// (commands/native-prepare.js): on a first start, where it is empty, after a
+// run that did not finish, and when an intent is started over, where runs of
+// the coding CLI have written in it. Git then runs there outside the sandbox,
+// so nothing that a process of the intent wrote may be left.
+//
+// The runtime removes the entries itself and sees the whole storage, so it
+// follows nothing: an entry that is no directory is unlinked as what it is, a
+// link included, and a directory is entered only as an entry of the directory
+// above it. A process of the intent runs as the user of the runtime and can
+// have taken the right to write from a directory, as the runtime itself does
+// for the files of the intent (attachments.js), so each directory gets it
+// back first. A check and then a use, which holds while no process of the
+// intent runs: prepare shares its reservation with a turn, and a loop that
+// starts an intent again stops its session first.
+
+// How many directories are emptied at a time. Removing a file costs about
+// five milliseconds on the storage, and removals in one directory wait for
+// each other, so the files of a directory go one after the other and the
+// directories side by side. Four is the number of threads Node gives its
+// file system calls: with it 20,000 files in 2,000 directories took 32
+// seconds on such a mount, against 115 one after the other, and sixteen at a
+// time were no faster.
+const DIRECTORIES_AT_A_TIME = 4;
+
+// Run `work` when one of `limit` places is free.
+const limiter = (limit) => {
+  let free = limit;
+  const waiting = [];
+  return async (work) => {
+    if (free > 0) free -= 1;
+    else await new Promise((resolve) => waiting.push(resolve));
+    try {
+      return await work();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else free += 1;
+    }
+  };
+};
+
+// A name on the storage is bytes, and need not be text: Git checks the names
+// of a repository out byte for byte. Read as text, such a name comes back
+// changed and names nothing. So a path below the workspace is built from the
+// bytes of its names.
+const SEPARATOR = Buffer.from(sep);
+const entryOf = (directory, name) => Buffer.concat([directory, SEPARATOR, name]);
+
+// The system takes no path of more than 4,096 bytes, and a tree can lie
+// deeper than that: a run can nest directories without end, each under a name
+// that is short. Its entries far down then have no path to remove them by. So
+// a directory whose path has grown long is first moved to the top of the
+// workspace, under a name of the runtime, and emptied from there. The move
+// names the directory alone, which is possible at that length: a name has at
+// most 255 bytes, so a path that is checked at every level never grows past
+// the limit before it is seen here. A directory that an attempt moved and did
+// not finish is an entry at the top like any other for the next attempt.
+const LONG_PATH_BYTES = 2048;
+const reachable = async (directory, workspace) => {
+  if (directory.length <= LONG_PATH_BYTES) return directory;
+  const moved = entryOf(workspace, Buffer.from(`.emptying-${randomUUID()}`));
+  // A directory is moved to another parent only by who may write in it.
+  await chmod(directory, 0o700);
+  await rename(directory, moved);
+  return moved;
+};
+
+// Remove what a directory holds, and say how many entries that were. The
+// directory itself stays. `directory` and `workspace` are paths in bytes.
+const removeEntriesOf = async (directory, turn, workspace) => {
+  const below = await turn(async () => {
+    await chmod(directory, 0o700);
+    const entries = await readdir(directory, { withFileTypes: true, encoding: 'buffer' });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) await unlink(entryOf(directory, entry.name));
+    }
+    return {
+      removed: entries.length,
+      directories: entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entryOf(directory, entry.name)),
+    };
+  });
+  // Every directory below is worked on to its end before this one answers, so
+  // that nothing is still being removed once a failure is reported.
+  const emptied = await Promise.allSettled(
+    below.directories.map(async (child) => {
+      const at = await turn(() => reachable(child, workspace));
+      const removed = await removeEntriesOf(at, turn, workspace);
+      await turn(() => rmdir(at));
+      return removed;
+    }),
+  );
+  const failed = emptied.find((outcome) => outcome.status === 'rejected');
+  if (failed) throw failed.reason;
+  return emptied.reduce((sum, outcome) => sum + outcome.value, below.removed);
+};
+
+// Empty the workspace of one native intent: everything in it is removed, and
+// the directory stays. Answers how many entries were removed. Throws
+// `native_workspace_invalid` for a workspace that is no real directory at
+// every level below the root, before anything is removed.
+export const emptyNativeWorkspace = async ({
+  projectId,
+  intentId,
+  root = NATIVE_WORKSPACE_ROOT,
+}) => {
+  const workspace = nativeWorkspaceDir({ projectId, intentId, root });
+  if ((await realDirectory(root, relative(root, workspace))) !== true) {
+    throw Object.assign(new Error('The native workspace is not a directory'), {
+      code: 'native_workspace_invalid',
+    });
+  }
+  const top = Buffer.from(workspace);
+  return { removed: await removeEntriesOf(top, limiter(DIRECTORIES_AT_A_TIME), top) };
+};
 
 // The cache of one methodology in one space: <root>/spaces/<projectId>/<name>-cache,
 // beside the space's intents and outside every workspace. No process of an

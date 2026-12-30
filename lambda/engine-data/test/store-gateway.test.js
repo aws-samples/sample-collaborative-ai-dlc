@@ -761,6 +761,62 @@ describe('the native workspace record', () => {
       message: 'The conditional request failed',
     });
   });
+
+  // The launch in which the runtime read the row before it set the workspace
+  // up: the store refuses the record once the row names another one.
+  describe('with the launch it was prepared in', () => {
+    const LAUNCH = 'intent-e-1-0123456789abcdef';
+    const inLaunch = { ...record(), ifDurableExecutionName: LAUNCH };
+
+    it('reaches the store with the launch, and the write is conditional on it', async () => {
+      const local = newStore();
+      const recordNativeWorkspace = vi.spyOn(local, 'recordNativeWorkspace');
+      const token = await grantFor(EXECUTION);
+      const store = createRemoteProcessStore({
+        invoke: wire(createStoreGateway({ verifyGrant, createStore: () => local })),
+        grant: () => token,
+      });
+      await store.recordNativeWorkspace(inLaunch);
+      expect(recordNativeWorkspace).toHaveBeenCalledExactlyOnceWith(inLaunch);
+      const [write] = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input);
+      expect(write.ConditionExpression).toContain('durableExecutionName = :launch');
+      expect(write.ExpressionAttributeValues[':launch']).toBe(LAUNCH);
+    });
+
+    it('asks for no launch when the runtime names none, as a runtime from before does', async () => {
+      const store = await remoteStore();
+      await store.recordNativeWorkspace(record());
+      const [write] = ddb.commandCalls(UpdateCommand).map((call) => call.args[0].input);
+      expect(write.ConditionExpression).not.toContain('durableExecutionName');
+      expect(write.ExpressionAttributeValues).not.toHaveProperty(':launch');
+    });
+
+    it('answers the refusal of the store by its name when the row names another launch', async () => {
+      ddb.on(UpdateCommand).rejects(
+        Object.assign(new Error('The conditional request failed'), {
+          name: 'ConditionalCheckFailedException',
+        }),
+      );
+      const store = await remoteStore();
+      await expect(store.recordNativeWorkspace(inLaunch)).rejects.toMatchObject({
+        name: 'ConditionalCheckFailedException',
+        message: 'The conditional request failed',
+      });
+    });
+
+    it.each([
+      ['an empty launch', ''],
+      ['a launch of null', null],
+      ['a launch that is no string', 7],
+    ])('refuses %s', async (_label, ifDurableExecutionName) => {
+      const store = await remoteStore();
+      await denied(
+        store.recordNativeWorkspace({ ...record(), ifDurableExecutionName }),
+        'invalid_arguments',
+      );
+      expect(ddb.calls()).toHaveLength(0);
+    });
+  });
 });
 
 describe('the native install record', () => {

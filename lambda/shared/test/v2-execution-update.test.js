@@ -306,6 +306,210 @@ describe('the update of an execution row', () => {
     });
   });
 
+  // The launch that starts a native intent over, and the rollback of that
+  // launch: the one operation that takes the records of the workspace off the
+  // row and marks it for a start over, and the one that puts the records back
+  // and takes the mark off again.
+  it('takes the records of a native workspace off the row and marks it in the launch that starts the intent over, and in its rollback puts back the ones it is given and takes the mark off', async () => {
+    await store.updateExecution({
+      executionId: 'e1',
+      projectId: 'p1',
+      startedAt: 'S',
+      status: 'CREATED',
+      fromStatus: 'CANCELLED',
+      nativeMethodology: { id: 'aidlc', settings: null },
+      nativeRecords: null,
+      answerAttachments: [],
+      ifAttachmentRevision: 5,
+    });
+
+    expect(sent()).toEqual({
+      TableName: 'v2-proc',
+      Key: { pk: 'EXEC#e1', sk: 'META' },
+      ReturnValues: 'ALL_NEW',
+      UpdateExpression: `SET ${clauses([
+        'updatedAt = :ts',
+        '#status = :status',
+        'GSI1PK = :g1pk',
+        'GSI1SK = :g1sk',
+        'GSI2SK = :g2sk',
+        'GSI3PK = :g3pk',
+        'GSI3SK = :g3sk',
+        'nativeMethodology = :nativeMethodology',
+        // The mark of a start over, which the loop reads.
+        'nativeStartOver = :startsOver',
+        'answerAttachments = :answerAttachments',
+        'attachmentRevision = :nextAttachmentRevision',
+      ])} REMOVE ${clauses([
+        'nativeWorkspace',
+        'nativeInstall',
+        'nativeConversation',
+        'nativeBegun',
+      ])}`,
+      // The install goes with this write, so the methodology asks for none.
+      ConditionExpression: [
+        '#engine = :nativeEngine',
+        '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
+        '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
+        '#status = :fromStatus',
+        'attribute_exists(pk)',
+        '(attribute_not_exists(attachmentRevision) OR attachmentRevision = :ifAttachmentRevision)',
+      ].join(' AND '),
+      ExpressionAttributeNames: { '#status': 'status', '#engine': 'engine' },
+      ExpressionAttributeValues: {
+        ':ts': 'T',
+        ':status': 'CREATED',
+        ':g1pk': 'PROJECT#p1',
+        ':g1sk': 'STATUS#CREATED#STARTED#S#EXEC#e1',
+        ':g2sk': 'TYPE#EXECUTION#STATE#CREATED#META',
+        ':g3pk': 'ACTIVE_EXECUTIONS',
+        ':g3sk': 'EXEC#e1',
+        ':nativeMethodology': { id: 'aidlc', settings: null },
+        ':nativeEngine': 'native',
+        ':startsOver': true,
+        ':answerAttachments': [],
+        ':nextAttachmentRevision': 6,
+        ':deliveryNow': 'T',
+        ':fromStatus': 'CANCELLED',
+        ':ifAttachmentRevision': 5,
+      },
+    });
+
+    const rollback = {
+      executionId: 'e1',
+      projectId: 'p1',
+      startedAt: 'S',
+      status: 'CANCELLED',
+      fromStatus: 'CREATED',
+      ifDurableExecutionName: 'name-2',
+      ifOrchestratorUnclaimed: true,
+      nativeMethodology: { id: 'aidlc', settings: null },
+    };
+    // An entry that is null or missing is one the row did not hold.
+    const given = { nativeWorkspace: { repos: [] }, nativeInstall: null, nativeBegun: true };
+    await store.updateExecution({ ...rollback, nativeRecords: given });
+
+    const putBack = {
+      TableName: 'v2-proc',
+      Key: { pk: 'EXEC#e1', sk: 'META' },
+      ReturnValues: 'ALL_NEW',
+      UpdateExpression: `SET ${clauses([
+        'updatedAt = :ts',
+        '#status = :status',
+        'GSI1PK = :g1pk',
+        'GSI1SK = :g1sk',
+        'GSI2SK = :g2sk',
+        'nativeMethodology = :nativeMethodology',
+        'nativeWorkspace = :restorednativeWorkspace',
+        'nativeBegun = :restorednativeBegun',
+        // The row held no mark before the launch: it goes with the launch.
+      ])} REMOVE GSI3PK, GSI3SK, nativeStartOver`,
+      ConditionExpression: [
+        // Of the methodology, and then of the records: none is on the row.
+        'attribute_not_exists(nativeInstall)',
+        '#engine = :nativeEngine',
+        'attribute_not_exists(nativeWorkspace)',
+        'attribute_not_exists(nativeInstall)',
+        'attribute_not_exists(nativeConversation)',
+        'attribute_not_exists(nativeBegun)',
+        '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
+        '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
+        '#status = :fromStatus',
+        'durableExecutionName = :ifDen',
+        '(attribute_not_exists(orchestratorStartedAt) OR attribute_type(orchestratorStartedAt, :unclaimedType))',
+      ].join(' AND '),
+      ExpressionAttributeNames: { '#status': 'status', '#engine': 'engine' },
+      ExpressionAttributeValues: {
+        ':ts': 'T',
+        ':status': 'CANCELLED',
+        ':g1pk': 'PROJECT#p1',
+        ':g1sk': 'STATUS#CANCELLED#STARTED#S#EXEC#e1',
+        ':g2sk': 'TYPE#EXECUTION#STATE#CANCELLED#META',
+        ':nativeMethodology': { id: 'aidlc', settings: null },
+        ':nativeEngine': 'native',
+        ':restorednativeWorkspace': { repos: [] },
+        ':restorednativeBegun': true,
+        ':deliveryNow': 'T',
+        ':fromStatus': 'CREATED',
+        ':ifDen': 'name-2',
+        ':unclaimedType': 'NULL',
+      },
+    };
+    expect(sent()).toEqual(putBack);
+
+    // The same write for null in the place of the mark.
+    await store.updateExecution({
+      ...rollback,
+      nativeRecords: { ...given, nativeStartOver: null },
+    });
+    expect(sent()).toEqual(putBack);
+
+    // A row that held the mark before the launch keeps it: the write is the
+    // same but for the mark, which it neither removes nor sets.
+    await store.updateExecution({
+      ...rollback,
+      nativeRecords: { ...given, nativeStartOver: true },
+    });
+    expect(sent()).toEqual({
+      ...putBack,
+      UpdateExpression: putBack.UpdateExpression.replace(', nativeStartOver', ''),
+    });
+    expect(sent().UpdateExpression).not.toContain('nativeStartOver');
+    expect(ddb.commandCalls(UpdateCommand)).toHaveLength(4);
+  });
+
+  // The claim of the loop that begins a start over: the one write beside the
+  // rollback that takes the mark off the row.
+  it('takes the mark of a start over off the row in the claim of its loop, under the conditions of that claim', async () => {
+    const claim = {
+      executionId: 'e1',
+      orchestratorRunId: 'run-3',
+      orchestratorStartedAt: 'T',
+      orchestratorExpiresAt: 'T+1',
+      fromStatus: 'CREATED',
+      ifDurableExecutionName: 'name-3',
+    };
+    await store.updateExecution({ ...claim, nativeStartOver: null });
+
+    const claimed = {
+      TableName: 'v2-proc',
+      Key: { pk: 'EXEC#e1', sk: 'META' },
+      ReturnValues: 'ALL_NEW',
+      UpdateExpression: `SET ${clauses([
+        'updatedAt = :ts',
+        'orchestratorRunId = :orid',
+        'orchestratorStartedAt = :osa',
+        'orchestratorExpiresAt = :oea',
+      ])} REMOVE nativeStartOver`,
+      ConditionExpression: [
+        '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
+        '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
+        '#status = :fromStatus',
+        'durableExecutionName = :ifDen',
+      ].join(' AND '),
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: {
+        ':ts': 'T',
+        ':orid': 'run-3',
+        ':osa': 'T',
+        ':oea': 'T+1',
+        ':deliveryNow': 'T',
+        ':fromStatus': 'CREATED',
+        ':ifDen': 'name-3',
+      },
+    };
+    expect(sent()).toEqual(claimed);
+
+    // The claim of a first start and of a resume says nothing of the mark, and
+    // is the write it was.
+    await store.updateExecution(claim);
+    expect(sent()).toEqual({
+      ...claimed,
+      UpdateExpression: claimed.UpdateExpression.replace(' REMOVE nativeStartOver', ''),
+    });
+    expect(sent().UpdateExpression).not.toContain('nativeStartOver');
+  });
+
   it('writes the configuration of a draft on the revision the caller read', async () => {
     await store.updateExecution({
       executionId: 'e1',
@@ -357,6 +561,16 @@ describe('the update of an execution row', () => {
 
   const draft = { fromStatus: 'DRAFT', ifDraftRevision: 2 };
   const firstLaunch = { projectId: 'p1', startedAt: 'S', status: 'CREATED', fromStatus: 'DRAFT' };
+  // The rollback of a launch that started a native intent over, without what
+  // it puts back.
+  const startOverRollback = {
+    projectId: 'p1',
+    startedAt: 'S',
+    status: 'FAILED',
+    fromStatus: 'CREATED',
+    ifDurableExecutionName: 'name-2',
+    ifOrchestratorUnclaimed: true,
+  };
 
   it.each([
     [
@@ -409,6 +623,35 @@ describe('the update of an execution row', () => {
       'the methodology of a native intent outside of a launch',
       { nativeMethodology: { id: 'aidlc', settings: null } },
       'The methodology of a native intent can only be captured during a conditional launch',
+    ],
+    [
+      'the records of a native workspace taken off outside of the launch that starts the intent over',
+      { ...firstLaunch, nativeRecords: null },
+      'The records of a native workspace are only taken off the row by the launch that starts the intent over',
+    ],
+    [
+      'the records of a native workspace put back outside of the rollback of that launch',
+      {
+        ...startOverRollback,
+        ifOrchestratorUnclaimed: false,
+        nativeRecords: { nativeBegun: true },
+      },
+      'The records of a native workspace are only taken off the row by the launch that starts the intent over',
+    ],
+    [
+      'a key that is no record of a native workspace among those put back',
+      { ...startOverRollback, nativeRecords: { nativeBegun: true, agentCli: 'claude' } },
+      'Only the records of a native workspace are put back',
+    ],
+    [
+      'a record of a native workspace that is no object',
+      { ...startOverRollback, nativeRecords: { nativeInstall: 'aidlc' } },
+      'nativeInstall is not a record of the row',
+    ],
+    [
+      'the mark that the work has begun put back as anything but true',
+      { ...startOverRollback, nativeRecords: { nativeBegun: 1 } },
+      'nativeBegun is not a record of the row',
     ],
     [
       'MCP settings outside of a launch',

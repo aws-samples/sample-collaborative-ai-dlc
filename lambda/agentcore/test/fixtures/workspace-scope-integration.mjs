@@ -12,14 +12,15 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   symlink,
   writeFile,
 } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import { connect } from 'node:net';
+import { connect, createServer as createSocketServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -494,6 +495,9 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
   // What a process of the methodology can reach, asked from inside: once while
   // it packages, on the disk of the runtime, and once in the workspace.
   const seen = { installs: 0, brokerRequests: [] };
+  // What the workspace holds when prepare begins to clone, and at the first
+  // Git command of each clone, which runs outside the sandbox.
+  const clones = [];
   const reach = async (run, options) =>
     JSON.parse((await run(process.execPath, [script, '--view', 'network'], options)).stdout);
   // Whether a process of the methodology can write a file. A step that fails
@@ -550,16 +554,25 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
             },
           }),
       }),
-    checkoutRepos: (args) =>
-      checkoutRepos({
+    checkoutRepos: async (args) => {
+      const clone = { holds: await readdir(args.workspaceDir) };
+      clones.push(clone);
+      return checkoutRepos({
         ...args,
         // The runner of prepare, with the provider's URL replaced.
-        runner: (command, gitArgs, options) => args.runner(command, gitArgs.map(atServer), options),
+        runner: async (command, gitArgs, options) => {
+          clone.firstGit ??= {
+            command: gitArgs.find((arg, at) => arg !== '-c' && gitArgs[at - 1] !== '-c'),
+            holds: await readdir(args.workspaceDir),
+          };
+          return args.runner(command, gitArgs.map(atServer), options);
+        },
         withGitCredential: (context, operation) =>
           withGitCredential({ ...context, remoteUrl: local(context.repository) }, operation, {
             broker: async () => ({ username: 'x-access-token', password: token }),
           }),
-      }),
+      });
+    },
     materializeAttachments: (args) =>
       materializeAttachments({
         ...args,
@@ -599,6 +612,9 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
       `prepare of ${intentId}: ${JSON.stringify(first)}`,
     );
     assert.deepEqual((await readdir(workspace)).toSorted(), ['.aidlc', 'acme']);
+    // The workspace of a first start is empty when the clone begins, and the
+    // first Git command is that clone, into a directory the engine made.
+    assert.deepEqual(clones, [{ holds: [], firstGit: { command: 'clone', holds: ['acme'] } }]);
 
     // The methodology: fetched with the broker's credential for it, packaged
     // and installed by processes that reach nothing but their own workspace,
@@ -725,13 +741,301 @@ const prepareCase = async ({ intentId, policy = 'off' }) => {
     });
     // The server has no branch from the turn.
     assert.equal(git(['branch', '--list', 'from-turn'], join(served, 'acme/api.git')), '');
+
+    // A member starts the intent over, in the workspace the turn left.
+    await startOverCase({
+      meta,
+      intentId,
+      workspace,
+      policy,
+      prepare,
+      clones,
+      seen,
+      git,
+      first,
+      installed,
+    });
     return took;
   } finally {
     await server.close();
     await rm(served, { recursive: true, force: true });
     await rm(cached, { recursive: true, force: true });
-    await chmod(join(workspace, '.aidlc', 'references'), 0o755).catch(() => {});
-    await rm(workspace, { recursive: true, force: true });
+    // The files of the intent are read-only, and a case that failed can have
+    // left directories without rights, and a tree deeper than a path can be
+    // long. Node names every entry by its whole path; the tools of the system
+    // go down directory by directory.
+    await giveBack(workspace).catch(() => {});
+    await rm(workspace, { recursive: true, force: true }).catch(() => {
+      spawnSync('chmod', ['-R', 'u+rwx', '--', workspace]);
+      spawnSync('rm', ['-rf', '--', workspace]);
+    });
+  }
+};
+
+// The rights of the owner on every directory of a tree, with no link followed.
+const giveBack = async (directory) => {
+  await chmod(directory, 0o700);
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isDirectory()) await giveBack(join(directory, entry.name));
+  }
+};
+
+// Every entry below a directory, with the text of each file. No link is
+// followed.
+const contents = async (directory) => {
+  const found = {};
+  for (const entry of await readdir(directory, { withFileTypes: true, recursive: true })) {
+    const path = join(entry.parentPath, entry.name);
+    found[relative(directory, path)] = entry.isFile()
+      ? await readFile(path, 'utf8')
+      : entry.isDirectory()
+        ? 'a directory'
+        : 'neither';
+  }
+  return found;
+};
+
+// What a process of an intent can leave in its workspace that would lead the
+// runtime out of it, or stand in the way of a removal: links, directories
+// whose rights it took away, entries that are neither file nor directory,
+// names that are no plain text, and a tree that lies deeper than a path can
+// be long. This script is started for it as every process of a native intent
+// is, so it is the sandbox that lets them be made. It answers what it could
+// make.
+const LEFT = 'left-by-a-process';
+// The tree that lies too deep: 35 directories below each other, each under a
+// name of 200 bytes, which is 7,000 bytes of path where the system takes
+// 4,096.
+const DEEP = Object.freeze({ top: 'deeper-than-a-path', name: 'd'.repeat(200), levels: 35 });
+let startOvers = 0;
+const leaveBehind = async ([neighbour, cache, outside]) => {
+  const made = {};
+  const make = async (what, operation) => {
+    made[what] = await operation().then(
+      () => true,
+      (error) => error.code ?? error.message,
+    );
+  };
+  const closed = async (directory, mode) => {
+    await mkdir(join(directory, 'inner'), { recursive: true });
+    await writeFile(join(directory, 'inner', 'file.txt'), 'file');
+    await chmod(join(directory, 'inner'), mode);
+    await chmod(directory, mode);
+  };
+  await mkdir(LEFT);
+  await make('a link to another workspace', () => symlink(neighbour, 'to-another-workspace'));
+  await make('a link to the cache of the space, in a checkout', () =>
+    symlink(cache, join('acme', 'web', 'to-the-cache')),
+  );
+  await make('a link to a directory off the storage', () =>
+    symlink(outside, join(LEFT, 'to-outside')),
+  );
+  await make('a link to a file of another workspace', () =>
+    symlink(join(neighbour, 'kept.txt'), join(LEFT, 'to-a-file')),
+  );
+  await make('a link to nowhere', () => symlink(join(root, 'not-there'), join(LEFT, 'to-nowhere')));
+  await make('a link to itself', () => symlink('to-itself', join(LEFT, 'to-itself')));
+  await make('a directory without the right to write', () => closed(join(LEFT, 'no-write'), 0o555));
+  await make('a directory without the right to read', () => closed(join(LEFT, 'no-read'), 0o333));
+  await make('a directory without any right', () => closed(join(LEFT, 'closed'), 0o000));
+  await make('a directory without the right to write, in a checkout', () =>
+    closed(join('acme', 'api', 'build'), 0o555),
+  );
+  await make('a file without any right', async () => {
+    await writeFile(join(LEFT, 'closed.txt'), 'closed');
+    await chmod(join(LEFT, 'closed.txt'), 0o000);
+  });
+  await make('a named pipe', async () => {
+    const pipe = spawnSync('mkfifo', [join(LEFT, 'pipe')], { encoding: 'utf8' });
+    assert.equal(pipe.status, 0, pipe.stderr);
+  });
+  // The process ends without closing it, so the socket stays.
+  await make(
+    'a socket',
+    () =>
+      new Promise((resolve, reject) => {
+        const server = createSocketServer();
+        server.once('error', reject);
+        server.listen(join(LEFT, 'socket'), resolve);
+      }),
+  );
+  await make('a name with a newline and characters outside ASCII', () =>
+    writeFile(join(LEFT, 'one line\nand ünïcödé'), ''),
+  );
+  await make('a name that begins with a dash', () => writeFile('-rf', ''));
+  await make('a name that is not UTF-8', () =>
+    writeFile(Buffer.concat([Buffer.from(`${LEFT}/caf`), Buffer.from([0xe9])]), ''),
+  );
+  // No path names the lower levels of such a tree, so the process goes down
+  // level by level, each from inside the one above. At the bottom it leaves
+  // a file and two links that lead out of the workspace.
+  await make(
+    'a tree deeper than a path can be long, with a file and links out at its bottom',
+    async () => {
+      const start = process.cwd();
+      try {
+        await mkdir(join(LEFT, DEEP.top));
+        process.chdir(join(LEFT, DEEP.top));
+        for (let level = 0; level < DEEP.levels; level += 1) {
+          await mkdir(DEEP.name);
+          process.chdir(DEEP.name);
+          await writeFile('file.txt', 'file');
+        }
+        await writeFile('bottom.txt', 'bottom');
+        await symlink(neighbour, 'to-another-workspace');
+        await symlink(outside, 'to-outside');
+      } finally {
+        process.chdir(start);
+      }
+    },
+  );
+  // Last, since it moves the checkouts: the directory of the owner becomes a
+  // link, with a checkout of another intent behind it.
+  await make('a link in the place of the directory of the owner', async () => {
+    await rename('acme', 'acme-of-the-run');
+    await symlink(join(neighbour, 'acme'), 'acme');
+  });
+  await new Promise((resolve) => process.stdout.write(JSON.stringify(made), resolve));
+  process.exit(0);
+};
+
+// A start over, as the runtime meets it: Start has taken the records off the
+// row, so prepare sets the workspace up from nothing. Runs of the intent have
+// worked in that workspace, and a process of the intent has left there what it
+// can. Git of the clone runs without the sandbox, so by then none of it may be
+// left, and what the links led to must be as it was.
+const startOverCase = async ({
+  meta,
+  intentId,
+  workspace,
+  policy,
+  prepare,
+  clones,
+  seen,
+  git,
+  first,
+  installed,
+}) => {
+  // Where the links lead: the workspace of another intent of the space, the
+  // cache of the space, and a directory that is not on the storage.
+  const neighbour = nativeWorkspaceDir({ projectId: 'p1', intentId: `${intentId}-neighbour` });
+  const cache = join(root, 'spaces', 'p1', 'aidlc-cache');
+  const outside = await mkdtemp(join(tmpdir(), 'scope-outside-'));
+  try {
+    for (const directory of [neighbour, outside]) {
+      await mkdir(join(directory, 'acme', 'api', '.git'), { recursive: true });
+      await writeFile(join(directory, 'acme', 'api', 'work.txt'), 'not delivered');
+      await writeFile(join(directory, 'kept.txt'), 'kept');
+    }
+    const elsewhere = () => Promise.all([neighbour, cache, outside].map(contents));
+    const before = await elsewhere();
+
+    const left = await withSandbox(policies(null)[policy], () =>
+      withWorkspaceScope({ projectId: 'p1', intentId }, () =>
+        captureChild({
+          command: process.execPath,
+          args: [script, '--leave', neighbour, cache, outside],
+          cwd: workspace,
+          env: {},
+          captureStderr: true,
+          timeoutMs: 30_000,
+        }),
+      ),
+    );
+    assert.equal(left.exitCode, 0, left.stderr);
+    // The sandbox lets a process make every one of them. A socket alone is
+    // refused, under a policy that allows none.
+    assert.deepEqual(
+      Object.entries(JSON.parse(left.stdout)).filter(([, made]) => made !== true),
+      policy === 'restrictive' ? [['a socket', 'EPERM']] : [],
+      `what a process of the intent could not leave under the policy ${policy}`,
+    );
+    // The workspace as the start over finds it: the checkouts of the run
+    // before behind a link, its conversations, and what the process left.
+    assert.deepEqual((await readdir(workspace)).toSorted(), [
+      '-rf',
+      '.aidlc',
+      'acme',
+      'acme-of-the-run',
+      LEFT,
+      'to-another-workspace',
+    ]);
+    assert.ok((await lstat(join(workspace, 'acme'))).isSymbolicLink());
+    // The tree that lies too deep is there, and no path reaches its bottom.
+    const deep = join(workspace, LEFT, DEEP.top);
+    assert.deepEqual((await readdir(join(deep, DEEP.name))).toSorted(), [DEEP.name, 'file.txt']);
+    await assert.rejects(
+      lstat(join(deep, ...Array.from({ length: DEEP.levels }, () => DEEP.name), 'bottom.txt')),
+      { code: 'ENAMETOOLONG' },
+    );
+    assert.equal(
+      await readFile(join(workspace, 'acme', 'api', 'work.txt'), 'utf8'),
+      'not delivered',
+    );
+    assert.ok((await readdir(join(workspace, '.aidlc'))).includes('claude'));
+
+    // Start takes the records off the row (shared/v2-process-store.js).
+    for (const record of [
+      'nativeWorkspace',
+      'nativeInstall',
+      'nativeConversation',
+      'nativeBegun',
+    ]) {
+      delete meta[record];
+    }
+    const again = await prepare();
+    const clone = clones.at(-1);
+    assert.equal(
+      clones.length,
+      2,
+      `prepare did not clone for the start over: ${JSON.stringify(again)}`,
+    );
+    assert.deepEqual(
+      clone.holds,
+      [],
+      `the workspace was not empty when the clone of the start over began: ${clone.holds}`,
+    );
+    assert.deepEqual(clone.firstGit, { command: 'clone', holds: ['acme'] });
+    // It answers what the first start answered: nothing is found again.
+    assert.deepEqual(again, first, `prepare of the start over: ${JSON.stringify(again)}`);
+
+    // Fresh clones on the intent branch, as the remote has them: without the
+    // commit and the files of the turn.
+    assert.deepEqual((await readdir(workspace)).toSorted(), ['.aidlc', 'acme']);
+    assert.deepEqual((await readdir(join(workspace, 'acme'))).toSorted(), ['api', 'web']);
+    for (const { repo, startCommit } of again.repos) {
+      const checkout = join(workspace, repo);
+      assert.ok((await lstat(checkout)).isDirectory());
+      assert.equal(git(['symbolic-ref', '--short', 'HEAD'], checkout), 'aidlc/prepare');
+      assert.equal(git(['rev-parse', 'HEAD'], checkout), startCommit);
+      assert.equal(git(['log', '-1', '--format=%s'], checkout), 'first');
+      assert.equal((await readdir(join(checkout, 'many'))).length, MANY_FILES);
+    }
+    const api = join(workspace, 'acme', 'api');
+    assert.deepEqual((await readdir(api)).toSorted(), [
+      '.git',
+      'METHOD_VERSION',
+      'README.md',
+      'many',
+    ]);
+    // The files of the intent are placed again, and the conversations of the
+    // run before are gone.
+    assert.deepEqual(await readdir(join(workspace, '.aidlc')), ['references']);
+    assert.equal(
+      await readFile(join(workspace, '.aidlc', 'references', 'a1-notes.md'), 'utf8'),
+      'notes',
+    );
+    // A new record of the checkouts and of the install, which ran again.
+    assert.deepEqual(meta.nativeWorkspace, { repos: again.repos });
+    assert.deepEqual(meta.nativeInstall, installed);
+    assert.equal(seen.installs, 2, 'the methodology was not installed again');
+    assert.equal(await readFile(join(api, 'METHOD_VERSION'), 'utf8'), '1.0.0\n');
+    // What the links led to is as it was.
+    assert.deepEqual(await elsewhere(), before, 'a link in the workspace was followed');
+    startOvers += 1;
+  } finally {
+    await rm(neighbour, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
   }
 };
 
@@ -1023,6 +1327,8 @@ if (process.env.SCOPE_BRIDGE === '1') {
   await claudeStandIn();
 } else if (process.argv[2] === '--workload') {
   await workload(process.argv.slice(3));
+} else if (process.argv[2] === '--leave') {
+  await leaveBehind(process.argv.slice(3));
 } else {
   assert.ok(storageMounts().length > 0, `nothing is mounted at ${root}`);
   await mkdir(own, { recursive: true });
@@ -1070,7 +1376,7 @@ if (process.env.SCOPE_BRIDGE === '1') {
     await refusals();
     await untouched();
     console.log(
-      `SCOPE_TEST_RESULT=${JSON.stringify({ launchCases: cases, prepareMs, passed: true })}`,
+      `SCOPE_TEST_RESULT=${JSON.stringify({ launchCases: cases, prepareMs, startOvers, passed: true })}`,
     );
   } finally {
     for (const server of servers) {

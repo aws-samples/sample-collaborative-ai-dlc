@@ -379,7 +379,10 @@ the current run. A new run excludes them; a later loop-back replaces the earlier
 instruction's files, including when the later answer has no files.
 The gate of a native intent has no stage, and a resumed run carries on the same
 conversation in the same workspace. Its accepted files therefore stay agent inputs
-in every later run, and count against these limits for as long as the intent lives.
+in every later run, and count against these limits, until the intent is started
+over. A start over begins again from the request of the intent in an emptied
+workspace: it takes the files of the answers so far off `META.answerAttachments`,
+and they remain downloadable with their answers.
 
 | Sort-key pattern                              | Record             | Purpose                                                                                          |
 | --------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------ |
