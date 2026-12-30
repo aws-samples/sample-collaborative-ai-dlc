@@ -19,7 +19,10 @@
 // The capability-registry handler ids (aidlc-capabilities.js RUNTIME_HANDLERS)
 // this module implements. Checked against the registry by a test, so a
 // capability cannot be declared handled without the code that handles it.
-export const IMPLEMENTED_RUNTIME_HANDLERS = Object.freeze(['agent.max-turns@v1']);
+export const IMPLEMENTED_RUNTIME_HANDLERS = Object.freeze([
+  'agent.max-turns@v1',
+  'agent.disallowed-tools@v1',
+]);
 
 // The MCP server name we register under in mcp-config (see stage-materializer).
 import {
@@ -79,6 +82,27 @@ const claudeModelPins = (env) => {
   );
 };
 
+// AGENT.disallowedTools (release catalogs only) as Claude's `--disallowedTools`
+// list. Upstream authors it as a comma-separated string (`Task`) or a YAML list;
+// `authoredToolNames` reads both, for this driver and the OpenCode config.
+// Claude Code renamed its subagent tool from `Task` to `Agent` in 2.1.63; the
+// old name is translated so the rule does not depend on an alias.
+const CLAUDE_TOOL_RENAMES = Object.freeze({ Task: 'Agent' });
+export const authoredToolNames = (value) => {
+  if (Array.isArray(value)) return value.filter((name) => typeof name === 'string');
+  if (typeof value === 'string') return value.split(',');
+  return [];
+};
+const claudeDisallowedTools = (value) =>
+  authoredToolNames(value)
+    .map((name) => name.trim())
+    .filter(Boolean)
+    .map((name) => CLAUDE_TOOL_RENAMES[name] ?? name);
+const pushDisallowedTools = (args, value) => {
+  const tools = claudeDisallowedTools(value);
+  if (tools.length) args.push('--disallowedTools', tools.join(','));
+};
+
 const claudeDriver = {
   name: 'claude',
   contextKey: 'mcpConfigPath',
@@ -89,6 +113,7 @@ const claudeDriver = {
     allowedTools = [],
     sessionId = null,
     maxTurns = null,
+    disallowedTools = null,
     exclusiveMcp = gatewayOnlyMcp(),
     systemPrompt = null,
     jsonSchema = null,
@@ -114,6 +139,7 @@ const claudeDriver = {
     // A schema the last answer of the run has to follow. Claude Code holds the
     // model to it, and its result carries the answer as `structured_output`.
     if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
+    pushDisallowedTools(args, disallowedTools);
     args.push('--output-format', 'stream-json', '--verbose');
     return { command: 'claude', args, env: {}, prompt, promptViaStdin: true };
   },
@@ -126,6 +152,7 @@ const claudeDriver = {
     answerMessage,
     mcpConfigPath,
     model,
+    disallowedTools = null,
     exclusiveMcp = gatewayOnlyMcp(),
     systemPrompt = null,
     jsonSchema = null,
@@ -138,6 +165,8 @@ const claudeDriver = {
     // conversation, so a resumed one is given both again.
     if (systemPrompt) args.push('--append-system-prompt', systemPrompt);
     if (jsonSchema) args.push('--json-schema', JSON.stringify(jsonSchema));
+    // The resumed run denies the same tools as the fresh one.
+    pushDisallowedTools(args, disallowedTools);
     args.push('--output-format', 'stream-json', '--verbose');
     return { command: 'claude', args, env: {}, prompt: answerMessage, promptViaStdin: true };
   },
