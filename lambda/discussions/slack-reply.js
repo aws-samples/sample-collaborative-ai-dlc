@@ -1,5 +1,5 @@
 import { query } from './clients.js';
-import { fetchUserName } from './data-access.js';
+import { slackMemberClaims } from '../shared/slack/member-claims.js';
 
 export const SLACK_REPLY_SOURCE = 'slack-reply';
 
@@ -22,10 +22,7 @@ export const requestOfSlackReply = async ({
   body: JSON.stringify({ id: messageId, content }),
   requestContext: {
     authorizer: {
-      claims: {
-        sub: userId,
-        email: (await query((g) => fetchUserName(g, userId))) || displayName || '',
-      },
+      claims: await query((g) => slackMemberClaims(g, { userId, displayName })),
     },
   },
 });

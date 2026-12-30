@@ -166,9 +166,16 @@ export const createSlackClient = ({
       return { channelId: data.channel, messageTs: data.ts };
     },
     async openView(token, { triggerId, view }) {
-      await request('views.open', {
+      const { data } = await request('views.open', {
         token,
         fields: { trigger_id: triggerId, view: JSON.stringify(view) },
+      });
+      return { viewId: data.view?.id };
+    },
+    async updateView(token, { viewId, view }) {
+      await request('views.update', {
+        token,
+        fields: { view_id: viewId, view: JSON.stringify(view) },
       });
     },
     async identity(credentials, code, attempt) {

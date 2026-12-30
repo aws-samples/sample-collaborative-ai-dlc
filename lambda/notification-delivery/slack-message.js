@@ -7,7 +7,8 @@ import {
   SPACE_MEMBER_NOTIFICATION,
   SPACE_QUESTION_NOTIFICATION,
 } from '../shared/notification-registry.js';
-import { SLACK_REPLY_ACTION, slackReplyValue } from '../shared/slack/reply.js';
+import { SLACK_GATE_ACTION, slackGateTarget } from '../shared/slack/gate-form.js';
+import { SLACK_REPLY_ACTION, slackReplyTarget } from '../shared/slack/reply.js';
 import { notificationLinkOf } from './notification-link.js';
 import { slackRichText } from './slack-rich-text.js';
 
@@ -33,20 +34,39 @@ const threadContext = ({ display, target }) => {
     .join(' › ');
 };
 
+// What a person can do from the message itself: the button and what it acts on.
+const REPLY = {
+  label: 'Reply',
+  action: SLACK_REPLY_ACTION,
+  valueOf: ({ target }, ids) =>
+    slackReplyTarget.encode({ ...ids, discussionId: target?.discussionId }),
+};
+// Only for a gate that has a form in Slack (lambda/intents/gate-notifications.js).
+const answerGate = (label) => ({
+  label,
+  action: SLACK_GATE_ACTION,
+  valueOf: ({ target }, ids) =>
+    target?.slackForm
+      ? slackGateTarget.encode({ ...ids, humanTaskId: target.humanTaskId })
+      : undefined,
+});
+
 // How each type looks: an icon that tells a request from an update at a
 // glance, a line of context, and what its link is for.
 const DEFAULT_LOOK = { icon: 'bell', context: () => '', open: 'Open in AI-DLC' };
 const LOOKS = {
-  [DISCUSSION_MENTION_TYPE]: { icon: 'wave', context: threadContext, canReply: true },
-  [DISCUSSION_REPLY_TYPE]: { icon: 'speech_balloon', context: threadContext, canReply: true },
+  [DISCUSSION_MENTION_TYPE]: { icon: 'wave', context: threadContext, act: REPLY },
+  [DISCUSSION_REPLY_TYPE]: { icon: 'speech_balloon', context: threadContext, act: REPLY },
   [GATE_QUESTION_TYPE]: {
     icon: 'question',
     context: () => 'Waiting for your answer',
+    act: answerGate('Answer'),
     open: 'Answer in AI-DLC',
   },
   [GATE_APPROVAL_TYPE]: {
     icon: 'raised_hand',
     context: () => 'Waiting for your decision',
+    act: answerGate('Decide'),
     open: 'Review in AI-DLC',
   },
   [SPACE_QUESTION_NOTIFICATION]: {
@@ -72,17 +92,17 @@ const linkBlock = (url, label) => {
   };
 };
 
-const buttonsBlock = ({ url, label, replyValue }) => ({
+const buttonsBlock = ({ url, label, act, value }) => ({
   type: 'actions',
   elements: [
-    ...(replyValue
+    ...(value
       ? [
           {
             type: 'button',
-            text: plain('Reply'),
+            text: plain(act.label),
             style: 'primary',
-            action_id: SLACK_REPLY_ACTION,
-            value: replyValue,
+            action_id: act.action,
+            value,
           },
         ]
       : []),
@@ -93,7 +113,8 @@ const buttonsBlock = ({ url, label, replyValue }) => ({
 // The Slack message of a notification record. `view` is what the registry
 // describes for it. Slack reports a click on any button to the app, also on
 // one that opens a link, so buttons are used only when the platform can answer
-// (`interactive`). `replyAs` is the person who may reply from the message.
+// (`interactive`). `replyAs` is the person who may act
+// from the message.
 export const slackNotificationMessage = (
   { record, view, interactive = false, replyAs },
   platformUrl,
@@ -105,13 +126,12 @@ export const slackNotificationMessage = (
   const context = short(look.context(record), 500);
   const excerpt = short(view.excerpt, 500);
   const body = slackRichText(record.display?.body ?? excerpt);
-  const replyValue =
-    interactive && look.canReply && replyAs
-      ? slackReplyValue({
+  const value =
+    interactive && replyAs
+      ? look.act?.valueOf(record, {
           userId: replyAs,
           projectId: record.projectId,
           intentId: record.intentId,
-          discussionId: record.target?.discussionId,
           title: [summary, context].filter(Boolean).join(' · '),
         })
       : undefined;
@@ -133,7 +153,9 @@ export const slackNotificationMessage = (
       },
       ...(context ? [{ type: 'context', elements: [plain(context)] }] : []),
       ...(body ? [body] : []),
-      interactive ? buttonsBlock({ url, label: look.open, replyValue }) : linkBlock(url, look.open),
+      interactive
+        ? buttonsBlock({ url, label: look.open, act: look.act, value })
+        : linkBlock(url, look.open),
     ],
   };
 };

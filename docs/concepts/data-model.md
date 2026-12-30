@@ -1863,6 +1863,18 @@ application. The message ID is derived from the ID of the modal, so a repeated
 submission or invocation posts once. The outcome is posted in the thread of the
 Slack message, with the text of a reply that was not posted. No log line holds it.
 
+**Gates from Slack.** `lambda/shared/slack/gate-form.js` says which gates have a
+form in Slack: questions within the limits of a modal, and a review or approval
+that offers exactly `approve` and `request-changes`, without findings and without
+a recommended loop-back. The record of such a gate has `target.slackForm`, and
+only then does the message have a button. The form is read from the gate when the
+button is used. `lambda/slack-interactions` invokes the intents function
+(`source: "slack-gate"`, `lambda/intents/slack-gates.js`), which checks
+membership, write access and the right to decide, and passes an answer to the
+handler of the answer route. The rules of that route, its compare-and-set on
+`pending` and the resume of the run are therefore the same for both. A request of
+the API cannot name this source.
+
 Admin checks and delivery share token refresh through
 `lambda/shared/slack/connection.js`, using the existing revision and secret-version
 guards. Permanent token failures mark the platform connection as needing attention.

@@ -2,8 +2,9 @@
 # Slack interactions (lambda/slack-interactions): the buttons of a Slack
 # notification. Slack calls POST /slack/interactions, which has no authorizer:
 # the function verifies the signature of the Slack app on every request. A
-# reply is handed to an asynchronous invocation of the function itself, which
-# posts it through the discussions function as the member who wrote it.
+# reply or an answer is handed to an asynchronous invocation of the function
+# itself, which passes it to the discussions or the intents function as the
+# member who wrote it.
 #
 # The function reads the notification settings and both Slack secrets, and
 # refreshes the bot token as notification delivery does. It has no access to
@@ -15,8 +16,9 @@
 locals {
   slack_interactions_function_name = "${var.project_name}-slack-interactions-${var.environment}"
   slack_interactions_function_arn  = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${local.slack_interactions_function_name}"
-  # The name of module.discussions_lambda.
+  # The names of module.discussions_lambda and module.intents_lambda.
   slack_reply_discussions_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-discussions-${var.environment}"
+  slack_gate_intents_function_arn = "arn:${local.partition}:lambda:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:function:${var.project_name}-intents-${var.environment}"
 }
 
 resource "aws_iam_role" "slack_interactions" {
@@ -70,7 +72,7 @@ resource "aws_iam_role_policy" "slack_interactions" {
       {
         Effect   = "Allow"
         Action   = ["lambda:InvokeFunction"]
-        Resource = [local.slack_interactions_function_arn, local.slack_reply_discussions_function_arn]
+        Resource = [local.slack_interactions_function_arn, local.slack_reply_discussions_function_arn, local.slack_gate_intents_function_arn]
       },
     ]
   })
@@ -86,7 +88,7 @@ module "slack_interactions_lambda" {
   version = "8.13.4"
 
   function_name = local.slack_interactions_function_name
-  description   = "Buttons of Slack notifications: replies to a discussion from Slack"
+  description   = "Buttons of Slack notifications: replies to a discussion and answers to a gate from Slack"
   handler       = "index.handler"
   runtime       = "nodejs24.x"
   # A reply waits for up to four posts of the discussions function (30 seconds
@@ -114,6 +116,7 @@ module "slack_interactions_lambda" {
     SLACK_APP_SECRET_ARN        = aws_secretsmanager_secret.slack_app.arn
     SLACK_TOKEN_SECRET_ARN      = aws_secretsmanager_secret.slack_tokens.arn
     DISCUSSIONS_FUNCTION        = local.slack_reply_discussions_function_arn
+    INTENTS_FUNCTION            = local.slack_gate_intents_function_arn
   }
 
   depends_on = [

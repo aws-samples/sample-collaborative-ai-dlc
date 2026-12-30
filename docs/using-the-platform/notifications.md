@@ -176,8 +176,17 @@ the app confirms it in the thread of the message. If it could not be posted, the
 app says why and gives your text back. Viewers have no **Reply** button, and it
 appears only after a Platform Admin has
 [turned on replies](../getting-started/setup.md#let-people-reply-from-slack).
-A message you type to the app outside that form is not read. Questions and gates
-are answered in the platform.
+A message you type to the app outside that form is not read.
+
+**Answer** under a question, and **Decide** under a gate, open a form as well. The
+answer is recorded under your name and the run continues, exactly as when you
+answer in the platform, and only if you may decide on that gate. If somebody else
+answered first, or the run was stopped, the app says so and changes nothing.
+
+Some gates have only a link, because their page shows what you need to decide: a
+review with findings, a gate with other choices than approving or requesting
+changes, and questions that are too long for a Slack form. Files can be added in
+the platform only. Read the documents before you approve: Slack does not show them.
 
 Space posts are separate, and hold a short excerpt only, because a channel can
 have readers who are not members of the space. An Owner can select gates, questions and new members

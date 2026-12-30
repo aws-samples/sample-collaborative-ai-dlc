@@ -524,8 +524,8 @@ are rejected.
 
 ### Let people reply from Slack
 
-Optional. Members can answer a mention or a reply from the Slack message once
-Slack may call the platform. Without these steps messages are the same, with a
+Optional. Members can reply to a discussion, answer a question and decide on a
+plain review from the Slack message once Slack may call the platform. Without these steps messages are the same, with a
 link instead of buttons.
 
 1. In [Slack app management](https://api.slack.com/apps), open the connected app

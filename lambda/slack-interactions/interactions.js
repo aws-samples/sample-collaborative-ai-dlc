@@ -1,46 +1,16 @@
-import { createHash } from 'node:crypto';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 import {
   linkedSlackAccount,
   userNotificationSettingsKey,
 } from '../shared/notification-settings.js';
 import { createSlackConnection } from '../shared/slack/connection.js';
-import {
-  SLACK_REPLY_ACTION,
-  SLACK_REPLY_INPUT,
-  parseSlackReplyValue,
-  slackNoticeView,
-  slackReplyView,
-} from '../shared/slack/reply.js';
+import { createGates } from './gates.js';
+import { createReplies } from './replies.js';
+import { acknowledged, refused } from './responses.js';
 import { isSignedWith, signedRequestOf } from './signature.js';
 
-export const SLACK_REPLY_SOURCE = 'slack-reply';
 const ACTOR = 'slack-interactions';
-const POST_ATTEMPTS = 4;
-const POST_RETRY_MS = 1500;
-
-const NOT_LINKED =
-  'This Slack account is no longer linked to your AI-DLC account. Link it again in Account settings → Slack.';
-const FAILURES = {
-  403: 'You can no longer write in this space.',
-  404: 'This discussion no longer exists.',
-};
-const FAILED = 'Something went wrong. Reply in AI-DLC instead.';
-
-const acknowledged = { statusCode: 200, body: '' };
-const refused = { statusCode: 401, body: '' };
-const inputError = (message) => ({
-  statusCode: 200,
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ response_action: 'errors', errors: { [SLACK_REPLY_INPUT]: message } }),
-});
-
-const plain = (text) => ({ type: 'plain_text', text, emoji: false });
-
-// One submission is one message, however often it is handled: the discussions
-// service writes a message ID once.
-const messageIdOf = (viewId) =>
-  `dm-${createHash('sha256').update(viewId).digest('hex').slice(0, 32)}`;
+const SECTION_LENGTH = 3000;
 
 const parsePayload = (body) => {
   try {
@@ -51,8 +21,8 @@ const parsePayload = (body) => {
 };
 
 // `runLater(work)` hands work to a later invocation of this function, which
-// calls `postReply(work)`. `postMessage(request)` resolves to the response of
-// the discussions service.
+// calls `runWork(work)`. `postMessage` and `callIntents` send a request to the
+// discussions and the intents service and resolve to its response.
 export const createSlackInteractions = ({
   ddb,
   settingsTableName,
@@ -60,15 +30,49 @@ export const createSlackInteractions = ({
   client,
   runLater,
   postMessage,
+  callIntents,
   logger,
   clock = Date.now,
   pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 }) => {
   const { credentials, resolveToken } = createSlackConnection({ store, client, clock });
+  const botToken = async () => (await resolveToken(await store.read(), ACTOR)).token;
 
-  // Slack signs who clicked. That person must be the one the message was sent
+  const slack = {
+    openView: async (triggerId, view) => client.openView(await botToken(), { triggerId, view }),
+    updateView: async (viewId, view) => client.updateView(await botToken(), { viewId, view }),
+    // Tells a person the outcome in the thread of the notification. The work
+    // is done by then, so a report that fails is only logged.
+    report: async ({ work, channelId, messageTs, slackUserId }, paragraphs) => {
+      const texts = paragraphs.filter(Boolean);
+      try {
+        await client.postMessage(await botToken(), {
+          channel: channelId ?? slackUserId,
+          ...(channelId && messageTs ? { threadTs: messageTs } : {}),
+          text: texts[0],
+          blocks: texts.map((text) => ({
+            type: 'section',
+            text: { type: 'plain_text', text: text.slice(0, SECTION_LENGTH), emoji: false },
+          })),
+        });
+      } catch (error) {
+        logger.warn('Outcome of a Slack action not reported', {
+          event: 'SlackActionNotReported',
+          work,
+          code: error?.code,
+        });
+      }
+    },
+  };
+
+  const deps = { slack, runLater, logger, pause };
+  const features = [createReplies({ ...deps, postMessage }), createGates({ ...deps, callIntents })];
+  const featureOf = (action) => features.find((feature) => feature.action === action);
+  const works = Object.assign({}, ...features.map(({ work }) => work));
+
+  // Slack signs who acted. That person must be the one the message was sent
   // to: the Slack account they verified is still linked to their account.
-  const linkedAccount = async ({ userId, slackUserId }, platform) => {
+  const linkedAccount = async (userId, slackUserId, platform) => {
     const { Item } = await ddb.send(
       new GetCommand({
         TableName: settingsTableName,
@@ -80,44 +84,33 @@ export const createSlackInteractions = ({
     return account?.userId === slackUserId ? account : undefined;
   };
 
-  const openReply = async (payload, thread, platform) => {
-    const linked = await linkedAccount(
-      { userId: thread.userId, slackUserId: payload.user.id },
-      platform,
-    );
-    const metadata = {
-      ...thread,
-      channelId: payload.container?.channel_id,
-      messageTs: payload.container?.message_ts,
-    };
-    const { token } = await resolveToken(platform, ACTOR);
-    await client.openView(token, {
-      triggerId: payload.trigger_id,
-      view: linked
-        ? slackReplyView({ title: thread.title, metadata })
-        : slackNoticeView(NOT_LINKED),
+  const handleClick = async (payload, platform) => {
+    const [action] = payload.actions ?? [];
+    const feature = featureOf(action?.action_id);
+    const target = feature?.target.parse(action.value);
+    // Slack also reports a click on a button that only opens a link.
+    if (!target) return acknowledged;
+    return feature.open({
+      payload,
+      target,
+      account: await linkedAccount(target.userId, payload.user.id, platform),
+      metadata: {
+        ...target,
+        channelId: payload.container?.channel_id,
+        messageTs: payload.container?.message_ts,
+      },
     });
-    return acknowledged;
   };
 
-  // Slack waits three seconds for this answer, which a post can exceed. The
-  // reply is posted by a later invocation, which reports in Slack.
-  const submitReply = async (payload, platform) => {
-    const thread = parseSlackReplyValue(payload.view.private_metadata);
-    if (!thread) return inputError(FAILED);
-    const content = payload.view.state?.values?.[SLACK_REPLY_INPUT]?.[SLACK_REPLY_INPUT]?.value;
-    if (typeof content !== 'string' || !content.trim()) return inputError('Write a reply first.');
-    const slackUserId = payload.user.id;
-    const account = await linkedAccount({ userId: thread.userId, slackUserId }, platform);
-    if (!account) return inputError(NOT_LINKED);
-    await runLater({
-      ...thread,
-      slackUserId,
-      displayName: account.displayName,
-      content,
-      messageId: messageIdOf(payload.view.id),
+  const handleSubmission = async (payload, platform) => {
+    const feature = featureOf(payload.view?.callback_id);
+    const metadata = feature?.target.parse(payload.view.private_metadata);
+    if (!metadata) return acknowledged;
+    return feature.submit({
+      payload,
+      metadata,
+      account: await linkedAccount(metadata.userId, payload.user.id, platform),
     });
-    return acknowledged;
   };
 
   const handleRequest = async (event) => {
@@ -134,73 +127,9 @@ export const createSlackInteractions = ({
       payload.team?.id !== platform.connection.workspace.id
     )
       return refused;
-    if (payload.type === 'view_submission' && payload.view?.callback_id === SLACK_REPLY_ACTION)
-      return submitReply(payload, platform);
-    const action = payload.type === 'block_actions' ? payload.actions?.[0] : undefined;
-    const thread =
-      action?.action_id === SLACK_REPLY_ACTION ? parseSlackReplyValue(action.value) : undefined;
-    // Slack also reports a click on a button that only opens a link.
-    return thread ? openReply(payload, thread, platform) : acknowledged;
+    if (payload.type === 'view_submission') return handleSubmission(payload, platform);
+    return payload.type === 'block_actions' ? handleClick(payload, platform) : acknowledged;
   };
 
-  const post = async (request) => {
-    for (let attempt = 1; ; attempt += 1) {
-      const response = await postMessage(request);
-      // Another attempt still holds the message ID.
-      if (response?.statusCode !== 409 || attempt === POST_ATTEMPTS) return response;
-      await pause(POST_RETRY_MS);
-    }
-  };
-
-  const report = async ({ channelId, messageTs, slackUserId, content }, failure) => {
-    const platform = await store.read();
-    const { token } = await resolveToken(platform, ACTOR);
-    const summary = failure
-      ? `⚠️ Your reply was not posted. ${failure}`
-      : '✅ Your reply is in the discussion.';
-    await client.postMessage(token, {
-      channel: channelId ?? slackUserId,
-      ...(channelId && messageTs ? { threadTs: messageTs } : {}),
-      text: summary,
-      blocks: [
-        { type: 'section', text: plain(summary) },
-        { type: 'section', text: plain(content) },
-      ],
-    });
-  };
-
-  // Posts one reply and tells its author in the thread of the notification.
-  // The text comes back with a failure, so that it is not lost.
-  const postReply = async (work) => {
-    const { userId, displayName, projectId, intentId, discussionId, messageId, content } = work;
-    const ids = { projectId, intentId, discussionId, messageId };
-    let failure;
-    try {
-      const { statusCode } =
-        (await post({ source: SLACK_REPLY_SOURCE, userId, displayName, ...ids, content })) ?? {};
-      if (statusCode !== 200 && statusCode !== 201) {
-        failure = FAILURES[statusCode] ?? FAILED;
-        logger.warn('Slack reply not posted', { event: 'SlackReplyRefused', ...ids, statusCode });
-      }
-    } catch (error) {
-      failure = FAILED;
-      logger.error('Slack reply not posted', {
-        event: 'SlackReplyFailed',
-        ...ids,
-        errorName: error?.name,
-      });
-    }
-    try {
-      await report(work, failure);
-    } catch (error) {
-      logger.warn('Outcome of a Slack reply not reported', {
-        event: 'SlackReplyNotReported',
-        ...ids,
-        posted: !failure,
-        code: error?.code,
-      });
-    }
-  };
-
-  return { handleRequest, postReply };
+  return { handleRequest, runWork: (work) => works[work.work](work) };
 };

@@ -67,7 +67,8 @@ describe('the notification request of a pending gate', () => {
         sourceEventId: 'gate:i1:q-1',
         projectId: 'p1',
         intentId: 'i1',
-        target: { humanTaskId: 'q-1' },
+        // The question has a form in Slack.
+        target: { humanTaskId: 'q-1', slackForm: 'true' },
         display: {
           intentTitle: 'Customer portal',
           excerpt: 'Which database should the service use?',

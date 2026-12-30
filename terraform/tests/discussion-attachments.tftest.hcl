@@ -1188,7 +1188,7 @@ run "notification_settings_service_reaches_settings_devices_slack_secrets_and_th
   }
 }
 
-run "slack_interactions_reach_the_connection_linked_accounts_and_two_functions_only" {
+run "slack_interactions_reach_the_connection_linked_accounts_and_three_functions_only" {
   command = plan
   module { source = "./modules/api/lambda" }
   override_resource {
@@ -1215,10 +1215,11 @@ run "slack_interactions_reach_the_connection_linked_accounts_and_two_functions_o
       "secretsmanager:PutSecretValue" = [aws_secretsmanager_secret.slack_tokens.arn]
       "lambda:InvokeFunction" = [
         "arn:aws:lambda:us-east-1:123456789012:function:test-discussions-test",
+        "arn:aws:lambda:us-east-1:123456789012:function:test-intents-test",
         "arn:aws:lambda:us-east-1:123456789012:function:test-slack-interactions-test",
       ]
     })
-    error_message = "The function behind the public Slack route reads the connection and linked accounts, rotates the bot token, and invokes itself and the discussions function. It must reach nothing else."
+    error_message = "The function behind the public Slack route reads the connection and linked accounts, rotates the bot token, and invokes itself, the discussions and the intents function. It must reach nothing else."
   }
   assert {
     condition = jsonencode([

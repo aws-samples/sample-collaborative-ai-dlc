@@ -1,5 +1,5 @@
 // lambda/slack-interactions — what people do with the buttons of a Slack
-// notification: a member replies to a discussion from Slack.
+// notification: a member replies to a discussion, or answers a gate.
 //
 //   POST /slack/interactions
 //     The Interactivity Request URL of the Slack app. Slack has no session on
@@ -8,13 +8,14 @@
 //     connected app and workspace.
 //
 // The person is the one whose verified Slack account sent the request
-// (interactions.js). The discussions service posts the reply as that person
-// and applies its own rules: membership, write access and message limits.
+// (interactions.js). The discussions service posts a reply (replies.js) and the
+// intents service records an answer (gates.js) as that person, each with its
+// own rules: membership, write access, stage permissions and limits.
 //
-// Slack gives an answer three seconds, so the function hands the post to an
-// asynchronous invocation of itself ({ source: 'slack-reply-work' }).
+// Slack gives an answer three seconds, so the function hands the rest to an
+// asynchronous invocation of itself ({ source: 'slack-work' }).
 //
-// No log line holds a request, a reply, a token or a Slack response.
+// No log line holds a request, a reply, an answer, a token or a Slack response.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
@@ -24,7 +25,7 @@ import { createSlackClient } from '../shared/slack/client.js';
 import { createSlackStore } from '../shared/slack/store.js';
 import { createSlackInteractions } from './interactions.js';
 
-export const SLACK_REPLY_WORK = 'slack-reply-work';
+export const SLACK_WORK = 'slack-work';
 
 const logger = new Logger({ persistentKeys: { component: 'slack-interactions' } });
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -39,6 +40,12 @@ const invoke = (FunctionName, InvocationType, input) =>
     }),
   );
 
+const call = async (functionName, request) => {
+  const result = await invoke(functionName, 'RequestResponse', request);
+  if (result.FunctionError) throw new Error('Service invocation failed');
+  return JSON.parse(Buffer.from(result.Payload).toString('utf8'));
+};
+
 const interactions = createSlackInteractions({
   ddb,
   settingsTableName: process.env.NOTIFICATION_SETTINGS_TABLE,
@@ -50,19 +57,16 @@ const interactions = createSlackInteractions({
     tokenSecretId: process.env.SLACK_TOKEN_SECRET_ARN,
   }),
   client: createSlackClient(),
-  runLater: (reply) =>
-    invoke(process.env.AWS_LAMBDA_FUNCTION_NAME, 'Event', { source: SLACK_REPLY_WORK, reply }),
-  postMessage: async (request) => {
-    const result = await invoke(process.env.DISCUSSIONS_FUNCTION, 'RequestResponse', request);
-    if (result.FunctionError) throw new Error('Discussions service invocation failed');
-    return JSON.parse(Buffer.from(result.Payload).toString('utf8'));
-  },
+  runLater: (work) =>
+    invoke(process.env.AWS_LAMBDA_FUNCTION_NAME, 'Event', { source: SLACK_WORK, work }),
+  postMessage: (request) => call(process.env.DISCUSSIONS_FUNCTION, request),
+  callIntents: (request) => call(process.env.INTENTS_FUNCTION, request),
   logger,
 });
 
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
-  if (event.source === SLACK_REPLY_WORK) return interactions.postReply(event.reply);
+  if (event.source === SLACK_WORK) return interactions.runWork(event.work);
   try {
     return await interactions.handleRequest(event);
   } catch (error) {

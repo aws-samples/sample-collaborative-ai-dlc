@@ -111,6 +111,16 @@ describe('Slack notification message', () => {
     expect(open.url).toContain('/space/space1/intent/intent1?discussion=thread1');
   });
 
+  it.each([
+    ['gate.question', 'Answer'],
+    ['gate.approval', 'Decide'],
+  ])('offers to act on a %s that has a form in Slack', (eventType, label) => {
+    const record = recordOf(eventType, {}, { slackForm: 'true' });
+    const [act] = buttonsOf(messageOf(record, { interactive: true, replyAs: 'user1' }));
+    expect(act).toMatchObject({ action_id: 'gate_answer', text: { text: label } });
+    expect(JSON.parse(act.value)).toMatchObject({ userId: 'user1', humanTaskId: 'gate1' });
+  });
+
   it('has no reply for a reader, and no button while the platform cannot answer one', () => {
     const record = recordOf('discussion.reply');
     expect(buttonsOf(messageOf(record, { interactive: true })).map(({ url }) => url)).toEqual([

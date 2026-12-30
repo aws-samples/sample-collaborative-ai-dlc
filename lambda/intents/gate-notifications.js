@@ -51,6 +51,7 @@ import {
   SPACE_GATE_NOTIFICATION,
   SPACE_QUESTION_NOTIFICATION,
 } from '../shared/notification-registry.js';
+import { slackGateFormOf } from '../shared/slack/gate-form.js';
 import { NOTIFICATION_STORE_VALIDATION_ERROR } from '../shared/notification-store-record.js';
 
 const logger = new Logger({ persistentKeys: { component: 'intents' } });
@@ -105,7 +106,7 @@ export const createGateNotifications = ({ store, whoMayActOnGate, publish }) => 
         sourceEventId: gateSourceEventId(executionId, humanTaskId),
         projectId,
         intentId,
-        target: { humanTaskId },
+        target: { humanTaskId, ...(slackGateFormOf(gate) ? { slackForm: 'true' } : {}) },
         // Everything the gate asks, for the people who may answer it. A shared
         // channel can have readers who are not members of the space, so its
         // record holds the excerpt only.

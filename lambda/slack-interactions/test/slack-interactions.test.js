@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { slackReplyValue } from '../../shared/slack/reply.js';
+import { slackGateTarget } from '../../shared/slack/gate-form.js';
+import { slackReplyTarget } from '../../shared/slack/reply.js';
 import { createSlackInteractions } from '../interactions.js';
 
 const NOW = 1_800_000_000_000;
@@ -31,7 +32,8 @@ beforeEach(() => {
     token: { accessToken: 'private-access-token' },
   };
   const client = {
-    openView: vi.fn(async () => {}),
+    openView: vi.fn(async () => ({ viewId: 'V1' })),
+    updateView: vi.fn(async () => {}),
     postMessage: vi.fn(async () => ({ channelId: 'D1', messageTs: '3.4' })),
   };
   const deps = {
@@ -41,6 +43,7 @@ beforeEach(() => {
     client,
     runLater: vi.fn(async () => {}),
     postMessage: vi.fn(async () => ({ statusCode: 201 })),
+    callIntents: vi.fn(),
     logger: { warn: vi.fn(), error: vi.fn() },
     clock: () => NOW,
     pause: vi.fn(async () => {}),
@@ -71,7 +74,7 @@ const click = (fields = {}) =>
     type: 'block_actions',
     trigger_id: 'trigger1',
     container: { channel_id: 'D1', message_ts: '1.2' },
-    actions: [{ action_id: 'discussion_reply', value: slackReplyValue(THREAD) }],
+    actions: [{ action_id: 'discussion_reply', value: slackReplyTarget.encode(THREAD) }],
     ...fields,
   });
 const submission = (value = REPLY, fields = {}) =>
@@ -184,6 +187,7 @@ describe('a submitted reply', () => {
 
 describe('posting a reply', () => {
   const work = {
+    work: 'reply',
     ...THREAD,
     channelId: 'D1',
     messageTs: '1.2',
@@ -194,7 +198,7 @@ describe('posting a reply', () => {
   };
 
   it('posts as the person and confirms in the thread of the notification', async () => {
-    await world.postReply(work);
+    await world.runWork(work);
     expect(world.postMessage).toHaveBeenCalledWith({
       source: 'slack-reply',
       userId: 'user1',
@@ -217,7 +221,7 @@ describe('posting a reply', () => {
 
   it('tries again while another attempt holds the message', async () => {
     world.postMessage.mockResolvedValueOnce({ statusCode: 409 });
-    await world.postReply(work);
+    await world.runWork(work);
     expect(world.postMessage).toHaveBeenCalledTimes(2);
     expect(world.client.postMessage.mock.calls[0][1].text).toMatch(/^✅/);
   });
@@ -225,14 +229,123 @@ describe('posting a reply', () => {
   it.each([
     ['is no longer allowed', async () => ({ statusCode: 403 }), 'no longer write'],
     ['finds no discussion', async () => ({ statusCode: 404 }), 'no longer exists'],
-    ['fails', async () => Promise.reject(new Error(REPLY)), 'Reply in AI-DLC instead'],
+    ['fails', async () => Promise.reject(new Error(REPLY)), 'Use AI-DLC instead'],
   ])('gives the text back when it %s, and logs none of it', async (_case, outcome, reason) => {
     world.postMessage.mockImplementation(outcome);
-    await world.postReply(work);
+    await world.runWork(work);
     const [, message] = world.client.postMessage.mock.calls[0];
     expect(message.text).toContain(reason);
     expect(message.blocks[1].text.text).toBe(REPLY);
     const logged = JSON.stringify([world.logger.warn.mock.calls, world.logger.error.mock.calls]);
     expect(logged).not.toContain(REPLY);
+  });
+});
+
+describe('answering a gate', () => {
+  const GATE = {
+    userId: 'user1',
+    projectId: 'space1',
+    intentId: 'intent1',
+    humanTaskId: 'gate1',
+    title: '2 questions in “Homepage”',
+  };
+  const place = { channelId: 'D1', messageTs: '1.2' };
+  const respond = (statusCode, body = {}) => ({ statusCode, body: JSON.stringify(body) });
+  const clickGate = (fields) =>
+    click({
+      actions: [{ action_id: 'gate_answer', value: slackGateTarget.encode(GATE) }],
+      ...fields,
+    });
+  const submitGate = (value, fields) =>
+    slackPayload({
+      type: 'view_submission',
+      view: {
+        id: 'V1',
+        callback_id: 'gate_answer',
+        private_metadata: JSON.stringify({ ...GATE, ...place, questions: 1 }),
+        state: { values: { 'text-0': { value: { value } } } },
+      },
+      ...fields,
+    });
+  const answerWork = {
+    ...GATE,
+    ...place,
+    work: 'gateAnswer',
+    slackUserId: 'U456',
+    displayName: 'Ada',
+    filled: { answers: [{ selectedOptions: [], freeText: REPLY }] },
+  };
+
+  it('opens at once and loads the form afterwards', async () => {
+    await world.handleRequest(requestOf(clickGate()));
+    expect(JSON.stringify(world.client.openView.mock.calls[0][1].view)).toContain('Loading');
+    expect(world.callIntents).not.toHaveBeenCalled();
+
+    const form = { kind: 'question', questions: [{ text: 'Why?', type: 'single', options: [] }] };
+    world.callIntents.mockResolvedValue(respond(200, { form }));
+    await world.runWork(world.runLater.mock.calls[0][0]);
+    const [, { viewId, view }] = world.client.updateView.mock.calls[0];
+    expect(viewId).toBe('V1');
+    expect(JSON.parse(view.private_metadata)).toEqual({ ...GATE, ...place, questions: 1 });
+  });
+
+  it.each([
+    ['is settled', respond(200, { settled: true }), 'settled already'],
+    ['needs the platform', respond(200, {}), 'Answer this one in AI-DLC'],
+    ['is not theirs to decide', respond(403), 'may not decide'],
+  ])('says so when the gate %s', async (_case, response, text) => {
+    world.callIntents.mockResolvedValue(response);
+    await world.runWork({ ...GATE, ...place, work: 'gateForm', viewId: 'V1' });
+    const [, { view }] = world.client.updateView.mock.calls[0];
+    expect(view.submit).toBeUndefined();
+    expect(JSON.stringify(view)).toContain(text);
+  });
+
+  it('refuses a Slack account that is not linked to the person', async () => {
+    await world.handleRequest(requestOf(clickGate({ user: { id: 'U999' } })));
+    const response = await world.handleRequest(
+      requestOf(submitGate(REPLY, { user: { id: 'U999' } })),
+    );
+    expect(JSON.parse(response.body).errors['text-0']).toContain('no longer linked');
+    expect(world.runLater).not.toHaveBeenCalled();
+  });
+
+  it('hands a complete answer over and keeps an incomplete form open', async () => {
+    const open = await world.handleRequest(requestOf(submitGate(' ')));
+    expect(JSON.parse(open.body).response_action).toBe('errors');
+    await world.handleRequest(requestOf(submitGate(REPLY)));
+    expect(world.runLater.mock.calls).toEqual([[expect.objectContaining(answerWork)]]);
+  });
+
+  it('answers as the person, again while the run is busy, and confirms', async () => {
+    world.callIntents
+      .mockResolvedValueOnce(respond(409, { code: 'gate_answer_conflict' }))
+      .mockResolvedValueOnce(respond(200));
+    await world.runWork(answerWork);
+    expect(world.callIntents).toHaveBeenLastCalledWith({
+      source: 'slack-gate',
+      action: 'answer',
+      userId: 'user1',
+      projectId: 'space1',
+      intentId: 'intent1',
+      humanTaskId: 'gate1',
+      displayName: 'Ada',
+      filled: answerWork.filled,
+    });
+    expect(world.client.postMessage.mock.calls[0][1].text).toMatch(/^✅/);
+  });
+
+  it.each([
+    [respond(409, { error: 'Gate already answered' }), 'somebody answered it'],
+    [respond(503, { code: 'durable_callback_resume_failed' }), 'It is recorded'],
+    [respond(500), 'Use AI-DLC instead'],
+  ])('gives the text back with the reason, once: %j', async (response, reason) => {
+    world.callIntents.mockResolvedValue(response);
+    await world.runWork(answerWork);
+    expect(world.callIntents).toHaveBeenCalledOnce();
+    const [, message] = world.client.postMessage.mock.calls[0];
+    expect(message.text).toContain(reason);
+    expect(message.blocks[1].text.text).toBe(REPLY);
+    expect(JSON.stringify(world.logger.warn.mock.calls)).not.toContain(REPLY);
   });
 });
