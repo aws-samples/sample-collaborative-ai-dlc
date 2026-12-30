@@ -130,26 +130,41 @@ export const retryUndoesUnpushed = (reason) => UNDO_FAILURES.includes(reason);
 export const laneFailureReason = (outcome) =>
   `${outcome?.reason ?? 'failed'}${outcome?.detail ? ` (${outcome.detail})` : ''}`;
 export const laneRetryPrompt = ({ slug, stageId, attempt, outcome, reask = false }) =>
-  [
-    `Unit ${slug} failed at ${stageId}${attempt ? ` (retry ${attempt})` : ''}: ${laneFailureReason(outcome)}`,
-    '',
-    'Its branch and completed stages are kept, and units that depend on it are waiting.',
-    '- retry: run this stage again now; the agent is told why it failed and fixes it',
-    '- request-changes: as retry, with your guidance to the agent on how to fix it',
-    '- leave-failed: end this unit; the section asks retry, skip or abort once the other units finish',
-    ...(retryUndoesUnpushed(outcome?.reason)
-      ? [
-          '',
-          'The remote rejected the push. Both retry options first undo the unpushed commits, keeping their changes in the working tree, so the agent can remove what was rejected.',
-        ]
-      : []),
-    ...(reask
-      ? [
-          '',
-          'The previous answer was not retry, request-changes or leave-failed. Please choose one.',
-        ]
-      : []),
-  ].join('\n');
+  stageId === 'review-feedback'
+    ? [
+        `Unit ${slug}'s feedback revision failed: ${laneFailureReason(outcome)}`,
+        '',
+        'Its review comments can be selected again under Address feedback.',
+        '- retry: continue the unit; any comments selected again are revised first',
+        '- request-changes: same as retry',
+        '- leave-failed: end this unit; the section asks retry, skip or abort once the other units finish',
+        ...(reask
+          ? [
+              '',
+              'The previous answer was not retry, request-changes or leave-failed. Please choose one.',
+            ]
+          : []),
+      ].join('\n')
+    : [
+        `Unit ${slug} failed at ${stageId}${attempt ? ` (retry ${attempt})` : ''}: ${laneFailureReason(outcome)}`,
+        '',
+        'Its branch and completed stages are kept, and units that depend on it are waiting.',
+        '- retry: run this stage again now; the agent is told why it failed and fixes it',
+        '- request-changes: as retry, with your guidance to the agent on how to fix it',
+        '- leave-failed: end this unit; the section asks retry, skip or abort once the other units finish',
+        ...(retryUndoesUnpushed(outcome?.reason)
+          ? [
+              '',
+              'The remote rejected the push. Both retry options first undo the unpushed commits, keeping their changes in the working tree, so the agent can remove what was rejected.',
+            ]
+          : []),
+        ...(reask
+          ? [
+              '',
+              'The previous answer was not retry, request-changes or leave-failed. Please choose one.',
+            ]
+          : []),
+      ].join('\n');
 // request-changes guidance from a gate answer, or null when there is none.
 export const laneRetryGuidance = (choice, answer) => {
   if (choice !== 'request-changes' || !answer || typeof answer !== 'object') return null;
@@ -607,6 +622,9 @@ export const runParallelSection = async (segment, toolkit) => {
     // ending the lane for the section's halt-and-ask. Rides the load-meta
     // checkpoint; histories recorded before it halt, as they did.
     laneFailurePolicy = 'halt',
+    // true: a failed feedback revision asks the lane's retry question
+    // (askFeedbackRetry). Rides the load-meta checkpoint.
+    feedbackRetryGate = false,
     // Derive-time enrichment mode ('off'|'llm'), snapshotted on META — rides
     // the lane derive-artifacts dispatches like the once-per-workflow hook.
     deriveEnrichment = 'off',
@@ -1086,6 +1104,21 @@ export const runParallelSection = async (segment, toolkit) => {
       ].join('\n');
     };
 
+    // A failed feedback revision asks the lane's own retry question instead of
+    // ending the lane, so its comments can be selected again and processed
+    // when the lane resumes (askLaneRetry). Histories recorded before it, or a
+    // run without the lane retry policy, fail the lane for halt-and-ask.
+    const askFeedbackRetry = async (failure) => {
+      if (!feedbackRetryGate || laneFailurePolicy !== 'ask') return { retry: false };
+      return askLaneRetry(laneCtx, {
+        slug,
+        rTag: `${rTag}-${failure.batchId ?? 'feedback'}`,
+        stage: { stageId: 'review-feedback' },
+        attempt: 0,
+        outcome: { reason: failure.failed },
+        releasePermit: () => {},
+      });
+    };
     const processNextFeedback = async (feedbackCheck) => {
       const queued = await laneCtx.step(`feedback-list-${sk}-${slug}${rTag}-${feedbackCheck}`, () =>
         store.listFeedbackBatches(executionId, {
@@ -1247,7 +1280,7 @@ export const runParallelSection = async (segment, toolkit) => {
           `Feedback revision failed for unit ${slug}: ${revisionFailure}`,
           { unitSlug: slug, sectionIndex: segment.index, state: 'FAILED' },
         );
-        return { processed: true, failed: revisionFailure };
+        return { processed: true, failed: revisionFailure, batchId: next.batchId };
       }
 
       const after = await laneCtx.step(
@@ -1411,10 +1444,14 @@ export const runParallelSection = async (segment, toolkit) => {
       const feedback = await processNextFeedback(`r${reconciliation}-pre`);
       if (feedback.terminal) return { slug, state: 'TERMINAL', value: feedback.terminal };
       if (feedback.failed) {
-        return laneFailed(laneCtx, slug, round, {
-          stageId: 'review-feedback',
-          reason: feedback.failed,
-        });
+        const asked = await askFeedbackRetry(feedback);
+        if (asked.terminal) return { slug, state: 'TERMINAL', value: asked.terminal };
+        if (!asked.retry)
+          return laneFailed(laneCtx, slug, round, {
+            stageId: 'review-feedback',
+            reason: feedback.failed,
+          });
+        continue;
       }
       if (feedback.processed) continue;
 
@@ -1589,10 +1626,15 @@ export const runParallelSection = async (segment, toolkit) => {
           return { slug, state: 'TERMINAL', value: pollFeedback.terminal };
         }
         if (pollFeedback.failed) {
-          return laneFailed(laneCtx, slug, round, {
-            stageId: 'review-feedback',
-            reason: pollFeedback.failed,
-          });
+          const asked = await askFeedbackRetry(pollFeedback);
+          if (asked.terminal) return { slug, state: 'TERMINAL', value: asked.terminal };
+          if (!asked.retry)
+            return laneFailed(laneCtx, slug, round, {
+              stageId: 'review-feedback',
+              reason: pollFeedback.failed,
+            });
+          repollForReconciliation = true;
+          break;
         }
         if (pollFeedback.processed) {
           repollForReconciliation = true;

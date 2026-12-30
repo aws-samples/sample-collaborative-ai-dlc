@@ -3250,6 +3250,156 @@ describe('PR per unit delivery', () => {
     expect(metrics).toContainEqual({ feedbackCycles: 1 });
   });
 
+  it('asks the lane to retry a failed feedback revision, then revises the comments selected again', async () => {
+    const calls = new Map();
+    configure({
+      statusFor: async ({ number }) => {
+        const call = (calls.get(number) ?? 0) + 1;
+        calls.set(number, call);
+        return {
+          providerId: `provider-${number}`,
+          number,
+          url: `https://example.test/pr/${number}`,
+          sourceBranch: 'aidlc/i1--s1-unit-auth',
+          targetBranch: 'aidlc/i1',
+          headSha: `head-${number}`,
+          targetSha: 'intent-before',
+          state: call >= 5 ? 'merged' : 'open',
+          draft: call < 5,
+          mergeable: true,
+        };
+      },
+    });
+    deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+      if (payload.command === 'init-ws-start') return { ok: true };
+      // The first revision fails (say its workspace can't be restored); the
+      // one for the comments selected again succeeds.
+      if (payload.reviewFeedback?.batchId === 'batch-1')
+        return { ok: true, state: 'FAILED', reason: 'workspace_restore_failed' };
+      return { ok: true, state: 'SUCCEEDED' };
+    });
+    const comment = {
+      repository: 'owner/repo',
+      prNumber: 7,
+      id: '101',
+      version: '2026-01-01T00:00:00Z',
+      path: 'src/auth.js',
+      line: 12,
+      body: 'Handle the empty token',
+      user: { login: 'reviewer' },
+    };
+    const batches = [{ batchId: 'batch-1', state: 'QUEUED', comments: [comment] }];
+    deps.store.listFeedbackBatches = vi.fn(async (_executionId, { state }) =>
+      batches.filter((batch) => batch.state === state).map((batch) => ({ ...batch })),
+    );
+    deps.store.updateFeedbackBatch = vi.fn(async (args) => {
+      const batch = batches.find((b) => b.batchId === args.batchId);
+      if (args.fromStates && !args.fromStates.includes(batch.state)) return null;
+      batch.state = args.state;
+      Object.assign(batch, args.fields ?? {});
+      return { ...batch };
+    });
+    // The lane's retry question: while it is open the person selects the
+    // comment again (the feedback API queues batch-2), then answers retry.
+    const getHumanTask = deps.store.getHumanTask;
+    deps.store.getHumanTask = vi.fn(async (executionId, humanTaskId, options) => {
+      if (String(humanTaskId).startsWith('eg-lane-retry-s1-auth-review-feedback')) {
+        if (!batches.some((b) => b.batchId === 'batch-2'))
+          batches.push({ batchId: 'batch-2', state: 'QUEUED', comments: [comment] });
+        return { status: 'answered', answer: { decision: 'retry' } };
+      }
+      return getHumanTask(executionId, humanTaskId, options);
+    });
+
+    const result = await start();
+    expect(result.ok).toBe(true);
+    // The failure asked the lane's question instead of ending the lane.
+    expect(
+      unitStates.find((row) => row.state === 'FAILED' && row.fields?.blockedReason),
+    ).toMatchObject({
+      slug: 'auth',
+      fields: { failureReason: 'review-feedback: workspace_restore_failed' },
+    });
+    expect(unitStates.some((row) => row.fields?.failureReason && !row.fields?.blockedReason)).toBe(
+      false,
+    );
+    expect(deps.store.appendEvent.mock.calls.map(([e]) => e.type)).toEqual(
+      expect.arrayContaining(['v2.feedback.failed', 'v2.unit.retry', 'v2.feedback.succeeded']),
+    );
+    // The comments selected again were revised and the unit integrated.
+    expect(batches.map((b) => [b.batchId, b.state])).toEqual([
+      ['batch-1', 'FAILED'],
+      ['batch-2', 'SUCCEEDED'],
+    ]);
+    expect(stageStarts().some((payload) => payload.reviewFeedback?.batchId === 'batch-2')).toBe(
+      true,
+    );
+    expect(unitStates.at(-1)).toMatchObject({ slug: 'auth', state: 'MERGED' });
+  });
+
+  it('fails the lane for a failed feedback revision in a history recorded before the retry question', async () => {
+    configure({
+      statusFor: async ({ number }) => ({
+        providerId: `provider-${number}`,
+        number,
+        url: `https://example.test/pr/${number}`,
+        sourceBranch: 'aidlc/i1--s1-unit-auth',
+        targetBranch: 'aidlc/i1',
+        headSha: `head-${number}`,
+        targetSha: 'intent-before',
+        state: 'open',
+        draft: true,
+        mergeable: true,
+      }),
+    });
+    deps.invokeRuntime = makeRuntime(ctx, (payload) => {
+      if (payload.command === 'init-ws-start') return { ok: true };
+      if (payload.reviewFeedback)
+        return { ok: true, state: 'FAILED', reason: 'workspace_restore_failed' };
+      return { ok: true, state: 'SUCCEEDED' };
+    });
+    const batch = {
+      batchId: 'batch-1',
+      state: 'QUEUED',
+      comments: [{ repository: 'owner/repo', prNumber: 7, id: '101', version: 'v', body: 'x' }],
+    };
+    deps.store.listFeedbackBatches = vi.fn(async (_executionId, { state }) =>
+      batch.state === state ? [{ ...batch }] : [],
+    );
+    deps.store.updateFeedbackBatch = vi.fn(async (args) => {
+      batch.state = args.state;
+      return { ...batch };
+    });
+    const step = ctx.step;
+    ctx.step = (name, fn, options) =>
+      name === 'load-meta'
+        ? step(
+            name,
+            async () => {
+              const { feedbackRetryGate, ...recorded } = await fn();
+              expect(feedbackRetryGate).toBe(true);
+              return recorded;
+            },
+            options,
+          )
+        : step(name, fn, options);
+    await start();
+    expect(
+      deps.store.getHumanTask.mock.calls.some(([, id]) =>
+        String(id).includes('lane-retry-s1-auth-review-feedback'),
+      ),
+    ).toBe(false);
+    expect(unitStates).toContainEqual(
+      expect.objectContaining({
+        slug: 'auth',
+        state: 'FAILED',
+        fields: expect.objectContaining({
+          failureReason: 'review-feedback: workspace_restore_failed',
+        }),
+      }),
+    );
+  });
+
   it('leaves the feedback batch to the replacement run when the revision retires', async () => {
     configure({
       statusFor: async ({ number }) => ({

@@ -676,6 +676,8 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
     // steps (section.js waitForIntegrationTurn).
     // unusedBranchCleanup: the run ends with a branch-cleanup step; older
     // histories have none and replay without it.
+    // feedbackRetryGate: a failed feedback revision asks the lane's retry
+    // question instead of failing the lane; older histories fail it.
     // laneFailurePolicy 'ask': a failed lane stage asks at once whether to retry
     // it; older histories have none and keep halting (section.js runLaneBody).
     return loaded
@@ -687,6 +689,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
           deliveryPolicyVersion: 1,
           ...(typeof deleteUnusedBranches === 'function' ? { unusedBranchCleanup: true } : {}),
           laneFailurePolicy: 'ask',
+          feedbackRetryGate: true,
         }
       : null;
   });
@@ -1637,6 +1640,7 @@ const handler = async (event, ctx, deps = defaultDeps()) => {
       completionPolicyVersion: meta.completionPolicyVersion ?? 0,
       laneWaitPolicyVersion: meta.laneWaitPolicyVersion ?? 0,
       laneFailurePolicy: meta.laneFailurePolicy === 'ask' ? 'ask' : 'halt',
+      feedbackRetryGate: meta.feedbackRetryGate === true,
       intentBranch: meta.branch,
       cloneBase: {
         repos: meta.repos ?? [],
