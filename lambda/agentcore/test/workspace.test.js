@@ -13,12 +13,17 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { execFile } from 'node:child_process';
+import * as realFs from 'node:fs';
+import { promisify } from 'node:util';
 import {
   checkoutRepo,
   checkoutRepos,
   ensureWorkspaceSource,
   redirectHeavyDirs,
+  writeNpmShims,
 } from '../workspace.js';
+import { installGuard } from '../npm-node-modules-guard.cjs';
 import { repoTargetDir, runGit } from '../git-engine.js';
 import { HOOKS_DISABLED_ARGS } from '../git-runner.js';
 import { repoTargetDirs } from '../repo-paths.js';
@@ -32,6 +37,9 @@ import { repoTargetDirs } from '../repo-paths.js';
 let root;
 let ws; // the "session mount" workspace
 let off; // the "container-local" off-mount root
+
+// npm roots get the engine's npm shims first on PATH.
+const guardedPath = () => expect.stringMatching(new RegExp(`^${path.join(off, '.npm-guard')}`));
 
 const pkg = async (dir) => {
   await mkdir(dir, { recursive: true });
@@ -523,7 +531,7 @@ describe('redirectHeavyDirs', () => {
 
     const res = await redirectHeavyDirs({ workspaceDir: ws, offMountRoot: off });
     expect(res.links.map((l) => l.action)).toEqual(['created', 'created']);
-    expect(res.env).toEqual({});
+    expect(res.env).toEqual({ PATH: guardedPath() });
   });
 });
 
@@ -593,7 +601,7 @@ describe('redirectHeavyDirs — pnpm install roots', () => {
 
     expect(res.links.map((l) => l.action)).toEqual(['created']);
     expect((await lstat(path.join(ws, 'node_modules'))).isSymbolicLink()).toBe(true);
-    expect(res.env).toEqual({});
+    expect(res.env).toEqual({ PATH: guardedPath() });
   });
 
   it('replaces the whole-directory link an earlier run created with the real layout', async () => {
@@ -758,7 +766,7 @@ describe('redirectHeavyDirs — pnpm install roots', () => {
       { dir: app, target: path.join(off, 'apps__web', '.pnpm'), action: 'linked' },
     ]);
     await expectEnginePnpmLayout(app, 'apps__web');
-    expect(res.env).toEqual({ npm_config_store_dir: store() });
+    expect(res.env).toEqual({ npm_config_store_dir: store(), PATH: guardedPath() });
   });
 
   it('keeps the link of a workspace member that has no pnpm marker of its own', async () => {
@@ -894,4 +902,163 @@ describe('repoTargetDirs', () => {
     await checkout(true);
     expect(cloned).toEqual([path.join(root, 'ws'), path.join(root, 'ws', 'acme', 'api')]);
   });
+});
+
+// npm refuses a symlinked node_modules: @npmcli/arborist lstat()s it before
+// writing a package and replaces a link with a real directory on the mount.
+// The engine's npm and npx shims load npm-node-modules-guard.cjs, which makes
+// an engine-owned link read as a directory inside npm only.
+describe('npm guard shims', () => {
+  it('puts the shims first on PATH for npm roots and writes npm and npx', async () => {
+    await pkg(ws);
+    const basePath = process.env.PATH;
+    const res = await redirectHeavyDirs({ workspaceDir: ws, offMountRoot: off, basePath });
+    const shimDir = path.join(off, '.npm-guard');
+    expect(res.env.PATH).toBe(`${shimDir}${path.delimiter}${basePath}`);
+    for (const name of ['npm', 'npx']) {
+      const shim = await readFile(path.join(shimDir, name), 'utf8');
+      expect(shim).toContain(`AIDLC_NODE_MODULES_ROOT='${off}'`);
+      expect(shim).toContain('npm-node-modules-guard.cjs');
+      expect(shim).toContain(`${name}-cli.js' "$@"`);
+      expect((await stat(path.join(shimDir, name))).mode & 0o111).not.toBe(0);
+    }
+  });
+
+  it('leaves PATH alone when npm cannot be found', async () => {
+    await pkg(ws);
+    const res = await redirectHeavyDirs({
+      workspaceDir: ws,
+      offMountRoot: off,
+      npmShims: (args) =>
+        writeNpmShims({ ...args, execPath: path.join(root, 'bin', 'node'), searchPath: '' }),
+    });
+    expect(res.links.map((l) => l.action)).toEqual(['created']);
+    expect(res.env).toEqual({});
+  });
+
+  it('leaves PATH alone when the guard is missing from the image', async () => {
+    await pkg(ws);
+    const res = await redirectHeavyDirs({
+      workspaceDir: ws,
+      offMountRoot: off,
+      npmShims: (args) => writeNpmShims({ ...args, guard: path.join(root, 'missing-guard.cjs') }),
+    });
+    expect(res.links.map((l) => l.action)).toEqual(['created']);
+    expect(res.env).toEqual({});
+    await expect(lstat(path.join(off, '.npm-guard'))).rejects.toThrow();
+  });
+
+  it('sets no PATH for a workspace with only pnpm roots', async () => {
+    await pkg(ws);
+    await writeFile(path.join(ws, 'pnpm-lock.yaml'), '');
+    const res = await redirectHeavyDirs({
+      workspaceDir: ws,
+      offMountRoot: off,
+      pnpmStoreDir: path.join(root, 'store'),
+    });
+    expect(res.env).toEqual({ npm_config_store_dir: path.join(root, 'store') });
+  });
+
+  it('quotes paths with spaces and quotes in the shim', async () => {
+    const odd = path.join(root, "it's here");
+    const dir = await writeNpmShims({ offMountRoot: odd });
+    const shim = await readFile(path.join(dir, 'npm'), 'utf8');
+    expect(shim).toContain(`AIDLC_NODE_MODULES_ROOT='${root}/it'\\''s here'`);
+  });
+});
+
+describe('npm-node-modules-guard', () => {
+  // A private fs object, so the test never patches the worker's own fs.
+  const guardedFs = () => {
+    const fs = {
+      readlinkSync: realFs.readlinkSync,
+      lstatSync: realFs.lstatSync,
+      statSync: realFs.statSync,
+      symlinkSync: realFs.symlinkSync,
+      promises: { ...realFs.promises },
+    };
+    installGuard({ fs, root: off });
+    return fs;
+  };
+
+  it('reads an engine-owned node_modules link as a directory', async () => {
+    await pkg(ws);
+    await redirectHeavyDirs({ workspaceDir: ws, offMountRoot: off });
+    const fs = guardedFs();
+    const nm = path.join(ws, 'node_modules');
+    expect((await fs.promises.lstat(nm)).isDirectory()).toBe(true);
+    expect(fs.lstatSync(nm).isDirectory()).toBe(true);
+  });
+
+  it('leaves other links alone', async () => {
+    const elsewhere = path.join(root, 'elsewhere');
+    await mkdir(elsewhere, { recursive: true });
+    await createSymlink(elsewhere, path.join(ws, 'node_modules'));
+    await createSymlink(elsewhere, path.join(ws, 'other'));
+    const fs = guardedFs();
+    expect((await fs.promises.lstat(path.join(ws, 'node_modules'))).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(path.join(ws, 'other')).isSymbolicLink()).toBe(true);
+  });
+
+  it('writes a relative link out of the node_modules as the absolute path', async () => {
+    await pkg(ws);
+    await pkg(path.join(ws, 'packages', 'app'));
+    await redirectHeavyDirs({ workspaceDir: ws, offMountRoot: off });
+    const fs = guardedFs();
+    const link = path.join(ws, 'node_modules', 'app');
+    await fs.promises.symlink('../packages/app', link, 'junction');
+    expect(await readlink(link)).toBe(path.join(ws, 'packages', 'app'));
+    expect((await stat(path.join(link, 'package.json'))).isFile()).toBe(true);
+  });
+
+  it('keeps a relative link within the node_modules relative', async () => {
+    await pkg(ws);
+    await redirectHeavyDirs({ workspaceDir: ws, offMountRoot: off });
+    const fs = guardedFs();
+    await mkdir(path.join(ws, 'node_modules', '.bin'), { recursive: true });
+    const bin = path.join(ws, 'node_modules', '.bin', 'tool');
+    fs.symlinkSync('../tool/cli.js', bin);
+    expect(await readlink(bin)).toBe('../tool/cli.js');
+  });
+
+  // Real npm through the shim, with workspace and file: packages only, so no
+  // registry is needed.
+  it('npm install through the shim keeps every node_modules off the mount', async () => {
+    await writeFile(
+      path.join(ws, 'package.json'),
+      JSON.stringify({
+        name: 'root',
+        private: true,
+        workspaces: ['packages/*'],
+        dependencies: { 'local-lib': 'file:libs/local' },
+      }),
+    );
+    for (const [dir, body] of [
+      ['packages/sdk', { name: 'sdk', version: '1.0.0' }],
+      ['packages/app', { name: 'app', version: '1.0.0', dependencies: { sdk: '1.0.0' } }],
+      ['libs/local', { name: 'local-lib', version: '1.0.0' }],
+    ]) {
+      await mkdir(path.join(ws, dir), { recursive: true });
+      await writeFile(path.join(ws, dir, 'package.json'), JSON.stringify(body));
+      await writeFile(path.join(ws, dir, 'index.js'), `module.exports = ${JSON.stringify(dir)};`);
+    }
+    const res = await redirectHeavyDirs({ workspaceDir: ws, offMountRoot: off });
+    const npm = path.join(off, '.npm-guard', 'npm');
+    const env = { ...process.env, PATH: res.env.PATH, npm_config_cache: path.join(root, 'cache') };
+    for (const args of [['install'], ['ci']]) {
+      await promisify(execFile)(npm, [...args, '--no-audit', '--no-fund', '--offline'], {
+        cwd: ws,
+        env,
+      });
+      for (const dir of ['.', 'packages/sdk', 'packages/app', 'libs/local']) {
+        expect((await lstat(path.join(ws, dir, 'node_modules'))).isSymbolicLink()).toBe(true);
+      }
+    }
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      ['-p', "require('sdk') + ' ' + require('local-lib')"],
+      { cwd: path.join(ws, 'packages', 'app') },
+    );
+    expect(stdout.trim()).toBe('packages/sdk libs/local');
+  }, 60_000);
 });
