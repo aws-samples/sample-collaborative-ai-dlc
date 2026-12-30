@@ -142,6 +142,7 @@ describe('the update of an execution row', () => {
       ConditionExpression: [
         '(attribute_not_exists(deliveryLeaseUntil) OR deliveryLeaseUntil <= :deliveryNow)',
         '(attribute_not_exists(branchCleanupLeaseUntil) OR branchCleanupLeaseUntil <= :deliveryNow)',
+        '(attribute_not_exists(unitBranchCleanupLeaseUntil) OR unitBranchCleanupLeaseUntil <= :unitCleanupNow OR unitBranchCleanupRunId = :unitCleanupRun)',
         '#status = :fromStatus',
         'orchestratorRunId = :ifOrid',
         'orchestratorRunId = :ownedRun AND #ownedStatus IN (:ownedRunning, :ownedWaiting)',
@@ -162,6 +163,8 @@ describe('the update of an execution row', () => {
       },
       ExpressionAttributeValues: {
         ':ts': 'T',
+        ':unitCleanupNow': 'T',
+        ':unitCleanupRun': 'run-2',
         ':status': 'CREATED',
         ':g1pk': 'PROJECT#p1',
         ':g1sk': 'STATUS#CREATED#STARTED#S#EXEC#e1',

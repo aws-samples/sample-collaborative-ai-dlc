@@ -60,6 +60,12 @@ describe('timeline delivery outcomes', () => {
     ['v2.unit.failed', 'Unit Bookstore API failed', 'Unit failed', 'error'],
     ['v2.unit.blocked', 'Unit Bookstore API blocked', 'Unit blocked', 'waiting'],
     ['v2.unit.merged', 'Unit Bookstore API merged', 'Unit merged', 'success'],
+    [
+      'v2.unit.branch_deleted',
+      'Branch of unit Bookstore API deleted',
+      'Unit branch deleted',
+      'success',
+    ],
   ])('%s retains its outcome and optional unit identity', (type, named, anonymous, tone) => {
     for (const unitSlug of ['bookstore-api', null]) {
       const result = describeTimelineEvent(event(type, 'Unit outcome recorded', { unitSlug }), ctx);

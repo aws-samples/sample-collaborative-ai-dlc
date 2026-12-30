@@ -48,6 +48,9 @@ describe('source-control project contract', () => {
   it('classifies unused branch deletion as a project-bound write operation', () => {
     expect(SOURCE_CONTROL_OPERATIONS['delete-unused-branches']).toBe('write');
   });
+  it('classifies integrated unit branch deletion as a project-bound write operation', () => {
+    expect(SOURCE_CONTROL_OPERATIONS['delete-integrated-branch']).toBe('write');
+  });
 
   it('requires one authentication type per provider', () => {
     expect(
