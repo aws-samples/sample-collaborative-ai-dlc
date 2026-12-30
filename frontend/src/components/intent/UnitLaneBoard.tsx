@@ -322,6 +322,8 @@ function UnitCard({
                       <p>
                         <span className="font-medium text-foreground/80">Changed:</span>{' '}
                         {batch.changedFiles.join(', ')}
+                        {(batch.changedFileCount ?? 0) > batch.changedFiles.length &&
+                          ` and ${(batch.changedFileCount ?? 0) - batch.changedFiles.length} more`}
                       </p>
                     )}
                     {batch.verification && (

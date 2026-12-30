@@ -1374,6 +1374,7 @@ const buildFeedbackBatchRow = ({
   output: null,
   changedFileProvenance: null,
   changedFiles: null,
+  changedFileCount: null,
   verification: null,
   commitSha: null,
   failureReason: null,

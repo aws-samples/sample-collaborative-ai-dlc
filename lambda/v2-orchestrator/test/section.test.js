@@ -7,6 +7,7 @@ import {
   unitBranchFor,
   laneSessionIdFor,
   feedbackChangedFileReport,
+  FEEDBACK_CHANGED_FILES_LIMIT,
   laneFailureReason,
   laneRetryPrompt,
   laneRetryGuidance,
@@ -180,6 +181,7 @@ describe('feedback changed-file provenance consumer', () => {
         detail: 'exit 128',
       },
       changedFiles: null,
+      changedFileCount: null,
       changedFilesSummary: 'unknown (git_diff_failed)',
     });
   });
@@ -192,6 +194,7 @@ describe('feedback changed-file provenance consumer', () => {
     ).toEqual({
       changedFileProvenance: { state: 'known', files: [] },
       changedFiles: [],
+      changedFileCount: 0,
       changedFilesSummary: 'none',
     });
   });
@@ -206,8 +209,49 @@ describe('feedback changed-file provenance consumer', () => {
     ).toEqual({
       changedFileProvenance: { state: 'known', files },
       changedFiles: files,
+      changedFileCount: 2,
       changedFilesSummary: 'services/api/index.js, packages/ui/Button.tsx',
     });
+  });
+
+  it('keeps the first paths and the total when a revision changes many files', () => {
+    // A revision that merges the base branch: 873 paths of ~150 bytes, as
+    // seen in production, took the batch row past DynamoDB's 400 KB limit.
+    const files = Array.from(
+      { length: 873 },
+      (_, i) => `group/project/service/src/main/java/com/example/module${i}/File${i}.java`,
+    );
+    const report = feedbackChangedFileReport({
+      changedFileProvenance: { state: 'known', files },
+    });
+    const kept = files.slice(0, FEEDBACK_CHANGED_FILES_LIMIT);
+
+    expect(report).toEqual({
+      changedFileProvenance: { state: 'known', files: kept, total: 873 },
+      changedFiles: kept,
+      changedFileCount: 873,
+      changedFilesSummary: `873 files, including ${kept.join(', ')} and ${873 - kept.length} more`,
+    });
+    // The three copies the batch row stores stay far below the item limit.
+    const stored = JSON.stringify([
+      report.changedFilesSummary,
+      report.changedFiles,
+      report.changedFileProvenance,
+    ]);
+    expect(Buffer.byteLength(stored)).toBeLessThan(40 * 1024);
+  });
+
+  it('keeps a list at the limit whole', () => {
+    const files = Array.from({ length: FEEDBACK_CHANGED_FILES_LIMIT }, (_, i) => `f${i}.js`);
+
+    expect(feedbackChangedFileReport({ changedFileProvenance: { state: 'known', files } })).toEqual(
+      {
+        changedFileProvenance: { state: 'known', files },
+        changedFiles: files,
+        changedFileCount: FEEDBACK_CHANGED_FILES_LIMIT,
+        changedFilesSummary: files.join(', '),
+      },
+    );
   });
 });
 

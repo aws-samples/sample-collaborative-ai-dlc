@@ -939,7 +939,8 @@ export interface UnitReviewComment {
 export type FeedbackBatchState = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
 
 export type ChangedFileProvenance =
-  | { state: 'known'; files: string[] }
+  // total is set when files is a shortened list.
+  | { state: 'known'; files: string[]; total?: number }
   | { state: 'unknown'; reason: string; detail?: string };
 
 export interface IntentFeedbackBatch {
@@ -954,6 +955,8 @@ export interface IntentFeedbackBatch {
   output: string | null;
   changedFileProvenance: ChangedFileProvenance | null;
   changedFiles: string[] | null;
+  // The real number of changed files; changedFiles may list only the first ones.
+  changedFileCount: number | null;
   verification: string | null;
   commitSha: string | null;
   failureReason: string | null;

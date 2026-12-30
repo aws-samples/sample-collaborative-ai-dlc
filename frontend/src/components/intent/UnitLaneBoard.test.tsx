@@ -514,6 +514,7 @@ describe('UnitLaneBoardView', () => {
           output: 'Handled the empty-token case.',
           changedFileProvenance: { state: 'known', files: ['src/auth.ts'] },
           changedFiles: ['src/auth.ts'],
+          changedFileCount: 1,
           verification: 'npm test passed',
           commitSha: 'abcdef123456',
           failureReason: null,
@@ -526,7 +527,38 @@ describe('UnitLaneBoardView', () => {
     fireEvent.click(screen.getByRole('button', { name: /1 comment · Completed/ }));
     expect(screen.getByText('Handled the empty-token case.')).toBeInTheDocument();
     expect(screen.getByText(/src\/auth.ts/)).toBeInTheDocument();
+    expect(screen.queryByText(/more$/)).not.toBeInTheDocument();
     expect(screen.getByText(/npm test passed/)).toBeInTheDocument();
+  });
+
+  it('says how many changed files a shortened list leaves out', () => {
+    renderView({
+      units: units.map((row) => ({ ...row, sectionIndex: 1 })),
+      feedbackBatches: [
+        {
+          sectionIndex: 1,
+          unitSlug: 'auth',
+          batchId: 'batch-1',
+          comments: [{} as never],
+          state: 'SUCCEEDED',
+          requestedBy: 'u1',
+          requestedByName: 'Reviewer',
+          stageInstanceId: 'stage-1',
+          output: null,
+          changedFileProvenance: { state: 'known', files: ['src/a.ts', 'src/b.ts'], total: 873 },
+          changedFiles: ['src/a.ts', 'src/b.ts'],
+          changedFileCount: 873,
+          verification: null,
+          commitSha: 'abcdef123456',
+          failureReason: null,
+          createdAt: null,
+          updatedAt: null,
+          completedAt: null,
+        },
+      ],
+    });
+    fireEvent.click(screen.getByRole('button', { name: /1 comment · Completed/ }));
+    expect(screen.getByText(/src\/a.ts, src\/b.ts and 871 more/)).toBeInTheDocument();
   });
 });
 
