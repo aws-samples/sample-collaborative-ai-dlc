@@ -19,7 +19,7 @@ export default function NewSpacePage() {
       return saved;
     return null;
   });
-  const { refresh } = useProjectsCache();
+  const { refreshCreated } = useProjectsCache();
   const provider = searchParams.get('gitProvider');
   const initialProvider = isGitProvider(provider) ? provider : '';
   const initialInstance =
@@ -37,7 +37,7 @@ export default function NewSpacePage() {
       resumeDraft={draft}
       gitAuthorizationFailed={searchParams.get('resumeGit') === 'error'}
       onClose={close}
-      onCreated={refresh}
+      onCreated={refreshCreated}
     />
   );
 }

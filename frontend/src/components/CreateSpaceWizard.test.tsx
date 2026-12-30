@@ -784,6 +784,31 @@ describe('CreateSpaceWizard', () => {
     expect(projectsService.create).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['succeeds', 'fails'])(
+    'cannot create the space again while the next page loads when binding %s',
+    async (binding) => {
+      const user = userEvent.setup();
+      const close = vi.fn();
+      const onCreated = vi.fn();
+      if (binding === 'fails') {
+        vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+        vi.mocked(sourceControlService.bind).mockRejectedValueOnce(new Error('No access'));
+      }
+      await renderWizard(
+        <CreateSpaceWizard onClose={close} onCreated={onCreated} initialProvider="github" />,
+      );
+      await reachDetails(user);
+      const form = screen.getByLabelText('Space name').closest('form')!;
+      await user.click(screen.getByRole('button', { name: 'Create space' }));
+      await waitFor(() => expect(close).toHaveBeenCalledOnce());
+      await act(async () => {
+        fireEvent.submit(form);
+      });
+      expect(projectsService.create).toHaveBeenCalledOnce();
+      expect(onCreated).toHaveBeenCalledExactlyOnceWith('p1');
+    },
+  );
+
   it('allows the default environment when the catalog fails and can retry loading choices', async () => {
     const user = userEvent.setup();
     vi.mocked(environmentsService.list).mockRejectedValueOnce(new Error('offline'));

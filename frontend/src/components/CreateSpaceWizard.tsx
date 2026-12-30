@@ -38,7 +38,7 @@ import {
 
 interface Props {
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (projectId: string) => void;
   // Provider to preselect — used to restore the user's choice after an OAuth
   // round-trip (the redirect to the provider and back resets in-memory state).
   // Empty string (the default) leaves the provider UNSELECTED so opening the
@@ -313,6 +313,7 @@ export function CreateSpaceWizard({
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
+    let created = false;
     try {
       const gitProvider = formData.gitProvider;
       if (!gitProvider) {
@@ -343,6 +344,7 @@ export function CreateSpaceWizard({
         }),
       };
       const project = await projectsService.create(input);
+      created = true;
       // A failed bind leaves the project unbound rather than deleting it — the
       // launch guard blocks repository-backed starts until an owner rebinds in
       // project settings, which is also where an interrupted create lands.
@@ -355,7 +357,7 @@ export function CreateSpaceWizard({
         });
       } catch (bindingError) {
         console.error('Source-control binding failed; project created unbound:', bindingError);
-        onCreated();
+        onCreated(project.id);
         close();
         return;
       }
@@ -404,19 +406,23 @@ export function CreateSpaceWizard({
         } catch {
           // The space already exists; send the owner to settings to retry
           // rather than leaving Create enabled and creating a duplicate.
-          onCreated();
+          onCreated(project.id);
           clearCreateSpaceDraft();
           window.location.assign(`/space/${project.id}/settings?tab=trackers&addJiraProject=1`);
           return;
         }
       }
-      onCreated();
+      onCreated(project.id);
       close();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create space');
     } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
+      // The wizard stays on screen until the next page has loaded: a second
+      // submit after a successful creation would create a duplicate.
+      if (!created) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
