@@ -4,6 +4,12 @@ import {
   userNotificationSettingsKey,
 } from '../shared/notification-settings.js';
 import {
+  DISCUSSION_MENTION_TYPE,
+  DISCUSSION_REPLY_TYPE,
+  GATE_APPROVAL_TYPE,
+  GATE_QUESTION_TYPE,
+  SPACE_GATE_NOTIFICATION,
+  SPACE_QUESTION_NOTIFICATION,
   notificationTypes,
   spaceNotificationTypeRegistry,
 } from '../shared/notification-registry.js';
@@ -11,6 +17,7 @@ import { createSlackConnection } from '../shared/slack/connection.js';
 import { SlackSettingsError } from '../shared/slack/client.js';
 import { createDestinationQueue } from './destination-queue.js';
 import { slackNotificationMessage } from './slack-message.js';
+import { settledSlackMessage } from './slack-settled.js';
 
 // Like browser push, Slack is best effort. Only an explicit rate-limit refusal
 // is retried, once, and only within this small time budget. A timeout or an
@@ -18,6 +25,17 @@ import { slackNotificationMessage } from './slack-message.js';
 export const SLACK_RETRY_BUDGET_MS = 2000;
 const REFRESH_WAIT_ATTEMPTS = 10;
 const ACTOR = 'notification-delivery';
+
+const GATE_TYPES = new Set([
+  GATE_QUESTION_TYPE,
+  GATE_APPROVAL_TYPE,
+  SPACE_QUESTION_NOTIFICATION,
+  SPACE_GATE_NOTIFICATION,
+]);
+const DISCUSSION_TYPES = new Set([DISCUSSION_MENTION_TYPE, DISCUSSION_REPLY_TYPE]);
+const isGate = ({ eventType, target }) => GATE_TYPES.has(eventType) && Boolean(target?.humanTaskId);
+const discussionOf = ({ eventType, target }) =>
+  DISCUSSION_TYPES.has(eventType) ? target?.discussionId : undefined;
 
 export const createSlackSender = ({
   ddb,
@@ -27,6 +45,7 @@ export const createSlackSender = ({
   store,
   client,
   notifications,
+  messages,
   platformUrl,
   logger,
   clock = Date.now,
@@ -122,6 +141,42 @@ export const createSlackSender = ({
   // from this worker in order, including the cooldown after each attempt.
   // Slack's Retry-After remains authoritative across other workers and apps.
   const inDestinationOrder = createDestinationQueue({ cooldownMs: 1000, pause });
+
+  // The Slack thread of the discussion a record is about, for the same
+  // destination and app. Another account or app starts a thread of its own.
+  const threadOf = async (record, { destination, appId }) => {
+    const discussionId = discussionOf(record);
+    if (!discussionId) return undefined;
+    const thread = await messages.thread(record.recipientKey, discussionId);
+    return thread?.destination === destination && thread.appId === appId ? thread : undefined;
+  };
+
+  // Keeps what a later event needs of a message that was posted. The message is
+  // out by then, so a failure here is only logged: it must not count as failed.
+  const remember = async ({ record, posted, destination, appId, settle }) => {
+    const { recipientKey, notificationId, sourceEventId, target, eventType } = record;
+    const { channelId, messageTs, threadTs } = posted;
+    try {
+      if (isGate(record)) {
+        const { projectId, intentId } = record;
+        const { humanTaskId } = target;
+        const message = { recipientKey, notificationId, eventType, projectId, intentId };
+        const saved = { ...message, humanTaskId, channelId, messageTs, appId };
+        await messages.saveGateMessage(sourceEventId, saved, record.expiresAt);
+        const settled = await messages.settledGate(sourceEventId);
+        if (settled) await settle(saved, settled);
+      } else if (discussionOf(record) && !threadTs) {
+        const thread = { destination, channelId, messageTs, appId };
+        await messages.saveThread(recipientKey, discussionOf(record), thread);
+      }
+    } catch (error) {
+      logger.warn('Slack message not remembered', {
+        event: 'NotificationSlackNotRemembered',
+        errorName: error?.name,
+      });
+    }
+  };
+
   return async (notification) => {
     const { userId, record } = notification;
     const initial = await store.read();
@@ -167,6 +222,10 @@ export const createSlackSender = ({
           platformUrl,
         );
       describe(record);
+      // Nobody has to answer any more.
+      if (isGate(record) && (await messages.settledGate(record.sourceEventId))) return;
+      const { appId } = current.connection;
+      const thread = await threadOf(record, { destination, appId });
       const delivery = {
         recipientKey: record.recipientKey,
         notificationId: record.notificationId,
@@ -176,18 +235,38 @@ export const createSlackSender = ({
       const claimed = await notifications.claimNotificationDelivery(delivery);
       if (!claimed) return;
       try {
-        const message = { channel: destination, ...describe(claimed) };
+        const message = {
+          channel: thread?.channelId ?? destination,
+          ...(thread ? { threadTs: thread.messageTs } : {}),
+          ...describe(claimed),
+        };
+        let posted;
         try {
-          await client.postMessage(resolved.token, message);
+          posted = await client.postMessage(resolved.token, message);
         } catch (error) {
           if (error.code !== 'SLACK_RATE_LIMITED' || error.retryAfterMs > SLACK_RETRY_BUDGET_MS)
             throw error;
           await pause(error.retryAfterMs);
-          await client.postMessage(resolved.token, message);
+          posted = await client.postMessage(resolved.token, message);
         }
         await notifications.recordNotificationDelivery({
           ...delivery,
           outcome: { status: 'sent' },
+        });
+        const interactive = Boolean(current.app?.hasSigningSecret);
+        await remember({
+          record: claimed,
+          posted,
+          destination,
+          appId,
+          settle: (saved, settled) =>
+            client.updateMessage(
+              resolved.token,
+              settledSlackMessage(
+                { posted: saved, record: claimed, settled, interactive },
+                platformUrl,
+              ),
+            ),
         });
       } catch (error) {
         // No notification text, destination, token, or Slack response is logged.

@@ -62,6 +62,26 @@ const LOOKS = {
   [SPACE_MEMBER_NOTIFICATION]: { icon: 'wave' },
 };
 
+// How a gate ended, in place of what it waited for.
+const SETTLED_LOOKS = {
+  answered: { icon: 'white_check_mark', text: 'Answered' },
+  approved: { icon: 'white_check_mark', text: 'Approved' },
+  rejected: { icon: 'leftwards_arrow_with_hook', text: 'Sent back' },
+  superseded: {
+    icon: 'heavy_minus_sign',
+    text: 'No longer needed: the run was stopped or changed',
+  },
+};
+const settledLook = ({ outcome, by }) => {
+  const { icon, text } = SETTLED_LOOKS[outcome];
+  return {
+    icon,
+    context: () => (by && outcome !== 'superseded' ? `${text} by ${by}` : text),
+    open: DEFAULT_LOOK.open,
+    canReply: false,
+  };
+};
+
 const linkBlock = (url, label) => {
   const link = url.href
     .replace(/[<>|]/g, (char) => encodeURIComponent(char))
@@ -94,14 +114,19 @@ const buttonsBlock = ({ url, label, replyValue }) => ({
 // describes for it. Slack reports a click on any button to the app, also on
 // one that opens a link, so buttons are used only when the platform can answer
 // (`interactive`). `replyAs` is the person who may reply from the message.
+// `settled` is how the gate of the record ended, once it did.
 export const slackNotificationMessage = (
-  { record, view, interactive = false, replyAs },
+  { record, view, interactive = false, replyAs, settled },
   platformUrl,
 ) => {
   const url = notificationLinkOf(view.link, platformUrl);
   const summary = short(view.text, 1000);
   if (!summary.trim()) throw new TypeError('A notification summary is required');
-  const look = { ...DEFAULT_LOOK, ...LOOKS[record.eventType] };
+  const look = {
+    ...DEFAULT_LOOK,
+    ...LOOKS[record.eventType],
+    ...(settled ? settledLook(settled) : {}),
+  };
   const context = short(look.context(record), 500);
   const excerpt = short(view.excerpt, 500);
   const body = slackRichText(record.display?.body ?? excerpt);

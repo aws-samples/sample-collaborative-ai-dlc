@@ -114,13 +114,17 @@ To test delivery in the deployed environment:
    be confirmed in the Slack thread. Make the member a Viewer and reply from the
    same message: it must be refused, with the text given back. Unlink the
    account: the button must say so.
-6. Unlink a personal account and produce another event. It must get no Slack
+6. Mention a member twice in one discussion. The second message must be in the
+   Slack thread of the first, and still notify the member. Answer a question in
+   the platform, and cancel a run that waits: the personal messages and the
+   channel post must change to say how the gate ended.
+7. Unlink a personal account and produce another event. It must get no Slack
    message. Disconnect the platform and confirm both personal and shared Slack
    delivery stop. Reconnect and verify the saved choices resume.
-7. Remove the app from the destination channel, then produce an event. Verify
+8. Remove the app from the destination channel, then produce an event. Verify
    a `NotificationSlackFailed` log with `not_in_channel` or `channel_not_found`,
    with no token or message content. Other channels must continue working.
-8. With token rotation enabled, produce a notification after the bot token
+9. With token rotation enabled, produce a notification after the bot token
    expires. Delivery must refresh it without an administrator clicking
    **Check connection**. Test links from the resulting messages while signed out.
 

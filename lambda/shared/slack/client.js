@@ -163,7 +163,25 @@ export const createSlackClient = ({
           'Slack did not confirm the message.',
           { uncertain: true },
         );
-      return { channelId: data.channel, messageTs: data.ts };
+      return {
+        channelId: data.channel,
+        messageTs: data.ts,
+        // Slack posts a reply to a message that is gone as a new message.
+        ...(data.message?.thread_ts ? { threadTs: data.message.thread_ts } : {}),
+      };
+    },
+    async updateMessage(token, { channel, ts, text, blocks }) {
+      await request('chat.update', {
+        token,
+        fields: {
+          channel,
+          ts,
+          text,
+          blocks: JSON.stringify(blocks),
+          parse: 'none',
+          link_names: 'false',
+        },
+      });
     },
     async openView(token, { triggerId, view }) {
       await request('views.open', {

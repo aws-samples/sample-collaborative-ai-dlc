@@ -166,6 +166,14 @@ A Slack message to you says what happened and where, and whether it waits for yo
 - A **question** says _Waiting for your answer_ and lists every question with its
   options. A **gate** says _Waiting for your decision_ and holds its prompt.
 
+Messages about one discussion share a Slack thread for a week: the first one is in
+your conversation with the app, later ones are below it. After that a new message
+starts a new thread.
+
+When a question or gate is answered, or its run is cancelled or rewound, its
+messages change to say so and who answered, for you and in the channel of the
+space. A message about a gate that already ended is not sent.
+
 Long texts are cut; the link opens the rest. Mentions, replies, questions and
 gates use your saved choices. Questions and gates reach the people who can answer
 them. Opening the link still requires access to the space.

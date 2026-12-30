@@ -1863,6 +1863,24 @@ application. The message ID is derived from the ID of the modal, so a repeated
 submission or invocation posts once. The outcome is posted in the thread of the
 Slack message, with the text of a reply that was not posted. No log line holds it.
 
+**Posted Slack messages.** Delivery keeps which message it posted for what in the
+notification settings table (`lambda/shared/slack/messages.js`). The items hold
+IDs and no text, and expire with `expiresAt`:
+
+| Partition key                  | Sort key           | Holds                                                                   |
+| ------------------------------ | ------------------ | ----------------------------------------------------------------------- |
+| `slack-message#<source event>` | `<channel>#<time>` | A message about a gate; expires with its notification.                  |
+| `slack-message#<source event>` | `settled`          | How the gate ended; expires after 2 days.                               |
+| `slack-message#<recipient>`    | `<discussion ID>`  | The first message about a discussion, its thread; expires after 7 days. |
+
+When a gate is answered or retired, the intents service publishes a notice
+(`notification.gate-settled`, `lambda/shared/gate-settled-notice.js`) with the
+outcome and the name of the person, and a rule of the bus hands it to the delivery
+function. It stores the end first and then changes the messages it finds; a sender
+stores its message first and then looks for the end. Whichever comes last sees the
+other. Changing a message is best effort (`NotificationSlackNotSettled` in the
+log), and so is the notice: a gate the orchestrator itself retires has none.
+
 Admin checks and delivery share token refresh through
 `lambda/shared/slack/connection.js`, using the existing revision and secret-version
 guards. Permanent token failures mark the platform connection as needing attention.

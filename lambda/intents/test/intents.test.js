@@ -3538,9 +3538,12 @@ describe('notifications of a pending gate', () => {
     });
 
   // The notification requests the function published, as the writer gets them.
+  // The notice of a gate that ended is another event.
   const requests = () =>
     eventBridgeMock.commandCalls(PutEventsCommand).flatMap((call) =>
-      call.args[0].input.Entries.map((entry) => {
+      call.args[0].input.Entries.filter(
+        ({ DetailType }) => DetailType !== 'notification.gate-settled',
+      ).map((entry) => {
         expect(entry).toMatchObject({
           EventBusName: 'platform-bus',
           Source: NOTIFICATION_REQUEST_SOURCE,
@@ -8915,6 +8918,54 @@ const seedQuorumEdit = (
 
 const seedIntentAnchor = (intentId) =>
   g.addV('Intent').property('id', intentId).property('title', 'Intent').next();
+
+describe('the notice that a gate ended', () => {
+  beforeEach(() => {
+    eventBridgeMock.reset();
+    eventBridgeMock.on(PutEventsCommand).resolves({ FailedEntryCount: 0, Entries: [] });
+  });
+  const notices = () =>
+    eventBridgeMock
+      .commandCalls(PutEventsCommand)
+      .flatMap((call) => call.args[0].input.Entries)
+      .filter(({ DetailType }) => DetailType === 'notification.gate-settled')
+      .map(({ Detail }) => JSON.parse(Detail));
+
+  it('is published once, for the answer that was recorded', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intentId = JSON.parse((await createIntent(sub, projectId)).body).id;
+    seedGate(intentId, 'h1');
+    expect((await answerGate(sub, projectId, intentId, 'h1')).statusCode).toBe(200);
+    expect((await answerGate(sub, projectId, intentId, 'h1')).statusCode).toBe(409);
+    expect(notices()).toEqual([
+      {
+        version: 1,
+        executionId: intentId,
+        humanTaskId: 'h1',
+        outcome: 'answered',
+        by: expect.any(String),
+      },
+    ]);
+  });
+
+  it('is published for a gate that a cancel retires, and a bus that fails holds nothing up', async () => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intentId = JSON.parse((await createIntent(sub, projectId)).body).id;
+    seedGate(intentId, 'h1');
+    setStatus(intentId, { status: 'WAITING', pendingHumanTaskId: 'h1' });
+    eventBridgeMock.on(PutEventsCommand).rejects(new Error('bus unavailable'));
+    const response = await handler({
+      httpMethod: 'POST',
+      path: `/projects/${projectId}/intents/${intentId}/cancel`,
+      pathParameters: { projectId, intentId },
+      ...claims(sub),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(notices()).toMatchObject([{ humanTaskId: 'h1', outcome: 'superseded' }]);
+  });
+});
 
 describe('POST /gates/{id}/answer with steering', () => {
   it('does not expose the answer or resume its callback before attached steering commits', async () => {

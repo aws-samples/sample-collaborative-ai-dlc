@@ -5,7 +5,8 @@
 // source mapping drops the updates that are not a new notification (its own
 // delivery entries, a read, a redaction) before they reach the function
 // (terraform/modules/api/lambda/notification-delivery-stream-filters.json).
-// It has no route.
+// It has no route. The event bus of the platform also hands it the notice that a
+// gate ended, for the Slack messages about it (slack-settled.js).
 //
 // For each new notification it asks the notification settings for the
 // channels of the recipient (lambda/shared/notification-settings.js): the
@@ -76,6 +77,9 @@ import { createVapidPrivateKeyStore } from '../shared/notification-vapid.js';
 import { sendToPersonalChannel } from '../shared/ws-fanout.js';
 import { createWebPushSender } from './web-push.js';
 import { createSlackSender } from './slack.js';
+import { createSlackSettler } from './slack-settled.js';
+import { gateOfSettledNotice, isGateSettledNotice } from '../shared/gate-settled-notice.js';
+import { createSlackMessages } from '../shared/slack/messages.js';
 import { createSlackStore } from '../shared/slack/store.js';
 import { createSlackClient } from '../shared/slack/client.js';
 import { createDeliveryTeamsClient, createTeamsSender } from './teams.js';
@@ -142,26 +146,38 @@ const sendWebPush = (notification) => {
   });
   return sharedWebPush(notification);
 };
+const slackDeps = () => ({
+  store: createSlackStore({
+    ddb: ddb(),
+    secrets: new SecretsManagerClient({}),
+    tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+    appSecretId: process.env.SLACK_APP_SECRET_ARN,
+    tokenSecretId: process.env.SLACK_TOKEN_SECRET_ARN,
+  }),
+  client: createSlackClient(),
+  messages: createSlackMessages({
+    ddb: ddb(),
+    tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
+  }),
+  notifications: notifications(),
+  platformUrl: process.env.PLATFORM_URL,
+  logger,
+});
 let sharedSlack;
 const sendSlack = (notification) => {
   sharedSlack ??= createSlackSender({
+    ...slackDeps(),
     ddb: ddb(),
     settingsTableName: process.env.NOTIFICATION_SETTINGS_TABLE,
     settings: settings(),
     memberships: membershipStore,
-    store: createSlackStore({
-      ddb: ddb(),
-      secrets: new SecretsManagerClient({}),
-      tableName: process.env.NOTIFICATION_SETTINGS_TABLE,
-      appSecretId: process.env.SLACK_APP_SECRET_ARN,
-      tokenSecretId: process.env.SLACK_TOKEN_SECRET_ARN,
-    }),
-    client: createSlackClient(),
-    notifications: notifications(),
-    platformUrl: process.env.PLATFORM_URL,
-    logger,
   });
   return sharedSlack(notification);
+};
+let sharedSettler;
+const settleGate = (gate) => {
+  sharedSettler ??= createSlackSettler(slackDeps());
+  return sharedSettler(gate);
 };
 let sharedTeams;
 const sendTeams = (notification) => {
@@ -345,5 +361,10 @@ const deliverBatch = createNotificationDeliveryHandler({ logger });
 
 export const handler = async (event, context) => {
   if (context) logger.addContext(context);
+  if (isGateSettledNotice(event)) {
+    const gate = gateOfSettledNotice(event);
+    if (gate) await settleGate(gate);
+    return;
+  }
   return deliverBatch(event);
 };
