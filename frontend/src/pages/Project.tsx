@@ -413,20 +413,30 @@ function IntentsView({
       <PageHeader
         title={project.name}
         subtitle={
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {project.gitRepo && (
-              <GitRepoLink
-                gitRepo={project.gitRepo}
-                gitProvider={project.gitProvider}
-                className="text-sm text-muted-foreground hover:text-foreground"
-                iconClassName="h-3.5 w-3.5"
-              />
+          <>
+            {project.description && (
+              <span
+                className="mb-2 block max-w-prose whitespace-pre-line break-words text-foreground"
+                data-testid="space-description"
+              >
+                {project.description}
+              </span>
             )}
-            <span className="truncate" data-testid="space-workflow">
-              Workflow <span aria-hidden="true">·</span> {workflowLabel}
-              {project.workflowVersion != null && ` v${project.workflowVersion}`}
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {project.gitRepo && (
+                <GitRepoLink
+                  gitRepo={project.gitRepo}
+                  gitProvider={project.gitProvider}
+                  className="text-sm text-muted-foreground hover:text-foreground"
+                  iconClassName="h-3.5 w-3.5"
+                />
+              )}
+              <span className="truncate" data-testid="space-workflow">
+                Workflow <span aria-hidden="true">·</span> {workflowLabel}
+                {project.workflowVersion != null && ` v${project.workflowVersion}`}
+              </span>
             </span>
-          </span>
+          </>
         }
         meta={
           pendingRequests > 0 && (

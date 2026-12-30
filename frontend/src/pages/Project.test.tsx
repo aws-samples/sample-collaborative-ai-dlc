@@ -248,6 +248,26 @@ describe('Project page — v2 routing', () => {
     expect(screen.queryByRole('button', { name: 'More actions' })).not.toBeInTheDocument();
   });
 
+  it('shows the space description in the header to members', () => {
+    useProjectCache.mockReturnValue({
+      project: { ...V2_PROJECT, userRole: 'member', description: 'Grow the grocery catalogue.' },
+      loading: false,
+    });
+    renderProject();
+    expect(
+      within(screen.getByRole('banner')).getByText('Grow the grocery catalogue.'),
+    ).toBeVisible();
+  });
+
+  it.each([undefined, ''])(
+    'leaves no gap in the header without a description (%j)',
+    (description) => {
+      useProjectCache.mockReturnValue({ project: { ...V2_PROJECT, description }, loading: false });
+      renderProject();
+      expect(screen.queryByTestId('space-description')).not.toBeInTheDocument();
+    },
+  );
+
   it('keeps Settings in the header, New intent by the intents list, and names the default workflow', () => {
     useProjectCache.mockReturnValue({ project: V2_PROJECT, loading: false });
     setIntents([intent('one', 'RUNNING', hoursAgo(1))]);
