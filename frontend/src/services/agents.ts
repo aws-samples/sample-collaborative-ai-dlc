@@ -255,6 +255,7 @@ export interface AgentSettings {
   /** Platform default for spaces that inherit lane sync: 'before-stage'
    *  merges the intent branch into a unit lane before each fresh stage. */
   laneSyncPolicy?: 'none' | 'before-stage';
+  prReviewPrompt?: string;
   /** Agent CLIs a platform admin disabled for new selections. Empty = all
    *  enabled. Intents that already pinned a CLI keep it. */
   disabledClis?: AgentCli[];
@@ -333,6 +334,8 @@ export interface AgentSettingsUpdate {
   prStrategy?: 'intent-pr' | 'pr-per-unit';
   /** Platform default lane sync policy. Omit to leave unchanged. */
   laneSyncPolicy?: 'none' | 'before-stage';
+  /** null restores the built-in review prompt. */
+  prReviewPrompt?: string | null;
   /** Agent CLIs disabled for selection; at least one must stay enabled. Omit
    *  to leave unchanged. */
   disabledClis?: AgentCli[];

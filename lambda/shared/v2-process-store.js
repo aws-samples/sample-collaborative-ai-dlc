@@ -34,6 +34,10 @@ import {
   unitPlanKey,
   unitKey,
   unitPrKey,
+  prReviewKey,
+  prReviewPk,
+  buildPrReviewRow,
+  PR_REVIEW_TRANSITIONS,
   feedbackBatchKey,
   unitLaneId,
   quorumEditKey,
@@ -114,6 +118,7 @@ const DRAFT_CONFIGURATION_FIELDS = new Set([
   'maxParallelUnits',
   'prStrategy',
   'laneSyncPolicy',
+  'prReview',
   'constructionGateAutonomy',
   'constructionGateAutonomyGrant',
   'stageSkipping',
@@ -4035,6 +4040,121 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
     }
   };
 
+  // One review per PR head. No execution status, durable step or provider call
+  // participates in these writes. Repeated requests return the original record.
+  const getPrReview = async (identity) => {
+    const { Item } = await ddb.send(
+      new GetCommand({
+        TableName: table(),
+        Key: prReviewKey(identity),
+        ConsistentRead: true,
+      }),
+    );
+    return Item ?? null;
+  };
+  const createPrReview = async (input) => {
+    const item = buildPrReviewRow({ ...input, reviewId: nextId(), now: now() });
+    try {
+      await ddb.send(
+        new PutCommand({
+          TableName: table(),
+          Item: item,
+          ConditionExpression: 'attribute_not_exists(pk) AND attribute_not_exists(sk)',
+        }),
+      );
+      return item;
+    } catch (error) {
+      if (error?.name !== 'ConditionalCheckFailedException') throw error;
+      return getPrReview(input);
+    }
+  };
+  const listPrReviews = async (identity) =>
+    queryAll(ddb, {
+      TableName: table(),
+      ConsistentRead: true,
+      KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
+      ExpressionAttributeValues: { ':pk': prReviewPk(identity), ':prefix': 'HEAD#' },
+    });
+
+  // Both state and revision must still match when the write commits. Revision
+  // never resets, so a result from attempt 1 cannot complete attempt 2 even
+  // when both observed RUNNING. Only failures may retry; results are immutable.
+  const updatePrReview = async ({
+    projectId,
+    repository,
+    number,
+    headSha,
+    fromState,
+    expectedRevision,
+    state,
+    result,
+    failureReason,
+  }) => {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+      throw new Error('PR review expected revision is required');
+    if (!PR_REVIEW_TRANSITIONS[fromState]?.includes(state))
+      throw new Error(`Invalid PR review transition: ${fromState} -> ${state}`);
+    const completing =
+      state === 'COMPLETED' ||
+      (state === 'SUPERSEDED' && fromState === 'RUNNING' && result !== undefined);
+    if (completing && (!result || typeof result !== 'object' || Array.isArray(result)))
+      throw new Error('PR review result is required');
+    if (result !== undefined && !completing)
+      throw new Error('PR review result can only be recorded on completion');
+    if (state === 'FAILED' && (typeof failureReason !== 'string' || !failureReason.trim()))
+      throw new Error('PR review failureReason is required');
+    if (failureReason !== undefined && state !== 'FAILED')
+      throw new Error('PR review failureReason can only be recorded on failure');
+    const ts = now();
+    const fields = { state, revision: expectedRevision + 1, updatedAt: ts };
+    if (completing) Object.assign(fields, { result, completedAt: ts });
+    if (state === 'RUNNING') fields.startedAt = ts;
+    if (state === 'SUPERSEDED') fields.supersededAt = ts;
+    if (state === 'FAILED') Object.assign(fields, { failureReason, completedAt: ts });
+    if (state === 'REQUESTED')
+      Object.assign(fields, { startedAt: null, completedAt: null, failureReason: null });
+    const names = {};
+    const values = { ':from': fromState, ':expectedRevision': expectedRevision };
+    const sets = Object.entries(fields).map(([key, value]) => {
+      names[`#${key}`] = key;
+      values[`:${key}`] = value;
+      return `#${key} = :${key}`;
+    });
+    if (state === 'REQUESTED') {
+      names['#attempt'] = 'attempt';
+      values[':one'] = 1;
+      sets.push('#attempt = #attempt + :one');
+    }
+    if (state === 'FAILED') {
+      // Read only to construct the audit entry. The write still checks revision
+      // atomically; a concurrent state change rejects this entire update.
+      const current = await getPrReview({ projectId, repository, number, headSha });
+      if (!current || current.revision !== expectedRevision || current.state !== fromState)
+        return null;
+      names['#failures'] = 'failures';
+      values[':failure'] = [{ attempt: current.attempt, reason: failureReason, failedAt: ts }];
+      sets.push('#failures = list_append(#failures, :failure)');
+    }
+    try {
+      const { Attributes } = await ddb.send(
+        new UpdateCommand({
+          TableName: table(),
+          Key: prReviewKey({ projectId, repository, number, headSha }),
+          UpdateExpression: `SET ${sets.join(', ')}`,
+          ConditionExpression:
+            'attribute_exists(pk) AND #state = :from AND #revision = :expectedRevision',
+          ExpressionAttributeNames: names,
+          ExpressionAttributeValues: values,
+          ReturnValues: 'ALL_NEW',
+        }),
+      );
+      return Attributes;
+    } catch (error) {
+      if (error?.name === 'ConditionalCheckFailedException') return null;
+      throw error;
+    }
+  };
+
   // One provider PR/MR per changed repository for a section-specific unit.
   // Creation is conditional and returns the existing row on replay; callers
   // recover an exact provider-side PR before retrying this write.
@@ -4940,6 +5060,10 @@ const createProcessStore = ({ ddb: client, tableName, clock, ids } = {}) => {
   };
 
   return {
+    createPrReview,
+    getPrReview,
+    listPrReviews,
+    updatePrReview,
     createExecution,
     getExecution,
     getDelivery,

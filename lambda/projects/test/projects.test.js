@@ -301,6 +301,7 @@ describe('POST /projects', () => {
     prStrategy: 'default',
     stageSkipping: 'default',
     laneSyncPolicy: 'default',
+    prReview: { mode: 'off', publish: 'hold', prompt: null },
   };
 
   it('applies defaults when only name is supplied', async () => {
@@ -488,6 +489,53 @@ describe('POST /projects', () => {
       ...claims(sub),
     });
     expect(removed.statusCode).toBe(400);
+  });
+
+  it('stores a review policy only through owner settings and rejects invalid updates before writing', async () => {
+    const sub = `u-${randomUUID()}`;
+    const { id, prReview } = await createProject(sub, { name: 'Reviews' });
+    expect(prReview).toEqual({ mode: 'off', publish: 'hold', prompt: null });
+    const put = (user, value) =>
+      handler({
+        httpMethod: 'PUT',
+        pathParameters: { projectId: id },
+        body: JSON.stringify({ prReview: value }),
+        ...claims(user),
+      });
+    const member = `u-${randomUUID()}`;
+    await seedMembership(id, member, 'member');
+    expect((await put(member, { mode: 'automatic' })).statusCode).toBe(403);
+    expect((await put(`u-${randomUUID()}`, { mode: 'automatic' })).statusCode).toBe(403);
+    const policy = { mode: 'on-request', publish: 'hold', prompt: 'Follow REVIEW.md.' };
+    expect((await put(sub, policy)).statusCode).toBe(200);
+    for (const bad of [{ mode: 'always' }, { publish: 'approve' }, { prompt: 'x'.repeat(4097) }]) {
+      expect((await put(sub, bad)).statusCode).toBe(400);
+    }
+    const get = () =>
+      handler({ httpMethod: 'GET', pathParameters: { projectId: id }, ...claims(sub) });
+    expect(JSON.parse((await get()).body).prReview).toEqual(policy);
+    expect((await put(sub, { mode: 'automatic', prompt: null })).statusCode).toBe(200);
+    expect(JSON.parse((await get()).body).prReview).toEqual({
+      mode: 'automatic',
+      publish: 'hold',
+      prompt: null,
+    });
+    await g.V().has('Project', 'id', id).properties('pr_review').drop().next();
+    expect(JSON.parse((await get()).body).prReview.mode).toBe('off');
+  });
+
+  it('validates review settings when creating a space', async () => {
+    const sub = `u-${randomUUID()}`;
+    const policy = { mode: 'automatic', publish: 'auto', prompt: 'Review the change.' };
+    expect((await createProject(sub, { name: 'Reviews', prReview: policy })).prReview).toEqual(
+      policy,
+    );
+    const rejected = await handler({
+      httpMethod: 'POST',
+      body: JSON.stringify({ name: 'Bad', prReview: { mode: 'always' } }),
+      ...claims(sub),
+    });
+    expect(rejected.statusCode).toBe(400);
   });
 
   it('defaults lane sync to platform inheritance and validates overrides', async () => {

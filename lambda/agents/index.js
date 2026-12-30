@@ -1,3 +1,4 @@
+import { normalizePrReviewPrompt, DEFAULT_PR_REVIEW_PROMPT } from '../shared/pr-review-policy.js';
 import {
   readStageRoleEnforcement,
   writeStageRoleEnforcement,
@@ -33,6 +34,7 @@ import {
   GetParameterCommand,
   GetParametersCommand,
   PutParameterCommand,
+  DeleteParameterCommand,
 } from '@aws-sdk/client-ssm';
 import { BedrockClient, ListInferenceProfilesCommand } from '@aws-sdk/client-bedrock';
 import { PricingClient, GetProductsCommand } from '@aws-sdk/client-pricing';
@@ -1258,6 +1260,7 @@ export const handler = async (event, context) => {
       const composeLlmBypassPath = `${prefix}/compose-llm-bypass`;
       const prStrategyPath = `${prefix}/pr-strategy`;
       const laneSyncPolicyPath = `${prefix}/lane-sync-policy`;
+      const prReviewPromptPath = `${prefix}/pr-review-prompt`;
       const disabledClisPath = disabledClisParameterName(prefix);
       try {
         const [result, platformCredentialStatus] = await Promise.all([
@@ -1272,6 +1275,7 @@ export const handler = async (event, context) => {
                 composeLlmBypassPath,
                 prStrategyPath,
                 laneSyncPolicyPath,
+                prReviewPromptPath,
                 disabledClisPath,
               ],
               WithDecryption: true,
@@ -1367,6 +1371,8 @@ export const handler = async (event, context) => {
           composeLlmBypass,
           prStrategy,
           laneSyncPolicy,
+          prReviewPrompt:
+            normalizePrReviewPrompt(byName[prReviewPromptPath]).value ?? DEFAULT_PR_REVIEW_PROMPT,
           disabledClis,
           customMcpServers,
           customMcpServerNames,
@@ -1402,6 +1408,8 @@ export const handler = async (event, context) => {
       if (!input || typeof input !== 'object' || Array.isArray(input)) {
         return response(400, { error: 'Invalid settings request' });
       }
+      const reviewPrompt = normalizePrReviewPrompt(input.prReviewPrompt);
+      if (!reviewPrompt.valid) return response(400, { error: reviewPrompt.error });
       const errors = [];
 
       if (Object.hasOwn(input, 'enforceStageRoles')) {
@@ -1654,6 +1662,28 @@ export const handler = async (event, context) => {
         } catch (err) {
           logger.error('[settings] Failed to write PR strategy', err);
           errors.push('prStrategy: ' + err.message);
+        }
+      }
+
+      if (input.prReviewPrompt !== undefined) {
+        const restoreDefault = input.prReviewPrompt === null || !input.prReviewPrompt.trim();
+        const Name = `${prefix}/pr-review-prompt`;
+        try {
+          await ssm.send(
+            restoreDefault
+              ? new DeleteParameterCommand({ Name })
+              : new PutParameterCommand({
+                  Name,
+                  Value: reviewPrompt.value,
+                  Type: 'String',
+                  Overwrite: true,
+                }),
+          );
+        } catch (err) {
+          if (!(restoreDefault && err.name === 'ParameterNotFound')) {
+            logger.error('[settings] Failed to write PR review prompt', err);
+            errors.push('prReviewPrompt: ' + err.message);
+          }
         }
       }
 

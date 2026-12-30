@@ -103,6 +103,7 @@ export interface Project {
   stageSkipping?: StageSkippingOverride;
   // Per-project lane sync override: 'default' inherits the platform setting.
   laneSyncPolicy?: LaneSyncPolicyOverride;
+  prReview?: PrReviewPolicy;
   environmentId?: string;
   // Conversation language for agent prose (#784). Omitted when unset (agents
   // keep the default behaviour: no language instruction).
@@ -208,6 +209,13 @@ export interface AidlcSourceInput {
   plugins?: AidlcSourceReference[];
 }
 
+export interface PrReviewPolicy {
+  mode: 'off' | 'on-request' | 'automatic';
+  publish: 'hold' | 'auto';
+  /** null inherits the platform prompt. Intent policies always contain text. */
+  prompt: string | null;
+}
+
 export type PrStrategy = 'default' | 'intent-pr' | 'pr-per-unit';
 export type StageSkippingOverride = 'default' | 'enabled' | 'disabled';
 export type LaneSyncPolicyOverride = 'default' | 'none' | 'before-stage';
@@ -253,6 +261,8 @@ export interface CreateProjectInput {
   parkReleaseSeconds?: number;
   maxParallelUnits?: number;
   prStrategy?: PrStrategy;
+  /** Replaces the whole policy; null resets review to off. */
+  prReview?: PrReviewPolicy | null;
 }
 
 export interface UpdateProjectInput {
@@ -274,6 +284,8 @@ export interface UpdateProjectInput {
   // names. null clears the setting.
   conversationLanguage?: string | null;
   laneSyncPolicy?: LaneSyncPolicyOverride;
+  /** Replaces the whole policy; null resets review to off. */
+  prReview?: PrReviewPolicy | null;
   nativeMethodology?: NativeMethodologyInput | null;
   description?: string;
   discoverable?: boolean;

@@ -1,4 +1,9 @@
 import {
+  effectivePrReview,
+  parseStoredPrReview,
+  DEFAULT_PR_REVIEW_PROMPT,
+} from '../shared/pr-review-policy.js';
+import {
   currentAnswerAttachments,
   executionAttachments,
   supportsGateAttachments,
@@ -1114,6 +1119,21 @@ const fetchPlatformLaneSyncPolicy = async () => {
   }
 };
 
+// Resolve only a prompt that the space inherits. A missing parameter uses the
+// built-in default. With review enabled, other failures must not replace chosen
+// rules. With review off, the optional setting cannot prevent intent creation.
+const capturePrReview = async (policy) => {
+  const prefix = AGENT_SETTINGS_SSM_PREFIX();
+  if (policy?.prompt || !prefix) return effectivePrReview(policy);
+  try {
+    const result = await ssm.send(new GetParameterCommand({ Name: `${prefix}/pr-review-prompt` }));
+    return effectivePrReview(policy, result.Parameter?.Value);
+  } catch (error) {
+    if (error?.name !== 'ParameterNotFound' && policy?.mode !== 'off') throw error;
+    return effectivePrReview(policy, DEFAULT_PR_REVIEW_PROMPT);
+  }
+};
+
 // Read the Admin compose-LLM-bypass toggle. When 'enabled' (the default), a
 // CLEAN deterministic keyword match answers a front compose without any LLM
 // call; 'disabled' forces every compose through the composer agent. Fail-open
@@ -1249,6 +1269,7 @@ const fetchProjectConfig = async (g, projectId) => {
     stageSkipping: getVal(v, 'stage_skipping') || 'default',
     // Per-project lane sync override ('default'|'none'|'before-stage').
     laneSyncPolicy: getVal(v, 'lane_sync_policy') || 'default',
+    prReview: parseStoredPrReview(getVal(v, 'pr_review')),
     cliModels: Object.keys(cliModels).length ? cliModels : null,
     tierModels: Object.keys(tierModels).length ? tierModels : null,
     mcpServersByTier: hasMcpServers ? mcpServersByTier : null,
@@ -1726,6 +1747,7 @@ const mapIntent = (meta) => ({
   prStrategy: meta.prStrategy ?? null,
   stageSkipping: meta.stageSkipping ?? null,
   laneSyncPolicy: meta.laneSyncPolicy ?? null,
+  prReview: effectivePrReview(meta.prReview),
   skipStageIds: meta.skipStageIds ?? null,
   composedGrid: meta.composedGrid ?? null,
   // The stock scope a composed grid runs on, so a reopened draft resolves the
@@ -8810,6 +8832,7 @@ const handleCreateNativeIntent = async ({
     parkReleaseSeconds: cfg.parkReleaseSeconds,
     maxParallelUnits: cfg.maxParallelUnits,
     prStrategy: resolvedPrStrategy.prStrategy,
+    prReview: await capturePrReview(cfg.prReview),
     laneSyncPolicy: effectiveLaneSyncPolicy(
       await fetchPlatformLaneSyncPolicy(),
       cfg.laneSyncPolicy,
@@ -9510,6 +9533,9 @@ const handleCreateIntent = async ({
     parkReleaseSeconds: cfg.parkReleaseSeconds,
     maxParallelUnits: cfg.maxParallelUnits,
     prStrategy,
+    prReview: draftSnapshot
+      ? effectivePrReview(draftSnapshot.prReview)
+      : await capturePrReview(cfg.prReview),
     laneSyncPolicy: effectiveLaneSyncPolicy(
       await fetchPlatformLaneSyncPolicy(),
       cfg.laneSyncPolicy,
