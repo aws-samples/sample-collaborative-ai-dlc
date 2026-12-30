@@ -61,6 +61,7 @@ import { validateMcpServersJson, extractSecretRefs } from '../shared/mcp-validat
 import { listMcpSecrets, putMcpSecrets } from '../shared/mcp-secrets-store.js';
 import { getVal } from '../shared/trackers.js';
 import { fetchMembershipRole } from '../shared/space-membership.js';
+import { readArchiveDeletedSpaces, writeArchiveDeletedSpaces } from '../shared/space-archive.js';
 import {
   RUNTIME_MCP_GATEWAY_ONLY,
   RUNTIME_MCP_GATEWAY_ONLY_MESSAGE,
@@ -1249,6 +1250,11 @@ export const handler = async (event, context) => {
         if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
         return response(200, { enforceStageRoles: await readStageRoleEnforcement(ddb) });
       }
+      if (event.queryStringParameters?.section === 'spaceDeletion') {
+        const denied = requirePlatformAdmin(event);
+        if (denied) return response(denied.statusCode, { error: denied.error, code: denied.code });
+        return response(200, { archiveDeletedSpaces: await readArchiveDeletedSpaces(ddb) });
+      }
       const prefix = process.env.AGENT_SETTINGS_SSM_PREFIX || '';
       const cliModelsPath = `${prefix}/cli-models`;
       const tierModelsPath = `${prefix}/tier-models`;
@@ -1408,6 +1414,13 @@ export const handler = async (event, context) => {
         if (typeof input.enforceStageRoles !== 'boolean' || Object.keys(input).length !== 1)
           return response(400, { error: 'Save enforceStageRoles separately as a boolean.' });
         await writeStageRoleEnforcement(ddb, input.enforceStageRoles);
+        return response(200, { saved: true });
+      }
+
+      if (Object.hasOwn(input, 'archiveDeletedSpaces')) {
+        if (typeof input.archiveDeletedSpaces !== 'boolean' || Object.keys(input).length !== 1)
+          return response(400, { error: 'Save archiveDeletedSpaces separately as a boolean.' });
+        await writeArchiveDeletedSpaces(ddb, input.archiveDeletedSpaces);
         return response(200, { saved: true });
       }
 

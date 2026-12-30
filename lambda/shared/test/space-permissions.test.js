@@ -99,7 +99,7 @@ describe('Cedar space permissions', () => {
   });
 
   it('reads current membership again and never promotes business roles into access', async () => {
-    const g = { V: () => ({ has: () => ({ hasNext: async () => true }) }) };
+    const g = { V: () => ({ has: () => ({ hasNot: () => ({ hasNext: async () => true }) }) }) };
     const get = vi
       .spyOn(membershipStore, 'get')
       .mockResolvedValueOnce({ membershipRole: 'member' })
@@ -126,7 +126,7 @@ describe('Cedar space permissions', () => {
   });
 
   it('denies a dangling membership and missing intent', async () => {
-    const g = { V: () => ({ has: () => ({ hasNext: async () => false }) }) };
+    const g = { V: () => ({ has: () => ({ hasNot: () => ({ hasNext: async () => false }) }) }) };
     expect((await fetchSpacePermissions(g, 'deleted', 'u')).permissions.read).toBe(false);
     const store = { getExecution: vi.fn().mockResolvedValue({ projectId: 'actual' }) };
     expect(
@@ -137,7 +137,7 @@ describe('Cedar space permissions', () => {
 });
 
 it('resolves an intent space from authoritative state without requiring a token project scope', async () => {
-  const g = { V: () => ({ has: () => ({ hasNext: async () => true }) }) };
+  const g = { V: () => ({ has: () => ({ hasNot: () => ({ hasNext: async () => true }) }) }) };
   const store = { getExecution: vi.fn().mockResolvedValue({ projectId: 'actual' }) };
   const get = vi.spyOn(membershipStore, 'get').mockResolvedValue({ membershipRole: 'member' });
   try {

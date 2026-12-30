@@ -64,7 +64,9 @@ const installProcessTableFakes = () => {
     if (input.IndexName === 'GSI1') {
       const pk = input.ExpressionAttributeValues?.[':pk'] ?? '';
       const projectId = pk.replace(/^PROJECT#/, '');
-      return { Items: projectExecs.get(projectId) ?? [] };
+      const status = input.ExpressionAttributeValues?.[':sk']?.split('#')[1];
+      const rows = projectExecs.get(projectId) ?? [];
+      return { Items: status ? rows.filter((row) => row.status === status) : rows };
     }
     // Per-EXEC partition reads (getExecutionRecords, deleteExecution key drain):
     // no rows — the cascade tolerates an intent with no process records.
@@ -1590,6 +1592,139 @@ describe('DELETE /projects/:id', () => {
     });
     expect(res.statusCode).toBe(401);
     expect(JSON.parse(res.body)).toEqual({ error: 'Unauthorized' });
+  });
+
+  describe('when the platform archives deleted spaces', () => {
+    const settingKey = { pk: 'SETTINGS#SPACE_DELETION', sk: 'CURRENT' };
+    const admin = 'platform-admin-user';
+    let archiving;
+    beforeEach(() => {
+      archiving = true;
+      ddbMock
+        .on(GetCommand, { Key: settingKey })
+        .callsFake(() => ({ Item: { ...settingKey, enabled: archiving } }));
+    });
+    const request = (httpMethod, id, caller, { query, data } = {}) =>
+      handler({
+        httpMethod,
+        pathParameters: id ? { projectId: id } : null,
+        queryStringParameters: query,
+        ...(data ? { body: JSON.stringify(data) } : {}),
+        ...caller,
+      });
+    const restore = (id, caller) =>
+      request('PUT', id, caller, { query: { section: 'archive' }, data: { archived: false } });
+    const archivedIds = async () =>
+      JSON.parse(
+        (await request('GET', null, adminClaims(admin), { query: { archived: '1' } })).body,
+      ).map((space) => space.id);
+    const actions = async (id) =>
+      (await membershipStore.listHistory(id)).items.map((entry) => entry.action);
+
+    it('hides the space from everyone, keeps its data, and lets an admin restore it', async () => {
+      const sub = `u-${randomUUID()}`;
+      const member = `u-${randomUUID()}`;
+      const { id } = await createProject(sub);
+      await addMember(id, member, 'member');
+      const intentId = await seedIntent(id, { status: 'WAITING' });
+      await g.V().has('Project', 'id', id).property('discoverable', 'true').next();
+      expect(
+        JSON.parse(
+          (await request('GET', id, claims(sub), { query: { section: 'deletion' } })).body,
+        ),
+      ).toEqual({ archive: true });
+
+      expect((await request('DELETE', id, claims(sub))).statusCode).toBe(204);
+
+      for (const caller of [sub, member]) {
+        expect((await request('GET', id, claims(caller))).statusCode).toBe(403);
+        expect(JSON.parse((await request('GET', null, claims(caller))).body)).toEqual([]);
+      }
+      const found = await request('GET', null, claims('outsider'), {
+        query: { discoverable: '1' },
+      });
+      expect(JSON.parse(found.body).map((space) => space.id)).not.toContain(id);
+      expect((await request('PUT', id, claims(sub), { data: { name: 'X' } })).statusCode).toBe(403);
+      expect(await g.V().has('Intent', 'id', intentId).hasNext()).toBe(true);
+      expect(await membershipStore.get(id, member)).toMatchObject({ membershipRole: 'member' });
+
+      // Only a platform admin sees and restores it, not the Owner who deleted it.
+      expect(
+        (await request('GET', null, claims(sub), { query: { archived: '1' } })).statusCode,
+      ).toBe(403);
+      expect((await restore(id, claims(sub))).statusCode).toBe(403);
+      expect(await archivedIds()).toContain(id);
+      expect((await restore(id, adminClaims(admin))).statusCode).toBe(200);
+      expect(await archivedIds()).not.toContain(id);
+      for (const caller of [sub, member])
+        expect((await request('GET', id, claims(caller))).statusCode).toBe(200);
+      expect((await restore(id, adminClaims(admin))).statusCode).toBe(404);
+      expect(await actions(id)).toEqual(
+        expect.arrayContaining(['space-archived', 'space-restored']),
+      );
+    });
+
+    it('keeps an archived space when its delete is repeated, whatever the setting says now', async () => {
+      const sub = `u-${randomUUID()}`;
+      const { id } = await createProject(sub);
+      expect((await request('DELETE', id, claims(sub))).statusCode).toBe(204);
+      archiving = false;
+      expect((await request('DELETE', id, claims(sub))).statusCode).toBe(204);
+      expect(await g.V().has('Project', 'id', id).hasNext()).toBe(true);
+      expect(await archivedIds()).toContain(id);
+    });
+
+    it('deletes nothing when the setting cannot be read or no longer matches what was confirmed', async () => {
+      const sub = `u-${randomUUID()}`;
+      const { id } = await createProject(sub);
+      archiving = false;
+      const changed = await request('DELETE', id, claims(sub), { query: { archive: '1' } });
+      expect(changed.statusCode).toBe(409);
+      ddbMock.on(GetCommand, { Key: settingKey }).rejects(new Error('unavailable'));
+      expect((await request('DELETE', id, claims(sub))).statusCode).toBe(500);
+      expect((await request('GET', id, claims(sub))).statusCode).toBe(200);
+    });
+
+    it('refuses to archive while a run is live, and undoes an archive that a run raced', async () => {
+      const sub = `u-${randomUUID()}`;
+      const { id } = await createProject(sub);
+      await seedIntent(id, { status: 'RUNNING' });
+      expect((await request('DELETE', id, claims(sub))).statusCode).toBe(409);
+      let reads = 0;
+      ddbMock.on(QueryCommand, { IndexName: 'GSI1' }).callsFake(() => {
+        reads += 1;
+        return { Items: reads > 2 ? projectExecs.get(id) : [] };
+      });
+      expect((await request('DELETE', id, claims(sub))).statusCode).toBe(409);
+      expect(reads).toBe(4);
+      expect((await request('GET', id, claims(sub))).statusCode).toBe(200);
+    });
+
+    it('lets only an admin delete permanently, only from the archive, and retry a failure', async () => {
+      const sub = `u-${randomUUID()}`;
+      const { id } = await createProject(sub);
+      await addMember(id, 'someone', 'member');
+      const intentId = await seedIntent(id);
+      const permanent = (caller) => request('DELETE', id, caller, { query: { permanent: '1' } });
+      expect((await permanent(adminClaims(admin))).statusCode).toBe(404);
+      expect((await request('DELETE', id, claims(sub))).statusCode).toBe(204);
+      expect((await permanent(claims(sub))).statusCode).toBe(403);
+
+      const failure = vi
+        .spyOn(membershipStore, 'deleteSpaceMembers')
+        .mockRejectedValueOnce(new Error('Unavailable'));
+      try {
+        expect((await permanent(adminClaims(admin))).statusCode).toBe(500);
+      } finally {
+        failure.mockRestore();
+      }
+      expect(await archivedIds()).toContain(id);
+      expect((await permanent(adminClaims(admin))).statusCode).toBe(204);
+      expect(await g.V().has('Project', 'id', id).hasNext()).toBe(false);
+      expect(await g.V().has('Intent', 'id', intentId).hasNext()).toBe(false);
+      expect((await membershipStore.listMembers(id)).items).toEqual([]);
+      expect(await actions(id)).toContain('space-deleted');
+    });
   });
 
   // ── Cascade: a project owns intents (each an EXEC# partition + a Neptune

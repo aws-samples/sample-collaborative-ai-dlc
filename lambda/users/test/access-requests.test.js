@@ -83,6 +83,13 @@ const request = (method, { actor = 'asker', userId, data } = {}) =>
 const body = (res) => JSON.parse(res.body);
 
 describe('space access requests', () => {
+  it('answers for an archived space as if it did not exist', async () => {
+    await g.V().has('Project', 'id', projectId).property(single, 'archived_at', 'now').next();
+    expect((await request('POST')).statusCode).toBe(404);
+    expect((await request('GET', { actor: 'owner' })).statusCode).toBe(403);
+    expect(await membershipStore.getRequest(projectId, 'asker')).toBeNull();
+  });
+
   it('lets a non-member ask once, and tells the Owners', async () => {
     const res = await request('POST', { data: { message: ' I build the card API ' } });
     expect(res.statusCode).toBe(201);

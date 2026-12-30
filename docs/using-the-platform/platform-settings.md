@@ -42,6 +42,15 @@ Space Owners can assign business roles in **Space Settings → Members**. When a
 
 Terraform checks for the environment's existing DynamoDB sessions table when planning the installation. This requires `dynamodb:ListTables` for the deployment role and works even when the table is empty. Terraform initializes the setting once and preserves the admin's choice on later deployments.
 
+### Space deletion
+
+**Archive spaces instead of deleting them** decides what happens when a Space Owner deletes a space. It is off by default: a delete is permanent. When it is on, the space is hidden from everyone and listed under **Archived spaces**, with who archived it and when.
+
+- **Restore** brings the space back with its members, settings and intents.
+- **Delete permanently** removes the space and all of its data. This cannot be undone. If it fails partway, some data may already be gone: repeat it instead of restoring the space.
+
+Archived spaces are kept, with their storage, until an admin deletes them. Turning the setting off affects later deletes only. An archived space still counts for the rule that a space's last Owner cannot be deleted: restore the space and assign another Owner, or delete it permanently.
+
 ## Agents
 
 Everything the agent runtime needs to run:

@@ -1,4 +1,4 @@
-import { createElement, useState, useMemo } from 'react';
+import { createElement, useEffect, useState, useMemo } from 'react';
 import { Link } from 'react-router';
 import { projectsService } from '@/services/projects';
 import {
@@ -522,6 +522,27 @@ export default function Spaces() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  // Whether the delete being confirmed archives the space; null until known.
+  const [archives, setArchives] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!confirmDelete) return;
+    let active = true;
+    setArchives(null);
+    projectsService.getDeletionMode(confirmDelete).then(
+      ({ archive }) => {
+        if (active) setArchives(archive);
+      },
+      () => {
+        if (active)
+          setDeleteError(
+            'Could not check what deleting this space does. Close this and try again.',
+          );
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [confirmDelete]);
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
     try {
@@ -570,11 +591,11 @@ export default function Spaces() {
   const openCreate = useOpenCreateSpace();
 
   const handleDeleteConfirm = async () => {
-    if (!confirmDelete) return;
+    if (!confirmDelete || archives === null) return;
     setDeleteError(null);
     setDeleting(confirmDelete);
     try {
-      await projectsService.delete(confirmDelete);
+      await projectsService.delete(confirmDelete, archives);
       invalidate();
       setConfirmDelete(null);
     } catch (err) {
@@ -758,15 +779,18 @@ export default function Spaces() {
               {confirmDeleteProject ? `Delete ${confirmDeleteProject.name}?` : 'Delete space'}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete this space? This action cannot be undone. Every intent
-              — with all of its artifacts, questions, discussions, run history and usage metrics —
-              will be permanently removed.
+              {archives === null
+                ? !deleteError && 'Checking what deleting this space does…'
+                : archives
+                  ? 'This space will be archived: nobody can open it, and its intents and history are kept. A platform admin can restore it or delete it permanently.'
+                  : 'Are you sure you want to delete this space? This action cannot be undone. Every intent — with all of its artifacts, questions, discussions, run history and usage metrics — will be permanently removed.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {confirmDeleteHasActiveWork && (
+          {confirmDeleteHasActiveWork && archives !== null && (
             <Alert tone="warning">
-              This space has running or waiting work. Deleting it will cancel that work before
-              removing everything.
+              {archives
+                ? 'This space has running or waiting work. It cannot be archived while work is running. Waiting work stays paused.'
+                : 'This space has running or waiting work. Deleting it will cancel that work before removing everything.'}
             </Alert>
           )}
           {deleteError && (
@@ -782,13 +806,15 @@ export default function Spaces() {
                 e.preventDefault();
                 void handleDeleteConfirm();
               }}
-              disabled={!!deleting}
+              disabled={!!deleting || archives === null}
             >
               {deleting ? (
                 <span className="flex items-center gap-1.5">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   Deleting…
                 </span>
+              ) : archives ? (
+                'Archive space'
               ) : (
                 'Delete space'
               )}

@@ -417,7 +417,7 @@ describe('authoritative membership and history', () => {
   it('fails closed on missing records and read/query failures with no graph edge lookup', async () => {
     const ddb = { send: vi.fn() };
     const store = createMembershipStore({ ddb, accessTable: 'access', auditTable: 'audit' });
-    const g = { V: () => ({ has: () => ({ hasNext: async () => true }) }) };
+    const g = { V: () => ({ has: () => ({ hasNot: () => ({ hasNext: async () => true }) }) }) };
     ddb.send.mockResolvedValue({});
     expect(await fetchMembershipRole(g, 'space', 'removed', store)).toBeNull();
     expect(ddb.send.mock.calls[0][0]).toBeInstanceOf(GetCommand);
@@ -454,7 +454,7 @@ describe('authoritative membership and history', () => {
 
   it('does not grant access to a deleted space with a remaining access record', async () => {
     const store = { get: vi.fn().mockResolvedValue({ membershipRole: 'owner' }) };
-    const g = { V: () => ({ has: () => ({ hasNext: async () => false }) }) };
+    const g = { V: () => ({ has: () => ({ hasNot: () => ({ hasNext: async () => false }) }) }) };
     expect(await fetchMembershipRole(g, 'gone', 'owner', store)).toBeNull();
     expect(store.get).not.toHaveBeenCalled();
   });

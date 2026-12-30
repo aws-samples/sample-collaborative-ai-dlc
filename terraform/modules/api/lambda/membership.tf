@@ -55,7 +55,7 @@ resource "aws_iam_role_policy" "stage_role_setting" {
       Effect    = "Allow"
       Action    = ["dynamodb:PutItem"]
       Resource  = var.access_table_arn
-      Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["SETTINGS#STAGE_ROLES"] } }
+      Condition = { "ForAllValues:StringEquals" = { "dynamodb:LeadingKeys" = ["SETTINGS#STAGE_ROLES", "SETTINGS#SPACE_DELETION"] } }
     }]
   })
 }

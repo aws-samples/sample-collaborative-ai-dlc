@@ -91,6 +91,38 @@ describe('stage role enforcement', () => {
   });
 });
 
+describe('archiving deleted spaces', () => {
+  const ddb = mockClient(DynamoDBDocumentClient);
+  const get = (role) =>
+    handler({
+      ...event('GET', undefined, role),
+      queryStringParameters: { section: 'spaceDeletion' },
+    });
+  const put = (body, role) => handler(event('PUT', body, role));
+  beforeEach(() => {
+    vi.stubEnv('ACCESS_TABLE', 'access-test');
+    ddb.reset();
+  });
+
+  it('is off until a platform admin turns it on', async () => {
+    const key = { pk: 'SETTINGS#SPACE_DELETION', sk: 'CURRENT' };
+    let item;
+    ddb.on(GetCommand, { TableName: 'access-test', Key: key }).callsFake(() => ({ Item: item }));
+    ddb.on(PutCommand, { TableName: 'access-test' }).callsFake(({ Item }) => {
+      item = Item;
+      return {};
+    });
+    expect((await get()).statusCode).toBe(403);
+    expect((await put({ archiveDeletedSpaces: true })).statusCode).toBe(403);
+    expect((await put({ archiveDeletedSpaces: 'true' }, 'platform-admin')).statusCode).toBe(400);
+    expect(item).toBeUndefined();
+    expect(JSON.parse((await get('platform-admin')).body)).toEqual({ archiveDeletedSpaces: false });
+    expect((await put({ archiveDeletedSpaces: true }, 'platform-admin')).statusCode).toBe(200);
+    expect(item).toEqual({ ...key, enabled: true });
+    expect(JSON.parse((await get('platform-admin')).body)).toEqual({ archiveDeletedSpaces: true });
+  });
+});
+
 describe('Bedrock inference region', () => {
   it.each([
     ['us-west-2', 'eu-central-1', 'us-west-2'],

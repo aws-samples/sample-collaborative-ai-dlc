@@ -62,6 +62,13 @@ import {
 } from '../shared/environment-snapshot.js';
 import { resolveDefaultEnvironmentId } from '../shared/environment-default.js';
 import { requirePlatformAdmin } from '../shared/authz.js';
+import {
+  archiveSpace,
+  isSpaceArchived,
+  listArchivedSpaces,
+  readArchiveDeletedSpaces,
+  restoreSpace,
+} from '../shared/space-archive.js';
 import { runTrackerMigration } from '../shared/tracker-migration.js';
 import { getGitConnection } from '../shared/git-connection-store.js';
 import { ensureFreshGitToken } from '../shared/git-token.js';
@@ -1785,6 +1792,8 @@ export const handler = async (event, context) => {
           if (!role) return response(403, { error: 'Access denied' });
           if (event.queryStringParameters?.section === 'stageRoles')
             return response(200, await readSpaceStageRoleEnforcement(ddb, projectId));
+          if (event.queryStringParameters?.section === 'deletion')
+            return response(200, { archive: await readArchiveDeletedSpaces(ddb) });
           const single = await g
             .V()
             .has('Project', 'id', projectId)
@@ -1867,6 +1876,13 @@ export const handler = async (event, context) => {
               }),
           });
           return response(200, spaces);
+        }
+
+        if (event.queryStringParameters?.archived === '1') {
+          const denied = requirePlatformAdmin(event);
+          if (denied)
+            return response(denied.statusCode, { error: denied.error, code: denied.code });
+          return response(200, await listArchivedSpaces(g));
         }
 
         const paged = event.queryStringParameters?.paged === '1';
@@ -2224,6 +2240,32 @@ export const handler = async (event, context) => {
       case 'PUT': {
         if (!userId) return response(401, { error: 'Unauthorized' });
 
+        if (event.queryStringParameters?.section === 'archive') {
+          const denied = requirePlatformAdmin(event);
+          if (denied)
+            return response(denied.statusCode, { error: denied.error, code: denied.code });
+          let archived;
+          try {
+            archived = JSON.parse(body)?.archived;
+          } catch {
+            return response(400, { error: 'Invalid JSON body' });
+          }
+          if (archived !== false)
+            return response(400, {
+              error: 'archived must be false: delete a space to archive it.',
+            });
+          if (!(await isSpaceArchived(g, projectId)))
+            return response(404, { error: 'Archived space not found' });
+          await restoreSpace({
+            g,
+            memberships: membershipStore,
+            spaceId: projectId,
+            actorId: userId,
+          });
+          logger.info('Space restored', { projectId, actor: userId });
+          return response(200, { id: projectId, archived: false });
+        }
+
         // Owners can update project settings
         const updaterRole = await fetchMembershipRole(g, projectId, userId);
         if (!updaterRole) return response(403, { error: 'Access denied' });
@@ -2500,10 +2542,41 @@ export const handler = async (event, context) => {
       case 'DELETE':
         if (!userId) return response(401, { error: 'Unauthorized' });
 
-        // Only owners can delete projects
-        const deletingMember = await membershipStore.get(projectId, userId);
-        if (deletingMember?.membershipRole !== 'owner')
-          return response(403, { error: 'Only Space Owners can delete spaces' });
+        // A platform admin deletes an archived space for good; every other
+        // delete is a Space Owner's, and archives when the platform says so.
+        const permanent = event.queryStringParameters?.permanent === '1';
+        const archived = await isSpaceArchived(g, projectId);
+        if (permanent) {
+          const denied = requirePlatformAdmin(event);
+          if (denied)
+            return response(denied.statusCode, { error: denied.error, code: denied.code });
+          if (!archived) return response(404, { error: 'Archived space not found' });
+        } else {
+          const deletingMember = await membershipStore.get(projectId, userId);
+          if (deletingMember?.membershipRole !== 'owner')
+            return response(403, { error: 'Only Space Owners can delete spaces' });
+          // A repeated delete must not remove what the first one kept.
+          if (archived) return response(204, {});
+          const archive = await readArchiveDeletedSpaces(ddb);
+          // The Owner confirmed an archive, and the setting changed since.
+          if (event.queryStringParameters?.archive === '1' && !archive)
+            return response(409, {
+              error:
+                'Deleting a space is now permanent on this platform. Nothing was deleted. Close this dialog and try again to review.',
+            });
+          if (archive && (await g.V().has('Project', 'id', projectId).hasNext())) {
+            await archiveSpace({
+              g,
+              processStore: store,
+              memberships: membershipStore,
+              spaceId: projectId,
+              actorId: userId,
+              actor: userEmail || userId,
+            });
+            logger.info('Space archived', { projectId, actor: userId });
+            return response(204, {});
+          }
+        }
         const finalWrites = [spaceNotificationSettingsDelete(projectId)];
         const beforeRemove = async (memberId) => {
           requireYjsCleanupTime(cleanupDeadline);
@@ -2634,6 +2707,29 @@ export const handler = async (event, context) => {
             .hasLabel('Repository')
             .drop()
             .next();
+
+          // An admin's authority is not a membership, so the archived vertex
+          // goes last: until then the space stays listed and can be retried.
+          if (permanent) {
+            await membershipStore.recordSpaceEvent({
+              spaceId: projectId,
+              actorId: userId,
+              action: 'space-deleted',
+            });
+            await writeSpaceStageRoleOverride(ddb, projectId, null);
+            await membershipStore.deleteSpaceMembers(projectId, userId, {
+              asAdmin: true,
+              beforeRemove,
+              finalWrites,
+            });
+            await g.V().has('Project', 'id', projectId).drop().next();
+            logger.info('Archived space deleted', {
+              projectId,
+              actor,
+              intentsPurged: execs.length,
+            });
+            return response(204, {});
+          }
 
           // Drain other memberships while retaining this owner's retry permission.
           await membershipStore.deleteSpaceMembers(projectId, userId, {

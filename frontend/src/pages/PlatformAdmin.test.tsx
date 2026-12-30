@@ -10,6 +10,9 @@ import { MemoryRouter, Routes, Route } from 'react-router';
 vi.mock('@/components/admin/UserManagementCard', () => ({
   UserManagementCard: () => <div data-testid="user-management-card" />,
 }));
+vi.mock('@/components/admin/SpaceDeletionCard', () => ({
+  SpaceDeletionCard: () => <div data-testid="space-deletion-card" />,
+}));
 vi.mock('@/components/admin/AgentCredentialsCard', () => ({
   AgentCredentialsCard: () => <div data-testid="agent-credentials-card" />,
 }));

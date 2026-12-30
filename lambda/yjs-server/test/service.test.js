@@ -797,7 +797,7 @@ describe('current Viewer permissions', () => {
 });
 
 it('resolves intent access once and uses only direct membership reads for edits', async () => {
-  const g = { V: () => ({ has: () => ({ hasNext: async () => true }) }) };
+  const g = { V: () => ({ has: () => ({ hasNot: () => ({ hasNext: async () => true }) }) }) };
   const executionStore = { getExecution: vi.fn().mockResolvedValue({ projectId: 'actual-space' }) };
   const openingMembership = vi
     .spyOn(membershipStore, 'get')

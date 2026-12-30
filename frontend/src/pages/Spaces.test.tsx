@@ -8,6 +8,7 @@ const fixtures = vi.hoisted(() => ({
   loading: false,
   error: null as string | null,
   deleteSpace: vi.fn(),
+  getDeletionMode: vi.fn(),
   refresh: vi.fn(),
   preloadRoute: vi.fn(),
   prefetchHref: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('@/lib/routePrefetch', async (importOriginal) => ({
 vi.mock('@/services/projects', () => ({
   projectsService: {
     delete: fixtures.deleteSpace,
+    getDeletionMode: fixtures.getDeletionMode,
     list: vi.fn().mockResolvedValue([]),
   },
 }));
@@ -130,6 +132,7 @@ beforeEach(() => {
   localStorage.clear();
   queryClient.clear();
   setProjectSort('attention');
+  fixtures.getDeletionMode.mockReset().mockResolvedValue({ archive: false });
 });
 
 afterEach(() => {
@@ -413,15 +416,16 @@ describe('Spaces cards', () => {
       return screen.getByRole('alertdialog', { name: 'Delete Retail?' });
     };
     const dialog = await openDelete();
-    expect(dialog).toHaveTextContent(/running or waiting work/);
+    await within(dialog).findByText(/running or waiting work/);
     expect(fixtures.deleteSpace).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(fixtures.deleteSpace).not.toHaveBeenCalled();
 
     const confirmation = await openDelete();
+    await within(confirmation).findByText(/cannot be undone/);
     await user.click(within(confirmation).getByRole('button', { name: 'Delete space' }));
-    expect(fixtures.deleteSpace).toHaveBeenCalledExactlyOnceWith('retail');
+    expect(fixtures.deleteSpace).toHaveBeenCalledExactlyOnceWith('retail', false);
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(screen.getByTestId('current-location')).toHaveTextContent(/^\/dashboard$/);
   });
@@ -557,6 +561,33 @@ describe('Spaces table', () => {
     expect(localStorage.getItem('aidlc-spaces-view')).toBe('grid');
   });
 
+  it('says that the space is archived when the platform archives deleted spaces', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    fixtures.projects = [space('retail', 'Retail', [])];
+    fixtures.getDeletionMode.mockResolvedValue({ archive: true });
+    fixtures.deleteSpace.mockResolvedValueOnce(undefined);
+    renderSpaces();
+    await user.click(screen.getByRole('button', { name: 'Actions for space Retail' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Delete space' }));
+    const dialog = screen.getByRole('alertdialog');
+    await within(dialog).findByText(/will be archived/);
+    expect(dialog).not.toHaveTextContent(/cannot be undone/);
+    await user.click(within(dialog).getByRole('button', { name: 'Archive space' }));
+    expect(fixtures.deleteSpace).toHaveBeenCalledExactlyOnceWith('retail', true);
+  });
+
+  it('does not offer the delete while its outcome is unknown', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    fixtures.projects = [space('retail', 'Retail', [])];
+    fixtures.getDeletionMode.mockRejectedValue(new Error('down'));
+    renderSpaces();
+    await user.click(screen.getByRole('button', { name: 'Actions for space Retail' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Delete space' }));
+    const dialog = screen.getByRole('alertdialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Could not check');
+    expect(within(dialog).getByRole('button', { name: 'Delete space' })).toBeDisabled();
+  });
+
   it('retains a failed delete confirmation with its error', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     fixtures.projects = [space('retail', 'Retail', [intent('r1', 'RUNNING', hoursAgo(0.1))])];
@@ -567,7 +598,7 @@ describe('Spaces table', () => {
     const dialog = screen.getByRole('alertdialog');
     // Names the space, so a delete from the wrong card is caught here.
     expect(within(dialog).getByRole('heading', { name: 'Delete Retail?' })).toBeInTheDocument();
-    expect(dialog).toHaveTextContent(/running or waiting work/);
+    await within(dialog).findByText(/running or waiting work/);
     await user.click(within(dialog).getByRole('button', { name: 'Delete space' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Space still in use');
     expect(dialog).toBeVisible();
