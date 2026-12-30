@@ -534,7 +534,10 @@ describe('a message that is handled late', () => {
       occurredAt: T0,
       occurrenceId: 'm-1',
     });
-    const bare = request({ recipients: [me], display: { excerpt: 'Only the text' } });
+    const bare = request({
+      recipients: [me],
+      display: { excerpt: 'Only the text', body: 'Only the text, all of it' },
+    });
     const [replyMessage, bareMessage] = await messagesOf(reply, bare);
     time.now = T0 + FRESH_MS + 1;
 

@@ -76,6 +76,18 @@ export const fetchProjectIdForIntent = async (g, intentId) => {
   return r.done ? null : r.value;
 };
 
+export const fetchIntentTitle = async (g, intentId) => {
+  const { value } = await g.V().has('Intent', 'id', intentId).values('title').next();
+  return value ?? '';
+};
+
+// The name a member is known by on the platform, for a message that arrives
+// without their sign-in (a reply from Slack).
+export const fetchUserName = async (g, userId) => {
+  const { value } = await g.V().has('User', 'id', userId).valueMap('name', 'email').next();
+  return value ? getVal(value, 'name') || getVal(value, 'email') : '';
+};
+
 // ─── Discussion / anchor graph reads ───
 
 // Append the per-type anchor-positioning steps to a traversal already at a

@@ -64,6 +64,8 @@ variables {
   notifications_lambda_name                = "notifications-lambda-name"
   notification_settings_lambda_invoke_arn  = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:notification_settings_lambda/invocations"
   notification_settings_lambda_name        = "notification-settings-lambda-name"
+  slack_interactions_lambda_invoke_arn     = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:slack_interactions_lambda/invocations"
+  slack_interactions_lambda_name           = "slack-interactions-lambda-name"
   api_gateway_account_id                   = "123456789012"
   v2_executions_table_name                 = "v2-executions-table-name"
   access_table_name                        = "access-table-name"
@@ -120,6 +122,14 @@ run "non_prod_keeps_the_existing_format" {
       aws_api_gateway_integration.notification_settings[name].uri == var.notification_settings_lambda_invoke_arn
     ])
     error_message = "Every Teams action, including linking a person's account, must authenticate before reaching the settings Lambda."
+  }
+  assert {
+    condition = (
+      aws_api_gateway_method.slack_interactions.http_method == "POST" &&
+      aws_api_gateway_method.slack_interactions.authorization == "NONE" &&
+      aws_api_gateway_integration.slack_interactions.uri == var.slack_interactions_lambda_invoke_arn
+    )
+    error_message = "Slack has no session: its interactions reach only the function that verifies the signature of the Slack app."
   }
 }
 

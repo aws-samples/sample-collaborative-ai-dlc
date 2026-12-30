@@ -101,6 +101,7 @@ module "dynamodb_kms_runtime_access" {
     notification_settings  = aws_iam_role.notification_settings.name
     notifications          = aws_iam_role.notifications.name
     seed_blocks            = aws_iam_role.seed_blocks.name
+    slack_interactions     = aws_iam_role.slack_interactions.name
     source_control         = aws_iam_role.source_control.name
     trackers               = aws_iam_role.trackers.name
     users                  = aws_iam_role.users.name

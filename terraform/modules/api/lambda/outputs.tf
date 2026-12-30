@@ -313,6 +313,16 @@ output "notification_settings_lambda_name" {
   value       = module.notification_settings_lambda.lambda_function_name
 }
 
+output "slack_interactions_lambda_invoke_arn" {
+  description = "Invoke ARN of the slack-interactions Lambda function"
+  value       = module.slack_interactions_lambda.lambda_function_invoke_arn
+}
+
+output "slack_interactions_lambda_name" {
+  description = "Name of the slack-interactions Lambda function"
+  value       = module.slack_interactions_lambda.lambda_function_name
+}
+
 output "discussions_lambda_invoke_arn" {
   description = "Invoke ARN of the discussions Lambda"
   value       = module.discussions_lambda.lambda_function_invoke_arn

@@ -66,6 +66,7 @@ export const createSlackSettings = ({ store, client, redirectUri, clock = Date.n
     state: state.state,
     appConfigured: Boolean(state.app),
     clientId: state.app?.clientId ?? null,
+    repliesEnabled: Boolean(state.app?.hasSigningSecret),
     workspace: state.connection?.workspace ?? null,
     checkedAt: state.checkedAt ?? null,
     issue: state.issue ?? null,
@@ -85,7 +86,7 @@ export const createSlackSettings = ({ store, client, redirectUri, clock = Date.n
   return {
     get: async () => view(await store.read()),
     async saveApp(input, actorId) {
-      fields(input, ['revision', 'clientId', 'clientSecret']);
+      fields(input, ['revision', 'clientId', 'clientSecret', 'signingSecret']);
       const clientId = text(input.clientId, 128);
       const clientSecret = text(input.clientSecret, 1024);
       if (!/^\d+\.\d+$/.test(clientId)) throw invalid('Enter the Client ID from the Slack app.');
@@ -93,10 +94,21 @@ export const createSlackSettings = ({ store, client, redirectUri, clock = Date.n
       if (previous.connection && previous.app.clientId !== clientId) {
         throw invalid('Disconnect the current workspace before changing the Slack app.');
       }
-      const secretVersion = await store.writeSecret('app', { clientId, clientSecret });
-      return view(
-        await store.save(previous, { ...previous, app: { clientId, secretVersion } }, actorId),
-      );
+      // Slack signs the clicks and replies it sends with this secret. A save
+      // without one keeps the secret of the same app.
+      const isSameApp = previous.app?.clientId === clientId;
+      const signingSecret = input.signingSecret
+        ? text(input.signingSecret, 256)
+        : isSameApp && previous.app.hasSigningSecret
+          ? (await credentials(previous)).signingSecret
+          : undefined;
+      const secretVersion = await store.writeSecret('app', {
+        clientId,
+        clientSecret,
+        ...(signingSecret ? { signingSecret } : {}),
+      });
+      const app = { clientId, secretVersion, ...(signingSecret ? { hasSigningSecret: true } : {}) };
+      return view(await store.save(previous, { ...previous, app }, actorId));
     },
     async authorize(input, actorId) {
       fields(input, ['revision']);

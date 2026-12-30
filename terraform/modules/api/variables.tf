@@ -365,6 +365,16 @@ variable "notification_settings_lambda_name" {
   type        = string
 }
 
+variable "slack_interactions_lambda_invoke_arn" {
+  description = "Invoke ARN of the slack-interactions Lambda"
+  type        = string
+}
+
+variable "slack_interactions_lambda_name" {
+  description = "Name of the slack-interactions Lambda function"
+  type        = string
+}
+
 variable "private_subnet_ids" {
   description = "Private subnet IDs for Lambda VPC config"
   type        = list(string)

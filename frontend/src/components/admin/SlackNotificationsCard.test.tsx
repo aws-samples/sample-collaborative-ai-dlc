@@ -18,6 +18,7 @@ beforeEach(() => {
     state: 'not_configured',
     appConfigured: false,
     clientId: null,
+    repliesEnabled: false,
     workspace: null,
     checkedAt: null,
     issue: null,
@@ -78,6 +79,37 @@ describe('Slack admin card', () => {
     expect(screen.getByText('Not configured')).toBeVisible();
     expect(screen.queryByLabelText('Client Secret')).not.toBeInTheDocument();
     expect(screen.getByText('Credentials updated')).toBeVisible();
+  });
+  it('sends a signing secret with the credentials and shows that replies are on', async () => {
+    api.put.mockImplementationOnce(async (_path, { revision, clientId }) => {
+      stored = {
+        ...stored,
+        revision: revision + 1,
+        clientId,
+        appConfigured: true,
+        repliesEnabled: true,
+      };
+      return structuredClone(stored);
+    });
+    render(<SlackNotificationsCard />);
+    const user = await enterCredentials();
+    await user.type(screen.getByLabelText('Signing Secret (optional)'), 'test-signing-secret');
+    await user.click(screen.getByRole('button', { name: 'Save credentials' }));
+    expect(api.put).toHaveBeenCalledWith(`${PATH}/app`, {
+      revision: 0,
+      clientId: '123.456',
+      clientSecret: 'test-client-secret',
+      signingSecret: 'test-signing-secret',
+    });
+    expect(await screen.findByText('Replies from Slack are on.')).toBeVisible();
+  });
+  it('shows the Interactivity Request URL and how to turn replies on', async () => {
+    configured(true);
+    const user = userEvent.setup();
+    render(<SlackNotificationsCard />);
+    expect(await screen.findByText(/Replies from Slack are off/)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Setup guide' }));
+    expect(screen.getByText('https://canonical.example.com/api/slack/interactions')).toBeVisible();
   });
   it('opens empty replacement fields on Rotate and clears them on Cancel', async () => {
     configured();

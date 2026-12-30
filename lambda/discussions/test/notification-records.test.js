@@ -865,6 +865,66 @@ describe('record content', () => {
     ).toBe('a�.txt');
   });
 
+  it('holds the whole of a longer message and the title of the intent, until it is redacted', async () => {
+    const space = await seedSpace({ author: 'owner', reader: 'member' });
+    await g.V().has('Intent', 'id', space.intentId).property('title', 'Homepage').next();
+    const discussionId = await openThread(space);
+    const content = `First line\n\n${'x'.repeat(200)}`;
+    await post(space, discussionId, { id: 'dm-long-message', content });
+    expect((await replyOf(space.users.reader)).display).toMatchObject({
+      intentTitle: 'Homepage',
+      body: content,
+    });
+
+    await call('POST', path('/discussions/{discussionId}/messages/{messageId}/redact'), {
+      pathParameters: {
+        projectId: space.projectId,
+        intentId: space.intentId,
+        discussionId,
+        messageId: 'dm-long-message',
+      },
+      sub: space.users.author,
+    });
+    expect((await replyOf(space.users.reader)).display).not.toHaveProperty('body');
+  });
+
+  describe('a reply from Slack', () => {
+    const replyFromSlack = (space, discussionId, userId) =>
+      handler({
+        source: 'slack-reply',
+        userId,
+        projectId: space.projectId,
+        intentId: space.intentId,
+        discussionId,
+        messageId: 'dm-0123456789abcdef',
+        content: 'From Slack',
+      });
+
+    it('is posted once as the member and notifies the others', async () => {
+      const space = await seedSpace();
+      const { author, member, owner } = space.users;
+      await g.addV('User').property('id', member).property('email', 'member@example.com').next();
+      const discussionId = await openThread(space);
+      expect((await replyFromSlack(space, discussionId, member)).statusCode).toBe(201);
+      expect((await replyFromSlack(space, discussionId, member)).statusCode).toBe(200);
+      for (const userId of [author, owner]) {
+        expect((await replyOf(userId)).display).toMatchObject({
+          authorName: 'member@example.com',
+          excerpt: 'From Slack',
+        });
+      }
+    });
+
+    it('is refused for a Viewer and for somebody who is not a member', async () => {
+      const space = await seedSpace();
+      const discussionId = await openThread(space);
+      for (const userId of [space.users.viewer, 'stranger']) {
+        expect((await replyFromSlack(space, discussionId, userId)).statusCode).toBe(403);
+      }
+      expect(await recordsOf(space.users.owner)).toEqual([]);
+    });
+  });
+
   it('stays within the limits of the store for the largest message and a very long author name', async () => {
     const space = await seedSpace({ author: 'owner', reader: 'member', other: 'member' });
     const { reader, other } = space.users;
