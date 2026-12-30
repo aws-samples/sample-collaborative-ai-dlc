@@ -38,6 +38,7 @@ const bundles = [
   // Bundles the web-push library, which signs and encrypts browser push.
   ['notification-delivery-lambda', 'lambda/notification-delivery/.build/index.mjs'],
   ['notification-settings-lambda', 'lambda/notification-settings/.build/index.mjs'],
+  ['slack-interactions-lambda', 'lambda/slack-interactions/.build/index.mjs'],
 ];
 
 describe.each(bundles)('%s bundle', (name, bundlePath) => {

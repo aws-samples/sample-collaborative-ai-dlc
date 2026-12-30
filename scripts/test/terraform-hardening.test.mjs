@@ -452,6 +452,14 @@ test('the redaction alarm stays raised while the recovery pass keeps failing', (
   );
 });
 
+test('CloudFront forwards the signature of a Slack interaction to the API', () => {
+  const frontend = read('terraform/modules/frontend/main.tf');
+  const api = frontend.slice(frontend.indexOf('path_pattern           = "/api/*"'));
+  const [, headers] = api.match(/headers\s*=\s*\[([^\]]*)\]/);
+  assert.match(headers, /"X-Slack-Signature"/);
+  assert.match(headers, /"X-Slack-Request-Timestamp"/);
+});
+
 test('Neptune and production S3 resources resist accidental deletion', () => {
   const neptune = read('terraform/modules/data/neptune/main.tf');
   assert.match(neptune, /deletion_protection\s+= var\.deletion_protection/);
@@ -602,6 +610,7 @@ test('lambda_vpc_scope all places every Lambda in private subnets', () => {
     'terraform/modules/api/lambda/notification-settings.tf',
     'terraform/modules/api/lambda/notification-ingest.tf',
     'terraform/modules/api/lambda/notification-delivery.tf',
+    'terraform/modules/api/lambda/slack-interactions.tf',
     'terraform/modules/api/agents.tf',
     'terraform/modules/auth/main.tf',
     'terraform/modules/realtime/lambda.tf',
@@ -868,6 +877,7 @@ test('DynamoDB CMK access covers deployment and every runtime caller', () => {
               'notification-settings.tf',
               'notification-ingest.tf',
               'notification-delivery.tf',
+              'slack-interactions.tf',
               'user-access-cleanup.tf',
             ]
               .map((file) => read(`terraform/modules/api/lambda/${file}`))

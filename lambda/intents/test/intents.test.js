@@ -8916,6 +8916,104 @@ const seedQuorumEdit = (
 const seedIntentAnchor = (intentId) =>
   g.addV('Intent').property('id', intentId).property('title', 'Intent').next();
 
+describe('a gate answered from Slack', () => {
+  const fromSlack = (action, { sub, projectId, intentId }, fields = {}) =>
+    handler({
+      source: 'slack-gate',
+      action,
+      userId: sub,
+      projectId,
+      intentId,
+      humanTaskId: 'h1',
+      displayName: 'Ada',
+      ...fields,
+    });
+  const filled = { answers: [{ selectedOptions: [0] }] };
+  const seed = async (gate = {}) => {
+    const sub = `u-${randomUUID()}`;
+    const projectId = await seedV2Project(sub);
+    const intentId = JSON.parse((await createIntent(sub, projectId)).body).id;
+    seedGate(intentId, 'h1', { callbackId: 'cb-h1' });
+    const row = procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#h1'));
+    Object.assign(row, gate);
+    return { sub, projectId, intentId, row };
+  };
+  const stored = ({ intentId }) => procStore.get(keyOf(`EXEC#${intentId}`, 'HUMAN#h1'));
+  const resumed = () => lambdaMock.commandCalls(SendDurableExecutionCallbackSuccessCommand);
+
+  it('gives the form, records one answer as the member, and resumes the run once', async () => {
+    const world = await seed();
+    const { form } = JSON.parse((await fromSlack('form', world)).body);
+    expect(form).toEqual({
+      kind: 'question',
+      questions: [{ text: '?', type: 'single', options: [{ label: 'Yes' }] }],
+    });
+
+    expect((await fromSlack('answer', world, { filled })).statusCode).toBe(200);
+    expect(stored(world)).toMatchObject({
+      status: 'answered',
+      answer: filled,
+      answeredBy: world.sub,
+    });
+    expect((await fromSlack('answer', world, { filled })).statusCode).toBe(409);
+    expect(resumed()).toHaveLength(1);
+    expect(JSON.parse((await fromSlack('form', world)).body)).toEqual({ settled: true });
+  });
+
+  it('refuses somebody outside the space, a Viewer, and an intent of another space', async () => {
+    const world = await seed();
+    const viewer = randomUUID();
+    await seedMembership(world.projectId, viewer, 'viewer');
+    const otherSpace = await seedV2Project(world.sub);
+    for (const [caller, status] of [
+      [{ ...world, sub: randomUUID() }, 403],
+      [{ ...world, sub: viewer }, 403],
+      [{ ...world, projectId: otherSpace }, 404],
+    ]) {
+      expect((await fromSlack('form', caller)).statusCode).toBe(status);
+      expect((await fromSlack('answer', caller, { filled })).statusCode).toBe(status);
+    }
+    expect(stored(world).status).toBe('pending');
+    expect(resumed()).toHaveLength(0);
+  });
+
+  it('records a plain approval, and leaves every other decision to the platform', async () => {
+    const review = { kind: 'validation', questions: null, options: ['approve', 'request-changes'] };
+    const world = await seed(review);
+    const decision = { filled: { decision: 'approve' } };
+    for (const change of [
+      { findings: [{ severity: 'high' }] },
+      { findings: null, options: ['approve', 'request-changes', 'loop-back'] },
+    ]) {
+      Object.assign(stored(world), change);
+      expect(JSON.parse((await fromSlack('form', world)).body)).toEqual({});
+      expect((await fromSlack('answer', world, decision)).statusCode).toBe(400);
+    }
+    Object.assign(stored(world), review);
+    expect((await fromSlack('answer', world, decision)).statusCode).toBe(200);
+    expect(stored(world)).toMatchObject({ status: 'approved', answer: { decision: 'approve' } });
+  });
+
+  it('is not reachable through the API', async () => {
+    const world = await seed();
+    const response = await handler({
+      source: 'slack-gate',
+      action: 'answer',
+      userId: world.sub,
+      projectId: world.projectId,
+      intentId: world.intentId,
+      humanTaskId: 'h1',
+      filled,
+      httpMethod: 'POST',
+      path: `/projects/${world.projectId}/intents`,
+      pathParameters: { projectId: world.projectId },
+      ...claims('stranger'),
+    });
+    expect(response.statusCode).toBe(403);
+    expect(stored(world).status).toBe('pending');
+  });
+});
+
 describe('POST /gates/{id}/answer with steering', () => {
   it('does not expose the answer or resume its callback before attached steering commits', async () => {
     const sub = `u-${randomUUID()}`;

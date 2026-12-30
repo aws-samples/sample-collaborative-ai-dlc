@@ -38,13 +38,20 @@
 // No log line of this module holds a question, a prompt or a title.
 import { Logger } from '@aws-lambda-powertools/logger';
 import { gateOfPendingNotice } from '../shared/gate-pending-notice.js';
-import { gateNeed, gatePromptText, gateQuestionCount } from '../shared/notification-events.js';
+import { notificationLine, withNotificationBody } from '../shared/notification-display.js';
+import {
+  gateDetailText,
+  gateNeed,
+  gatePromptText,
+  gateQuestionCount,
+} from '../shared/notification-events.js';
 import {
   GATE_APPROVAL_TYPE,
   GATE_QUESTION_TYPE,
   SPACE_GATE_NOTIFICATION,
   SPACE_QUESTION_NOTIFICATION,
 } from '../shared/notification-registry.js';
+import { slackGateFormOf } from '../shared/slack/gate-form.js';
 import { NOTIFICATION_STORE_VALIDATION_ERROR } from '../shared/notification-store-record.js';
 
 const logger = new Logger({ persistentKeys: { component: 'intents' } });
@@ -56,26 +63,15 @@ export const GATE_INTENT_TITLE_LENGTH = 80;
 // One source event per gate. Gate IDs are unique within an execution only.
 export const gateSourceEventId = (executionId, humanTaskId) => `gate:${executionId}:${humanTaskId}`;
 
-// The text on one line: its first `length` UTF-16 units and '…' when it is
-// longer, one unit fewer when the cut would fall between the two halves of a
-// character. The result is well-formed Unicode, which the store requires.
-const lineOf = (value, length) => {
-  const text = (typeof value === 'string' ? value : '').toWellFormed().replace(/\s+/g, ' ').trim();
-  if (text.length <= length) return text;
-  const code = text.charCodeAt(length - 1);
-  const splitsPair = code >= 0xd800 && code <= 0xdbff;
-  return `${text.slice(0, splitsPair ? length - 1 : length)}…`;
-};
-
 // What a record shows: the title of the intent and the start of the prompt
 // of the gate, or of its first question when it has no prompt. A gate that
 // asks several questions says how many, so the one that is shown does not
 // read as the only one.
 const displayOf = (gate, meta, asksQuestions) => {
   const display = {};
-  const intentTitle = lineOf(meta.title, GATE_INTENT_TITLE_LENGTH);
+  const intentTitle = notificationLine(meta.title, GATE_INTENT_TITLE_LENGTH);
   if (intentTitle) display.intentTitle = intentTitle;
-  const excerpt = lineOf(gatePromptText(gate), GATE_EXCERPT_LENGTH);
+  const excerpt = notificationLine(gatePromptText(gate), GATE_EXCERPT_LENGTH);
   if (excerpt) display.excerpt = excerpt;
   const questions = asksQuestions ? gateQuestionCount(gate) : 0;
   if (questions > 1) display.questionCount = String(questions);
@@ -103,14 +99,18 @@ export const createGateNotifications = ({ store, whoMayActOnGate, publish }) => 
       action: 'decide',
     });
     const asksQuestions = gateNeed(gate) === 'answer';
+    const display = displayOf(gate, meta, asksQuestions);
     await publish([
       {
         eventType: asksQuestions ? GATE_QUESTION_TYPE : GATE_APPROVAL_TYPE,
         sourceEventId: gateSourceEventId(executionId, humanTaskId),
         projectId,
         intentId,
-        target: { humanTaskId },
-        display: displayOf(gate, meta, asksQuestions),
+        target: { humanTaskId, ...(slackGateFormOf(gate) ? { slackForm: 'true' } : {}) },
+        // Everything the gate asks, for the people who may answer it. A shared
+        // channel can have readers who are not members of the space, so its
+        // record holds the excerpt only.
+        display: withNotificationBody(display, gateDetailText(gate)),
         recipients,
       },
       {
@@ -120,7 +120,7 @@ export const createGateNotifications = ({ store, whoMayActOnGate, publish }) => 
         projectId,
         intentId,
         target: { humanTaskId },
-        display: displayOf(gate, meta, asksQuestions),
+        display,
       },
     ]);
     return { recipients: recipients.length };

@@ -67,7 +67,8 @@ describe('the notification request of a pending gate', () => {
         sourceEventId: 'gate:i1:q-1',
         projectId: 'p1',
         intentId: 'i1',
-        target: { humanTaskId: 'q-1' },
+        // The question has a form in Slack.
+        target: { humanTaskId: 'q-1', slackForm: 'true' },
         display: {
           intentTitle: 'Customer portal',
           excerpt: 'Which database should the service use?',
@@ -136,7 +137,10 @@ describe('the notification request of a pending gate', () => {
       intentTitle: 'Customer portal',
       excerpt: 'Which database should the service use?',
       questionCount: '3',
+      body: '1. Which database should the service use?\n2. Which region?\n3. Who owns the data?',
     });
+    // A shared channel can have readers outside the space.
+    expect(world.spaceRequests()[0].display).not.toHaveProperty('body');
     expect(notificationTypes.describe(world.requests()[0]).text).toBe(
       '3 questions in “Customer portal”',
     );

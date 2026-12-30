@@ -1725,8 +1725,8 @@ A message that is handled late is written without its excerpt. The function
 hands the writer the time of the event (`time`: when the bus took the message
 from its producer), and a message that is older than 16 minutes
 (`NOTIFICATION_MESSAGE_FRESH_SECONDS`), or whose event names no time, gets a
-record with everything but `display.excerpt`. The excerpt quotes the source of
-the notification, and a producer can only correct a record that is stored when
+record with everything but `display.excerpt` and `display.body`. Both quote the
+source of the notification, and a producer can only correct a record that is stored when
 its display replacement is handled. The bus and the function try a message for
 less than 16 minutes, so only a message that was given up and is handled again
 by hand is that old. A display replacement is handled the same at any age.
@@ -1837,6 +1837,43 @@ expiry and occurrence. This prevents duplicate posts on replay or concurrent
 delivery, but an interrupted attempt or uncertain response can lose a message.
 Only explicit rate-limit refusals receive a bounded retry; Slack failures do
 not replay delivery on other channels.
+
+A message is built from Slack rich text elements
+(`lambda/notification-delivery/slack-rich-text.js`): the Markdown of `body`, or of
+the excerpt, becomes formatting, but text can never mention anyone, and a link
+always shows its address.
+
+**Replies from Slack.** `POST /slack/interactions` is the Interactivity Request URL
+of the Slack app, served by `lambda/slack-interactions`. It is the one route
+without an authorizer: the function accepts a request only with a valid
+`X-Slack-Signature` (HMAC-SHA256 with the app's signing secret, at most five
+minutes old) for the connected app and workspace. CloudFront forwards the two
+signature headers. The signing secret is stored with the app credentials, and
+`channels.slack.app.hasSigningSecret` says that there is one; without it messages
+have no buttons and the route refuses every request.
+
+The **Reply** button names the thread and the platform user the message was sent
+to. The function requires that the Slack user who signed the request is the
+verified account linked to that user, and opens a modal. A submission is
+acknowledged within Slack's three seconds and handed to an asynchronous
+invocation of the same function. That one invokes the discussions function
+(`source: "slack-reply"`), which handles it as the post request of that member:
+membership, write access, limits, broadcast and notifications are those of the
+application. The message ID is derived from the ID of the modal, so a repeated
+submission or invocation posts once. The outcome is posted in the thread of the
+Slack message, with the text of a reply that was not posted. No log line holds it.
+
+**Gates from Slack.** `lambda/shared/slack/gate-form.js` says which gates have a
+form in Slack: questions within the limits of a modal, and a review or approval
+that offers exactly `approve` and `request-changes`, without findings and without
+a recommended loop-back. The record of such a gate has `target.slackForm`, and
+only then does the message have a button. The form is read from the gate when the
+button is used. `lambda/slack-interactions` invokes the intents function
+(`source: "slack-gate"`, `lambda/intents/slack-gates.js`), which checks
+membership, write access and the right to decide, and passes an answer to the
+handler of the answer route. The rules of that route, its compare-and-set on
+`pending` and the resume of the run are therefore the same for both. A request of
+the API cannot name this source.
 
 Admin checks and delivery share token refresh through
 `lambda/shared/slack/connection.js`, using the existing revision and secret-version
@@ -2101,9 +2138,12 @@ not depend on who is connected.
   adds nothing.
 - Each request has `projectId`, `intentId`,
   `target = { discussionId, messageId, entityType, entityId }` and
-  `display = { authorName, excerpt }`. The excerpt is the text up to 140
-  characters, then `…`; the file names when the message has no text. A redacted
-  message gives a request without an excerpt.
+  `display = { authorName, excerpt, body, intentTitle, threadTitle }`. The excerpt
+  is the text up to 140 characters, then `…`; the file names when the message has
+  no text. `body` is the text with its line breaks, up to 2500 characters and to
+  the size limit of `display`; it is left out when the excerpt is the whole text.
+  `threadTitle` is what the thread is about, when that is not the intent itself.
+  A redacted message gives a request without an excerpt and without a body.
 
 **Redaction.** Redacting a message also takes its text out of the records. The
 service publishes two display replacements (see
@@ -2258,12 +2298,14 @@ again and publishes the request:
 - The person who started the intent is a recipient only as one of those
   members. Nobody is left out as the author: a gate has none.
 - Each request has `projectId`, `intentId`, `target = { humanTaskId }` and
-  `display = { intentTitle, excerpt, questionCount }`: the title of the intent
+  `display = { intentTitle, excerpt, questionCount, body }`: the title of the intent
   up to 80 characters and the prompt of the gate up to 140, on one line, then
   `…`. For a question of an agent that text is its first question. Either is
   left out when it is empty. `questionCount` is the number of questions as
   text, and only a `gate.question` request whose gate asks more than one has
-  it: one gate gives one record, however many questions it asks.
+  it: one gate gives one record, however many questions it asks. `body` holds the
+  whole prompt, or every question with its options, up to 2500 characters. Only the
+  personal request has it: a shared channel can have readers outside the space.
 - Whether a recipient gets the record is decided by the writer, from the
   notification settings of that person and their membership.
 - A gate that is not `pending` when the notice is handled gives no request,

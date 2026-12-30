@@ -137,6 +137,31 @@ export const gatePromptText = (gate) => {
 // and for a list that cannot be read.
 export const gateQuestionCount = (gate) => gateQuestions(gate).length;
 
+const lineOfText = (text) => (typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '');
+
+// All a gate asks, as Markdown: its prompt, or each of its questions with the
+// options to choose from. Several questions are numbered.
+export const gateDetailText = (gate) => {
+  if (typeof gate?.prompt === 'string' && gate.prompt.trim()) return gate.prompt.trim();
+  const questions = gateQuestions(gate)
+    .map((question) => ({
+      text: lineOfText(
+        typeof question === 'string' ? question : (question?.text ?? question?.question),
+      ),
+      options: (Array.isArray(question?.options) ? question.options : [])
+        .map((option) => lineOfText(typeof option === 'string' ? option : option?.label))
+        .filter(Boolean),
+    }))
+    .filter(({ text }) => text);
+  const isList = questions.length > 1;
+  return questions
+    .flatMap(({ text, options }, index) => [
+      isList ? `${index + 1}. ${text}` : text,
+      ...options.map((option) => `${isList ? '  ' : ''}- ${option}`),
+    ])
+    .join('\n');
+};
+
 // What a gate needs from a human, or null when the gate couldn't be read. A
 // checkpoint confirmation is a `question` row asking to approve a plan or
 // summary, so it is an approval.

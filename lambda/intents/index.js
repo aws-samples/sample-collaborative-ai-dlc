@@ -123,6 +123,7 @@ import { isGatePendingNotice } from '../shared/gate-pending-notice.js';
 import { createNotificationPublisher } from '../shared/notification-publisher.js';
 import { createGateAccess } from './gate-access.js';
 import { createGateNotifications } from './gate-notifications.js';
+import { createSlackGates, isSlackGateRequest } from './slack-gates.js';
 import { createIntentMethodologyLoader } from '../shared/intent-methodology.js';
 import {
   effectiveStageSkipping,
@@ -3920,6 +3921,13 @@ const handleGateAnswer = async ({
     steering: steer ? mapSteering(steer) : null,
   });
 };
+
+const handleSlackGate = createSlackGates({
+  store,
+  authorize,
+  mayActOnGate,
+  answerGate: handleGateAnswer,
+});
 
 // POST /projects/{projectId}/intents/{intentId}/resume
 // Re-attempt the durable callback for an answer that was recorded but whose
@@ -9634,6 +9642,7 @@ export const handler = async (event, context) => {
       );
     }
 
+    if (isSlackGateRequest(event)) return await handleSlackGate({ g, event, response });
     if (event.action === 'realtime-permissions' && !event.requestContext && !event.httpMethod)
       return await stageDocumentPermissions(g, event);
     const auth = await authorize(g, projectId, sub, response);

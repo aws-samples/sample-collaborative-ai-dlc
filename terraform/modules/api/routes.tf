@@ -4733,6 +4733,47 @@ resource "aws_lambda_permission" "notification_settings" {
   source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/*"
 }
 
+# /slack/interactions — the Interactivity Request URL of the Slack app: Slack
+# reports here what a person does with the buttons of a notification. Slack has
+# no session on the platform, so this route has no authorizer. The function
+# accepts a request only with a valid signature of the Slack app. No browser
+# calls it, so it has no CORS method.
+resource "aws_api_gateway_resource" "slack" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.api.id
+  path_part   = "slack"
+}
+
+resource "aws_api_gateway_resource" "slack_interactions" {
+  rest_api_id = aws_api_gateway_rest_api.main.id
+  parent_id   = aws_api_gateway_resource.slack.id
+  path_part   = "interactions"
+}
+
+resource "aws_api_gateway_method" "slack_interactions" {
+  rest_api_id   = aws_api_gateway_rest_api.main.id
+  resource_id   = aws_api_gateway_resource.slack_interactions.id
+  http_method   = "POST"
+  authorization = "NONE"
+}
+
+resource "aws_api_gateway_integration" "slack_interactions" {
+  rest_api_id             = aws_api_gateway_rest_api.main.id
+  resource_id             = aws_api_gateway_resource.slack_interactions.id
+  http_method             = aws_api_gateway_method.slack_interactions.http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = var.slack_interactions_lambda_invoke_arn
+}
+
+resource "aws_lambda_permission" "slack_interactions" {
+  statement_id  = "AllowAPIGatewayInvoke"
+  action        = "lambda:InvokeFunction"
+  function_name = var.slack_interactions_lambda_name
+  principal     = "apigateway.${local.dns_suffix}"
+  source_arn    = "${aws_api_gateway_rest_api.main.execution_arn}/*/POST/api/slack/interactions"
+}
+
 # /users/me/realtime-token — the scope token for the personal channel of the
 # signed-in person on the WebSocket API: the channel on which notifications
 # reach the open application (the in-app channel). It is served by the
