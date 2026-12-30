@@ -13,7 +13,13 @@
 //   QUEUED, no buildId    prepared, CodeBuild never confirmed   -> submitBuild
 //
 // submitBuild passes the revision id as the CodeBuild idempotency token, so a
-// submission repeated within CodeBuild's token window returns the same build.
+// submission repeated within CodeBuild's token window returns the same build;
+// after the window it fails the revision instead of submitting again
+// (index.js resumeSubmission).
+//
+// A request that resumes an earlier request's revision records it under its
+// own revision id (a REQUEST lookup), so a retry of that request finds the
+// revision it resumed, even once it is published.
 import { createHash } from 'node:crypto';
 
 export const requestRevisionId = (environmentId, requestId) =>
@@ -64,9 +70,18 @@ export const createRebuilder = ({ store, startBuild, submitBuild }) => {
     const revisionId = requestRevisionId(environmentId, requestId);
     const existing = await store.getRevision(environmentId, revisionId);
     if (existing?.requestId === requestId) return carryOn(environment, existing, actor, 'started');
+    // Only a background request resumes another request's revision.
+    const resumed = protectCurrent ? await store.getLookup('REQUEST', revisionId) : null;
+    if (resumed) {
+      const revision = await store.getRevision(environmentId, resumed.revisionId);
+      return carryOn(environment, revision, actor, 'resumed');
+    }
     if (protectCurrent && environment.currentRevisionId !== environment.publishedRevisionId) {
       const current = await store.getRevision(environmentId, environment.currentRevisionId);
-      if (interrupted(current)) return carryOn(environment, current, actor, 'resumed');
+      if (interrupted(current)) {
+        await store.putLookup('REQUEST', revisionId, environmentId, current.revisionId);
+        return carryOn(environment, current, actor, 'resumed');
+      }
       if (!(current?.requestId && current.status === 'FAILED')) {
         return { outcome: 'busy', environment, revision: current };
       }

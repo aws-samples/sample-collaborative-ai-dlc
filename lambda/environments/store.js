@@ -399,6 +399,7 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
       'buildArn',
       'buildLogUrl',
       'contextPrefix',
+      'buildRequestedAt',
       'generatedDockerfile',
       'imageUri',
       'imageDigest',
@@ -778,8 +779,14 @@ export const createEnvironmentStore = ({ ddb, tableName, clock, ids } = {}) => {
     if (!environment?.publishedRevisionId) return null;
     const published = await getRevision('standard', environment.publishedRevisionId);
     // A patched Standard revision (refresh.js) is its own image built on this
-    // core, with its own scan: nothing to stage or backfill.
-    if (published?.coreImageDigest === coreImageDigest) return null;
+    // core, with its own scan: nothing to stage. Only the x86_64 variant of
+    // this core is backfilled, as for the core's own revision below.
+    if (published?.coreImageDigest === coreImageDigest) {
+      if (!published.amd64Image && coreAmd64Image) {
+        await updateRevision('standard', published.revisionId, { amd64Image: coreAmd64Image });
+      }
+      return null;
+    }
     if (published?.imageDigest === coreImageDigest) {
       // Same core as this deployment — backfill fields that predate them being
       // stored with the revision. The amd64 variant belongs to THIS digest, so

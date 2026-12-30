@@ -255,6 +255,9 @@ const startBuild = async ({ store, environment, revision, actor, deps }) => {
       flattenedRecipe,
       contextPrefix: prefix,
       generatedDockerfile: context.dockerfile,
+      // When the submission began: it bounds how long the idempotency token
+      // can recover it (resumeSubmission).
+      buildRequestedAt: new Date().toISOString(),
       failure: null,
     },
     { fromStatus: revision.status },
@@ -262,10 +265,34 @@ const startBuild = async ({ store, environment, revision, actor, deps }) => {
   return submitBuild({ store, environment, revision: queued, actor, deps });
 };
 
+// Marks a QUEUED revision whose build could not be started FAILED, and its
+// environment with it while it is still the current work.
+const recordSubmissionFailure = async ({ store, environment, revision, failure }) => {
+  try {
+    await store.updateRevision(
+      environment.environmentId,
+      revision.revisionId,
+      { status: 'FAILED', failure },
+      { fromStatus: 'QUEUED' },
+    );
+    await store.updateEnvironment(
+      environment.environmentId,
+      {
+        status: 'FAILED',
+      },
+      {
+        ifCurrentRevisionId: revision.revisionId,
+        unlessRetired: true,
+      },
+    );
+  } catch (stateError) {
+    logger.error('Unable to record environment image build start failure', stateError);
+  }
+};
+
 // Starts the CodeBuild build of a QUEUED revision whose context is uploaded.
-// Also how the shared rebuild path (rebuild.js) carries on a submission that
-// stopped after queuing: the revision id is the idempotency token, so a
-// repeated submission within CodeBuild's token window returns the same build.
+// The revision id is the idempotency token, so a repeated submission within
+// CodeBuild's token window returns the same build (resumeSubmission).
 const submitBuild = async ({ store, environment, revision, actor, deps }) => {
   const backend = runtimeBackendFor(environment);
   const prefix = revision.contextPrefix;
@@ -311,31 +338,16 @@ const submitBuild = async ({ store, environment, revision, actor, deps }) => {
       }),
     );
   } catch (error) {
-    const failure = {
-      reason: 'image_build_start_failed',
-      detail: error.message,
-      failedAt: new Date().toISOString(),
-    };
-    try {
-      await store.updateRevision(
-        environment.environmentId,
-        revision.revisionId,
-        { status: 'FAILED', failure },
-        { fromStatus: 'QUEUED' },
-      );
-      await store.updateEnvironment(
-        environment.environmentId,
-        {
-          status: 'FAILED',
-        },
-        {
-          ifCurrentRevisionId: revision.revisionId,
-          unlessRetired: true,
-        },
-      );
-    } catch (stateError) {
-      logger.error('Unable to record environment image build start failure', stateError);
-    }
+    await recordSubmissionFailure({
+      store,
+      environment,
+      revision,
+      failure: {
+        reason: 'image_build_start_failed',
+        detail: error.message,
+        failedAt: new Date().toISOString(),
+      },
+    });
     throw Object.assign(new Error('Unable to start environment image build'), {
       statusCode: 502,
       code: 'IMAGE_BUILD_START_FAILED',
@@ -371,6 +383,41 @@ const submitBuild = async ({ store, environment, revision, actor, deps }) => {
     revision: updatedRevision,
     requestedBy: actor,
   };
+};
+
+// CodeBuild returns the same build for a repeated idempotency token for five
+// minutes; a margin is kept for the time between recording buildRequestedAt
+// and CodeBuild receiving the first request.
+const SUBMISSION_TOKEN_WINDOW_MS = 4 * 60 * 1000;
+
+// How the shared rebuild path (rebuild.js) carries on a QUEUED revision with no
+// build recorded. Within the token window, submitting again returns the build
+// an earlier attempt may have started. After it, that build cannot be found
+// with this function's permissions and submitting could start a second one, so
+// the revision fails with what the administrator needs to check.
+const resumeSubmission = async ({ store, environment, revision, actor, deps }) => {
+  const requestedAt = Date.parse(revision.buildRequestedAt ?? '');
+  if (Date.now() - requestedAt < SUBMISSION_TOKEN_WINDOW_MS) {
+    return submitBuild({ store, environment, revision, actor, deps });
+  }
+  await recordSubmissionFailure({
+    store,
+    environment,
+    revision,
+    failure: {
+      reason: 'image_build_submission_unconfirmed',
+      detail:
+        `The image build for this revision may have started, but it was not recorded and ` +
+        `can no longer be submitted safely. In CodeBuild project ` +
+        `${process.env.ENVIRONMENT_CODEBUILD_PROJECT}, stop any build with ` +
+        `REVISION_ID=${revision.revisionId}, then retry this revision.`,
+      failedAt: new Date().toISOString(),
+    },
+  });
+  throw Object.assign(new Error('The image build submission could not be confirmed'), {
+    statusCode: 409,
+    code: 'IMAGE_BUILD_SUBMISSION_UNCONFIRMED',
+  });
 };
 
 // Clones the environment's published recipe onto its base's latest published
@@ -552,7 +599,7 @@ export const createHandler = ({
   const rebuilder = createRebuilder({
     store,
     startBuild: (args) => startBuild({ store, ...args, deps }),
-    submitBuild: (args) => submitBuild({ store, ...args, deps }),
+    submitBuild: (args) => resumeSubmission({ store, ...args, deps }),
   });
   const refreshSubmitter = createRefreshSubmitter({
     store,
@@ -879,6 +926,11 @@ export const createHandler = ({
       flattenedRecipe: revision.flattenedRecipe,
       createdBy: actor,
       reason: 'retry',
+      // A patched Standard revision's core image and its x86_64 variant.
+      attributes: {
+        ...(revision.coreImageDigest ? { coreImageDigest: revision.coreImageDigest } : {}),
+        ...(revision.amd64Image ? { amd64Image: revision.amd64Image } : {}),
+      },
     });
     return response(
       202,

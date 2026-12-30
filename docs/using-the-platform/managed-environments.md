@@ -1025,8 +1025,14 @@ it off.
 - Each run's requests have a stable identity per environment, so a retried or
   repeated delivery of the same scheduled time reuses the revision it created
   rather than building again. A run interrupted after creating or queuing a
-  revision carries on with that revision the next time. Manual rebuilds use
-  the same path.
+  revision carries on with that revision the next time, and a run that carries
+  on an earlier run's revision records it, so its own retry finds it too.
+  Manual rebuilds use the same path.
+- When a build may have started but was never recorded, a retry within four
+  minutes gets the same build back. After that the revision fails with
+  `image_build_submission_unconfirmed` rather than risk a second build: stop
+  any build in the CodeBuild project whose `REVISION_ID` is that revision,
+  then retry the revision.
 - Nothing is accepted, published or rebuilt downstream automatically, and a
   core update a deployment stages for Standard is published by an
   administrator as before.

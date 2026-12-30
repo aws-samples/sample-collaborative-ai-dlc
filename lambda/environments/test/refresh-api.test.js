@@ -88,6 +88,7 @@ const createStore = ({ osUpdates = true, settings = null } = {}) => {
     ],
   ]);
   let refresh = settings;
+  const lookups = new Map();
   const store = {
     seedSystemEnvironments: vi.fn(),
     stageCoreRevision: vi.fn(),
@@ -129,6 +130,10 @@ const createStore = ({ osUpdates = true, settings = null } = {}) => {
     }),
     recordRefreshRun: vi.fn(async (run) => {
       refresh = { ...refresh, lastRun: run };
+    }),
+    getLookup: vi.fn(async (kind, id) => lookups.get(`${kind}#${id}`) ?? null),
+    putLookup: vi.fn(async (kind, id, environmentId, revisionId) => {
+      lookups.set(`${kind}#${id}`, { environmentId, revisionId });
     }),
   };
   return { store, revisions };
