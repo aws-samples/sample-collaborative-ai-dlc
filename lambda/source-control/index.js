@@ -44,6 +44,13 @@ import { parseAzureBoardsProject } from '../shared/git-providers/azure-boards-pr
 import { parseAzureRepo } from '../shared/git-providers/azure-devops-repo.js';
 import { isAzureBoardsOperation, operateAzureBoards } from './azure-boards.js';
 import { serveMethodologyEntry } from './methodology-connections.js';
+import {
+  GITLAB_PLATFORM_AUTH_TYPE,
+  GITLAB_PLATFORM_FAULT_CODES,
+  gitlabPlatformFault,
+  platformAccountChanged,
+  platformIdentityError,
+} from '../shared/gitlab-platform-identity.js';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const ssm = new SSMClient({});
@@ -193,6 +200,28 @@ const bindingStatusForProject = (repos, bindings, { privileged = false } = {}) =
   };
 };
 
+// Readiness of a GitLab platform identity binding: the probe also checks the
+// token still belongs to the account the binding was verified as, and reads
+// the identity's own faults (see platformIdentityError) so a rejected token
+// says a platform administrator must act, and losing a private project
+// invalidates the binding as losing access to a visible one does.
+const platformIdentityReadiness = async (adapter, ctx, binding, repo) => {
+  let access;
+  let identity;
+  try {
+    [access, identity] = await Promise.all([
+      adapter.getRepositoryAccess(ctx, repo),
+      adapter.getAuthenticatedUser(ctx),
+    ]);
+  } catch (error) {
+    throw platformIdentityError(error, ctx.instance, { repositoryProbe: true });
+  }
+  if (platformAccountChanged(binding, identity)) {
+    throw gitlabPlatformFault('GITLAB_PLATFORM_ACCOUNT_CHANGED', ctx.instance);
+  }
+  return access;
+};
+
 const validateProjectBindings = async ({
   projectId,
   repos,
@@ -259,14 +288,15 @@ const validateProjectBindings = async ({
         requiredAccess: 'write',
       });
       const adapter = getProvider(repo.provider);
-      const access = await adapter.getRepositoryAccess(
-        {
-          instance: adapter.instanceFor(binding.repo),
-          token: credential.token,
-          ...(credential.refresh ? { onRefresh: credential.refresh } : {}),
-        },
-        repo.repo,
-      );
+      const ctx = {
+        instance: adapter.instanceFor(binding.repo),
+        token: credential.token,
+        ...(credential.refresh ? { onRefresh: credential.refresh } : {}),
+      };
+      const access =
+        binding.authType === GITLAB_PLATFORM_AUTH_TYPE
+          ? await platformIdentityReadiness(adapter, ctx, binding, repo.repo)
+          : await adapter.getRepositoryAccess(ctx, repo.repo);
       // App bindings: the probe reaching the repo is the whole check. GET
       // /repos `permissions` is user-authority shaped and unreliable for
       // installation tokens; write authority was proven when the repo-scoped
@@ -293,7 +323,9 @@ const validateProjectBindings = async ({
         reason:
           error.code === 'MISSING_SCOPES'
             ? 'The delegated connection is missing required scopes'
-            : 'The project credential could not access this repository',
+            : GITLAB_PLATFORM_FAULT_CODES.includes(error.code)
+              ? error.message
+              : 'The project credential could not access this repository',
       });
     }
   }
@@ -707,7 +739,11 @@ export const handler = async (event, context) => {
         } catch (error) {
           // A platform fault (SSM read) is not a repository verdict: let the
           // outer handler return its safe 5xx instead of a 409.
-          if (error.code === 'CODECOMMIT_CONNECTION_UNAVAILABLE') throw error;
+          if (
+            error.code === 'CODECOMMIT_CONNECTION_UNAVAILABLE' ||
+            error.code === 'GITLAB_PLATFORM_UNAVAILABLE'
+          )
+            throw error;
           failures.push({
             provider: repo.provider,
             repo: repo.repo,

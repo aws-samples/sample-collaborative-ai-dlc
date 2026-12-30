@@ -224,6 +224,38 @@ describe('broker source-control security matrix', () => {
     },
   );
 
+  it('serves a GitLab platform identity binding with the identity as committer', async () => {
+    // #1210: the engine keeps the intent starter as author and commits as the
+    // identity the binding verified, never as the person who bound it.
+    const deps = harness({
+      execution: { repos: ['group/web'], gitProvider: 'gitlab' },
+      binding: {
+        authType: 'gitlab-platform',
+        provider: 'gitlab',
+        repo: 'group/web',
+        boundByUserId: 'member',
+        boundByDisplayName: 'Member Name',
+        actorLogin: 'platform-bot',
+        actorName: 'Platform Bot',
+        actorEmail: '42+platform-bot@users.noreply.gitlab.com',
+      },
+    });
+    await expect(
+      authorizeCredentialRequest(
+        {
+          ...request,
+          provider: 'gitlab',
+          repository: 'group/web',
+          gatewayGrant: await token(),
+        },
+        deps,
+      ),
+    ).resolves.toEqual({
+      committer: { name: 'Platform Bot', email: '42+platform-bot@users.noreply.gitlab.com' },
+    });
+    expect(resolveBindingCredential).not.toHaveBeenCalled();
+  });
+
   it('denies missing META before checking a binding or resolving credentials', async () => {
     const deps = { ...harness(), ddbClient: { send: vi.fn(async () => ({})) } };
     await expect(

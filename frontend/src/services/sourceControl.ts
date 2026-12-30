@@ -1,4 +1,4 @@
-import { api } from './api';
+import { ApiError, api } from './api';
 import {
   gitInstanceForRepo,
   type GitComment,
@@ -44,6 +44,7 @@ export type SourceControlAuthType =
   | 'github-oauth'
   | 'github-app'
   | 'gitlab-oauth'
+  | 'gitlab-platform'
   | 'bitbucket-oauth'
   | 'azure-devops-oauth'
   | 'codecommit-role';
@@ -85,6 +86,13 @@ export const SOURCE_CONTROL_AUTH_OPTIONS: Record<GitProvider, SourceControlAuthO
       description: 'The space delegates your personal GitLab connection for repository access.',
       requiresDelegationConfirmation: true,
     },
+    {
+      authType: 'gitlab-platform',
+      label: 'GitLab platform identity',
+      description:
+        'Merge requests and review replies are made as the GitLab platform identity set up by your platform admin, which also commits; the person who starts an intent stays the commit author. You and the identity both need Developer access to a repository to bind it.',
+      requiresDelegationConfirmation: false,
+    },
   ],
   bitbucket: [
     {
@@ -113,6 +121,28 @@ export const SOURCE_CONTROL_AUTH_OPTIONS: Record<GitProvider, SourceControlAuthO
     },
   ],
 };
+
+// Whether binding with an auth type needs the member's own connection to the
+// provider: every OAuth delegation, and the GitLab platform identity, which
+// binds only repositories the member can reach themselves.
+export const needsPersonalConnection = (authType: SourceControlAuthType) =>
+  authType.endsWith('-oauth') || authType === 'gitlab-platform';
+
+// Auth types offered for a provider. The GitLab platform identity is offered
+// only on hosts that have one, or where a binding already uses it.
+export const availableAuthOptions = (
+  provider: GitProvider,
+  {
+    platformIdentityConfigured = false,
+    current,
+  }: { platformIdentityConfigured?: boolean; current?: SourceControlAuthType | null } = {},
+): SourceControlAuthOption[] =>
+  SOURCE_CONTROL_AUTH_OPTIONS[provider].filter(
+    (option) =>
+      option.authType !== 'gitlab-platform' ||
+      platformIdentityConfigured ||
+      current === 'gitlab-platform',
+  );
 
 // The preferred (default) auth type for a provider — first option in the list.
 // Accepts a not-yet-selected provider (empty string in the create-project
@@ -188,6 +218,22 @@ export const repoListSource = (
   )?.authType === 'github-app'
     ? 'github-app'
     : 'oauth';
+
+// The per-repository reasons of a 409 from a bind, so a refusal of the
+// platform identity's access (or the member's) says which and why instead of
+// only that verification failed.
+export const bindFailureMessage = (error: unknown): string | null => {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const repositories = error.body?.repositories;
+  if (!Array.isArray(repositories) || repositories.length === 0) return null;
+  const lines = repositories
+    .map((entry) => {
+      const { repo, reason } = (entry ?? {}) as { repo?: unknown; reason?: unknown };
+      return typeof repo === 'string' && typeof reason === 'string' ? `${repo}: ${reason}` : null;
+    })
+    .filter((line): line is string => line !== null);
+  return lines.length ? lines.join('\n') : null;
+};
 
 export const sourceControlService = {
   getStatus: (projectId: string) =>

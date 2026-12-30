@@ -77,7 +77,7 @@ const makeTracker = (overrides: Partial<TrackerBinding>): TrackerBinding => ({
 });
 
 const sourceControlStatus = (
-  authType: 'github-app' | 'github-oauth' | 'gitlab-oauth',
+  authType: 'github-app' | 'github-oauth' | 'gitlab-oauth' | 'gitlab-platform',
 ): ProjectSourceControlStatus => ({
   ready: true,
   repositories: [
@@ -337,12 +337,12 @@ describe('TrackersTab — tracker reconnection', () => {
       true,
     ],
     [
-      'a GitLab Issues binding',
+      'a read-only GitLab Issues binding',
       makeProject({
         gitProvider: 'gitlab',
         trackers: [makeTracker({ provider: 'gitlab-issues' })],
       }),
-      true,
+      false,
     ],
     [
       'a Jira binding',
@@ -382,6 +382,31 @@ describe('TrackersTab — tracker reconnection', () => {
       expect(await screen.findByRole('button', { name: 'Reconnect' })).toBeInTheDocument();
     },
   );
+
+  it('hides OAuth reconnection for a tracker backed by a GitLab platform identity binding', async () => {
+    // #1210: GitLab Issues calls go through the space binding, so they run as
+    // the platform identity; there is no member OAuth identity to reconnect.
+    getSourceControlStatus.mockResolvedValue(sourceControlStatus('gitlab-platform'));
+
+    render(
+      <TrackersTab
+        project={makeProject({
+          gitProvider: 'gitlab',
+          trackers: [makeTracker({ provider: 'gitlab-issues' })],
+        })}
+        canEdit
+        reload={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(getSourceControlStatus).toHaveBeenCalledWith('project-1');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Reconnect' })).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeInTheDocument();
+  });
 
   it('keeps reconnection available for Jira trackers', async () => {
     render(

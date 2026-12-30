@@ -193,6 +193,37 @@ describe('gitlab handler', () => {
     });
   });
 
+  describe('GET /status platform identity (#1210)', () => {
+    it('reports a host that has a platform identity, without reading its secret', async () => {
+      mockOAuthSecret();
+      mockGitConnection({
+        userId: USER_ID,
+        provider: 'gitlab',
+        scope: 'api read_user',
+        parameterName: `/${SSM_PREFIX}/${USER_ID}`,
+      });
+      const handler = await loadHandler();
+      let res = await handler(makeEvent('GET', '/gitlab/status'));
+      expect(JSON.parse(res.body)).not.toHaveProperty('platformIdentity');
+
+      vi.stubEnv(
+        'GITLAB_PLATFORM_IDENTITY_SECRETS',
+        JSON.stringify({ 'gitlab.com': 'gitlab-platform-token' }),
+      );
+      vi.stubEnv('GITLAB_DEFAULT_AUTH_TYPE', 'gitlab-platform');
+      res = await handler(makeEvent('GET', '/gitlab/status'));
+      expect(JSON.parse(res.body)).toMatchObject({
+        connected: true,
+        platformIdentity: { configured: true, defaultAuthType: 'gitlab-platform' },
+      });
+      expect(
+        secretsMock
+          .commandCalls(GetSecretValueCommand)
+          .every((call) => call.args[0].input.SecretId !== 'gitlab-platform-token'),
+      ).toBe(true);
+    });
+  });
+
   describe('self-managed instance', () => {
     const instance = 'git.example.com';
     beforeEach(() =>

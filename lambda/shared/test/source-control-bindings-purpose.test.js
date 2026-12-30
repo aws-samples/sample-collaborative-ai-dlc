@@ -39,6 +39,15 @@ const delegated = (repo, userId) => ({
   credentialRef: `oauth#github#${userId}`,
   connectionUserId: userId,
 });
+// #1210: bound by owner-a's own access, delivered as the platform identity.
+// Nothing of owner-a's is stored or used after the bind.
+const throughPlatform = (repo, userId) => ({
+  provider: 'gitlab',
+  repo,
+  authType: 'gitlab-platform',
+  credentialRef: 'gitlab-platform#gitlab.com',
+  boundByUserId: userId,
+});
 const throughApp = (repo) => ({
   provider: 'github',
   repo,
@@ -392,5 +401,20 @@ describe('the purpose of a source-control binding', () => {
     expect(
       await getBinding(ddb, SPACE, 'github', 'acme/rules', { purpose: METHODOLOGY }),
     ).toMatchObject({ status: 'active' });
+  });
+
+  it('leaves a GitLab platform identity binding alone when the member who bound it leaves or disconnects', async () => {
+    await replaceProjectBindings(ddb, SPACE, [
+      delegated('acme/api', 'owner-a'),
+      throughPlatform('group/web', 'owner-a'),
+    ]);
+
+    expect(await invalidateProjectBindingsByDelegator(ddb, SPACE, 'owner-a')).toBe(1);
+    expect(
+      await invalidateBindingsByCredentialRef(ddb, 'oauth#gitlab#owner-a', 'oauth_disconnected'),
+    ).toBe(0);
+    expect(await getBinding(ddb, SPACE, 'gitlab', 'group/web')).toMatchObject({
+      status: 'active',
+    });
   });
 });

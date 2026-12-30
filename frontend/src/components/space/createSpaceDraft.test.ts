@@ -50,6 +50,25 @@ describe('space choices saved for authorization', () => {
     expect(sessionStorage.getItem(sessionStorage.key(0)!)).not.toContain('providerResponse');
   });
 
+  it('keeps the GitLab platform identity through the GitLab sign-in, and only for GitLab', async () => {
+    // #1210: the member still connects their own GitLab account with the
+    // platform identity chosen, so the draft must survive the redirect.
+    (await import('@/lib/persistentCache')).bindUserCache('user-a');
+    const storage = await import('./createSpaceDraft');
+    const saved: CreateSpaceDraft = {
+      ...draft,
+      provider: 'gitlab',
+      authType: 'gitlab-platform',
+      delegationConfirmed: false,
+      oauthTarget: 'git',
+    };
+    storage.saveCreateSpaceDraft(saved);
+    expect(storage.readCreateSpaceDraft()).toEqual(saved);
+    expect(() =>
+      storage.saveCreateSpaceDraft({ ...saved, provider: 'github', authType: 'gitlab-platform' }),
+    ).toThrow();
+  });
+
   it('rejects an invalid authorization destination before writing any draft', async () => {
     const cache = await import('@/lib/persistentCache');
     cache.bindUserCache('user-a');

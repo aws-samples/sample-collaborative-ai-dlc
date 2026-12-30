@@ -33,6 +33,14 @@ lambda_vpc_scope = "required"
 # github_instance_app_secrets = {
 #   "github.example.com" = "arn:aws:secretsmanager:us-east-1:111122223333:secret:ghes-app-GhIjKl"
 # }
+# Optional GitLab platform identity (for example a service account): spaces can
+# bind GitLab repositories as it instead of a member's OAuth connection. The
+# secret holds the token, or JSON {"accessToken":"..."}; keep it current outside
+# Terraform. Keys are gitlab.com or a host from gitlab_instance_secrets.
+# gitlab_platform_identity_secrets = {
+#   "gitlab.com" = "arn:aws:secretsmanager:us-east-1:111122223333:secret:gitlab-platform-MnOpQr"
+# }
+# gitlab_default_auth_type = "gitlab-platform"
 # For private endpoints/IP allowlists, use lambda_vpc_scope = "public-egress"
 # (or "all") and allow the Collab NAT IPs. See docs/using-the-platform/git-integration.md.
 

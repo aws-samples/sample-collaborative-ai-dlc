@@ -70,10 +70,12 @@ const repositoriesOf = (event) => {
 };
 
 // The way a provider is connected where it has only one. GitHub has two, the
-// App and a member's identity, and the save has to name one of them.
+// App and a member's identity, and the save has to name one of them. The
+// GitLab platform identity is opt-in per deployment, so a save that names no
+// way keeps GitLab's member identity, as before it existed.
 const onlyWayOf = (provider) => {
   const ways = Object.keys(AUTH_TYPE_PROVIDER).filter(
-    (authType) => AUTH_TYPE_PROVIDER[authType] === provider,
+    (authType) => AUTH_TYPE_PROVIDER[authType] === provider && authType !== 'gitlab-platform',
   );
   return ways.length === 1 ? ways[0] : null;
 };

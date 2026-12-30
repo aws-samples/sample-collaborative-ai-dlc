@@ -39,7 +39,7 @@ import {
   type Project,
 } from '@/services/projects';
 import {
-  SOURCE_CONTROL_AUTH_OPTIONS,
+  availableAuthOptions,
   defaultAuthTypeFor,
   repoListSource,
   sourceControlConnection,
@@ -315,7 +315,11 @@ function ReferenceInputs({
       ? [...providers, connection]
       : providers;
   // A provider with one way offers no choice.
-  const authOptions = connection ? SOURCE_CONTROL_AUTH_OPTIONS[connection.provider] : [];
+  // A methodology repository is only read: GitLab's platform identity, which
+  // is for delivering, is not offered here unless a connection already uses it.
+  const authOptions = connection
+    ? availableAuthOptions(connection.provider, { current: authType })
+    : [];
   // The GitHub App has a repository list of its own; every other way lists what
   // the member can reach. Null until the way is known.
   const repoSource = authType && (authType === 'github-app' ? 'github-app' : 'oauth');

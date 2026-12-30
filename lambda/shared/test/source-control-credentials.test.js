@@ -708,3 +708,240 @@ describe('GitHub Enterprise credential isolation', () => {
     expect(getGitConnection).toHaveBeenLastCalledWith({}, 'u1', 'github', instance);
   });
 });
+
+describe('GitLab platform identity bindings (#1210)', () => {
+  const repo = 'group/web';
+  const SECRET = 'arn:aws:secretsmanager:us-east-1:111122223333:secret:gitlab-platform';
+  const bot = {
+    id: 42,
+    login: 'platform-bot',
+    authorName: 'Platform Bot',
+    authorEmail: '42+platform-bot@users.noreply.gitlab.com',
+  };
+  const input = {
+    ddb: {},
+    ssm: {},
+    provider: 'gitlab',
+    repo,
+    authType: 'gitlab-platform',
+    userId: 'member',
+    actorName: 'Member Name',
+  };
+  let memberAccess;
+  let platformAccess;
+  let secrets;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.stubEnv('GITLAB_PLATFORM_IDENTITY_SECRETS', JSON.stringify({ 'gitlab.com': SECRET }));
+    memberAccess = { canRead: true, canWrite: true, accessLevel: 30 };
+    platformAccess = { canRead: true, canWrite: true, accessLevel: 30 };
+    const adapter = (await vi.importActual('../git-providers.js')).getProvider('gitlab');
+    getProvider.mockReturnValue({
+      ...adapter,
+      getRepositoryAccess: vi.fn(async ({ token }) =>
+        token === 'platform-token' ? platformAccess : memberAccess,
+      ),
+      getAuthenticatedUser: vi.fn().mockResolvedValue(bot),
+    });
+    getGitConnection.mockResolvedValue({
+      userId: 'member',
+      provider: 'gitlab',
+      parameterName: '/proj/dev/git-token/gitlab/member',
+      scope: 'api read_user',
+    });
+    ensureFreshGitToken.mockResolvedValue('member-token');
+    secrets = { send: vi.fn().mockResolvedValue({ SecretString: 'platform-token' }) };
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('binds as the platform identity when the member and the identity can both push', async () => {
+    const binding = await verifyBindingCredential({ ...input, secrets });
+    expect(binding).toMatchObject({
+      authType: 'gitlab-platform',
+      credentialRef: 'gitlab-platform#gitlab.com',
+      boundByUserId: 'member',
+      boundByDisplayName: 'Member Name',
+      actorId: 42,
+      actorLogin: 'platform-bot',
+      actorName: 'Platform Bot',
+      actorEmail: bot.authorEmail,
+      capabilities: { repositoryWrite: true, accessLevel: 30 },
+    });
+    expect(binding.connectionUserId).toBeUndefined();
+    expect(getProvider('gitlab').getAuthenticatedUser).toHaveBeenCalledWith({
+      token: 'platform-token',
+      instance: undefined,
+    });
+  });
+
+  it('needs no delegation confirmation', async () => {
+    await expect(
+      verifyBindingCredential({ ...input, secrets, confirmDelegation: false }),
+    ).resolves.toMatchObject({ authType: 'gitlab-platform' });
+  });
+
+  it("refuses a repository the member can't push to, before reading the platform token", async () => {
+    memberAccess = { canRead: true, canWrite: false, accessLevel: 20 };
+    await expect(verifyBindingCredential({ ...input, secrets })).rejects.toMatchObject({
+      code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+    });
+    expect(secrets.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses a repository the platform identity can't push to", async () => {
+    platformAccess = { canRead: true, canWrite: false, accessLevel: 20 };
+    await expect(verifyBindingCredential({ ...input, secrets })).rejects.toMatchObject({
+      code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+      message: expect.stringContaining('platform identity'),
+    });
+  });
+
+  it('requires the member to be connected to GitLab', async () => {
+    getGitConnection.mockResolvedValue(null);
+    await expect(verifyBindingCredential({ ...input, secrets })).rejects.toMatchObject({
+      code: 'CONNECTION_REQUIRED',
+    });
+  });
+
+  it('refuses a host with no platform identity', async () => {
+    vi.stubEnv('GITLAB_PLATFORM_IDENTITY_SECRETS', '{}');
+    await expect(verifyBindingCredential({ ...input, secrets })).rejects.toMatchObject({
+      code: 'GITLAB_PLATFORM_NOT_CONFIGURED',
+    });
+    expect(getGitConnection).not.toHaveBeenCalled();
+  });
+
+  it('verifies a methodology repository for read only, and records no write', async () => {
+    memberAccess = { canRead: true, canWrite: false, accessLevel: 20 };
+    platformAccess = { canRead: true, canWrite: true, accessLevel: 30 };
+    const binding = await verifyBindingCredential({ ...input, secrets, access: 'read' });
+    expect(binding.capabilities).toMatchObject({ repositoryWrite: false, contents: 'read' });
+  });
+
+  it('only accepts the platform identity for GitLab', async () => {
+    await expect(
+      verifyBindingCredential({ ...input, secrets, provider: 'github', repo: 'org/repo' }),
+    ).rejects.toThrow('only valid for GitLab');
+  });
+
+  it('refuses an identity with a higher role on the repository than the member', async () => {
+    platformAccess = { canRead: true, canWrite: true, accessLevel: 40 };
+    await expect(verifyBindingCredential({ ...input, secrets })).rejects.toMatchObject({
+      code: 'GITLAB_PLATFORM_ACCESS_ABOVE_MEMBER',
+    });
+    memberAccess = { canRead: true, canWrite: true, accessLevel: 40 };
+    await expect(verifyBindingCredential({ ...input, secrets })).resolves.toMatchObject({
+      authType: 'gitlab-platform',
+    });
+  });
+
+  it('does not limit the role of the identity on a read-only methodology repository', async () => {
+    memberAccess = { canRead: true, canWrite: false, accessLevel: 20 };
+    platformAccess = { canRead: true, canWrite: true, accessLevel: 40 };
+    await expect(
+      verifyBindingCredential({ ...input, secrets, access: 'read' }),
+    ).resolves.toMatchObject({ authType: 'gitlab-platform' });
+  });
+
+  it('reports a private repository the identity cannot see as missing access', async () => {
+    getProvider('gitlab').getRepositoryAccess.mockImplementation(async ({ token }) => {
+      if (token === 'platform-token')
+        throw Object.assign(new Error('404 Project Not Found'), { status: 404 });
+      return memberAccess;
+    });
+    await expect(verifyBindingCredential({ ...input, secrets })).rejects.toMatchObject({
+      code: 'INSUFFICIENT_REPOSITORY_ACCESS',
+    });
+  });
+
+  it('reports a rejected platform token as the platform identity fault', async () => {
+    getProvider('gitlab').getAuthenticatedUser.mockRejectedValue(
+      Object.assign(new Error('401 Unauthorized'), { status: 401 }),
+    );
+    await expect(verifyBindingCredential({ ...input, secrets })).rejects.toMatchObject({
+      code: 'GITLAB_PLATFORM_UNAUTHORIZED',
+      message: expect.stringContaining('platform administrator'),
+    });
+  });
+
+  it('keeps the AWS error text out of a failed secret read', async () => {
+    secrets.send.mockRejectedValue(
+      Object.assign(
+        new Error(
+          'User: arn:aws:sts::111122223333:assumed-role/source-control is not authorized to perform: secretsmanager:GetSecretValue on resource: ' +
+            SECRET,
+        ),
+        { name: 'AccessDeniedException' },
+      ),
+    );
+    const error = await verifyBindingCredential({ ...input, secrets }).catch((e) => e);
+    expect(error.code).toBe('GITLAB_PLATFORM_UNAVAILABLE');
+    expect(error.message).not.toMatch(/arn:|111122223333/);
+  });
+
+  it('resolves the platform token fresh from the secret, and commits as the identity', async () => {
+    const binding = {
+      ...(await verifyBindingCredential({ ...input, secrets })),
+      provider: 'gitlab',
+      repo,
+      status: 'active',
+    };
+    const credential = await resolveBindingCredential({ ddb: {}, ssm: {}, secrets, binding });
+    expect(credential).toMatchObject({
+      token: 'platform-token',
+      username: 'oauth2',
+      actor: 'platform-bot',
+      committer: { name: 'Platform Bot', email: bot.authorEmail },
+    });
+    expect(ensureFreshGitToken).toHaveBeenCalledTimes(1); // the member's, at bind time only
+    // The broker path has no 401 retry, so a rotation must show on the very
+    // next resolve, not after a cache expires.
+    expect(credential.refresh).toBeUndefined();
+    secrets.send.mockResolvedValueOnce({ SecretString: 'rotated-token' });
+    await expect(
+      resolveBindingCredential({ ddb: {}, ssm: {}, secrets, binding }),
+    ).resolves.toMatchObject({ token: 'rotated-token' });
+  });
+
+  it('stops delivering on a self-managed host that is no longer registered', async () => {
+    vi.stubEnv(
+      'GITLAB_PLATFORM_IDENTITY_SECRETS',
+      JSON.stringify({ 'gitlab.example.com': SECRET }),
+    );
+    vi.stubEnv('GITLAB_INSTANCE_SECRETS', '{}');
+    await expect(
+      resolveBindingCredential({
+        ddb: {},
+        ssm: {},
+        secrets,
+        binding: {
+          authType: 'gitlab-platform',
+          provider: 'gitlab',
+          repo: 'gitlab:gitlab.example.com/group/web',
+          status: 'active',
+          credentialRef: 'gitlab-platform#gitlab.example.com',
+        },
+      }),
+    ).rejects.toThrow();
+    expect(secrets.send).not.toHaveBeenCalled();
+  });
+
+  it('refuses a binding whose credential reference names another host', async () => {
+    await expect(
+      resolveBindingCredential({
+        ddb: {},
+        ssm: {},
+        secrets,
+        binding: {
+          authType: 'gitlab-platform',
+          provider: 'gitlab',
+          repo,
+          status: 'active',
+          credentialRef: 'gitlab-platform#gitlab.example.com',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'BINDING_INVALID' });
+    expect(secrets.send).not.toHaveBeenCalled();
+  });
+});

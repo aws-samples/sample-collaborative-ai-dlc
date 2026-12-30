@@ -124,7 +124,9 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
   const needsSourceControlStatus =
     canEdit &&
     bindings.some(
-      (binding) => binding.provider === 'github-issues' && binding.id !== 'legacy-github',
+      (binding) =>
+        (binding.provider === 'github-issues' || binding.provider === 'gitlab-issues') &&
+        binding.id !== 'legacy-github',
     );
 
   useEffect(() => {
@@ -136,14 +138,22 @@ export function TrackersTab({ project, canEdit, reload }: Props) {
       .catch(() => setSourceControl(null));
   }, [needsSourceControlStatus, project.id]);
 
-  // GitHub App bindings have no OAuth identity to reconnect.
+  // Issues on a repository bound through the GitHub App or the GitLab platform
+  // identity are read and written as that identity: there is no OAuth
+  // identity of the member's to reconnect.
   const canReconnect = (binding: TrackerBinding) => {
     if (binding.provider === 'azure-boards') return false;
-    if (binding.provider !== 'github-issues') return true;
+    const sourceProvider =
+      binding.provider === 'github-issues'
+        ? 'github'
+        : binding.provider === 'gitlab-issues'
+          ? 'gitlab'
+          : null;
+    if (!sourceProvider) return true;
     const repository = sourceControl?.repositories.find(
-      (repo) => repo.provider === 'github' && repo.repo === binding.externalProjectKey,
+      (repo) => repo.provider === sourceProvider && repo.repo === binding.externalProjectKey,
     );
-    return repository?.authType !== 'github-app';
+    return repository?.authType !== 'github-app' && repository?.authType !== 'gitlab-platform';
   };
 
   const handleAddGitTracker = async (input: AddTrackerInput) => {
