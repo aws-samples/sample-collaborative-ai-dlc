@@ -310,7 +310,7 @@ export default function BlockEditor() {
 
   return (
     <div className="relative h-full overflow-y-auto">
-      <form onSubmit={handleSave} className="space-y-6">
+      <form onSubmit={handleSave} className="flex min-h-full flex-col gap-6">
         {/* Header */}
         <BlockEditorHeading
           isNew={isNew}
@@ -355,7 +355,12 @@ export default function BlockEditor() {
           </div>
         )}
 
-        <Tabs defaultValue="overview" className="space-y-4">
+        {/* Only a tab with a text editor takes the remaining height; on the others
+        the actions stay right below the fields. */}
+        <Tabs
+          defaultValue="overview"
+          className="flex flex-col gap-2 has-[[data-fill-height][data-state=active]]:grow"
+        >
           <TabsList className="flex h-auto flex-wrap">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="configuration">Configuration</TabsTrigger>
@@ -513,19 +518,23 @@ export default function BlockEditor() {
           </TabsContent>
 
           {(isStage || typeForm?.bodyLabel) && (
-            <TabsContent value="content">
-              <Card>
+            <TabsContent
+              value="content"
+              data-fill-height
+              className="grow flex-col data-[state=active]:flex"
+            >
+              <Card className="flex grow flex-col">
                 <CardHeader>
                   <CardTitle className="text-sm">
                     {isStage ? 'Instructions' : typeForm!.bodyLabel}
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-2">
+                <CardContent className="flex grow flex-col space-y-2">
                   <Textarea
                     value={body}
                     onChange={(e) => setBody(e.target.value)}
                     placeholder="Markdown..."
-                    className="min-h-[320px] font-mono text-xs"
+                    className="min-h-[320px] grow font-mono text-xs"
                     disabled={readOnly}
                   />
                   {!isStage && typeForm?.bodyHelp && (
@@ -537,17 +546,21 @@ export default function BlockEditor() {
           )}
 
           {typeForm?.scriptLabel && (
-            <TabsContent value="script">
-              <Card>
+            <TabsContent
+              value="script"
+              data-fill-height
+              className="grow flex-col data-[state=active]:flex"
+            >
+              <Card className="flex grow flex-col">
                 <CardHeader>
                   <CardTitle className="text-sm">{typeForm.scriptLabel}</CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-2">
+                <CardContent className="flex grow flex-col space-y-2">
                   <Textarea
                     value={script}
                     onChange={(e) => setScript(e.target.value)}
                     placeholder="TypeScript..."
-                    className="min-h-[320px] font-mono text-xs"
+                    className="min-h-[320px] grow font-mono text-xs"
                     disabled={readOnly}
                   />
                   {typeForm.scriptHelp && (
