@@ -611,8 +611,31 @@ test('a tfvars epoch takes precedence over TF_VAR and notes an older week', (t) 
   // The file name only: the full path is long and names the home folder.
   assert.match(result.stdout, /^OS package epoch: 2026-W40 \(prod\.tfvars\)$/m);
   assert.ok(!result.stdout.includes(tfvarsPath(fixture)), result.stdout);
-  assert.match(result.stderr, /last refreshed in 2026-W40\..*--var os_packages_epoch=2026-W48/);
+  assert.match(result.stderr, /last refreshed in 2026-W40\..*--var os_packages_epoch=2026-W48\.$/m);
+  assert.match(
+    result.stderr,
+    /creates a new AgentCore runtime version: run it when no intent is running\.$/m,
+  );
   assert.match(result.stdout, /OS packages: +refreshed for epoch 2026-W40/);
+});
+
+test('under the managed installer the note names its refresh command', (t) => {
+  const fixture = deploymentFixture(t);
+  writeFileSync(
+    tfvarsPath(fixture),
+    `${readFileSync(tfvarsPath(fixture), 'utf8')}os_packages_epoch = "2026-W40"\n`,
+  );
+  const result = deploy(fixture, {
+    FAKE_ISO_WEEK: '2026-W48',
+    AIDLC_OS_PACKAGES_REFRESH_COMMAND: 'bash /opt/aidlc/install.sh update --refresh-os-packages',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(
+    result.stderr,
+    /last refreshed in 2026-W40\. To refresh them, run: bash \/opt\/aidlc\/install\.sh update --refresh-os-packages$/m,
+  );
+  assert.doesNotMatch(result.stderr, /--var os_packages_epoch=/);
+  assert.match(result.stderr, /creates a new AgentCore runtime version/);
 });
 
 test('a tfvars epoch of the current ISO week prints no note', (t) => {
