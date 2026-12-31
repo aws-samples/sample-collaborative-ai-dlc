@@ -109,7 +109,7 @@ const normalizeItems = (artifactType, parsed, spec) => {
 //            per-stage prompt instructions AND their examples from this, so
 //            what agents are told to write and what the parser reads can
 //            never drift (a round-trip test enforces it).
-const REGISTRY = Object.freeze({
+const INTENT_SPECS = {
   requirements: {
     key: 'requirements',
     label: 'Requirement',
@@ -421,6 +421,81 @@ const REGISTRY = Object.freeze({
       description: text(c.description),
     }),
   },
+};
+
+// The same item shape for a construction NFR output. Those are written once per
+// unit of work, so their items belong to the document that defines them
+// (`documentScoped`): an id repeated by another unit or document is another item.
+const perUnitSpec = (base, { description, fields, props = base.props }) => ({
+  ...base,
+  documentScoped: true,
+  doc: {
+    description,
+    fields: base.doc.fields.map((field) => ({ ...field, ...fields[field.name] })),
+  },
+  props,
+});
+
+const nfrRequirementsSpec = (artifactType, { id, title, description, criterion }) =>
+  perUnitSpec(INTENT_SPECS.requirements, {
+    description: `Each requirement \`${artifactType}\` defines, as one list entry.`,
+    fields: {
+      id: { example: id },
+      title: { example: title },
+      category: { description: 'always non-functional', example: 'non-functional' },
+      description: { example: description },
+      acceptance_criteria: { example: [criterion] },
+    },
+    // The artifact type decides the category, as it decides the label.
+    props: (r) => ({ ...INTENT_SPECS.requirements.props(r), category: 'non-functional' }),
+  });
+
+const REGISTRY = Object.freeze({
+  ...INTENT_SPECS,
+  'performance-requirements': nfrRequirementsSpec('performance-requirements', {
+    id: 'nfr-perf-response-time',
+    title: 'API response time',
+    description: 'Reads answer within the latency budget.',
+    criterion: 'p95 response time is below 200 ms',
+  }),
+  'security-requirements': nfrRequirementsSpec('security-requirements', {
+    id: 'nfr-sec-encryption-at-rest',
+    title: 'Data is encrypted at rest',
+    description: 'Stored customer data is unreadable without the key.',
+    criterion: 'Every data store has encryption enabled',
+  }),
+  'scalability-requirements': nfrRequirementsSpec('scalability-requirements', {
+    id: 'nfr-scale-peak-load',
+    title: 'Peak load is absorbed',
+    description: 'Capacity follows demand without manual action.',
+    criterion: '500 requests per second are served without errors',
+  }),
+  'reliability-requirements': nfrRequirementsSpec('reliability-requirements', {
+    id: 'nfr-rel-availability',
+    title: 'Monthly availability',
+    description: 'The service stays reachable through single-zone failures.',
+    criterion: 'Monthly availability is at least 99.9%',
+  }),
+  'tech-stack-decisions': perUnitSpec(INTENT_SPECS.decisions, {
+    description: 'Each technology selection `tech-stack-decisions` records, as one list entry.',
+    fields: {
+      id: { example: 'dec-stack-session-store' },
+      title: { example: 'Use DynamoDB for session state' },
+      context: { example: 'Session reads need single-digit millisecond latency.' },
+      decision: { example: 'DynamoDB on-demand table keyed by session id.' },
+      consequences: { example: 'Query patterns are fixed by the key design.' },
+    },
+  }),
+  'logical-components': perUnitSpec(INTENT_SPECS.components, {
+    description: 'Each logical component `logical-components` defines, as one list entry.',
+    fields: {
+      id: { example: 'session-cache' },
+      name: { example: 'Session Cache' },
+      description: { example: 'Holds active sessions close to the API.' },
+      responsibilities: { example: ['Serve session lookups', 'Expire idle sessions'] },
+      depends_on: { example: ['session-store'] },
+    },
+  }),
 });
 
 // Check the fenced YAML block parses. Used by extractArtifactStructure and the

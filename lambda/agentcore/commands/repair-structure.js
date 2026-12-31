@@ -24,6 +24,7 @@ import { closeEngineGraph, engineGraphOpener } from '../engine-graph.js';
 import { runOneShotPrompt, oneShotUsage } from '../cli/one-shot.js';
 import { REGISTRY, extractArtifactStructure } from '../../shared/artifact-extractors.js';
 import { renderStructureContract } from '../../shared/artifact-structure-contract.js';
+import { artifactLogicalKeyFromRow } from '../../shared/artifact-versioning.js';
 import { currentArtifacts } from './derive-artifacts.js';
 
 const REPAIR_ONE_SHOT_TIMEOUT_MS = 300_000;
@@ -143,7 +144,11 @@ export const repairStructure = async (payload, deps) => {
         });
         continue;
       }
-      await graph.updateArtifact({ id: artifact.id, props: { content: candidateContent } });
+      // Unit lanes may reuse an artifact id; the logical key names this head.
+      await graph.updateArtifact({
+        id: artifactLogicalKeyFromRow(artifact, intentId),
+        props: { content: candidateContent },
+      });
       repaired.push({ artifactId: artifact.id, artifactType: type, items: check.items.length });
       await event(
         'v2.artifact.repaired',

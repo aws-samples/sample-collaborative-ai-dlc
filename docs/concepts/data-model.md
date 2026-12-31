@@ -185,6 +185,26 @@ The typed-item list and field definitions come from the extraction registry in
 source of truth: adding a registered type automatically extends extraction,
 validation, agent authoring instructions, and graph reads.
 
+Construction NFR documents reuse these item types:
+
+- `performance-requirements`, `security-requirements`,
+  `scalability-requirements`, and `reliability-requirements` produce
+  `Requirement` items with category `non-functional`.
+- `tech-stack-decisions` produces `Decision` items.
+- `logical-components` produces `Component` items.
+- `performance-design`, `security-design`, `scalability-design`, and
+  `reliability-design` describe architecture in prose and produce sections only.
+
+These documents are written once per unit, so their items are kept per unit and
+document: the same id in two units is two items, each with its own `unit_slug`.
+Stories are written before construction, so graph coverage lists an uncovered
+NFR requirement but does not fail on it.
+
+A derive reads structured blocks; it does not write them. Re-deriving alone adds
+no items for a document that has no block. Add the block first, either by editing
+the document or with the `repair-structure` runtime command, which also
+re-derives what it repairs.
+
 ### Edge types
 
 #### Scope and ownership

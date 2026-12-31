@@ -25,7 +25,7 @@
 
 // Tolerant JSON-array prop reader — shared with the graph stacks (item props
 // store lists as JSON strings).
-import { jsonListProp as listProp } from '../shared/graph-rows.js';
+import { documentScopedFirst, jsonListProp as listProp } from '../shared/graph-rows.js';
 
 const DEFAULT_BUDGET_BYTES = 24_000;
 const TOC_HEADINGS_PER_ARTIFACT = 10;
@@ -145,7 +145,11 @@ export const buildUnitPack = ({ unitSlug, items = [] }) => {
   // Requirements this unit actually satisfies — one COVERS hop from the
   // lane's stories, so the lane agent works against ITS requirement slice
   // instead of re-reading the whole requirements artifact.
-  const requirementBySlug = new Map(byLabel('Requirement').map((r) => [r.slug, r]));
+  const requirementBySlug = new Map(
+    byLabel('Requirement')
+      .toSorted(documentScopedFirst)
+      .map((r) => [r.slug, r]),
+  );
   const covered = [...new Set(stories.flatMap((s) => listProp(s.covers)))].toSorted();
   if (covered.length) {
     push('Requirements satisfied by this unit (via story COVERS):');

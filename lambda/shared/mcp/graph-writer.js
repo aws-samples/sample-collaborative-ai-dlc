@@ -22,8 +22,10 @@ import gremlin from 'gremlin';
 import { randomUUID } from 'node:crypto';
 import {
   DERIVED_ITEM_LABELS,
+  documentScopedFirst,
   flattenVertexMap,
   isCurrentRow,
+  isDocumentScoped,
   jsonListProp as jsonList,
 } from '../graph-rows.js';
 import {
@@ -1335,6 +1337,13 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
                 .has('slug', slug)
                 .valueMap(true)
                 .toList(),
+              // Another unit's per-document item is not this unit's evidence.
+            ).filter(
+              (row) =>
+                !effectiveUnitSlug ||
+                !isDocumentScoped(row.artifact_type) ||
+                !row.unit_slug ||
+                row.unit_slug === effectiveUnitSlug,
             );
       const resolved = [...new Map(matches.map((row) => [row.id, row])).values()];
       evidenceCache.set(key, resolved);
@@ -1488,10 +1497,26 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
       });
     }
 
+    // A per-document item is keyed by unit and artifact type as well. Unit lanes
+    // may also reuse an artifact id, so the logical key picks the document read.
+    const itemType = extraction?.artifactType ?? artifact?.artifact_type ?? '';
+    const documentScoped = isDocumentScoped(itemType);
+    const unitSlug = String(artifact?.unit_slug ?? '');
+    const logicalKey = documentScoped ? artifact?.artifact_logical_key : null;
+    const itemSource = () => {
+      const source = vAt(ARTIFACT_LABEL, artifactId);
+      return logicalKey ? source.has('artifact_logical_key', logicalKey) : source;
+    };
+    const sourceVertexIds = logicalKey ? await itemSource().id().toList() : [];
+
     const currentItemIds = [];
     for (const item of extraction?.items ?? []) {
       const label = DERIVED_ITEM_LABELS.includes(item.label) ? item.label : 'ArtifactItem';
-      const id = derivedId({ label, intentId: scope.intentId, slug: item.slug });
+      const id = derivedId({
+        label,
+        intentId: scope.intentId,
+        slug: documentScoped ? `${unitSlug}:${itemType}:${item.slug}` : item.slug,
+      });
       currentItemIds.push(id);
       await upsertDerivedVertex({
         label,
@@ -1501,8 +1526,10 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
         props: {
           ...sanitizeProps(item.props),
           ...stamp(),
+          // The unit that owns the document, not the one that ran the derive.
+          ...(documentScoped && { unit_slug: unitSlug }),
           artifact_id: artifactId,
-          artifact_type: extraction.artifactType ?? artifact?.artifact_type ?? '',
+          artifact_type: itemType,
           slug: item.slug,
           title: item.title,
           order: item.order,
@@ -1510,20 +1537,36 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
           superseded_at: '',
         },
       });
-      await ensureEdge({
-        fromLabel: ARTIFACT_LABEL,
-        fromId: artifactId,
-        toLabel: label,
-        toId: id,
-        edge: 'HAS_ITEM',
-      });
-      await ensureEdge({
-        fromLabel: label,
-        fromId: id,
-        toLabel: ARTIFACT_LABEL,
-        toId: artifactId,
-        edge: 'DERIVED_FROM',
-      });
+      if (sourceVertexIds.length === 0) {
+        await ensureEdge({
+          fromLabel: ARTIFACT_LABEL,
+          fromId: artifactId,
+          toLabel: label,
+          toId: id,
+          edge: 'HAS_ITEM',
+        });
+        await ensureEdge({
+          fromLabel: label,
+          fromId: id,
+          toLabel: ARTIFACT_LABEL,
+          toId: artifactId,
+          edge: 'DERIVED_FROM',
+        });
+      } else {
+        const itemVertexId = (await vAt(label, id).id().next()).value;
+        for (const sourceId of sourceVertexIds) {
+          await ensureVertexEdge({
+            fromVertexId: sourceId,
+            toVertexId: itemVertexId,
+            edge: 'HAS_ITEM',
+          });
+          await ensureVertexEdge({
+            fromVertexId: itemVertexId,
+            toVertexId: sourceId,
+            edge: 'DERIVED_FROM',
+          });
+        }
+      }
     }
 
     for (const citedType of extraction?.citations ?? []) {
@@ -1553,7 +1596,7 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
       .has('intent_id', scope.intentId)
       .values('id')
       .toList();
-    const oldItemIds = await vAt(ARTIFACT_LABEL, artifactId)
+    const oldItemIds = await itemSource()
       .out('HAS_ITEM')
       .has('intent_id', scope.intentId)
       .values('id')
@@ -1621,7 +1664,9 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
     let superseded = 0;
     for (const artifactId of artifactIds) {
       for (const edge of ['HAS_SECTION', 'HAS_ITEM']) {
+        // Another unit lane may hold a current document under the same id.
         const rows = await vAt(ARTIFACT_LABEL, artifactId)
+          .has('superseded_at', gremlin.process.P.neq(''))
           .out(edge)
           .has('intent_id', scope.intentId)
           .valueMap(true)
@@ -1719,10 +1764,14 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
 
     const coveredRequirements = new Set(stories.flatMap((s) => jsonList(s.covers)));
     const uncovered = requirements.filter((r) => !coveredRequirements.has(r.slug));
-    const uncoveredMustHave = uncovered.filter((r) =>
-      String(r.priority ?? '')
-        .toLowerCase()
-        .startsWith('must'),
+    // Stories are written before construction, so none covers a per-unit
+    // requirement: it is reported as uncovered but never gated on.
+    const uncoveredMustHave = uncovered.filter(
+      (r) =>
+        !isDocumentScoped(r.artifact_type) &&
+        String(r.priority ?? '')
+          .toLowerCase()
+          .startsWith('must'),
     );
 
     const mappedStories = new Set(mappings.flatMap((m) => jsonList(m.stories)));
@@ -1858,8 +1907,16 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
     // the next sweep via the drop pass below.
     const bySlug = new Map(DERIVED_ITEM_LABELS.map((l) => [l, new Map()]));
     bySlug.set(UNIT_OF_WORK_LABEL, new Map(unitRows.map((u) => [u.slug, u.id])));
-    for (const i of items) bySlug.get(i.label)?.set(i.slug, i.id);
-    const target = (label, slug) => bySlug.get(label)?.get(String(slug)) ?? null;
+    // Per-unit items are also keyed `<unit>/<slug>`, so a ref made inside a unit
+    // resolves there first.
+    for (const i of items.toSorted(documentScopedFirst)) {
+      bySlug.get(i.label)?.set(i.slug, i.id);
+      if (i.unit_slug) bySlug.get(i.label)?.set(`${i.unit_slug}/${i.slug}`, i.id);
+    }
+    const target = (label, slug, unit) =>
+      (unit ? bySlug.get(label)?.get(`${unit}/${slug}`) : undefined) ??
+      bySlug.get(label)?.get(String(slug)) ??
+      null;
 
     // Managed labels per source — ONLY these are dropped on the sweep, so
     // edges owned elsewhere survive (UnitOfWork DEPENDS_ON from mirrorUnitDag,
@@ -1919,7 +1976,9 @@ export const createGraphWriter = ({ g, scope = {}, clock } = {}) => {
       const plan = refs[item.label];
       if (!plan) continue;
       const planned = plan(item).flatMap(([edge, toLabel, slugs]) =>
-        slugs.map((slug) => ({ edge, toLabel, toId: target(toLabel, slug) })).filter((p) => p.toId),
+        slugs
+          .map((slug) => ({ edge, toLabel, toId: target(toLabel, slug, item.unit_slug) }))
+          .filter((p) => p.toId),
       );
       await sweep({ label: item.label, id: item.id, planned });
     }

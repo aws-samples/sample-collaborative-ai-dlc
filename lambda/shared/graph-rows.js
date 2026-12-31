@@ -13,6 +13,13 @@ const DERIVED_ITEM_LABELS = Object.freeze([
   ...new Set(Object.values(REGISTRY).map((spec) => spec.label)),
 ]);
 
+const isDocumentScoped = (artifactType) => Boolean(REGISTRY[artifactType]?.documentScoped);
+
+// Sort order for last-wins slug lookups: an intent-level item beats a
+// per-document one that restates its id.
+const documentScopedFirst = (a, b) =>
+  isDocumentScoped(b.artifact_type) - isDocumentScoped(a.artifact_type);
+
 // Normalize a valueMap(true) row into a flat object. valueMap returns each
 // property as a single-element array; T.id/T.label arrive as token keys we
 // surface as id/label — but ONLY when no real property claims the name.
@@ -58,5 +65,19 @@ const jsonListProp = (value) => {
   }
 };
 
-export { DERIVED_ITEM_LABELS, flattenVertexMap, isCurrentRow, jsonListProp };
-export default { DERIVED_ITEM_LABELS, flattenVertexMap, isCurrentRow, jsonListProp };
+export {
+  DERIVED_ITEM_LABELS,
+  documentScopedFirst,
+  flattenVertexMap,
+  isCurrentRow,
+  isDocumentScoped,
+  jsonListProp,
+};
+export default {
+  DERIVED_ITEM_LABELS,
+  documentScopedFirst,
+  flattenVertexMap,
+  isCurrentRow,
+  isDocumentScoped,
+  jsonListProp,
+};
