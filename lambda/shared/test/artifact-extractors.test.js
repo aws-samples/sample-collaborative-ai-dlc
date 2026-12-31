@@ -172,3 +172,65 @@ describe('validateStructuredBlock', () => {
     ).toEqual({ ok: true, error: null });
   });
 });
+
+describe('construction NFR artifacts', () => {
+  const block = (...lines) => ['## Targets', '', '```yaml', ...lines, '```'].join('\n');
+  const requirement = block(
+    'requirements:',
+    '  - id: nfr-response-time',
+    '    title: API response time',
+    '    category: constraint',
+    '    priority: must-have',
+    '    description: Reads answer quickly.',
+    '    acceptance_criteria:',
+    '      - p95 response time is below 200 ms',
+  );
+  const extract = (artifactType, content) =>
+    extractArtifactStructure({ artifactType, artifactId: 'a', content });
+
+  it.each([
+    'performance-requirements',
+    'security-requirements',
+    'scalability-requirements',
+    'reliability-requirements',
+  ])('%s yields non-functional requirement items', (artifactType) => {
+    expect(extract(artifactType, requirement).items).toEqual([
+      {
+        slug: 'nfr-response-time',
+        label: 'Requirement',
+        artifactType,
+        order: 0,
+        title: 'API response time',
+        props: {
+          category: 'non-functional',
+          priority: 'must-have',
+          description: 'Reads answer quickly.',
+          acceptance_criteria: '["p95 response time is below 200 ms"]',
+        },
+      },
+    ]);
+  });
+
+  it('leaves the category of the inception requirements document to its author', () => {
+    expect(extract('requirements', requirement).items[0].props.category).toBe('constraint');
+  });
+
+  it('reads tech stack decisions and logical components as their item types', () => {
+    const decisions = block('decisions:', '  - id: dec-store', '    title: Use DynamoDB');
+    const components = block('components:', '  - id: cache', '    name: Cache');
+
+    expect(extract('tech-stack-decisions', decisions).items).toMatchObject([
+      { label: 'Decision', slug: 'dec-store' },
+    ]);
+    expect(extract('logical-components', components).items).toMatchObject([
+      { label: 'Component', slug: 'cache' },
+    ]);
+  });
+
+  it.each(['performance-design', 'security-design', 'scalability-design', 'reliability-design'])(
+    '%s stays a prose document',
+    (artifactType) => {
+      expect(extract(artifactType, requirement)).toMatchObject({ items: [], structuredKey: null });
+    },
+  );
+});
