@@ -1,4 +1,6 @@
 import { authorizeAgentCredentialRequest } from './agent-authentication-entry.js';
+import { activePrReview } from '../shared/pr-review.js';
+import { createProcessStore } from '../shared/v2-process-store.js';
 import { authorizeMcpSecretRequest, MCP_SECRET_ERROR_CODES } from './mcp-secrets.js';
 import {
   authorizeInvocationAccountingRequest,
@@ -214,7 +216,7 @@ const authorizeCredentialRequest = async (
   // them sends a purpose: such a request is never served the legacy way.
   const grant = runtimeAuthorityRequired(request, env, {
     action: 'source-control',
-    markers: ['action', 'purpose'],
+    markers: ['action', 'purpose', 'prReview'],
   })
     ? await authorizeGitGateway({ executionId, projectId, gatewayGrant }, verifyGrant)
     : null;
@@ -234,7 +236,29 @@ const authorizeCredentialRequest = async (
       code: 'EXECUTION_NOT_FOUND',
     });
   }
+  const reviewScope = grant?.mode === 'pr-review' ? grant : !grant ? request.prReview : null;
+  if (request.prReview && grant && grant.mode !== 'pr-review') throw gatewayScopeDenied();
+  if (reviewScope) {
+    if (
+      requiredAccess !== 'read' ||
+      request.purpose ||
+      reviewScope.projectId !== projectId ||
+      reviewScope.executionId !== executionId
+    )
+      throw gatewayScopeDenied();
+    const review = await activePrReview(
+      createProcessStore({ ddb: ddbClient, tableName: env.V2_PROCESS_TABLE }),
+      reviewScope,
+    );
+    if (
+      review.pullRequest?.provider !== provider ||
+      canonicalRepo(provider, review.pullRequest?.repository) !==
+        canonicalRepo(provider, repository)
+    )
+      throw gatewayScopeDenied();
+  }
   if (
+    !reviewScope &&
     !CREDENTIAL_ACTIVE_EXECUTION_STATUSES.has(execution.status) &&
     !(await parkedStageWindowAllows({
       attempt: requestingAttempt(grant, request),

@@ -9,6 +9,7 @@
 // own stage, never reach another stage, execution or space.
 import { contextFromEnv } from './startup-context.js';
 import { gatewayPolicyDigest } from '../gateway-grant.js';
+import { PR_REVIEW_SCOPE_FIELDS } from '../pr-review.js';
 
 export const GRANT_HEADER = 'x-aidlc-grant';
 export const SESSION_HEADER = 'x-aidlc-session';
@@ -90,6 +91,11 @@ const envValue = (value) => (value === undefined || value === null ? '' : String
 // SAME parser, so the remote path enforces identical role/mode/scope rules.
 export const scopeFromGrantAndSession = (grant, session, { processTable }) => {
   const env = {
+    ...(grant.mode === 'pr-review'
+      ? Object.fromEntries(
+          PR_REVIEW_SCOPE_FIELDS.map((field) => [`V2_${field}`, envValue(grant[field])]),
+        )
+      : {}),
     V2_EXECUTION_ID: envValue(grant.executionId),
     V2_INTENT_ID: envValue(grant.intentId),
     V2_PROJECT_ID: envValue(grant.projectId),

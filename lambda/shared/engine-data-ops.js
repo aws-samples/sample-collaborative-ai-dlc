@@ -8,6 +8,9 @@
 export const ENGINE_DATA_OP_PREFIX = 'store.';
 
 export const ENGINE_DATA_STORE_METHODS = Object.freeze([
+  'getPrReview',
+  'preparePrReview',
+  'submitPrReview',
   'appendEvent',
   'getStage',
   'getExecution',
@@ -54,6 +57,7 @@ export const ENGINE_DATA_STORE_METHODS = Object.freeze([
 // raises) and must reach engine-data at most once per call — the store's own
 // CAS and conflict retries already run server-side.
 export const ENGINE_DATA_STORE_READ_METHODS = Object.freeze([
+  'getPrReview',
   'getStage',
   'getExecution',
   'getHumanTask',

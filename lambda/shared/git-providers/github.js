@@ -744,7 +744,7 @@ const mapIssueComment = (c) => ({
 
 // `emptyWhenMissing`: a 404 on page 1 means no rows; on a later page the
 // listing was cut short, so it still fails.
-const listPaginated = async (ctx, url, { emptyWhenMissing = false } = {}) => {
+const listPaginated = async (ctx, url, { emptyWhenMissing = false, strict = false } = {}) => {
   const rows = [];
   for (let page = 1; page <= 100; page += 1) {
     const separator = url.includes('?') ? '&' : '?';
@@ -754,22 +754,53 @@ const listPaginated = async (ctx, url, { emptyWhenMissing = false } = {}) => {
     if (!res.ok) {
       throw new ProviderError(res.status || 400, data?.message || 'Failed to list comments');
     }
-    if (!Array.isArray(data)) break;
+    if (!Array.isArray(data)) {
+      if (strict) throw new ProviderError(502, 'Invalid comment page');
+      return rows;
+    }
     rows.push(...data);
-    if (data.length < 100) break;
+    if (data.length < 100) return rows;
   }
+  if (strict) throw new ProviderError(502, 'PR comments exceed the inspection limit');
   return rows;
 };
 
-const listPRComments = async (ctx, repoId, prNumber) => {
+const listPRComments = async (
+  ctx,
+  repoId,
+  prNumber,
+  { includeReviewBodies = false, strict = false } = {},
+) => {
   const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const [reviewComments, issueComments] = await Promise.all([
-    listPaginated(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}/comments`),
-    listPaginated(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${prNumber}/comments`),
+    listPaginated(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}/comments`, {
+      strict,
+    }),
+    listPaginated(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/issues/${prNumber}/comments`, {
+      strict,
+    }),
   ]);
-  return [...reviewComments.map(mapReviewComment), ...issueComments.map(mapIssueComment)].toSorted(
-    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
-  );
+  const reviews = includeReviewBodies
+    ? (
+        await listPaginated(
+          ctx,
+          `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}/reviews`,
+          { strict },
+        )
+      )
+        .filter((review) => review.body?.trim())
+        .map((review) => ({
+          ...mapIssueComment(review),
+          id: `review-${review.id}`,
+          createdAt: review.submitted_at,
+          type: 'review-summary',
+        }))
+    : [];
+  return [
+    ...reviewComments.map(mapReviewComment),
+    ...issueComments.map(mapIssueComment),
+    ...reviews,
+  ].toSorted((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 };
 
 const addPRComment = async (ctx, repoId, prNumber, { body, path, line, side }) => {
@@ -1249,12 +1280,19 @@ const getPullRequestState = async (ctx, repoId, prNumber) => {
   return status?.state ?? null;
 };
 
-const getPullRequestStatus = async (ctx, repoId, prNumber) => {
+const getPullRequestStatus = async (ctx, repoId, prNumber, { review = false } = {}) => {
   const { owner, repo } = splitOwnerRepo(repoId, ctx);
   const res = await ghFetch(ctx, `${apiRoot(ctx)}/repos/${owner}/${repo}/pulls/${prNumber}`);
   if (!res.ok) return null;
   const pr = await res.json();
   return {
+    ...(review
+      ? {
+          title: pr.title ?? '',
+          body: pr.body ?? '',
+          sameRepository: Boolean(pr.head?.repo?.id && pr.head.repo.id === pr.base?.repo?.id),
+        }
+      : {}),
     providerId: pullRequestProviderId(pr),
     number: pr.number,
     url: pr.html_url,
@@ -1273,6 +1311,18 @@ const getPullRequestStatus = async (ctx, repoId, prNumber) => {
     closedAt: pr.closed_at ?? null,
     updatedAt: pr.updated_at ?? null,
   };
+};
+const getPullRequestReviewInput = async (ctx, repoId, number) => {
+  const pr = await getPullRequestStatus(ctx, repoId, number, { review: true });
+  return pr
+    ? {
+        ...pr,
+        comments: await listPRComments(ctx, repoId, number, {
+          includeReviewBodies: true,
+          strict: true,
+        }),
+      }
+    : null;
 };
 
 const setPullRequestDraft = async (ctx, repoId, prNumber, draft) => {
@@ -1397,6 +1447,7 @@ export {
   compareBranches,
   getPullRequestState,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   setPullRequestDraft,
   reopenPullRequest,
   isCommitAncestor,
@@ -1450,6 +1501,7 @@ export default {
   compareBranches,
   getPullRequestState,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   setPullRequestDraft,
   reopenPullRequest,
   isCommitAncestor,

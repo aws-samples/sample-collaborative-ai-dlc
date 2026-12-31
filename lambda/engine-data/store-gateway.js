@@ -64,7 +64,16 @@ import {
   verifyGrantOrDeny,
 } from './gateway-common.js';
 
+import { activePrReview, reviewIdentityFromScope } from '../shared/pr-review.js';
+
 export { EngineDataAccessDenied };
+const PR_REVIEW_METHODS = new Set([
+  'getExecution',
+  'getPrReview',
+  'preparePrReview',
+  'submitPrReview',
+]);
+const PR_REVIEW_ONLY_METHODS = new Set(['getPrReview', 'preparePrReview', 'submitPrReview']);
 
 const DISCUSSION_METHODS = new Set([
   'getExecution',
@@ -184,7 +193,8 @@ export const createStoreGateway = ({
     const grant = await verifyGrantOrDeny(verifyGrant, event?.grant);
     Object.assign(record, grantAudit(grant));
     const discussion = grant.mode === 'discussion';
-    if (!ENGINE_GRANT_MODES.has(grant.mode) && !discussion) deny('grant_mode_not_allowed');
+    if (!ENGINE_GRANT_MODES.has(grant.mode) && !discussion && grant.mode !== 'pr-review')
+      deny('grant_mode_not_allowed');
 
     const op = typeof event.op === 'string' ? event.op : '';
     const method = op.startsWith(ENGINE_DATA_OP_PREFIX)
@@ -194,6 +204,8 @@ export const createStoreGateway = ({
       deny('op_not_allowed');
     }
     if (discussion && !DISCUSSION_METHODS.has(method)) deny('op_not_allowed');
+    if (grant.mode === 'pr-review' && !PR_REVIEW_METHODS.has(method)) deny('op_not_allowed');
+    if (grant.mode !== 'pr-review' && PR_REVIEW_ONLY_METHODS.has(method)) deny('op_not_allowed');
     if (grant.mode === 'stage' && !STAGE_READS.has(method) && !STAGE_WRITES.has(method)) {
       deny('op_not_allowed');
     }
@@ -234,6 +246,17 @@ export const createStoreGateway = ({
       deny('scope_mismatch');
     }
     denyReplacedRun(grant, meta);
+    if (grant.mode === 'pr-review') {
+      await activePrReview(store, grant).catch(() => deny('review_not_active'));
+      if (method !== 'getExecution') {
+        const identity = reviewIdentityFromScope(grant);
+        if (
+          Object.entries(identity).some(([key, value]) => args[0][key] !== value) ||
+          (method !== 'getPrReview' && args[0].expectedRevision !== grant.reviewRevision)
+        )
+          deny('scope_mismatch');
+      }
+    }
     const metaDenial = spec.checkMeta(args, meta, grant);
     if (metaDenial) deny(metaDenial);
     for (const stageInstanceId of new Set(spec.stageIds(args))) {

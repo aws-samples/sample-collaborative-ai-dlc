@@ -1,3 +1,4 @@
+import { z as realZod } from 'zod';
 // The loop-back recommendation the build-and-test agent records (issue #482):
 // the ONE structured field on `emit_stage_note`, which the platform writes onto
 // the stage's own row for the validation gate to read, and the tool surface the
@@ -139,20 +140,8 @@ describe('emit_stage_note with loopBackRecommended', () => {
 });
 
 describe('the tool surface the policy decides', () => {
-  // The same minimal zod stand-in the other MCP tests use: registerTools only
-  // needs the schema-shape values to exist, it never invokes zod.
-  const zod = {
-    string: () => ({ optional: () => ({}) }),
-    number: () => ({
-      optional: () => ({}),
-      int: () => ({ min: () => ({ max: () => ({ optional: () => ({}) }) }) }),
-    }),
-    enum: () => ({ optional: () => ({}) }),
-    object: () => ({ optional: () => ({}) }),
-    array: () => ({ optional: () => ({}) }),
-    record: () => ({ optional: () => ({}) }),
-    boolean: () => ({ optional: () => ({}) }),
-  };
+  // Use the actual schema builder when checking the registered surface.
+  const zod = realZod;
 
   it('offers the field only when the release has a construction loop-back', () => {
     const withCap = toolSchemas(zod, { loopBack: 'human-offered' }).emit_stage_note;

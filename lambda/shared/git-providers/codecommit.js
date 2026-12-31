@@ -1108,7 +1108,7 @@ const approvalStateFor = async (ctx, repoId, { pullRequestId, revisionId }) => {
   }
 };
 
-const getPullRequestStatus = async (ctx, repoId, prNumber) => {
+const getPullRequestStatus = async (ctx, repoId, prNumber, { review = false } = {}) => {
   const { region, repositoryName } = parseRepo(repoId);
   const pr = await getPullRequestRaw(ctx, repoId, prNumber);
   if (!pr) return null;
@@ -1137,6 +1137,9 @@ const getPullRequestStatus = async (ctx, repoId, prNumber) => {
   }
 
   return {
+    ...(review
+      ? { body: pr.description ?? '', sameRepository: target.repositoryName === repositoryName }
+      : {}),
     providerId: pr.pullRequestId,
     number: pr.pullRequestId,
     url: pullRequestUrl({ region, repositoryName, pullRequestId: pr.pullRequestId }),
@@ -1165,6 +1168,12 @@ const getPullRequestStatus = async (ctx, repoId, prNumber) => {
         })
       : null,
   };
+};
+const getPullRequestReviewInput = async (ctx, repoId, number) => {
+  const pr = await getPullRequestStatus(ctx, repoId, number, { review: true });
+  return pr
+    ? { ...pr, comments: await listPRComments(ctx, repoId, number, { strict: true }) }
+    : null;
 };
 
 const getPullRequestState = async (ctx, repoId, prNumber) => {
@@ -1234,7 +1243,7 @@ const COMMENT_PAGE_SIZE = 500;
 // only the pull request, which already identifies the repository, and the
 // returned groups are filtered on it defensively.
 // https://docs.aws.amazon.com/codecommit/latest/APIReference/API_GetCommentsForPullRequest.html
-const listPRComments = async (ctx, repoId, prNumber) => {
+const listPRComments = async (ctx, repoId, prNumber, { strict = false } = {}) => {
   const { repositoryName } = parseRepo(repoId);
   const client = clientFor(ctx, repoId);
   const comments = [];
@@ -1264,6 +1273,7 @@ const listPRComments = async (ctx, repoId, prNumber) => {
     nextToken = res.nextToken;
     if (!nextToken) break;
   }
+  if (strict && nextToken) throw new ProviderError(502, 'PR comments exceed the inspection limit');
   return comments.toSorted(
     (a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime(),
   );
@@ -1438,6 +1448,7 @@ export {
   compareBranches,
   getPullRequestState,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   setPullRequestDraft,
   reopenPullRequest,
   isCommitAncestor,
@@ -1483,6 +1494,7 @@ export default {
   compareBranches,
   getPullRequestState,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   setPullRequestDraft,
   reopenPullRequest,
   isCommitAncestor,

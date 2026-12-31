@@ -321,6 +321,20 @@ async function getPullRequestStatus(ctx, id, n) {
     throw err;
   }
 }
+const getPullRequestReviewInput = async (ctx, id, n) => {
+  try {
+    const pr = await json(ctx, pullUrl(id, n));
+    return {
+      ...status(id, pr),
+      body: pr.description ?? '',
+      sameRepository: !pr.forkSource,
+      comments: await listPRComments(ctx, id, n),
+    };
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+};
 const patchPr = async (ctx, id, n, body) =>
   status(id, await json(ctx, pullUrl(id, n), { method: 'PATCH', body }));
 const setPullRequestDraft = (ctx, id, n, draft) => patchPr(ctx, id, n, { isDraft: draft });
@@ -544,6 +558,7 @@ export default {
   getUnmergedConstructionTaskBranches,
   cleanupConstructionTaskBranches,
   getPullRequestStatus,
+  getPullRequestReviewInput,
   getPullRequestState: async (...args) => (await getPullRequestStatus(...args))?.state ?? null,
   listPullRequests,
   findPullRequest,

@@ -13,7 +13,7 @@ describe('Gateway tool definitions', () => {
   it('cover every tool any role, policy or session option can register', () => {
     const policy = { summaryConfirmation: 'required', planApproval: 'required' };
     const sessionOptions = [{}, { checkpointOwner: true, canAsk: true, describeChanges: true }];
-    for (const role of ['author', 'reviewer', 'reader']) {
+    for (const role of ['author', 'reviewer', 'reader', 'pr-reviewer']) {
       for (const stageId of [null, 'workspace-detection']) {
         for (const options of sessionOptions) {
           for (const name of toolsForRole(role, stageId, policy, options)) {

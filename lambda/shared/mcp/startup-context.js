@@ -2,6 +2,7 @@
 // This detects inconsistent runtime context; it is not a container boundary.
 import { assertMcpRole } from './server.js';
 import { ACTIVE_EXECUTION_STATUSES } from '../v2-process-keys.js';
+import { activePrReview, PR_REVIEW_SCOPE_FIELDS } from '../pr-review.js';
 
 const TRANSIENT_ERRORS = new Set([
   'ECONNRESET',
@@ -61,10 +62,18 @@ export const contextFromEnv = (env) => {
   const role = env.V2_MCP_ROLE;
   assertMcpRole(role);
   const mode = env.V2_MCP_MODE || 'stage';
-  if (!['stage', 'discussion', 'conflict'].includes(mode)) {
+  if (!['stage', 'discussion', 'conflict', 'pr-review'].includes(mode)) {
     throw new Error('Invalid MCP mode');
   }
   const scope = Object.freeze({
+    ...(mode === 'pr-review'
+      ? Object.fromEntries(
+          PR_REVIEW_SCOPE_FIELDS.map((field) => [
+            field,
+            field === 'reviewRevision' ? Number(env[`V2_${field}`]) : env[`V2_${field}`] || null,
+          ]),
+        )
+      : {}),
     executionId: env.V2_EXECUTION_ID || null,
     intentId: env.V2_INTENT_ID || null,
     projectId: env.V2_PROJECT_ID || null,
@@ -88,6 +97,20 @@ export const contextFromEnv = (env) => {
     policy: policyFromEnv(env),
   });
   if (!scope.intentId || !scope.projectId) throw new Error('MCP requires intentId and projectId');
+  if (mode === 'pr-review') {
+    if (
+      role !== 'pr-reviewer' ||
+      scope.unitSlug ||
+      scope.sectionIndex !== null ||
+      scope.policy ||
+      PR_REVIEW_SCOPE_FIELDS.some((field) =>
+        field === 'reviewRevision'
+          ? !Number.isSafeInteger(scope[field]) || scope[field] < 1
+          : typeof scope[field] !== 'string' || !scope[field],
+      )
+    )
+      throw new Error('Invalid PR review scope');
+  } else if (role === 'pr-reviewer') throw new Error('PR reviewer requires a review scope');
   if (
     (scope.sectionIndex !== null &&
       (!Number.isInteger(scope.sectionIndex) || scope.sectionIndex < 0)) ||
@@ -150,7 +173,12 @@ export const validateStartupContext = async ({
     ) {
       throw new Error('MCP execution scope mismatch or missing execution');
     }
-    if (requireActive && !ACTIVE_EXECUTION_STATUSES.includes(execution.status)) {
+    if (mode === 'pr-review') await activePrReview(store, scope);
+    if (
+      mode !== 'pr-review' &&
+      requireActive &&
+      !ACTIVE_EXECUTION_STATUSES.includes(execution.status)
+    ) {
       throw new Error('MCP execution is not active');
     }
     if (mode === 'stage') {

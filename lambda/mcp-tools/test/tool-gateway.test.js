@@ -665,3 +665,69 @@ describe('MCP tools gateway target — store ownership', () => {
     }
   });
 });
+
+describe('PR review Gateway tool', () => {
+  it('accepts a scoped result and refuses writes, another review, and an expired attempt', async () => {
+    const { handler, createStore, writer } = setup();
+    const row = {
+      projectId: 'p-1',
+      intentId: 'i-1',
+      executionId: 'e-1',
+      reviewId: 'review-1',
+      revision: 2,
+      state: 'RUNNING',
+      deadlineAt: '2099-01-01T00:00:00Z',
+    };
+    const store = {
+      getPrReview: vi.fn(async () => row),
+      submitPrReview: vi.fn(async () => ({ accepted: true })),
+    };
+    createStore.mockReturnValue(store);
+    const scope = {
+      mode: 'pr-review',
+      projectId: 'p-1',
+      intentId: 'i-1',
+      executionId: 'e-1',
+      reviewRepository: 'github:owner/repo',
+      reviewNumber: '7',
+      reviewHeadSha: 'a'.repeat(40),
+      reviewId: 'review-1',
+      reviewRevision: 2,
+    };
+    const headers = contextHeaders(scope, {
+      role: 'pr-reviewer',
+      checkpointOwner: false,
+      canAsk: false,
+    });
+    const args = { summary: 'Done', verdict: 'satisfied', findings: [], checks: [] };
+    expect(await call(handler, { tool: 'submit_pr_review', args, headers })).not.toHaveProperty(
+      'isError',
+    );
+    expect(store.submitPrReview).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedRevision: 2, headSha: scope.reviewHeadSha, result: args }),
+    );
+    expect(
+      await call(handler, {
+        tool: 'create_artifact',
+        args: { id: 'a', artifactType: 'requirement' },
+        headers,
+      }),
+    ).toHaveProperty('isError', true);
+    expect(writer.createArtifact).not.toHaveBeenCalled();
+    expect(
+      await call(handler, { tool: 'submit_pr_review', args: { summary: 'No verdict' }, headers }),
+    ).toHaveProperty('isError', true);
+    row.revision = 3;
+    expect(await call(handler, { tool: 'submit_pr_review', args, headers })).toHaveProperty(
+      'isError',
+      true,
+    );
+    row.revision = 2;
+    row.deadlineAt = '2000-01-01T00:00:00Z';
+    expect(await call(handler, { tool: 'submit_pr_review', args, headers })).toHaveProperty(
+      'isError',
+      true,
+    );
+    expect(store.submitPrReview).toHaveBeenCalledTimes(1);
+  });
+});

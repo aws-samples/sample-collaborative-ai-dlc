@@ -57,7 +57,13 @@ const harness = (overrides = {}) => {
     ...overrides.binding,
   };
   const ddbClient = {
-    send: vi.fn(async ({ input }) => ({ Item: input.Key.pk ? execution : binding })),
+    send: vi.fn(async ({ input }) => ({
+      Item: String(input.Key.pk ?? '').startsWith('PRREVIEW#')
+        ? overrides.review
+        : input.Key.pk
+          ? execution
+          : binding,
+    })),
   };
   const ssmClient = {
     send: vi.fn(() => {
@@ -1160,4 +1166,69 @@ describe('broker dispatch security matrix', () => {
       ).toThrow('reserved action');
     },
   );
+});
+
+describe('PR review Git credentials', () => {
+  const review = {
+    projectId: 'p',
+    executionId: 'e',
+    intentId: 'i',
+    reviewId: 'r',
+    revision: 2,
+    state: 'RUNNING',
+    deadlineAt: '2099-01-01T00:00:00.000Z',
+    pullRequest: { provider: 'github', repository: 'acme/api' },
+  };
+  const reviewGrant = () =>
+    token({
+      mode: 'pr-review',
+      reviewRepository: 'github:acme/api',
+      reviewNumber: '1',
+      reviewHeadSha: 'a'.repeat(40),
+      reviewId: 'r',
+      reviewRevision: 2,
+    });
+  it.each(['SUCCEEDED', 'WAITING'])(
+    'allows only checkout reads for a %s intent',
+    async (status) => {
+      const gatewayGrant = await reviewGrant();
+      const deps = harness({ execution: { status }, review });
+      await expect(
+        authorizeCredentialRequest({ ...request, requiredAccess: 'read', gatewayGrant }, deps),
+      ).resolves.toHaveProperty('username');
+      for (const requiredAccess of ['write', 'identity']) {
+        await expect(
+          authorizeCredentialRequest({ ...request, requiredAccess, gatewayGrant }, deps),
+        ).rejects.toHaveProperty('code', 'GATEWAY_GRANT_SCOPE_MISMATCH');
+      }
+    },
+  );
+  it.each([
+    { state: 'COMPLETED' },
+    { revision: 3 },
+    { deadlineAt: '2000-01-01T00:00:00Z' },
+    { intentId: 'other' },
+  ])('rejects an inactive or replaced review: %j', async (change) => {
+    await expect(
+      authorizeCredentialRequest(
+        { ...request, requiredAccess: 'read', gatewayGrant: await reviewGrant() },
+        harness({ execution: { status: 'SUCCEEDED' }, review: { ...review, ...change } }),
+      ),
+    ).rejects.toThrow();
+    expect(resolveBindingCredential).not.toHaveBeenCalled();
+  });
+  it('does not authorize a different attached repository', async () => {
+    await expect(
+      authorizeCredentialRequest(
+        {
+          ...request,
+          repository: 'acme/other',
+          requiredAccess: 'read',
+          gatewayGrant: await reviewGrant(),
+        },
+        harness({ execution: { repos: ['acme/api', 'acme/other'] }, review }),
+      ),
+    ).rejects.toHaveProperty('code', 'GATEWAY_GRANT_SCOPE_MISMATCH');
+    expect(resolveBindingCredential).not.toHaveBeenCalled();
+  });
 });

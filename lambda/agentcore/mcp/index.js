@@ -32,6 +32,8 @@ import { buildToolHandlers, registerTools } from './server.js';
 import { createProcessStore } from '../../shared/v2-process-store.js';
 import { contextFromEnv, validateStartupContext } from './startup-context.js';
 
+import { createPrReviewBridge } from '../../shared/mcp/pr-review-bridge.js';
+
 export const startMcpServer = async ({ env = process.env, store: injectedStore } = {}) => {
   // This server reads and writes with the runtime role. A remote-path runtime
   // serves the built-in tools through the Gateway proxy instead.
@@ -54,16 +56,18 @@ export const startMcpServer = async ({ env = process.env, store: injectedStore }
     scope,
   });
   const bridge = store
-    ? createProcessBridge({
-        store,
-        graphWriter: {
-          recordQuestion: (args) => graph.withWriter((writer) => writer.recordQuestion(args)),
-        },
-        broadcast: (payload) => broadcastToIntent(scope.intentId, payload),
-        scope,
-        pollIntervalMs: Number(env.V2_QUESTION_POLL_MS) || 3000,
-        parkGraceMs: Number(env.V2_QUESTION_PARK_GRACE_MS) || undefined,
-      })
+    ? mode === 'pr-review'
+      ? createPrReviewBridge({ store, scope })
+      : createProcessBridge({
+          store,
+          graphWriter: {
+            recordQuestion: (args) => graph.withWriter((writer) => writer.recordQuestion(args)),
+          },
+          broadcast: (payload) => broadcastToIntent(scope.intentId, payload),
+          scope,
+          pollIntervalMs: Number(env.V2_QUESTION_POLL_MS) || 3000,
+          parkGraceMs: Number(env.V2_QUESTION_PARK_GRACE_MS) || undefined,
+        })
     : null;
 
   const handlers = buildToolHandlers({ graph, bridge });

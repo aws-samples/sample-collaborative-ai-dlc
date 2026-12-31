@@ -46,6 +46,7 @@
 //   setPullRequestDraft(ctx, repoId, prRef, draft) -> normalized live status
 //   reopenPullRequest(ctx, repoId, prRef) -> normalized live status
 //   isCommitAncestor(ctx, repoId, ancestorSha, descendantRef) -> boolean
+//   getPullRequestReviewInput(ctx, repoId, prRef) -> status, title/body, sameRepository, all comments
 //   listPRComments(ctx, repoId, prRef)  -> paginated GitComment[]
 //   addPRComment(ctx, repoId, prRef, {body, path?, line?, side?}) -> GitComment
 // where ctx = { token, fetchImpl?, onRefresh? }.

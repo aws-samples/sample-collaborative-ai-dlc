@@ -1,3 +1,4 @@
+import { z as realZod } from 'zod';
 // The consolidated-confirmation checkpoint family:
 // the bridge handlers that raise it, the receipt that records the authorization,
 // the write stamps that make output lineage checkable, the tool surface the policy
@@ -693,20 +694,8 @@ describe('the tool surface the policy decides', () => {
 
   it('registers every policy-added tool with a real schema and handler', () => {
     const registered = [];
-    // The same minimal zod stand-in mcp-server.test.js uses: registerTools only
-    // needs the schema-shape values to exist, it never invokes zod.
-    const zod = {
-      string: () => ({ optional: () => ({}) }),
-      number: () => ({
-        optional: () => ({}),
-        int: () => ({ min: () => ({ max: () => ({ optional: () => ({}) }) }) }),
-      }),
-      enum: () => ({ optional: () => ({}) }),
-      object: () => ({ optional: () => ({}) }),
-      array: () => ({ optional: () => ({}) }),
-      record: () => ({ optional: () => ({}) }),
-      boolean: () => ({ optional: () => ({}) }),
-    };
+    // Check registration with the actual schema builder.
+    const zod = realZod;
     const handlers = buildToolHandlers({ bridge: {}, graph: null, writer: {} });
     const names = registerTools({
       server: { tool: (name) => registered.push(name) },

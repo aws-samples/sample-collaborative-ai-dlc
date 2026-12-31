@@ -2278,3 +2278,175 @@ describe('bitbucket provider — listRepos performance', () => {
     });
   });
 });
+
+describe('PR review provider inputs', () => {
+  it('includes GitHub title, body, issue comments, inline comments and review summaries', async () => {
+    const fetchImpl = makeFetch([
+      [
+        '/pulls/7/comments',
+        {
+          json: [
+            {
+              id: 2,
+              body: 'Inline',
+              path: 'app.js',
+              line: 2,
+              user: { login: 'reviewer' },
+            },
+          ],
+        },
+      ],
+      ['/issues/7/comments', { json: [{ id: 1, body: 'Discussion', user: { login: 'member' } }] }],
+      [
+        '/pulls/7/reviews',
+        {
+          json: [
+            {
+              id: 3,
+              body: 'Review summary',
+              submitted_at: '2026-12-01',
+              user: { login: 'reviewer' },
+            },
+          ],
+        },
+      ],
+      [
+        '/pulls/7',
+        {
+          json: {
+            number: 7,
+            title: 'Title',
+            body: 'Body',
+            state: 'open',
+            head: { sha: 'head', ref: 'intent', repo: { id: 1 } },
+            base: { sha: 'base', ref: 'main', repo: { id: 1 } },
+          },
+        },
+      ],
+    ]);
+    const input = await getProvider('github').getPullRequestReviewInput(
+      { token: 't', fetchImpl },
+      'o/r',
+      7,
+    );
+    expect(input).toMatchObject({
+      title: 'Title',
+      body: 'Body',
+      headSha: 'head',
+      targetSha: 'base',
+      sameRepository: true,
+    });
+    expect(input.comments.map((comment) => comment.body).sort()).toEqual([
+      'Discussion',
+      'Inline',
+      'Review summary',
+    ]);
+  });
+  it('uses the current GitLab target tip rather than its diff merge base', async () => {
+    const fetchImpl = makeFetch([
+      ['/repository/branches/main', { json: { commit: { id: 'target-tip' } } }],
+      [
+        '/merge_requests/7/notes',
+        { json: [{ id: 1, body: 'Comment', author: { username: 'member' } }] },
+      ],
+      ['/merge_requests/7/discussions', { json: [] }],
+      [
+        '/merge_requests/7',
+        {
+          json: {
+            iid: 7,
+            title: 'Title',
+            description: 'Body',
+            state: 'opened',
+            sha: 'head',
+            source_branch: 'intent',
+            target_branch: 'main',
+            source_project_id: 1,
+            target_project_id: 1,
+            diff_refs: { base_sha: 'merge-base', head_sha: 'head' },
+          },
+        },
+      ],
+    ]);
+    const input = await getProvider('gitlab').getPullRequestReviewInput(
+      { token: 't', fetchImpl },
+      'g/p',
+      7,
+    );
+    expect(input).toMatchObject({
+      title: 'Title',
+      body: 'Body',
+      headSha: 'head',
+      targetSha: 'target-tip',
+      sameRepository: true,
+    });
+    expect(input.comments).toHaveLength(1);
+  });
+  it('includes Bitbucket description and comments and detects forked PRs', async () => {
+    const fetchImpl = makeFetch([
+      ['/commit/aaaaaaaaaaaa', { json: { hash: 'a'.repeat(40) } }],
+      ['/commit/bbbbbbbbbbbb', { json: { hash: 'b'.repeat(40) } }],
+      [
+        '/pullrequests/7/comments',
+        {
+          json: {
+            values: [
+              {
+                id: 1,
+                content: { raw: 'Comment' },
+                user: { display_name: 'Member' },
+              },
+            ],
+          },
+        },
+      ],
+      [
+        '/pullrequests/7',
+        {
+          json: {
+            id: 7,
+            title: 'Title',
+            description: 'Body',
+            state: 'OPEN',
+            source: {
+              branch: { name: 'intent' },
+              commit: { hash: 'aaaaaaaaaaaa' },
+              repository: { uuid: 'fork' },
+            },
+            destination: {
+              branch: { name: 'main' },
+              commit: { hash: 'bbbbbbbbbbbb' },
+              repository: { uuid: 'original' },
+            },
+          },
+        },
+      ],
+    ]);
+    const input = await getProvider('bitbucket').getPullRequestReviewInput(
+      { token: 't', fetchImpl },
+      'w/r',
+      7,
+    );
+    expect(input).toMatchObject({
+      title: 'Title',
+      body: 'Body',
+      headSha: 'a'.repeat(40),
+      targetSha: 'b'.repeat(40),
+      sameRepository: false,
+    });
+    expect(input.comments).toHaveLength(1);
+    const current = await getProvider('bitbucket').getPullRequestStatus(
+      { token: 't', fetchImpl },
+      'w/r',
+      7,
+      { fullCommitHashes: true },
+    );
+    expect(current.headSha).toBe(input.headSha);
+  });
+  it('refuses malformed GitHub comments instead of silently omitting them', async () => {
+    const fetchImpl = makeFetch([['/comments', { json: { unexpected: true } }]]);
+    await expect(
+      getProvider('github').listPRComments({ token: 't', fetchImpl }, 'o/r', 7, { strict: true }),
+    ).rejects.toThrow();
+  });
+});

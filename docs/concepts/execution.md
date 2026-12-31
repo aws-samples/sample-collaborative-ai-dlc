@@ -115,6 +115,62 @@ first failure; a repair starts a new run, which asks.
 
 Provider comments never launch agents by themselves. A space member selects comments in the intent's review drawer; the API refetches those comments with fresh credentials, rejects bot/system comments, and queues a bounded, audited feedback batch. The lane revisits its last successful stage, runs its normal sensors, commits and pushes the revision, and posts a summary without resolving provider threads.
 
+## Pull request review on request
+
+A space member with write access can request a review of a final or unit pull
+request recorded by an intent. The intent's captured `prReview.mode` must be
+`on-request` or `automatic`. Viewers cannot start reviews. Review works while a
+unit waits for its pull request and after the intent succeeds.
+
+The API is `POST /projects/{projectId}/intents/{intentId}/reviews`. Select a saved
+delivery target, not an arbitrary provider or PR number:
+
+```json
+{ "target": { "kind": "final", "repository": "owner/repo" } }
+```
+
+For a unit, use `kind: "unit"` and also supply `sectionIndex` and `unitSlug`.
+`GET` on the same route accepts these target fields as query parameters and
+returns the saved reviews. A new or running review returns HTTP 202; an existing
+completed review returns HTTP 200. A failed review can be requested again.
+Repeated requests for the same PR head share one record and one attempt. A new
+request also recovers a stopped durable worker: it stops that review session,
+records the failure, and starts a new attempt. A durable worker that still
+reports `RUNNING` has up to 15 minutes after the review deadline to finish its
+cleanup retries and save the result before recovery can replace it. A missing
+worker has a one-minute grace period. This does not extend the CLI deadline.
+
+Review runs in a separate durable invocation and AgentCore session. It does not
+resume or change the original intent, stages, gates or delivery. The worker
+fetches the exact PR head and captured target revision into a fresh detached
+checkout and computes their merge base. It uses the intent's captured CLI,
+default model, runtime target, credentials, sandbox settings and review prompt.
+Repository guidance and the intent's Custom Agent Rules remain available. As
+with stages, individual missing or unsafe rule files are skipped; their names
+are recorded in the review's `runtime.skippedCustomRules`. Engine-data access
+errors still fail the review.
+Requirements and units are available through the existing read tools. PR title,
+description and comments are supplied as untrusted data. The prompt and project
+guidance choose which checks to run; the platform adds no required checks.
+
+Checkout and review share a fixed **30-minute deadline**. The worker submits a
+structured result through `submit_pr_review`, available through local MCP and
+the built-in Gateway. A valid submission accepted before the deadline is kept
+even if the CLI later fails or times out. Without a valid submission, runtime
+failures and timeouts produce a failed review with a reason. The engine never commits or pushes this
+checkout, and removes it after the session. Git credentials permit only reads of
+the review's repository. Completion stops the separate session and retires its
+grant. If the PR head moved during review, the old-head result is retained as
+`SUPERSEDED`.
+
+Deploy the API, orchestrator, credential broker, engine-data, MCP interceptor,
+MCP tools, Gateway target schema and AgentCore image together with the new API
+routes. Existing intent runtime pins are preserved: a pinned runtime without
+`pr-review-start` fails the review rather than switching the intent to another
+runtime. No stored-data migration is required. Review controls, automatic
+triggers and provider comment publication belong to the following PR review
+issues (#1319–#1321); this API does not publish comments.
+
 ## Human gates, park and resume
 
 When an agent needs a decision, it calls the `ask_question` MCP tool; when the engine needs one (walking-skeleton review, batch review, halt-and-ask on a failed lane), it opens an engine gate. Fan-out is approved on the unit-plan stage's own validation gate — one gate covers the artifact and the fan-out decisions. Either way:

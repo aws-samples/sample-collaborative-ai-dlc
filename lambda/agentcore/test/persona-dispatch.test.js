@@ -786,3 +786,46 @@ describe('composePersonaPrompt — the dialect annex in a secondary session', ()
     expect(prompt).not.toContain('{{INVOKE}}');
   });
 });
+
+describe('PR reviewer CLI parity', () => {
+  it.each(['claude', 'kiro', 'opencode', 'codex'])(
+    'uses %s with its pinned default and review-only MCP scope',
+    async (cli) => {
+      let materialized;
+      const capture = (value) => async (input) => {
+        materialized = input;
+        return value;
+      };
+      const result = await dispatchPersona({
+        ...baseDeps({ cli }),
+        role: 'pr-reviewer',
+        brief: 'Review the pull request.',
+        reviewScope: {
+          reviewId: 'r',
+          reviewRevision: 2,
+          reviewRepository: 'github:owner/repo',
+          reviewNumber: '1',
+          reviewHeadSha: 'a'.repeat(40),
+        },
+        cliModels: { [cli]: 'pinned-model' },
+        materializeMcpConfig: capture('/ws/mcp.json'),
+        materializeKiroAgent: capture('aidlc'),
+        materializeOpenCodeConfig: capture('{}'),
+        materializeCodexHome: capture('/ws/codex'),
+        withOpenCodeStore: async ({ operation }) => operation(),
+        stageId: undefined,
+        stageInstanceId: undefined,
+      });
+      expect(result.ok).toBe(true);
+      expect(result.detail.model).toBe('pinned-model');
+      expect(materialized.scope).toMatchObject({
+        mode: 'pr-review',
+        role: 'pr-reviewer',
+        reviewId: 'r',
+        reviewRevision: 2,
+        checkpointOwner: false,
+        canAsk: false,
+      });
+    },
+  );
+});

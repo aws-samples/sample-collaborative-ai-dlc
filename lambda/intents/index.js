@@ -1,3 +1,4 @@
+import { handlePrReviews } from './pr-reviews.js';
 import {
   effectivePrReview,
   parseStoredPrReview,
@@ -78,9 +79,14 @@ import {
   activePlanUnits,
   hasUnitSkipDecision,
 } from '../shared/unit-completion.js';
-import { SessionReleaseHandoffError, stopSessions } from '../shared/runtime-session.js';
+import {
+  SessionReleaseHandoffError,
+  stopSession,
+  stopSessions,
+} from '../shared/runtime-session.js';
 import {
   composeSessionIdFor,
+  prReviewSessionIdFor,
   intentSessionIdFor,
   laneSessionIdFor,
 } from '../shared/runtime-session-ids.js';
@@ -1913,7 +1919,14 @@ const loadClassificationBlocks = async (meta, types) => {
             // A pinned overlay row that has since been deleted is still
             // user-edited methodology as far as export compatibility goes, so it
             // must be reported rather than dropped.
-            return Item ?? { blockId, id: blockId, tenantId: pin.tenantId, missing: true };
+            return (
+              Item ?? {
+                blockId,
+                id: blockId,
+                tenantId: pin.tenantId,
+                missing: true,
+              }
+            );
           }),
         );
         const byId = new Map(
@@ -6816,7 +6829,7 @@ const handleRepairIntent = async ({ event, projectId, intentId, g, response, rol
   if (!priorDurableExecutionArn && meta.durableExecutionName && ORCHESTRATOR_FN()) {
     const listed = await lambdaClient.send(
       new ListDurableExecutionsByFunctionCommand({
-        ...parseFunctionAndQualifier(ORCHESTRATOR_FN()),
+        FunctionName: unqualifiedFunctionName(ORCHESTRATOR_FN()),
         DurableExecutionName: meta.durableExecutionName,
         MaxItems: 1,
       }),
@@ -9698,6 +9711,59 @@ export const handler = async (event, context) => {
 
     // Await each route so failures reach catch and finally closes the graph
     // connection only after the route has finished using it.
+    if (intentId && path?.endsWith('/reviews') && ['GET', 'POST'].includes(httpMethod)) {
+      let input;
+      try {
+        const query = event.queryStringParameters ?? {};
+        input =
+          httpMethod === 'POST'
+            ? JSON.parse(body || '{}')
+            : {
+                target: {
+                  kind: query.kind,
+                  repository: query.repository,
+                  ...(query.kind === 'unit'
+                    ? {
+                        sectionIndex: Number(query.sectionIndex),
+                        unitSlug: query.unitSlug,
+                      }
+                    : {}),
+                },
+              };
+      } catch {
+        return response(400, { error: 'Invalid review request' });
+      }
+      if (httpMethod === 'POST' && !ORCHESTRATOR_FN())
+        return response(503, { error: 'Review runtime is not configured' });
+      return await handlePrReviews({
+        method: httpMethod,
+        projectId,
+        intentId,
+        input,
+        requestedBy: sub,
+        store,
+        operation: sourceControlOperation,
+        graphPrs: () => fetchPullRequests(g, intentId),
+        response,
+        lookupReviewStatus: (review) =>
+          lookupDurableExecutionStatus({
+            durableExecutionName: `pr-review-${review.reviewId}-${review.attempt}`,
+          }),
+        stopReview: (review, meta) =>
+          stopSession({
+            client: agentcore,
+            target: runtimeTargetInput(meta, AGENTCORE_RUNTIME_ARN()),
+            sessionId: prReviewSessionIdFor(review.reviewId, review.attempt),
+          }),
+        launch: (review) =>
+          invokeOrchestrator(
+            { action: 'pr-review', ...review },
+            {
+              durableExecutionName: `pr-review-${review.reviewId}-${review.attempt}`,
+            },
+          ),
+      });
+    }
     if (intentId && unitSlug && rawSectionIndex !== undefined && path?.endsWith('/feedback')) {
       return await handleUnitReviewFeedback({
         event,
@@ -10138,13 +10204,15 @@ const isCallbackTimeoutError = (err) =>
   err?.Code === 'CallbackTimeoutException' ||
   err?.code === 'CallbackTimeoutException';
 
-const parseFunctionAndQualifier = (functionName) => {
-  if (!functionName) return { FunctionName: functionName };
-  const idx = functionName.lastIndexOf(':');
-  if (idx <= 0) return { FunctionName: functionName };
-  const qualifier = functionName.slice(idx + 1);
-  if (!qualifier || qualifier.includes('/')) return { FunctionName: functionName };
-  return { FunctionName: functionName.slice(0, idx), Qualifier: qualifier };
+// A lookup by DurableExecutionName cannot also filter by version or alias.
+// Keep the function name (including a full or partial ARN prefix), so a move
+// of the live alias does not hide an execution started on an older version.
+const unqualifiedFunctionName = (functionName) => {
+  const parts = functionName.split(':');
+  const functionMarker = parts.indexOf('function', 1);
+  const nameIndex =
+    functionMarker > 0 && functionMarker < parts.length - 1 ? functionMarker + 1 : 0;
+  return parts.slice(0, nameIndex + 1).join(':');
 };
 
 const lookupDurableExecutionStatus = async (meta) => {
@@ -10160,7 +10228,7 @@ const lookupDurableExecutionStatus = async (meta) => {
   if (meta?.durableExecutionName && ORCHESTRATOR_FN()) {
     const res = await lambdaClient.send(
       new ListDurableExecutionsByFunctionCommand({
-        ...parseFunctionAndQualifier(ORCHESTRATOR_FN()),
+        FunctionName: unqualifiedFunctionName(ORCHESTRATOR_FN()),
         DurableExecutionName: meta.durableExecutionName,
         MaxItems: 1,
       }),

@@ -7,6 +7,8 @@
 // right-padded with '0'.
 
 const pad = (id) => id.padEnd(33, '0');
+export const prReviewSessionIdFor = (reviewId, attempt) =>
+  pad(`aidlc-pr-review-${reviewId}-${attempt}`);
 
 // The intent's main session (stages, init-ws, derive, compose-free commands).
 export const intentSessionIdFor = (intentId) => pad(`aidlc-intent-${intentId}`);

@@ -4,6 +4,7 @@ import {
   CHECKPOINT_TOOLS,
   DESCRIBE_CHANGES_TOOLS,
   REVIEWER_TOOLS,
+  PR_REVIEWER_TOOLS,
   WORKSPACE_DETECTION_TOOLS,
   toolSchemas,
 } from '../../shared/mcp/server.js';
@@ -12,6 +13,7 @@ export const GATEWAY_TOOL_NAMES = Object.freeze([
   ...new Set([
     ...AUTHOR_TOOLS,
     ...REVIEWER_TOOLS,
+    ...PR_REVIEWER_TOOLS,
     ...WORKSPACE_DETECTION_TOOLS,
     ...CHECKPOINT_TOOLS,
     ...DESCRIBE_CHANGES_TOOLS,
