@@ -348,7 +348,10 @@ const NodeCard = memo(function NodeCard({
   const Icon = isCluster ? Brain : cfg.icon;
   const label = node.label || node.type;
   const accessibleName = isCluster
-    ? uiI18n.t(expanded ? 'graphScene.teamKnowledgeGroupThem' : 'graphScene.teamKnowledgeShowThem', { count: node.cluster!.count })
+    ? uiI18n.t(
+        expanded ? 'graphScene.teamKnowledgeGroupThem' : 'graphScene.teamKnowledgeShowThem',
+        { count: node.cluster!.count },
+      )
     : `${cfg.label}: ${node.label}`;
   const emphasized = selected || hovered || isCluster;
   const arrivalStyle = {
@@ -526,7 +529,9 @@ const NodeCard = memo(function NodeCard({
               <span className="line-clamp-2 break-words">{label}</span>
               {isCluster && (
                 <span className="mt-0.5 text-2xs font-normal text-muted-foreground">
-                  {expanded ? uiI18n.t('graphScene.clickToGroup') : uiI18n.t('graphScene.clickToShow')}
+                  {expanded
+                    ? uiI18n.t('graphScene.clickToGroup')
+                    : uiI18n.t('graphScene.clickToShow')}
                 </span>
               )}
             </div>

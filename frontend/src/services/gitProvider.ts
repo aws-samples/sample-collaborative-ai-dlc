@@ -389,7 +389,8 @@ export const codecommitStatus = () => api.get<CodeCommitStatus>('/codecommit/sta
 
 export const codecommitStatusService: GitProviderService = {
   discoverRepos: discoverRepos('/codecommit/repos'),
-  getAuthUrl: () => Promise.reject(new Error(uiI18n.t('gitProvider.codecommitHasNoOAuthConnection'))),
+  getAuthUrl: () =>
+    Promise.reject(new Error(uiI18n.t('gitProvider.codecommitHasNoOAuthConnection'))),
   getStatus: async () => {
     const status = await codecommitStatus();
     // "connected" here means "this deployment has a CodeCommit connection"; the

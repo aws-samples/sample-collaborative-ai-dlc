@@ -76,7 +76,9 @@ export function GraphReplayBar({
 
   const atEnd = step >= plan.steps.length;
   const moment =
-    step > 0 ? formatReplayTime(plan.steps[step - 1].time) : uiI18n.t('graphReplayBar.beforeTheFirstRecord');
+    step > 0
+      ? formatReplayTime(plan.steps[step - 1].time)
+      : uiI18n.t('graphReplayBar.beforeTheFirstRecord');
   const progress = uiI18n.t('graphReplayBar.shownOfTotalRecords', { shown, total });
 
   return (
@@ -119,7 +121,12 @@ export function GraphReplayBar({
         <div className="truncate text-xs font-medium tabular-nums">{moment}</div>
         <div className="text-2xs tabular-nums text-muted-foreground">{progress}</div>
       </div>
-      <button type="button" onClick={onExit} aria-label={uiI18n.t('graphReplayBar.endReplay')} className={ICON_BUTTON}>
+      <button
+        type="button"
+        onClick={onExit}
+        aria-label={uiI18n.t('graphReplayBar.endReplay')}
+        className={ICON_BUTTON}
+      >
         <X className="h-4 w-4" />
       </button>
     </div>

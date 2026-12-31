@@ -14,7 +14,10 @@ export interface GraphLineageBarProps {
 
 function summary({ upstream, downstream }: Lineage): string {
   if (upstream.size + downstream.size === 0) return uiI18n.t('graphLineageBar.noLineage');
-  return uiI18n.t('graphLineageBar.comesFromLeadsTo', { upstream: upstream.size, downstream: downstream.size });
+  return uiI18n.t('graphLineageBar.comesFromLeadsTo', {
+    upstream: upstream.size,
+    downstream: downstream.size,
+  });
 }
 
 /** The switch that traces the lineage of the open record, and what the trace found. */

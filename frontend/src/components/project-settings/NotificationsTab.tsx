@@ -294,7 +294,9 @@ function SpaceNotifications({ projectId, canEdit }: Props) {
               </p>
               {invalidDestination(channel) && (
                 <p role="alert" className="text-xs text-destructive">
-                  {t('notificationsTab.enterTheDestinationForExample', { label: channel.destination.label })}{' '}
+                  {t('notificationsTab.enterTheDestinationForExample', {
+                    label: channel.destination.label,
+                  })}{' '}
                   {channel.destination.placeholder}.
                 </p>
               )}

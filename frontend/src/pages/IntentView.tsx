@@ -302,7 +302,10 @@ export default function IntentView() {
     detail?.intent.status === 'FAILED'
       ? (stageRows.find((stage) => stage.planned && stage.state === 'FAILED') ?? null)
       : null;
-  const recover = async (action: () => Promise<void>, fallback = t('intentView.failedToRecoverIntent')) => {
+  const recover = async (
+    action: () => Promise<void>,
+    fallback = t('intentView.failedToRecoverIntent'),
+  ) => {
     if (!projectId || !intentId) return;
     setStarting(true);
     setActionError(null);
@@ -516,7 +519,10 @@ export default function IntentView() {
         ? {
             pending: starting,
             disabled: readOnly || starting || !mayRecover,
-            onClick: () => void handleStartAgain(native ? t('intentObservabilityPage.failedToResumeTheRun') : undefined),
+            onClick: () =>
+              void handleStartAgain(
+                native ? t('intentObservabilityPage.failedToResumeTheRun') : undefined,
+              ),
           }
         : undefined,
   };

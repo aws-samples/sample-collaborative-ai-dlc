@@ -20,7 +20,9 @@ export function GraphFilterBar({
   const { t } = useTranslation();
   return (
     <div className="flex items-center gap-1.5 px-4 py-1.5 border-b bg-muted/20 shrink-0 flex-wrap">
-      <span className="mr-1 text-2xs font-medium text-muted-foreground">{t('graphFilterBar.showTypes')}</span>
+      <span className="mr-1 text-2xs font-medium text-muted-foreground">
+        {t('graphFilterBar.showTypes')}
+      </span>
       {[...presentTypes].map((type) => {
         const cfg = getNodeCfg(type);
         const active = typeFilters.has(type);

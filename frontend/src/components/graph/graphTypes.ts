@@ -736,12 +736,48 @@ export type GraphPhase =
   | 'knowledge';
 
 export const PHASES: ReadonlyArray<{ id: GraphPhase; label: string; token: string }> = [
-  { id: 'intent', get label() { return uiI18n.t('intent.singular'); }, token: 'var(--primary)' },
-  { id: 'ideation', get label() { return uiI18n.t('graphTypes.phaseIdeation'); }, token: 'var(--phase-ideation)' },
-  { id: 'inception', get label() { return uiI18n.t('navigation.inception'); }, token: 'var(--phase-inception)' },
-  { id: 'construction', get label() { return uiI18n.t('navigation.construction'); }, token: 'var(--phase-construction)' },
-  { id: 'conversation', get label() { return uiI18n.t('graphTypes.phaseConversation'); }, token: 'var(--phase-review)' },
-  { id: 'knowledge', get label() { return uiI18n.t('graphTypes.phaseTeamKnowledge'); }, token: 'var(--phase-operation)' },
+  {
+    id: 'intent',
+    get label() {
+      return uiI18n.t('intent.singular');
+    },
+    token: 'var(--primary)',
+  },
+  {
+    id: 'ideation',
+    get label() {
+      return uiI18n.t('graphTypes.phaseIdeation');
+    },
+    token: 'var(--phase-ideation)',
+  },
+  {
+    id: 'inception',
+    get label() {
+      return uiI18n.t('navigation.inception');
+    },
+    token: 'var(--phase-inception)',
+  },
+  {
+    id: 'construction',
+    get label() {
+      return uiI18n.t('navigation.construction');
+    },
+    token: 'var(--phase-construction)',
+  },
+  {
+    id: 'conversation',
+    get label() {
+      return uiI18n.t('graphTypes.phaseConversation');
+    },
+    token: 'var(--phase-review)',
+  },
+  {
+    id: 'knowledge',
+    get label() {
+      return uiI18n.t('graphTypes.phaseTeamKnowledge');
+    },
+    token: 'var(--phase-operation)',
+  },
 ];
 
 const TYPE_PHASE: Record<string, GraphPhase> = {

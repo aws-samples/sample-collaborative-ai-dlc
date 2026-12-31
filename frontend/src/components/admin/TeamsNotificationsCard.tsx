@@ -48,9 +48,25 @@ import {
 const EMPTY_CREDENTIALS: TeamsBotCredentials = { tenantId: '', clientId: '', clientSecret: '' };
 
 const CREDENTIAL_FIELDS: { key: keyof TeamsBotCredentials; label: string; secret?: boolean }[] = [
-  { key: 'tenantId', get label() { return uiI18n.t('teamsNotificationsCard.directoryTenantId'); } },
-  { key: 'clientId', get label() { return uiI18n.t('teamsNotificationsCard.appClientId'); } },
-  { key: 'clientSecret', get label() { return uiI18n.t('teamsNotificationsCard.clientSecret'); }, secret: true },
+  {
+    key: 'tenantId',
+    get label() {
+      return uiI18n.t('teamsNotificationsCard.directoryTenantId');
+    },
+  },
+  {
+    key: 'clientId',
+    get label() {
+      return uiI18n.t('teamsNotificationsCard.appClientId');
+    },
+  },
+  {
+    key: 'clientSecret',
+    get label() {
+      return uiI18n.t('teamsNotificationsCard.clientSecret');
+    },
+    secret: true,
+  },
 ];
 
 const STATUS: Record<NotificationChannelState, ConfigStatusKey> = {
@@ -81,7 +97,10 @@ export function TeamsNotificationsCard() {
       description={uiI18n.t('teamsNotificationsCard.botUsedForNotifications')}
     >
       {query.isPending ? (
-        <Skeleton className="h-28 w-full" label={uiI18n.t('teamsNotificationsCard.loadingSettings')} />
+        <Skeleton
+          className="h-28 w-full"
+          label={uiI18n.t('teamsNotificationsCard.loadingSettings')}
+        />
       ) : !data ? (
         <div className="space-y-3">
           <p role="alert" className="text-xs text-destructive">
@@ -125,7 +144,9 @@ function TeamsSettings({ data, isStale }: { data: TeamsNotificationSettings; isS
       setMessage(await work());
       if (action === 'save') setSaveResult('saved');
     } catch (err) {
-      setError(err instanceof Error ? err.message : uiI18n.t('teamsNotificationsCard.couldNotUpdate'));
+      setError(
+        err instanceof Error ? err.message : uiI18n.t('teamsNotificationsCard.couldNotUpdate'),
+      );
       if (action === 'save') setSaveResult('error');
     } finally {
       setBusy(null);
@@ -333,7 +354,9 @@ function ConnectionActions({
     <div className="flex flex-wrap gap-2">
       <Button variant="outline" size="sm" disabled={disabled} onClick={onCheck} loading={checking}>
         {isConnected ? <CheckCircle2 aria-hidden="true" /> : <PlugZap aria-hidden="true" />}
-        {isConnected ? uiI18n.t('slackNotificationsCard.checkConnection') : uiI18n.t('jiraCallback.connect')}
+        {isConnected
+          ? uiI18n.t('slackNotificationsCard.checkConnection')
+          : uiI18n.t('jiraCallback.connect')}
       </Button>
       {isConnected && (
         <AlertDialog>
@@ -345,14 +368,18 @@ function ConnectionActions({
           </AlertDialogTrigger>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>{uiI18n.t('teamsNotificationsCard.disconnectMicrosoftTeams')}</AlertDialogTitle>
+              <AlertDialogTitle>
+                {uiI18n.t('teamsNotificationsCard.disconnectMicrosoftTeams')}
+              </AlertDialogTitle>
               <AlertDialogDescription>
                 {uiI18n.t('teamsNotificationsCard.disconnectDescription')}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>{uiI18n.t('common.cancel')}</AlertDialogCancel>
-              <AlertDialogAction onClick={onDisconnect}>{uiI18n.t('git.disconnect')}</AlertDialogAction>
+              <AlertDialogAction onClick={onDisconnect}>
+                {uiI18n.t('git.disconnect')}
+              </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
@@ -374,7 +401,8 @@ function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null 
         rel="noopener noreferrer"
         className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
       >
-        {uiI18n.t('teamsNotificationsCard.registerBotWithAzure')} <ExternalLink className="h-3 w-3" />
+        {uiI18n.t('teamsNotificationsCard.registerBotWithAzure')}{' '}
+        <ExternalLink className="h-3 w-3" />
       </a>
       <ol className="list-decimal list-inside space-y-1 leading-relaxed">
         <li>
@@ -383,7 +411,8 @@ function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null 
           {uiI18n.t('teamsNotificationsCard.guideRegisterAppAfter')}
         </li>
         <li>
-          {uiI18n.t('teamsNotificationsCard.guideCreateBotBefore')} <strong>{uiI18n.t('teamsNotificationsCard.singleTenant')}</strong>{' '}
+          {uiI18n.t('teamsNotificationsCard.guideCreateBotBefore')}{' '}
+          <strong>{uiI18n.t('teamsNotificationsCard.singleTenant')}</strong>{' '}
           {uiI18n.t('teamsNotificationsCard.guideCreateBotAfter')}
         </li>
         <li>
@@ -393,29 +422,37 @@ function SetupGuide({ accountRedirectUri }: { accountRedirectUri: string | null 
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 font-medium text-foreground underline-offset-2 hover:underline"
           >
-            {uiI18n.t('teamsNotificationsCard.createAndInstallTeamsApp')} <ExternalLink className="h-3 w-3" />
+            {uiI18n.t('teamsNotificationsCard.createAndInstallTeamsApp')}{' '}
+            <ExternalLink className="h-3 w-3" />
           </a>
           {uiI18n.t('teamsNotificationsCard.teamsAcceptsMessages')}
         </li>
         <li>
-          {uiI18n.t('teamsNotificationsCard.guideCopyIdsBefore')} <strong>{uiI18n.t('teamsNotificationsCard.secretValue')}</strong>{' '}
+          {uiI18n.t('teamsNotificationsCard.guideCopyIdsBefore')}{' '}
+          <strong>{uiI18n.t('teamsNotificationsCard.secretValue')}</strong>{' '}
           {uiI18n.t('teamsNotificationsCard.guideCopyIdsAfter')}
         </li>
         {accountRedirectUri && (
           <li>
-            {uiI18n.t('teamsNotificationsCard.guideRedirectBefore')} <strong>{uiI18n.t('teamsNotificationsCard.webPlatform')}</strong>{' '}
+            {uiI18n.t('teamsNotificationsCard.guideRedirectBefore')}{' '}
+            <strong>{uiI18n.t('teamsNotificationsCard.webPlatform')}</strong>{' '}
             {uiI18n.t('teamsNotificationsCard.guideRedirectAfter')}
           </li>
         )}
       </ol>
       {accountRedirectUri && (
         <div className="space-y-1">
-          <p className="font-medium text-foreground">{uiI18n.t('teamsNotificationsCard.accountRedirectUri')}</p>
+          <p className="font-medium text-foreground">
+            {uiI18n.t('teamsNotificationsCard.accountRedirectUri')}
+          </p>
           <div className="flex items-center gap-1 rounded-md border bg-background px-2 py-1.5">
             <code className="min-w-0 flex-1 break-all font-mono text-[11px]">
               {accountRedirectUri}
             </code>
-            <CopyButton label={uiI18n.t('teamsNotificationsCard.accountRedirectUri')} text={accountRedirectUri} />
+            <CopyButton
+              label={uiI18n.t('teamsNotificationsCard.accountRedirectUri')}
+              text={accountRedirectUri}
+            />
           </div>
         </div>
       )}

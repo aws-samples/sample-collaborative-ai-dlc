@@ -113,15 +113,21 @@ function RelatedRecords({
   if (!edges.length) {
     return (
       <div>
-        <h3 className="text-xs font-semibold text-muted-foreground">{uiI18n.t('graphNodePanel.relations')}</h3>
-        <p className="mt-1 text-xs text-muted-foreground">{uiI18n.t('graphNodePanel.noRelationsInThisView')}</p>
+        <h3 className="text-xs font-semibold text-muted-foreground">
+          {uiI18n.t('graphNodePanel.relations')}
+        </h3>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {uiI18n.t('graphNodePanel.noRelationsInThisView')}
+        </p>
       </div>
     );
   }
   const remaining = edges.length - limit;
   return (
     <div>
-      <h3 className="text-xs font-semibold text-muted-foreground">{uiI18n.t('graphNodePanel.relations')}</h3>
+      <h3 className="text-xs font-semibold text-muted-foreground">
+        {uiI18n.t('graphNodePanel.relations')}
+      </h3>
       <div className="mt-2 space-y-0.5">
         {edges.slice(0, limit).map((edge, index) => {
           const outgoing = edge.source === selectedId;
@@ -135,7 +141,10 @@ function RelatedRecords({
               key={index}
               className="group flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => onSelect(other.id)}
-              aria-label={uiI18n.t(outgoing ? 'graphNodePanel.leadsToRelation' : 'graphNodePanel.comesFromRelation', { relation, label: other.label, type: config.label })}
+              aria-label={uiI18n.t(
+                outgoing ? 'graphNodePanel.leadsToRelation' : 'graphNodePanel.comesFromRelation',
+                { relation, label: other.label, type: config.label },
+              )}
             >
               <span
                 className="h-2.5 w-2.5 shrink-0 rounded"
@@ -208,39 +217,103 @@ const HIDDEN_TECHNICAL_KEYS = new Set([
 ]);
 const COPYABLE_KEY = /(^id$|Id$|_id$|slug|sha|ref$)/i;
 const TECHNICAL_LABELS: Record<string, string> = {
-  get id() { return 'ID'; },
-  get type() { return uiI18n.t('graphNodePanel.type'); },
-  get artifactType() { return uiI18n.t('graphNodePanel.kind'); },
-  get artifactId() { return uiI18n.t('graphNodePanel.documentId'); },
-  get graphLayer() { return uiI18n.t('graphNodePanel.layer'); },
-  get createdByStageInstanceId() { return uiI18n.t('graphNodePanel.stageInstance'); },
-  get stage_instance_id() { return uiI18n.t('graphNodePanel.stageInstance'); },
-  get createdByIntentId() { return uiI18n.t('graphNodePanel.sourceIntent'); },
-  get intent_id() { return uiI18n.t('graphNodePanel.intentId'); },
-  get createdAt() { return uiI18n.t('graphNodePanel.created'); },
-  get updatedAt() { return uiI18n.t('graphNodePanel.updated'); },
-  get answeredAt() { return uiI18n.t('graphNodePanel.answered'); },
-  get answeredBy() { return uiI18n.t('graphNodePanel.answeredBy'); },
-  get answeredByName() { return uiI18n.t('graphNodePanel.answeredBy'); },
-  get contentLength() { return uiI18n.t('graphNodePanel.length'); },
-  get agentRef() { return uiI18n.t('graphNodePanel.agentLabel'); },
-  get entityType() { return uiI18n.t('graphNodePanel.entity'); },
-  get targetGateId() { return uiI18n.t('graphNodePanel.gate'); },
-  get targetStageId() { return uiI18n.t('graphNodePanel.stage'); },
-  get createdBy() { return uiI18n.t('graphNodePanel.author'); },
-  get createdByName() { return uiI18n.t('graphNodePanel.author'); },
-  get file_path() { return uiI18n.t('graphNodePanel.path'); },
-  get commit_ref() { return uiI18n.t('graphNodePanel.commit'); },
-  get head_sha() { return uiI18n.t('graphNodePanel.headSha'); },
+  get id() {
+    return 'ID';
+  },
+  get type() {
+    return uiI18n.t('graphNodePanel.type');
+  },
+  get artifactType() {
+    return uiI18n.t('graphNodePanel.kind');
+  },
+  get artifactId() {
+    return uiI18n.t('graphNodePanel.documentId');
+  },
+  get graphLayer() {
+    return uiI18n.t('graphNodePanel.layer');
+  },
+  get createdByStageInstanceId() {
+    return uiI18n.t('graphNodePanel.stageInstance');
+  },
+  get stage_instance_id() {
+    return uiI18n.t('graphNodePanel.stageInstance');
+  },
+  get createdByIntentId() {
+    return uiI18n.t('graphNodePanel.sourceIntent');
+  },
+  get intent_id() {
+    return uiI18n.t('graphNodePanel.intentId');
+  },
+  get createdAt() {
+    return uiI18n.t('graphNodePanel.created');
+  },
+  get updatedAt() {
+    return uiI18n.t('graphNodePanel.updated');
+  },
+  get answeredAt() {
+    return uiI18n.t('graphNodePanel.answered');
+  },
+  get answeredBy() {
+    return uiI18n.t('graphNodePanel.answeredBy');
+  },
+  get answeredByName() {
+    return uiI18n.t('graphNodePanel.answeredBy');
+  },
+  get contentLength() {
+    return uiI18n.t('graphNodePanel.length');
+  },
+  get agentRef() {
+    return uiI18n.t('graphNodePanel.agentLabel');
+  },
+  get entityType() {
+    return uiI18n.t('graphNodePanel.entity');
+  },
+  get targetGateId() {
+    return uiI18n.t('graphNodePanel.gate');
+  },
+  get targetStageId() {
+    return uiI18n.t('graphNodePanel.stage');
+  },
+  get createdBy() {
+    return uiI18n.t('graphNodePanel.author');
+  },
+  get createdByName() {
+    return uiI18n.t('graphNodePanel.author');
+  },
+  get file_path() {
+    return uiI18n.t('graphNodePanel.path');
+  },
+  get commit_ref() {
+    return uiI18n.t('graphNodePanel.commit');
+  },
+  get head_sha() {
+    return uiI18n.t('graphNodePanel.headSha');
+  },
   pr_url: 'URL',
-  get pr_number() { return uiI18n.t('graphNodePanel.prNumber'); },
-  get unit_slug() { return uiI18n.t('graphNodePanel.unit'); },
-  get section_index() { return uiI18n.t('graphNodePanel.section'); },
-  get source_branch() { return uiI18n.t('graphNodePanel.sourceBranch'); },
-  get target_branch() { return uiI18n.t('graphNodePanel.targetBranch'); },
-  get base_branch() { return uiI18n.t('graphNodePanel.baseBranch'); },
-  get file_kind() { return uiI18n.t('graphNodePanel.kind'); },
-  get traceability_source() { return uiI18n.t('graphNodePanel.tracedFrom'); },
+  get pr_number() {
+    return uiI18n.t('graphNodePanel.prNumber');
+  },
+  get unit_slug() {
+    return uiI18n.t('graphNodePanel.unit');
+  },
+  get section_index() {
+    return uiI18n.t('graphNodePanel.section');
+  },
+  get source_branch() {
+    return uiI18n.t('graphNodePanel.sourceBranch');
+  },
+  get target_branch() {
+    return uiI18n.t('graphNodePanel.targetBranch');
+  },
+  get base_branch() {
+    return uiI18n.t('graphNodePanel.baseBranch');
+  },
+  get file_kind() {
+    return uiI18n.t('graphNodePanel.kind');
+  },
+  get traceability_source() {
+    return uiI18n.t('graphNodePanel.tracedFrom');
+  },
 };
 
 function technicalItems(node: GraphNode): TechnicalDetailItem[] {
@@ -370,12 +443,18 @@ function DocumentContent({ node }: { node: GraphNode }) {
       <Facts
         items={[
           { label: uiI18n.t('graphNodePanel.appliesTo'), value: humanizeSlug(str(node, 'layer')) },
-          { label: uiI18n.t('graphNodePanel.forLabel'), value: agentRef === 'shared' ? uiI18n.t('graphNodePanel.allAgents') : agentRef },
+          {
+            label: uiI18n.t('graphNodePanel.forLabel'),
+            value: agentRef === 'shared' ? uiI18n.t('graphNodePanel.allAgents') : agentRef,
+          },
           {
             label: uiI18n.t('graphNodePanel.pairedWith'),
             value: pairing === 'feedforward-only' ? '' : humanizeSlug(pairing),
           },
-          { label: uiI18n.t('toolsRegistry.category'), value: infoType === 'GeneralInfo' ? '' : infoType },
+          {
+            label: uiI18n.t('toolsRegistry.category'),
+            value: infoType === 'GeneralInfo' ? '' : infoType,
+          },
         ]}
       />
       {!hasContent && <EmptyContent />}
@@ -388,8 +467,14 @@ function RequirementContent({ node }: { node: GraphNode }) {
   const criteria = str(node, 'acceptance_criteria');
   return (
     <div className="space-y-3">
-      {description && <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>}
-      {criteria && <Section label={uiI18n.t('graphNodePanel.acceptanceCriteriaLabel')}>{<LongText value={criteria} />}</Section>}
+      {description && (
+        <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>
+      )}
+      {criteria && (
+        <Section label={uiI18n.t('graphNodePanel.acceptanceCriteriaLabel')}>
+          {<LongText value={criteria} />}
+        </Section>
+      )}
       {!description && !criteria && <EmptyContent />}
     </div>
   );
@@ -401,8 +486,17 @@ function UserStoryContent({ node }: { node: GraphNode }) {
   const estimated = points !== '' && points !== '0';
   return (
     <div className="space-y-3">
-      <Facts items={[{ label: uiI18n.t('graphNodePanel.estimate'), value: estimated ? uiI18n.t('quantities.points', { count: Number(points) }) : '' }]} />
-      {description && <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>}
+      <Facts
+        items={[
+          {
+            label: uiI18n.t('graphNodePanel.estimate'),
+            value: estimated ? uiI18n.t('quantities.points', { count: Number(points) }) : '',
+          },
+        ]}
+      />
+      {description && (
+        <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>
+      )}
       {!description && !estimated && <EmptyContent />}
     </div>
   );
@@ -417,7 +511,10 @@ function TaskContent({ node }: { node: GraphNode }) {
     <div className="space-y-3">
       <Facts
         items={[
-          { label: uiI18n.t('aidlcReleasesTab.status'), value: status && <StatusBadge status={status} /> },
+          {
+            label: uiI18n.t('aidlcReleasesTab.status'),
+            value: status && <StatusBadge status={status} />,
+          },
           {
             label: uiI18n.t('graphNodePanel.dependencies'),
             value:
@@ -427,7 +524,9 @@ function TaskContent({ node }: { node: GraphNode }) {
           },
         ]}
       />
-      {description && <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>}
+      {description && (
+        <Section label={uiI18n.t('common.description')}>{<LongText value={description} />}</Section>
+      )}
       {!status && !description && <EmptyContent />}
     </div>
   );
@@ -468,12 +567,29 @@ function ReviewContent({ node }: { node: GraphNode }) {
   const fullReview = str(node, 'full_review');
   return (
     <div className="space-y-3">
-      <Facts items={[{ label: uiI18n.t('aidlcReleasesTab.status'), value: status && <StatusBadge status={status} /> }]} />
-      {comments && <Section label={uiI18n.t('graphNodePanel.comments')}>{<LongText value={comments} />}</Section>}
-      {blindReview && (
-        <Section label={uiI18n.t('graphNodePanel.technicalReviewLabel')}>{<LongText value={blindReview} />}</Section>
+      <Facts
+        items={[
+          {
+            label: uiI18n.t('aidlcReleasesTab.status'),
+            value: status && <StatusBadge status={status} />,
+          },
+        ]}
+      />
+      {comments && (
+        <Section label={uiI18n.t('graphNodePanel.comments')}>
+          {<LongText value={comments} />}
+        </Section>
       )}
-      {fullReview && <Section label={uiI18n.t('graphNodePanel.businessReviewLabel')}>{<LongText value={fullReview} />}</Section>}
+      {blindReview && (
+        <Section label={uiI18n.t('graphNodePanel.technicalReviewLabel')}>
+          {<LongText value={blindReview} />}
+        </Section>
+      )}
+      {fullReview && (
+        <Section label={uiI18n.t('graphNodePanel.businessReviewLabel')}>
+          {<LongText value={fullReview} />}
+        </Section>
+      )}
       {!status && !comments && !blindReview && !fullReview && <EmptyContent />}
     </div>
   );
@@ -515,7 +631,10 @@ function PullRequestContent({ node }: { node: GraphNode }) {
       )}
       <Facts
         items={[
-          { label: uiI18n.t('graphNodePanel.workUnit'), value: unit && [unit, section].filter(Boolean).join(' · ') },
+          {
+            label: uiI18n.t('graphNodePanel.workUnit'),
+            value: unit && [unit, section].filter(Boolean).join(' · '),
+          },
           {
             label: uiI18n.t('graphNodePanel.reviewState'),
             value: [str(node, 'provider'), state].filter(Boolean).join(' · '),
@@ -586,7 +705,12 @@ function QuestionContent({ node }: { node: GraphNode }) {
     <div className="space-y-3">
       <Facts
         items={[
-          { label: uiI18n.t('graphNodePanel.askedBy'), value: agent ? uiI18n.t('graphNodePanel.agentName', { agent: humanizeSlug(agent) }) : '' },
+          {
+            label: uiI18n.t('graphNodePanel.askedBy'),
+            value: agent
+              ? uiI18n.t('graphNodePanel.agentName', { agent: humanizeSlug(agent) })
+              : '',
+          },
           { label: uiI18n.t('graphNodePanel.answeredBy'), value: answeredByName },
         ]}
       />
@@ -615,7 +739,9 @@ function QuestionContent({ node }: { node: GraphNode }) {
                       hasAnswer ? 'text-agent-success-fg' : 'text-muted-foreground',
                     )}
                   >
-                    {hasAnswer ? uiI18n.t('graphNodePanel.answer') : uiI18n.t('graphNodePanel.awaitingAnswer')}
+                    {hasAnswer
+                      ? uiI18n.t('graphNodePanel.answer')
+                      : uiI18n.t('graphNodePanel.awaitingAnswer')}
                   </span>
                   {selectedIdxs.length > 0 && Array.isArray(options) && (
                     <ul className="mt-1 space-y-0.5">
@@ -627,7 +753,10 @@ function QuestionContent({ node }: { node: GraphNode }) {
                           >
                             &#10003;
                           </span>
-                          <span>{options[idx]?.label || uiI18n.t('graphNodePanel.optionValue', { value: idx + 1 })}</span>
+                          <span>
+                            {options[idx]?.label ||
+                              uiI18n.t('graphNodePanel.optionValue', { value: idx + 1 })}
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -660,7 +789,9 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 function EmptyContent() {
   return (
     <div className="rounded-lg border border-dashed p-3 text-center">
-      <p className="text-xs text-muted-foreground">{uiI18n.t('graphNodePanel.noDetailsAvailableYet')}</p>
+      <p className="text-xs text-muted-foreground">
+        {uiI18n.t('graphNodePanel.noDetailsAvailableYet')}
+      </p>
     </div>
   );
 }

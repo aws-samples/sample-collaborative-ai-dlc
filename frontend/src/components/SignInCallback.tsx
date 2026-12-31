@@ -64,7 +64,9 @@ export function SignInCallback({
   if (result.success) return <OAuthCallbackShell status="success" providerLabel={providerLabel} />;
   return (
     <OAuthCallbackShell status="custom" providerLabel={providerLabel}>
-      <h1 className="font-semibold">{uiI18n.t('signInCallback.connectionIncomplete', { providerLabel })}</h1>
+      <h1 className="font-semibold">
+        {uiI18n.t('signInCallback.connectionIncomplete', { providerLabel })}
+      </h1>
       <p role="alert" className="text-sm text-muted-foreground">
         {result.error}
       </p>

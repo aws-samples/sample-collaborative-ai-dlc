@@ -17,12 +17,16 @@ const slackExchange =
     const state = params.get('state');
     if (params.has('error')) {
       return Promise.reject(
-        new Error(uiI18n.t('slackCallback.slackAuthorizationWasNotApprovedTryAgain', { settingsLabel })),
+        new Error(
+          uiI18n.t('slackCallback.slackAuthorizationWasNotApprovedTryAgain', { settingsLabel }),
+        ),
       );
     }
     if (!code || !state) {
       return Promise.reject(
-        new Error(uiI18n.t('slackCallback.theAuthorizationLinkIsIncompleteTryAgain', { settingsLabel })),
+        new Error(
+          uiI18n.t('slackCallback.theAuthorizationLinkIsIncompleteTryAgain', { settingsLabel }),
+        ),
       );
     }
     return service.callback(code, state).then(() => {});

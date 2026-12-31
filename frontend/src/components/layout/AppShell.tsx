@@ -692,7 +692,9 @@ function AppShellLayout() {
                     <PanelEdgeDivider
                       side="right"
                       offset={rightColumn}
-                      label={creatingIntent ? t('shell.resizeDiscussion') : t('shell.resizeActivity')}
+                      label={
+                        creatingIntent ? t('shell.resizeDiscussion') : t('shell.resizeActivity')
+                      }
                       controls={ACTIVITY_PANEL_ID}
                       width={activityPanel.width}
                       minWidth={ACTIVITY_PANEL_SIZING.minWidth}
@@ -705,7 +707,9 @@ function AppShellLayout() {
                   {showActivity && panelsInline && (
                     <aside
                       id={ACTIVITY_PANEL_ID}
-                      aria-label={creatingIntent ? t('shell.discussionPanel') : t('shell.activityPanel')}
+                      aria-label={
+                        creatingIntent ? t('shell.discussionPanel') : t('shell.activityPanel')
+                      }
                       // The handle owns the divider. Suppress the panel body's
                       // border here; drawers keep their own edge styling.
                       className="relative flex min-w-0 overflow-hidden shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.08)] dark:shadow-[-4px_0_12px_-4px_rgba(0,0,0,0.4)] [&>*]:border-l-0"

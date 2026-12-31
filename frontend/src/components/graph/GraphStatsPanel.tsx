@@ -46,7 +46,10 @@ export function GraphStatsPanel({ graphStats, onClose }: GraphStatsPanelProps) {
         <CardContent className="p-3 space-y-2.5">
           <div className="grid grid-cols-2 gap-2">
             <StatItem label={t('graphStatsPanel.records')} value={String(graphStats.nodeCount)} />
-            <StatItem label={t('graphStatsPanel.linksLabel')} value={String(graphStats.edgeCount)} />
+            <StatItem
+              label={t('graphStatsPanel.linksLabel')}
+              value={String(graphStats.edgeCount)}
+            />
             <StatItem label={t('graphStatsPanel.types')} value={String(graphStats.typeCount)} />
             <StatItem label={t('graphStatsPanel.density')} value={graphStats.density} />
             <StatItem label={t('graphStatsPanel.maxLinks')} value={String(graphStats.maxDegree)} />

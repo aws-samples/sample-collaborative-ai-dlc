@@ -26,9 +26,7 @@ const exchange = (params: URLSearchParams) => {
   const error = params.get('error');
   if (error !== null) return Promise.reject(new Error(providerErrorMessage(error)));
   if (!code || !state) {
-    return Promise.reject(
-      new Error(uiI18n.t('teamsAccountCallback.signInLinkIncomplete')),
-    );
+    return Promise.reject(new Error(uiI18n.t('teamsAccountCallback.signInLinkIncomplete')));
   }
   return teamsAccountService.callback(code, state).then(() => {});
 };

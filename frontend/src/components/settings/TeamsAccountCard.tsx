@@ -134,9 +134,7 @@ function TeamsAccount({
     try {
       await action();
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : uiI18n.t('teamsAccountCard.couldNotUpdate'),
-      );
+      setError(err instanceof Error ? err.message : uiI18n.t('teamsAccountCard.couldNotUpdate'));
     } finally {
       setBusy(false);
     }

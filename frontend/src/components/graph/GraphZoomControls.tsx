@@ -56,7 +56,12 @@ export function GraphZoomControls({
         'bottom-3 right-3 flex-row md:flex-col',
       )}
     >
-      <button type="button" onClick={onZoomIn} aria-label={translate('graphZoomControls.zoomIn')} className={ICON_BUTTON}>
+      <button
+        type="button"
+        onClick={onZoomIn}
+        aria-label={translate('graphZoomControls.zoomIn')}
+        className={ICON_BUTTON}
+      >
         <Plus className="h-4 w-4" />
       </button>
       <input
@@ -78,7 +83,12 @@ export function GraphZoomControls({
         title={translate('graphZoomControls.zoomLevel')}
         className={SLIDER}
       />
-      <button type="button" onClick={onZoomOut} aria-label={translate('graphZoomControls.zoomOut')} className={ICON_BUTTON}>
+      <button
+        type="button"
+        onClick={onZoomOut}
+        aria-label={translate('graphZoomControls.zoomOut')}
+        className={ICON_BUTTON}
+      >
         <Minus className="h-4 w-4" />
       </button>
       <div className="h-6 border-l md:my-0.5 md:h-auto md:w-6 md:border-l-0 md:border-t" />

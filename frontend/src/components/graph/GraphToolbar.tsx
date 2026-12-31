@@ -235,7 +235,9 @@ function ViewSheet({ layoutMode, onLayoutModeChange, overlayToggles }: ViewProps
         </SheetHeader>
         <div className="mt-4 space-y-5">
           <section className="space-y-2">
-            <h3 className="text-xs font-semibold text-muted-foreground">{t('graphToolbar.layout')}</h3>
+            <h3 className="text-xs font-semibold text-muted-foreground">
+              {t('graphToolbar.layout')}
+            </h3>
             <ToggleGroup
               type="single"
               value={layoutMode}

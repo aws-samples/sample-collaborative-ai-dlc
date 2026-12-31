@@ -17,7 +17,9 @@ export function GraphKeyboardHelp({ minimap, onClose }: GraphKeyboardHelpProps) 
         <div className="px-4 py-2 border-b flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Keyboard className="h-3.5 w-3.5 text-muted-foreground" />
-            <span className="text-xs font-semibold">{t('graphKeyboardHelp.keyboardShortcuts')}</span>
+            <span className="text-xs font-semibold">
+              {t('graphKeyboardHelp.keyboardShortcuts')}
+            </span>
           </div>
           <button
             type="button"

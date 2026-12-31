@@ -207,9 +207,7 @@ export function GitRepoSelect(props: GitRepoSelectProps) {
         </Button>
       )}
       <p className="text-xs text-muted-foreground">
-        {canSearch
-          ? t('git.searchGitLabHint')
-          : t('git.searchLoadedHint')}
+        {canSearch ? t('git.searchGitLabHint') : t('git.searchLoadedHint')}
       </p>
       {props.multiple && selected.size > 0 && (
         <p className="text-xs text-gray-500">{t('git.selected', { total: selected.size })}</p>

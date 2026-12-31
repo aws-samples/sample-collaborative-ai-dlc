@@ -72,7 +72,9 @@ export function GraphMinimap({
       <Card className="bg-background/90 backdrop-blur-sm shadow-lg overflow-hidden">
         <div className="px-2 py-1 border-b flex items-center gap-1.5">
           <MapIcon className="h-2.5 w-2.5 text-muted-foreground" />
-          <span className="text-2xs font-medium text-muted-foreground">{translate('graphMinimap.minimap')}</span>
+          <span className="text-2xs font-medium text-muted-foreground">
+            {translate('graphMinimap.minimap')}
+          </span>
         </div>
         <CardContent className="p-1.5">
           <svg
