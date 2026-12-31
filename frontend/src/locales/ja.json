@@ -444,7 +444,7 @@
     "step": "ステップ {{current}} / {{total}}：{{label}}",
     "storage": "スペースの設定を保存できませんでした。アカウントに接続する前にセッションストレージを許可してください。",
     "standard": "標準",
-    "providerIssues": "{{provider}} Issues"
+    "providerIssues": "{{provider}} の課題"
   },
   "git": {
     "checkError": "{{label}} の接続状態を確認できませんでした。",
